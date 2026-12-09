@@ -809,7 +809,7 @@ int ObSSTableMeta::get_column_checksums(common::ObIArray<int64_t> &column_checks
 
 //================================== ObSSTableCloneParam ==================================
 ObSSTableCloneParam::ObSSTableCloneParam()
-  : allocator_("SSTableClone", OB_MALLOC_NORMAL_BLOCK_SIZE),
+  : allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     basic_meta_(),
     column_checksums_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator_)),
     root_block_addr_(),

@@ -30,8 +30,8 @@ class ObStringHolder
 {
   static constexpr int64_t TINY_STR_SIZE = 32;// no need count '\0'
 public:
-  ObStringHolder(const lib::ObMemAttr &attr=lib::ObMemAttr("VSStr"))
-    : buffer_(nullptr), len_(0), attr_(attr) {}
+  ObStringHolder()
+    : buffer_(nullptr), len_(0), attr_() {}
   ~ObStringHolder() { reset(); }
   void reset() {
     if (buffer_ == local_buffer_for_tiny_str_) {// tiny str
@@ -70,7 +70,7 @@ public:
       } else {// big str
         int64_t len = str.length();
         char *temp_buffer = nullptr;
-        if (OB_ISNULL(temp_buffer = (char *)ob_malloc(len, attr_))) {
+        if (OB_ISNULL(temp_buffer = (char *)ob_malloc(len))) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
         } else {
           reset();
@@ -127,7 +127,6 @@ private:
   char *buffer_;
   int64_t len_;
   char local_buffer_for_tiny_str_[TINY_STR_SIZE];
-  lib::ObMemAttr attr_;
 };
 
 }

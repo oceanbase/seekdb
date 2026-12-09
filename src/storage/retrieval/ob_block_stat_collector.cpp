@@ -213,7 +213,6 @@ int ObBlockStatCollector::init(
   } else if (OB_FAIL(result_row_.init(stat_cols.count()))) {
   } else if (OB_FAIL(init_collectors(stat_cols, stat_projectors, col_descs, allocator))) {
   } else {
-    result_tmp_allocator_.set_attr(ObMemAttr("BlkStatTmpRes"));
     projector_ = &stat_cols;
     is_inited_ = true;
   }

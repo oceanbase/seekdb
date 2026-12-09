@@ -2919,7 +2919,7 @@ int ObTransformUtils::check_index_extract_query_range(const ObDMLStmt *stmt,
   int ret = OB_SUCCESS;
   ObArray<ColumnItem> range_columns;
   ObRawExpr *condition_expr = NULL;
-  ObArenaAllocator alloc(ObMemAttr("RewriteMinMax"));
+  ObArenaAllocator alloc;
   void *tmp_ptr = NULL;
   const ParamStore *params = NULL;
   ObQueryCtx *query_ctx = NULL;
@@ -3547,8 +3547,7 @@ int ObTransformUtils::check_exprs_unique_on_table_items(const ObDMLStmt *stmt,
   if (OB_ISNULL(session_info)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    ObArenaAllocator alloc("CheckUnique", OB_MALLOC_NORMAL_BLOCK_SIZE,
-                           ObCtxIds::DEFAULT_CTX_ID);
+    ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObFdItemFactory fd_item_factory(alloc);
     ObRawExprFactory expr_factory(alloc);
     UniqueCheckHelper check_helper;
@@ -3653,8 +3652,7 @@ int ObTransformUtils::check_stmt_unique(const ObSelectStmt *stmt,
   if (OB_FAIL(ret) || is_unique || !need_check) {
     /*do nothing*/
   } else {
-    ObArenaAllocator alloc("CheckUnique", OB_MALLOC_NORMAL_BLOCK_SIZE,
-                           ObCtxIds::DEFAULT_CTX_ID);
+    ObArenaAllocator alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObFdItemFactory fd_item_factory(alloc);
     ObRawExprFactory expr_factory(alloc);
     UniqueCheckHelper check_helper;
@@ -6117,8 +6115,7 @@ int ObTransformUtils::extract_shared_exprs(ObDMLStmt *parent,
   }
   
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(expr_set.create(set_size, 
-                                "TransExprSet", "TransExprSet"))) {
+    if (OB_FAIL(expr_set.create(set_size))) {
     }
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < relation_exprs.count(); ++i) {
@@ -13733,7 +13730,7 @@ int ObTransformUtils::partial_cost_eval_validity_check(ObTransformerCtx &ctx,
   // 3. check the opportunity for pushing down dynamic filter to view through NLJ path
   if (OB_FAIL(ret) || !is_valid || !check_nlj_inner_path || !stmt->is_select_stmt()) {
     //do nothing
-  } else if (OB_FAIL(parent_map.create(128, "ParentMap"))) {
+  } else if (OB_FAIL(parent_map.create(128))) {
   } else if (OB_FAIL(ObTransformUtils::get_all_child_stmts(root_stmt, dummy, &parent_map))) {
   } else if (OB_FAIL(ObTransformUtils::check_nlj_opportunity(ctx,
                                                              root_stmt, 

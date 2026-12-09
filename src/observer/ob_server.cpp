@@ -949,7 +949,6 @@ int ObServer::init(const ObServerOptions &opts)
   return ret;
 }
 
-
 void ObServer::destroy()
 {
 #ifdef __EMSCRIPTEN__
@@ -981,7 +980,6 @@ void ObServer::destroy()
     net_frame_.destroy();
     FLOG_INFO("net frame destroyed");
 
-
     FLOG_INFO("begin to destroy OB_LOGGER");
     OB_LOGGER.stop();
     OB_LOGGER.wait();
@@ -990,7 +988,6 @@ void ObServer::destroy()
 
     FLOG_INFO("begin to destroy task controller");
     FLOG_INFO("task controller destroyed");
-
 
     FLOG_INFO("begin destroy signal handle");
     signal_handle_.destroy();
@@ -1003,22 +1000,16 @@ void ObServer::destroy()
     FLOG_INFO("begin to destroy schema service");
     schema_service_.destroy();
     if (OB_NOT_NULL(schema_refresh_scheduler_)) {
-      OB_DELETE(ObSchemaRefreshSchedulerAdapter,
-                ObModIds::OB_SCHEMA_SERVICE,
-                schema_refresh_scheduler_);
+      OB_DELETE(ObSchemaRefreshSchedulerAdapter, schema_refresh_scheduler_);
       schema_refresh_scheduler_ = NULL;
     }
     if (OB_NOT_NULL(schema_service_sql_impl_)) {
-      OB_DELETE(ObSchemaServiceSQLImpl,
-                ObModIds::OB_SCHEMA_SERVICE,
-                schema_service_sql_impl_);
+      OB_DELETE(ObSchemaServiceSQLImpl, schema_service_sql_impl_);
       schema_service_sql_impl_ = NULL;
     }
     if (OB_NOT_NULL(max_id_cache_adapter_)) {
       using MaxIdCacheAdapter = rootserver::ObMaxIdCacheAdapter;
-      OB_DELETE(MaxIdCacheAdapter,
-                ObModIds::OB_SCHEMA_SERVICE,
-                max_id_cache_adapter_);
+      OB_DELETE(MaxIdCacheAdapter, max_id_cache_adapter_);
       max_id_cache_adapter_ = NULL;
     }
     schema_publish_signal_.destroy();
@@ -1047,11 +1038,11 @@ void ObServer::destroy()
     FLOG_INFO("begin to destroy ob service");
     if (OB_NOT_NULL(standby_module_)) {
       standby_module_->destroy();
-      OB_DELETE(StandbyModule, ObModIds::OB_COMMON_NETWORK, standby_module_);
+      OB_DELETE(StandbyModule, standby_module_);
       standby_module_ = nullptr;
     }
     if (OB_NOT_NULL(standby_host_)) {
-      OB_DELETE(StandbyHostAdapter, ObModIds::OB_COMMON_NETWORK, standby_host_);
+      OB_DELETE(StandbyHostAdapter, standby_host_);
       standby_host_ = nullptr;
     }
     ob_service_.destroy();
@@ -1366,7 +1357,6 @@ int ObServer::start()
 
   return ret;
 }
-
 
 int ObServer::initialize_server_runtime()
 {
@@ -1922,9 +1912,9 @@ int ObServer::init_config_module()
   if (!self_addr_.is_valid()) {
     ret = OB_INVALID_ARGUMENT;
     LOG_ERROR("local address isn't valid", K(self_addr_), KR(ret));
-  } else if (OB_FAIL(server_gtimer_.init("ServerGTimer", ObMemAttr("ServerGTimer")))) {
-  } else if (OB_FAIL(sql_mem_timer_.init("SqlMemTimer", ObMemAttr("SqlMemTimer")))) {
-  } else if (OB_FAIL(ctas_clean_up_timer_.init("CTASCleanUp", ObMemAttr("CTASCleanUp")))) {
+  } else if (OB_FAIL(server_gtimer_.init("ServerGTimer"))) {
+  } else if (OB_FAIL(sql_mem_timer_.init("SqlMemTimer"))) {
+  } else if (OB_FAIL(ctas_clean_up_timer_.init("CTASCleanUp"))) {
   }
 
   return ret;
@@ -2196,24 +2186,13 @@ int ObServer::init_schema()
       || OB_NOT_NULL(max_id_cache_adapter_)) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(schema_publish_signal_.init())) {
-  } else if (OB_ISNULL(max_id_cache_adapter_ = OB_NEW(
-      rootserver::ObMaxIdCacheAdapter,
-      ObModIds::OB_SCHEMA_SERVICE,
-      local_management_service_))) {
+  } else if (OB_ISNULL(max_id_cache_adapter_ = OB_NEW(rootserver::ObMaxIdCacheAdapter, local_management_service_))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_ERROR("failed to allocate max id cache adapter", KR(ret));
-  } else if (OB_ISNULL(schema_service_sql_impl_ = OB_NEW(
-      share::schema::ObSchemaServiceSQLImpl,
-      ObModIds::OB_SCHEMA_SERVICE,
-      max_id_cache_adapter_,
-      ddl_sql_proxy_,
-      schema_service_))) {
+  } else if (OB_ISNULL(schema_service_sql_impl_ = OB_NEW(share::schema::ObSchemaServiceSQLImpl, max_id_cache_adapter_, ddl_sql_proxy_, schema_service_))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_ERROR("failed to allocate schema service backend", KR(ret));
-  } else if (OB_ISNULL(schema_refresh_scheduler_ = OB_NEW(
-      ObSchemaRefreshSchedulerAdapter,
-      ObModIds::OB_SCHEMA_SERVICE,
-      ob_service_))) {
+  } else if (OB_ISNULL(schema_refresh_scheduler_ = OB_NEW(ObSchemaRefreshSchedulerAdapter, ob_service_))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_ERROR("failed to allocate schema refresh scheduler", KR(ret));
   } else if (OB_FAIL(schema_service_.init(
@@ -2292,12 +2271,10 @@ int ObServer::init_ob_service(bool need_bootstrap)
   standby_config.config_manager_ = &config_mgr_;
   standby_config.bandwidth_throttle_ = &bandwidth_throttle_;
 
-  if (OB_ISNULL(standby_host_ = OB_NEW(
-      StandbyHostAdapter, ObModIds::OB_COMMON_NETWORK, *this))) {
+  if (OB_ISNULL(standby_host_ = OB_NEW(StandbyHostAdapter, *this))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_ERROR("allocate standby host adapter failed", KR(ret));
-  } else if (OB_ISNULL(standby_module_ = OB_NEW(
-      standby::StandbyModule, ObModIds::OB_COMMON_NETWORK))) {
+  } else if (OB_ISNULL(standby_module_ = OB_NEW(standby::StandbyModule))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_ERROR("allocate standby module failed", KR(ret));
   } else if (OB_FAIL(standby_module_->init(standby_config, *standby_host_))) {
@@ -2368,7 +2345,6 @@ int ObServer::init_sql_runner()
   LOG_INFO("init sql runner done");
   return ret;
 }
-
 
 int ObServer::init_pl()
 {
@@ -2546,7 +2522,6 @@ int ObServer::ObCTASCleanUpTask::init(ObServer *obs, common::ObTimer &timer)
   return ret;
 }
 
-
 void ObServer::ObCTASCleanUpTask::runTimerTask()
 {
   int ret = OB_SUCCESS;
@@ -2630,7 +2605,6 @@ int ObServer::ObRefreshCpuFreqTimeTask::init(ObServer *obs, common::ObTimer &tim
   }
   return ret;
 }
-
 
 void ObServer::ObRefreshCpuFreqTimeTask::runTimerTask()
 {

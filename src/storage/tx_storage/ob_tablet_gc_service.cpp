@@ -67,7 +67,7 @@ int ObTabletGCService::start()
   } else if (OB_FAIL(timer_for_tablet_change_.set_run_wrapper_with_ret(share::server_runtime()))) {
   } else if (OB_FAIL(timer_for_tablet_change_.init())) {
   } else if (OB_FAIL(timer_for_tablet_shell_.set_run_wrapper_with_ret(share::server_runtime()))) {
-  } else if (OB_FAIL(timer_for_tablet_shell_.init("TabletShell", ObMemAttr("TabletShell")))) {
+  } else if (OB_FAIL(timer_for_tablet_shell_.init("TabletShell"))) {
   } else if (OB_FAIL(timer_for_tablet_change_.schedule(tablet_change_task_, GC_CHECK_INTERVAL, true))) {
   } else if (OB_FAIL(timer_for_tablet_shell_.schedule(tablet_shell_task_, ObEmptyShellTask::GC_EMPTY_TABLET_SHELL_INTERVAL, true))) {
   }

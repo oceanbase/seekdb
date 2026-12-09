@@ -55,7 +55,6 @@ class ObIDagNet;
 class ObDagScheduler;
 class ObDagWorker;
 
-
 struct ObDiagnoseLocation final
 {
   ObDiagnoseLocation()
@@ -105,8 +104,6 @@ public:
       : indegree_(0),
         lock_(common::ObLatchIds::WORK_DAG_LOCK)
   {
-    parent_.set_attr(ObMemAttr("INodeParent"));
-    children_.set_attr(ObMemAttr("INodeChild"));
   }
   virtual ~ObINodeWithChild() { reset(); }
 
@@ -1263,7 +1260,7 @@ private:
       common::ObIArray<void *> &scheduler_infos,
       int64_t &idx);
   common::ObIAllocator &get_allocator(const bool use_reserved_allocator);
-  int init_allocator(const lib::ObLabel &label, lib::MemoryContext &mem_context);
+  int init_allocator(lib::MemoryContext &mem_context);
 
 private:
   bool is_inited_;
@@ -1522,7 +1519,6 @@ int ObDagScheduler::create_and_add_dag(
   return ret;
 }
 
-
 inline bool is_ha_backfill_dag(const ObDagType::ObDagTypeEnum dag_type)
 {
   return ObDagType::DAG_TYPE_TABLET_BACKFILL_TX == dag_type;
@@ -1581,6 +1577,5 @@ inline bool is_reserve_mode()
 
 } // namespace share
 } // namespace oceanbase
-
 
 #endif /* SRC_SHARE_SCHEDULER_OB_DAG_SCHEDULER_H_ */

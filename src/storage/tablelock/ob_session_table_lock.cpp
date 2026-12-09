@@ -232,7 +232,7 @@ int release_persisted_locks(share::ObILockMetadataSession &session_io,
   int tmp_ret = common::OB_SUCCESS;
   int64_t removed = 0;
   transaction::tablelock::ObTableLockOwnerID lock_owner;
-  common::ObArenaAllocator allocator(common::ObModIds::OB_SQL_RES_TYPE);
+  common::ObArenaAllocator allocator;
   common::ObArray<transaction::tablelock::ObLockRequest *> requests;
   release_count = 0;
   if (OB_FAIL(make_owner(owner, lock_owner))) {

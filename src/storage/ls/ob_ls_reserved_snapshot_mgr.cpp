@@ -25,7 +25,7 @@ namespace storage
 ObLSReservedSnapshotMgr::ObLSReservedSnapshotMgr()
  : ObIStorageClogRecorder(),
    is_inited_(false),
-   allocator_("ResvSnapMgr"),
+   allocator_(),
    min_reserved_snapshot_(0),
    next_reserved_snapshot_(0),
    snapshot_lock_(ObLatchIds::LS_RESERVED_SNAPSHOT_LOCK),
@@ -46,13 +46,12 @@ ObLSReservedSnapshotMgr::~ObLSReservedSnapshotMgr()
 int ObLSReservedSnapshotMgr::init(ObLS *ls, ObLogHandler *log_handler)
 {
   int ret = OB_SUCCESS;
-  ObMemAttr attr("DepTabletSet");
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_UNLIKELY(nullptr == ls || nullptr == log_handler)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_FAIL(ObIStorageClogRecorder::init(0/*max_saved_version*/, log_handler))) {
-  } else if (OB_FAIL(dependent_tablet_set_.create(HASH_BUCKET, attr, attr))) {
+  } else if (OB_FAIL(dependent_tablet_set_.create(HASH_BUCKET))) {
   } else {
     ls_ = ls;
     is_inited_ = true;

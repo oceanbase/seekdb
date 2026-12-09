@@ -212,7 +212,7 @@ public:
   ObCompactionSuggestionMgr()
     : is_inited_(false),
       click_time_(ObTimeUtility::fast_current_time()),
-      allocator_("CompSuggestMgr"),
+      allocator_(),
       lock_(ObLatchIds::COMPACTION_DIAGNOSE_LOCK),
       compaction_dag_status_(),
       array_(allocator_)

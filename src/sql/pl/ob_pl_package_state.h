@@ -78,17 +78,15 @@ class ObPLPackageState
 public:
   ObPLPackageState(uint64_t package_id,
                    const ObPackageStateVersion &state_version)
-      : parent_alloc_(lib::ObMemAttr("PLPkgSymbol"), OB_MALLOC_NORMAL_BLOCK_SIZE),
-        inner_allocator_(PL_MOD_IDX::OB_PL_PACKAGE_SYMBOL, &parent_alloc_),
-        cursor_allocator_(lib::ObMemAttr("PLPkgCursor"), OB_MALLOC_NORMAL_BLOCK_SIZE),
+      : parent_alloc_( OB_MALLOC_NORMAL_BLOCK_SIZE),
+        inner_allocator_(&parent_alloc_),
+        cursor_allocator_( OB_MALLOC_NORMAL_BLOCK_SIZE),
         package_id_(package_id),
         state_version_(state_version),
         types_(),
         vars_(),
         has_instantiated_(false)
   {
-    types_.set_attr(lib::ObMemAttr("PLPkgTypes"));
-    vars_.set_attr(lib::ObMemAttr("PLPkgVars"));
   }
   virtual ~ObPLPackageState()
   {

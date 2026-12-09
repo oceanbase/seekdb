@@ -31,7 +31,7 @@ public:
 
 public:
   ObVectorIndexInfoIterator()
-    : allocator_("VecIdxInfo"),
+    : allocator_(),
       complete_tablet_ids_(),
       partial_tablet_ids_(),
       index_idx_(0),

@@ -77,9 +77,8 @@ GraphEdgeScanCursor::GraphEdgeScanCursor(ObExecContext &exec_ctx,
       payload_scratch_allocator_(work_area_allocator),
       edge_source_index_(work_area_allocator),
       probe_edges_(OB_MALLOC_NORMAL_BLOCK_SIZE,
-                   ModulePageAllocator(work_area_allocator, "GraphEdgeProbe"))
+                   ModulePageAllocator(work_area_allocator))
 {
-  edge_das_ref_.set_mem_attr(ObMemAttr("GraphEdgeScan", ObCtxIds::WORK_AREA));
 }
 
 GraphEdgeScanCursor::~GraphEdgeScanCursor()
@@ -490,7 +489,7 @@ int GraphEdgeScanCursor::start_adjacency_edge_scan(
   const bool uses_index_back = edge_binding_.output_ctdef_ != scan_ctdef;
   ObArray<ObNewRange> ranges(
       OB_MALLOC_NORMAL_BLOCK_SIZE,
-      ModulePageAllocator(edge_das_ref_.get_das_alloc(), "GraphEdgeRange"));
+      ModulePageAllocator(edge_das_ref_.get_das_alloc()));
   empty = false;
   if (OB_ISNULL(scan_desc) || OB_ISNULL(scan_ctdef)) {
     ret = OB_NOT_INIT;

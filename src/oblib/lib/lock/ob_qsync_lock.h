@@ -29,7 +29,7 @@ class ObQSyncLock
 public:
   ObQSyncLock() : write_flag_(0) {}
   ~ObQSyncLock() {}
-  int init(const lib::ObMemAttr &mem_attr);
+  int init();
   bool is_inited() const { return true; }
   void destroy();
   int rdlock();

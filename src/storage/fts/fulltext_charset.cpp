@@ -121,14 +121,13 @@ int32_t Charset::normalize(
   stop_meta.set_varchar();
   stop_meta.set_collation_type(CS_TYPE_UTF8MB4_GENERAL_CI);
 
-  ObArenaAllocator allocator("FtsCharset");
+  ObArenaAllocator allocator;
   storage::ObFTWordMap stop_keys;
   if (!keys_) {
     std::unique_ptr<Keys> new_keys(new (std::nothrow) Keys());
     if (!new_keys) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_FAIL(new_keys->classes_.create(std::max<size_t>(spans.size(), 2),
-                                                  ObMemAttr("FtsCollation")))) {
+    } else if (OB_FAIL(new_keys->classes_.create(std::max<size_t>(spans.size(), 2)))) {
     } else {
       keys_ = std::move(new_keys);
     }
@@ -164,7 +163,7 @@ int32_t Charset::normalize(
           stop_key = -1;
         } else {
           if (!stop_keys.created()) {
-            ret = stop_keys.create(stop_spans.size(), ObMemAttr("FtsCollation"));
+            ret = stop_keys.create(stop_spans.size());
             for (size_t j = 0; OB_SUCC(ret) && j < stop_spans.size(); ++j) {
               const ObString original = slice_string(stop_text, stop_spans[j]);
               const storage::ObFTWord entry(original.length(), original.ptr(), stop_meta);

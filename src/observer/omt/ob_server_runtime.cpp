@@ -56,8 +56,7 @@ int ObPxPools::init()
 {
   static int PX_POOL_COUNT = 128; // 128 groups, generally enough
   int ret = OB_SUCCESS;
-  ObMemAttr attr("PxPoolBkt");
-  if (OB_FAIL(pool_map_.create(PX_POOL_COUNT, attr, attr))) {
+  if (OB_FAIL(pool_map_.create(PX_POOL_COUNT))) {
   }
   return ret;
 }
@@ -83,7 +82,7 @@ int ObPxPools::create_pool(int64_t group_id, ObPxPool *&pool)
   common::SpinWLockGuard g(lock_);
   if (OB_FAIL(pool_map_.get_refactored(group_id, pool))) {
     if (OB_HASH_NOT_EXIST == ret) {
-      pool = OB_NEW(ObPxPool, ObMemAttr("PxPool"));
+      pool = OB_NEW(ObPxPool);
       if (OB_ISNULL(pool)) {
         ret = common::OB_ALLOCATE_MEMORY_FAILED;
       } else {
@@ -187,7 +186,7 @@ int ObPxPool::submit(const RunFuncT &func)
   if (ATOMIC_LOAD(&active_threads_) < ATOMIC_LOAD(&concurrency_)) {
     ret = OB_SIZE_OVERFLOW;
   } else {
-    Task *t = OB_NEW(Task, ObMemAttr("PxTask"), func);
+    Task *t = OB_NEW(Task, func);
     if (OB_ISNULL(t)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_FAIL(queue_.push(static_cast<ObLink*>(t), 0))) {
@@ -208,7 +207,7 @@ void ObPxPool::handle(ObLink *task)
   } else {
     bool need_exec = true;
     t->func_(need_exec);
-    OB_DELETE(Task, "PxTask", t);
+    OB_DELETE(Task, t);
   }
   ATOMIC_DEC(&concurrency_);
 }
@@ -293,7 +292,7 @@ void ObPxPool::stop()
     Task *t  = static_cast<Task*>(task);
     if (OB_NOT_NULL(t)) {
       t->func_(need_exec);
-      OB_DELETE(Task, "PxTask", t);
+      OB_DELETE(Task, t);
     }
     ATOMIC_DEC(&concurrency_);
   }
@@ -362,7 +361,7 @@ int ObServerRuntime::init(const ObServerRuntimeMeta &meta)
 int ObServerRuntime::construct_module_init_ctx(const ObServerRuntimeMeta &meta, share::ObServerModuleInitCtx *&ctx)
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(ctx = OB_NEW(share::ObServerModuleInitCtx, ObMemAttr("ModuleInitCtx")))) {
+  if (OB_ISNULL(ctx = OB_NEW(share::ObServerModuleInitCtx))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(OB_FILE_SYSTEM_ROUTER.get_server_clog_dir(ctx->clog_dir_))) {
   } else {

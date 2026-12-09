@@ -482,7 +482,7 @@ int ObCSDispatcher::do_dispatch_()
   // ── Phase 1: create context, aggregate txs, init plugins ──
   if (executor_count <= 0) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(exec_ctx = OB_NEW(ObCSExecCtx, common::ObMemAttr("CSExecCtx")))) {
+  } else if (OB_ISNULL(exec_ctx = OB_NEW(ObCSExecCtx))) {
     ret = common::OB_ALLOCATE_MEMORY_FAILED;
   } else {
     exec_ctx->create_time_ = ObTimeUtil::current_time();
@@ -551,7 +551,7 @@ int ObCSDispatcher::do_dispatch_()
 
   // Guard: if no transactions were aggregated, skip the rest.
   if (OB_SUCC(ret) && exec_ctx->tx_list_.count() == 0) {
-    OB_DELETE(ObCSExecCtx, "CSExecCtx", exec_ctx);
+    OB_DELETE(ObCSExecCtx, exec_ctx);
     exec_ctx = nullptr;
     return OB_SUCCESS;
   }
@@ -623,7 +623,7 @@ int ObCSDispatcher::do_dispatch_()
         }
         inc_epoch();  // Signal subsequent batches to abort.
         dec_active_batch_count();
-        OB_DELETE(ObCSExecCtx, "CSExecCtx", exec_ctx);
+        OB_DELETE(ObCSExecCtx, exec_ctx);
         exec_ctx = nullptr;
         batch_in_flight = false;
       }
@@ -638,7 +638,7 @@ int ObCSDispatcher::do_dispatch_()
       (void)exec_ctx->trans_.end(false);
     }
     // destroy_plugins() is called by ~ObCSExecCtx() -> reset().
-    OB_DELETE(ObCSExecCtx, "CSExecCtx", exec_ctx);
+    OB_DELETE(ObCSExecCtx, exec_ctx);
     exec_ctx = nullptr;
   }
   return ret;
@@ -692,7 +692,7 @@ void ObCSExecCtx::destroy_plugins()
   for (int64_t i = 0; i < plugin_cnt_; ++i) {
     if (plugins_[i] != nullptr) {
       plugins_[i]->destroy();
-      OB_DELETE(ObCSPlugin, "CSPlugin", plugins_[i]);
+      OB_DELETE(ObCSPlugin, plugins_[i]);
       plugins_[i] = nullptr;
     }
   }

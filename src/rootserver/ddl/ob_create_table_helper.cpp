@@ -74,7 +74,7 @@ int ObCreateTableHelper::init_()
   int ret = OB_SUCCESS;
   DEBUG_SYNC(BEFOR_EXECUTE_CREATE_TABLE_WITH_FTS_INDEX);
   const int64_t BUCKET_NUM = 100;
-  if (OB_FAIL(new_mock_fk_parent_table_map_.create(BUCKET_NUM, "MockFkPMap", "MockFkPMap"))) {
+  if (OB_FAIL(new_mock_fk_parent_table_map_.create(BUCKET_NUM))) {
   }
   return ret;
 }

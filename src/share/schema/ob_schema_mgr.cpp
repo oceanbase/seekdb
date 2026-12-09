@@ -16,7 +16,6 @@
 
 #define USING_LOG_PREFIX SHARE_SCHEMA
 
-
 #include "ob_schema_mgr.h"
 
 #include <new>
@@ -97,7 +96,6 @@ ObSimpleServerRuntimeSchema &ObSimpleServerRuntimeSchema::operator =(const ObSim
   return *this;
 }
 
-
 void ObSimpleServerRuntimeSchema::reset()
 {
   ObSchema::reset();
@@ -175,7 +173,6 @@ ObSimpleUserSchema &ObSimpleUserSchema::operator =(const ObSimpleUserSchema &oth
   return *this;
 }
 
-
 void ObSimpleUserSchema::reset()
 {
   ObSchema::reset();
@@ -250,7 +247,6 @@ ObSimpleDatabaseSchema &ObSimpleDatabaseSchema::operator =(const ObSimpleDatabas
   return *this;
 }
 
-
 void ObSimpleDatabaseSchema::reset()
 {
   ObSchema::reset();
@@ -284,30 +280,30 @@ int64_t ObSimpleDatabaseSchema::get_convert_size() const
 
 ////////////////////////////////////////////////////////////////
 ObSchemaMgr::ObSchemaMgr()
-    : local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(local_allocator_),
       schema_version_(OB_INVALID_VERSION),
       is_consistent_(true),
-      user_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_USER_INFO_VEC, ObCtxIds::SCHEMA_SERVICE)),
-      database_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_DB_INFO_VEC, ObCtxIds::SCHEMA_SERVICE)),
-      database_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_DATABASE_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      table_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_TABLE_INFO_VEC, ObCtxIds::SCHEMA_SERVICE)),
-      index_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_INDEX_INFO_VEC, ObCtxIds::SCHEMA_SERVICE)),
-      lob_meta_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_LOB_META_INFO_VEC, ObCtxIds::SCHEMA_SERVICE)),
-      lob_piece_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_LOB_PIECE_INFO_VEC, ObCtxIds::SCHEMA_SERVICE)),
-      table_id_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_TABLE_ID_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      table_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_TABLE_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      normal_index_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_INDEX_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
+      user_infos_(0, NULL),
+      database_infos_(0, NULL),
+      database_name_map_(),
+      table_infos_(0, NULL),
+      index_infos_(0, NULL),
+      lob_meta_infos_(0, NULL),
+      lob_piece_infos_(0, NULL),
+      table_id_map_(),
+      table_name_map_(),
+      normal_index_name_map_(),
       outline_mgr_(allocator_),
       routine_mgr_(allocator_),
       priv_mgr_(allocator_),
       package_mgr_(allocator_),
       trigger_mgr_(allocator_),
-      foreign_key_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_FOREIGN_KEY_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      constraint_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_CONSTRAINT_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
+      foreign_key_name_map_(),
+      constraint_name_map_(),
       sys_variable_mgr_(allocator_),
-      hidden_table_name_map_(lib::ObMemAttr("HiddenTblNames", ObCtxIds::SCHEMA_SERVICE)),
-      built_in_index_name_map_(lib::ObMemAttr("BuiltInIdxNames", ObCtxIds::SCHEMA_SERVICE)),
+      hidden_table_name_map_(),
+      built_in_index_name_map_(),
       mock_fk_parent_table_mgr_(allocator_),
       timestamp_in_slot_(0),
       allocator_idx_(OB_INVALID_INDEX),
@@ -317,30 +313,30 @@ ObSchemaMgr::ObSchemaMgr()
 }
 
 ObSchemaMgr::ObSchemaMgr(ObIAllocator &allocator)
-    : local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(allocator),
       schema_version_(OB_INVALID_VERSION),
       is_consistent_(true),
-      user_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_USER_INFO_VEC, ObCtxIds::SCHEMA_SERVICE)),
-      database_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_DB_INFO_VEC, ObCtxIds::SCHEMA_SERVICE)),
-      database_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_DATABASE_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      table_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_TABLE_INFO_VEC, ObCtxIds::SCHEMA_SERVICE)),
-      index_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_INDEX_INFO_VEC, ObCtxIds::SCHEMA_SERVICE)),
-      lob_meta_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_LOB_META_INFO_VEC, ObCtxIds::SCHEMA_SERVICE)),
-      lob_piece_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_LOB_PIECE_INFO_VEC, ObCtxIds::SCHEMA_SERVICE)),
-      table_id_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_TABLE_ID_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      table_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_TABLE_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      normal_index_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_INDEX_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
+      user_infos_(0, NULL),
+      database_infos_(0, NULL),
+      database_name_map_(),
+      table_infos_(0, NULL),
+      index_infos_(0, NULL),
+      lob_meta_infos_(0, NULL),
+      lob_piece_infos_(0, NULL),
+      table_id_map_(),
+      table_name_map_(),
+      normal_index_name_map_(),
       outline_mgr_(allocator_),
       routine_mgr_(allocator_),
       priv_mgr_(allocator_),
       package_mgr_(allocator_),
       trigger_mgr_(allocator_),
-      foreign_key_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_FOREIGN_KEY_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      constraint_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_CONSTRAINT_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
+      foreign_key_name_map_(),
+      constraint_name_map_(),
       sys_variable_mgr_(allocator_),
-      hidden_table_name_map_(lib::ObMemAttr("HiddenTblNames", ObCtxIds::SCHEMA_SERVICE)),
-      built_in_index_name_map_(lib::ObMemAttr("BuiltInIdxNames", ObCtxIds::SCHEMA_SERVICE)),
+      hidden_table_name_map_(),
+      built_in_index_name_map_(),
       mock_fk_parent_table_mgr_(allocator_),
       timestamp_in_slot_(0),
       allocator_idx_(OB_INVALID_INDEX),
@@ -427,7 +423,6 @@ void ObSchemaMgr::reset()
     graph_mgr_.reset();
   }
 }
-
 
 int ObSchemaMgr::assign(const ObSchemaMgr &other)
 {
@@ -641,7 +636,6 @@ bool ObSchemaMgr::equal_with_table_id(const ObSimpleTableSchemaV2 *lhs,
   return NULL != lhs ? (lhs->get_table_id() == table_id.table_id_) : false;
 }
 
-
 int ObSchemaMgr::add_runtime_schemas(const ObIArray<ObSimpleServerRuntimeSchema> &runtime_schemas)
 {
   int ret = OB_SUCCESS;
@@ -657,7 +651,6 @@ int ObSchemaMgr::add_runtime_schemas(const ObIArray<ObSimpleServerRuntimeSchema>
 
   return ret;
 }
-
 
 int ObSchemaMgr::add_runtime_schema(const ObSimpleServerRuntimeSchema &runtime_schema)
 {
@@ -678,7 +671,6 @@ int ObSchemaMgr::add_runtime_schema(const ObSimpleServerRuntimeSchema &runtime_s
 
   return ret;
 }
-
 
 int ObSchemaMgr::get_package_schema(
     const uint64_t package_id,
@@ -922,7 +914,6 @@ int ObSchemaMgr::add_databases(const ObIArray<ObSimpleDatabaseSchema> &database_
 
   return ret;
 }
-
 
 int ObSchemaMgr::add_database(const ObSimpleDatabaseSchema &db_schema)
 {
@@ -1239,8 +1230,6 @@ int ObSchemaMgr::reserved_mem_for_tables_(
             "cost", ObTimeUtility::current_time() - start_time);
   return ret;
 }
-
-
 
 int ObSchemaMgr::add_table(
     const ObSimpleTableSchemaV2 &table_schema,
@@ -2343,8 +2332,6 @@ int ObSchemaMgr::get_runtime_schemas(
   return ret;
 }
 
-
-
 // The runtime schema manager owns the current server's simple schemas.
 #define GET_SCHEMAS_IN_RUNTIME_FUNC_DEFINE(SCHEMA, SCHEMA_TYPE, SCHEMA_ID_TYPE, SCHEMA_ITER) \
   int ObSchemaMgr::get_##SCHEMA##_schemas_in_runtime(                             \
@@ -2525,7 +2512,6 @@ int ObSchemaMgr::get_non_sys_table_ids(ObIArray<uint64_t> &non_sys_table_ids) co
   return ret;
 }
 
-
 int ObSchemaMgr::get_schema_count(int64_t &schema_count) const
 {
   int ret = OB_SUCCESS;
@@ -2601,7 +2587,6 @@ int ObSchemaMgr::get_runtime_read_only(bool &read_only) const
 
   return ret;
 }
-
 
 int ObSchemaMgr::deal_with_db_rename(
   const ObSimpleDatabaseSchema &old_db_schema,

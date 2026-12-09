@@ -47,7 +47,7 @@ namespace storage
 ObDDLTableMergeDag::ObDDLTableMergeDag()
   : ObIDag(ObDagType::DAG_TYPE_DDL_KV_MERGE),
     is_inited_(false),
-    arena_(ObMemAttr("ddl_mrg_dag")),
+    arena_(),
     ddl_param_(),
     tablet_ctx_(nullptr)
 {
@@ -326,7 +326,7 @@ int wait_lob_tablet_major_exist(const ObDirectLoadType &direct_load_type, ObLS *
   int ret = OB_SUCCESS;
   ObTabletBindingMdsUserData ddl_data;
   const ObTabletMeta &tablet_meta = tablet.get_tablet_meta();
-  ObArenaAllocator allocator(ObMemAttr("Ddl_Com_WMaj"));
+  ObArenaAllocator allocator;
   ObTabletDDLCompleteMdsUserData ddl_complete;
   if (OB_FAIL(tablet.ObITabletMdsInterface::get_ddl_data(share::SCN::max_scn(), ddl_data))) {
   } else if (ddl_data.lob_meta_tablet_id_.is_valid()) {
@@ -430,7 +430,7 @@ int ObDDLTableMergeTask::merge_full_direct_load_ddl_kvs_for_sn(ObLS *ls, ObTable
   ObTableStoreIterator ddl_table_iter;
   ObTabletMemberWrapper<ObTabletTableStore> table_store_wrapper;
 
-  common::ObArenaAllocator allocator("DDLMergeTask", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  common::ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObTableHandleV2 old_sstable_handle;
   ObTableHandleV2 compacted_sstable_handle;
   ObSSTable *sstable = nullptr;
@@ -922,7 +922,7 @@ int compact_sstables(
     ObDDLWriteStat *write_stat = nullptr)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator arena("compact_sst", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator arena(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObArray<ObDDLBlockMeta> sorted_metas;
   HEAP_VARS_2((ObBlockMetaTree, meta_tree),
               (ObTableStoreIterator, ddl_table_iter)) {
@@ -1009,7 +1009,7 @@ int ObTabletDDLUtil::compact_ddl_kv(
 {
   int ret = OB_SUCCESS;
   compacted_sstable_handle.reset();
-  ObArenaAllocator arena("compact_ddl_kv", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator arena(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObStorageSchema *storage_schema = nullptr;
 
   if (OB_UNLIKELY(!ddl_param.is_valid() || (0 == ddl_sstable_iter.count() && frozen_ddl_kvs.empty() && !is_idem_type(ddl_param.direct_load_type_)))) {

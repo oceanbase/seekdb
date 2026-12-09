@@ -29,7 +29,6 @@ ObBasicMergeScheduleIterator::ObTabletArray::ObTabletArray()
     array_(),
     is_inited_(false)
 {
-  array_.set_attr(ObMemAttr("CompIter"));
 }
 
 int ObBasicMergeScheduleIterator::ObTabletArray::consume_tablet_id(ObTabletID &tablet_id)

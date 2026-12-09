@@ -434,7 +434,6 @@ int ObPLPackageManager::load_all_special_sys_package(ObMySQLProxy &sql_proxy)
   return ret;
 }
 
-
 int ObPLPackageManager::get_package_var(const ObPLResolveCtx &resolve_ctx, uint64_t package_id,
                                         const ObString &var_name, const ObPLVar *&var, int64_t &var_idx)
 {
@@ -646,7 +645,6 @@ int ObPLPackageManager::get_package_expr(const ObPLResolveCtx &resolve_ctx,
   }
   return ret;
 }
-
 
 int ObPLPackageManager::get_package_spec_cursor(const ObPLResolveCtx &resolve_ctx,
                                            uint64_t package_id,
@@ -1148,7 +1146,6 @@ int ObPLPackageManager::get_cached_package(const ObPLResolveCtx &resolve_ctx,
   return ret;
 }
 
-
 int ObPLPackageManager::get_package_item_state(const ObPLResolveCtx &resolve_ctx,
                                                ObExecContext &exec_ctx,
                                                ObPLPackage &package,
@@ -1319,7 +1316,7 @@ int ObPLPackageManager::add_package_to_plan_cache(const ObPLResolveCtx &resolve_
   } else {
     
     uint64_t package_id = package->get_id();
-    //ObArenaAllocator allocator(ObModIds::OB_PL_TEMP);
+    //ObArenaAllocator allocator;
 
     //HEAP_VAR(ObExecContext, exec_ctx, allocator) {
 

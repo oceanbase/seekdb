@@ -64,7 +64,6 @@ int ObTabletDumpedMediumInfo::init_for_first_creation(common::ObIAllocator &allo
     ret = OB_INIT_TWICE;
   } else {
     allocator_ = &allocator;
-    medium_info_list_.set_attr(lib::ObMemAttr("mds_medium_info"));
     is_inited_ = true;
   }
 

@@ -1136,11 +1136,6 @@ int ObIGeoDispatcher<RetType, Functype>::eval_geo_func(
   int ret = OB_SUCCESS;
   lib::MemoryContext mem_ctx = gis_context.get_mem_ctx();
   WITH_CONTEXT(mem_ctx) {
-    if (CURRENT_CONTEXT->attr_.label_ != "GISModule") {
-      // only warning, not return error
-      OB_LOG(WARN, "should not use other label expect GISModule", 
-          K(ret), K(CURRENT_CONTEXT->attr_), K(lbt()));
-    }
     ret = eval_geo_func_inner(gis_context, result);
   } else {
     OB_LOG(WARN, "fail to do with context", K(ret));
@@ -1228,10 +1223,6 @@ int ObIGeoDispatcher<RetType, Functype>::eval_geo_func_split(
   int ret = OB_SUCCESS;
   lib::MemoryContext mem_ctx = gis_context.get_mem_ctx();
   WITH_CONTEXT(mem_ctx) {
-    if (CURRENT_CONTEXT->attr_.label_ != "GISModule") {
-      OB_LOG(WARN, "should not use other label expect GISModule",
-          K(ret), K(CURRENT_CONTEXT->attr_), K(lbt()));
-    }
     try {
       switch (gis_context.get_geo_count()) {
       case 1: {

@@ -46,7 +46,7 @@ public:
   int init()
   {
     int ret = OB_SUCCESS;
-    if (OB_FAIL(tx_data_allocator_.init("TX_DATA_SLICE"))) {
+    if (OB_FAIL(tx_data_allocator_.init())) {
     } else if (OB_FAIL(memstore_allocator_.init())) {
     } else if (OB_FAIL(mds_allocator_.init())) {
     } else if (OB_FAIL(tx_data_op_allocator_.init())) {

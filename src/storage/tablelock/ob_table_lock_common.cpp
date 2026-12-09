@@ -27,8 +27,6 @@ namespace transaction
 
 namespace tablelock
 {
-constexpr const char ObSimpleIteratorModIds::OB_OBJ_LOCK[];
-constexpr const char ObSimpleIteratorModIds::OB_OBJ_LOCK_MAP[];
 
 const char *get_name(const ObTableLockPriority intype)
 {

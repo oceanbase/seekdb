@@ -580,18 +580,12 @@ bool is_need_retry_unlock_error(int err)
           err == OB_OBJ_UNLOCK_CONFLICT);
 }
 
-struct ObSimpleIteratorModIds
-{
-  static constexpr const char OB_OBJ_LOCK[] = "obj_lock";
-  static constexpr const char OB_OBJ_LOCK_MAP[] = "obj_lock_map";
-};
-
 // Is used to store and traverse all lock id
-typedef common::ObSimpleIterator<ObLockID, ObSimpleIteratorModIds::OB_OBJ_LOCK_MAP, 16> ObLockIDIterator;
+typedef common::ObSimpleIterator<ObLockID, 16> ObLockIDIterator;
 // Is used to store and traverse all lock op
-typedef common::ObSimpleIterator<ObTableLockOp, ObSimpleIteratorModIds::OB_OBJ_LOCK, 16> ObLockOpIterator;
+typedef common::ObSimpleIterator<ObTableLockOp, 16> ObLockOpIterator;
 // Is used to store and traverse all priority op
-typedef common::ObSimpleIterator<ObTableLockPrioOp, ObSimpleIteratorModIds::OB_OBJ_LOCK, 16> ObPrioOpIterator;
+typedef common::ObSimpleIterator<ObTableLockPrioOp, 16> ObPrioOpIterator;
 
 // the threshold of timeout interval which will enable the deadlock avoid.
 static const int64_t MIN_DEADLOCK_AVOID_TIMEOUT_US = 60 * 1000 * 1000; // 1 min

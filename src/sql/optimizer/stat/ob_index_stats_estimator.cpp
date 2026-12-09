@@ -40,7 +40,7 @@ int ObIndexStatsEstimator::estimate(const ObOptStatGatherParam &param,
   src_opt_stat.table_stat_ = &tab_stat;
   ObOptTableStat *src_tab_stat = src_opt_stat.table_stat_;
   ObIArray<ObOptColumnStat*> &src_col_stats = src_opt_stat.column_stats_;
-  ObArenaAllocator allocator(ObModIds::OB_SQL_PARSER);
+  ObArenaAllocator allocator;
   ObSqlString raw_sql;
   int64_t duration_time = -1;
 
@@ -220,7 +220,7 @@ int ObIndexStatsEstimator::fast_gather_index_stats(ObExecContext &ctx,
   ObSEArray<int64_t, 4> gather_part_ids;
   ObSEArray<ObOptTableStat, 4> data_table_stats;
   ObSEArray<ObOptTableStat *, 4> index_table_stats;
-  ObArenaAllocator allocator(ObModIds::OB_SQL_PARSER);
+  ObArenaAllocator allocator;
   PartitionIdBlockMap partition_id_block_map;
   bool use_split_part = false;
   is_fast_gather = false;
@@ -231,9 +231,7 @@ int ObIndexStatsEstimator::fast_gather_index_stats(ObExecContext &ctx,
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(mgr.get_table_stat(data_param.table_id_, gather_part_ids, data_table_stats))) {
   } else if (index_param.need_estimate_block_ &&
-             OB_FAIL(partition_id_block_map.create(10000,
-                                                   ObModIds::OB_HASH_BUCKET_TABLE_STATISTICS,
-                                                   ObModIds::OB_HASH_BUCKET_TABLE_STATISTICS))) {
+             OB_FAIL(partition_id_block_map.create(10000))) {
   } else if (index_param.need_estimate_block_ &&
              OB_FAIL(ObBasicStatsEstimator::estimate_block_count(ctx, index_param,
                                                                  partition_id_block_map))) {

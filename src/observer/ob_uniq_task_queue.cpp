@@ -24,10 +24,10 @@ void *ObHighPrioMemAllocator::alloc(const int64_t sz)
   void *mem = NULL;
   int ret = common::OB_SUCCESS;
   if (sz > 0) {
-    mem = common::ob_malloc(sz, attr_);
+    mem = common::ob_malloc(sz);
     if (NULL == mem) {
       ret = common::OB_ALLOCATE_MEMORY_FAILED;
-      SERVER_LOG(ERROR, "alloc memory failed", K(ret), K(sz), K_(attr_.label));
+      SERVER_LOG(ERROR, "alloc memory failed", K(ret), K(sz), K(attr_));
     }
   }
   return mem;

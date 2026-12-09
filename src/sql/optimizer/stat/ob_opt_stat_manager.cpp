@@ -69,7 +69,7 @@ int ObOptStatManager::get_column_stat(const uint64_t table_id,
   if (!inited_) {
     ret = OB_NOT_INIT;
   } else {
-    ObArenaAllocator arena("ObGetColStat", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator arena(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObSEArray<ObOptColumnStatHandle, 4> tmp_handles;
     ObSEArray<const ObOptColumnStat::Key*, 4> keys;
     for (int64_t i = 0; OB_SUCC(ret) && i < part_ids.count(); ++i) {
@@ -151,7 +151,7 @@ int ObOptStatManager::get_table_stat(const uint64_t table_id,
 {
   int ret = OB_SUCCESS;
   ObSEArray<const ObOptTableStat::Key *, 64> keys;
-  ObArenaAllocator arena("ObTableColStat", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator arena(OB_MALLOC_NORMAL_BLOCK_SIZE);
 
   if (!inited_) {
     ret = OB_NOT_INIT;
@@ -195,7 +195,7 @@ int ObOptStatManager::update_column_stat(share::schema::ObSchemaGetterGuard *sch
 {
   int ret = OB_SUCCESS;
   int64_t current_time = ObTimeUtility::current_time();
-  ObArenaAllocator allocator("UpdateColStat", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   if (!inited_) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(stat_service_.get_sql_service().update_column_stat(schema_guard,
@@ -306,7 +306,7 @@ int ObOptStatManager::batch_write(share::schema::ObSchemaGetterGuard *schema_gua
                                   const ObObjPrintParams &print_params)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("UpdateColStat", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   if (OB_UNLIKELY(!inited_)) {
     ret = OB_NOT_INIT;
   } else if (!table_stats.empty() &&
@@ -566,15 +566,15 @@ int ObOptStatManager::batch_get_column_stats(const uint64_t table_id,
   const static int64_t MAX_BATCH_SIZE = 1000;
 
   ObArray<ObOptColumnStatHandle> new_handles;
-  ObArenaAllocator arena("ObGetColStat", OB_MALLOC_NORMAL_BLOCK_SIZE);
-  ObArenaAllocator temp_allocator("ObGetColStat", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator arena(OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator temp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObSEArray<const ObOptColumnStat::Key *, 64> keys;
   hash::ObHashMap<uint64_t, ObGlobalAllColEvals *> column_id_col_evals;
 
   if (!inited_) {
     ret = OB_NOT_INIT;
   } else if (!column_id_col_evals.created() &&
-             OB_FAIL(column_id_col_evals.create(64, "colId2EvalsMap", "STATS_MANAGER"))) {
+             OB_FAIL(column_id_col_evals.create(64))) {
   } else if (OB_UNLIKELY(scale_ratio < 0.0 || scale_ratio > 1.0)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(alloc)) {

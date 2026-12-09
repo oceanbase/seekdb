@@ -42,7 +42,7 @@ int ObVirtualOutlineBase::inner_open()
   if (OB_UNLIKELY(NULL == schema_guard_)) {
     ret = OB_NOT_INIT;
   } else if (OB_FAIL(schema_guard_->get_outline_infos_in_runtime(outline_infos_))) {
-  } else if (OB_FAIL(database_infos_.create(BUCKET_NUM, ObModIds::OMT_VIRTUAL_TABLE, ObModIds::OMT_VIRTUAL_TABLE))) {
+  } else if (OB_FAIL(database_infos_.create(BUCKET_NUM))) {
   } else {
     outline_info_idx_ = 0;
   }

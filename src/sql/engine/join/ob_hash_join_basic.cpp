@@ -234,8 +234,7 @@ int ObHashJoinBatch::set_iterator()
 int ObHashJoinBatch::init()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(chunk_row_store_.init(0,
-    common::ObCtxIds::WORK_AREA, common::ObModIds::OB_ARENA_HASH_JOIN, true, 8))) {
+  if (OB_FAIL(chunk_row_store_.init(0, common::ObCtxIds::WORK_AREA, true, 8))) {
   } else {
     chunk_row_store_.set_callback(buf_mgr_);
   }

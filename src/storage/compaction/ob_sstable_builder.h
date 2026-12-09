@@ -39,7 +39,7 @@ public:
     storage_io::BlockOwner &blocks,
     const ObIArray<blocksstable::MacroBlockId> &macro_id_array,
     const ObITableReadInfo &index_read_info)
-    : blocks_(blocks), allocator_("RebuildIter"),
+    : blocks_(blocks), allocator_(),
       macro_id_array_(macro_id_array),
       index_read_info_(index_read_info),
       mirco_block_iter_(),

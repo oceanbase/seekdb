@@ -55,14 +55,14 @@ public:
   ObArrayHashMap(): lock_(common::ObLatchIds::HASH_MAP_LOCK), size_(0), capacity_(0), items_(NULL) {}
   ~ObArrayHashMap() { destroy(); }
 
-  int init(const lib::ObMemAttr attr, int64_t capacity)
+  int init( int64_t capacity)
   {
     int ret = OB_SUCCESS;
     if (capacity <= 0) {
       ret = OB_INVALID_ARGUMENT;
     } else if (is_inited()) {
       ret = OB_INIT_TWICE;
-    } else if (NULL == (items_ = static_cast<Item *>(ob_malloc(capacity * sizeof(Item), attr)))) {
+    } else if (NULL == (items_ = static_cast<Item *>(ob_malloc(capacity * sizeof(Item))))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       capacity_ = capacity;
@@ -71,11 +71,9 @@ public:
     return ret;
   }
 
-  int init(const lib::ObLabel label, int64_t capacity)
+  int init(int64_t capacity)
   {
-    ObMemAttr attr;
-    attr.label_ = label;
-    return init(attr, capacity);
+    return init(capacity);
   }
 
   void destroy()

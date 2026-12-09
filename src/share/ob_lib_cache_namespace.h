@@ -25,7 +25,7 @@ namespace sql
 enum ObLibCacheNameSpace
 {
   NS_INVALID,
-#define LIB_CACHE_OBJ_DEF(ns, ns_name, ck_class, cn_class, co_class, label) ns,
+#define LIB_CACHE_OBJ_DEF(ns, ns_name, ck_class, cn_class, co_class) ns,
 #include "share/ob_lib_cache_namespace.def"
 #undef LIB_CACHE_OBJ_DEF
   NS_MAX

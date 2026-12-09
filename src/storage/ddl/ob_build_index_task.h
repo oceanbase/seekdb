@@ -146,7 +146,7 @@ public:
     is_scan_index_(false), schema_service_(nullptr), schema_guard_(share::schema::ObSchemaMgrItem::MOD_UNIQ_CHECK),
     index_schema_(nullptr), data_table_schema_(nullptr), callback_(nullptr), execution_id_(0),
     snapshot_version_(0), task_id_(0), user_parallelism_(0),
-    concurrent_cnt_(0), ranges_(), allocator_("UniqueChecking", OB_MALLOC_NORMAL_BLOCK_SIZE)
+    concurrent_cnt_(0), ranges_(), allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE)
     {}
   ~ObUniqueCheckingParam() { destroy(); }
   int init(const ObTabletID &tablet_id,

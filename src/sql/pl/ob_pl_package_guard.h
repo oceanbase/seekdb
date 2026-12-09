@@ -32,11 +32,7 @@ public:
     : alloc_(),
       req_time_guard_()
   {
-    lib::ObMemAttr attr;
-    attr.label_ = "PLPKGGuard";
-
     attr.ctx_id_ = common::ObCtxIds::EXECUTE_CTX_ID;
-    alloc_.set_attr(attr);
   }
   virtual ~ObPLPackageGuard();
 

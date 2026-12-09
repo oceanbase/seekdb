@@ -167,7 +167,7 @@ public:
                rk_range_(),
                selectivity_(0),
                is_snap_(false),
-               tmp_alloc_("extmpalloc", OB_MALLOC_NORMAL_BLOCK_SIZE),
+               tmp_alloc_(OB_MALLOC_NORMAL_BLOCK_SIZE),
                extra_buffer_(nullptr),
                tmp_objs_(nullptr),
                extra_in_rowkey_idxs_(nullptr) {}
@@ -238,7 +238,7 @@ class ObVsagSearchAlloc : public vsag::Allocator
 {
 public:
   ObVsagSearchAlloc():
-    alloc_("VsagSearch", OB_MALLOC_NORMAL_BLOCK_SIZE)
+    alloc_(OB_MALLOC_NORMAL_BLOCK_SIZE)
   {}
 
   std::string Name() override { return "ObVsagSearchAlloc"; }
@@ -273,7 +273,7 @@ public:
       vec_data_(),
       allocator_(allocator),
       tmp_allocator_(tmp_allocator),
-      batch_allocator_("BATCHALLOC", OB_MALLOC_NORMAL_BLOCK_SIZE),
+      batch_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
       search_allocator_{},
       ls_leader_(true),
       is_sparse_vector_(false) {};

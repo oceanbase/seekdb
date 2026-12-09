@@ -232,7 +232,7 @@ typedef share::ObBaseLeakChecker<ObReadOnlyTxCheckerKey, ObReadOnlyTxCheckerValu
       value.tablet_id_ = ctx.tablet_id_;                                                 \
       ctx.check_seq_ = key.seq_;                                                         \
       if (OB_UNLIKELY(tx_debug_level >= 4)) {                                            \
-        void* buf = ob_malloc(sizeof(ObReadExInfoBT), ObMemAttr("readleakchecker")); \
+        void* buf = ob_malloc(sizeof(ObReadExInfoBT)); \
         if (OB_NOT_NULL(buf)) {                                                                \
           ObReadExInfoBT *extra_info = new(buf) ObReadExInfoBT();                              \
           extra_info->trace_id_ = *(ObCurTraceId::get_trace_id());                             \
@@ -240,14 +240,14 @@ typedef share::ObBaseLeakChecker<ObReadOnlyTxCheckerKey, ObReadOnlyTxCheckerValu
           value.extra_ = extra_info;                                                           \
         }                                                                                      \
       } else if (OB_UNLIKELY(tx_debug_level >= 3)) {                                              \
-        void* buf = ob_malloc(sizeof(ObReadExInfoTrace), ObMemAttr("readleakchecker")); \
+        void* buf = ob_malloc(sizeof(ObReadExInfoTrace)); \
         if (OB_NOT_NULL(buf)) {                                                                   \
           ObReadExInfoTrace *extra_info = new(buf) ObReadExInfoTrace();                           \
           extra_info->trace_id_ = *(ObCurTraceId::get_trace_id());                                \
           value.extra_ = extra_info;                                                              \
         }                                                                                         \
       } else if (OB_UNLIKELY(tx_debug_level >= 2)) {                                              \
-        void* buf = ob_malloc(sizeof(ObReadExInfoPlan), ObMemAttr("readleakchecker"));  \
+        void* buf = ob_malloc(sizeof(ObReadExInfoPlan));  \
         if (OB_NOT_NULL(buf)) {                                                                   \
           ObReadExInfoPlan *extra_info = new(buf) ObReadExInfoPlan();                             \
           value.extra_ = extra_info;                                                              \

@@ -31,7 +31,6 @@ using namespace oceanbase::storage;
 template int ObSliceIdxCalc::get_slice_indexes<ObSliceIdxCalc::type>(const ObIArray<ObExpr*> &exprs, ObEvalCtx &eval_ctx, SliceIdxArray &slice_idx_array, ObBitVector *skip); \
 template int ObSliceIdxCalc::get_slice_idx_batch<ObSliceIdxCalc::type>(const ObIArray<ObExpr*> &exprs, ObEvalCtx &eval_ctx, ObBitVector &skip, const int64_t batch_size, int64_t *&indexes);
 
-
 DEFINE_GET_SLICE_FUNCTION(ALL_TO_ONE);
 DEFINE_GET_SLICE_FUNCTION(SM_REPART_RANDOM);
 DEFINE_GET_SLICE_FUNCTION(SM_REPART_HASH);
@@ -292,9 +291,7 @@ int ObSlaveMapRepartIdxCalcBase::init()
   // p2 : [task4,task5]
   const ObPxPartChMapTMArray &part_ch_array = part_ch_info_.part_ch_array_;
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(part_to_task_array_map_.create(max(1, part_ch_array.count()),
-                                               ObModIds::OB_SQL_PX,
-                                               ObModIds::OB_HASH_NODE))) {
+    if (OB_FAIL(part_to_task_array_map_.create(max(1, part_ch_array.count())))) {
     }
   }
 
@@ -569,9 +566,7 @@ int ObRepartSliceIdxCalc::build_repart_ch_map(ObPxPartChMap &affinity_map)
 {
   int ret = OB_SUCCESS;
   const ObPxPartChMapTMArray &part_ch_array = part_ch_info_.part_ch_array_;
-  if (OB_FAIL(affinity_map.create(max(1, part_ch_array.count()),
-                                  ObModIds::OB_SQL_PX,
-                                  ObModIds::OB_HASH_NODE))) {
+  if (OB_FAIL(affinity_map.create(max(1, part_ch_array.count())))) {
   }
 
   int64_t tablet_id = common::OB_INVALID_INDEX_INT64;
@@ -595,7 +590,7 @@ int ObRepartSliceIdxCalc::build_repart_ch_map(ObPxPartChMap &affinity_map)
 int ObRepartSliceIdxCalc::build_part2tablet_id_map()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(part2tablet_id_map_.create(max(1, px_repart_ch_map_.size()), "PxTabletMap"))) {
+  if (OB_FAIL(part2tablet_id_map_.create(max(1, px_repart_ch_map_.size())))) {
   } else {
     int64_t part_id = OB_INVALID_ID;
     int64_t subpart_id = OB_INVALID_ID;
@@ -974,7 +969,7 @@ int ObSlaveMapPkeyRangeIdxCalc::build_partition_range_channel_map(
   part_range_channel_map.destroy();
   ObPxSqcHandler *handler = exec_ctx_.get_sqc_handler();
   const Ob2DArray<ObPxTabletRange> &part_ranges = handler->get_partition_ranges();
-  if (OB_FAIL(part_range_channel_map.create(DEFAULT_PARTITION_COUNT, common::ObModIds::OB_SQL_PX))) {
+  if (OB_FAIL(part_range_channel_map.create(DEFAULT_PARTITION_COUNT))) {
   } else {
     int64_t tmp_tablet_id = OB_INVALID_INDEX_INT64;
     ObArray<int64_t> tmp_channels;
@@ -1251,7 +1246,7 @@ int ObSlaveMapPkeyHashIdxCalc::build_affi_hash_map(hash::ObHashMap<int64_t, ObPx
   int64_t tablet_id = common::OB_INVALID_INDEX_INT64;
   ObPxPartChMapItem item;
   const ObPxPartChMapTMArray &part_ch_array = part_ch_info_.part_ch_array_;
-  if (OB_FAIL(affi_hash_map.create(part_ch_array.count(), common::ObModIds::OB_SQL_PX))) {
+  if (OB_FAIL(affi_hash_map.create(part_ch_array.count()))) {
   }
   ARRAY_FOREACH (part_ch_array, idx) {
     if (common::OB_INVALID_INDEX_INT64 == tablet_id) {

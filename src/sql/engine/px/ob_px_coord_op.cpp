@@ -88,8 +88,8 @@ OB_INLINE const ObPxCoordSpec &get_my_spec(const ObPxCoordOp &op)
 
 ObPxCoordOp::ObPxCoordOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
 : ObPxReceiveOp(exec_ctx, spec, input),
-  allocator_(common::ObModIds::OB_SQL_PX),
-  row_allocator_(common::ObModIds::OB_SQL_PX),
+  allocator_(),
+  row_allocator_(),
   coord_info_(*this, allocator_, msg_loop_, interrupt_id_),
   root_dfo_(NULL),
   root_receive_ch_provider_(),
@@ -105,7 +105,6 @@ ObPxCoordOp::ObPxCoordOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInpu
   query_sql_(),
   use_serial_scheduler_(false)
 {}
-
 
 int ObPxCoordOp::init_dfc(ObDfo &dfo, dtl::ObDtlChTotalInfo *ch_info)
 {

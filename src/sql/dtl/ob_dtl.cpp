@@ -87,13 +87,10 @@ int ObDtlHashTable::init(int64_t bucket_num)
     ret = OB_ERR_UNEXPECTED;
     LOG_WARN("unexpect bukcet number", K(bucket_num));
   } else {
-    ObMemAttr attr("SqlDtlMgr");
     if (OB_FAIL(allocator_.init(
         lib::ObMallocAllocator::get_instance(),
-        OB_MALLOC_NORMAL_BLOCK_SIZE,
-        attr))) {
+        OB_MALLOC_NORMAL_BLOCK_SIZE))) {
     } else {
-      allocator_.set_label("SqlDtlMgr");
       bucket_cells_ = reinterpret_cast<ObDtlHashTableCell*>(allocator_.alloc(bucket_num * sizeof(ObDtlHashTableCell)));
       if (nullptr == bucket_cells_) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -239,7 +236,7 @@ int ObDtlHashTableCell::get_channel(uint64_t chid, ObDtlChannel *&ch)
 ////////////////////////////////////////////////////////////////////////////
 ObDtl::ObDtl()
     : is_inited_(false),
-      allocator_("SqlDtlMgr"),
+      allocator_(),
       dfc_server_(),
       hash_table_(),
       ch_mgrs_(nullptr)
@@ -397,7 +394,7 @@ int ObDtl::new_channel(uint64_t chid, ObDtlChannel *&chan)
   if (!is_inited_) {
     ret = OB_NOT_INIT;
   } else {
-    chan = static_cast<ObDtlChannel *> (ob_malloc(sizeof(ObDtlLocalChannel), ObMemAttr("SqlDtlChan")));
+    chan = static_cast<ObDtlChannel *> (ob_malloc(sizeof(ObDtlLocalChannel)));
     if (nullptr != chan) {
       new (chan) ObDtlLocalChannel(chid);
     }
@@ -476,7 +473,7 @@ ObDtl *ObDtl::instance()
 {
   static ObDtl *instance_ = nullptr;
   if (nullptr == instance_) {
-    instance_ = static_cast<ObDtl *> (ob_malloc(sizeof(ObDtl), ObMemAttr("SqlDtlMgr")));
+    instance_ = static_cast<ObDtl *> (ob_malloc(sizeof(ObDtl)));
     if (nullptr != instance_) {
       new (instance_) ObDtl();
     }

@@ -43,9 +43,7 @@ void ObAllDtlIntermResultMonitor::reset()
   max_hold_mem = store->get_max_hold_mem(); \
   dump_size = store->get_file_size();       \
   dump_fd = store->is_file_open() ? store->get_file_fd() : -1;           \
-  dump_dir_id = store->is_file_open() ? store->get_file_dir_id() : -1;   \
-  owner_len = strlen(store->get_label());   \
-  owner = store->get_label();
+  dump_dir_id = store->is_file_open() ? store->get_file_dir_id() : -1;
 
 int ObDTLIntermResultMonitorInfoGetter::consume(
     const ObDTLIntermResultKey &key,
@@ -59,8 +57,6 @@ int ObDTLIntermResultMonitorInfoGetter::consume(
     int64_t dump_size = 0;
     int64_t dump_fd = -1;
     int64_t dump_dir_id = -1;
-    int64_t owner_len = 0;
-    const char *owner = NULL;
     ObObj *cells = cur_row_.cells_;
     if (info.is_store_valid()) {
       GET_CHUNK_STORE_INFO(info.datum_store_);
@@ -78,23 +74,6 @@ int ObDTLIntermResultMonitorInfoGetter::consume(
           } else {
             int len = info.trace_id_.to_string(buf, OB_MAX_TRACE_ID_BUFFER_SIZE);
             cells[cell_idx].set_varchar(buf, len);
-            cells[cell_idx].set_collation_type(
-                ObCharset::get_default_collation(ObCharset::get_default_charset()));
-          }
-          break;
-        }
-        case ObAllDtlIntermResultMonitor::INSPECT_COLUMN::OWNER: {
-          char *buf = NULL;
-          if (OB_UNLIKELY(0 == owner_len || NULL == owner)) {
-            cells[cell_idx].set_varchar(ObString());
-            cells[cell_idx].set_collation_type(
-                ObCharset::get_default_collation(ObCharset::get_default_charset()));
-          } else if (OB_ISNULL(buf = static_cast<char *>(allocator_.alloc(owner_len)))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-            SERVER_LOG(WARN, "allocate memory failed", K(ret), K(owner_len));
-          } else {
-            MEMCPY(buf, owner, owner_len);
-            cells[cell_idx].set_varchar(buf, owner_len);
             cells[cell_idx].set_collation_type(
                 ObCharset::get_default_collation(ObCharset::get_default_charset()));
           }

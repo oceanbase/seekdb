@@ -122,7 +122,6 @@ public:
       ptr = NULL;
     }
   }
-  void set_attr(const ObMemAttr &attr) { UNUSED(attr); }
   void inc_ref() {}
   void dec_ref() {}
   void clear() {}
@@ -150,14 +149,11 @@ public:
            const int64_t task_map_size = TASK_MAP_SIZE,
            const int64_t total_mem_limit = TOTAL_LIMIT,
            const int64_t hold_mem_limit = HOLD_LIMIT,
-           const int64_t page_size = ALLOC_PAGE_SIZE,
-           const lib::ObLabel &label = "DedupQueue");
+           const int64_t page_size = ALLOC_PAGE_SIZE);
   void destroy();
 public:
   int add_task(const IObDedupTask &task);
   int64_t task_count() const { return task_queue_.get_total(); }
-  void set_label(const lib::ObLabel &label) { allocator_.set_label(label); }
-  void set_attr(const lib::ObMemAttr &attr) { allocator_.set_attr(attr); }
 public:
   void run1() override;
 private:

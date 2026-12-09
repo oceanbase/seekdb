@@ -48,7 +48,6 @@ using namespace oceanbase::share;
 using namespace oceanbase::share::schema;
 using namespace oceanbase::common::sqlclient;
 
-
 ObSqlArrayExpandGuard::ObSqlArrayExpandGuard(ParamStore &params, ObIAllocator &allocator)
   : array_obj_list_(allocator),
     ret_(OB_SUCCESS)
@@ -414,8 +413,7 @@ int ObSQLUtils::se_calc_const_expr(ObSQLSessionInfo *session,
   int ret = OB_SUCCESS;
   OB_ASSERT(NULL != session);
   lib::ContextParam param;
-  param.set_mem_attr("CalcConstExpr",
-                     ObCtxIds::DEFAULT_CTX_ID)
+  param
     .set_properties(lib::USE_TL_PAGE_OPTIONAL)
     .set_page_size(OB_MALLOC_BIG_BLOCK_SIZE);
   bool use_tmp_phy_plan_ctx = !(out_ctx != NULL
@@ -473,8 +471,6 @@ int ObSQLUtils::se_calc_const_expr(ObSQLSessionInfo *session,
                     phy_plan_ctx->get_datum_param_store().count())) {
         LinkExecCtxGuard link_guard(*session, exec_ctx);
         exec_ctx.set_my_session(session);
-        exec_ctx.set_mem_attr(ObMemAttr(ObModIds::OB_SQL_EXEC_CONTEXT,
-                                        ObCtxIds::EXECUTE_CTX_ID));
         exec_ctx.set_physical_plan_ctx(phy_plan_ctx);
         if (NULL != out_ctx) {
           // Calculable expressions execute in a short-lived context.  Keep the
@@ -566,7 +562,6 @@ int ObSQLUtils::se_calc_const_expr(ObSQLSessionInfo *session,
   }
   return ret;
 }
-
 
 int ObSQLUtils::check_and_convert_db_name(const ObCollationType cs_type, const bool preserve_lettercase,
                                           ObString &name)
@@ -1026,9 +1021,6 @@ void ObSQLUtils::get_default_cast_mode(const stmt::StmtType &stmt_type,
     }
   }
 }
-
-
-
 
 int ObSQLUtils::get_default_cast_mode(const ObSQLSessionInfo *session, ObCastMode &cast_mode)
 {
@@ -1650,7 +1642,6 @@ int RelExprCheckerBase::init(int64_t bucket_num)
   return duplicated_checker_.create(bucket_num);
 }
 
-
 int RelExprChecker::add_expr(ObRawExpr *&expr)
 {
   int ret = OB_SUCCESS;
@@ -1697,7 +1688,7 @@ int FastRelExprChecker::add_expr(ObRawExpr *&expr)
 
 int RelExprPointerChecker::init(int64_t bucket_num)
 {
-  return expr_id_map_.create(bucket_num, common::ObModIds::OB_SQL_EXPR);
+  return expr_id_map_.create(bucket_num);
 }
 
 int RelExprPointerChecker::add_expr(ObRawExpr *&expr)
@@ -1731,7 +1722,6 @@ int AllExprPointerCollector::add_expr(ObRawExpr *&expr)
 
   return ret;
 }
-
 
 FastUdtExprChecker::FastUdtExprChecker(common::ObIArray<ObRawExpr *> &rel_array)
   : RelExprCheckerBase(), rel_array_(rel_array), init_size_(rel_array.count())
@@ -1809,7 +1799,6 @@ int ObSQLUtils::extract_geo_query_range(const ObQueryRangeProvider &query_range_
   }
   return ret;
 }
-
 
 bool ObSQLUtils::part_expr_has_virtual_column(const ObExpr *part_expr)
 {
@@ -1979,8 +1968,6 @@ int ObSQLUtils::get_range_for_vector(ObObj *start_row_key,
   part_range.border_flag_.set_inclusive_end();
   return ret;
 }
-
-
 
 int ObSQLUtils::get_partition_range_common(
                                     ObObj *function_obj,
@@ -2288,7 +2275,6 @@ int ObSQLUtils::get_ext_obj_data_type(const ObObjParam &obj, ObDataType &data_ty
   return ret;
 }
 
-
 int ObSQLUtils::clear_evaluated_flag(const ObExprPtrIArray &calc_exprs, ObEvalCtx &eval_ctx)
 {
   int ret = OB_SUCCESS;
@@ -2427,8 +2413,6 @@ int ObSQLUtils::generate_new_name_with_escape_character(
   return ret;
 }
 
-
-
 void ObVirtualTableResultConverter::destroy()
 {
   key_cast_ctx_ = *(new (reinterpret_cast<char*>(&key_cast_ctx_)) ObCastCtx());
@@ -2452,7 +2436,6 @@ void ObVirtualTableResultConverter::destroy()
   key_alloc_ = nullptr;
   init_alloc_ = nullptr;
 }
-
 
 
 // only for stat collect
@@ -2520,7 +2503,6 @@ int ObSQLUtils::convert_escape_char(ObIAllocator &allocator, const ObString &in,
   return ret;
 }
 
-
 int ObSQLUtils::convert_sql_text_to_schema_for_storing(ObIAllocator &allocator,
                                                        const ObDataTypeCastParams &dtc_params,
                                                        ObString &sql_text,
@@ -2551,7 +2533,7 @@ int ObSQLUtils::print_identifier(char *buf, const int64_t buf_len, int64_t &pos,
                                  const common::ObString &identifier_name)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("PrintIdentifier");
+  ObArenaAllocator allocator;
   ObString print_name;
   if (OB_ISNULL(buf)) {
     ret = OB_INVALID_ARGUMENT;
@@ -2651,7 +2633,6 @@ int64_t ObSqlFatalErrExtraInfoGuard::to_string(char *buf, const int64_t buf_len)
   }
   // Print plan tree
   //OX (plan_->print_tree(buf, buf_len, pos, plan_->get_main_query()));
-
 
   J_NEWLINE();
   J_OBJ_END();
@@ -3007,7 +2988,6 @@ void LinkExecCtxGuard::unlink_current_context()
   }
 }
 
-
 int ObSQLUtils::get_result_from_ctx(ObExecContext &exec_ctx,
                                     const ObRawExpr *expr,
                                     ObObj &result,
@@ -3062,7 +3042,7 @@ int ObSQLUtils::store_result_to_ctx(ObExecContext &exec_ctx,
   }
   if (OB_FAIL(ret)) {
   } else if (!query_ctx->calculable_expr_results_.created() &&
-             OB_FAIL(query_ctx->calculable_expr_results_.create(20, ObModIds::OB_SQL_COMPILE))) {
+             OB_FAIL(query_ctx->calculable_expr_results_.create(20))) {
   } else if (OB_FAIL(query_ctx->calculable_expr_results_.set_refactored(key, val))) {
   }
   return ret;

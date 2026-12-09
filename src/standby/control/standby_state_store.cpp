@@ -184,7 +184,7 @@ int save_to_config(
     const share::ObServerInfo &server_info)
 {
   int ret = OB_SUCCESS;
-  common::ObArenaAllocator allocator(ObModIds::OB_TEMP_VARIABLES);
+  common::ObArenaAllocator allocator;
   common::ObString value;
   if (!server_info.is_valid()) {
     ret = OB_INVALID_ARGUMENT;

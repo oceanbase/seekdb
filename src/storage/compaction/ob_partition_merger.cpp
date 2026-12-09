@@ -834,7 +834,7 @@ int ObPartitionMinorMerger::merge_partition(
 {
   int ret = OB_SUCCESS;
   SET_MEM_CTX(ctx.mem_ctx_);
-  ObLocalArena local_arena("MinimumIters");
+  ObLocalArena local_arena;
 
   if (OB_FAIL(prepare_merge(ctx, idx))) {
   } else {

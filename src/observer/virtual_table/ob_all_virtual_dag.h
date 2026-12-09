@@ -35,7 +35,7 @@ class ObDagInfoIterator
 public:
 
   ObDagInfoIterator()
-    : allocator_("DagInfo"),
+    : allocator_(),
     cur_idx_(0),
     is_opened_(false)
   {

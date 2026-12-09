@@ -103,7 +103,7 @@ int ObInfoSchemaGlobalStatusTable::inner_get_next_row(ObNewRow *&row)
     SERVER_LOG(WARN, "allocator is NULL or global_ctx_ or cur_session_ is NULL", K(ret),
                K(allocator_), K(global_ctx_), K(cur_session_));
   } else {
-    ret = read_status_row(row, ObModIds::OB_HASH_BUCKET_GLOBAL_STATUS_MAP);
+    ret = read_status_row(row);
   }
   return ret;
 }

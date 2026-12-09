@@ -36,7 +36,7 @@ using namespace oceanbase::share::schema;
 ObDDLIndependentDag::ObDDLIndependentDag()
   : ObIndependentDag(share::ObDagType::DAG_TYPE_DDL),
     is_inited_(false),
-    arena_(ObMemAttr("ddl_dag")),
+    arena_(),
     direct_load_type_(ObDirectLoadType::DIRECT_LOAD_INVALID),
     ddl_thread_count_(0),
     pipeline_count_(0)
@@ -109,7 +109,7 @@ int ObDDLIndependentDag::init_ddl_table_schema()
 int ObDDLIndependentDag::init_tablet_context_map()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(tablet_context_map_.create(tablet_ids_.count(), ObMemAttr("ddl_dag_ctx_map")))) {
+  if (OB_FAIL(tablet_context_map_.create(tablet_ids_.count()))) {
   }
   for (int64_t i = 0; OB_SUCC(ret) && i < tablet_ids_.count(); ++i) {
     const ObTabletID &tablet_id = tablet_ids_.at(i);
@@ -173,7 +173,7 @@ int ObDDLIndependentDag::add_scan_chunk(ObDDLChunk &ddl_chunk, const int64_t tim
                OB_FAIL(push_chunk(ddl_slice, ddl_chunk.chunk_data_))) {
     } else if (FALSE_IT(ddl_chunk.chunk_data_ = nullptr)) {
     } else if (need_end_chunk) {
-      ObChunk *end_chunk = OB_NEW(ObChunk, ObMemAttr("ddl_end_chunk"));
+      ObChunk *end_chunk = OB_NEW(ObChunk);
       if (OB_ISNULL(end_chunk)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else {

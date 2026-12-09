@@ -95,7 +95,7 @@ public:
     if (OB_UNLIKELY(array_size <= 0)) {
       ret = common::OB_INVALID_ARGUMENT;
     } else if (OB_ISNULL(data_ = static_cast<T *>(ob_malloc_align(
-                 CACHE_ALIGN_SIZE, array_size * sizeof(T), "LoadData")))) {
+                 CACHE_ALIGN_SIZE, array_size * sizeof(T))))) {
       ret = common::OB_ALLOCATE_MEMORY_FAILED;
       LIB_LOG(WARN, "alloc memory failed", K(ret));
     } else {

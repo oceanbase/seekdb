@@ -41,7 +41,7 @@ int Env::create_wal_env(
     Env *&wal_env)
 {
   int ret = OB_SUCCESS;
-  wal_env = SERVER_NEW(Env, "Env");
+  wal_env = SERVER_NEW(Env);
   if (OB_ISNULL(wal_env)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_ISNULL(base_dir) || disk_soft_target < 0) {
@@ -52,7 +52,7 @@ int Env::create_wal_env(
     wal_env->is_inited_ = true;
   }
   if (OB_NOT_NULL(wal_env) && OB_FAIL(ret)) {
-    SERVER_DELETE(Env, "Env", wal_env);
+    SERVER_DELETE(Env, wal_env);
     wal_env = NULL;
   }
   return ret;
@@ -60,7 +60,7 @@ int Env::create_wal_env(
 
 void Env::destroy_wal_env(Env *&wal_env)
 {
-  SERVER_DELETE(Env, "wal_env", wal_env);
+  SERVER_DELETE(Env, wal_env);
 }
 
 int Env::start()
@@ -119,8 +119,8 @@ void Env::destroy_()
 int Env::wrap_stream_(::rust::Box<wal_rs::Stream> stream, HandleImplPtr &handle)
 {
   int ret = OB_SUCCESS;
-  HandleImplPtr new_handle(SERVER_NEW(HandleImpl, "wal_env"), [](HandleImpl *ptr) {
-    SERVER_DELETE(HandleImpl, "wal_env", ptr);
+  HandleImplPtr new_handle(SERVER_NEW(HandleImpl), [](HandleImpl *ptr) {
+    SERVER_DELETE(HandleImpl, ptr);
   });
   if (OB_ISNULL(new_handle)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;

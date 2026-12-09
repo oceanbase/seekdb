@@ -414,7 +414,6 @@ int ObExprOperator::aggregate_charsets_for_comparison(
   return aggregate_charsets(type, types, param_num, OB_COLL_CMP_CONV, type_ctx);
 }
 
-
 int ObExprOperator::aggregate_charsets_for_comparison(
   ObExprResType &type,
   const ObExprResType *types,
@@ -423,7 +422,6 @@ int ObExprOperator::aggregate_charsets_for_comparison(
 {
   return aggregate_charsets(type.get_calc_meta(), types, param_num, OB_COLL_CMP_CONV, type_ctx);
 }
-
 
 int ObExprOperator::aggregate_charsets_for_string_result_with_comparison(
   ObObjMeta &type,
@@ -551,11 +549,9 @@ int ObExprOperator::aggregate_string_type_and_charset_extended(
     result.set_collation_level(CS_LEVEL_IMPLICIT);
   }
 
-
   /* 2. deduce length semantics
    * */
   OZ (aggregate_length_semantics_extended(session, params, result, deduce_flag));
-
 
   return ret;
 }
@@ -1564,7 +1560,6 @@ int ObExprOperator::is_valid_for_generated_column(const ObRawExpr*expr, const co
   is_valid = is_valid_for_generated_col_;
   return OB_SUCCESS;
 }
-
 
 ObExpr *ObExprOperator::get_rt_expr(const ObRawExpr &raw_expr) const
 {
@@ -2587,7 +2582,6 @@ int ObLogicalExprOperator::calc_result_typeN(ObExprResType &type,
   return ret;
 }
 
-
 int ObVectorExprOperator::calc_result_type1(ObExprResType &type,
                                             ObExprResType &type1,
                                             ObExprTypeCtx &type_ctx) const
@@ -2787,7 +2781,6 @@ int ObRelationalExprOperator::deduce_decimalint_cmp_calc_type(
             K(type2.get_cast_mode()), K(right_is_const));
   return ret;
 }
-
 
 // for calc result type and length for function date_format and time_format.
 void ObStringExprOperator::calc_temporal_format_result_length(ObExprResType &type,
@@ -3102,7 +3095,6 @@ int ObBitwiseExprOperator::calc_result_typeN(ObExprResType &type,
   return ret;
 }
 
-
 int ObBitwiseExprOperator::calc_result2_mysql(const ObExpr &expr, ObEvalCtx &ctx,
                                               ObDatum &res_datum)
 
@@ -3203,7 +3195,6 @@ int ObBitwiseExprOperator::choose_get_int_func(const ObDatumMeta datum_meta, voi
   return ret;
 }
 
-
 int ObBitwiseExprOperator::get_uint64_from_int_tc(
     const ObDatumMeta &datum_meta, const ObDatum &datum, bool is_round,
     uint64_t &out, const ObCastMode &cast_mode)
@@ -3215,7 +3206,6 @@ int ObBitwiseExprOperator::get_uint64_from_int_tc(
   out = datum.get_uint();
   return ret;
 }
-
 
 int ObBitwiseExprOperator::get_uint64_from_number_type(const ObDatumMeta &datum_meta,
                                                        const ObDatum &datum,
@@ -3544,7 +3534,6 @@ int ObMinMaxExprOperator::calc_result_meta_for_comparison(
   }
   return ret;
 }
-
 
 int ObMinMaxExprOperator::calc_without_cast(ObObj &result,
                                             const ObObj *objs_stack,
@@ -4194,7 +4183,6 @@ int ObExprKMPSearchCtx::substring_index_search(const ObString &text,
   }
   return ret;
 }
-
 
 int ObExprKMPSearchCtx::get_kmp_ctx_from_exec_ctx(ObExecContext &exec_ctx,
                                                   const uint64_t op_id,

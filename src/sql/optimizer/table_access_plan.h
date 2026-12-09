@@ -310,7 +310,6 @@ struct ObGetListPartMapKey
   }
 };
 
-
 template<>
 struct ObGetListPartMapKey<ObListPartMapKey, ObListPartMapValue *>
 {
@@ -614,8 +613,6 @@ public:
                             const ObDataTypeCastParams &dtc_params);
 
 
-
-
   int calculate_tablet_id_by_row(ObExecContext &exec_ctx,
                                  uint64_t table_id,
                                  const common::ObIArray<uint64_t> &column_ids,
@@ -683,7 +680,6 @@ public:
                                   bool &all_part,
                                   const ObIArray<ObObjectID> *part_ids,
                                   const ObTempExpr *se_gen_col_expr) const;
-
 
   void set_use_das(bool use_das) { access_meta_.use_dist_das_ = use_das; }
   bool use_das() const { return access_meta_.use_dist_das_; }
@@ -817,7 +813,6 @@ private:
                                       common::ObIArray<common::ObTabletID> &tablet_ids,
                                       common::ObIArray<common::ObObjectID> &partition_ids,
                                       const common::ObIArray<common::ObObjectID> *part_ids = NULL) const;
-
 
   int calc_partition_ids_by_calc_node(ObExecContext &exec_ctx,
                                       ObDASTabletMapper &tablet_mapper,
@@ -1058,7 +1053,6 @@ private:
                               common::ObIArray<common::ObNewRange*> &new_ranges,
                               bool &all_part) const;
 
-
   int get_list_value_node(const ObPartitionLevel part_level,
                          const ColumnIArray &partition_columns,
                          const ObIArray<ObRawExpr*> &filter_exprs,
@@ -1112,7 +1106,6 @@ private:
   public:
     ~OwnedArena() override;
     void *alloc(int64_t size) override;
-    void *alloc(int64_t size, const lib::ObMemAttr &attr) override;
     void free(void *) override {}
     void reset() override;
 

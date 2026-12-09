@@ -79,7 +79,7 @@ ObGroupByCellBase::ObGroupByCellBase(const int64_t batch_size, common::ObIAlloca
     group_by_col_expr_(nullptr),
     group_by_col_param_(nullptr),
     distinct_projector_buf_(nullptr),
-    padding_allocator_("GroupByPad", OB_MALLOC_NORMAL_BLOCK_SIZE),
+    padding_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     allocator_(allocator),
     group_by_col_offset_(-1),
     need_extract_distinct_(false),

@@ -53,7 +53,7 @@ int ObPDMLOpRowIterator::get_next_row(const ObExprPtrIArray &row)
 ////////////////////////////////////////////////////////////////////////////////////////
 
 ObPDMLOpBatchRowCache::ObPDMLOpBatchRowCache(ObEvalCtx *eval_ctx, ObMonitorNode &op_monitor_info) :
-      row_allocator_("PDMLRowCache"),
+      row_allocator_(),
       eval_ctx_(eval_ctx),
       iterator_(),
       cached_rows_num_(0),
@@ -84,7 +84,7 @@ int ObPDMLOpBatchRowCache::init(int64_t part_cnt, bool with_barrier, const ObTab
 
   if (OB_ISNULL(mem_context_)) {
     lib::ContextParam param;
-    param.set_mem_attr("PdmlCacheRows", ObCtxIds::WORK_AREA)
+    param
       .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
@@ -105,9 +105,7 @@ int ObPDMLOpBatchRowCache::init(int64_t part_cnt, bool with_barrier, const ObTab
   }
 
   if (OB_SUCC(ret)) {
-    ObMemAttr bucket_attr("PDMLRowBucket");
-    ObMemAttr node_attr("PDMLRowNode");
-    if (OB_FAIL(pstore_map_.create(part_cnt * 2, bucket_attr, node_attr))) {
+    if (OB_FAIL(pstore_map_.create(part_cnt * 2))) {
     }
   }
   return ret;
@@ -124,10 +122,9 @@ int ObPDMLOpBatchRowCache::init_row_store(ObChunkDatumStore *&chunk_row_store)
     // Perform an optimization:
     // 1. If there is no barrier, do not perform the dump
     // 2. If there is a barrier, a dump needs to be performed
-    chunk_row_store = new(buf) ObChunkDatumStore("PDML_ROW_CACHE", &allocator);
+    chunk_row_store = new(buf) ObChunkDatumStore( &allocator);
     if (OB_FAIL(chunk_row_store->init(INT64_MAX,
                                       ObCtxIds::WORK_AREA,
-                                      "PDML_ROW_CACHE", // module label, no more than 15 characters
                                       with_barrier_))) {
     } else {
       chunk_row_store->set_callback(&sql_mem_processor_);

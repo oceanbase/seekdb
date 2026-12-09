@@ -338,7 +338,7 @@ int ObRebuildIndexTask::create_and_wait_rebuild_task_finish(const ObDDLTaskStatu
 
 int ObRebuildIndexTask::update_task_message(common::ObISQLClient &proxy)
 {
-  return persist_task_message("ObVecReBuild", nullptr);
+  return persist_task_message(nullptr);
 }
 
 

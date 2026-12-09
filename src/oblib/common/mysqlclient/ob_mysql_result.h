@@ -79,8 +79,6 @@
     }\
   }
 
-
-
 #define EXTRACT_BOOL_FIELD_MYSQL(result, column_name, field) \
   if (OB_SUCC(ret)) \
   { \
@@ -545,7 +543,6 @@
     } \
   }
 
-
 #define EXTRACT_STRBUF_FIELD_MYSQL_SKIP_RET(result, column_name, field, max_length, real_length) \
   if (OB_SUCC(ret)) \
   { \
@@ -701,7 +698,6 @@
     } \
   }
 
-
 #define EXTRACT_STRBUF_FIELD_MYSQL(result, column_name, field, max_length, real_length) \
   if (OB_SUCC(ret)) \
   { \
@@ -758,7 +754,7 @@
     else if (OB_SUCC(ret)) \
     { /*big stack check ObSchemaRetrieveUtils::fill_column_schema*/  \
       ObObj def_obj;                                                 \
-      ObArenaAllocator allocator(ObModIds::OB_SCHEMA);               \
+      ObArenaAllocator allocator;               \
       ObTimeZoneInfo tz_info;                                        \
       const ObDataTypeCastParams dtc_params(&tz_info);               \
       bool no_dtc_params = (ob_is_bit_tc(data_type) || ob_is_enum_or_set_type(data_type)); \
@@ -897,7 +893,7 @@
     else if (OB_SUCC(ret)) \
     { /*big stack check ObSchemaRetrieveUtils::fill_column_schema*/  \
       ObObj def_obj;                                                 \
-      ObArenaAllocator allocator(ObModIds::OB_SCHEMA);               \
+      ObArenaAllocator allocator;               \
       ObTimeZoneInfo tz_info;                                        \
       const ObDataTypeCastParams dtc_params(&tz_info);               \
       bool no_dtc_params = (ob_is_bit_tc(data_type) || ob_is_enum_or_set_type(data_type)); \

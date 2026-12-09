@@ -270,7 +270,7 @@ int ObTransformMinMax::is_valid_aggr_items(ObTransformerCtx &ctx,
   EqualSets &equal_sets = ctx.equal_sets_;
   ObSEArray<ObRawExpr *, 4> const_exprs;
   ObSEArray<const ObRawExpr *, 4> valid_col_exprs;
-  ObArenaAllocator alloc(ObMemAttr("RewriteMinMax"));
+  ObArenaAllocator alloc;
   if (OB_FAIL(stmt.get_stmt_equal_sets(equal_sets, alloc, true))) {
   } else if (OB_FAIL(ObOptimizerUtil::compute_const_exprs(stmt.get_condition_exprs(),
                                                           const_exprs))) {

@@ -123,7 +123,7 @@ int ObMaxIdCache::fetch_max_id(const ObMaxIdType max_id_type,
   return ret;
 }
 
-ObMaxIdCacheMgr::ObMaxIdCacheMgr() : attr_(lib::ObLabel("MaxIdCache")), allocator_(attr_),
+ObMaxIdCacheMgr::ObMaxIdCacheMgr() : attr_(), allocator_(attr_),
   inited_(false), sql_proxy_(nullptr)
 {
 }
@@ -193,7 +193,6 @@ int ObMaxIdCacheMgr::fetch_max_id(const ObMaxIdType max_id_type, uint64_t &id,
   return ret;
 }
 
-
 int ObMaxIdCacheMgr::remove_cache_(ObMaxIdCache *cache)
 {
   int ret = OB_SUCCESS;
@@ -205,7 +204,6 @@ int ObMaxIdCacheMgr::remove_cache_(ObMaxIdCache *cache)
   }
   return ret;
 }
-
 
 int ObMaxIdCacheMgr::add_runtime_cache_()
 {

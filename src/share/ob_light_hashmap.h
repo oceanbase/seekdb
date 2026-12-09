@@ -142,7 +142,7 @@ public:
 
   void destroy() { reset(); }
 
-  int init(const lib::ObMemAttr &mem_attr)
+  int init()
   {
     int ret = OB_SUCCESS;
 
@@ -152,7 +152,7 @@ public:
     } else {
       // init lock
       for (int64_t i = 0 ; OB_SUCC(ret) && i < LOCKS_CNT; ++i) {
-        if (OB_FAIL(locks_[i].init(mem_attr))) {
+        if (OB_FAIL(locks_[i].init())) {
           TRANS_LOG(WARN, "ObLightHashMap locks init fail", K(ret));
           for (int64_t j = 0 ; j <= i; ++j) {
             locks_[j].destroy();

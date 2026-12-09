@@ -116,7 +116,7 @@ bool ObSimpleThreadPoolBase<T>::do_add_worker()
   if (stop_) {
     return false;
   }
-  Worker *w = OB_NEW(Worker, "QThWker", this, static_cast<int64_t>(cur_worker_idx_++));
+  Worker *w = OB_NEW(Worker, this, static_cast<int64_t>(cur_worker_idx_++));
   if (OB_ISNULL(w)) {
     return false;
   }
@@ -124,13 +124,13 @@ bool ObSimpleThreadPoolBase<T>::do_add_worker()
     w->set_run_wrapper(run_wrapper_);
   }
   if (OB_SUCCESS != w->init()) {
-    OB_DELETE(Worker, "QThWker", w);
+    OB_DELETE(Worker, w);
     return false;
   }
   // Thread::start publishes creation before entering worker code, so a child
   // waiting for this lock cannot prevent start from returning.
   if (OB_SUCCESS != w->start()) {
-    OB_DELETE(Worker, "QThWker", w);
+    OB_DELETE(Worker, w);
     return false;
   }
   bool ok = workers_.add_last(&w->worker_node_);
@@ -230,7 +230,7 @@ void ObSimpleThreadPoolBase<T>::destroy_workers(WorkerList &workers)
     Worker *w = node->get_data();
     w->wait();
     w->destroy();
-    OB_DELETE(Worker, "QThWker", w);
+    OB_DELETE(Worker, w);
   }
 }
 

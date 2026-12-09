@@ -14,24 +14,6 @@
  * limitations under the License.
  */
 
-#ifdef  PL_MOD_DEF
-PL_MOD_DEF(OB_PL_SET_VAR, "SetVar")
-PL_MOD_DEF(OB_PL_STATIC_SQL_EXEC, "StaticExec")
-PL_MOD_DEF(OB_PL_DYNAMIC_SQL_EXEC, "DyncmicExec")
-PL_MOD_DEF(OB_PL_UDT, "Udt")
-PL_MOD_DEF(OB_PL_ANY_DATA, "AnyData")
-PL_MOD_DEF(OB_PL_ANY_TYPE, "AnyType")
-PL_MOD_DEF(OB_PL_BUILD, "PlBuild")
-PL_MOD_DEF(OB_PL_ARENA, "PlArena")
-PL_MOD_DEF(OB_PL_INIT_SESSION_VAR, "PlInitSessVar")
-PL_MOD_DEF(OB_PL_SYMBOL_TABLE, "PlTemp")
-PL_MOD_DEF(OB_PL_RECORD, "PlTemp")
-PL_MOD_DEF(OB_PL_COLLECTION, "PlTemp")
-PL_MOD_DEF(OB_PL_PACKAGE_SYMBOL, "PlTemp")
-PL_MOD_DEF(OB_PL_BLOCK_EXPR, "PlTemp")
-#endif
-
-
 #ifndef  OCEANBASE_SRC_PL_OB_PL_ALLOCATOR_H_
 #define  OCEANBASE_SRC_PL_OB_PL_ALLOCATOR_H_
 
@@ -46,28 +28,6 @@ namespace oceanbase
 namespace pl
 {
 
-enum PL_MOD_IDX {
-  OB_MOD_INVALID = -1,
-#define PL_MOD_DEF(type, name) type,
-#include "sql/pl/ob_pl_allocator.h"
-#undef PL_MOD_DEF
-  PL_MOD_IDX_NUM
-};
-
-static constexpr const char* OB_PL_MOD_DEF[PL_MOD_IDX_NUM] =
-{
-#define PL_MOD_DEF(type, name) name,
-#include "sql/pl/ob_pl_allocator.h"
-#undef PL_MOD_DEF
-};
-
-#define GET_PL_MOD_STRING(type)                                                \
-  (type > oceanbase::pl::OB_MOD_INVALID &&                                     \
-    type < oceanbase::pl::PL_MOD_IDX_NUM)                                      \
-      ? oceanbase::pl::OB_PL_MOD_DEF[type]                                     \
-      : "PlTemp"
-
-
 class PlMemEntifyDestroyGuard
 {
 public:
@@ -80,9 +40,8 @@ private:
 class ObPLAllocator1 : public common::ObIAllocator
 {
 public:
-  ObPLAllocator1(PL_MOD_IDX idx, common::ObIAllocator *parent_alloc) :
+  explicit ObPLAllocator1(common::ObIAllocator *parent_alloc) :
     is_inited_(false),
-    memattr_(ObMemAttr("PlTemp", ObCtxIds::DEFAULT_CTX_ID)),
     parent_allocator_(parent_alloc),
     allocator_(nullptr),
     use_malloc_(false) {}
@@ -93,12 +52,8 @@ public:
   int init(ObIAllocator *alloc);
   bool is_inited() const { return is_inited_; }
 
-  virtual void *alloc(const int64_t size, const ObMemAttr &attr);
-  virtual void *alloc(const int64_t size)
-  {
-    return alloc(size, memattr_);
-  }
-  virtual void* realloc(const void *ptr, const int64_t size, const ObMemAttr &attr);
+  virtual void *alloc(const int64_t size) override;
+  virtual void* realloc(void *ptr, const int64_t oldsz, const int64_t newsz) override;
   virtual void free(void *ptr);
   void reset();
   void destroy();
@@ -123,13 +78,10 @@ public:
     }
     return total;
   }
-  const ObMemAttr &get_attr() { return memattr_; }
-
-  TO_STRING_KV(K_(is_inited), K_(memattr));
+  TO_STRING_KV(K_(is_inited));
 
 private:
   bool is_inited_;
-  ObMemAttr memattr_;
   common::ObIAllocator *parent_allocator_;
   common::ObBlockAllocMgr alloc_mgr_;
   common::ObIAllocator *allocator_;

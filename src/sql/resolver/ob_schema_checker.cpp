@@ -1071,7 +1071,7 @@ namespace query
 ObSchemaLookup::ObSchemaLookup()
   : impl_(nullptr)
 {
-  void *checker_buf = ob_malloc(sizeof(sql::ObSchemaChecker), "SchemaLookupAPI");
+  void *checker_buf = ob_malloc(sizeof(sql::ObSchemaChecker));
   if (nullptr != checker_buf) {
     impl_ = new (checker_buf) sql::ObSchemaChecker();
   }

@@ -69,13 +69,11 @@ int ObDomainIndexBuilderUtil::poll_vector_child_tasks(
   auto check_task = [&](common::hash::HashMapPair<uint64_t, ObDomainDependTaskStatus> &entry) {
     int ret = OB_SUCCESS;
     if (child_task_failed || state_finished) {
-      // do nothing
     } else {
       const uint64_t task_key = entry.first;
       const int64_t target_object_id = -1;
       const int64_t child_task_id = entry.second.task_id_;
       if (entry.second.ret_code_ == INT64_MAX) {
-        // maybe ddl already finish when switching rs
         HEAP_VAR(share::ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
           if (OB_FAIL(share::ObDDLErrorMessageTableOperator::get_ddl_error_message(
               child_task_id, *GCTX.sql_proxy_, error_message))) {
@@ -128,12 +126,10 @@ int ObDomainIndexBuilderUtil::cancel_unfinished_vector_tasks(
     const int64_t target_object_id = -1;
     const int64_t child_task_id = entry.second.task_id_;
     if (entry.second.ret_code_ == INT64_MAX) {
-      // maybe ddl already finish when switching rs
       HEAP_VAR(share::ObDDLErrorMessageTableOperator::ObBuildDDLErrorMessage, error_message) {
         if (OB_FAIL(share::ObDDLErrorMessageTableOperator::get_ddl_error_message(
             child_task_id, *GCTX.sql_proxy_, error_message))) {
           if (OB_ENTRY_NOT_EXIST == ret) {
-            // ongoing child task
             ret = OB_SUCCESS;
             not_finished_cnt++;
             ObMySQLTransaction trans;
@@ -209,7 +205,7 @@ int ObDomainIndexBuilderUtil::prepare_aux_table(bool &task_submitted,
   } else {
     int64_t ddl_rpc_timeout = 0;
     if (!map.created() &&
-      OB_FAIL(map.create(map_num, lib::ObLabel("DepTasMap")))) {
+      OB_FAIL(map.create(map_num))) {
     } else if (OB_ISNULL(local_management_service)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(ObDDLUtil::get_ddl_rpc_timeout_by_table(

@@ -735,7 +735,7 @@ int ObHybridVectorRefreshTask::delete_embedded_table(ObPluginVectorIndexAdaptor 
     HEAP_VARS_2((storage::ObTableScanParam, table_scan_param), (schema::ObTableParam, table_param, allocator_)) {
       common::ObNewRowIterator *scan_iter = nullptr;
       ObStorageDatumUtils util;
-      ObArenaAllocator scan_allocator("VecEmbedding", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator scan_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       if (OB_FAIL(ObPluginVectorIndexUtils::read_local_tablet(&adaptor,
           snapshot.version(),
           INDEX_TYPE_HYBRID_INDEX_EMBEDDED_LOCAL,
@@ -838,7 +838,7 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     HEAP_VARS_3((blocksstable::ObDatumRow, new_row), (storage::ObTableScanParam, vid_rowkey_scan_param), (schema::ObTableParam, vid_rowkey_table_param, allocator_)) {
-      ObArenaAllocator scan_allocator("VecEmbedding", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator scan_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       common::ObNewRowIterator *vid_rowkey_iter = nullptr;
       ObTableScanIterator *table_scan_iter = nullptr;
       blocksstable::ObDatumRow *datum_row = nullptr;
@@ -907,7 +907,7 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
           HEAP_VARS_2((storage::ObTableScanParam, embedded_scan_param), (schema::ObTableParam, embedded_table_param, allocator_)) {
             common::ObNewRowIterator *embedded_scan_iter = nullptr;
             ObTableScanIterator *embedded_table_scan_iter = nullptr;
-            ObArenaAllocator embedde_scan_allocator("VecEmbedding", OB_MALLOC_NORMAL_BLOCK_SIZE);
+            ObArenaAllocator embedde_scan_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
             ObRowkey rowkey(obj_ptr, embedded_rowkey_count);
             if (OB_FAIL(ObPluginVectorIndexUtils::read_local_tablet(&adaptor,
                 snapshot.version(),

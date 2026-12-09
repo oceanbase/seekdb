@@ -261,7 +261,7 @@ int64_t ObDropFTSIndexTask::get_serialize_param_size() const
 
 int ObDropFTSIndexTask::update_task_message(common::ObISQLClient &proxy)
 {
-  return persist_task_message("ObDropFTSIndex", &proxy);
+  return persist_task_message(&proxy);
 }
 
 int ObDropFTSIndexTask::check_switch_succ()

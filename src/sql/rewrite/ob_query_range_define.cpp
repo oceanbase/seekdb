@@ -1338,7 +1338,7 @@ int ObPreRangeGraph::get_range_exprs_by_graph(ObQueryRangeCtx &ctx,
     if (OB_FAIL(ObRawExprUtils::build_const_bool_expr(&expr_factory, const_expr, false))) {
     } else if (OB_FAIL(exprs.push_back(const_expr))) {
     }
-  } else if (OB_FAIL(expr_map.create(node_count_, "RangeExprMap", "RangeExprMap"))) {
+  } else if (OB_FAIL(expr_map.create(node_count_))) {
   } else if (OB_ISNULL(expr_desc_lists = static_cast<ExprDescList*>(allocator_.alloc(sizeof(ExprDescList) * range_columns.count())))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_WARN("failed to allocate memory for tmp expr list");

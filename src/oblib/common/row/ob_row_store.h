@@ -73,14 +73,10 @@ public:
   };
 public:
   ObRowStore(ObIAllocator &alloc,
-             const lib::ObLabel &label = ObModIds::OB_SQL_ROW_STORE,
              bool use_compact_row = true);
-  ObRowStore(const lib::ObLabel &label = ObModIds::OB_SQL_ROW_STORE,
+  ObRowStore(
              bool use_compact_row = true);
   ~ObRowStore();
-  void set_label(const lib::ObLabel &label) { label_ = label; }
-  lib::ObLabel get_label() const { return label_; }
-  void set_ctx_id(const int64_t ctx_id) { ctx_id_ = ctx_id; }
 
   /// set normal block size
   void set_block_size(int64_t block_size = NORMAL_BLOCK_SIZE) { block_size_ = block_size; }
@@ -132,7 +128,6 @@ public:
    * @retval OB_ENTRY_NOT_EXIST if the store is empty
    */
 
-
   bool is_empty() const { return blocks_.is_empty(); }
   bool is_read_only() const { return is_read_only_; }
   bool use_compact_row() const { return use_compact_row_; }
@@ -175,8 +170,6 @@ public:
   void dump() const;
 
   void set_use_compact(bool opt) { use_compact_row_ = opt; }
-
-
 
   NEED_SERIALIZE_AND_DESERIALIZE;
   TO_STRING_KV(N_BLOCK_SIZE, block_size_,
@@ -224,9 +217,6 @@ private:
   int64_t col_count_;
   int64_t last_last_row_size_;  // for rollback & get_last_row
   int64_t last_row_size_;     // for get_last_row, -1 means invalid
-   // the runtime that owns the store
-  lib::ObLabel label_;
-  int64_t ctx_id_;
   bool is_read_only_;
   bool has_big_block_;
   bool use_compact_row_;

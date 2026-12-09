@@ -18,7 +18,6 @@
 #include <inttypes.h>
 #include "share/cache/ob_kvcache_hazard_domain.h"
 
-
 namespace oceanbase
 {
 using namespace lib;
@@ -139,7 +138,7 @@ int ObKVCacheInstMap::init(const int64_t max_entry_cnt, const ObKVCacheConfig *c
   }
 
   if (OB_SUCC(ret)) {
-    if (OB_FAIL(inst_map_.create(max_entry_cnt, "CACHE_INST_MAP", "CACHE_INST_MAP"))) {
+    if (OB_FAIL(inst_map_.create(max_entry_cnt))) {
     }
   }
 
@@ -192,7 +191,7 @@ int ObKVCacheInstMap::get_cache_inst(
         //double check, success to get inst, add ref to return outside
         add_inst_ref(inst);
       } else if (OB_HASH_NOT_EXIST == ret) {
-        inst = OB_NEW(ObKVCacheInst, ObMemAttr("CACHE_INST"));
+        inst = OB_NEW(ObKVCacheInst);
         if (OB_ISNULL(inst)) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
           COMMON_LOG(WARN, "Fail to alloc cache inst, ", K(ret));
@@ -328,7 +327,6 @@ void ObKVCacheInstMap::print_all_cache_info()
 
   if (OB_LIKELY(is_inited_)) {
     ContextParam param;
-    param.set_mem_attr(ObModIds::OB_TEMP_VARIABLES);
     CREATE_WITH_TEMP_CONTEXT(param) {
       static const int64_t BUFLEN = 1 << 17;
       char *buf = (char *)ctxalp(BUFLEN);
@@ -400,7 +398,6 @@ int ObKVCacheInstMap::inner_push_inst_handle(const KVCacheInstMap::iterator &ite
 
   return ret;
 }
-
 
 }//end namespace common
 }//end namespace oceanbase

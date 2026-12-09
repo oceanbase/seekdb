@@ -49,7 +49,7 @@ class RowHolderMapper {
 public:
   RowHolderMapper() = default;
   ~RowHolderMapper() { map_.destroy(); }
-  int init() { return map_.init("LockWaitMgr"); }
+  int init() { return map_.init(); }
   void set_hash_holder(const ObTabletID &tablet_id,
                        const memtable::ObMemtableKey &key,
                        const transaction::ObTransID &tx_id);
@@ -120,12 +120,12 @@ public:
     int step = 0;
     if (++step && OB_FAIL(sess_guard.acquire(sess_id_))) {
     } else if (++step && OB_FAIL(sess_guard.get_deadlock_facts(session_facts))) {
-    } else if (OB_UNLIKELY(nullptr == (buffer_trans_id = (char*)ob_malloc(trans_id_str_len, "deadlockCB")))) {
+    } else if (OB_UNLIKELY(nullptr == (buffer_trans_id = (char*)ob_malloc(trans_id_str_len)))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_UNLIKELY(nullptr == (buffer_row_key = (char*)ob_malloc(row_key_str_len, "deadlockCB")))) {
+    } else if (OB_UNLIKELY(nullptr == (buffer_row_key = (char*)ob_malloc(row_key_str_len)))) {
       ob_free(buffer_trans_id);
       ret = OB_ALLOCATE_MEMORY_FAILED;
-    } else if (OB_UNLIKELY(nullptr == (buffer_current_sql = (char*)ob_malloc(current_sql_str_len, "deadlockCB")))) {
+    } else if (OB_UNLIKELY(nullptr == (buffer_current_sql = (char*)ob_malloc(current_sql_str_len)))) {
       ob_free(buffer_trans_id);
       ob_free(buffer_row_key);
       ret = OB_ALLOCATE_MEMORY_FAILED;

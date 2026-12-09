@@ -641,8 +641,7 @@ int ObTransformLateMaterialization::evaluate_stmt_cost(ObIArray<ObParentDMLStmt>
   } else {
     ctx_->eval_cost_ = true;
     lib::ContextParam param;
-    param.set_mem_attr("CostBasedRewrit",
-                       ObCtxIds::DEFAULT_CTX_ID)
+    param
          .set_properties(lib::USE_TL_PAGE_OPTIONAL)
          .set_page_size(OB_MALLOC_NORMAL_BLOCK_SIZE);
     CREATE_WITH_TEMP_CONTEXT(param) {

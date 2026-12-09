@@ -128,7 +128,7 @@ int StandbyModule::Impl::init(const StandbyConfig &config, IStandbyHost &host)
   } else if (FALSE_IT(host_ = &host)) {
   } else if (OB_FAIL(state_store_.init(*config_.config_manager_, config_.boot_role_))) {
     LOG_WARN("failed to initialize standby state store", KR(ret));
-  } else if (OB_ISNULL(rpc_server_ = OB_NEW(RpcServer, ObModIds::OB_COMMON_NETWORK))) {
+  } else if (OB_ISNULL(rpc_server_ = OB_NEW(RpcServer))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_WARN("failed to allocate standby RPC server", KR(ret));
   } else if (OB_FAIL(create_and_register_standby_rpc_service(
@@ -150,7 +150,7 @@ int StandbyModule::Impl::init(const StandbyConfig &config, IStandbyHost &host)
     is_inited_ = true;
   }
   if (OB_FAIL(ret) && nullptr != rpc_server_) {
-    OB_DELETE(RpcServer, ObModIds::OB_COMMON_NETWORK, rpc_server_);
+    OB_DELETE(RpcServer, rpc_server_);
     rpc_server_ = nullptr;
   }
   if (OB_FAIL(ret)) {
@@ -218,7 +218,7 @@ void StandbyModule::Impl::destroy()
     share::unbind_server_service<share::IServerRoleStateProvider>();
   }
   if (nullptr != rpc_server_) {
-    OB_DELETE(RpcServer, ObModIds::OB_COMMON_NETWORK, rpc_server_);
+    OB_DELETE(RpcServer, rpc_server_);
     rpc_server_ = nullptr;
   }
   state_store_.reset();
@@ -314,7 +314,7 @@ int StandbyModule::Impl::bootstrap_standby_()
   FLOG_INFO("[OBSERVICE_NOTICE] bootstrap standby begin");
 
   param.is_standby_cluster_ = true;
-  common::ObArenaAllocator source_allocator("StandbySource");
+  common::ObArenaAllocator source_allocator;
   if (OB_FAIL(host_->load_log_restore_source(
       source_allocator, param.source_))) {
     LOG_WARN("failed to load standby bootstrap source", KR(ret));

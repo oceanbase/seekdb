@@ -52,7 +52,7 @@ ObMacroInfoIterator::ObMacroInfoIterator()
   : macro_info_(nullptr), block_reader_(), cur_pos_(0), cur_size_(0),
     cur_type_(ObTabletMacroType::INVALID_TYPE),
     target_type_(ObTabletMacroType::INVALID_TYPE), block_info_arr_(),
-    allocator_("MacroInfoIter", OB_MALLOC_NORMAL_BLOCK_SIZE),
+    allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     is_linked_(false), is_inited_(false)
 {
 }
@@ -86,9 +86,8 @@ int ObMacroInfoIterator::init(
     ret = OB_INVALID_ARGUMENT;
   } else {
     const MacroBlockId &entry_block = macro_info.entry_block_;
-    ObMemAttr mem_attr("TabletBlockId");
     if (!entry_block.is_empty_list_entry()) {
-      if (OB_FAIL(block_reader_.init(block_file, entry_block, mem_attr))) {
+      if (OB_FAIL(block_reader_.init(block_file, entry_block))) {
       } else {
         is_linked_ = true;
       }
@@ -124,10 +123,9 @@ int ObMacroInfoIterator::reuse()
     if (is_linked_) {
       block_reader_.reset();
       const MacroBlockId &entry_block = macro_info_->entry_block_;
-      ObMemAttr mem_attr("TabletBlockId");
       if (OB_UNLIKELY(!entry_block.is_valid() || entry_block.is_empty_list_entry())) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(block_reader_.init(*block_file_, entry_block, mem_attr))) {
+      } else if (OB_FAIL(block_reader_.init(*block_file_, entry_block))) {
       }
     }
   }
@@ -170,7 +168,7 @@ int ObMacroInfoIterator::get_next(ObTabletBlockInfo &block_info)
 int ObMacroInfoIterator::read_from_memory()
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObMemAttr("DiskMacroIter"));
+  ObArenaAllocator allocator;
   if (OB_ISNULL(macro_info_) || OB_UNLIKELY(ObTabletMacroType::INVALID_TYPE == target_type_
       || ObTabletMacroType::INVALID_TYPE == cur_type_)) {
     ret = OB_ERR_UNEXPECTED;
@@ -230,7 +228,7 @@ int ObMacroInfoIterator::read_from_memory()
 int ObMacroInfoIterator::read_from_disk()
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObMemAttr("DiskMacroIter"));
+  ObArenaAllocator allocator;
   char *buf = nullptr;
   int64_t buf_len = 0;
   ObMetaDiskAddr addr;

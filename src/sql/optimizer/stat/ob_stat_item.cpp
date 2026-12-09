@@ -238,7 +238,6 @@ int ObStatTopKHist::gen_expr(char *buf, const int64_t buf_len, int64_t &pos)
   return ret;
 }
 
-
 struct ObBucketCompare
 {
   ObBucketCompare()
@@ -443,7 +442,7 @@ int ObStatItem::cast_int(const ObObj &obj, int64_t &ret_value)
 {
   int ret = OB_SUCCESS;
   ObObj dest_obj;
-  ObArenaAllocator calc_buffer(ObModIds::OB_BUFFER);
+  ObArenaAllocator calc_buffer;
   ObCastCtx cast_ctx(&calc_buffer, NULL, CM_NONE, ObCharset::get_system_collation());
   if (OB_FAIL(ObObjCaster::to_type(ObIntType, cast_ctx, obj, dest_obj))) {
   } else if (dest_obj.is_null()) {
@@ -508,7 +507,6 @@ int64_t ObGlobalTableStat::get_micro_block_count() const
 {
   return micro_block_count_;
 }
-
 
 void ObGlobalNdvEval::add(int64_t ndv, const char *llc_bitmap)
 {

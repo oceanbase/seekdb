@@ -28,7 +28,7 @@ class ObGeoToTreeVisitor : public WkbLinearRingLeafVisitor
 public:
   ObGeoToTreeVisitor(ObIAllocator *allocator)
     : allocator_(allocator), root_(NULL),
-      parent_(GEOM_PAGE_SIZE_GEO, ModulePageAllocator(*allocator, "GISModule")) {}
+      parent_(GEOM_PAGE_SIZE_GEO, ModulePageAllocator(*allocator)) {}
   ObGeometry *get_geometry() const { return root_; }
   template<typename T>
   int alloc_geo_tree_obj(T *&obj);

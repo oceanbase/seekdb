@@ -34,7 +34,7 @@ class ObTempColumnSpillSpool final : public query::ObISpillBatchSpool
 {
 public:
   ObTempColumnSpillSpool()
-    : vector_allocator_(ObMemAttr("SpillVectors")), output_vectors_(), store_(),
+    : vector_allocator_(), output_vectors_(), store_(),
       iterator_(), options_(), state_(query::SPILL_BATCH_WRITING),
       first_error_(OB_SUCCESS), column_count_(0)
   {}
@@ -57,7 +57,6 @@ public:
             columns, vector_allocator_, output_vectors_))) {
     } else if (OB_FAIL(store_.init(output_vectors_,
                                    options_.max_batch_size_,
-                                   ObMemAttr("TempColumnSpool"),
                                    options_.resident_memory_limit_,
                                    true /* enable_dump */,
                                    options_.compressor_type_))) {
@@ -200,7 +199,7 @@ public:
       }
     }
     if (OB_SUCC(ret)) {
-      new_spool = OB_NEW(ObTempColumnSpillSpool, ObMemAttr("TempColSpool"));
+      new_spool = OB_NEW(ObTempColumnSpillSpool);
       if (OB_ISNULL(new_spool)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else if (OB_FAIL(new_spool->init(columns, options))) {

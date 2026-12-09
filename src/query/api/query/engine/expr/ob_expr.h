@@ -301,8 +301,6 @@ private:
 };
 
 
-
-
 // Expression frames reserve a 16-byte header on every target, including wasm32.
 struct alignas(8) ObDynReserveBuf
 {
@@ -338,7 +336,6 @@ typedef common::ObFixedArray<common::ObString, common::ObIAllocator> ObStrValues
 
 #define EVAL_FUNC_ARG_DECL const ObExpr &expr, ObEvalCtx &ctx, ObDatum &expr_datum
 #define EVAL_FUNC_ARG_LIST expr, ctx, expr_datum
-
 
 
 // default evaluate batch function which call eval() for every datum of batch.
@@ -762,9 +759,8 @@ public:
   }
 
   void *alloc(const int64_t size) override;
-  void* alloc(const int64_t size, const ObMemAttr &attr) override
+  void* alloc(const int64_t size) override
   {
-    UNUSED(attr);
     return alloc(size);
   }
   void free(void *ptr) override { UNUSED(ptr); }

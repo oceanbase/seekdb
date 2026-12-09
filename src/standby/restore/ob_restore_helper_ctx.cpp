@@ -185,7 +185,7 @@ ObRestoreHelperMacroBlockCtx::ObRestoreHelperMacroBlockCtx()
     macro_block_reader_(),
     data_version_(0),
     copy_table_key_(),
-    data_buffer_("MacroBlockCtx")
+    data_buffer_()
 {
 }
 

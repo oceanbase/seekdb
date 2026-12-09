@@ -132,7 +132,7 @@ struct ObInsertResult
 {
   ObInsertResult()
     : exec_ret_(common::OB_SUCCESS), err_line_no_(0), need_wait_minor_freeze_(false),
-      allocator_("LoadDataResult")
+      allocator_()
   {}
   void reset()
   {
@@ -294,7 +294,6 @@ public:
                K_(total_free_cnt));
 private:
 
-  common::ObMemAttr attr_;
   int64_t total_part_cnt_;
   volatile int64_t total_alloc_cnt_;
   int64_t total_free_cnt_;
@@ -485,7 +484,6 @@ struct ObShuffleTaskHandle {
   common::ObBitSet<> &string_values;
   ObShuffleResult result;
   ObSEArray<ObParserErrRec, 16> err_records;
-  common::ObMemAttr attr;
   TO_STRING_KV("task_id", result.task_id_);
 };
 
@@ -753,8 +751,8 @@ public:
                     total_wait_secs_(0),
 
                     //allocators
-                    expr_calc_allocator_("LoadData"),
-                    array_allocator_("LoadData"),
+                    expr_calc_allocator_(),
+                    array_allocator_(),
 
                     //tools
                     table_access_plan_(expr_calc_allocator_),

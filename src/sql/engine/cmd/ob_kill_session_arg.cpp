@@ -83,8 +83,7 @@ int ObKillSessionArg::calculate_sessid(ObExecContext &ctx, const ObKillStmt &stm
     } else if (OB_ISNULL(my_session) || OB_ISNULL(plan_ctx) || OB_ISNULL(ctx.get_sql_ctx())) {
       ret = OB_ERR_UNEXPECTED;
     } else {
-      ObArenaAllocator allocator(common::ObModIds::OB_SQL_EXPR_CALC,
-                                 OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       ObSqlExpression sql_expr(allocator, 0);
       const int64_t cur_time = plan_ctx->has_cur_time() ?
           plan_ctx->get_cur_time().get_timestamp() : ObTimeUtility::current_time();

@@ -177,7 +177,6 @@ struct Equal
   }
 };
 
-
 /* Share Memory Manager Mode. Default. */
 /* In this mode, all Hash Maps with the same Key and Value share */
 /* the same Memory Manager. */
@@ -360,9 +359,6 @@ private:
   static const double LOAD_FCT_DEF_U_LMT;
   static const double LOAD_FCT_DEF_L_LMT;
   static const uint64_t LOAD_FCT_REFR_LMT = 100; // Refresh load factor periodically. Worst case: 6400 ops trigger one update.
-  /* Mod id for ob_malloc. */
-  static constexpr const char *LABEL = ObModIds::OB_LINEAR_HASH_MAP;
-
 public:
   ObLinearHashMap()
     : init_(false),
@@ -384,8 +380,7 @@ public:
     cnter_(),
     mem_mgr_(),
     seg_ref_(NULL),
-    foreach_L_lmt_(0),
-    memattr_()
+    foreach_L_lmt_(0)
     {}
   virtual ~ObLinearHashMap()
   {
@@ -397,9 +392,9 @@ public:
   // m_seg_sz and s_seg_sz are the sizes of micro-segment and standard-segment.
   // Set m_seg_sz = 0 to disable micro-segment.
   // dir_init_sz is the initial size of directory, it doubles when overflows.
-  int init(const ObMemAttr &mem_attr);
-  int init(const lib::ObLabel &label = LABEL);
-  int init(uint64_t m_seg_sz, uint64_t s_seg_sz, uint64_t dir_init_sz, const ObMemAttr &mem_attr);
+  int init();
+  int init();
+  int init(uint64_t m_seg_sz, uint64_t s_seg_sz, uint64_t dir_init_sz);
   int destroy();
   // Load factor control.
   int set_load_factor_lmt(double lower_lmt, double upper_lmt);
@@ -565,16 +560,12 @@ private:
   int16_t foreach_L_lmt_arr_[LP_L_CNT];
   uint64_t foreach_L_lmt_;
   // Memory attr.
-  ObMemAttr memattr_;
 
 private:
   DISALLOW_COPY_AND_ASSIGN(ObLinearHashMap);
   // For unit test.
   OB_LINEAR_HASH_MAP_UNITTEST_FRIEND;
 };
-
-template <typename Key, typename Value, typename MemMgrTag>
-constexpr const char *ObLinearHashMap<Key, Value, MemMgrTag>::LABEL;
 
 template <typename Key, typename Value, typename MemMgrTag>
 template <typename Dummy>
@@ -650,12 +641,8 @@ template <typename Key, typename Value, typename MemMgrTag>
 int ObLinearHashMap<Key, Value, MemMgrTag>::HashMapMemMgrCore::init()
 {
   int ret = OB_SUCCESS;
-  dir_alloc_.set_attr(ObMemAttr("LinearHashMapDi"));
-  cnter_alloc_.set_attr(ObMemAttr("LinearHashMapCn"));
-  map_array_.set_attr(ObMemAttr("HashMapArray"));
   // Init node alloc.
-  ret = node_alloc_.init(static_cast<int64_t>(sizeof(Node)),
-                         ObMemAttr("LinearHashMapNo"));
+  ret = node_alloc_.init(static_cast<int64_t>(sizeof(Node)));
   if (OB_FAIL(ret)) {
   }
   return ret;
@@ -885,7 +872,7 @@ void ObLinearHashMap<Key, Value, MemMgrTag>::BlurredIterator::rewind_randomly()
 
 // Public functions.
 template <typename Key, typename Value, typename MemMgrTag>
-int ObLinearHashMap<Key, Value, MemMgrTag>::init(const ObMemAttr &mem_attr)
+int ObLinearHashMap<Key, Value, MemMgrTag>::init()
 {
   return init(OB_MALLOC_NORMAL_BLOCK_SIZE, /* Small segment. */
               OB_MALLOC_BIG_BLOCK_SIZE, /* Large segment. */
@@ -894,21 +881,19 @@ int ObLinearHashMap<Key, Value, MemMgrTag>::init(const ObMemAttr &mem_attr)
 }
 
 template <typename Key, typename Value, typename MemMgrTag>
-int ObLinearHashMap<Key, Value, MemMgrTag>::init(const lib::ObLabel &label /*=RUNTIME_ID*/)
+int ObLinearHashMap<Key, Value, MemMgrTag>::init()
 {
-  return init(ObMemAttr(label));
+  return init();
 }
 
 template <typename Key, typename Value, typename MemMgrTag>
-int ObLinearHashMap<Key, Value, MemMgrTag>::init(uint64_t m_seg_sz, uint64_t s_seg_sz, uint64_t dir_init_sz,
-    const ObMemAttr &mem_attr)
+int ObLinearHashMap<Key, Value, MemMgrTag>::init(uint64_t m_seg_sz, uint64_t s_seg_sz, uint64_t dir_init_sz)
 {
   const double LOAD_FCT_DEF_U_LMT = 1;
   const double LOAD_FCT_DEF_L_LMT = 0.01;
 
   int ret = OB_SUCCESS;
   /* Memory alloc from MemMgr, and its static, so label no longer used. */
-  memattr_ = mem_attr;
   load_factor_u_limit_ = LOAD_FCT_DEF_U_LMT;
   load_factor_l_limit_ = LOAD_FCT_DEF_L_LMT;
   load_factor_ = 0.0;
@@ -1209,7 +1194,7 @@ typename ObLinearHashMap<Key, Value, MemMgrTag>::Bucket*
 ObLinearHashMap<Key, Value, MemMgrTag>::cons_seg_(uint64_t seg_sz)
 {
   Bucket *ret = NULL;
-  if (NULL == (ret = static_cast<Bucket*>(ob_malloc(seg_sz, memattr_)))) {
+  if (NULL == (ret = static_cast<Bucket*>(ob_malloc(seg_sz)))) {
     LIB_LOG_RET(WARN, OB_ALLOCATE_MEMORY_FAILED, "failed to alloc segment", K(seg_sz));
   } else {
 DISABLE_WARNING_GCC_PUSH
@@ -1645,7 +1630,6 @@ void ObLinearHashMap<Key, Value, MemMgrTag>::init_haz_()
   seg_ref_ = mem_mgr_.get_external_ref();
 }
 
-
 template <typename Key, typename Value, typename MemMgrTag>
 typename ObLinearHashMap<Key, Value, MemMgrTag>::Bucket*
 ObLinearHashMap<Key, Value, MemMgrTag>::load_haz_seg_(Bucket* &seg_ref)
@@ -1905,7 +1889,6 @@ int ObLinearHashMap<Key, Value, MemMgrTag>::do_insert_(const Key &key, const Val
   }
   return ret;
 }
-
 
 template <typename Key, typename Value, typename MemMgrTag>
 template <typename Function>

@@ -195,7 +195,7 @@ int ObShowGrants::inner_get_next_row(common::ObNewRow *&row)
         }
 
         if (OB_SUCC(ret)) {
-          OZ (priv_map.create(32, "GrantsMap"));
+          OZ (priv_map.create(32));
           OZ (add_priv_map_recursively(show_user_id, priv_map, false /*expand_roles*/));
           for (int i = 0; OB_SUCC(ret) && i < role_ids.count(); i++) {
             OZ (add_priv_map_recursively(role_ids.at(i), priv_map, true /*expand_roles*/));

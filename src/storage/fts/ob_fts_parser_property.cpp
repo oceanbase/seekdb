@@ -361,7 +361,7 @@ int ObFTParserJsonProps::report_config_error(
 }
 
 ObFTParserJsonProps::ObFTParserJsonProps()
-    : allocator_("FTJsonProps"), root_(NULL), is_inited_(false)
+    : allocator_(), root_(NULL), is_inited_(false)
 {
 }
 

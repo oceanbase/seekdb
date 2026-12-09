@@ -16,7 +16,6 @@
 
 #include "lib/queue/ob_lighty_queue.h"
 
-
 #include "lib/utility/utility.h"
 
 namespace oceanbase
@@ -40,16 +39,13 @@ void ObLightyCond::wait(const uint32_t cmp, const int64_t timeout)
   }
 }
 
-int ObLightyQueue::init(const uint64_t capacity,
-                        const lib::ObLabel &label) {
+int ObLightyQueue::init(const uint64_t capacity) {
   int ret = OB_SUCCESS;
   uint64_t n_cond = calc_n_cond(capacity);
-  ObMemAttr attr;
   
-  attr.label_ = label;
   if (is_inited()) {
     ret = OB_INIT_TWICE;
-  } else if (NULL == (data_ = (void**)ob_malloc(capacity * sizeof(void*) + n_cond * sizeof(Cond), attr))) {
+  } else if (NULL == (data_ = (void**)ob_malloc(capacity * sizeof(void*) + n_cond * sizeof(Cond)))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
     memset(data_, 0, capacity * sizeof(void*));
@@ -199,10 +195,9 @@ void ObLightyQueue::store(uint64_t seq, void* p)
 
 static int64_t get_us() { return ::oceanbase::common::ObTimeUtility::current_time(); }
 
-int LightyQueue::init(const uint64_t capacity, const lib::ObLabel &label)
+int LightyQueue::init(const uint64_t capacity)
 {
-  ObMemAttr attr(label);
-  return queue_.init(capacity, global_default_allocator, attr);
+  return queue_.init(capacity, global_default_allocator);
 }
 
 int LightyQueue::push(void *data, const int64_t timeout)
@@ -247,8 +242,6 @@ int LightyQueue::pop(void *&data, const int64_t timeout)
   }
   return ret;
 }
-
-
 
 }; // end namespace common
 }; // end namespace oceanbase

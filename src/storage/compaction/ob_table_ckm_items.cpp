@@ -45,7 +45,6 @@ int ObSortColumnIdArray::build(
   } else if (col_cnt > BUILD_HASH_MAP_TABLET_CNT_THRESHOLD) { // build hash map
     ret = build_hash_map(column_descs);
   } else {
-    array_.set_attr(ObMemAttr("SortColIdArr"));
     ret = build_sort_array(column_descs);
   }
   if (OB_SUCC(ret)) {
@@ -75,7 +74,7 @@ int ObSortColumnIdArray::build_hash_map(const ObIArray<ObColDesc> &column_descs)
 {
   int ret = OB_SUCCESS;
   const int64_t col_cnt = column_descs.count();
-  if (OB_FAIL(map_.create(col_cnt, "RSCompColId", "RSCompColId"))) {
+  if (OB_FAIL(map_.create(col_cnt))) {
   }
   for (int64_t i = 0; OB_SUCC(ret) && (i < col_cnt); ++i) {
     if (OB_FAIL(map_.set_refactored(column_descs.at(i).col_id_, i))) {
@@ -153,7 +152,6 @@ ObTableCkmItems::ObTableCkmItems()
     sort_col_id_array_(),
     ckm_sum_array_()
 {
-  ckm_sum_array_.set_attr(ObMemAttr("TableCkmItems"));
 }
 
 ObTableCkmItems::~ObTableCkmItems()

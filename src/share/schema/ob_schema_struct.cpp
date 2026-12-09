@@ -31,7 +31,6 @@ namespace schema
 {
 using namespace common;
 
-
 bool is_hidden_partition(const PartitionType partition_type)
 {
   return PARTITION_TYPE_MERGE_SOURCE == partition_type
@@ -131,12 +130,8 @@ int ObSysTableChecker::init()
   int ret = OB_SUCCESS;
   if (is_inited_) {
     // do nothing
-  } else if (OB_FAIL(runtime_space_table_id_map_.create(TABLE_BUCKET_NUM,
-                                                 ObModIds::OB_RUNTIME_SPACE_TABLE_ID_SET,
-                                                 ObModIds::OB_RUNTIME_SPACE_TABLE_ID_SET))) {
-  } else if (OB_FAIL(sys_table_name_map_.create(TABLE_BUCKET_NUM,
-                                                ObModIds::OB_SYS_TABLE_NAME_MAP,
-                                                ObModIds::OB_SYS_TABLE_NAME_MAP))) {
+  } else if (OB_FAIL(runtime_space_table_id_map_.create(TABLE_BUCKET_NUM))) {
+  } else if (OB_FAIL(sys_table_name_map_.create(TABLE_BUCKET_NUM))) {
   } else if (OB_FAIL(init_runtime_space_table_id_map())) {
   } else if (OB_FAIL(init_sys_table_name_map())) {
   } else {
@@ -190,8 +185,7 @@ int ObSysTableChecker::init_sys_table_name_map()
           if (OB_ISNULL(buffer = allocator_.alloc(sizeof(TableNameWrapperArray)))) {
             ret = OB_ALLOCATE_MEMORY_FAILED;
             LOG_ERROR("fail to alloc mem", K(ret));
-          } else if (FALSE_IT(value = new (buffer) TableNameWrapperArray(
-                              ObModIds::OB_TABLE_NAME_WRAPPER_ARRAY, OB_MALLOC_NORMAL_BLOCK_SIZE))) {
+          } else if (FALSE_IT(value = new (buffer) TableNameWrapperArray(OB_MALLOC_NORMAL_BLOCK_SIZE))) {
           } else if (OB_FAIL(value->push_back(table))) {
           } else if (OB_FAIL(sys_table_name_map_.set_refactored(key, value))) {
           } else {
@@ -381,7 +375,6 @@ int ObSysTableChecker::fill_sys_index_infos(ObTableSchema &table)
   }
   return ret;
 }
-
 
 int ObSysTableChecker::get_sys_table_index_tids(
     const int64_t table_id,
@@ -909,18 +902,17 @@ ObSchema::~ObSchema()
 {
   if (is_inner_allocator_) {
     common::ObArenaAllocator *arena = static_cast<common::ObArenaAllocator *>(allocator_);
-    OB_DELETE(ObArenaAllocator, ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA, arena);
+    OB_DELETE(ObArenaAllocator, arena);
     allocator_ = NULL;
   }
   buffer_ = NULL;
 }
 
-
 common::ObIAllocator *ObSchema::get_allocator()
 {
   if (NULL == allocator_) {
     if (!THIS_WORKER.has_req_flag()) {
-      if (NULL == (allocator_ = OB_NEW(ObArenaAllocator, ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA, ObModIds::OB_SCHEMA_OB_SCHEMA_ARENA))) {
+      if (NULL == (allocator_ = OB_NEW(ObArenaAllocator))) {
         LOG_WARN_RET(OB_ALLOCATE_MEMORY_FAILED, "Fail to new allocator.");
       } else {
         is_inner_allocator_ = true;
@@ -1846,7 +1838,6 @@ int ObPartitionSchema::assign_partition_schema(const ObPartitionSchema &src_sche
   return ret;
 }
 
-
 int ObPartitionSchema::try_assign_def_subpart_array(
     const share::schema::ObPartitionSchema &that)
 {
@@ -2618,7 +2609,6 @@ int ObPartitionSchema::get_subpart_info(
   return ret;
 }
 
-
 int ObPartitionSchema::get_partition_index_by_id(
     const int64_t part_id,
     const ObCheckPartitionMode check_partition_mode,
@@ -2980,7 +2970,6 @@ bool ObPartitionOption::operator ==(const ObPartitionOption &expr) const
       && (part_func_expr_ == expr.part_func_expr_);
 }
 
-
 void ObPartitionOption::reset()
 {
   part_func_type_ = PARTITION_FUNC_TYPE_HASH;
@@ -3270,7 +3259,7 @@ int ObBasePartition::set_high_bound_val_with_hex_str(
     const common::ObString &high_bound_val_hex)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator local_allocator("HighBoundV");
+  ObArenaAllocator local_allocator;
   char *serialize_buf = NULL;
   ObIAllocator *allocator = get_allocator();
   int64_t pos = 0;
@@ -3386,7 +3375,7 @@ OB_DEF_SERIALIZE(ObBasePartition)
 OB_DEF_DESERIALIZE(ObBasePartition)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("BasePart");
+  ObArenaAllocator allocator;
   ObRowkey high_bound_val;
   ObRowkey low_bound_val;
   ObString name;
@@ -4271,7 +4260,6 @@ int ObPartitionUtils::get_tablet_and_part_id(
   return ret;
 }
 
-
 int ObPartitionUtils::get_tablet_and_subpart_id(
       const share::schema::ObTableSchema &table_schema,
       const common::ObPartID &part_id,
@@ -5076,7 +5064,6 @@ int ObPartitionUtils::convert_rows_to_sql_literal(
   return ret;
 }
 
-
 int ObPartitionUtils::convert_rowkey_to_sql_literal(
     const ObRowkey &rowkey,
     char *buf,
@@ -5118,7 +5105,6 @@ int ObPartitionUtils::convert_rowkey_to_sql_literal(
   return ret;
 }
 
-
 int ObPartitionUtils::convert_rows_to_hex(
     const common::ObIArray<common::ObNewRow>& rows,
     char *buf,
@@ -5126,7 +5112,7 @@ int ObPartitionUtils::convert_rows_to_hex(
     int64_t &pos)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("ConvertRow");
+  ObArenaAllocator allocator;
   char *serialize_buf = NULL;
   int64_t seri_pos = 0;
   int64_t seri_length = 8;
@@ -5156,7 +5142,7 @@ int ObPartitionUtils::convert_rowkey_to_hex(
     int64_t &pos)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("ConvertRowkey");
+  ObArenaAllocator allocator;
   char *serialize_buf = NULL;
   int64_t seri_pos = 0;
   int64_t seri_length = rowkey.get_serialize_size();
@@ -5343,7 +5329,6 @@ const char *ob_index_status_str(ObIndexStatus status)
   }
   return ret;
 }
-
 
 /*************************For managing Privileges****************************/
 //ObUserId
@@ -5824,8 +5809,6 @@ bool ObUserInfo::role_exists(
   }
   return exists;
 }
-
-
 
 //ObDBPriv
 ObDBPriv& ObDBPriv::operator=(const ObDBPriv &other)
@@ -6680,7 +6663,6 @@ OB_DEF_SERIALIZE(ObOutlineInfo)
   return ret;
 }
 
-
 OB_DEF_DESERIALIZE(ObOutlineInfo)
 {
   int ret = OB_SUCCESS;
@@ -6728,7 +6710,6 @@ OB_DEF_DESERIALIZE(ObOutlineInfo)
   return ret;
 }
 
-
 OB_DEF_SERIALIZE_SIZE(ObOutlineInfo)
 {
   int64_t len = 0;
@@ -6739,7 +6720,6 @@ OB_DEF_SERIALIZE_SIZE(ObOutlineInfo)
   return len;
 }
 
-
 OB_SERIALIZE_MEMBER((ObAlterOutlineInfo, ObOutlineInfo), alter_option_bitset_);
 OB_SERIALIZE_MEMBER(ObCommonSchemaId, schema_id_);
 
@@ -6748,7 +6728,6 @@ ObRecycleObject::ObRecycleObject(ObIAllocator *allocator)
 {
   reset();
 }
-
 
 ObRecycleObject::ObRecycleObject(const ObRecycleObject &src)
   : ObSchema()
@@ -7055,7 +7034,6 @@ const char *ob_object_type_str(const ObObjectType object_type)
 IObErrorInfo::~IObErrorInfo()
 {}
 
-
 uint64_t IObErrorInfo::get_database_id() const
 {
   return OB_INVALID_ID;
@@ -7141,7 +7119,6 @@ int64_t ObSimpleMockFKParentTableSchema::get_convert_size() const
   return convert_size;
 }
 // ObSimpleMockFKParentTableSchema end
-
 
 // ObMockFKParentTableSchema begin
 ObMockFKParentTableSchema::ObMockFKParentTableSchema()
@@ -7409,7 +7386,6 @@ int ObTableLatestSchemaVersion::init(
   return ret;
 }
 
-
 int ObTableLatestSchemaVersion::assign(const ObTableLatestSchemaVersion &other)
 {
   int ret = OB_SUCCESS;
@@ -7441,7 +7417,6 @@ int ObForeignKeyInfo::get_child_column_id(const uint64_t parent_column_id, uint6
   }
   return ret;
 }
-
 
 ObIndexSchemaHashWrapper GetIndexNameKey<ObIndexSchemaHashWrapper, ObIndexNameInfo*>::operator()(
   const ObIndexNameInfo *index_name_info) const

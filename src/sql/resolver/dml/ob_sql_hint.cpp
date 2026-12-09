@@ -251,7 +251,7 @@ int ObQueryHint::init_query_hint(ObIAllocator *allocator,
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(session_info->get_collation_type_of_names(OB_TABLE_NAME_CLASS, cs_type_))) {
   } else if (OB_LIKELY(!qb_name_map_.created()) &&
-             OB_FAIL(qb_name_map_.create(64, ObModIds::OB_SQL_COMPILE))) {
+             OB_FAIL(qb_name_map_.create(64))) {
   } else if (OB_FAIL(reset_duplicate_qb_name())) {
   } else if (OB_FAIL(generate_orig_stmt_qb_name(*allocator, 0))) {
   } else if (OB_FAIL(distribute_hint_to_orig_stmt(stmt))) {
@@ -792,7 +792,6 @@ int ObQueryHint::get_qb_name(int64_t stmt_id, ObString &qb_name) const
   return ret;
 }
 
-
 bool ObQueryHint::is_valid_outline_transform(int64_t trans_list_loc, const ObHint *cur_hint) const
 {
   bool bret = false;
@@ -1024,7 +1023,6 @@ int ObStmtHint::set_hint(int64_t idx, ObHint *hint)
   }
   return ret;
 }
-
 
 int ObStmtHint::set_simple_view_hint(const ObStmtHint *other /* default NULL */ )
 {
@@ -1543,7 +1541,6 @@ const ObWindowDistHint *ObLogPlanHint::get_window_dist() const
       get_normal_hint(T_PQ_DISTRIBUTE_WINDOW));
 }
 
-
 const LogTableHint *ObLogPlanHint::get_log_table_hint(uint64_t table_id) const
 {
   const LogTableHint *log_table_hint = NULL;
@@ -1589,7 +1586,6 @@ int ObLogPlanHint::check_use_das(uint64_t table_id, bool &force_das, bool &force
   }
   return ret;
 }
-
 
 int ObLogPlanHint::check_scan_direction(const ObQueryCtx &ctx,
                                         uint64_t table_id,
@@ -2256,7 +2252,6 @@ int LogTableHint::add_join_filter_hint(const ObDMLStmt &stmt,
   }
   return ret;
 }
-
 
 int LogTableHint::get_index_prefix(const uint64_t index_id, int64_t &index_prefix) const
 {

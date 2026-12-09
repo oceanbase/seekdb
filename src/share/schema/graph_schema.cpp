@@ -148,7 +148,7 @@ int GraphSchema::to_catalog_json(ObSqlString &json) const
   int ret = OB_SUCCESS;
   json.reset();
   // Builders own their binary buffers; copy only the final catalog text out.
-  ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+  ObArenaAllocator allocator;
   JsonContainerBuilder root(true);
   JsonContainerBuilder elements(false);
   JsonContainerBuilder properties(false);
@@ -211,7 +211,7 @@ int GraphSchema::from_catalog_definition(const ObString &definition)
   if (definition.empty()) {
     ret = OB_DESERIALIZE_ERROR;
   } else {
-    ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+    ObArenaAllocator allocator;
     ObIJsonBase *root = nullptr;
     ObIJsonBase *elements = nullptr;
     ObIJsonBase *properties = nullptr;

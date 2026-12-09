@@ -29,7 +29,7 @@ namespace sql
 {
 struct ObLoadDataStat
 {
-  ObLoadDataStat() : allocator_(ObModIds::OB_SQL_LOAD_DATA),
+  ObLoadDataStat() : allocator_(),
                      ref_cnt_(0),
                      job_id_(0),
                      job_type_("normal"),

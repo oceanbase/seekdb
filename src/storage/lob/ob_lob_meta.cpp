@@ -823,7 +823,7 @@ int ObLobMetaWriteIter::close()
     if (OB_NOT_NULL(iter_)) {
       ObLobQueryIter *iter = reinterpret_cast<ObLobQueryIter*>(iter_);
       iter->reset();
-      OB_DELETE(ObLobQueryIter, "unused", iter);
+      OB_DELETE(ObLobQueryIter, iter);
     }
     if (OB_NOT_NULL(data_.ptr())) { // free read_buf
       allocator_->free(data_.ptr());

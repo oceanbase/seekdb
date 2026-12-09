@@ -79,8 +79,7 @@ public:
   ObGlobalMtAlloc()
   {
     int ret = OB_SUCCESS;
-    if (OB_FAIL(allocator_.init(OB_MALLOC_NORMAL_BLOCK_SIZE,
-                                ObNewModIds::OB_MEMSTORE))) {
+    if (OB_FAIL(allocator_.init(OB_MALLOC_NORMAL_BLOCK_SIZE))) {
     }
   }
   ~ObGlobalMtAlloc() {}
@@ -88,7 +87,6 @@ private:
   DISALLOW_COPY_AND_ASSIGN(ObGlobalMtAlloc);
   ObLfFIFOAllocator allocator_;
 };
-
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // Public Functions
@@ -294,9 +292,6 @@ int ObMemtable::safe_to_destroy(bool &is_safe)
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // Public Functions: set/lock
 
-
-
-
 int ObMemtable::multi_set(
     const storage::ObTableIterParam &param,
 	  storage::ObTableAccessContext &context,
@@ -488,7 +483,6 @@ int ObMemtable::lock(
     guard.set_memtable(this);
   }
 
-
   if (OB_FAIL(ret) && (OB_TRY_LOCK_ROW_CONFLICT != ret)) {
     TRANS_LOG(WARN, "lock fail", K(ret), K(row), K(mtk));
   }
@@ -538,8 +532,6 @@ int ObMemtable::lock(
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
-
-
 
 int ObMemtable::get(
     const storage::ObTableIterParam &param,
@@ -934,7 +926,6 @@ int ObMemtable::check_row_locked_on_frozen_stores_(
   const ObTxSEQ reader_seq_no = ctx.mvcc_acc_ctx_.snapshot_.scn_;
   ObMvccRow *value = res.value_;
 
-
   if (OB_ISNULL(value) || !ctx.mvcc_acc_ctx_.is_write() || NULL == memtable_key) {
     TRANS_LOG(WARN, "invalid param", KP(value), K(ctx), KP(memtable_key));
     ret = OB_INVALID_ARGUMENT;
@@ -1161,7 +1152,6 @@ int ObMemtable::check_rows_locked_on_frozen_stores_(
   share::SCN max_trans_version = SCN::min_scn();
   int64_t conflict_idx = -1;
 
-
   if (!ctx.mvcc_acc_ctx_.is_write()) {
     TRANS_LOG(WARN, "invalid param", K(ctx));
     ret = OB_INVALID_ARGUMENT;
@@ -1369,7 +1359,6 @@ int ObMemtable::set_snapshot_version(const SCN snapshot_version)
   }
   return ret;
 }
-
 
 bool ObMemtable::ready_for_flush()
 {
@@ -1814,7 +1803,6 @@ int64_t ObMemtable::try_split_range_for_sample_(const ObStoreRange &input_range,
   return ret;
 }
 
-
 int ObMemtable::check_cleanout(bool &is_all_cleanout,
                                bool &is_all_delay_cleanout,
                                int64_t &count)
@@ -1868,7 +1856,6 @@ int ObMemtable::dump2text(const char *fname)
   return ret;
 }
 
-
 void ObMemtable::set_max_data_schema_version(const int64_t schema_version)
 {
   if (INT64_MAX == schema_version) {
@@ -1916,7 +1903,6 @@ uint32_t ObMemtable::get_freeze_flag()
 {
   return freezer_->get_freeze_flag();
 }
-
 
 int64_t ObMemtable::get_upper_trans_version() const
 {
@@ -2848,9 +2834,6 @@ bool ObMemtableSetArg::is_valid() const
   return new_row_ != nullptr &&
     columns_ != nullptr;
 }
-
-
-
 
 blocksstable::ObDmlFlag ObMemtableSetArg::get_dml_flag() const
 {

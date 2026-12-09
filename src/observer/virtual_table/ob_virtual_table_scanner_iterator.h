@@ -165,7 +165,7 @@ class StatusTableScanner : public ObVirtualTableScannerIterator
 protected:
   using AllStatus = hash::ObHashMap<ObString, ObObj>;
   virtual int fetch_all_status(AllStatus &all_status) = 0;
-  int read_status_row(ObNewRow *&row, const lib::ObLabel &bucket_label);
+  int read_status_row(ObNewRow *&row);
 
 private:
   static constexpr int64_t STATUS_COLUMN_COUNT = 2;

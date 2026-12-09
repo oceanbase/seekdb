@@ -27,7 +27,7 @@ using namespace oceanbase::common;
 
 ObWinbufWholeMsg::ObWinbufWholeMsg()
   : ready_state_(0), is_empty_(true),
-    datum_store_("PXDhWinbuf", &get_workarea_backing_allocator())
+    datum_store_(&get_workarea_backing_allocator())
 {}
 
 int ObWinbufPieceMsgListener::on_message(
@@ -47,7 +47,7 @@ int ObWinbufPieceMsgListener::on_message(
     /*do nothing*/
   } else {
     if (!ctx.whole_msg_.datum_store_.is_inited() && OB_FAIL(ctx.whole_msg_.datum_store_.init(
-        UNLIMITED_MEM, common::ObCtxIds::WORK_AREA, "PXDhWinbuf", false))) {
+        UNLIMITED_MEM, common::ObCtxIds::WORK_AREA, false))) {
     } else if (OB_FAIL(ctx.whole_msg_.datum_store_.add_row(*pkt.datum_row_))) {
     }
   }
@@ -234,8 +234,7 @@ int ObWinbufWholeMsg::assign(const ObWinbufWholeMsg &other)
     datum_store_.reset();
     const int64_t mem_limit = other.datum_store_.get_mem_limit();
     const int64_t ctx_id = other.datum_store_.get_mem_ctx_id();
-    const char *label = other.datum_store_.get_label();
-    if (OB_FAIL(datum_store_.init(mem_limit, ctx_id, label, false))) {
+    if (OB_FAIL(datum_store_.init(mem_limit, ctx_id, false))) {
     } else if (OB_FAIL(datum_store_.append_datum_store(other.datum_store_))) {
     }
   }

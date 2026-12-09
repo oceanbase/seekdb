@@ -49,7 +49,7 @@ public:
 
   typedef uint32_t BitSetWord;
 
-  explicit ObSegmentBitSet(const BlockAllocatorT &alloc = BlockAllocatorT(ObModIds::OB_BIT_SET));
+  explicit ObSegmentBitSet(const BlockAllocatorT &alloc = BlockAllocatorT());
   virtual ~ObSegmentBitSet() {}
 
   ObSegmentBitSet(const ObSegmentBitSet &other);
@@ -448,7 +448,7 @@ public:
 
   typedef uint32_t BitSetWord;
 
-  explicit ObBitSet(const BlockAllocatorT &alloc = BlockAllocatorT(ObModIds::OB_BIT_SET));
+  explicit ObBitSet(const BlockAllocatorT &alloc = BlockAllocatorT());
   virtual ~ObBitSet() {}
 
   ObBitSet(const ObBitSet &other);
@@ -459,7 +459,6 @@ public:
   bool operator==(const ObBitSet &other) const;
   bool equal(const ObBitSet &other) const;
 
-  void set_attr(const lib::ObMemAttr &attr) { bitset_word_array_.set_attr(attr); }
   int prepare_allocate(int64_t bits)
   {
     return bitset_word_array_.prepare_allocate((bits / PER_BITSETWORD_BITS) + 1);
@@ -1055,7 +1054,6 @@ int ObBitSet<N, BlockAllocatorT, auto_free>::find_first(int64_t &find_pos) const
 {
   return find_next(-1, find_pos);
 }
-
 
 }//end of common
 }//end of namespace

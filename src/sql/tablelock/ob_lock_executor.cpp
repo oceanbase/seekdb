@@ -408,7 +408,7 @@ int ObUnLockExecutor::execute(uint8_t owner_type, int64_t owner_id)
   int ret = OB_SUCCESS;
   int64_t release_cnt = 0;
   const data_plane::ObPersistedLockOwner owner(owner_type, owner_id);
-  ObArenaAllocator allocator(ObModIds::OB_SQL_EXPR);
+  ObArenaAllocator allocator;
   SMART_VAR(sql::ObSQLSessionInfo, session) {
     SMART_VAR(sql::ObExecContext, exec_ctx, allocator) {
       ObSqlCtx sql_ctx;

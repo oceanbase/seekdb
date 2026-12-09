@@ -726,7 +726,6 @@ int ObPLResolver::resolve(const peg::Node *parse_tree, ObPLPackageAST &package_a
   return ret;
 }
 
-
 int ObPLResolver::check_declare_order(ObPLStmtType type)
 {
   int ret = OB_SUCCESS;
@@ -909,7 +908,6 @@ int ObPLResolver::resolve_sp_scalar_type(ObIAllocator &allocator,
   LOG_DEBUG("resolve sp scalar type result", K(ret), K(data_type), K(lbt()));
   return ret;
 }
-
 
 int ObPLResolver::fill_record_type(
   ObSchemaGetterGuard &schema_guard, const ObSQLSessionInfo &session_info,
@@ -3922,7 +3920,6 @@ int ObPLResolver::resolve_declare_cursor(const peg::Node *node,
   return ret;
 }
 
-
 int ObPLResolver::resolve_open(
   const peg::Node *parse_tree, ObPLOpenStmt *stmt, ObPLFunctionAST &func)
 {
@@ -4901,7 +4898,6 @@ int ObPLResolver::finish_resolve_expr(ObRawExpr *&expr, PLExprResolveContext &ct
                                               transformed));
   }
 
-
   // Step 10: add expr to ast if needed
   if (OB_SUCC(ret) && need_add) {
     CK (OB_NOT_NULL(ctx.compile_unit_));
@@ -5668,8 +5664,7 @@ int ObPLResolver::resolve_obj_access_node(const peg::Node &node,
     OZ (package_guard->init());
   }
   if (OB_SUCC(ret)) {
-    ObArenaAllocator allocator(ObModIds::OB_MODULE_PAGE_ALLOCATOR,
-                              OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     // fake resolve_ctx, we only use session_info, schema_guard
     ObPLResolveCtx resolve_ctx(
       allocator, session_info, schema_guard, *package_guard, *(GCTX.sql_proxy_), false);
@@ -6173,7 +6168,6 @@ int ObPLResolver::resolve_udf_info(
         ret = OB_ERR_PRIVATE_UDF_USE_IN_SQL;
         LOG_USER_ERROR(OB_ERR_PRIVATE_UDF_USE_IN_SQL, udf_name.length(), udf_name.ptr());
       }
-
 
       OX (package_name = package_name.empty()
           ? current_block_->get_namespace().get_package_name() : package_name);
@@ -7256,7 +7250,6 @@ int ObPLResolver::resolve_routine(ObObjAccessIdent &access_ident,
   return ret;
 }
 
-
 int ObPLResolver::resolve_function(ObObjAccessIdent &access_ident,
                                    ObIArray<ObObjAccessIdx> &access_idxs,
                                    const ObIRoutineInfo *routine_info,
@@ -7430,7 +7423,6 @@ int ObPLResolver::build_access_idx_sys_func(uint64_t parent_id, ObObjAccessIdx &
   return ret;
 }
 
-
 int ObPLResolver::build_collection_index_expr(ObObjAccessIdent &access_ident,
                                               ObObjAccessIdx &access_idx,
                                               const ObPLBlockNS &ns,
@@ -7483,7 +7475,6 @@ int ObPLResolver::build_collection_index_expr(ObObjAccessIdent &access_ident,
   }
   return ret;
 }
-
 
 int ObPLResolver::resolve_composite_access(ObObjAccessIdent &access_ident,
                                            ObIArray<ObObjAccessIdx> &access_idxs,
@@ -7591,7 +7582,6 @@ int ObPLResolver::resolve_sys_func_access(ObObjAccessIdent &access_ident,
   OZ (access_idxs.push_back(access_idx));
   return ret;
 }
-
 
 int ObPLResolver::resolve_access_ident(ObObjAccessIdent &access_ident, // The ident currently being resolved
                                        const ObPLBlockNS &ns,
@@ -9194,7 +9184,6 @@ int ObPLResolveCtx::get_user_type(uint64_t type_id, const ObUserDefinedType *&us
 
   return ret;
 }
-
 
 int ObPLResolver::check_var_type(ObString &name, uint64_t db_id, ObSchemaType &schema_type,
                                  const ObSimpleTableSchemaV2 *&schema)

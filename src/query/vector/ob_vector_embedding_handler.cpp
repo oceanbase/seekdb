@@ -213,7 +213,7 @@ bool ObEmbeddingTaskPhaseManager::is_valid_transition(ObEmbeddingTaskPhase from_
 }
 
 ObEmbeddingTask::ObEmbeddingTask()
-    : local_allocator_("EmbeddingTask", OB_MALLOC_NORMAL_BLOCK_SIZE),
+    : local_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
       allocator_(local_allocator_)
 {}
 

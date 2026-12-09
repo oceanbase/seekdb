@@ -36,7 +36,7 @@ using namespace oceanbase::sql;
 
 ObLobMacroBlockWriter::ObLobMacroBlockWriter()
   : is_inited_(false), lob_column_count_(0),
-    lob_arena_("lob_meta_iter", OB_MALLOC_NORMAL_BLOCK_SIZE),
+    lob_arena_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     meta_write_iter_(&lob_arena_, ObLobMetaUtil::LOB_OPER_PIECE_DATA_SIZE),
     macro_block_writer_(nullptr), total_lob_cell_count_(0), inrow_lob_cell_count_(0)
 {
@@ -198,7 +198,7 @@ int ObLobMacroBlockWriter::prepare_macro_block_writer()
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
   } else if (OB_ISNULL(macro_block_writer_)) {
-    if (OB_ISNULL(macro_block_writer_ = OB_NEW(ObDDLMacroBlockWriter, ObMemAttr("lob_mb_writer")))) {
+    if (OB_ISNULL(macro_block_writer_ = OB_NEW(ObDDLMacroBlockWriter))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     }
   }

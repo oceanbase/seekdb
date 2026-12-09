@@ -79,10 +79,10 @@ GraphExpand::GraphExpand(ObIAllocator &allocator,
     page_size_(page_size),
     memory_limit_(memory_limit),
     source_lookup_batch_(OB_MALLOC_NORMAL_BLOCK_SIZE,
-                         ModulePageAllocator(allocator, "GraphExpand")),
+                         ModulePageAllocator(allocator)),
     source_lookup_results_(OB_MALLOC_NORMAL_BLOCK_SIZE,
-                           ModulePageAllocator(allocator, "GraphExpand")),
-    existing_sources_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphExpand")),
+                           ModulePageAllocator(allocator)),
+    existing_sources_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
     edge_page_(allocator)
 {
 }

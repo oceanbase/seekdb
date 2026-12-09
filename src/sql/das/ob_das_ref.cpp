@@ -113,7 +113,7 @@ int ObDASRef::create_task_map()
   int ret = OB_SUCCESS;
   if (OB_UNLIKELY(task_map_.created())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(task_map_.create(DAS_REF_MAP_BUCKET_SIZE, ObModIds::OB_HASH_BUCKET))) {
+  } else if (OB_FAIL(task_map_.create(DAS_REF_MAP_BUCKET_SIZE))) {
   } else {
     DASTaskIter task_iter(batched_tasks_.get_header_node()->get_next(), batched_tasks_.get_header_node());
     for (; OB_SUCC(ret) && !task_iter.is_end(); ++task_iter) {
@@ -219,7 +219,6 @@ int ObDASRef::execute_all_task()
 
   return ret;
 }
-
 
 int ObDASRef::retry_all_fail_tasks(common::ObIArray<ObIDASTaskOp *> &failed_tasks)
 {
@@ -443,9 +442,13 @@ void ObDASRef::reuse(bool retain_one_page)
     } else {
       reuse_alloc_->reset();
     }
+  } else if (nullptr == reuse_alloc_backing_) {
+    reuse_alloc_ = new(&reuse_alloc_buf_) common::ObArenaAllocator(
+        OB_MALLOC_NORMAL_BLOCK_SIZE);
+    das_alloc_.set_alloc(reuse_alloc_);
   } else {
     reuse_alloc_ = new(&reuse_alloc_buf_) common::ObArenaAllocator(
-        das_alloc_.get_attr(), OB_MALLOC_NORMAL_BLOCK_SIZE, reuse_alloc_backing_);
+        *reuse_alloc_backing_, OB_MALLOC_NORMAL_BLOCK_SIZE);
     das_alloc_.set_alloc(reuse_alloc_);
   }
 }

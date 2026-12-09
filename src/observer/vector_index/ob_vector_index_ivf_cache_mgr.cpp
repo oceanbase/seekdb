@@ -101,14 +101,13 @@ int ObIvfCacheMgr::init(lib::MemoryContext &parent_mem_ctx,
                         int64_t dim, int64_t table_id, uint64_t* all_vsag_use_mem)
 {
   int ret = OB_SUCCESS;
-  ObMemAttr attr("IvfCacheCtx");
   if (!key.is_valid() || dim <= 0 || OB_ISNULL(all_vsag_use_mem)) {
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_ISNULL(mem_ctx_ = OB_NEWx(ObIvfMemContext, &get_self_allocator(), all_vsag_use_mem))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(mem_ctx_->init(parent_mem_ctx, all_vsag_use_mem))) {
     reset();
-  } else if (OB_FAIL(cache_objs_.create(DEFAULT_IVF_CACHE_HASH_SIZE, attr, attr))) {
+  } else if (OB_FAIL(cache_objs_.create(DEFAULT_IVF_CACHE_HASH_SIZE))) {
     reset();
   } else {
     vec_param_ = vec_index_param;

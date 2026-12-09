@@ -262,7 +262,7 @@ public:
   
   // checkpoint interfaces
   int flush(share::SCN &scn);
-  share::SCN get_rec_scn();
+  share::SCN get_rec_scn;
 
   // role change interfaces
   void deactivate() override;
@@ -354,7 +354,7 @@ public:
       vec_idx_mgr_(nullptr),
       task_ctx_(nullptr),
       read_snapshot_(),
-      allocator_(ObMemAttr("VecIdxTask"))
+      allocator_()
   {}
   ~ObVectorIndexTask() {};
   int init(ObPluginVectorIndexLoadScheduler *schedular,
@@ -433,8 +433,8 @@ public:
     processing_first_mem_sync_(true),
     first_mem_sync_map_(),
     second_mem_sync_map_(),
-    first_task_allocator_(ObMemAttr("VecIdxTask")),
-    second_task_allocator_(ObMemAttr("VecIdxTask"))
+    first_task_allocator_(),
+    second_task_allocator_()
   {}
 
   ~ObVectorIndexMemSyncInfo(){}

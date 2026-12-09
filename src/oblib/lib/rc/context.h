@@ -69,7 +69,7 @@ namespace lib
             lib::DynamicInfo(), __VA_ARGS__, &static_info)
 
 using std::nullptr_t;
-using lib::ObMemAttr;
+
 class Flow;
 class __MemoryContext__;
 enum class ContextSource
@@ -203,7 +203,6 @@ class ContextParam
 public:
   ContextParam()
     : properties_(DEFAULT_PROPERTIES),
-      attr_(),
       page_size_(common::OB_MALLOC_NORMAL_BLOCK_SIZE),
       parallel_(1),
       malloc_backing_(nullptr)
@@ -211,22 +210,6 @@ public:
   ContextParam &set_properties(int64_t properties)
   {
     properties_ = properties;
-    return *this;
-  }
-  template<typename ... Args>
-  ContextParam &set_mem_attr(Args && ... args)
-  {
-    attr_ = ObMemAttr(args...);
-    return *this;
-  }
-  ContextParam &set_mem_attr(const ObMemAttr &attr)
-  {
-    attr_ = attr;
-    return *this;
-  }
-  ContextParam &set_label(const ObLabel &label)
-  {
-    attr_.label_ = label;
     return *this;
   }
   ContextParam &set_page_size(int64_t page_size)
@@ -247,7 +230,6 @@ public:
   }
 private:
   int64_t properties_;
-  ObMemAttr attr_;
   int64_t page_size_;
   int parallel_;
   common::ObIAllocator *malloc_backing_;
@@ -334,10 +316,9 @@ public:
   int64_t get_static_id() const { return static_id_; }
   const DynamicInfo &get_dynamic_info() const { return di_; }
   const StaticInfo &get_static_info() const { return *reinterpret_cast<StaticInfo*>(static_id_); }
-  void *allocf(const int64_t size,
-               const ObMemAttr &attr)
+  void *allocf(const int64_t size)
   {
-    return freeable_alloc_->alloc(size, attr);
+    return freeable_alloc_->alloc(size);
   }
   void *allocp(const int64_t size)
   {
@@ -400,7 +381,7 @@ public:
                "static_id", static_id_,
                "static_info", *reinterpret_cast<StaticInfo*>(static_id_),
                "dynamic info", di_,
-               K(properties_), K(attr_));
+               K(properties_));
 private:
   static __MemoryContext__ *node2context(TreeNode *node)
   {
@@ -414,15 +395,17 @@ public:
   {
     tree_node_.init();
     int ret = common::OB_SUCCESS;
-    // Select the allocator for this memory context.
-    ObMemAttr inner_attr = param_.attr_;
-    attr_ = inner_attr;
-    // init allocator
     ret = init_malloc_alloc();
     if (OB_SUCC(ret)) {
       // init arena allocator
-      p_arena_alloc_ = new (&arena_alloc_) common::ObArenaAllocator(
-          attr_, param_.page_size_, param_.malloc_backing_);
+      // A configured backing must see arena pages, not only malloc blocks.
+      // Callers such as nested-loop join charge work-area memory through it.
+      if (nullptr == param_.malloc_backing_) {
+        p_arena_alloc_ = new (&arena_alloc_) common::ObArenaAllocator(param_.page_size_);
+      } else {
+        p_arena_alloc_ = new (&arena_alloc_) common::ObArenaAllocator(
+            *param_.malloc_backing_, param_.page_size_);
+      }
       p_safe_arena_alloc_ = new (&safe_arena_alloc_) common::ObSafeArenaAllocator(arena_alloc_);
       default_allocator_ = (param_.properties_ & RETURN_MALLOC_DEFAULT) ?
       static_cast<ObIAllocator*>(freeable_alloc_) : static_cast<ObIAllocator*>(&arena_alloc_);
@@ -435,7 +418,7 @@ public:
   int init_malloc_alloc()
   {
     p_freeable_malloc_alloc_ = new (&freeable_malloc_alloc_)
-        common::MemoryContextMalloc(attr_, param_.malloc_backing_);
+        common::MemoryContextMalloc(param_.malloc_backing_);
     freeable_alloc_ = p_freeable_malloc_alloc_;
     return common::OB_SUCCESS;
   }
@@ -466,9 +449,7 @@ public:
     int ret = common::OB_SUCCESS;
     __MemoryContext__ *ref_context = nullptr;
 
-    ObMemAttr attr;
-    attr.label_ = "CreateContext";
-    void *ptr = allocf(sizeof(__MemoryContext__), attr);
+    void *ptr = allocf(sizeof(__MemoryContext__));
     if (OB_UNLIKELY(nullptr == ptr)) {
       ret = common::OB_ALLOCATE_MEMORY_FAILED;
     } else {
@@ -565,7 +546,6 @@ public:
   ContextParam param_;
   int64_t properties_;
   int64_t static_id_;
-  common::ObMemAttr attr_;
 
   // Delayed member
   union {
@@ -696,10 +676,9 @@ private:
   bool is_inited_;
 };
 
-inline void *ctxalf(const int64_t size,
-                    const ObMemAttr &attr)
+inline void *ctxalf(const int64_t size)
 {
-  return CURRENT_CONTEXT->allocf(size, attr);
+  return CURRENT_CONTEXT->allocf(size);
 }
 
 inline void *ctxalp(const int64_t size)

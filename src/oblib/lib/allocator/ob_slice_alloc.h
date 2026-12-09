@@ -310,9 +310,9 @@ public:
   } CACHE_ALIGNED;
   ObSliceAlloc(): nway_(0), bsize_(0), isize_(0),
                   slice_limit_(0), blk_alloc_(default_blk_alloc), owner_(NULL) {}
-  ObSliceAlloc(const int size, const ObMemAttr &attr, int block_size=DEFAULT_BLOCK_SIZE,
+  ObSliceAlloc(const int size, int block_size=DEFAULT_BLOCK_SIZE,
       BlockAlloc &blk_alloc = default_blk_alloc, void* owner = NULL)
-    : nway_(1), bsize_(block_size), isize_(size), attr_(attr),
+    : nway_(1), bsize_(block_size), isize_(size), attr_(),
       blk_alloc_(blk_alloc), owner_(owner) {
       slice_limit_ = block_size - (int32_t)sizeof(Block) - (int32_t)sizeof(Block::Item);
       LIB_LOG(INFO, "ObSliceAlloc init finished", K(bsize_), K(isize_), K(slice_limit_), KP(owner_));
@@ -320,9 +320,9 @@ public:
   ~ObSliceAlloc() {
     destroy();
   }
-  int init(const int size, const int block_size, BlockAlloc& block_alloc, const ObMemAttr& attr) {
+  int init(const int size, const int block_size, BlockAlloc& block_alloc) {
     int ret = common::OB_SUCCESS;
-    new(this)ObSliceAlloc(size, attr, block_size, block_alloc, NULL);
+    new(this)ObSliceAlloc(size, block_size, block_alloc, NULL);
     return ret;
   }
   void destroy();
@@ -425,7 +425,7 @@ public:
   {
     ObCStringHelper helper;
     return snprintf(buf, limit, "SliceAlloc: nway=%d bsize/isize=%d/%d limit=%d attr=%s",
-                    nway_, bsize_, isize_, slice_limit_, helper.convert(attr_));
+                    nway_, bsize_, isize_, slice_limit_, helper.convert());
   }
   int32_t get_bsize() { return bsize_; }
   int32_t get_isize() { return isize_; }
@@ -464,7 +464,7 @@ private:
     Block *ret_blk = get_from_blist();
     if (NULL == ret_blk) {
       void *ptr = NULL;
-      if (NULL != (ptr = blk_alloc_.alloc_block(bsize_, attr_))) {
+      if (NULL != (ptr = blk_alloc_.alloc_block(bsize_))) {
         ret_blk = new(ptr)Block(bsize_, isize_, this, owner_);
       }
     }
@@ -482,7 +482,6 @@ protected:
   int32_t bsize_;
   int32_t isize_;
   int32_t slice_limit_;
-  ObMemAttr attr_;
   Sync reclaim_sync_ CACHE_ALIGNED;
   BlockList blk_list_ CACHE_ALIGNED;
   Arena arena_[MAX_ARENA_NUM];
@@ -498,7 +497,7 @@ public:
   // use this function after initiating slice allocator
   void enable_leak_debug()
   {
-    new (this) ObSliceAlloc(isize_ + 128, attr_, bsize_, blk_alloc_, NULL);
+    new (this) ObSliceAlloc(isize_ + 128, bsize_, blk_alloc_, NULL);
     is_leak_debug_ = true;
     LIB_LOG(INFO, "leak debug mode! allocate extra 128 bytes memory for lbt record", K(is_leak_debug_));
   }

@@ -93,8 +93,7 @@ template<typename T>
 class FixedTinyAllocator
 {
 public:
-  FixedTinyAllocator() = delete;
-  FixedTinyAllocator(const ObMemAttr& attr) : attr_(attr), last_wash_time_us_(ObTimeUtility::current_time_us()) {}
+  FixedTinyAllocator() : last_wash_time_us_(ObTimeUtility::current_time_us()) {}
   ~FixedTinyAllocator();
   DISABLE_COPY_ASSIGN(FixedTinyAllocator);
   int alloc(SList<T>& list, int64_t num);
@@ -150,7 +149,6 @@ private:
 
   int prepare_block();
 
-  const ObMemAttr& attr_;
   // wash() may move using_blocks to recycling_blocks and reorder recycling_blocks
   // tranverse() need to tranverse all recycling_blocks and using_blocks
   // this lock is used to make sure reclaim() and wash() are not running at the same time
@@ -201,8 +199,6 @@ private:
   DISABLE_COPY_ASSIGN(HazardDomain);
 
   // used to allocate bit_set and hazard pointer
-  ObMemAttr bit_set_attr_;
-  ObMemAttr hazptr_attr_;
   FixedTinyAllocator<HazardPointer> hazptr_allocator_;
   ObBitSet<> bit_set_;
   lib::ObMutex bit_set_mu_;
@@ -353,9 +349,9 @@ int FixedTinyAllocator<T>::prepare_block()
   Block *new_block = nullptr;
   SList<T> list;
 
-  if (OB_ISNULL(new_block = (Block*)ob_malloc(OB_MALLOC_NORMAL_BLOCK_SIZE, attr_))) {
+  if (OB_ISNULL(new_block = (Block*)ob_malloc(OB_MALLOC_NORMAL_BLOCK_SIZE))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
-    COMMON_LOG(WARN, "failed to allocate new block", K(ret), K(attr_));
+    COMMON_LOG(WARN, "failed to allocate new block", K(ret));
   } else {
     // COMMON_LOG(INFO, "new block", KP(new_block), K(ret), K(attr_));
     new (new_block) Block();

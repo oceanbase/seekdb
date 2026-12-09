@@ -141,7 +141,7 @@ int ObVecAsyncTaskScheduler::init(ObMySQLProxy &sql_proxy)
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
   } else if (OB_FAIL(timer_.init(
-      "VecIdxManager", common::ObMemAttr("VecIdxManager")))) {
+      "VecIdxManager"))) {
   } else if (OB_FAIL(vec_history_task_.init(sql_proxy))) {
   } else {
     is_inited_ = true;
@@ -329,7 +329,7 @@ int ObVecTaskManager::create_task()
   uint64_t trace_base_num = 0;
   ObSEArray<ObTabletID, 1> tablet_ids;
   ObArray<ObVecIndexAsyncTaskCtx*> task_ctx_array;
-  ObArenaAllocator allocator("VecTaskCtx", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   if (OB_FAIL(ObDDLUtil::get_tablets(*GCTX.schema_service_, index_table_id_, tablet_ids))) {
   } else {
     for (int i = 0; i < tablet_ids.count() && OB_SUCC(ret); i++) {

@@ -175,7 +175,7 @@ public:
     // this point. Do not evaluate their referring expressions or recursive
     // child parameters: only read the already-bound scalar values.
     ObArray<ObObj> parameters(OB_MALLOC_NORMAL_BLOCK_SIZE,
-        ModulePageAllocator(binding_store_.get_work_area_allocator(), "GraphAdjCache"));
+        ModulePageAllocator(binding_store_.get_work_area_allocator()));
     for (int64_t i = 0; OB_SUCC(ret) && i < spec.get_adjacency_parameters().count(); ++i) {
       ObExpr *expr = spec.get_adjacency_parameters().at(i);
       ObDatum *datum = nullptr;

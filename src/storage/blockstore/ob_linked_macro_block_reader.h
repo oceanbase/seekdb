@@ -76,7 +76,7 @@ public:
   ObLinkedMacroBlockItemReader(const ObLinkedMacroBlockItemReader &) = delete;
   ObLinkedMacroBlockItemReader &operator=(const ObLinkedMacroBlockItemReader &) = delete;
 
-  int init(storage_io::BlockOwner &blocks, const blocksstable::MacroBlockId &entry_block, const ObMemAttr &mem_attr);
+  int init(storage_io::BlockOwner &blocks, const blocksstable::MacroBlockId &entry_block);
   int get_next_item(char *&item_buf, int64_t &item_buf_len, ObMetaDiskAddr &addr);
   void reset();
   common::ObIArray<blocksstable::MacroBlockId> &get_meta_block_list();

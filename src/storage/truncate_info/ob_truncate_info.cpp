@@ -216,7 +216,7 @@ int64_t ObStorageListRowValues::get_serialize_size() const
 int ObStorageListRowValues::deserialize(ObIAllocator &allocator, const char *buf, const int64_t data_len, int64_t &pos)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_allocator("ListRowVal");
+  ObArenaAllocator tmp_allocator;
   ObObj *obj_array = NULL;
   void *tmp_buf = NULL;
   const int obj_capacity = 1024;

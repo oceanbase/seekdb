@@ -475,15 +475,14 @@ LST_DO(DEF_FREE_ROUTE_DECODE, (;), static, dynamic, parts, extra);
 
 // Is used to store and travserse all TxScheduler's Stat information;
 typedef common::ObSimpleIterator<ObTxSchedulerStat,
-        ObModIds::OB_TRANS_VIRTUAL_TABLE_TRANS_STAT, 16> ObTxSchedulerStatIterator;
-
+        16> ObTxSchedulerStatIterator;
 
 class ObTxDescMgr final
 {
 public:
   ObTxDescMgr(ObTransService &txs): inited_(false), stoped_(true), tx_id_allocator_(), txs_(txs) {}
  ~ObTxDescMgr() { inited_ = false; stoped_ = true; }
-  int init(std::function<int(ObTransID&)> tx_id_allocator, const lib::ObMemAttr &mem_attr);
+  int init(std::function<int(ObTransID&)> tx_id_allocator);
   int start();
   int stop();
   int wait();
@@ -511,19 +510,19 @@ public:
    ObTxDesc* alloc_value()
    {
      ATOMIC_INC(&alloc_cnt_);
-     ObTxDesc *it = SERVER_NEW(ObTxDesc, "ObTxDesc");
+     ObTxDesc *it = SERVER_NEW(ObTxDesc);
       return it;
     }
     void free_value(ObTxDesc *v)
     {
       if (NULL != v) {
         ATOMIC_DEC(&alloc_cnt_);
-        SERVER_DELETE(ObTxDesc, "ObTxDesc", v);
+        SERVER_DELETE(ObTxDesc,v);
       }
     }
     static void force_free(ObTxDesc *v)
     {
-      SERVER_DELETE(ObTxDesc, "ObTxDesc", v);
+      SERVER_DELETE(ObTxDesc, v);
     }
     int64_t get_alloc_cnt() const { return ATOMIC_LOAD(&alloc_cnt_); }
     private:

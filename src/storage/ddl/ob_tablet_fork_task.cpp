@@ -62,7 +62,7 @@ ObForkSnapshotRowScan::ObForkSnapshotRowScan()
     access_ctx_(), 
     rowkey_read_info_(nullptr), 
     access_param_(), 
-    allocator_("ForkSnapScan"),
+    allocator_(),
     fork_snapshot_version_(0)
 {}
 
@@ -348,8 +348,8 @@ int ObTabletForkParam::init(const ObTabletForkParam &param)
 }
 
 ObTabletForkCtx::ObTabletForkCtx()
-  : range_allocator_("ForkRangeCtx", OB_MALLOC_NORMAL_BLOCK_SIZE),
-    allocator_("ForkCtx", OB_MALLOC_NORMAL_BLOCK_SIZE),
+  : range_allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
+    allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
     allocator_lock_(),
     is_inited_(false),
     complement_data_ret_(OB_SUCCESS),
@@ -463,7 +463,7 @@ int ObTabletForkCtx::prepare_index_builder(const ObTabletForkParam &param)
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_UNLIKELY(index_builder_map_.created())) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(index_builder_map_.create(8, "ForkSstIdxMap"))) {
+  } else if (OB_FAIL(index_builder_map_.create(8))) {
   } else {
     if (OB_UNLIKELY(!table_store_iterator_.is_valid())) {
       ret = OB_ERR_UNEXPECTED;
@@ -749,13 +749,13 @@ int ObTabletForkPrepareTask::process()
   return ret;
 }
 
-ObTabletForkSSTableTask::ObTabletForkSSTableTask(ObITaskType type, const lib::ObLabel &label)
+ObTabletForkSSTableTask::ObTabletForkSSTableTask(ObITaskType type)
   : ObITask(type),
     is_inited_(false),
     param_(nullptr),
     context_(nullptr),
     sstable_(nullptr),
-    allocator_(label, OB_MALLOC_NORMAL_BLOCK_SIZE)
+    allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE)
 {
 }
 
@@ -784,7 +784,7 @@ int ObTabletForkSSTableTask::init(
 }
 
 ObTabletForkReuseTask::ObTabletForkReuseTask()
-  : ObTabletForkSSTableTask(TASK_TYPE_DDL_FORK_REUSE, "ForkReuseTask")
+  : ObTabletForkSSTableTask(TASK_TYPE_DDL_FORK_REUSE)
 {
 }
 int ObTabletForkReuseTask::process()
@@ -841,7 +841,7 @@ int ObTabletForkReuseTask::process_reuse_sstable()
 }
 
 ObTabletForkRewriteTask::ObTabletForkRewriteTask()
-  : ObTabletForkSSTableTask(TASK_TYPE_DDL_FORK_REWRITE, "ForkRewriteTask")
+  : ObTabletForkSSTableTask(TASK_TYPE_DDL_FORK_REWRITE)
 {
 }
 int ObTabletForkRewriteTask::process()
@@ -1190,7 +1190,7 @@ int ObTabletForkMergeTask::update_table_store_with_batch_tables(
   ObBatchUpdateTableStoreParam param;
   param.reset();
   ObSEArray<ObITable *, MAX_SSTABLE_CNT_IN_STORAGE> batch_tables;
-  ObArenaAllocator source_schema_allocator("ForkSrcSchema");
+  ObArenaAllocator source_schema_allocator;
   ObStorageSchema *source_storage_schema = nullptr;
 
   if (OB_FAIL(ret)) {

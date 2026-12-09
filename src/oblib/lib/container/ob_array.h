@@ -68,9 +68,8 @@ class ObSEArrayIterator;
 class ObNullAllocator: public ObIAllocator
 {
 public:
-  ObNullAllocator(const lib::ObLabel &label = ObModIds::OB_MOD_DO_NOT_USE_ME)
+  ObNullAllocator()
   {
-    UNUSED(label);
   }
   ObNullAllocator(ObIAllocator &allocator)
   {
@@ -81,9 +80,9 @@ public:
     UNUSEDx(sz);
     return nullptr;
   }
-  virtual void *alloc(const int64_t sz, const ObMemAttr &attr) override
+  virtual void *alloc(const int64_t sz) override
   {
-    UNUSEDx(sz, attr);
+    UNUSEDx(sz);
     return nullptr;
   }
 
@@ -99,7 +98,7 @@ static inline void init_block_allocator(lib::MemoryContext &mem_context, BlockAl
 }
 static inline void init_block_allocator(lib::MemoryContext &mem_context, ModulePageAllocator &block_allocator)
 {
-  block_allocator = ModulePageAllocator(mem_context->get_allocator(), block_allocator.get_label());
+  block_allocator = ModulePageAllocator(mem_context->get_allocator());
 }
 static inline void init_block_allocator(lib::MemoryContext &mem_context, ObIAllocator &block_allocator)
 {
@@ -108,7 +107,6 @@ static inline void init_block_allocator(lib::MemoryContext &mem_context, ObIAllo
   UNUSED(mem_context);
   UNUSED(block_allocator);
 }
-
 
 // strategy class to dispatch to different implementations which is dependent on whether T is a POD type
 template <typename T, bool is_pod_type>
@@ -295,15 +293,11 @@ public:
                                    BlockAllocatorT,
                                    auto_free> const_iterator;
   explicit ObSEArrayImpl(int64_t block_size = OB_MALLOC_NORMAL_BLOCK_SIZE,
-            const BlockAllocatorT &alloc = BlockAllocatorT(ObModIds::OB_SE_ARRAY));
-  ObSEArrayImpl(const lib::ObLabel &label, int64_t block_size);
+            const BlockAllocatorT &alloc = BlockAllocatorT());
   virtual ~ObSEArrayImpl();
 
   // deep copy
   explicit ObSEArrayImpl(const ObSEArrayImpl &other);
-  inline void set_attr(const lib::ObMemAttr &attr) { block_allocator_.set_attr(attr); }
-  inline void set_label(const lib::ObLabel &label) { block_allocator_.set_label(label); }
-  
   inline void set_block_size(const int64_t block_size) { block_size_ = block_size; }
   inline int64_t get_block_size() const { return block_size_; }
   inline void set_block_allocator(const BlockAllocatorT &alloc) { block_allocator_ = alloc; }
@@ -571,21 +565,6 @@ ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObSEArrayImpl(
       capacity_(LOCAL_ARRAY_SIZE),
       max_print_count_(DEFAULT_MAX_PRINT_COUNT),
       block_allocator_(alloc),
-      has_alloc_(false),
-      mem_context_(nullptr)
-{
-  STATIC_ASSERT(LOCAL_ARRAY_SIZE >= 0, "se local array size invalid");
-  block_size_ = std::max(static_cast<int64_t>(sizeof(T)), block_size);
-}
-
-template<typename T, int64_t LOCAL_ARRAY_SIZE, typename BlockAllocatorT, bool auto_free>
-ObSEArrayImpl<T, LOCAL_ARRAY_SIZE, BlockAllocatorT, auto_free>::ObSEArrayImpl(
-    const lib::ObLabel &label, int64_t block_size)
-    : ObIArray<T>(reinterpret_cast<T *>(local_data_buf_), 0),
-      block_size_(block_size),
-      capacity_(LOCAL_ARRAY_SIZE),
-      max_print_count_(DEFAULT_MAX_PRINT_COUNT),
-      block_allocator_(label),
       has_alloc_(false),
       mem_context_(nullptr)
 {

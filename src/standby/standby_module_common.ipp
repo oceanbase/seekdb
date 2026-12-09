@@ -37,10 +37,10 @@ int StandbyModule::init(const StandbyConfig &config, IStandbyHost &host)
   int ret = OB_SUCCESS;
   if (nullptr != impl_) {
     ret = OB_INIT_TWICE;
-  } else if (OB_ISNULL(impl_ = OB_NEW(Impl, "StandbyModule"))) {
+  } else if (OB_ISNULL(impl_ = OB_NEW(Impl))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(impl_->init(config, host))) {
-    OB_DELETE(Impl, "StandbyModule", impl_);
+    OB_DELETE(Impl, impl_);
     impl_ = nullptr;
   }
   return ret;
@@ -50,7 +50,7 @@ void StandbyModule::destroy()
 {
   if (nullptr != impl_) {
     impl_->destroy();
-    OB_DELETE(Impl, "StandbyModule", impl_);
+    OB_DELETE(Impl, impl_);
     impl_ = nullptr;
   }
 }

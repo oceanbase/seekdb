@@ -49,7 +49,6 @@ int ObAsyncTaskQueue::init(const int64_t thread_cnt, const int64_t queue_size, c
   } else if (OB_FAIL(queue_.init(queue_size))) {
   } else if (OB_FAIL(create(thread_cnt, thread_name))) {
   } else {
-    allocator_.set_attr(ObMemAttr("AsyncTaskQueue"));
     is_inited_ = true;
   }
   return ret;

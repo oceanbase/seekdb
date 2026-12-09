@@ -198,8 +198,7 @@ public:
   virtual ~ObRARowStore() { reset(); }
 
   int init(int64_t mem_limit,
-      int64_t mem_ctx_id = common::ObCtxIds::DEFAULT_CTX_ID,
-      const char *label = common::ObModIds::OB_SQL_ROW_STORE);
+      int64_t mem_ctx_id = common::ObCtxIds::DEFAULT_CTX_ID);
 
   void reset();
   // Keeping one memory block, reader must call reuse() too.
@@ -230,7 +229,7 @@ public:
   inline int64_t get_mem_hold() const { return mem_hold_; }
   inline int64_t get_file_size() const { return file_size_; }
 
-  TO_STRING_KV(K_(label), K_(ctx_id),  K_(mem_limit),
+  TO_STRING_KV(K_(ctx_id),  K_(mem_limit),
       K_(save_row_cnt), K_(row_cnt), K_(fd), K_(file_size));
 
 private:
@@ -261,10 +260,8 @@ private:
 
 private:
   bool inited_;
-  const char *label_;
   int64_t ctx_id_;
   int64_t mem_limit_;
-
 
   BlockBuf blkbuf_;
   IndexBlock *idx_blk_;
@@ -297,7 +294,6 @@ inline bool ObRARowStore::IndexBlock::row_in_pos(const int64_t row_id, const int
   return ObChunkStoreUtil::block_index_matches(row_id, pos, cnt_,
       [this](const int64_t index) { return block_indexes_[index].row_id_; });
 }
-
 
 } // end namespace sql
 } // end namespace oceanbase

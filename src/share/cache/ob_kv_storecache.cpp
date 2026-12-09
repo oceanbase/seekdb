@@ -65,7 +65,7 @@ void ObKVCacheHandle::reset()
  * ----------------------------------------ObKVCacheMapIterator---------------------------------------------------------
  */
 ObKVCacheIterator::ObKVCacheIterator()
-    : cache_id_(-1), map_(NULL), pos_(0), allocator_(ObModIds::OB_KVSTORE_CACHE_ITERATOR, OB_MALLOC_NORMAL_BLOCK_SIZE),
+    : cache_id_(-1), map_(NULL), pos_(0), allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE),
       handle_list_(allocator_), is_inited_(false)
 {
 }
@@ -91,8 +91,6 @@ int ObKVCacheIterator::init(const int64_t cache_id, ObKVCacheMap * const map)
   }
   return ret;
 }
-
-
 
 /*
  * -------------------------------------------------------ObKVGlobalCache---------------------------------------------------------------
@@ -209,8 +207,8 @@ int ObKVGlobalCache::init(
   } else if (OB_FAIL(store_.init(max_cache_size, block_size, cache_memory_limit))) {
   } else if (OB_FAIL(map_.init(hash::cal_next_prime(bucket_num), &store_, &insts_))) {
   } else if (OB_FAIL(insts_.init(MAX_CACHE_NUM, configs_, map_.get_node_allocator()))) {
-  } else if (OB_FAIL(wash_timer_.init("KVCacheWash", ObMemAttr("KVCacheWash")))) {
-  } else if (OB_FAIL(replace_timer_.init("KVCacheRep", ObMemAttr("KVCacheRep")))) {
+  } else if (OB_FAIL(wash_timer_.init("KVCacheWash"))) {
+  } else if (OB_FAIL(replace_timer_.init("KVCacheRep"))) {
   } else if (FALSE_IT(cache_wash_interval_ = cache_wash_interval)) {
   } else if (OB_FAIL(reload_config(runtime_options))) {
   } else {
@@ -663,7 +661,6 @@ int ObKVGlobalCache::get_memblock_info(ObIArray<ObKVCacheStoreMemblockInfo> &mem
   }
   return ret;
 }
-
 
 int ObKVGlobalCache::get_cache_id(const char *cache_name, int64_t &cache_id)
 {

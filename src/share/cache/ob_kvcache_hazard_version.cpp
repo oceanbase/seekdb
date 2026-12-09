@@ -17,7 +17,6 @@
 #include "ob_kvcache_hazard_version.h"
 #include <inttypes.h>
 
-
 namespace oceanbase{
 namespace common{
 
@@ -131,7 +130,7 @@ ObKVCacheHazardStation::ObKVCacheHazardStation()
       waiting_node_threshold_(0),
       hazard_slots_(nullptr),
       slot_num_(0),
-      slot_allocator_("KVCACHE_HAZARD", OB_MALLOC_MIDDLE_BLOCK_SIZE),
+      slot_allocator_(OB_MALLOC_MIDDLE_BLOCK_SIZE),
       inited_(false)
 {
 }
@@ -292,7 +291,6 @@ int ObKVCacheHazardStation::print_current_status() const
     COMMON_LOG(WARN, "This hazard station is not inited", K(ret), K(inited_));
   } else {
     lib::ContextParam param;
-    param.set_mem_attr(ObModIds::OB_TEMP_VARIABLES);
     CREATE_WITH_TEMP_CONTEXT(param) {
       int64_t ctxpos = 0;
       int64_t total_nodes_num = 0;
@@ -336,7 +334,6 @@ uint64_t ObKVCacheHazardStation::get_min_version() const
   return min_version;
 }
 
-
 /*
  * -----------------------------------------------------------ObKVCacheHazardGuard-----------------------------------------------------------
  */
@@ -357,7 +354,6 @@ ObKVCacheHazardGuard::~ObKVCacheHazardGuard()
     global_hazard_station_.release(slot_id_);
   }
 }
-
 
 }  // end namespace common
 }  // end namespace oceanbase

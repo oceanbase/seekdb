@@ -212,7 +212,7 @@ private:
   bool need_prepare_sort_merge_info_;
   struct SortMergeState
   {
-    common::ObArenaAllocator allocator_{common::ObMemAttr("ScanDASCtx")};
+    common::ObArenaAllocator allocator_{};
     common::ObSEArray<MergeState, 8> states_;
     common::ObSEArray<MergeStoreRows, 8> rows_;
   };

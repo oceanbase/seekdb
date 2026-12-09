@@ -116,8 +116,8 @@ public:
   ObLineSegments() {}
   ObLineSegments(ModulePageAllocator& page_allocator, ObCachePointModuleArena& point_mode_arena) :
   segs_arena_(DEFAULT_PAGE_SIZE_GEO, page_allocator),
-  verts_(&point_mode_arena, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR),
-  segs_(&segs_arena_, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR) {}
+  verts_(&point_mode_arena),
+  segs_(&segs_arena_) {}
   ~ObLineSegments() {}
   ObCacheSegmentModuleArena segs_arena_;
   ObVertexes verts_;
@@ -416,8 +416,7 @@ class ObGeoBoostAllocGuard
 public:
   ObGeoBoostAllocGuard()
   : mem_context_(nullptr),
-    inited_(false),
-    malloc_guard_(lib::ObMemAttr("GISModule"))
+    inited_(false)
     {}
   ~ObGeoBoostAllocGuard();
   int init();
@@ -427,10 +426,7 @@ private:
   static const int64_t CONTEXT_MEMORY_LIMIT = 512 << 10;
   lib::MemoryContext mem_context_;
   bool inited_;
-  lib::ObMallocHookAttrGuard malloc_guard_;
-  
 };
-
 
 class ObGeoMVTUtil
 {
@@ -1094,7 +1090,6 @@ int ObGeoTypeUtil::is_polygon_valid_simple(const ObGeometry *geo, bool &res)
   }
   return ret;
 }
-
 
 } // namespace common
 } // namespace oceanbase

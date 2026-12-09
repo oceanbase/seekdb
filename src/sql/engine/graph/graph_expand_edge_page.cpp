@@ -25,11 +25,11 @@ namespace sql
 {
 GraphExpandEdgePage::GraphExpandEdgePage(ObIAllocator &allocator)
     : identity_allocator_(allocator),
-      edge_page_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphExpand")),
-      target_identities_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphExpand")),
-      existing_targets_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphExpand")),
+      edge_page_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
+      target_identities_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
+      existing_targets_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
       target_index_(allocator), validation_index_(allocator),
-      target_status_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphExpand"))
+      target_status_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator))
 {}
 
 void GraphExpandEdgePage::reuse()

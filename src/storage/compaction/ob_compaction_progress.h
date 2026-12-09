@@ -92,7 +92,6 @@ public:
   ObCompactionProgressMgr()
    : ObInfoRingArray(allocator_)
   {
-    allocator_.set_attr(lib::ObMemAttr("CompProgMgr"));
   }
   ~ObCompactionProgressMgr() {}
   static int server_module_init(ObCompactionProgressMgr* &progress_mgr);
@@ -197,7 +196,7 @@ class ObTabletCompactionProgressIterator
 {
 public:
   ObTabletCompactionProgressIterator()
-   : allocator_("PartProgress"),
+   : allocator_(),
      progress_array_(),
      cur_idx_(0),
      is_opened_(false)

@@ -280,7 +280,7 @@ ObMvccTransNode *ObMemtableRowCompactor::construct_compact_node_(const SCN snaps
         } else {
           ret = OB_ITER_END;
         }
-      } else if (OB_ISNULL(datum_row = SERVER_NEW(ObDatumRow, "mt_row_compact"))) {
+      } else if (OB_ISNULL(datum_row = SERVER_NEW(ObDatumRow))) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
         TRANS_LOG(WARN, "allocate memory for datum row failed", KR(ret), KP(this));
       } else if (OB_FAIL(row_reader.read_row(mtd->buf_, mtd->buf_len_, nullptr, *datum_row))) {
@@ -306,7 +306,7 @@ ObMvccTransNode *ObMemtableRowCompactor::construct_compact_node_(const SCN snaps
         }
       }
 
-      SERVER_DELETE(ObDatumRow, "mt_row_compact", datum_row);
+      SERVER_DELETE(ObDatumRow, datum_row);
     }
   }
   ret = (OB_ITER_END == ret) ? OB_SUCCESS : ret;

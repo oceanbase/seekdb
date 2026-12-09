@@ -128,9 +128,7 @@ void ObSMConnectionCallback::destroy(ObSMConnection& conn)
       ctx.has_inc_active_num_ = conn.has_inc_active_num_;
 
       //free session in task
-      ObSrvTask *task = OB_NEW(ObDisconnectTask,
-                                ObModIds::OB_SQL_REQUEST,
-                                ctx);
+      ObSrvTask *task = OB_NEW(ObDisconnectTask, ctx);
       if (OB_UNLIKELY(NULL == task)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else if (OB_UNLIKELY(NULL == conn.runtime_)) {

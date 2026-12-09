@@ -43,9 +43,7 @@ namespace omt
 int create_worker(ObThWorker* &worker, ObServerRuntime *runtime)
 {
   int ret = OB_SUCCESS;
-  if (OB_ISNULL(worker = OB_NEW(ObThWorker,
-                                       ObMemAttr("OMT_Worker",
-                                       ObCtxIds::DEFAULT_CTX_ID, OB_NORMAL_ALLOC)))) {
+  if (OB_ISNULL(worker = OB_NEW(ObThWorker))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     LOG_ERROR("create worker fail", K(ret), K(runtime->id()));
   } else if (OB_FAIL(worker->init())) {
@@ -129,7 +127,6 @@ void ObThWorker::resume()
   pause_flag_ = false;
   run_cond_.signal();
 }
-
 
 thread_local bool ObThWorker::thread_name_set_ = false;
 
@@ -225,7 +222,7 @@ void ObThWorker::worker(int64_t &tid, int64_t &req_recv_timestamp, int32_t &work
       set_th_worker_thread_name();
       lib::ContextTLOptGuard guard(true);
       lib::ContextParam param;
-      param.set_mem_attr(ObModIds::OB_SQL_EXECUTOR, ObCtxIds::DEFAULT_CTX_ID)
+      param
         .set_page_size(OB_MALLOC_REQ_NORMAL_BLOCK_SIZE)
         .set_properties(lib::USE_TL_PAGE_OPTIONAL);
       CREATE_WITH_TEMP_CONTEXT(param) {

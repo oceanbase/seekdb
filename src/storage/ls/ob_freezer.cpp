@@ -422,7 +422,7 @@ int ObFreezer::init(ObLS *ls)
   if (OB_ISNULL(ls)) {
     ret = OB_INVALID_ARGUMENT;
     TRANS_LOG(WARN, "[Freezer] invalid argument", K(ret));
-  } else if (OB_FAIL(async_freeze_tablets_.create(1024, "AsyncFreezeTabletID", "AsyncFreezeTabletID"))) {
+  } else if (OB_FAIL(async_freeze_tablets_.create(1024))) {
   } else {
     freeze_flag_ = 0;
     freeze_snapshot_version_.reset();

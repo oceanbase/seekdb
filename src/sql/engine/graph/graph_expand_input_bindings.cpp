@@ -33,11 +33,11 @@ GraphExpandInputBindings::GraphExpandInputBindings(
     ObIAllocator &allocator, IGraphExpandAccess &access, int64_t memory_limit)
     : access_(access), memory_limit_(memory_limit), identity_allocator_(allocator),
       source_input_index_(allocator),
-      inputs_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphExpand")),
-      input_key_slots_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphExpand")),
-      source_identities_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphExpand")),
-      source_input_groups_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphExpand")),
-      next_input_indices_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphExpand"))
+      inputs_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
+      input_key_slots_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
+      source_identities_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
+      source_input_groups_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
+      next_input_indices_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator))
 {}
 
 int GraphExpandInputBindings::init(const ObIArray<GraphExpandInput> &inputs)

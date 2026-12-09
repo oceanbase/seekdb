@@ -278,10 +278,9 @@ int double_expand_storage(T *&oldp, const int64_t old_size,
 
 template <typename T>
 int double_expand_storage(T *&oldp, const int64_t old_size,
-                          const int64_t limit_size, int64_t &new_size, const lib::ObLabel &label)
+                          const int64_t limit_size, int64_t &new_size)
 {
   ObMalloc allocator;
-  allocator.set_label(label);
   return double_expand_storage(oldp, old_size, limit_size, new_size, allocator);
 }
 
@@ -1355,6 +1354,5 @@ int get_cpu_model(char *buf, int64_t buf_size);
 
 } // end namespace common
 } // end namespace oceanbase
-
 
 #endif //OCEANBASE_COMMON_UTILITY_H_

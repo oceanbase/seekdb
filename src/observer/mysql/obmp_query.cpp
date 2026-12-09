@@ -49,11 +49,9 @@ ObMPQuery::ObMPQuery(const oceanbase::share::ObGlobalContext &gctx)
   ctx_.exec_type_ = MpQuery;
 }
 
-
 ObMPQuery::~ObMPQuery()
 {
 }
-
 
 int ObMPQuery::process()
 {
@@ -459,7 +457,7 @@ OB_NOINLINE int ObMPQuery::process_with_tmp_context(ObSQLSessionInfo &session,
   //create a temporary memory context to process retry or the rest sql of multi-query,
   //avoid memory dynamic leaks caused by query retry or too many multi-query items
   lib::ContextParam param;
-  param.set_mem_attr(ObModIds::OB_SQL_EXECUTOR, ObCtxIds::DEFAULT_CTX_ID)
+  param
     .set_properties(lib::USE_TL_PAGE_OPTIONAL)
     .set_page_size(OB_MALLOC_REQ_NORMAL_BLOCK_SIZE);
   CREATE_WITH_TEMP_CONTEXT(param) {

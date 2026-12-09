@@ -40,17 +40,11 @@ namespace observer
 struct ObHighPrioMemAllocator
 {
 public:
-  explicit ObHighPrioMemAllocator(const char *label = common::ObModIds::OB_PARTITION_TABLE_TASK)
-  {
-    attr_.label_ = label;
-  }
+  ObHighPrioMemAllocator() {}
 
   void *alloc(const int64_t sz);
   void free(void *p);
-  void set_label(const char *label) { attr_.label_ = label; }
-  void set_attr(const common::ObMemAttr &attr) { attr_ = attr; }
 private:
-  common::ObMemAttr attr_;
 };
 template<typename T>
 struct CompareT
@@ -216,7 +210,6 @@ int ObUniqTaskQueue<Task, Process>::init_only(Process *updater, const int64_t th
                                               const int64_t queue_size, const char *thread_name/*OB_SERVER_RUNTIME_ID*/)
 {
   int ret = common::OB_SUCCESS;
-  ObMemAttr attr(common::ObModIds::OB_PARTITION_TABLE_TASK);
   const int64_t group_count = 128;
   if (inited_) {
     ret = common::OB_INIT_TWICE;
@@ -225,11 +218,9 @@ int ObUniqTaskQueue<Task, Process>::init_only(Process *updater, const int64_t th
     ret = common::OB_INVALID_ARGUMENT;
     SERVER_LOG(WARN, "invalid argument", K(thread_num), K(queue_size), K(updater));
   } else if (OB_FAIL(cond_.init(common::ObWaitEventIds::PARTITION_TABLE_UPDATER_COND_WAIT))) {
-  } else if (OB_FAIL(task_set_.create(queue_size, attr, attr))) {
-  } else if (OB_FAIL(group_map_.create(group_count,
-                                       attr, attr))) {
-  } else if (OB_FAIL(processing_task_set_.create(common::UNIQ_TASK_QUEUE_BATCH_EXECUTE_NUM * thread_num,
-                                                 attr, attr))) {
+  } else if (OB_FAIL(task_set_.create(queue_size))) {
+  } else if (OB_FAIL(group_map_.create(group_count))) {
+  } else if (OB_FAIL(processing_task_set_.create(common::UNIQ_TASK_QUEUE_BATCH_EXECUTE_NUM * thread_num))) {
   } else {
     this->set_thread_count(static_cast<int32_t>(thread_num));
     queue_size_ = queue_size;
@@ -541,7 +532,6 @@ int ObUniqTaskQueue<Task, Process>::diagnose_processing_task(ObIArray<Task> &tas
   return ret;
 }
 
-
 template <typename Task, typename Process>
 int ObUniqTaskQueue<Task, Process>::process_barrier(Task &task)
 {
@@ -569,8 +559,6 @@ int ObUniqTaskQueue<Task, Process>::batch_process_tasks(common::ObIArray<Task> &
   }
   return ret;
 }
-
-
 
 template <typename Task, typename Process>
 int ObUniqTaskQueue<Task, Process>::get_group(const uint64_t group_id, Group *&group)
@@ -642,7 +630,6 @@ int ObUniqTaskQueue<Task, Process>::batch_unlock(const common::ObIArray<Task> &t
   }
   return ret;
 }
-
 
 template <typename Task, typename Process>
 int ObUniqTaskQueue<Task, Process>::get_next_group(Group *&next_group)

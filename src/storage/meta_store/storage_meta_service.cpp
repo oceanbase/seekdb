@@ -40,7 +40,7 @@ template <class T>
 int encode_record(const T &object, LocalValue &value)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator("StorageMeta");
+  ObArenaAllocator allocator;
   const int64_t size = object.get_serialize_size();
   char *buf = static_cast<char *>(allocator.alloc(size));
   int64_t pos = 0;

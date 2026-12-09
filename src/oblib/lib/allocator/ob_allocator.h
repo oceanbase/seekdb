@@ -27,20 +27,12 @@ class ObWrapperAllocator: public ObIAllocator
 {
 public:
   explicit ObWrapperAllocator(ObIAllocator *alloc): alloc_(alloc) {};
-  explicit ObWrapperAllocator(const lib::ObLabel &label): alloc_(NULL) {UNUSED(label);};
   explicit ObWrapperAllocator(ObIAllocator &alloc): alloc_(&alloc) { } // for ObArray::ObArray()
   ObWrapperAllocator(): alloc_(NULL) {};
   virtual ~ObWrapperAllocator() {};
-  virtual void *alloc(int64_t sz, const ObMemAttr &attr)
-  {
-    return NULL == alloc_ ? NULL : alloc_->alloc(sz, attr);
-  }
-  virtual void *alloc(const int64_t sz)
+  virtual void *alloc(const int64_t sz) override
   { return NULL == alloc_ ? NULL : alloc_->alloc(sz); }
-  virtual void* realloc(const void *ptr, const int64_t size, const ObMemAttr &attr)
-  { return NULL == alloc_ ? NULL : alloc_->realloc(ptr, size, attr); }
-
-  virtual void *realloc(void *ptr, const int64_t oldsz, const int64_t newsz)
+  virtual void *realloc(void *ptr, const int64_t oldsz, const int64_t newsz) override
   { return NULL == alloc_ ? NULL : alloc_->realloc(ptr, oldsz, newsz); }
 
   void free(void *ptr)
@@ -76,19 +68,13 @@ private:
 class ObWrapperAllocatorWithAttr: public ObWrapperAllocator
 {
 public:
-  explicit ObWrapperAllocatorWithAttr(ObIAllocator *alloc, ObMemAttr attr = ObMemAttr())
-    : ObWrapperAllocator(alloc), mem_attr_(attr) {};
-  explicit ObWrapperAllocatorWithAttr(const lib::ObLabel &label)
-    : ObWrapperAllocator(NULL), mem_attr_() { mem_attr_.label_ = label; };
-  explicit ObWrapperAllocatorWithAttr(ObIAllocator &alloc, ObMemAttr attr = ObMemAttr())
-    : ObWrapperAllocator(&alloc), mem_attr_(attr) {} // for ObArray::ObArray()
-  ObWrapperAllocatorWithAttr(): ObWrapperAllocator(), mem_attr_() {};
+  explicit ObWrapperAllocatorWithAttr(ObIAllocator *alloc)
+    : ObWrapperAllocator(alloc) {};
+  explicit ObWrapperAllocatorWithAttr(ObIAllocator &alloc)
+    : ObWrapperAllocator(&alloc) {} // for ObArray::ObArray()
+  ObWrapperAllocatorWithAttr(): ObWrapperAllocator() {};
   virtual ~ObWrapperAllocatorWithAttr() {};
-  virtual void *alloc(const int64_t sz) { return ObWrapperAllocator::alloc(sz, mem_attr_); };
-  const ObMemAttr &get_attr() const { return mem_attr_; }
-  void set_attr(const ObMemAttr &attr) { mem_attr_ = attr; }
-private:
-  ObMemAttr mem_attr_;
+  virtual void *alloc(const int64_t sz) override { return ObWrapperAllocator::alloc(sz); };
 };
 }
 }

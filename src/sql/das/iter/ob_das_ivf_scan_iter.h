@@ -166,8 +166,8 @@ public:
   ObDASIvfBaseScanIter()
       : ObDASIter(ObDASIterType::DAS_ITER_IVF_SCAN),
         mem_context_(nullptr),
-        vec_op_alloc_("IvfIdxLookupOp", OB_MALLOC_NORMAL_BLOCK_SIZE),
-        persist_alloc_(ObMemAttr("IvfScan")),
+        vec_op_alloc_(OB_MALLOC_NORMAL_BLOCK_SIZE),
+        persist_alloc_(),
         tx_desc_(nullptr),
         snapshot_(nullptr),
         centroid_iter_(nullptr),
@@ -204,8 +204,6 @@ public:
         similarity_threshold_(0)
   {
     dis_type_ = ObExprVectorDistance::ObVecDisType::MAX_TYPE;
-    saved_rowkeys_.set_attr(ObMemAttr("VecIdxKeyRanges"));
-    pre_fileter_rowkeys_.set_attr(ObMemAttr("VecIdxKeyRanges"));
   }
   virtual ~ObDASIvfBaseScanIter()
   {}
@@ -382,7 +380,6 @@ class ObDASIvfScanIter : public ObDASIvfBaseScanIter
 public:
   ObDASIvfScanIter() : ObDASIvfBaseScanIter()
   {
-    near_cid_.set_attr(ObMemAttr("NearCidVecPos"));
   }
   virtual ~ObDASIvfScanIter()
   {}
@@ -434,8 +431,6 @@ public:
         m_(0),
         nbits_(0)
   {
-    near_cid_vec_.set_attr(ObMemAttr("NearCidVecPos"));
-    near_cid_vec_dis_.set_attr(ObMemAttr("NearCidVecDis"));
   }
   virtual ~ObDASIvfPQScanIter()
   {}

@@ -32,7 +32,7 @@ ObDDLDiscreteVector::ObDDLDiscreteVector(ObDiscreteBase *discrete_vector)
     vec_ptrs_(discrete_vector->get_ptrs()),
     lens_(vec_lens_),
     ptrs_(vec_ptrs_),
-    allocator_("DDL_Discrete")
+    allocator_()
 {
 
 }

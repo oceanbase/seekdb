@@ -316,7 +316,7 @@ int ObMicroBlockData::admit_expanded_layout(const micro_block::ExpandedOrigin or
 }
 
 ObIMicroBlockFlatReader::ObIMicroBlockFlatReader()
-  : allocator_(ObModIds::OB_STORE_ROW_GETTER)
+  : allocator_()
 {
 }
 

@@ -27,7 +27,7 @@ namespace sql
 int RowDesc::init()
 {
   static const int64_t BUCKET_SIZE = 256;
-  return expr_idx_map_.create(BUCKET_SIZE, ObModIds::OB_SQL_CG, ObModIds::OB_SQL_CG);
+  return expr_idx_map_.create(BUCKET_SIZE);
 }
 
 void RowDesc::reset()
@@ -86,8 +86,6 @@ int RowDesc::add_column(ObRawExpr *raw_expr)
   return ret;
 }
 
-
-
 int64_t RowDesc::get_column_num() const
 {
   return exprs_.count();
@@ -124,7 +122,6 @@ int RowDesc::get_idx(const ObRawExpr *raw_expr, int64_t &idx) const
   }
   return ret;
 }
-
 
 }//end of namespace sql
 }//end of namespace oceanbase

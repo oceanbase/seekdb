@@ -1598,7 +1598,6 @@ int ObFtsIndexBuilderUtil::get_word_segment_col(
   int ret = OB_SUCCESS;
   
   ObSEArray<uint64_t, 8> index_cols;
-  index_cols.set_attr(ObMemAttr("FtsUWSC"));
   word_segment_col = nullptr;
   if (!data_schema.is_valid() ||
       OB_ISNULL(index_arg) ||
@@ -1632,7 +1631,6 @@ int ObFtsIndexBuilderUtil::get_word_cnt_col(
   int ret = OB_SUCCESS;
   ObSEArray<uint64_t, 8> index_cols;
   
-  index_cols.set_attr(ObMemAttr("FtsUWCC"));
   word_cnt_col = nullptr;
   if (!data_schema.is_valid() ||
       OB_ISNULL(index_arg) ||
@@ -1666,7 +1664,6 @@ int ObFtsIndexBuilderUtil::get_doc_length_col(
   int ret = OB_SUCCESS;
   ObSEArray<uint64_t, 8> index_cols;
   
-  index_cols.set_attr(ObMemAttr("FtsUDLC"));
   doc_len_col = nullptr;
   if (OB_UNLIKELY(!data_schema.is_valid())
       || OB_ISNULL(index_arg)
@@ -1970,10 +1967,9 @@ int ObFtsIndexBuilderUtil::get_index_column_ids_for_fts(
   } else if (OB_FAIL(column_schema.get_cur_default_value().get_string(col_def))) {
   } else {
     
-    common::ObArenaAllocator allocator(common::ObMemAttr("FtsIdxColIds"));
+    common::ObArenaAllocator allocator;
     ObItemType root_expr_type = T_INVALID;
     ObSEArray<ObString, 8> col_names;
-    col_names.set_attr(ObMemAttr("FtsIdxColNa"));
     if (OB_FAIL(ObResolverUtils::resolve_generated_column_info(col_def, allocator, root_expr_type, col_names))) {
     } else {
       for (int64_t i = 0; OB_SUCC(ret) && i < col_names.count(); ++i) {

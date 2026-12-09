@@ -207,7 +207,6 @@ int ObDASIvfBaseScanIter::inner_init(ObDASIterParam &param)
 
     if (OB_ISNULL(mem_context_)) {
       lib::ContextParam param;
-      param.set_mem_attr("IVF", ObCtxIds::DEFAULT_CTX_ID);
       if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param))) {
       }
     }
@@ -569,7 +568,6 @@ int ObDASIvfBaseScanIter::get_next_saved_rowkeys(int64_t &count)
   return ret;
 }
 
-
 int64_t ObDASIvfBaseScanIter::get_nprobe(const common::ObLimitParam &limit_param, int64_t enlargement_factor /*= 1*/)
 {
   int64_t nprobe = INT64_MAX;
@@ -866,7 +864,6 @@ int ObDASIvfBaseScanIter::gen_near_cid_heap_from_table(
   
   return ret;
 }
-
 
 int ObDASIvfBaseScanIter::prepare_cid_range(
   const ObDASScanCtDef *cid_vec_ctdef, 
@@ -2448,7 +2445,6 @@ int ObDASIvfPQScanIter::filter_rowkey_by_cid(bool is_vectorized, int64_t batch_r
   return ret;
 }
 
-
 int ObDASIvfPQScanIter::process_ivf_scan_pre(ObIAllocator &allocator, bool is_vectorized)
 {
   int ret = OB_SUCCESS;
@@ -2808,7 +2804,6 @@ int ObDASIvfPQScanIter::build_rowkey_hash_set(
   } else if (OB_UNLIKELY(rowkey_cnt <= 0)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("IVFRBTMP"));
     if (!is_vectorized) {
       while (OB_SUCC(ret) && !index_end) {
         inv_idx_scan_iter_->clear_evaluated_flag();
@@ -3112,7 +3107,6 @@ bool ObIvfPreFilter::test(const ObRowkey& main_rowkey)
   }
   return bret;
 }
-
 
 }  // namespace sql
 }  // namespace oceanbase

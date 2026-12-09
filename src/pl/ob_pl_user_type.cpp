@@ -42,9 +42,6 @@ const ObPLDataType *ObUserDefinedType::get_member(int64_t i) const
   return NULL;
 }
 
-
-
-
 int ObUserDefinedType::get_size(
   ObPLTypeSize type, int64_t &size) const
 {
@@ -129,9 +126,6 @@ int ObUserDefinedType::deep_copy(common::ObIAllocator &alloc, const ObUserDefine
   OZ (ob_write_string(alloc, other.get_name(), type_name_));
   return ret;
 }
-
-
-
 
 int ObUserDefinedType::newx(common::ObIAllocator &allocator, const ObPLINS *ns, int64_t &ptr) const
 {
@@ -409,8 +403,6 @@ int64_t ObUserDefinedType::get_serialize_obj_size(const ObObj &obj)
   return size;
 }
 
-
-
 //---------- for ObPLCursorType ----------
 
 int ObPLCursorType::deep_copy(common::ObIAllocator &alloc, const ObPLCursorType &other)
@@ -419,8 +411,6 @@ int ObPLCursorType::deep_copy(common::ObIAllocator &alloc, const ObPLCursorType 
   OZ (ObUserDefinedType::deep_copy(alloc, other));
   return ret;
 }
-
-
 
 int ObPLCursorType::newx(common::ObIAllocator &allocator, const ObPLINS *ns, int64_t &ptr) const
 {
@@ -515,7 +505,6 @@ int ObRecordType::record_members_init(common::ObIAllocator *alloc, int64_t size)
   return ret;
 }
 
-
 int ObRecordType::add_record_member(const ObRecordMember &record)
 {
   int ret = OB_SUCCESS;
@@ -589,7 +578,6 @@ int ObRecordType::add_record_member(ObPLEnumSetCtx &enum_set_ctx,
   return ret;
 }
 
-
 int64_t ObRecordType::get_record_member_index(const ObString &record_name) const
 {
   int64_t index = OB_INVALID_INDEX;
@@ -629,7 +617,6 @@ const ObRecordMember *ObRecordType::get_record_member(int64_t index) const
   }
   return record_member;
 }
-
 
 int ObRecordType::is_compatble(const ObRecordType &other, bool &is_comp) const
 {
@@ -734,10 +721,6 @@ int ObRecordType::deep_copy(
   return ret;
 }
 
-
-
-
-
 int ObRecordType::newx(common::ObIAllocator &allocator, const ObPLINS *ns, int64_t &ptr) const
 {
   int ret = OB_SUCCESS;
@@ -778,8 +761,6 @@ int ObRecordType::newx(common::ObIAllocator &allocator, const ObPLINS *ns, int64
   return ret;
 }
 
-
-
 int ObRecordType::get_size(ObPLTypeSize type, int64_t &size) const
 {
   int ret = OB_SUCCESS;
@@ -798,7 +779,7 @@ int ObRecordType::init_session_var(const ObPLResolveCtx &resolve_ctx,
   int ret = OB_SUCCESS;
   char *data = NULL;
   int64_t init_size = 0;
-  ObArenaAllocator tmp_allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_INIT_SESSION_VAR), OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   obj.set_null();
   if (OB_NOT_NULL(default_expr)) {
     ObObj calc_obj;
@@ -1020,7 +1001,6 @@ int ObRecordType::convert(ObPLResolveCtx &ctx, ObObj *&src, ObObj *&dst) const
   return ret;
 }
 
-
 //---------- for ObPLCollection ----------
 
 int ObPLComposite::deep_copy(ObPLComposite &src,
@@ -1034,7 +1014,6 @@ int ObPLComposite::deep_copy(ObPLComposite &src,
                              bool ignore_del_element)
 {
   int ret = OB_SUCCESS;
-
 
   switch (src.get_type()) {
   case PL_RECORD_TYPE: {
@@ -1068,7 +1047,6 @@ int ObPLComposite::deep_copy(ObPLComposite &src,
     }
   }
     break;
-
 
   default: {
     ret = OB_ERR_UNEXPECTED;
@@ -1120,7 +1098,7 @@ int ObPLComposite::copy_element(const ObObj &src,
                             src.get_val_len()));
       }
   } else if (NULL != dest_type && NULL != session && !src.is_null()) {
-    ObArenaAllocator tmp_allocator(GET_PL_MOD_STRING(PL_MOD_IDX::OB_PL_ARENA), OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     ObRawExprResType result_type;
     ObObjParam result;
     ObObjParam src_tmp;
@@ -1170,7 +1148,6 @@ int64_t ObPLComposite::get_init_size() const
     size = static_cast<const ObPLRecord*>(this)->get_init_size();
   }
     break;
-
 
   default: {
     LOG_WARN_RET(OB_ERR_UNEXPECTED, "unexpected composite to get init size", K(get_type()));
@@ -1256,7 +1233,7 @@ int ObPLRecord::init_data(common::ObIAllocator &allocator, bool need_new_allocat
     if (OB_ISNULL(pl_allocator)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
-      pl_allocator = new(pl_allocator)ObPLAllocator1(PL_MOD_IDX::OB_PL_RECORD, &allocator);
+      pl_allocator = new(pl_allocator)ObPLAllocator1(&allocator);
       OZ (pl_allocator->init(need_new_allocator ? nullptr : &allocator));
       OX (set_allocator(pl_allocator));
     }
@@ -1279,8 +1256,6 @@ int ObPLRecord::init_data(common::ObIAllocator &allocator, bool need_new_allocat
   }
   return ret;
 }
-
-
 
 int ObPLRecord::get_element(int64_t i, ObObj &obj) const
 {
@@ -1419,10 +1394,6 @@ void ObPLRecord::print() const
   }
 }
 
-
-
-
-
 int ObPLCollection::init_allocator(common::ObIAllocator &allocator, bool need_new_allocator)
 {
   int ret = OB_SUCCESS;
@@ -1433,7 +1404,7 @@ int ObPLCollection::init_allocator(common::ObIAllocator &allocator, bool need_ne
   if (OB_ISNULL(collection_allocator)) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    collection_allocator = new(collection_allocator)ObPLAllocator1(PL_MOD_IDX::OB_PL_COLLECTION, &allocator);
+    collection_allocator = new(collection_allocator)ObPLAllocator1(&allocator);
     OZ (collection_allocator->init(need_new_allocator ? nullptr : &allocator));
     if (OB_SUCC(ret)) {
       set_allocator(collection_allocator);
@@ -1493,7 +1464,6 @@ int ObPLCollection::assign(ObPLCollection *src, ObIAllocator *allocator)
   return ret;
 }
 
-
 int ObPLCollection::is_elem_deleted(int64_t index, bool &is_del) const
 {
   int ret = OB_SUCCESS;
@@ -1509,8 +1479,6 @@ int ObPLCollection::is_elem_deleted(int64_t index, bool &is_del) const
 
   return ret;
 }
-
-
 
 int64_t ObPLCollection::get_actual_count()
 {
@@ -1615,15 +1583,12 @@ int64_t ObPLCollection::get_last()
   return last;
 }
 
-
-
 void ObPLCollection::print() const
 {
   int ret = OB_SUCCESS;
   const int64_t *sort_array = nullptr;
   const ObObj *key_array = nullptr;
   LOG_INFO("ObPLCollection Header", K(this), K(*this));
-
 
   for (int64_t i = 0; i < count_; ++i) {
     ObObj &obj = data_[i];
@@ -1642,9 +1607,6 @@ void ObPLCollection::print() const
     }
   }
 }
-
-
-
 
 /*
  * The data in the Collection has multiple cases that need to be handled separately:
@@ -1714,13 +1676,6 @@ int ObPLCollection::set_row(const ObIArray<ObObj> &row, int64_t idx, bool deep_c
   }
   return ret;
 }
-
-
-
-
-
-
-
 
 }  // namespace pl
 }  // namespace oceanbase

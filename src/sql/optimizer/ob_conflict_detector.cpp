@@ -37,7 +37,6 @@ int ObConflictDetector::build_confict(ObIAllocator &allocator, ObConflictDetecto
   return ret;
 }
 
-
 /**
  * Check if two join operations satisfy associativity
  * If it is left outer join assoc left outer join
@@ -165,7 +164,6 @@ int ObConflictDetector::satisfy_right_asscom_rule(const ObConflictDetector &left
   }
   return ret;
 }
-
 
 int ObConflictDetector::check_join_legal(const ObRelIds &left_set,
                                          const ObRelIds &right_set,
@@ -987,7 +985,6 @@ int ObConflictDetectorGenerator::inner_generate_outer_join_detectors(const ObDML
   return ret;
 }
 
-
 int ObConflictDetectorGenerator::pushdown_where_filters(const ObDMLStmt *stmt,
                                                         JoinedTable* joined_table,
                                                         ObIArray<ObRawExpr*> &table_filter,
@@ -1339,7 +1336,7 @@ int ObConflictDetectorGenerator::deduce_redundant_join_conds(const ObDMLStmt *st
   ObSEArray<ObRelIds, 8> connect_infos;
   ObSEArray<ObRelIds, 8> single_table_ids;
   ObRelIds table_ids;
-  ObArenaAllocator allocator(ObModIds::OB_SQL_OPTIMIZER_EQUAL_SETS, OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   if (OB_FAIL(ObOptimizerUtil::classify_subquery_exprs(quals,
                                                        subquery_quals,
                                                        normal_quals,

@@ -52,7 +52,7 @@ ObSubQueryIterator::ObSubQueryIterator(ObOperator &op)
     onetime_plan_(false),
     init_plan_(false),
     inited_(false),
-    store_("SpfIter"),
+    store_(),
     mem_entity_(nullptr),
     id_(-1),
     parent_(nullptr),
@@ -268,8 +268,6 @@ int ObSubQueryIterator::init_mem_entity()
 {
   int ret = OB_SUCCESS;
   lib::ContextParam param;
-  param.set_mem_attr(ObMemAttr("SqlSQIterator",
-        ObCtxIds::DEFAULT_CTX_ID));
   param.set_properties(lib::USE_TL_PAGE_OPTIONAL);
   if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(mem_entity_, param))) {
   } else if (OB_ISNULL(mem_entity_)) {
@@ -423,7 +421,7 @@ ObSubPlanFilterOp::ObSubPlanFilterOp(
     enable_left_px_batch_(false),
     current_group_(0),
     das_batch_params_(),
-    left_rows_("SpfOp"),
+    left_rows_(),
     left_rows_iter_(),
     last_store_row_(),
     save_last_row_(false),
@@ -663,8 +661,7 @@ int ObSubPlanFilterOp::inner_open()
     ObSQLSessionInfo *session = ctx_.get_my_session();
     
     lib::ContextParam param;
-    param.set_mem_attr("ObSBFCache",
-                       ObCtxIds::WORK_AREA)
+    param
       .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(last_store_row_mem_, param))) {
@@ -1260,7 +1257,7 @@ int ObSubPlanFilterOp::handle_update_set()
   const int64_t extra_size = 0;
   if (NULL == update_set_mem_) {
     lib::ContextParam param;
-    param.set_mem_attr("SubplanFilterOp", ObCtxIds::WORK_AREA)
+    param
       .set_malloc_backing(get_workarea_backing_allocator())
       .set_properties(lib::USE_TL_PAGE_OPTIONAL);
     if (OB_FAIL(CURRENT_CONTEXT->CREATE_CONTEXT(update_set_mem_, param))) {

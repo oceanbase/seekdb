@@ -60,7 +60,6 @@ int ObExprJsonMemberOf::eval_json_member_of(const ObExpr &expr, ObEvalCtx &ctx, 
   INIT_SUCC(ret);
   ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx);
   MultimodeAlloctor temp_allocator(tmp_alloc_g.get_allocator());
-  lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr("JSONModule"));
   bool is_null_result = expr.args_[0]->datum_meta_.type_ == ObNullType;
   std::optional<rust::Box<common::json::Query>> candidate;
   std::optional<rust::Box<common::json::Query>> target;

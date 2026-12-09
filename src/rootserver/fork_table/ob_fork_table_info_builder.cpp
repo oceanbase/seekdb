@@ -39,7 +39,7 @@ int ObForkTableInfoBuilder::init_with_fork_table_info(
     ret = OB_INIT_TWICE;
   } else if (OB_UNLIKELY(!main_fork_table_info.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(fork_table_infos_.create(dest_table_ids.count(), "ForkTableInfo"))) {
+  } else if (OB_FAIL(fork_table_infos_.create(dest_table_ids.count()))) {
   } else if (OB_FAIL(generate_fork_table_infos_(
               main_fork_table_info,
               dest_table_ids,

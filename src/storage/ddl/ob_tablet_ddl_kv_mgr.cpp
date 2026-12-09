@@ -659,7 +659,7 @@ ObDDLIdemKey& ObDDLIdemKey::operator=(const ObDDLIdemKey &other)
 }
 
 ObDDLMacroIdemChecker::ObDDLMacroIdemChecker():
- checksum_map_(), allocator_(ObMemAttr("DDL_IDEM_CHECK"))
+ checksum_map_(), allocator_()
 {}
 
 ObDDLMacroIdemChecker::~ObDDLMacroIdemChecker()
@@ -672,7 +672,7 @@ int ObDDLMacroIdemChecker::init()
   int ret = OB_SUCCESS;
   if (is_inited()) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(checksum_map_.create(997, ObMemAttr("idem_checker")))) {
+  } else if (OB_FAIL(checksum_map_.create(997))) {
   }
   return ret;
 }

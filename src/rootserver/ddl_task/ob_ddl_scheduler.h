@@ -132,7 +132,7 @@ public:
     session_id_(common::OB_INVALID_ID),
     sql_mode_(0),
     tz_info_wrap_(),
-    allocator_(lib::ObLabel("PrepAlterTblArg")),
+    allocator_(),
     foreign_key_checks_(true)
   {}
   ~ObPrepareAlterTableArgParam() = default;
@@ -570,7 +570,6 @@ private:
       const uint64_t aux_lob_meta_table_id,
       ObDDLTaskRecord &task_record);
 
-
   int create_fork_table_task(
       common::ObISQLClient &proxy,
       const share::schema::ObTableSchema *src_table_schema,
@@ -639,9 +638,7 @@ int ObDDLScheduler::alloc_ddl_task(T *&ddl_task)
   return ret;
 }
 
-
 } // end namespace rootserver
 } // end namespace oceanbase
-
 
 #endif /* OCEANBASE_ROOTSERVER_OB_DDL_SCHEDULER_H_ */

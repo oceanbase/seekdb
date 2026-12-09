@@ -26,7 +26,7 @@ namespace storage
 class ObDDLBatchDatumRows
 {
 public:
-  ObDDLBatchDatumRows() : allocator_("DDL_BDatumRows")
+  ObDDLBatchDatumRows() : allocator_()
   {
 
   }

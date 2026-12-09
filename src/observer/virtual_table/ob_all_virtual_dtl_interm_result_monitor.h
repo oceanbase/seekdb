@@ -64,7 +64,6 @@ private:
   enum INSPECT_COLUMN
   {
         TRACE_ID = common::OB_APP_MIN_COLUMN_ID,
-    OWNER,
     START_TIME,
     EXPIRE_TIME,
     HOLD_MEMORY,

@@ -101,8 +101,7 @@ int ObDASLockOp::init_task_info(uint32_t row_extend_size)
   int ret = OB_SUCCESS;
   if (!lock_buffer_.is_inited()
       && OB_FAIL(lock_buffer_.init(CURRENT_CONTEXT->get_allocator(),
-                                   row_extend_size,
-                                   "DASLockBuffer"))) {
+                                   row_extend_size))) {
   }
   return ret;
 }

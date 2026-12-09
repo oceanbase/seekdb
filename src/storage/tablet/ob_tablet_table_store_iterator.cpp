@@ -37,7 +37,6 @@ ObTableStoreIterator::ObTableStoreIterator(const bool reverse, const bool need_l
     fork_infos_(nullptr)
 {
   step_ = reverse ? -1 : 1;
-  sstable_handle_array_.set_attr(ObMemAttr("TblHdlArray"));
 }
 
 int ObTableStoreIterator::assign(const ObTableStoreIterator& other)

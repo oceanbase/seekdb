@@ -92,7 +92,7 @@ void ObStandbySchemaRefreshTrigger::destroy()
 int ObStandbySchemaRefreshTrigger::schedule_()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(timer_.init("StbySchemaRef", common::ObMemAttr("StbySchemaRef")))) {
+  if (OB_FAIL(timer_.init("StbySchemaRef"))) {
     LOG_WARN("failed to init standby schema refresh timer", KR(ret));
   } else if (OB_FAIL(timer_.schedule(*this, DEFAULT_IDLE_TIME, true /* repeat */))) {
     LOG_WARN("failed to schedule standby schema refresh trigger task", KR(ret));

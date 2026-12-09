@@ -33,11 +33,11 @@ template <typename PageAllocatorT = ModulePageAllocator, typename PageArenaT = P
 class ObStringBufT
 {
 public:
-  explicit ObStringBufT(const lib::ObMemAttr &attr,
+  explicit ObStringBufT(
                         const int64_t block_size = DEF_MEM_BLOCK_SIZE);
-  explicit ObStringBufT(const lib::ObLabel &label = ObModIds::OB_STRING_BUF,
+  explicit ObStringBufT(
                         const int64_t block_size = DEF_MEM_BLOCK_SIZE)
-    : ObStringBufT(lib::ObMemAttr(label), block_size) {}
+    : ObStringBufT( block_size) {}
   explicit ObStringBufT(PageArenaT &arena);
   ~ObStringBufT();
   int reset();
@@ -69,7 +69,6 @@ public:
 
   OB_INLINE PageArenaT &get_arena() const {return arena_;}
   OB_INLINE void *alloc(const int64_t size) { return arena_.alloc(size);}
-  OB_INLINE void *alloc(const int64_t size, const lib::ObMemAttr &attr) { UNUSED(attr); return alloc(size);}
   OB_INLINE void *realloc(void *ptr, const int64_t oldsz, const int64_t newsz)
   {
     return arena_.realloc(static_cast<char *>(ptr), oldsz, newsz);

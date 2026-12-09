@@ -170,7 +170,7 @@ ObTabletMergeDag::ObTabletMergeDag(
     is_inited_(false),
     ctx_(nullptr),
     param_(),
-    allocator_("MergeDag", OB_MALLOC_NORMAL_BLOCK_SIZE, ObCtxIds::MERGE_NORMAL_CTX_ID),
+    allocator_(OB_MALLOC_NORMAL_BLOCK_SIZE, ObCtxIds::MERGE_NORMAL_CTX_ID),
     min_sstable_end_scn_(-1)
 {
 }
@@ -494,7 +494,6 @@ int ObTabletMergeExecuteDag::prepare_init(
     tablet_id_ = param.tablet_id_;
     if (OB_FAIL(result_.assign(result))) {
     } else {
-      table_key_array_.set_attr(ObMemAttr("TableKeyArr", ObCtxIds::MERGE_NORMAL_CTX_ID));
       for (int64_t i = 0; OB_SUCC(ret) && i < result.handle_.get_count(); ++i) {
         if (OB_FAIL(table_key_array_.push_back(result.handle_.get_table(i)->get_key()))) {
         }
@@ -808,7 +807,7 @@ void ObTabletMergeFinishTask::record_tx_data_info(ObTabletMergeCtx &ctx)
  */
 ObTabletMergeTask::ObTabletMergeTask()
   : ObITask(ObITask::TASK_TYPE_MACROMERGE),
-    allocator_("MergerArena"),
+    allocator_(),
     idx_(0),
     ctx_(nullptr),
     merger_(nullptr),
@@ -954,16 +953,10 @@ void prepare_allocator(
     common::ObIAllocator &allocator,
     const bool is_global_mem)
 {
-  const lib::ObLabel label = is_major_merge_type(merge_type)
-                           ? (is_global_mem ? "MajorMemCtx" : "MajorMemMerger")
-                           : (is_mini_merge(merge_type) ? (is_global_mem ? "MiniMemCtx" : "MiniMemMerger")
-                                                        : (is_global_mem ? "MinorMemCtx" : "MinorMemMerger"));
-
   const int64_t ctx_id = is_reserve_mode && is_mini_merge(merge_type)
                        ? ObCtxIds::MERGE_RESERVE_CTX_ID
                        : ObCtxIds::MERGE_NORMAL_CTX_ID;
 
-  allocator.set_attr(lib::ObMemAttr(label, ctx_id));
 }
 
 } // namespace compaction

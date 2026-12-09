@@ -132,9 +132,9 @@ int ObOptStatMonitorManager::init()
   int ret = OB_SUCCESS;
   if (inited_) {
     ret = OB_INIT_TWICE;
-  } else if (OB_FAIL(column_usage_map_.create(10000, "ColUsagHashMap", "ColUsagNode"))) {
+  } else if (OB_FAIL(column_usage_map_.create(10000))) {
     LOG_WARN("failed to column usage map", K(ret));
-  } else if (OB_FAIL(dml_stat_map_.create(10000, "DmlStatHashMap", "DmlStatNode"))) {
+  } else if (OB_FAIL(dml_stat_map_.create(10000))) {
     LOG_WARN("failed to create dml stat map", K(ret));
   } else {
     inited_ = true;
@@ -1281,7 +1281,7 @@ int ObOptStatMonitorManager::mark_the_opt_stat_expired(const OptStatExpiredTable
   ObSEArray<ObOptTableStat, 4> table_stats;
   ObSEArray<ObOptTableStat, 4> expired_table_stats;
   ObSEArray<ObOptTableStat, 4> no_table_stats;
-  ObArenaAllocator allocator("OptStatMonitor", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
   int64_t begin_ts = ObTimeUtility::current_time();
   int64_t async_stale_max_table_size = DEFAULT_ASYNC_STALE_MAX_TABLE_SIZE;
   if (OB_FAIL(get_expired_table_part_info(allocator, expired_table_info, part_level, part_infos, subpart_infos))) {
@@ -1413,7 +1413,7 @@ int ObOptStatMonitorManager::get_need_check_opt_stat_partition_ids(const OptStat
           LOG_WARN("failed to push back", K(ret));
         }
       }
-    } else if (OB_FAIL(partition_ids_map.create(part_infos.count(), "PartIdsMap", "PartIdsMapNode"))) {
+    } else if (OB_FAIL(partition_ids_map.create(part_infos.count()))) {
       LOG_WARN("fail to create hash map", K(ret), K(expired_table_info.tablet_ids_.count()));
     } else {
       for (int64_t i = 0; OB_SUCC(ret) && i < expired_table_info.tablet_ids_.count(); ++i) {
@@ -1779,7 +1779,7 @@ int ObOptStatMonitorManager::get_async_stale_max_table_size(const uint64_t table
                                                             int64_t &async_stale_max_table_size)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator tmp_alloc("OptStatPrefs", OB_MALLOC_NORMAL_BLOCK_SIZE);
+  ObArenaAllocator tmp_alloc(OB_MALLOC_NORMAL_BLOCK_SIZE);
   ObAsyncStaleMaxTableSizePrefs prefs;
   ObString opt_name(prefs.get_stat_pref_name());
   ObObj result;

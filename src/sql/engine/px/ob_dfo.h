@@ -155,7 +155,7 @@ public:
               table_access_ranges_(),
               adjoining_root_dfo_(false),
               is_single_tsc_leaf_dfo_(false),
-              allocator_("PxSqcMetaInner"),
+              allocator_(),
               sqc_order_gi_tasks_(false),
               tablet_access_order_()
   {}
@@ -469,7 +469,6 @@ public:
   int64_t get_sqcs_count() { return sqcs_.count(); }
   /* get qc end's channel port */
 
-
   /* DFO relationship diagram
 
    Assume dfo3 is scheduled first, then dfo2 is called dfo3's depend sibling, as shown in the following figure:
@@ -661,7 +660,6 @@ private:
   ObString query_sql_;
 };
 
-
 class ObSqcSerializeCache
 {
 public:
@@ -802,7 +800,6 @@ public:
       memstore_read_row_count_(0),
       ssstore_read_row_count_(0)
   {
-    allocator_.set_label("PxTaskArena");
   }
   ~ObPxTask() = default;
   ObPxTask (const ObPxTask &other) {

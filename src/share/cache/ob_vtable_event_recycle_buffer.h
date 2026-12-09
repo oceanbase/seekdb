@@ -59,16 +59,13 @@ public:
     }
   }
   ObVtableEventRecycleBuffer(const ObVtableEventRecycleBuffer &) = delete;
-  template <int N>
-  int init (const char (&mem_tag)[N],// tag used for alloc static memory
-            ObIAllocator &alloc,// the real allocator to alloc memory
+  int init (ObIAllocator &alloc,// the real allocator to alloc memory
             const int64_t recycle_buffer_number,
             const int64_t recycle_buffer_size_each,
             const int64_t hash_idx_bkt_num_each) {
-    #define PRINT_WRAPPER K(ret), K(mem_tag), K(recycle_buffer_number), K(recycle_buffer_number), K(hash_idx_bkt_num_each)
+    #define PRINT_WRAPPER K(ret), K(recycle_buffer_number), K(hash_idx_bkt_num_each)
     int ret = OB_SUCCESS;
-    if (OB_ISNULL(mem_tag) ||
-        recycle_buffer_number < 1 ||
+    if (recycle_buffer_number < 1 ||
         recycle_buffer_size_each < 1 ||
         hash_idx_bkt_num_each < 1) {
       ret = OB_INVALID_ARGUMENT;
@@ -83,8 +80,7 @@ public:
       alloc_ = &alloc;
       for (int64_t idx = 0; idx < recycle_buffer_number && OB_SUCC(ret); ++idx) {
         new (&buffer_bkt_[idx]) ObRecycleMultiKVCacheAligedWrapper<K, V>();
-        if (OB_FAIL(buffer_bkt_[idx].init(mem_tag,
-                                          alloc,
+        if (OB_FAIL(buffer_bkt_[idx].init(alloc,
                                           recycle_buffer_size_each,
                                           hash_idx_bkt_num_each,
                                           idx))) {

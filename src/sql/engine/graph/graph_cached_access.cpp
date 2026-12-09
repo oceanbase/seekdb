@@ -25,8 +25,8 @@ namespace sql
 GraphCachedAccess::GraphCachedAccess(ObIAllocator &allocator,
                                     IGraphExpandAccess &child, int64_t memory_limit)
     : child_(child), cache_(allocator, memory_limit),
-      hits_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphAdjCache")),
-      misses_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphAdjCache"))
+      hits_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
+      misses_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator))
 {}
 
 int GraphCachedAccess::select_context(const ObIArray<ObObj> &parameters)

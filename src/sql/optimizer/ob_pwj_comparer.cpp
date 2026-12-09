@@ -307,7 +307,7 @@ ObStrictPwjComparer::ObStrictPwjComparer()
     tablet_id_group_()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(phy_part_map_.create(DEFAULT_ID_ID_BUCKET_NUMBER, "SqlPwjCompare"))) {
+  if (OB_FAIL(phy_part_map_.create(DEFAULT_ID_ID_BUCKET_NUMBER))) {
     BACKTRACE(ERROR, true, "failed to create hash map");
   }
 }

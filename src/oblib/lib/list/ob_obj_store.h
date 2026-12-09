@@ -73,7 +73,7 @@ public:
     ObObjNode<T> *header_node_;
   };
 public:
-  explicit ObObjStore(const BlockAllocatorT &alloc = BlockAllocatorT(ObModIds::OB_OBJ_STORE));
+  explicit ObObjStore(const BlockAllocatorT &alloc = BlockAllocatorT());
   ~ObObjStore() { destroy(); }
 
   inline int store_obj(const T &obj);

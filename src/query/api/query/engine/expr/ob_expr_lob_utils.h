@@ -507,7 +507,7 @@ private:
     } else if (is_lob_storage(meta.type_)) {
 
       ObArenaAllocator *tmp_alloc_ptr = nullptr;
-      ObArenaAllocator tmp_allocator("ObLobRRSD", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
       {
         tmp_alloc_ptr = &tmp_allocator;
       }

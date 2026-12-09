@@ -65,7 +65,7 @@ public:
   ~ObLinkedMacroBlockItemWriter() = default;
   ObLinkedMacroBlockItemWriter(const ObLinkedMacroBlockItemWriter &) = delete;
   ObLinkedMacroBlockItemWriter &operator=(const ObLinkedMacroBlockItemWriter &) = delete;
-  int init(storage_io::BlockOwner &blocks, const bool need_disk_addr, const ObMemAttr &mem_attr);
+  int init(storage_io::BlockOwner &blocks, const bool need_disk_addr);
   int write_item(const char *item_buf, const int64_t item_buf_len, int64_t *item_idx = nullptr);
   int close();
   inline bool is_closed() const { return is_closed_; };

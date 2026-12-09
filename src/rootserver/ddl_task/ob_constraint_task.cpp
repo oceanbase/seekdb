@@ -983,7 +983,7 @@ int ObConstraintTask::set_foreign_key_constraint_validated()
   int64_t rpc_timeout = 0;
   int64_t tablet_count = 0;
   obcall::ObAlterTableRes res;
-  ObArenaAllocator allocator(lib::ObLabel("ConstraiTask"));
+  ObArenaAllocator allocator;
   SMART_VAR(ObAlterTableArg, alter_table_arg) {
     if (OB_FAIL(deep_copy_table_arg(allocator, alter_table_arg_, alter_table_arg))) {
     } else if (alter_table_arg.foreign_key_arg_list_.count() != 1) {
@@ -1042,7 +1042,7 @@ int ObConstraintTask::set_check_constraint_validated()
   obcall::ObAlterTableRes res;
   int64_t rpc_timeout = 0;
   int64_t tablet_count = 0;
-  ObArenaAllocator allocator(lib::ObLabel("ConstraiTask"));
+  ObArenaAllocator allocator;
   SMART_VAR(ObAlterTableArg, alter_table_arg) {
     if (OB_FAIL(deep_copy_table_arg(allocator, alter_table_arg_, alter_table_arg))) {
     } else {
@@ -1153,7 +1153,7 @@ int ObConstraintTask::set_new_not_null_column_validate()
   int64_t rpc_timeout = 0;
   int64_t tablet_count = 0;
   obcall::ObAlterTableRes res;
-  ObArenaAllocator allocator(lib::ObLabel("ConstraiTask"));
+  ObArenaAllocator allocator;
   SMART_VAR(ObAlterTableArg, alter_table_arg) {
     if (OB_FAIL(deep_copy_table_arg(allocator, alter_table_arg_, alter_table_arg))) {
     } else {
@@ -1226,7 +1226,7 @@ int ObConstraintTask::rollback_failed_check_constraint()
   int64_t rpc_timeout = 0;
   int64_t tablet_count = 0;
   obcall::ObAlterTableRes tmp_res;
-  ObArenaAllocator allocator(lib::ObLabel("ConstraiTask"));
+  ObArenaAllocator allocator;
   SMART_VAR(ObAlterTableArg, alter_table_arg) {
     if (OB_FAIL(deep_copy_table_arg(allocator, alter_table_arg_, alter_table_arg))) {
     } else {
@@ -1302,7 +1302,7 @@ int ObConstraintTask::rollback_failed_foregin_key()
   obcall::ObDropForeignKeyArg drop_foreign_key_arg;
   ObCreateForeignKeyArg &fk_arg = alter_table_arg_.foreign_key_arg_list_.at(0);
   SMART_VAR(ObAlterTableArg, alter_table_arg) {
-    ObArenaAllocator allocator(lib::ObLabel("ConstraiTask"));
+    ObArenaAllocator allocator;
     if (OB_FAIL(deep_copy_table_arg(allocator, alter_table_arg_, alter_table_arg))) {
     } else if (FALSE_IT(alter_table_arg.based_schema_object_infos_.reset())) {
     } else if (!is_table_hidden_ && OB_FAIL(ObDDLUtil::refresh_alter_table_arg(*GCTX.schema_service_, object_id_, target_object_id_, alter_table_arg))) {
@@ -1362,7 +1362,7 @@ int ObConstraintTask::rollback_failed_add_not_null_columns()
   int64_t buf_len = OB_MAX_SQL_LENGTH;
   int64_t pos = 0;
   bool first_alter_clause = true;
-  ObArenaAllocator allocator(lib::ObLabel("ConstraiTask"));
+  ObArenaAllocator allocator;
   SMART_VAR(ObAlterTableArg, alter_table_arg) {
     if (OB_FAIL(deep_copy_table_arg(allocator, alter_table_arg_, alter_table_arg))) {
     } else if (OB_ISNULL(buf = static_cast<char *>(allocator.alloc(buf_len)))) {

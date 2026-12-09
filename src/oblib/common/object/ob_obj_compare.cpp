@@ -612,7 +612,6 @@ inline int ObObjCmpFuncs::cmp_op_func(const ObObj &obj1,
     return ret;\
   }
 
-
 #define DEFINE_CMP_OP_FUNC_INT_ENUMSET(op, op_str) \
   template <> inline \
   int ObObjCmpFuncs::cmp_op_func<ObIntTC, ObEnumSetTC, op>(const ObObj &obj1, \
@@ -641,7 +640,6 @@ int ObObjCmpFuncs::cmp_func<ObIntTC, ObEnumSetTC>(const ObObj &obj1, \
              ? CR_GT \
              : CR_EQ; \
   }
-
 
 // obj1 LE obj2 is equal to obj2 GE obj1, we say that LE and GE is symmetric.
 // so sym_op is short for symmetric operator, which is used for reuse other functions.
@@ -912,7 +910,6 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetTC, ObUIntTC>(const ObObj &obj1, \
     return ret; \
   }
 
-
 // stringtc vs texttc temporarily
 // Notice:
 // 1. ObObj compare only support inrow lobs, because lob manager cannot be reached from here.
@@ -937,7 +934,7 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetTC, ObUIntTC>(const ObObj &obj1, \
       } \
     } \
     ObString data_str; \
-    ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE); \
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE); \
     if (OB_FAIL(obj2.read_lob_data(tmp_allocator, data_str))) { \
       LOG_ERROR("invalid text object", K(obj1), K(obj2)); \
       ret = CR_OB_ERROR; \
@@ -970,7 +967,7 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetTC, ObUIntTC>(const ObObj &obj1, \
       } \
     } \
     ObString data_str; \
-    ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE); \
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE); \
     if (OB_FAIL(obj2.read_lob_data(tmp_allocator, data_str))) { \
       LOG_ERROR("invalid text object", K(obj1.get_collation_type()), K(obj2.get_collation_type()), K(obj1), K(obj2)); \
       ret = CR_OB_ERROR; \
@@ -1003,7 +1000,6 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetTC, ObUIntTC>(const ObObj &obj1, \
     return -ObObjCmpFuncs::cmp_func<ObStringTC, ObTextTC>(obj2, obj1, cmp_ctx); \
   }
 
-
 // texttc vs texttc temporarily
 #define DEFINE_CMP_OP_FUNC_TEXT_TEXT(op, op_str) \
   template <> inline \
@@ -1025,7 +1021,7 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetTC, ObUIntTC>(const ObObj &obj1, \
     } \
     ObString data_str1; \
     ObString data_str2; \
-    ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE); \
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE); \
     if (OB_FAIL(obj1.read_lob_data(tmp_allocator, data_str1))) { \
       LOG_ERROR("invalid text object1", K(obj1.get_collation_type()), K(obj2.get_collation_type()), K(obj1), K(obj2)); \
       ret = CR_OB_ERROR; \
@@ -1062,7 +1058,7 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetTC, ObUIntTC>(const ObObj &obj1, \
     } \
     ObString data_str1; \
     ObString data_str2; \
-    ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE); \
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE); \
     if (OB_FAIL(obj1.read_lob_data(tmp_allocator, data_str1))) { \
       LOG_ERROR("invalid text object1", K(obj1.get_collation_type()), K(obj2.get_collation_type()), K(obj1), K(obj2)); \
       ret = CR_OB_ERROR; \
@@ -1078,7 +1074,6 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetTC, ObUIntTC>(const ObObj &obj1, \
     } \
     return ret; \
   }
-
 
 //datetimetc VS datetimetc
 #define DEFINE_CMP_OP_FUNC_DT_DT(op, op_str) \
@@ -1149,7 +1144,6 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetTC, ObUIntTC>(const ObObj &obj1, \
            : CR_OB_ERROR; \
   }
 
-
 // type            storedtime
 // data            local
 // timestamp nano  local
@@ -1205,7 +1199,6 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetTC, ObUIntTC>(const ObObj &obj1, \
                    : CR_EQ))\
             : CR_OB_ERROR);\
   }
-
 
 //otimestamptc VS datetimetc
 #define DEFINE_CMP_OP_FUNC_OT_DT(op, op_str) \
@@ -1311,7 +1304,7 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetTC, ObUIntTC>(const ObObj &obj1, \
     int result = 0;                                                                             \
     ObString data_str1;                                                                         \
     ObString data_str2;                                                                         \
-    ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);\
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);\
     if (OB_FAIL(obj1.read_lob_data(tmp_allocator, data_str1))) {                                \
       ret = OB_ERR_UNEXPECTED;                                                                  \
       LOG_ERROR("invalid json lob object1", K(ret),                                             \
@@ -1355,7 +1348,7 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetTC, ObUIntTC>(const ObObj &obj1, \
     int result = CR_OB_ERROR;                                                                   \
     ObString data_str1;                                                                         \
     ObString data_str2;                                                                         \
-    ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE);\
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);\
     if (OB_FAIL(obj1.read_lob_data(tmp_allocator, data_str1))) {                                \
       LOG_WARN("invalid json lob object1",                                                      \
                 K(obj1.get_collation_type()), K(obj2.get_collation_type()),                     \
@@ -1386,7 +1379,6 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetTC, ObUIntTC>(const ObObj &obj1, \
                                                                                                 \
     return result;                                                                              \
   }
-
 
 #define DEFINE_CMP_FUNC_JSON_EXTEND()                                                           \
   template <> inline                                                                            \
@@ -1528,7 +1520,6 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetInnerTC, ObIntTC>(const ObObj &obj1, \
   }\
   return cmp_ret;\
 }
-
 
 #define DEFINE_CMP_OP_FUNC_ENUMSETINNER_UINT(op, op_str) \
   template <> inline \
@@ -1824,7 +1815,7 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetInnerTC, real_tc>(const ObObj &obj1, \
     } \
     ObString data_str1;\
     ObString data_str2;\
-    ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE); \
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE); \
     if (OB_FAIL(obj1.read_lob_data(tmp_allocator, data_str1))) { \
       LOG_ERROR("invalid text object1", K(obj1.get_collation_type()), K(obj2.get_collation_type()), K(obj1), K(obj2)); \
       ret = CR_OB_ERROR; \
@@ -1861,7 +1852,7 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetInnerTC, real_tc>(const ObObj &obj1, \
     } \
     ObString data_str1;\
     ObString data_str2;\
-    ObArenaAllocator tmp_allocator(ObModIds::OB_LOB_ACCESS_BUFFER, OB_MALLOC_NORMAL_BLOCK_SIZE); \
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE); \
     if (OB_FAIL(obj1.read_lob_data(tmp_allocator, data_str1))) { \
       LOG_ERROR("invalid text object1", K(obj1.get_collation_type()), K(obj2.get_collation_type()), K(obj1), K(obj2)); \
       ret = CR_OB_ERROR; \
@@ -2046,7 +2037,6 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetInnerTC, real_tc>(const ObObj &obj1, \
 #define DEFINE_CMP_FUNCS_NUMBER_ENUMSET() \
   DEFINE_CMP_FUNCS_NUMBER_XXX(ObEnumSetTC, uint64);
 
-
 #define DEFINE_CMP_FUNCS_DATETIME_DATETIME() \
     DEFINE_CMP_OP_FUNC_DT_DT(CO_EQ, ==); \
     DEFINE_CMP_OP_FUNC_DT_DT(CO_LE, <=); \
@@ -2102,7 +2092,6 @@ int ObObjCmpFuncs::cmp_func<ObEnumSetInnerTC, real_tc>(const ObObj &obj1, \
 // raw float/double follows direct comparison semantics
 #define DEFINE_CMP_FUNCS_ENUMSET_UINT();\
   DEFINE_CMP_FUNC_ENUMSET_UINT();
-
 
 #define DEFINE_CMP_FUNCS_ENUMSETINNER_INT()\
   DEFINE_CMP_FUNC_ENUMSETINNER_INT();
@@ -2240,7 +2229,6 @@ DEFINE_CMP_FUNCS_NUMBER_INT();
 DEFINE_CMP_FUNCS_NUMBER_UINT();
 DEFINE_CMP_FUNCS_NUMBER_NUMBER();
 DEFINE_CMP_FUNCS_NUMBER_ENUMSET();
-
 
 DEFINE_CMP_FUNCS_DECIMALINT_DECIMALINT();
 DEFINE_CMP_FUNCS_DECIMALINT_INTEGER(ObIntTC, int64_t, int);

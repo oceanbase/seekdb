@@ -73,9 +73,8 @@ public:
     }
     return ret;
   }
-  inline virtual void *alloc(const int64_t sz, const lib::ObMemAttr &attr)
+  inline virtual void *alloc(const int64_t sz)
   {
-    UNUSED(attr);
     return alloc(sz);
   }
 
@@ -88,11 +87,6 @@ public:
   inline void free(void *ptr)
   {
     UNUSED(ptr);
-  }
-
-  inline void set_label(const lib::ObLabel &label)
-  {
-    UNUSED(label);
   }
 
   inline const char *get_data() const { return data_; }

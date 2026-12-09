@@ -201,7 +201,7 @@ int ObStorageMetaValue::process_sstable(
 {
   UNUSED(tablet);
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(common::ObMemAttr("ProSStable"));
+  ObArenaAllocator allocator;
   blocksstable::ObSSTable sstable;
   sstable.bind_block_file(block_file);
   ObIStorageMetaObj *tiny_meta = nullptr;
@@ -235,7 +235,7 @@ int ObStorageMetaValue::process_table_store(
     const ObTablet *tablet)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(common::ObMemAttr("ProcMetaVaule"));
+  ObArenaAllocator allocator;
   ObTabletTableStore table_store;
   ObIStorageMetaObj *tiny_meta = nullptr;
   char *tmp_buf = nullptr;

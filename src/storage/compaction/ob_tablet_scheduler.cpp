@@ -55,7 +55,7 @@ ObFastFreezeChecker::~ObFastFreezeChecker()
 int ObFastFreezeChecker::init()
 {
   int ret = OB_SUCCESS;
-  if (OB_FAIL(store_map_.create(FAST_FREEZE_TABLET_STAT_KEY_BUCKET_NUM, "FastFrezCkr", "FastFrezCkr"))) {
+  if (OB_FAIL(store_map_.create(FAST_FREEZE_TABLET_STAT_KEY_BUCKET_NUM))) {
   }
   return ret;
 }
@@ -281,8 +281,7 @@ int ObTabletScheduler::init(storage_io::BlockOwner &blocks)
                                     BF_TASK_MAP_SIZE,
                                     BF_TASK_TOTAL_LIMIT,
                                     BF_TASK_HOLD_LIMIT,
-                                    BF_TASK_PAGE_SIZE,
-                                    "bf_queue"))) {
+                                    BF_TASK_PAGE_SIZE))) {
   } else if (OB_FAIL(fast_freeze_checker_.init())) {
   } else {
     IGNORE_RETURN runtime_status_.refresh_runtime_config(enable_adaptive_compaction);
@@ -395,14 +394,13 @@ int ObTabletScheduler::try_update_upper_trans_version_and_gc_sstable(
         // The new_upper_trans array comes from the old table store. The last minor
         // table's end_scn is used to detect concurrent table-store updates.
         ObSEArray<int64_t, 8> new_upper_trans;
-        new_upper_trans.set_attr(ObMemAttr("NewUpTxnVer"));
         UpdateUpperTransParam upper_trans_param;
         upper_trans_param.new_upper_trans_ = &new_upper_trans;
         if (OB_TMP_FAIL(ObGCUpperTransHelper::check_need_gc_or_update_upper_trans_version(
             ls, *tablet, multi_version_start, upper_trans_param, need_update,
             max_resolved_upper_trans_version))) {
         } else if (need_update) {
-          ObArenaAllocator tmp_arena("RmOldTblTmp", OB_MALLOC_NORMAL_BLOCK_SIZE);
+          ObArenaAllocator tmp_arena(OB_MALLOC_NORMAL_BLOCK_SIZE);
           ObStorageSchema *storage_schema = nullptr;
           if (OB_TMP_FAIL(tablet->load_storage_schema(tmp_arena, storage_schema))) {
           } else {
@@ -613,7 +611,7 @@ int ObTabletScheduler::schedule_tablet_meta_merge(
     const ObTabletID &tablet_id = tablet->get_tablet_meta().tablet_id_;
     const int64_t last_major_snapshot_version = tablet->get_last_major_snapshot_version();
     int64_t max_sync_medium_scn = 0;
-    ObArenaAllocator allocator("GetMediumList", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     const compaction::ObMediumCompactionInfoList *medium_list = nullptr;
     ObGetMergeTablesParam param;
     param.merge_type_ = META_MAJOR_MERGE;
@@ -838,7 +836,6 @@ int ObTabletScheduler::schedule_minor_merge(
     int tmp_ret = OB_SUCCESS;
     bool schedule_minor_flag = true;
     ObSEArray<ObTabletID, MERGE_BACTH_FREEZE_CNT> need_fast_freeze_tablets;
-    need_fast_freeze_tablets.set_attr(ObMemAttr("MinorBatch"));
     int64_t start_time_us = 0;
     while (OB_SUCC(ret)) { // process the remaining tablets
       bool need_fast_freeze_flag = false;

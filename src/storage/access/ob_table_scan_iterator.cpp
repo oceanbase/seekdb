@@ -29,8 +29,6 @@ using namespace oceanbase::common;
 using namespace oceanbase::share::schema;
 using namespace oceanbase::blocksstable;
 
-constexpr const char ObTableScanIterator::LABEL[];
-
 ObTableScanIterator::ObTableScanIterator()
     : ObNewRowIterator(ObNewRowIterator::ObTableScanIterator),
       is_inited_(false),

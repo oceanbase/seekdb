@@ -27,12 +27,12 @@ using namespace share::schema;
 
 ObSessionValMap::ObSessionValMap()
     : block_allocator_(SMALL_BLOCK_SIZE, common::OB_MALLOC_NORMAL_BLOCK_SIZE,
-                       ObMalloc(ObModIds::OB_SQL_SESSION_VAR_MAP)),
+                       ObMalloc()),
     var_name_val_map_allocer_(SMALL_BLOCK_SIZE, ObWrapperAllocator(&block_allocator_)),
-    str_buf1_(ObModIds::OB_SQL_SESSION_VAR_MAP, 64 * 1024),
-    str_buf2_(ObModIds::OB_SQL_SESSION_VAR_MAP, 64 * 1024),
+    str_buf1_(64 * 1024),
+    str_buf2_(64 * 1024),
     current_buf_index_(0),
-    bucket_allocator_(ObModIds::OB_SQL_SESSION_VAR_MAP),
+    bucket_allocator_(),
     bucket_allocator_wrapper_(&bucket_allocator_),
     str_buf_free_threshold_(0),
     next_free_mem_point_(str_buf_free_threshold_)
@@ -44,12 +44,12 @@ ObSessionValMap::ObSessionValMap()
 ObSessionValMap::ObSessionValMap(const int64_t block_size,
                                  const ObWrapperAllocator &block_allocator)
     : block_allocator_(SMALL_BLOCK_SIZE, common::OB_MALLOC_NORMAL_BLOCK_SIZE,
-                       ObMalloc(ObMemAttr(ObModIds::OB_SQL_SESSION_VAR_MAP))),
+                       ObMalloc()),
     var_name_val_map_allocer_(block_size, block_allocator),
-    str_buf1_(ObModIds::OB_SQL_SESSION_VAR_MAP),
-    str_buf2_(ObModIds::OB_SQL_SESSION_VAR_MAP),
+    str_buf1_(),
+    str_buf2_(),
     current_buf_index_(0),
-    bucket_allocator_(ObMemAttr(ObModIds::OB_SQL_SESSION_VAR_MAP)),
+    bucket_allocator_(),
     bucket_allocator_wrapper_(&bucket_allocator_),
     str_buf_free_threshold_(0),
     next_free_mem_point_(str_buf_free_threshold_)

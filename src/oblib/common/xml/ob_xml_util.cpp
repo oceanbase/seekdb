@@ -130,7 +130,7 @@ int ObXmlUtil::create_mulmode_tree_context(ObIAllocator *allocator, ObMulModeMem
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       mem_ctx->allocator_ = allocator;
-      new (&mem_ctx->page_allocator_) ModulePageAllocator(*allocator, common::ObModIds::OB_MODULE_PAGE_ALLOCATOR);
+      new (&mem_ctx->page_allocator_) ModulePageAllocator(*allocator);
       new (&mem_ctx->mode_arena_) LibTreeModuleArena(DEFAULT_PAGE_SIZE, mem_ctx->page_allocator_);
       ctx = mem_ctx;
     }
@@ -246,9 +246,6 @@ int ObXmlUtil::to_string(ObIAllocator &allocator, ObNodeTypeAndContent *in, char
 	return ret;
 }
 
-
-
-
 int ObXmlUtil::to_boolean(ObPathStr *in, bool &out)
 {
   INIT_SUCC(ret);
@@ -268,13 +265,11 @@ int ObXmlUtil::check_bool_rule(double &in, bool &out)
 	return OB_SUCCESS;
 }
 
-
 int ObXmlUtil::check_bool_rule(ObPathStr *in, bool &out)
 {
 	out = in->len_ > 0 ? true : false;
 	return OB_SUCCESS;
 }
-
 
 int ObXmlUtil::check_bool_rule(ObNodeTypeAndContent *in, bool &out)
 {

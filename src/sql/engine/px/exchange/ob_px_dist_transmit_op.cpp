@@ -470,12 +470,12 @@ int ObPxDistTransmitOp::build_row_sample_piece_msg(int64_t expected_range_count,
 
   
 
-  ObChunkDatumStore *sample_store = OB_NEWx(ObChunkDatumStore, &ctx_.get_allocator(), "DYN_SAMPLE_CTX");
+  ObChunkDatumStore *sample_store = OB_NEWx(ObChunkDatumStore, &ctx_.get_allocator());
   OV(NULL != sample_store, OB_ALLOCATE_MEMORY_FAILED);
 
   bool sample_store_dump = false;
   OZ(sample_store->init(0,
-                        ObCtxIds::DEFAULT_CTX_ID, "DYN_SAMPLE_CTX", sample_store_dump));
+                        ObCtxIds::DEFAULT_CTX_ID, sample_store_dump));
 
   OZ(piece_msg.row_stores_.push_back(sample_store));
   OZ(sample_stores_.push_back(sample_store));
@@ -486,7 +486,7 @@ int ObPxDistTransmitOp::build_row_sample_piece_msg(int64_t expected_range_count,
           &ctx_, MY_SPEC.px_est_size_factor_, row_count, row_count));
 
   lib::ContextParam param;
-  param.set_mem_attr("PxSampleRow", ObCtxIds::WORK_AREA)
+  param
       .set_malloc_backing(get_workarea_backing_allocator());
   OZ(CURRENT_CONTEXT->CREATE_CONTEXT(mem_context_, param));
   sampled_input_rows_.set_mem_stat(&sql_mem_processor_);
@@ -498,7 +498,7 @@ int ObPxDistTransmitOp::build_row_sample_piece_msg(int64_t expected_range_count,
           &mem_context_->get_malloc_allocator(), [](int64_t) { return true; }, updated));
   OZ(sampled_input_rows_.init(
           sql_mem_processor_.get_mem_bound(),
-          ObCtxIds::WORK_AREA, "PxSampleRow"));
+          ObCtxIds::WORK_AREA));
   sampled_input_rows_.set_io_observer(&io_event_observer_);
   if (is_vectorized()) {
     OZ(add_batch_row_for_piece_msg(*sample_store));
@@ -529,9 +529,9 @@ int ObPxDistTransmitSpec::register_to_datahub(ObExecContext &ctx) const
           if (OB_ISNULL(chunk_buf)) {
             ret = OB_ALLOCATE_MEMORY_FAILED;
           } else {
-            ObChunkDatumStore *sample_store = new (chunk_buf) ObChunkDatumStore("DYN_SAMPLE_CTX");
+            ObChunkDatumStore *sample_store = new (chunk_buf) ObChunkDatumStore();
             if (OB_FAIL(sample_store->init(0,
-                  ObCtxIds::DEFAULT_CTX_ID, "DYN_SAMPLE_CTX", false/*enable dump*/))) {
+                  ObCtxIds::DEFAULT_CTX_ID, false/*enable dump*/))) {
             } else if (OB_FAIL(ctx.get_sqc_handler()->get_sqc_proxy().
                   get_piece_sample_msg().row_stores_.push_back(sample_store))) {
             }

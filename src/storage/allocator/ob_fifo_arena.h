@@ -207,7 +207,6 @@ private:
   void shrink_cached_page(int64_t nway);
 
 private:
-  lib::ObMemAttr attr_;
   lib::ObIAllocator *allocator_;
 
   int64_t nway_;

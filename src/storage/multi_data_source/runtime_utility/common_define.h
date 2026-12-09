@@ -303,9 +303,8 @@ do {\
 struct DefaultAllocator : public ObIAllocator
 {
   void *alloc(const int64_t size);
-  void *alloc(const int64_t size, const ObMemAttr &attr);
+  void *alloc(const int64_t size);
   void free(void *ptr);
-  void set_label(const lib::ObLabel &);
   static DefaultAllocator &get_instance();
   static int64_t get_alloc_times();
   static int64_t get_free_times();
@@ -319,9 +318,8 @@ class BufferCtx;
 struct MdsAllocator : public ObIAllocator
 {
   void *alloc(const int64_t size);
-  void *alloc(const int64_t size, const ObMemAttr &attr);
+  void *alloc(const int64_t size);
   void free(void *ptr);
-  void set_label(const lib::ObLabel &);
   static MdsAllocator &get_instance();
   static int64_t get_alloc_times();
   static int64_t get_free_times();

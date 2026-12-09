@@ -201,12 +201,11 @@ ObTimerService::ObTimerService( /* = OB_SERVER_RUNTIME_ID */)
     is_stopped_(true),
     is_destroyed_(false),
     token_alloc_(),
-    priority_task_queue_(64L, nullptr, ObMemAttr("ts_queue")),
-    running_task_set_(64L, nullptr, ObMemAttr("ts_run_set")),
-    uncanceled_task_set_(64L, nullptr, ObMemAttr("ts_cancel_set")),
+    priority_task_queue_(64L, nullptr),
+    running_task_set_(64L, nullptr),
+    uncanceled_task_set_(64L, nullptr),
     worker_thread_pool_(*this)
 {
-  token_alloc_.set_attr(ObMemAttr("ts_token"));
 }
 
 ObTimerService::~ObTimerService()

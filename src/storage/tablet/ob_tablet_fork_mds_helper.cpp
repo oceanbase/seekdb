@@ -37,7 +37,7 @@ namespace storage
 ObTabletForkMdsArg::ObTabletForkMdsArg()
   : autoinc_seq_arg_(),
     truncate_arg_(),
-    allocator_("ForkMdsArg")
+    allocator_()
 {
 }
 
@@ -122,7 +122,7 @@ int ObTabletForkMdsArg::set_truncate_arg(const ObTruncateTabletArg &arg)
   if (OB_UNLIKELY(!arg.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    ObArenaAllocator tmp_allocator("ForkMdsSetArg");
+    ObArenaAllocator tmp_allocator;
     const int64_t buf_len = arg.get_serialize_size();
     int64_t pos = 0;
     char *buf = nullptr;

@@ -63,11 +63,10 @@ void *ObMdsAllocator::alloc(const int64_t size)
   return alloc(size, abs_expire_time);
 }
 
-void *ObMdsAllocator::alloc(const int64_t size, const ObMemAttr &attr)
+void *ObMdsAllocator::alloc(const int64_t size)
 {
-  UNUSED(attr);
   void *obj = alloc(size);
-  MDS_LOG_RET(WARN, OB_INVALID_ARGUMENT, "VSLICE Allocator not support mark attr", KP(obj), K(size), K(attr));
+  MDS_LOG_RET(WARN, OB_INVALID_ARGUMENT, "VSLICE Allocator not support mark attr", KP(obj), K(size));
   return obj;
 }
 
@@ -83,16 +82,15 @@ void ObMdsAllocator::free(void *ptr)
   allocator_.free(ptr);
 }
 
-void ObMdsAllocator::set_attr(const ObMemAttr &attr) { allocator_.set_attr(attr); }
 
 void *ObBufferCtxAllocator::alloc(const int64_t size)
 {
-  return share::server_malloc(size, ObMemAttr("MDS_CTX_DEFAULT", ObCtxIds::MDS_CTX_ID));
+  return share::server_malloc(size);
 }
 
-void *ObBufferCtxAllocator::alloc(const int64_t size, const ObMemAttr &attr)
+void *ObBufferCtxAllocator::alloc(const int64_t size)
 {
-  return share::server_malloc(size, attr);
+  return share::server_malloc(size);
 }
 
 void ObBufferCtxAllocator::free(void *ptr)

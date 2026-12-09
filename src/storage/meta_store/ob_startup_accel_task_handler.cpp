@@ -37,13 +37,11 @@ ObStartupAccelTaskHandler::~ObStartupAccelTaskHandler()
 int ObStartupAccelTaskHandler::init()
 {
   int ret = OB_SUCCESS;
-  ObMemAttr mem_attr = ObMemAttr("StartupTask",
-                                 ObCtxIds::DEFAULT_CTX_ID);
   if (is_inited_) {
     ret = OB_INIT_TWICE;
     LOG_WARN("ObStartupAccelTaskHandler has already been inited", K(ret));
   } else if (OB_FAIL(task_allocator_.init(lib::ObMallocAllocator::get_instance(),
-      OB_MALLOC_NORMAL_BLOCK_SIZE, mem_attr))) {
+      OB_MALLOC_NORMAL_BLOCK_SIZE))) {
   } else if (OB_FAIL(common::ObSimpleThreadPool::init(get_thread_cnt(),
                                                       MAX_QUEUED_TASK_NUM,
                                                       "StartupAccel"))) {

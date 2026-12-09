@@ -961,7 +961,7 @@ int read_real_string_data(
   int ret = OB_SUCCESS;
   if (is_lob_storage(type)) {
     ObArenaAllocator *tmp_alloc_ptr = nullptr;
-    ObArenaAllocator tmp_allocator("ObLobRRSD", OB_MALLOC_NORMAL_BLOCK_SIZE);
+    ObArenaAllocator tmp_allocator(OB_MALLOC_NORMAL_BLOCK_SIZE);
     {
       tmp_alloc_ptr = &tmp_allocator;
     }

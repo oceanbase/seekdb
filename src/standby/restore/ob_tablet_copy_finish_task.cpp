@@ -53,7 +53,7 @@ bool ObTabletCopyFinishTaskParam::is_valid() const
 ObTabletCopyFinishTask::ObTabletCopyFinishTask()
   : is_inited_(false),
     lock_(common::ObLatchIds::BACKUP_LOCK),
-    arena_allocator_("TabCopyFinish"),
+    arena_allocator_(),
     minor_tables_handle_(),
     ddl_tables_handle_(),
     major_tables_handle_(),

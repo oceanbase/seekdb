@@ -113,11 +113,11 @@ int ObLSRuntimeAdapter::create_vector_index_scheduler(
   if (OB_NOT_NULL(scheduler)) {
     ret = common::OB_INIT_TWICE;
   } else if (OB_ISNULL(
-                 scheduler_impl = OB_NEW(SchedulerImpl, ObMemAttr("VecIdxScheduler")))) {
+                 scheduler_impl = OB_NEW(SchedulerImpl))) {
     ret = common::OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(scheduler_impl->init(&ls, timer))) {
     scheduler_impl->destroy();
-    OB_DELETE(SchedulerImpl, "VecIdxScheduler", scheduler_impl);
+    OB_DELETE(SchedulerImpl, scheduler_impl);
   } else {
     scheduler = scheduler_impl;
   }
@@ -131,7 +131,7 @@ void ObLSRuntimeAdapter::destroy_vector_index_scheduler(
   if (OB_NOT_NULL(scheduler)) {
     SchedulerImpl *scheduler_impl = static_cast<SchedulerImpl *>(scheduler);
     scheduler_impl->destroy();
-    OB_DELETE(SchedulerImpl, "VecIdxScheduler", scheduler_impl);
+    OB_DELETE(SchedulerImpl, scheduler_impl);
     scheduler = nullptr;
   }
 }

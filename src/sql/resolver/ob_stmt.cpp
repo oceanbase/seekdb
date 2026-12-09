@@ -78,7 +78,7 @@ int ObStmt::set_stmt_id()
 int ObStmt::get_first_stmt(common::ObString &first_stmt)
 {
   int ret = OB_SUCCESS;
-  ObArenaAllocator allocator(ObModIds::OB_SQL_PARSER);
+  ObArenaAllocator allocator;
   ObSEArray<ObString, 1> queries;
   ObMPParseStat parse_stat;
   ObParser parser(allocator, DEFAULT_MYSQL_MODE);
@@ -122,7 +122,6 @@ int ObStmt::add_global_dependency_table(const ObSchemaObjVersion &dependency_tab
   return ret;
 }
 
-
 const ObIArray<ObSchemaObjVersion> *ObStmt::get_global_dependency_table() const
 {
   const ObIArray<ObSchemaObjVersion> *ret = NULL;
@@ -141,7 +140,6 @@ ObIArray<share::schema::ObSchemaObjVersion> *ObStmt::get_global_dependency_table
   return ret;
 }
 
-
 int ObStmt::add_ref_obj_version(const uint64_t dep_obj_id,
                                 const uint64_t dep_db_id,
                                 const ObObjectType dep_obj_type,
@@ -156,7 +154,6 @@ int ObStmt::add_ref_obj_version(const uint64_t dep_obj_id,
   }
   return ret;
 }
-
 
 ObReferenceObjTable *ObStmt::get_ref_obj_table()
 {

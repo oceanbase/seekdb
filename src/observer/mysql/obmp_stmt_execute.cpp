@@ -1746,7 +1746,7 @@ OB_NOINLINE int ObMPStmtExecute::process_retry(ObSQLSessionInfo &session,
   int ret = OB_SUCCESS;
   //create a temporary memory context to process retry, avoid memory bloat caused by retries
   lib::ContextParam param;
-  param.set_mem_attr(ObModIds::OB_SQL_EXECUTOR, ObCtxIds::DEFAULT_CTX_ID)
+  param
     .set_properties(lib::USE_TL_PAGE_OPTIONAL)
     .set_page_size(!lib::is_mini_mode() ? OB_MALLOC_BIG_BLOCK_SIZE
                                         : OB_MALLOC_MIDDLE_BLOCK_SIZE);
@@ -1887,7 +1887,6 @@ int ObMPStmtExecute::process_execute_stmt(const ObMultiStmtItem &multi_stmt_item
 
   return ret;
 }
-
 
 int ObMPStmtExecute::process()
 {
@@ -2437,8 +2436,6 @@ int ObMPStmtExecute::parse_param_value(ObIAllocator &allocator,
   }
   return ret;
 }
-
-
 
 int ObMPStmtExecute::copy_or_convert_str(common::ObIAllocator &allocator,
                                          const ObCollationType src_type,

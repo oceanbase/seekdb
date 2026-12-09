@@ -138,11 +138,6 @@ struct ObDiagnosisManager : public common::ObRowDiagnosisInfo
 {
   ObDiagnosisManager() : cur_file_url_(NULL), cur_line_number_(0)
   {
-    ObMemAttr attr("DiagnosisMgr");
-    idxs_.set_attr(attr);
-    rets_.set_attr(attr);
-    col_names_.set_attr(attr);
-    allocator_.set_attr(attr);
   }
 
   void set_cur_file_url(ObString file_url) override { cur_file_url_ = file_url; }
@@ -627,11 +622,6 @@ public:
   {
     extra_status_check_.remove(&extra_check);
     return common::OB_SUCCESS;
-  }
-  void set_mem_attr(const common::ObMemAttr& attr)
-  {
-    eval_res_allocator_.set_attr(attr);
-    eval_tmp_allocator_.set_attr(attr);
   }
   void set_errcode(const int errcode) { ATOMIC_STORE(&errcode_, errcode); }
   int get_errcode() const { return ATOMIC_LOAD(&errcode_); }

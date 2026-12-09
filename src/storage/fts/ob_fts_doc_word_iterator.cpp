@@ -29,8 +29,8 @@ namespace storage
 {
 
 ObFTDocWordScanIterator::ObFTDocWordScanIterator()
-  : allocator_(lib::ObMemAttr("FTDWAlloc")),
-    scan_allocator_(lib::ObMemAttr("FTDWScanA")),
+  : allocator_(),
+    scan_allocator_(),
     table_param_(allocator_),
     scan_param_(),
     doc_word_iter_(nullptr),
@@ -163,7 +163,6 @@ int ObFTDocWordScanIterator::init_scan_param(
     scan_param_.schema_version_ = schema_version;
     scan_param_.is_get_ = false;
     scan_param_.scan_flag_.flag_ = query_flag.flag_;
-    scan_param_.key_ranges_.set_attr(ObMemAttr("ScanParamKR"));
     scan_param_.index_id_ = 0;
     scan_param_.timeout_ = THIS_WORKER.get_timeout_ts();
     scan_param_.reserved_cell_count_ = scan_param_.column_ids_.count();

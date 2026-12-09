@@ -62,8 +62,7 @@ public:
                                   const ObExprPtrIArray &left_output,
                                   const common::ObIArray<ObExpr *> &output_union_exprs) :
       state_(RecursiveUnionState::R_UNION_READ_LEFT),
-      stored_row_buf_(lib::ObMemAttr(ObModIds::OB_SQL_CTE_ROW, ObCtxIds::WORK_AREA),
-                      OB_MALLOC_NORMAL_BLOCK_SIZE, &stored_row_backing_),
+      stored_row_buf_(stored_row_backing_, OB_MALLOC_NORMAL_BLOCK_SIZE),
       pump_operator_(nullptr),
       left_op_(nullptr),
       right_op_(nullptr),
@@ -140,9 +139,7 @@ private:
 private:
   RecursiveUnionState state_;
   IRecursiveRowAdmission *row_admission_{nullptr};
-  common::ModulePageAllocator stored_row_backing_{
-      lib::ObMemAttr(ObModIds::OB_SQL_CTE_ROW, ObCtxIds::WORK_AREA),
-      &get_workarea_backing_allocator()};
+  common::ModulePageAllocator stored_row_backing_{get_workarea_backing_allocator()};
   common::ObArenaAllocator stored_row_buf_;
   ObFakeCTETableOp* pump_operator_;
   ObOperator* left_op_;

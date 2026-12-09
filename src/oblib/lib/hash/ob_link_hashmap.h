@@ -208,14 +208,14 @@ public:
   {
     destroy();
   }
-  int init(const lib::ObLabel &label = "LinkHashMap")
+  int init()
   {
-    return init(lib::ObMemAttr(label));
+    return init();
   }
-  int init(const lib::ObMemAttr &attr)
+  int init()
   {
     int ret = OB_SUCCESS;
-    if (OB_FAIL(array_alloc_.init(attr))) {
+    if (OB_FAIL(array_alloc_.init())) {
     } else {
       magic_code_ = MAGIC_CODE;
     }
@@ -612,6 +612,5 @@ public:
 
 } // namespace common
 } // namespace oceanbase
-
 
 #endif /* OCEANBASE_HASH_OB_LINK_HASHMAP_H_ */

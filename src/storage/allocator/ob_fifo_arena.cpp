@@ -40,7 +40,6 @@ int ObFifoArena::init()
   }
 
   if (OB_SUCC(ret)) {
-    attr_.label_ = ObNewModIds::OB_MEMSTORE;
     attr_.ctx_id_ = ObCtxIds::DEFAULT_CTX_ID;
   }
   return ret;

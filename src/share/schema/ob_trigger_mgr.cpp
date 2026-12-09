@@ -47,7 +47,6 @@ ObSimpleTriggerSchema &ObSimpleTriggerSchema::operator =(const ObSimpleTriggerSc
   return *this;
 }
 
-
 int64_t ObSimpleTriggerSchema::get_convert_size() const
 {
   int64_t convert_size = 0;
@@ -66,28 +65,25 @@ int ObSimpleTriggerSchema::deep_copy(const ObSimpleTriggerSchema &other)
   return ret;
 }
 
-
-
 ObTriggerMgr::ObTriggerMgr()
-    : local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(local_allocator_),
-      trigger_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_TRIGGER_INFO_VECTOR, ObCtxIds::SCHEMA_SERVICE)),
-      trigger_id_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_TRIGGER_ID_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      trigger_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_TRIGGER_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
+      trigger_infos_(0, NULL),
+      trigger_id_map_(),
+      trigger_name_map_(),
       is_inited_(false)
 {
 }
 
 ObTriggerMgr::ObTriggerMgr(ObIAllocator &allocator)
-    : local_allocator_(lib::ObMemAttr(ObModIds::OB_SCHEMA_GETTER_GUARD, ObCtxIds::SCHEMA_SERVICE)),
+    : local_allocator_(),
       allocator_(allocator),
-      trigger_infos_(0, NULL, lib::ObMemAttr(ObModIds::OB_SCHEMA_TRIGGER_INFO_VECTOR, ObCtxIds::SCHEMA_SERVICE)),
-      trigger_id_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_TRIGGER_ID_MAP, ObCtxIds::SCHEMA_SERVICE)),
-      trigger_name_map_(lib::ObMemAttr(ObModIds::OB_SCHEMA_TRIGGER_NAME_MAP, ObCtxIds::SCHEMA_SERVICE)),
+      trigger_infos_(0, NULL),
+      trigger_id_map_(),
+      trigger_name_map_(),
       is_inited_(false)
 {
 }
-
 
 int ObTriggerMgr::init()
 {
@@ -112,7 +108,6 @@ void ObTriggerMgr::reset()
     trigger_name_map_.clear();
   }
 }
-
 
 int ObTriggerMgr::assign(const ObTriggerMgr &other)
 {
@@ -189,7 +184,6 @@ int ObTriggerMgr::add_triggers(const ObIArray<ObSimpleTriggerSchema> &trigger_sc
   }
   return ret;
 }
-
 
 int ObTriggerMgr::add_trigger(const ObSimpleTriggerSchema &trigger_schema)
 {
@@ -386,7 +380,6 @@ int ObTriggerMgr::get_trigger_schemas_in_database(uint64_t database_id,
   }
   return ret;
 }
-
 
 int ObTriggerMgr::get_trigger_schema_count(int64_t &trigger_schema_count) const
 {

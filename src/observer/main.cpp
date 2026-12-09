@@ -606,10 +606,9 @@ int inner_main(int argc, char *argv[])
   }
 #endif
 
-  lib::ObMemAttr mem_attr("ObserverAlloc");
   ObServerOptions *opts = nullptr;
   if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(opts = OB_NEW(ObServerOptions, mem_attr))) {
+  } else if (OB_ISNULL(opts = OB_NEW(ObServerOptions))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
     MPRINT("Failed to allocate memory for ObServerOptions.");
   }
@@ -702,7 +701,7 @@ int inner_main(int argc, char *argv[])
       LOG_INFO("seekdb starts", "seekdb_version", PACKAGE_NAME " " PACKAGE_VERSION, "embedded", opts->embedded_);
       if (OB_FAIL(observer.init(*opts))) {
       }
-      OB_DELETE(ObServerOptions, mem_attr, opts);
+      OB_DELETE(ObServerOptions, opts);
       if (OB_FAIL(ret)) {
       } else if (OB_FAIL(observer.start())) {
       } else {

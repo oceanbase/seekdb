@@ -35,21 +35,11 @@ ObMallocAllocator::~ObMallocAllocator() = default;
 
 void *ObMallocAllocator::alloc(const int64_t size)
 {
-  ObMemAttr attr;
-  return alloc(size, attr);
+  return size > 0 ? realloc(NULL, size) : NULL;
 }
 
-void *ObMallocAllocator::alloc(const int64_t size,
-                               const oceanbase::lib::ObMemAttr &attr)
+void *ObMallocAllocator::realloc(const void *ptr, const int64_t size)
 {
-  return size > 0 ? realloc(NULL, size, attr) : NULL;
-}
-
-void *ObMallocAllocator::realloc(
-    const void *ptr, const int64_t size,
-    const oceanbase::lib::ObMemAttr &attr)
-{
-  UNUSED(attr);
   void *nptr = NULL;
   if (OB_LIKELY(size >= 0)) {
 #if defined(OB_HAVE_BUNDLED_JEMALLOC) && !defined(OB_USE_ASAN)

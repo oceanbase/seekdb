@@ -24,9 +24,8 @@ namespace oceanbase
 namespace blocksstable
 {
 ObMigrationSSTableParam::ObMigrationSSTableParam()
-  : allocator_("StbySSTMeta"), basic_meta_(), column_checksums_(), table_key_(), is_small_sstable_(false)
+  : allocator_(), basic_meta_(), column_checksums_(), table_key_(), is_small_sstable_(false)
 {
-  column_checksums_.set_attr(common::ObMemAttr("StbySSTMeta"));
 }
 
 ObMigrationSSTableParam::~ObMigrationSSTableParam() { reset(); }
@@ -144,7 +143,7 @@ int64_t ObMigrationSSTableParam::get_serialize_size() const
 namespace storage
 {
 ObMigrationTabletParam::ObMigrationTabletParam()
-  : tablet_id_(), is_deleted_(false), tablet_meta_(), storage_schema_(), allocator_("StbyTabMeta")
+  : tablet_id_(), is_deleted_(false), tablet_meta_(), storage_schema_(), allocator_()
 {
 }
 
@@ -259,7 +258,7 @@ int64_t ObMigrationTabletParam::get_serialize_size() const
 ObCopyMacroRangeInfo::ObCopyMacroRangeInfo()
   : start_macro_block_id_(), end_macro_block_id_(), macro_block_count_(0),
     is_leader_restore_(false), start_macro_block_end_key_(datums_, OB_INNER_MAX_ROWKEY_COLUMN_NUMBER),
-    allocator_("StbyMacroRange")
+    allocator_()
 {
 }
 
@@ -321,7 +320,6 @@ OB_SERIALIZE_MEMBER(ObCopyMacroRangeInfo, start_macro_block_id_, end_macro_block
 ObCopySSTableMacroRangeInfo::ObCopySSTableMacroRangeInfo()
   : copy_table_key_(), copy_macro_range_array_()
 {
-  copy_macro_range_array_.set_attr(common::ObMemAttr("StbyMacroRange"));
 }
 
 bool ObCopySSTableMacroRangeInfo::is_valid() const

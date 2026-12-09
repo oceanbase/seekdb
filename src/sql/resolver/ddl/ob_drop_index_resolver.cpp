@@ -95,7 +95,7 @@ int ObDropIndexResolver::resolve(const peg::Node &parse_tree)
         } else if (table_schema->is_parent_table() || table_schema->is_child_table()) {
           const ObTableSchema *index_table_schema = NULL;
           ObString index_table_name;
-          ObArenaAllocator allocator(ObModIds::OB_SCHEMA);
+          ObArenaAllocator allocator;
           bool has_other_indexes_on_same_cols = false;
           if (OB_FAIL(ObTableSchema::build_index_table_name(allocator,
               table_schema->get_table_id(),

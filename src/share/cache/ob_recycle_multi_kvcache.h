@@ -52,8 +52,7 @@
  *     + copy & move:
  *         not allowed
  *     + init:
- *         init(const char (&mem_tag)[N],// tag used for alloc static memory
- *              ObIAllocator &alloc,// the real allocator to alloc memory
+ *         init(ObIAllocator &alloc,// the real allocator to alloc memory
  *              const int64_t recycle_buffer_size,// to store kv pair
  *              const int64_t hash_idx_bkt_num,// to build read index
  *              const int64_t rehash_seed)// to recalculate hash value
@@ -151,8 +150,7 @@ struct InnerMockAllocator final : public ObIAllocator
     }
     return alloc_ptr;
   }
-  virtual void *alloc(const int64_t size, const ObMemAttr &attr) override {
-    UNUSED(attr);
+  virtual void *alloc(const int64_t size) override {
     return alloc(size);
   }
   virtual void free(void *ptr) override {
@@ -198,9 +196,7 @@ public:
   inner_mock_allocator_() {}
   ObRecycleMultiKVCache(const ObRecycleMultiKVCache &) = delete;
   ~ObRecycleMultiKVCache();
-  template <int N>
-  int init(const char (&mem_tag)[N],// tag used for alloc static memory
-           ObIAllocator &alloc,// the real allocator to alloc memory
+  int init(ObIAllocator &alloc,// the real allocator to alloc memory
            const int64_t recycle_buffer_size,
            const int64_t hash_idx_bkt_num,
            const int64_t rehash_seed = 0);// the buffer to store to_string result by KVNode
