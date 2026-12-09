@@ -86,6 +86,16 @@ pub(super) fn check_native_query(query: &BoundQuery<'_>) -> Result<(), Unsupport
     Ok(())
 }
 
+pub(super) fn shared_projection_slot(
+    expression: &bound_statement::BoundExpr, program: &scalar::PhysicalExpr,
+    previous: &[&bound_statement::BoundExpr],
+) -> Option<usize> {
+    if program.input_slot().is_some() || !program.is_row_deterministic() {
+        return None;
+    }
+    previous.iter().position(|prior| *prior == expression)
+}
+
 pub(super) fn optimize_native_table<'sql, C: TableIndexes>(
     query: BoundQuery<'sql>, table: &C::Table, base_key: Option<u64>, policy: IndexPolicy, parallel: bool,
     indexes: &mut C,

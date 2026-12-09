@@ -1303,6 +1303,21 @@ impl PhysicalExpr {
         }
     }
 
+    /// Only operations with no effects and no inputs beyond their child values
+    /// may share results across consumers of the same row.
+    pub fn is_row_deterministic(&self) -> bool {
+        match &self.kind {
+            PhysicalExprKind::Input(_) | PhysicalExprKind::Constant(_) | PhysicalExprKind::Parameter { .. } => true,
+            PhysicalExprKind::Binary(_, left, right) => left.is_row_deterministic() && right.is_row_deterministic(),
+            PhysicalExprKind::Absolute { input, .. }
+            | PhysicalExprKind::ToUtf8Text { input, .. }
+            | PhysicalExprKind::ToBinary(input)
+            | PhysicalExprKind::ByteLength(input) | PhysicalExprKind::CharacterLength(input) => input.is_row_deterministic(),
+            PhysicalExprKind::Concat { inputs, .. } => inputs.iter().all(|input| input.is_row_deterministic()),
+            _ => false,
+        }
+    }
+
     pub fn evaluate(&self, inputs: &[Value]) -> Result<Value, Error> {
         self.evaluate_with_context(inputs, EvalContext::default())
     }

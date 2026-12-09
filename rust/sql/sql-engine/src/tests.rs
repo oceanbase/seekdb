@@ -418,6 +418,46 @@ fn membership_uses_three_valued_logic_for_lists() {
 }
 
 #[test]
+fn projection_shares_computed_values_and_keeps_context_calls_independent() {
+    use std::cell::Cell;
+    use scalar::{EvalContext, TimestampTimeZone};
+
+    #[derive(Default)]
+    struct Zone(Cell<usize>);
+    impl TimestampTimeZone for Zone {
+        fn offset_at_utc(&self, _: i64) -> Result<i32, row_data::Error> {
+            self.0.set(self.0.get() + 1);
+            Ok(0)
+        }
+        fn offset_at_local(&self, _: i64) -> Result<i32, row_data::Error> { Ok(0) }
+    }
+
+    let compile = |sql: &[u8]| {
+        let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+            .unwrap_or_else(|_| panic!("expected SQL"));
+        let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+            .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+        prepare_select(b"test", query, false, || Ok(LocalCatalog))
+    };
+    let plan = compile(b"SELECT CONCAT('ab', 'c'), CONCAT('ab', 'c'), NOW(6), NOW(6)")
+        .unwrap_or_else(|_| panic!("expected executable SQL"));
+    let zone = Zone::default();
+    let context = EvalContext { time_zone: Some(&zone), statement_timestamp: Some(1_700_000_000_100_000) };
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), context, |mut batches| {
+        let batch = batches.next_batch(NonZeroUsize::MIN)?.unwrap();
+        let [Value::Text(left, _), Value::Text(right, _), first_time, second_time] = batch[0].as_slice() else {
+            panic!("expected two strings and two clocks");
+        };
+        assert_eq!(left.as_ref(), b"abc");
+        assert!(std::sync::Arc::ptr_eq(left, right));
+        assert_eq!(first_time, second_time);
+        Ok(())
+    }).unwrap();
+    assert_eq!(zone.0.get(), 2);
+    assert!(matches!(compile(b"SELECT RAND(), RAND()"), Err(StatementError::Unsupported)));
+}
+
+#[test]
 fn hidden_sort_projection_keeps_the_earlier_batch_owned() {
     let sql = b"SELECT id FROM sample WHERE id BETWEEN 1 AND 5 ORDER BY id + 1 DESC";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
@@ -439,7 +479,7 @@ fn hidden_sort_projection_keeps_the_earlier_batch_owned() {
 
 #[test]
 fn composed_projections_evaluate_the_child_output() {
-    use physical_plan::{PhysicalNode, Projection};
+    use physical_plan::{PhysicalNode, ProjectedExpr, Projection};
     use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind};
 
     let layout = RowLayout::new(vec![ColumnDesc {
@@ -448,7 +488,7 @@ fn composed_projections_evaluate_the_child_output() {
     }]);
     let project = |input, expression| PhysicalNode::Projection {
         input: Box::new(input),
-        expressions: Projection::Expressions(vec![expression]),
+        expressions: Projection::Expressions(vec![ProjectedExpr::Evaluate(expression)]),
         output: layout.clone(),
     };
     let first = project(PhysicalNode::OneRow, PhysicalExpr::constant(Value::Signed(19)));
@@ -468,7 +508,7 @@ fn composed_projections_evaluate_the_child_output() {
 
 #[test]
 fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
-    use physical_plan::{PhysicalNode, Projection};
+    use physical_plan::{PhysicalNode, ProjectedExpr, Projection};
     use scalar::{
         DateRepresentation, EvalContext, FractionalSecondsMode, FractionalSecondsPrecision,
         OverflowPolicy, PhysicalExpr, PhysicalExprKind, Temporal, TemporalType, TimestampTimeZone,
@@ -493,7 +533,7 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
     }).unwrap();
     let plan = PhysicalNode::Projection {
         input: Box::new(PhysicalNode::OneRow),
-        expressions: Projection::Expressions(vec![cast]),
+        expressions: Projection::Expressions(vec![ProjectedExpr::Evaluate(cast)]),
         output: layout.clone(),
     };
 

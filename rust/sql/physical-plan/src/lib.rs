@@ -90,9 +90,16 @@ pub struct IndexNestedLoopJoin<T, I> {
 }
 
 pub enum Projection {
-    Expressions(Vec<Arc<PhysicalExpr>>),
+    Expressions(Vec<ProjectedExpr>),
     /// Keep the leading output columns, discarding hidden sort keys.
     Prefix,
+}
+
+#[derive(Debug)]
+pub enum ProjectedExpr {
+    Evaluate(Arc<PhysicalExpr>),
+    /// An output already computed for this row by the same projection.
+    Reuse(usize),
 }
 
 pub enum PhysicalNode<T, I> {

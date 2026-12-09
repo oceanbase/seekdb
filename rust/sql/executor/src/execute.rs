@@ -18,7 +18,7 @@ use std::num::NonZeroUsize;
 use std::sync::{atomic::Ordering, Arc};
 
 use physical_plan::{
-    IndexNestedLoopJoin, PhysicalNode, PrimaryScan, Projection,
+    IndexNestedLoopJoin, PhysicalNode, PrimaryScan, ProjectedExpr, Projection,
     ScanAccess,
 };
 use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
@@ -91,9 +91,14 @@ impl RowPipeline<'_> {
                     }
                 }
                 RowStep::Projection(Projection::Expressions(expressions), _) => {
-                    let values = expressions.iter()
-                        .map(|expr| row.evaluate(expr, self.parameters, self.eval))
-                        .collect::<Result<_, _>>()?;
+                    let mut values: Vec<Value> = Vec::with_capacity(expressions.len());
+                    for expression in expressions {
+                        let value = match expression {
+                            ProjectedExpr::Evaluate(program) => row.evaluate(program, self.parameters, self.eval)?,
+                            ProjectedExpr::Reuse(slot) => values.get(*slot).cloned().ok_or(scalar::Error::InvalidRow)?,
+                        };
+                        values.push(value);
+                    }
                     row = RowValues::Owned(values);
                 }
                 RowStep::Projection(Projection::Prefix, width) => {
