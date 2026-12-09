@@ -412,6 +412,21 @@ def run_unique_index(binary, work):
             cursor.execute("INSERT INTO events VALUES (9, 30)")
 
 
+def increment_with_retry(cursor):
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            cursor.execute("UPDATE events SET amount=amount+1 WHERE id=1")
+        except pymysql.OperationalError as error:
+            # The implicit transaction rolled back on these conflicts.
+            # A disconnect or uncertain commit must fail the test.
+            if error.args[0] not in (1205, 1213) or time.monotonic() >= deadline:
+                raise
+        else:
+            assert cursor.rowcount == 1, cursor.rowcount
+            return
+
+
 def run(binary, work, single_node):
     primary, standby = work / "primary", work / "standby"
     password = secrets.token_hex(16)
@@ -462,8 +477,7 @@ def run(binary, work, single_node):
         def increment(_):
             with closing(connect(port, password)) as client, client.cursor() as cursor:
                 for _ in range(20):
-                    cursor.execute("UPDATE events SET amount=amount+1 WHERE id=1")
-                    assert cursor.rowcount == 1, cursor.rowcount
+                    increment_with_retry(cursor)
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(increment, range(8)))
