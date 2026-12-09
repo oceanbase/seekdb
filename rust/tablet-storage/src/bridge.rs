@@ -408,6 +408,7 @@ mod ffi {
             reader: Pin<&mut IIndexRangeReader>,
         ) -> IndexRangeResult;
         type StoreHandle;
+        type TabletImageHandle;
         type VerificationHandle;
         type ReadHandle;
         type BlockSampleHandle;
@@ -442,11 +443,15 @@ mod ffi {
         fn append_backfill_rows(self: &BackfillBuildHandle, tablet: u64, rows: &[Write], bytes: &[u8]) -> Status;
         fn flush_backfill_rows(self: &BackfillBuildHandle, tablet: u64) -> Status;
         fn backfill_worker_finished(self: &BackfillBuildHandle) -> Status;
-        fn export_tablet_image(
+        fn capture_tablet_image(
             self: &StoreHandle,
             tablet: u64,
             replay_scn: u64,
             replay_lsn: u64,
+        ) -> Box<TabletImageHandle>;
+        fn tablet_image_status(self: &TabletImageHandle) -> Status;
+        fn export_captured_tablet_image(
+            self: &TabletImageHandle,
             writer: Pin<&mut ITabletImageWriter>,
         ) -> Status;
         fn import_tablet_image(self: &StoreHandle, tablet: u64, reader: Pin<&mut ITabletImageReader>) -> Status;
@@ -532,6 +537,11 @@ mod ffi {
 }
 
 struct StoreHandle(Result<Arc<TabletStore>, Error>);
+struct TabletImageHandle {
+    result: Result<crate::PhysicalTablet, ffi::Status>,
+    replay_scn: u64,
+    replay_lsn: u64,
+}
 struct VerificationHandle(Result<crate::IndexVerification, ffi::Status>);
 struct BackfillBuildHandle(Result<BackfillBuild, ffi::Status>);
 struct ReadHandle(Result<Arc<crate::TabletRead>, ffi::Status>);
@@ -755,20 +765,21 @@ impl StoreHandle {
         Box::new(BackfillBuildHandle(result))
     }
 
-    fn export_tablet_image(
+    fn capture_tablet_image(
         &self,
         tablet: u64,
         replay_scn: u64,
         replay_lsn: u64,
-        writer: Pin<&mut ffi::ITabletImageWriter>,
-    ) -> ffi::Status {
+    ) -> Box<TabletImageHandle> {
         let result = self.0.as_ref().map_err(ffi::Status::error).and_then(|store| {
-            let writer = BufWriter::with_capacity(1024 * 1024, ImageWriter(writer));
             store.pin(TabletId(tablet))
-                .and_then(|physical| physical.write_image(writer, replay_scn, replay_lsn))
+                .and_then(|physical| {
+                    physical.validate_image(replay_scn, replay_lsn)?;
+                    Ok(physical)
+                })
                 .map_err(|error| ffi::Status::error(&error))
         });
-        result.map_or_else(|status| status, |()| ffi::Status::ok())
+        Box::new(TabletImageHandle { result, replay_scn, replay_lsn })
     }
 
     fn import_tablet_image(
@@ -1076,6 +1087,21 @@ impl StoreHandle {
                 .map_err(|error| ffi::Status::error(&error))
         })();
         result.map_or_else(|status| status, |_| ffi::Status::ok())
+    }
+}
+
+impl TabletImageHandle {
+    fn tablet_image_status(&self) -> ffi::Status {
+        self.result.as_ref().map_or_else(|status| *status, |_| ffi::Status::ok())
+    }
+
+    fn export_captured_tablet_image(&self, writer: Pin<&mut ffi::ITabletImageWriter>) -> ffi::Status {
+        let result = self.result.as_ref().map_err(|status| *status).and_then(|physical| {
+            let writer = BufWriter::with_capacity(1024 * 1024, ImageWriter(writer));
+            physical.write_image(writer, self.replay_scn, self.replay_lsn)
+                .map_err(|error| ffi::Status::error(&error))
+        });
+        result.map_or_else(|status| status, |()| ffi::Status::ok())
     }
 }
 

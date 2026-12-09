@@ -35,7 +35,10 @@ def instance(binary, directory, port, *, datafile_size="512M", extra_args=()):
                     with closing(conn):
                         yield process, conn
                     return
-            raise RuntimeError(f"instance failed to start; see {directory}/console.log")
+            if process.poll() is not None:
+                raise RuntimeError(
+                    f"instance exited with status {process.returncode}; see {directory}/console.log")
+            raise RuntimeError(f"instance startup timed out; see {directory}/console.log")
         finally:
             if process.poll() is None:
                 process.kill()
@@ -93,6 +96,82 @@ def minor_sstable_end(conn, tablet):
     return int(query(conn, "SELECT COALESCE(MAX(end_log_scn),0) "
                            "FROM oceanbase.__all_virtual_table_mgr "
                            f"WHERE tablet_id={tablet} AND table_type=12")[0][0])
+
+
+def sstable_counts(conn, tablet):
+    counts = {table_type: 0 for table_type in range(10, 23)}
+    rows = query(conn, "SELECT table_type,COUNT(*) FROM oceanbase.__all_virtual_table_mgr "
+                       f"WHERE tablet_id={tablet} AND table_type BETWEEN 10 AND 22 "
+                       "GROUP BY table_type ORDER BY table_type")
+    counts.update({int(table_type): int(count) for table_type, count in rows})
+    return counts
+
+
+def expect_no_sstables(conn, tablet):
+    counts = sstable_counts(conn, tablet)
+    print("SSTABLE_COUNTS", int(tablet), counts, flush=True)
+    nonzero = {table_type: count for table_type, count in counts.items() if count}
+    expect(nonzero, {})
+
+
+def expect_no_non_mds_sstables(conn, tablet):
+    counts = sstable_counts(conn, tablet)
+    print("SSTABLE_COUNTS", int(tablet), counts, flush=True)
+    non_mds = {table_type: count for table_type, count in counts.items()
+               if count and table_type not in (17, 18)}
+    expect(non_mds, {})
+
+
+def expect_sstable_counts(conn, tablet, expected):
+    counts = sstable_counts(conn, tablet)
+    print("SSTABLE_COUNTS", int(tablet), counts, flush=True)
+    nonzero = {table_type: count for table_type, count in counts.items() if count}
+    expect(nonzero, expected)
+
+
+def user_sstable_handles(conn):
+    return query(conn, "SELECT tablet_id,table_type,COUNT(*) "
+                       "FROM oceanbase.__all_virtual_table_mgr "
+                       "WHERE tablet_id>=200000 AND table_type BETWEEN 10 AND 22 "
+                       "GROUP BY tablet_id,table_type ORDER BY tablet_id,table_type")
+
+
+def active_mds_dags(conn):
+    return query(conn, "SELECT task_type FROM oceanbase.__all_virtual_sys_task_status "
+                       "WHERE task_type='MDS_MINI_MERGE'")
+
+
+def expect_only_mds_sstables(conn, between_reads=None):
+    handles = user_sstable_handles(conn)
+    non_mds = tuple(row for row in handles if int(row[1]) not in (17, 18))
+    expect(non_mds, ())
+    if between_reads is not None:
+        between_reads()
+    deadline = time.monotonic() + 45
+    macros = ()
+    while True:
+        active = active_mds_dags(conn)
+        if not active:
+            handles = user_sstable_handles(conn)
+            non_mds = tuple(row for row in handles if int(row[1]) not in (17, 18))
+            expect(non_mds, ())
+            macros = query(conn, "SELECT DISTINCT tablet_id "
+                                 "FROM oceanbase.__all_virtual_tablet_sstable_macro_info "
+                                 "WHERE tablet_id>=200000 ORDER BY tablet_id")
+            active = active_mds_dags(conn)
+            mds = tuple(row for row in handles if int(row[1]) in (17, 18))
+            mds_macro_tablets = tuple(row for row in macros
+                                      if any(int(mds_row[0]) == int(row[0]) for mds_row in mds))
+            if not active and macros == mds_macro_tablets:
+                break
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"MDS DAG did not reach a stable observation point: {active!r}, "
+                                 f"handles={handles!r}, macros={macros!r}")
+        time.sleep(0.05)
+    print("USER_MDS_HANDLES", mds, flush=True)
+    print("USER_NON_MDS_HANDLES", non_mds, flush=True)
+    print("USER_MDS_MACRO_TABLETS", mds_macro_tablets, flush=True)
+    expect(macros, mds_macro_tablets)
 
 
 def run(binary, directory, scenario):

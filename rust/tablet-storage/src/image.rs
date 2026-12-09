@@ -24,13 +24,11 @@ const MAGIC: [u8; 8] = *b"OBTAB006";
 const END: u8 = 2;
 
 impl PhysicalTablet {
-    /// Write the versions through the transaction checkpoint used by the receiver.
-    pub fn write_image(
+    fn image_coverage(
         &self,
-        mut writer: impl Write,
         replay_scn: u64,
         replay_lsn: u64,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<TabletPublication>, Error> {
         let point = self.restore_point();
         let coverage = match point.coverage {
             Some(root) if root.through > replay_scn && replay_scn != 0 && replay_lsn != 0 => {
@@ -43,6 +41,23 @@ impl PhysicalTablet {
         if point.history_floor > through || lsn > replay_lsn {
             return Err(Error::InvalidExport);
         }
+        Ok(coverage)
+    }
+
+    pub(crate) fn validate_image(&self, replay_scn: u64, replay_lsn: u64) -> Result<(), Error> {
+        self.image_coverage(replay_scn, replay_lsn).map(drop)
+    }
+
+    /// Write the versions through the transaction checkpoint used by the receiver.
+    pub fn write_image(
+        &self,
+        mut writer: impl Write,
+        replay_scn: u64,
+        replay_lsn: u64,
+    ) -> Result<(), Error> {
+        let point = self.restore_point();
+        let coverage = self.image_coverage(replay_scn, replay_lsn)?;
+        let (through, lsn) = coverage.map_or((0, 0), |root| (root.through, root.replay_lsn));
 
         writer.write_all(&MAGIC)?;
         let sequence = crate::sequence::next_sequence(&self.snapshot, self.tablet)?;

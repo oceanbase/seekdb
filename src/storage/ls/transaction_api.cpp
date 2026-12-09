@@ -19,6 +19,7 @@
 
 #include "data_plane/transaction/ob_tx_control.h"
 #include "share/rc/ob_server_runtime.h"
+#include "share/ob_debug_sync.h"
 #include "storage/ls/ob_ls.h"
 #include "storage/ls/rust_transaction_runtime.h"
 #include "storage/ls/transaction_row_batch.h"
@@ -2103,4 +2104,12 @@ int iterate_local_observer_tx_stat(transaction::ObTxStatIterator &iter)
 }
 
 } // namespace data_plane
+
+namespace transaction::transaction_rs
+{
+void before_wal_mark_applied()
+{
+  DEBUG_SYNC(BEFORE_RUST_WAL_MARK_APPLIED);
+}
+} // namespace transaction::transaction_rs
 } // namespace oceanbase

@@ -2094,18 +2094,32 @@ int ObLS::prepare_data_for_major_freeze(const SCN &cutoff, const int64_t deadlin
 
 int ObLS::read_rust_transaction_restore_checkpoint_(std::vector<uint8_t> &image)
 {
-  int ret = STORAGE_META_SERVICE.read_transaction_checkpoint(image);
-  if (OB_SUCC(ret) && image.empty()) {
-    // A fresh source may receive a restore request before its first freeze.
-    ObLSLockGuard guard(this, lock_, LSLOCKALL, 0);
-    if (!guard.locked() || is_offline()) {
-      ret = OB_EAGAIN;
-    } else {
-      const std::lock_guard checkpoint_guard(rust_transaction_checkpoint_mutex_);
-      if (OB_FAIL(STORAGE_META_SERVICE.read_transaction_checkpoint(image))) {
-      } else if (image.empty() && OB_SUCC(ret = publish_rust_transaction_checkpoint_())) {
-        ret = STORAGE_META_SERVICE.read_transaction_checkpoint(image);
+  constexpr int64_t RETRY_DEADLINE_US = 10L * 1000L * 1000L;
+  constexpr int64_t RETRY_INTERVAL_US = 10L * 1000L;
+  int ret = OB_SUCCESS;
+  ObLSLockGuard guard(this, lock_, LSLOCKALL, 0);
+  if (!guard.locked() || is_offline()) {
+    ret = OB_EAGAIN;
+  } else {
+    const std::lock_guard checkpoint_guard(rust_transaction_checkpoint_mutex_);
+    const int64_t deadline = ObTimeUtility::current_time() + RETRY_DEADLINE_US;
+    int64_t retry_count = 0;
+    while (true) {
+      ret = publish_rust_transaction_checkpoint_();
+      if (ret != OB_EAGAIN || ObTimeUtility::current_time() >= deadline) {
+        break;
       }
+      if (retry_count == 0) {
+        LOG_INFO("waiting for WAL application before restore checkpoint", K(deadline));
+      }
+      ++retry_count;
+      ob_usleep(RETRY_INTERVAL_US);
+    }
+    if (OB_SUCC(ret)) {
+      ret = STORAGE_META_SERVICE.read_transaction_checkpoint(image);
+    }
+    if (retry_count > 0) {
+      LOG_INFO("restore checkpoint publication retry finished", KR(ret), K(retry_count));
     }
   }
   return ret;
@@ -2183,6 +2197,7 @@ int ObLS::publish_rust_transaction_checkpoint_()
   } else {
     rust_transaction_checkpoint_scn_.inc_update(replay_scn);
     LOG_INFO("published transaction checkpoint", K(replay_scn),
+        "replay_lsn", checkpoint->replay_lsn(),
         "mvcc_retained_row_bytes", lease.get()->retained_row_bytes(),
         "checkpoint_bytes", checkpoint->bytes().size());
   }
@@ -2191,6 +2206,10 @@ int ObLS::publish_rust_transaction_checkpoint_()
 
 int ObLS::update_tablet_to_empty_shell(const ObTabletID &tablet_id)
 {
+  int ret = OB_SUCCESS;
+  if (OB_FAIL(DEBUG_SYNC(BEFORE_TABLET_EMPTY_SHELL))) {
+    return ret;
+  }
   // Serialize with checkpoint capture, selection and acknowledgment.
   const std::lock_guard checkpoint_guard(rust_transaction_checkpoint_mutex_);
   return ls_tablet_svr_.update_tablet_to_empty_shell(tablet_id);

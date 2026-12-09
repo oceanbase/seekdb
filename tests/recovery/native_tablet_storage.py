@@ -8,13 +8,15 @@ from decimal import Decimal
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import time
 
 import pymysql
 
-from pending_tablet_root import connect, expect, instance, minor_sstable_end, query, reserve_port
+from pending_tablet_root import (connect, expect, expect_no_non_mds_sstables, expect_no_sstables,
+                                 instance, minor_sstable_end, query, reserve_port, sstable_counts)
 from wide_row_update import major_compact
 
 
@@ -118,7 +120,7 @@ def check_native_block_sample(conn):
     tablet = int(query(conn, "SELECT tablet_id FROM oceanbase.__all_table "
                              "WHERE table_name='native_blocks'")[0][0])
     query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
-    expect(minor_sstable_end(conn, tablet), 0)
+    expect_no_sstables(conn, tablet)
     sampled = block_sample_rows(conn)
     assert 128 < len(sampled) < len(complete), len(sampled)
     assert set(sampled).issubset(complete)
@@ -210,7 +212,7 @@ def create_parallel_range_scan(conn):
         query(conn, f"INSERT INTO native_sampling.parallel_ranges VALUES {values}")
     tablet = query(conn, "SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='parallel_ranges'")[0][0]
     query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
-    expect(minor_sstable_end(conn, tablet), 0)
+    expect_no_sstables(conn, tablet)
     check_parallel_range_scan(conn)
 
 
@@ -241,7 +243,7 @@ def create_string_rows(conn):
     for table in ("by_name", "by_bytes"):
         tablet = int(query(conn, f"SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='{table}'")[0][0])
         query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
-        expect(minor_sstable_end(conn, tablet), 0)
+        expect_no_sstables(conn, tablet)
     check_string_rows(conn)
     try:
         query(conn, "INSERT INTO native_strings.by_name VALUES('ALPHA ',1,X'ff')")
@@ -304,7 +306,7 @@ def create_extended_keys(conn):
     for (tablet,) in tablets:
         query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
         expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr "
-                           f"WHERE tablet_id={tablet} AND table_type IN (10,12)"), ((0,),))
+                           f"WHERE tablet_id={tablet} AND table_type BETWEEN 10 AND 22"), ((0,),))
     check_extended_keys(conn)
 
 
@@ -337,7 +339,7 @@ def create_scalar_rows(conn):
                 "'01:55:00',2035,1.5,3.5,b'00000101','closed','a,b')")
     (tablet,) = query(conn, "SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='scalar_rows'")[0]
     query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
-    expect(minor_sstable_end(conn, tablet), 0)
+    expect_no_sstables(conn, tablet)
     query(conn, f"CREATE UNIQUE INDEX ux_clock ON {SCALAR_TABLE}(clock) PARALLEL 4")
     check_rust_index_storage(conn, "scalar_rows")
     query(conn, f"UPDATE {SCALAR_TABLE} SET score=4.5 WHERE amount=-2 AND day='2026-01-01'")
@@ -383,7 +385,7 @@ def create_heap_rows(conn):
                 "(1,'same'),(2,'old'),(1,'same'),(3,'gone'),(NULL,'null')")
     (tablet,) = query(conn, "SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='heap_rows'")[0]
     query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
-    expect(minor_sstable_end(conn, tablet), 0)
+    expect_no_sstables(conn, tablet)
     query(conn, f"FORK TABLE {HEAP_TABLE} TO native_heap.fork_rows")
     wait_for_fork(conn, "fork_rows")
     expect(query(conn, "SELECT COUNT(*) FROM native_heap.fork_rows"), ((5,),))
@@ -408,7 +410,7 @@ def redefine_heap_rows(conn):
     query(conn, f"INSERT INTO {table}(k,v) VALUES (1,'17'),(1,'17'),(2,'29')")
     (source_tablet,) = query(conn, tablet_id)[0]
     query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={source_tablet}")
-    expect(minor_sstable_end(conn, source_tablet), 0)
+    expect_no_sstables(conn, source_tablet)
     query(conn, f"ALTER TABLE {table} MODIFY COLUMN v INT")
     (new_tablet,) = query(conn, tablet_id)[0]
     assert new_tablet != source_tablet, "alter did not rebuild the tablet"
@@ -433,9 +435,9 @@ def redefine_heap_rows(conn):
 def check_redefined_heap_rows(conn):
     expect(query(conn, "SELECT k,v,new_col FROM native_heap.redefined_rows ORDER BY k,v"),
            ((1, 17, "new"), (1, 17, "new"), (1, 17, "new"), (2, 29, "new"), (3, 38, "new")))
-    expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr m "
-                       "JOIN oceanbase.__all_table t ON t.tablet_id=m.tablet_id "
-                       "WHERE t.table_name='redefined_rows' AND m.table_type IN (10,12)"), ((0,),))
+    tablet = int(query(conn, "SELECT tablet_id FROM oceanbase.__all_table "
+                              "WHERE table_name='redefined_rows'")[0][0])
+    expect_no_non_mds_sstables(conn, tablet)
 
 
 def prepare_sequence_rebuild(conn):
@@ -464,7 +466,7 @@ def add_and_convert_sequences(conn):
             expect(len(tablets), 1 if layout == "INDEX" else 2)
             for (tablet,) in tablets:
                 query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
-                expect(minor_sstable_end(conn, tablet), 0)
+                expect_no_sstables(conn, tablet)
 
 
 def check_added_sequences_after_restart(conn):
@@ -488,7 +490,7 @@ def rebuild_sequence_after_restart(conn):
     tablet = query(conn, "SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='redefined_sequence'")[0][0]
     query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
     expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr "
-                       f"WHERE tablet_id={tablet} AND table_type IN (10,12)"), ((0,),))
+                       f"WHERE tablet_id={tablet} AND table_type BETWEEN 10 AND 22"), ((0,),))
 
 
 HEAP_PK_TABLE = "native_heap.heap_with_key"
@@ -515,7 +517,7 @@ def create_heap_primary_key_rows(conn, port):
     for (tablet,) in tablets:
         query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
         expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr "
-                           f"WHERE tablet_id={tablet} AND table_type IN (10,12)"), ((0,),))
+                           f"WHERE tablet_id={tablet} AND table_type BETWEEN 10 AND 22"), ((0,),))
     query(conn, f"CREATE INDEX ix_tag ON {HEAP_PK_TABLE}(tag) PARALLEL 4")
 
     with closing(connect(port)) as reader:
@@ -536,7 +538,7 @@ def create_heap_primary_key_rows(conn, port):
         expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr m "
                            "JOIN oceanbase.__all_table i ON i.tablet_id=m.tablet_id "
                            "JOIN oceanbase.__all_table d ON i.data_table_id=d.table_id "
-                           "WHERE d.table_name='heap_with_key' AND m.table_type IN (10,12)"), ((0,),))
+                           "WHERE d.table_name='heap_with_key' AND m.table_type BETWEEN 10 AND 22"), ((0,),))
         check_heap_primary_key(conn)
         expect(query(reader, HEAP_PK_READ), HEAP_PK_BEFORE)
         query(reader, "COMMIT")
@@ -572,7 +574,7 @@ def create_generated_rows(conn, port):
     query(conn, f"INSERT INTO {GENERATED_TABLE}(id,price,qty) VALUES (1,2,3),(2,3,4),(3,NULL,7)")
     (tablet,) = query(conn, "SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='calculated_rows'")[0]
     query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
-    expect(minor_sstable_end(conn, tablet), 0)
+    expect_no_sstables(conn, tablet)
     query(conn, f"CREATE INDEX ix_label ON {GENERATED_TABLE}(label) PARALLEL 4")
     query(conn, f"CREATE INDEX ix_qty_expr ON {GENERATED_TABLE} ((qty+1)) PARALLEL 4")
     tablets = query(conn, "SELECT i.tablet_id FROM oceanbase.__all_table i "
@@ -582,7 +584,7 @@ def create_generated_rows(conn, port):
     for (index_tablet,) in tablets:
         query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={index_tablet}")
         expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr "
-                           f"WHERE tablet_id={index_tablet} AND table_type IN (10,12)"), ((0,),))
+                           f"WHERE tablet_id={index_tablet} AND table_type BETWEEN 10 AND 22"), ((0,),))
 
     with closing(connect(port)) as reader:
         query(reader, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -610,17 +612,24 @@ def check_partitioned_rows(conn):
 
 PARTITIONED_INDEX_READ = ("SELECT id,v,w FROM native_partitioned.indexed_rows FORCE INDEX(ux_v) "
                           "WHERE v BETWEEN 10 AND 30 ORDER BY v")
-PARTITIONED_INDEX_ROWS = ((3, 13, 3), (4, 16, 5), (2, 23, 4))
+PARTITIONED_INDEX_ROWS = ((5, 11, 7), (3, 13, 3), (4, 16, 5), (2, 23, 4))
 
 
-def create_partitioned_index(conn):
+def create_partitioned_index(conn, port, log_path):
     query(conn, "CREATE TABLE native_partitioned.indexed_rows "
                 "(id INT NOT NULL, v INT NOT NULL, w INT, PRIMARY KEY(id,v)) "
                 "PARTITION BY HASH(v) PARTITIONS 4")
-    query(conn, "INSERT INTO native_partitioned.indexed_rows VALUES(1,10,1),(2,20,2),(3,13,3)")
+    initial_rows = ((1, 10, 1), (5, 11, 7), (3, 13, 3), (2, 20, 2))
+    query(conn, "INSERT INTO native_partitioned.indexed_rows VALUES"
+                "(1,10,1),(2,20,2),(3,13,3),(5,11,7)")
+    write_count = expect_partition_backfill_rows(conn, "native_partitioned.indexed_rows", initial_rows)
     query(conn, "ALTER SYSTEM MINOR FREEZE")
-    query(conn, "CREATE UNIQUE INDEX ux_v ON native_partitioned.indexed_rows(v) PARALLEL 4")
-    expect(query(conn, PARTITIONED_INDEX_READ), ((1, 10, 1), (3, 13, 3), (2, 20, 2)))
+    build_index_during_writes(conn, port, log_path,
+                              "CREATE UNIQUE INDEX ux_v ON native_partitioned.indexed_rows(v) PARALLEL 4",
+                              lambda: None, during_table="native_partitioned.indexed_rows",
+                              stages=(("AFTER_NATIVE_INDEX_BACKFILL_WRITE", 2),),
+                              tablet_write_count=write_count)
+    expect(query(conn, PARTITIONED_INDEX_READ), initial_rows)
     query(conn, "UPDATE native_partitioned.indexed_rows SET v=23,w=4 WHERE id=2 AND v=20")
     query(conn, "DELETE FROM native_partitioned.indexed_rows WHERE id=1 AND v=10")
     query(conn, "INSERT INTO native_partitioned.indexed_rows VALUES(4,16,5)")
@@ -639,7 +648,71 @@ def create_partitioned_index(conn):
     for (tablet,) in tablets:
         query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
         expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr "
-                           f"WHERE tablet_id={tablet} AND table_type IN (10,12)"), ((0,),))
+                           f"WHERE tablet_id={tablet} AND table_type BETWEEN 10 AND 22"), ((0,),))
+
+
+def subpartitioned_index_read(table_name="subpartitioned_rows", index_name="ux_subpart_v"):
+    return (f"SELECT id,v,w FROM native_partitioned.{table_name} FORCE INDEX({index_name}) "
+            "WHERE v BETWEEN 10 AND 40 ORDER BY v,id")
+
+
+SUBPARTITIONED_INDEX_READ = subpartitioned_index_read()
+SUBPARTITIONED_INDEX_ROWS = ((2, 11, "two"), (12, 15, "new"), (11, 20, "two"),
+                             (12, 21, "four"), (22, 31, "six"), (21, 40, "changed"))
+
+
+def subpartitioned_index_tablets(conn, table_name="subpartitioned_rows"):
+    data_table_id = unique_data_table_id(conn, f"native_partitioned.{table_name}")
+    indexes = query(conn, "SELECT table_id FROM oceanbase.__all_table "
+                          f"WHERE data_table_id={data_table_id} AND index_type=2")
+    expect(len(indexes), 1)
+    return physical_tablets(conn, data_table_id, int(indexes[0][0]))
+
+
+def check_subpartitioned_index_rows(conn, table_name="subpartitioned_rows",
+                                    index_name="ux_subpart_v", expected_rows=SUBPARTITIONED_INDEX_ROWS):
+    expect(query(conn, subpartitioned_index_read(table_name, index_name)), expected_rows)
+    targets = subpartitioned_index_tablets(conn, table_name)
+    expect(sum(1 for target in targets if target[3] == "subpartition"), 12)
+    for name, tablet, index, partition, table_id, index_type in targets:
+        counts = sstable_counts(conn, tablet)
+        print("SUBPARTITIONED_TABLET", name, tablet, "index" if index else "data", partition,
+              "table_id", table_id, "index_type", index_type, counts, flush=True)
+        non_mds = {kind: count for kind, count in counts.items() if count and kind not in (17, 18)}
+        expect(non_mds, {})
+
+
+def create_subpartitioned_index(conn, port, log_path, table_name="subpartitioned_rows",
+                                index_name="ux_subpart_v"):
+    table = f"native_partitioned.{table_name}"
+    query(conn, f"CREATE TABLE {table} "
+                "(id INT NOT NULL, v INT NOT NULL, w VARCHAR(16), PRIMARY KEY(id,v)) "
+                "PARTITION BY RANGE(id) SUBPARTITION BY HASH(v) SUBPARTITIONS 2 "
+                "(PARTITION p0 VALUES LESS THAN(10),"
+                " PARTITION p1 VALUES LESS THAN(20),"
+                " PARTITION p2 VALUES LESS THAN MAXVALUE)")
+    initial_rows = ((1, 10, "one"), (2, 11, "two"), (11, 20, "two"),
+                    (12, 21, "four"), (21, 30, "three"), (22, 31, "six"))
+    query(conn, f"INSERT INTO {table} VALUES "
+                "(1,10,'one'),(2,11,'two'),(11,20,'two'),(12,21,'four'),"
+                "(21,30,'three'),(22,31,'six')")
+    write_count = expect_partition_backfill_rows(conn, table, initial_rows)
+    query(conn, "ALTER SYSTEM MINOR FREEZE")
+    build_index_during_writes(
+        conn, port, log_path,
+        f"CREATE UNIQUE INDEX {index_name} ON {table}(v,id) PARALLEL 8",
+        lambda: None, during_table=table,
+        stages=(("AFTER_NATIVE_INDEX_BACKFILL_WRITE", 2),), negative_controls=True,
+        tablet_write_count=write_count)
+    query(conn, f"UPDATE {table} SET v=40,w='changed' WHERE id=21")
+    query(conn, f"DELETE FROM {table} WHERE id=1")
+    query(conn, f"INSERT INTO {table} VALUES(12,15,'new')")
+    expect(query(conn, subpartitioned_index_read(table_name, index_name)), SUBPARTITIONED_INDEX_ROWS)
+    targets = subpartitioned_index_tablets(conn, table_name)
+    for _, tablet, _, _, _, _ in targets:
+        query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
+        expect_no_sstables(conn, tablet)
+    check_subpartitioned_index_rows(conn, table_name, index_name)
 
 
 GLOBAL_INDEX_TABLE = "native_global.partitioned_rows"
@@ -684,7 +757,7 @@ def create_global_index_rows(conn, port):
     for (tablet,) in tablets:
         query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
         expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr "
-                           f"WHERE tablet_id={tablet} AND table_type IN (10,12)"), ((0,),))
+                           f"WHERE tablet_id={tablet} AND table_type BETWEEN 10 AND 22"), ((0,),))
 
     with closing(connect(port)) as reader:
         query(reader, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -760,7 +833,7 @@ def create_fulltext_rows(conn):
                            "WHERE d.table_name='search_docs' ORDER BY a.index_type")
     expect(tuple(kind for kind, _ in tablets), (0, 11, 12, 13, 14))
     for _, tablet in tablets:
-        expect(minor_sstable_end(conn, tablet), 0)
+        expect_no_sstables(conn, tablet)
     expect(query(conn, FULLTEXT_READ), FULLTEXT_BEFORE_MAJOR)
 
 
@@ -787,7 +860,12 @@ def create_online_fulltext_rows(conn, port, log_path):
         query(conn, "INSERT INTO native_fts.online_docs VALUES (4,'apple green')")
         query(conn, "ALTER SYSTEM MINOR FREEZE")
 
-    build_index_during_writes(conn, port, log_path, ONLINE_FULLTEXT_DDL, changes)
+    build_index_during_writes(conn, port, log_path, ONLINE_FULLTEXT_DDL, changes,
+                              during_table="native_fts.online_docs",
+                              stages=(("AFTER_NATIVE_ROWKEY_DOC_BACKFILL_WRITE", 11),
+                                      ("AFTER_NATIVE_DOC_ROWKEY_BACKFILL_WRITE", 12),
+                                      ("AFTER_NATIVE_FTS_INDEX_BACKFILL_WRITE", 13),
+                                      ("AFTER_NATIVE_FTS_DOC_WORD_BACKFILL_WRITE", 14)))
     expect(query(conn, ONLINE_FULLTEXT_READ), ((4,), (5,)))
     query(conn, "UPDATE native_fts.online_docs SET body='apple yellow' WHERE id=3")
     query(conn, "ALTER SYSTEM MINOR FREEZE")
@@ -797,7 +875,7 @@ def create_online_fulltext_rows(conn, port, log_path):
                           "WHERE d.table_name='online_docs' ORDER BY a.index_type")
     expect(tuple(kind for kind, _ in tablets), (0, 11, 12, 13, 14))
     for _, tablet in tablets:
-        expect(minor_sstable_end(conn, tablet), 0)
+        expect_no_sstables(conn, tablet)
 
 
 MULTIVALUE_DDL = "CREATE INDEX elements ON native_multivalue.docs ((CAST(j->'$.v' AS UNSIGNED ARRAY)))"
@@ -820,7 +898,12 @@ def create_multivalue_rows(conn, port, log_path):
         query(conn, """INSERT INTO native_multivalue.docs VALUES (4,'{"v":[7,7]}')""")
         query(conn, "ALTER SYSTEM MINOR FREEZE")
 
-    build_index_during_writes(conn, port, log_path, MULTIVALUE_DDL, changes)
+    build_index_during_writes(conn, port, log_path, MULTIVALUE_DDL, changes,
+                              during_table="native_multivalue.docs",
+                              stages=(("AFTER_NATIVE_ROWKEY_DOC_BACKFILL_WRITE", 11),
+                                      ("AFTER_NATIVE_DOC_ROWKEY_BACKFILL_WRITE", 12),
+                                      ("AFTER_NATIVE_MULTIVALUE_BACKFILL_WRITE", 21)),
+                              required_aux_types=(12, 13))
     expect(query(conn, MULTIVALUE_READ), ((4,),))
     query(conn, """UPDATE native_multivalue.docs SET j='{"v":[7]}' WHERE id=2""")
     query(conn, "ALTER SYSTEM MINOR FREEZE")
@@ -831,7 +914,7 @@ def create_multivalue_rows(conn, port, log_path):
                           "AND a.index_type IN (11,12,21) ORDER BY a.index_type")
     expect(tuple(kind for kind, _ in tablets), (11, 12, 21))
     for _, tablet in tablets:
-        expect(minor_sstable_end(conn, tablet), 0)
+        expect_no_sstables(conn, tablet)
     expect(query(conn, MULTIVALUE_READ), ((2,), (4,)))
 
 
@@ -858,7 +941,9 @@ def create_spatial_rows(conn, port, log_path):
         query(conn, "INSERT INTO native_spatial.geo_rows VALUES(4,ST_GeomFromText('LINESTRING(2 2,8 8)'))")
         query(conn, "ALTER SYSTEM MINOR FREEZE")
 
-    build_index_during_writes(conn, port, log_path, SPATIAL_DDL + " LOCAL", changes)
+    build_index_during_writes(conn, port, log_path, SPATIAL_DDL + " LOCAL", changes,
+                              during_table="native_spatial.geo_rows",
+                              required_aux_types=(12, 13))
     expect(query(conn, SPATIAL_READ), ((3,), (4,)))
     query(conn, "ALTER SYSTEM MINOR FREEZE")
     tablets = query(conn, "SELECT p.tablet_id FROM oceanbase.__all_part p "
@@ -867,7 +952,7 @@ def create_spatial_rows(conn, port, log_path):
                           "WHERE d.table_name='geo_rows' AND a.index_type=8")
     expect(len(tablets), 3)
     for (tablet,) in tablets:
-        expect(minor_sstable_end(conn, tablet), 0)
+        expect_no_sstables(conn, tablet)
 
 
 IVF_FLAT_READ = ("SELECT id FROM native_vector.items FORCE INDEX(ix_vec) "
@@ -875,21 +960,32 @@ IVF_FLAT_READ = ("SELECT id FROM native_vector.items FORCE INDEX(ix_vec) "
 IVF_FLAT_ROWS = ((4,), (5,), (2,))
 
 
-def create_ivf_flat_rows(conn, online=False):
+def create_ivf_flat_rows(conn, online=False, port=None, log_path=None):
     query(conn, "CREATE DATABASE native_vector")
     inline_index = "" if online else ",VECTOR INDEX ix_vec(v) WITH (distance=l2,type=ivf_flat,nlist=1)"
     query(conn, "CREATE TABLE native_vector.items(id INT PRIMARY KEY,v VECTOR(3)" + inline_index + ")")
     query(conn, "INSERT INTO native_vector.items VALUES "
                 "(1,'[1,0,0]'),(2,'[2,0,0]'),(3,'[3,0,0]'),(4,'[4,0,0]')")
     if online:
-        query(conn, "CREATE VECTOR INDEX ix_vec ON native_vector.items(v) "
-                    "WITH (distance=l2,type=ivf_flat,nlist=4,sample_per_nlist=3)")
+        statement = ("CREATE VECTOR INDEX ix_vec ON native_vector.items(v) "
+                     "WITH (distance=l2,type=ivf_flat,nlist=4,sample_per_nlist=3)")
+        if port is None or log_path is None:
+            query(conn, statement)
+        else:
+            query(conn, "ALTER SYSTEM MINOR FREEZE")
+            build_index_during_writes(
+                conn, port, log_path, statement, lambda: None,
+                during_table="native_vector.items",
+                stages=(("AFTER_NATIVE_VECTOR_CENTROID_BACKFILL_WRITE", 28, ()),
+                        ("AFTER_NATIVE_VECTOR_CID_VECTOR_BACKFILL_WRITE", 29, (28,)),
+                        ("AFTER_NATIVE_VECTOR_ROWKEY_CID_BACKFILL_WRITE", 30, (28, 29))),
+                prearm_stages=True)
         query(conn, "ALTER SYSTEM MINOR FREEZE")
         (center_tablet,) = query(conn, "SELECT a.tablet_id FROM oceanbase.__all_table a "
                                 "JOIN oceanbase.__all_table d ON a.data_table_id=d.table_id "
                                 "WHERE d.table_name='items' AND a.index_type=28")[0]
         expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr "
-                           f"WHERE tablet_id={center_tablet} AND table_type IN (10,12)"), ((0,),))
+                           f"WHERE tablet_id={center_tablet} AND table_type BETWEEN 10 AND 22"), ((0,),))
     expect(query(conn, IVF_FLAT_READ), ((1,), (2,), (3,)))
     query(conn, "BEGIN")
     query(conn, "UPDATE native_vector.items SET v='[0,0,0]' WHERE id=4")
@@ -908,12 +1004,22 @@ HNSW_READ = ("SELECT id FROM native_vector.hnsw_items FORCE INDEX(ix_hnsw) "
 HNSW_ROWS = ((4,), (5,), (2,))
 
 
-def create_hnsw_rows(conn):
+def create_hnsw_rows(conn, port=None, log_path=None):
     query(conn, "CREATE TABLE native_vector.hnsw_items(id INT PRIMARY KEY,v VECTOR(3))")
     query(conn, "INSERT INTO native_vector.hnsw_items VALUES "
                 "(1,'[1,0,0]'),(2,'[2,0,0]'),(3,'[3,0,0]'),(4,'[4,0,0]')")
-    query(conn, "CREATE VECTOR INDEX ix_hnsw ON native_vector.hnsw_items(v) "
-                "WITH (distance=l2,type=hnsw,lib=vsag)")
+    statement = ("CREATE VECTOR INDEX ix_hnsw ON native_vector.hnsw_items(v) "
+                 "WITH (distance=l2,type=hnsw,lib=vsag)")
+    if port is None or log_path is None:
+        query(conn, statement)
+    else:
+        query(conn, "ALTER SYSTEM MINOR FREEZE")
+        build_index_during_writes(
+            conn, port, log_path, statement, lambda: None,
+            during_table="native_vector.hnsw_items",
+            stages=(("AFTER_NATIVE_VECTOR_ROWKEY_VID_BACKFILL_WRITE", 23, ()),
+                    ("AFTER_NATIVE_VECTOR_SNAPSHOT_BACKFILL_WRITE", 27, (23, 24, 25, 26))),
+            prearm_stages=True)
     expect(query(conn, HNSW_READ), ((1,), (2,), (3,)))
     query(conn, "DELETE FROM native_vector.hnsw_items WHERE id=1")
     query(conn, "UPDATE native_vector.hnsw_items SET v='[0,0,0]' WHERE id=4")
@@ -975,7 +1081,7 @@ def create_partitioned_rows(conn):
     expect(len(tablets), 4)
     for (tablet,) in tablets:
         query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
-        expect(minor_sstable_end(conn, tablet), 0)
+        expect_no_sstables(conn, tablet)
 
     try:
         query(conn, insert + "CASE WHEN id=9 THEN 1000+id ELSE 2000+id END, v" + select_rows + "19")
@@ -1017,8 +1123,7 @@ def create_index_rows(conn, port):
     def freeze():
         for (tablet,) in tablets:
             query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
-            if minor_sstable_end(conn, tablet) != 0:
-                raise AssertionError(f"indexed table tablet {tablet} persisted a legacy minor SSTable")
+            expect_no_sstables(conn, tablet)
 
     freeze()
     with closing(connect(port)) as reader:
@@ -1052,10 +1157,273 @@ def check_online_index_rows(conn):
                        "WHERE v BETWEEN 10 AND 24 ORDER BY v"), ((2, 200), (4, 500), (3, 400)))
 
 
-def build_index_during_writes(conn, port, log_path, statement, changes):
+def unique_data_table_id(conn, qualified_table):
+    database, table = qualified_table.rsplit(".", 1)
+    rows = query(conn, "SELECT t.table_id FROM oceanbase.__all_table t "
+                       "JOIN oceanbase.__all_database d ON t.database_id=d.database_id "
+                       f"WHERE d.database_name='{database}' AND t.table_name='{table}'")
+    expect(len(rows), 1)
+    return int(rows[0][0])
+
+
+def expect_partition_backfill_rows(conn, qualified_table, expected_rows):
+    data_table_id = unique_data_table_id(conn, qualified_table)
+    part_level = int(query(conn, f"SELECT part_level FROM oceanbase.__all_table "
+                                 f"WHERE table_id={data_table_id}")[0][0])
+    if part_level == 1:
+        partitions = query(conn, "SELECT part_name,tablet_id FROM oceanbase.__all_part "
+                                 f"WHERE table_id={data_table_id} ORDER BY part_id")
+    else:
+        expect(part_level, 2)
+        partitions = query(conn, "SELECT sub_part_name,tablet_id FROM oceanbase.__all_sub_part "
+                                 f"WHERE table_id={data_table_id} ORDER BY part_id,sub_part_id")
+    expect(len(partitions), len(expected_rows))
+    observed_rows = []
+    for partition, tablet in partitions:
+        rows = query(conn, f"SELECT id,v,w FROM {qualified_table} PARTITION(`{partition}`) ORDER BY id,v")
+        expect(len(rows), 1)
+        observed_rows.extend(rows)
+        print("DDL_BACKFILL_SOURCE_ROUTE", qualified_table, partition, tablet, rows, flush=True)
+    expect(sorted(observed_rows), sorted(expected_rows))
+    return len(partitions)
+
+
+def active_backfill_target_id(conn, data_table_id, expected_index_type):
+    index_filter = "" if expected_index_type is None else f"AND s.index_type={expected_index_type} "
+    task_targets = query(conn, "SELECT t.task_id,t.status,t.target_object_id,s.table_name "
+                               "FROM oceanbase.__all_ddl_task_status t "
+                               "JOIN oceanbase.__all_table s ON s.table_id=t.target_object_id "
+                               f"WHERE t.object_id={data_table_id} AND t.status NOT IN (99,100) "
+                               + index_filter + "ORDER BY t.task_id")
+    target_ids = {int(row[2]) for row in task_targets}
+    expect(len(target_ids), 1)
+    expected_target_id = target_ids.pop()
+    print("DDL_BACKFILL_TARGET", data_table_id, expected_index_type,
+          expected_target_id, task_targets, flush=True)
+    return expected_target_id
+
+
+def physical_tablet_metadata(conn, data_table_id, target_table_id):
+    table_ids = (data_table_id, target_table_id)
+    id_list = ",".join(str(table_id) for table_id in table_ids)
+    schemas = query(conn, "SELECT table_id,table_name,data_table_id,index_type,part_level,tablet_id "
+                          f"FROM oceanbase.__all_table WHERE table_id IN ({id_list}) ORDER BY table_id")
+    part_info = query(conn, "SELECT table_id,part_num FROM oceanbase.__all_part_info "
+                            f"WHERE table_id IN ({id_list})")
+    parts = query(conn, "SELECT table_id,tablet_id,sub_part_num FROM oceanbase.__all_part "
+                        f"WHERE table_id IN ({id_list}) ORDER BY table_id,part_id")
+    subparts = query(conn, "SELECT table_id,tablet_id FROM oceanbase.__all_sub_part "
+                           f"WHERE table_id IN ({id_list}) ORDER BY table_id,part_id,sub_part_id")
+    return schemas, part_info, parts, subparts
+
+
+def decode_physical_tablets(data_table_id, target_table_id, metadata):
+    schemas, part_info_rows, parts, subparts = metadata
+    table_ids = (data_table_id, target_table_id)
+    expect({int(row[0]) for row in schemas}, set(table_ids))
+    target_schema = next(row for row in schemas if int(row[0]) == target_table_id)
+    expect(int(target_schema[2]), data_table_id)
+    part_info = {int(table_id): int(part_num) for table_id, part_num in part_info_rows}
+    targets = []
+    all_tablets = []
+    for table_id, name, _, index_type, part_level, direct_tablet in schemas:
+        table_id = int(table_id)
+        part_level = int(part_level)
+        partition_rows = [row for row in parts if int(row[0]) == table_id]
+        if part_level == 0:
+            expected_count = 1
+            tablets = [(int(direct_tablet), "nonpartition")]
+        elif part_level == 1:
+            expect(table_id in part_info, True)
+            expected_count = part_info[table_id]
+            tablets = [(int(tablet), "partition") for _, tablet, _ in partition_rows]
+        else:
+            expect(part_level, 2)
+            expect(table_id in part_info, True)
+            expect(len(partition_rows), part_info[table_id])
+            expected_count = sum(int(sub_part_num) for _, _, sub_part_num in partition_rows)
+            tablets = [(int(tablet), "subpartition") for row_table_id, tablet in subparts
+                       if int(row_table_id) == table_id]
+        expect(len(tablets), expected_count)
+        expect(all(tablet > 0 for tablet, _ in tablets), True)
+        all_tablets.extend(tablet for tablet, _ in tablets)
+        targets.extend((name, tablet, table_id != data_table_id, placement, table_id, int(index_type))
+                       for tablet, placement in tablets)
+        print("DDL_BACKFILL_PHYSICAL_SET", name, table_id, "part_level", part_level,
+              "expected", expected_count, "tablets", sorted(tablet for tablet, _ in tablets), flush=True)
+    expect(len(all_tablets), len(set(all_tablets)))
+    return sorted(targets)
+
+
+def physical_tablets(conn, data_table_id, target_table_id):
+    metadata = physical_tablet_metadata(conn, data_table_id, target_table_id)
+    return decode_physical_tablets(data_table_id, target_table_id, metadata)
+
+
+def required_backfill_tablets(conn, data_table_id, target_table_id, required_aux_types=(),
+                              required_aux_index_types=()):
+    targets = physical_tablets(conn, data_table_id, target_table_id)
+    required_aux = tuple((aux_type, "table_type") for aux_type in required_aux_types)
+    required_aux += tuple((aux_type, "index_type") for aux_type in required_aux_index_types)
+    for aux_type, column in required_aux:
+        aux_tables = query(conn, "SELECT table_id FROM oceanbase.__all_table "
+                                 f"WHERE data_table_id={data_table_id} AND {column}={aux_type}")
+        expect(len(aux_tables), 1)
+        aux_table_id = int(aux_tables[0][0])
+        aux_targets = physical_tablets(conn, data_table_id, aux_table_id)
+        targets.extend(target for target in aux_targets if target[4] == aux_table_id)
+    tablets = [target[1] for target in targets]
+    expect(len(tablets), len(set(tablets)))
+    return sorted(targets)
+
+
+def expect_probe_rejection(description, probe):
+    try:
+        probe()
+    except AssertionError as error:
+        print("DDL_BACKFILL_NEGATIVE_PASS", description, str(error), flush=True)
+    else:
+        raise AssertionError(f"backfill probe accepted {description}")
+
+
+def check_backfill_probe_negative_controls(conn, data_table_id, target_table_id):
+    schemas, part_info, parts, subparts = physical_tablet_metadata(conn, data_table_id, target_table_id)
+    missing_target = (tuple(row for row in schemas if int(row[0]) != target_table_id),
+                      part_info, parts, subparts)
+    expect_probe_rejection(
+        "missing target table",
+        lambda: decode_physical_tablets(data_table_id, target_table_id, missing_target))
+    missing_index = next(index for index, row in enumerate(subparts)
+                         if int(row[0]) == target_table_id)
+    missing_subpartition = (schemas, part_info, parts,
+                            subparts[:missing_index] + subparts[missing_index + 1:])
+    expect_probe_rejection(
+        "missing target subpartition",
+        lambda: decode_physical_tablets(data_table_id, target_table_id, missing_subpartition))
+
+
+class DebugSyncWaitLog:
+    def __init__(self, events):
+        self.events = tuple((event, event.encode()) for event in events)
+        self.pending = set()
+        self.wait_counts = {event: 0 for event in events}
+        self.tablet_waits = {event: [] for event in events}
+        self.write_tablets = {}
+        self.tablet_wait_threads = {}
+        self.tablet_start_signal_counts = {}
+        self.tablet_wait_ids = {}
+        self.wait_records = {}
+        self.active_waits = {}
+        self.finished_waits = {event: [] for event in events}
+        self.wait_serial = 0
+
+    def read(self, lines):
+        for line in lines:
+            thread_match = re.search(rb"\[(\d+)\]", line)
+            thread = thread_match.group(1) if thread_match else None
+            if b"native index backfill write" in line:
+                tablet_match = re.search(rb"tablet_id=(\d+)", line)
+                expect(thread is not None, True)
+                expect(tablet_match is not None, True)
+                self.write_tablets[thread] = int(tablet_match.group(1))
+            if b"finish wait" in line:
+                for event, encoded in self.events:
+                    if encoded in line and thread is not None:
+                        active_key = (event, thread)
+                        if active_key in self.active_waits:
+                            wait_id = self.active_waits.pop(active_key)
+                            self.finished_waits[event].append(wait_id)
+                continue
+            if b"start wait" not in line:
+                continue
+            for event, encoded in self.events:
+                if encoded in line:
+                    self.pending.add(event)
+                    self.wait_counts[event] += 1
+                    if thread in self.write_tablets:
+                        tablet = self.write_tablets[thread]
+                        signal_match = re.search(rb"signal_cnt=(\d+)", line)
+                        self.tablet_waits[event].append(tablet)
+                        self.tablet_wait_threads[(event, tablet)] = thread
+                        self.tablet_start_signal_counts[(event, tablet)] = (
+                            int(signal_match.group(1)) if signal_match else None)
+                        self.wait_serial += 1
+                        wait_id = self.wait_serial
+                        self.tablet_wait_ids[(event, tablet)] = wait_id
+                        self.wait_records[wait_id] = (event, thread, tablet)
+                        self.active_waits[(event, thread)] = wait_id
+
+    def consume(self, event):
+        if event not in self.pending:
+            return False
+        self.pending.remove(event)
+        return True
+
+    def tablet_wait_count(self, event):
+        return self.wait_counts[event]
+
+    def finish_count(self, event):
+        return len(self.finished_waits[event])
+
+    def tablet_thread(self, event, tablet):
+        return self.tablet_wait_threads[(event, tablet)]
+
+    def assert_tablets_waiting(self, event, tablets):
+        finished = set(self.finished_waits[event])
+        for tablet in tablets:
+            key = (event, tablet)
+            expect(key in self.tablet_wait_threads, True)
+            expect(self.tablet_start_signal_counts[key], 0)
+            wait_id = self.tablet_wait_ids[key]
+            expect(wait_id not in finished, True)
+            expect(self.active_waits.get((event, self.tablet_wait_threads[key])), wait_id)
+
+    def assert_batch_release(self, event, finish_offset, tablets):
+        released = self.finished_waits[event][finish_offset:]
+        expected_waits = {self.tablet_wait_ids[(event, tablet)] for tablet in tablets}
+        expect(len(released), len(tablets))
+        expect(set(released), expected_waits)
+        return tuple(self.wait_records[wait_id][1] for wait_id in released)
+
+    def consume_tablets(self, event):
+        tablets = tuple(self.tablet_waits[event])
+        expect(len(tablets), self.wait_counts[event])
+        self.assert_tablets_waiting(event, tablets)
+        self.pending.discard(event)
+        self.wait_counts[event] = 0
+        self.tablet_waits[event] = []
+        return tablets
+
+
+def check_backfill_targets(conn, during_table, targets, expect_ddl_kv):
+    ddl_kvs = query(conn, "SELECT tablet_id,freeze_log_scn,start_log_scn,min_log_scn,"
+                          "macro_block_cnt,ref_cnt FROM oceanbase.__all_virtual_tablet_ddl_kv_info "
+                          "ORDER BY tablet_id,start_log_scn")
+    for name, tablet, index, partition, table_id, index_type in targets:
+        own_ddl_kvs = tuple(row for row in ddl_kvs if int(row[0]) == tablet)
+        counts = sstable_counts(conn, tablet)
+        print("DDL_BACKFILL_TABLET", during_table, name, tablet,
+              "index" if index else "data", partition,
+              "table_id", table_id, "index_type", index_type, counts, own_ddl_kvs, flush=True)
+        if not expect_ddl_kv:
+            expect({kind: count for kind, count in counts.items() if count}, {})
+            expect(own_ddl_kvs, ())
+    index_ddl_kvs = tuple(row for row in ddl_kvs
+                          if int(row[0]) in {tablet for _, tablet, index, _, _, _ in targets if index}
+                          and int(row[4]) > 0)
+    if expect_ddl_kv:
+        expect(bool(index_ddl_kvs), True)
+
+
+def build_index_during_tablet_writes(conn, port, log_path, statement, changes, during_table,
+                                     stage_spec, tablet_write_count, expect_ddl_kv, negative_controls,
+                                     required_aux_types, required_aux_index_types):
+    stage_sync_point, expected_index_type = stage_spec[:2]
+    stage_aux_index_types = (stage_spec[2] if len(stage_spec) == 3 else required_aux_index_types)
     event = f"index_backfill_{time.monotonic_ns():x}"
     query(conn, "ALTER SYSTEM SET debug_sync_timeout='90s'")
-    query(conn, f"SET ob_global_debug_sync='BEFORE_INDEX_SSTABLE_BUILD_TASK_SEND_SQL WAIT_FOR {event}'")
+    query(conn, f"SET ob_global_debug_sync='{stage_sync_point} WAIT_FOR {event} "
+                f"EXECUTE {tablet_write_count}'")
 
     def create():
         with closing(connect(port)) as ddl:
@@ -1064,20 +1432,132 @@ def build_index_during_writes(conn, port, log_path, statement, changes):
     with log_path.open("rb") as log, ThreadPoolExecutor(1) as workers:
         log.seek(0, 2)
         result = workers.submit(create)
+        wait_log = DebugSyncWaitLog((event,))
+        observed = set()
+        expected_write_tablets = set()
+        first_batch = True
+        deadline = time.monotonic() + 40
         try:
-            deadline = time.monotonic() + 40
-            while time.monotonic() < deadline:
-                if result.done():
-                    result.result()
-                    raise AssertionError("backfill finished without waiting")
-                if any(b"start wait" in line and event.encode() in line for line in log.readlines()):
-                    break
-                time.sleep(0.05)
-            else:
-                raise AssertionError("backfill did not reach the debug sync")
-            changes()
+            while len(observed) < tablet_write_count:
+                while not wait_log.tablet_wait_count(event):
+                    if result.done():
+                        result.result()
+                        raise AssertionError("backfill finished before every target tablet wrote")
+                    if time.monotonic() >= deadline:
+                        raise AssertionError(f"backfill tablet writes incomplete: {sorted(observed)}")
+                    wait_log.read(log.readlines())
+                    time.sleep(0.05)
+                wait_log.read(log.readlines())
+                batch = wait_log.consume_tablets(event)
+                data_table_id = unique_data_table_id(conn, during_table)
+                expected_target_id = active_backfill_target_id(conn, data_table_id, expected_index_type)
+                targets = required_backfill_tablets(conn, data_table_id, expected_target_id,
+                                                    required_aux_types, stage_aux_index_types)
+                expected_write_tablets = {tablet for _, tablet, index, _, _, _ in targets if index}
+                expect(len(expected_write_tablets), tablet_write_count)
+                expect(all(tablet in expected_write_tablets for tablet in batch), True)
+                expect(observed.isdisjoint(batch), True)
+                observed.update(batch)
+                for tablet in sorted(batch):
+                    print("DDL_BACKFILL_WRITE_CONFIRMED", during_table, tablet, event, flush=True)
+                check_backfill_targets(conn, during_table, targets, expect_ddl_kv)
+                if first_batch:
+                    if negative_controls:
+                        check_backfill_probe_negative_controls(conn, data_table_id, expected_target_id)
+                    changes()
+                    first_batch = False
+                wait_log.read(log.readlines())
+                wait_log.assert_tablets_waiting(event, batch)
+                for tablet in sorted(batch):
+                    print("DDL_BACKFILL_WAIT_VERIFIED", during_table, tablet,
+                          "thread", wait_log.tablet_thread(event, tablet),
+                          "start_signal_cnt", 0, flush=True)
+                if len(observed) < tablet_write_count:
+                    finish_offset = wait_log.finish_count(event)
+                    for _ in batch:
+                        query(conn, f"SET ob_global_debug_sync='now SIGNAL {event}'")
+                    while wait_log.finish_count(event) - finish_offset < len(batch):
+                        if time.monotonic() >= deadline:
+                            raise AssertionError(f"backfill batch did not release: {sorted(batch)}")
+                        wait_log.read(log.readlines())
+                        time.sleep(0.05)
+                    released_threads = wait_log.assert_batch_release(event, finish_offset, batch)
+                    print("DDL_BACKFILL_BATCH_RELEASED", during_table, sorted(batch),
+                          "threads", released_threads, flush=True)
+            expect(observed, expected_write_tablets)
         finally:
-            query(conn, f"SET ob_global_debug_sync='now SIGNAL {event}'")
+            query(conn, f"SET ob_global_debug_sync='{stage_sync_point} CLEAR'")
+            query(conn, f"SET ob_global_debug_sync='now BROADCAST {event}'")
+        result.result(timeout=60)
+
+
+def build_index_during_writes(conn, port, log_path, statement, changes, *, during_table=None,
+                              sync_point="AFTER_NATIVE_INDEX_BACKFILL_WRITE", expect_ddl_kv=False,
+                              stages=None, negative_controls=False, required_aux_types=(),
+                              required_aux_index_types=(), prearm_stages=False, tablet_write_count=0):
+    stages = stages or ((sync_point, None),)
+    if tablet_write_count:
+        expect(len(stages), 1)
+        expect(prearm_stages, False)
+        expect(during_table is not None, True)
+        return build_index_during_tablet_writes(
+            conn, port, log_path, statement, changes, during_table, stages[0], tablet_write_count,
+            expect_ddl_kv, negative_controls, required_aux_types, required_aux_index_types)
+    events = [f"index_backfill_{time.monotonic_ns():x}_{stage}" for stage in range(len(stages))]
+    query(conn, "ALTER SYSTEM SET debug_sync_timeout='90s'")
+    for stage_spec, event in zip(stages if prearm_stages else stages[:1], events):
+        query(conn, f"SET ob_global_debug_sync='{stage_spec[0]} WAIT_FOR {event}'")
+
+    def create():
+        with closing(connect(port)) as ddl:
+            query(ddl, statement)
+
+    with log_path.open("rb") as log, ThreadPoolExecutor(1) as workers:
+        log.seek(0, 2)
+        result = workers.submit(create)
+        current_event = events[0]
+        wait_log = DebugSyncWaitLog(events)
+        try:
+            for stage, (stage_spec, event) in enumerate(zip(stages, events)):
+                stage_sync_point, expected_index_type = stage_spec[:2]
+                stage_aux_index_types = (stage_spec[2] if len(stage_spec) == 3
+                                         else required_aux_index_types)
+                current_event = event
+                deadline = time.monotonic() + 40
+                while time.monotonic() < deadline:
+                    if wait_log.consume(event):
+                        break
+                    if result.done():
+                        result.result()
+                        raise AssertionError(f"backfill finished without waiting for {stage_sync_point}")
+                    wait_log.read(log.readlines())
+                    if wait_log.consume(event):
+                        break
+                    time.sleep(0.05)
+                else:
+                    raise AssertionError(f"backfill did not reach {stage_sync_point}")
+                if during_table is None:
+                    if stage + 1 < len(stages) and not prearm_stages:
+                        query(conn, f"SET ob_global_debug_sync='{stages[stage + 1][0]} "
+                                    f"WAIT_FOR {events[stage + 1]}'")
+                    query(conn, f"SET ob_global_debug_sync='now SIGNAL {event}'")
+                    continue
+                data_table_id = unique_data_table_id(conn, during_table)
+                expected_target_id = active_backfill_target_id(conn, data_table_id, expected_index_type)
+                targets = required_backfill_tablets(conn, data_table_id, expected_target_id,
+                                                    required_aux_types, stage_aux_index_types)
+                if negative_controls:
+                    check_backfill_probe_negative_controls(conn, data_table_id, expected_target_id)
+                check_backfill_targets(conn, during_table, targets, expect_ddl_kv)
+                if stage == 0:
+                    changes()
+                if stage + 1 < len(stages) and not prearm_stages:
+                    query(conn, f"SET ob_global_debug_sync='{stages[stage + 1][0]} "
+                                f"WAIT_FOR {events[stage + 1]}'")
+                query(conn, f"SET ob_global_debug_sync='now SIGNAL {event}'")
+        finally:
+            for pending_event in events if prearm_stages else (current_event,):
+                query(conn, f"SET ob_global_debug_sync='now SIGNAL {pending_event}'")
         result.result(timeout=60)
 
 
@@ -1087,7 +1567,7 @@ def check_rust_index_storage(conn, table):
                                 f"WHERE d.table_name='{table}' AND i.table_id!=d.table_id")[0]
     query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={index_tablet}")
     expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr "
-                       f"WHERE tablet_id={index_tablet} AND table_type IN (10,12)"), ((0,),))
+                       f"WHERE tablet_id={index_tablet} AND table_type BETWEEN 10 AND 22"), ((0,),))
 
 
 def create_online_indexes(conn, port, log_path):
@@ -1108,7 +1588,9 @@ def create_online_indexes(conn, port, log_path):
         query(conn, "ALTER SYSTEM MINOR FREEZE")
 
     build_index_during_writes(conn, port, log_path,
-                             "CREATE UNIQUE INDEX ux_backfilled ON native_indexes.backfilled(v) PARALLEL 4", changes)
+                             "CREATE UNIQUE INDEX ux_backfilled ON native_indexes.backfilled(v) PARALLEL 4", changes,
+                             during_table="native_indexes.backfilled",
+                             stages=(("AFTER_NATIVE_INDEX_BACKFILL_WRITE", 2),))
 
     for table, duplicate in (("added_empty", 20), ("backfilled", 24)):
         try:
@@ -1152,10 +1634,12 @@ def check_lob_rows(conn):
     expect(query(conn, "SELECT id FROM native_lob.lob_rows WHERE id=3"), ())
     expect(query(conn, "SELECT COUNT(*),SUM(v) FROM native_lob.lob_rows"), ((2, 2),))
 
-    expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr m "
-                       "JOIN oceanbase.__all_table s ON m.tablet_id=s.tablet_id "
-                       "JOIN oceanbase.__all_table d ON s.data_table_id=d.table_id OR s.table_id=d.table_id "
-                       "WHERE d.table_name='lob_rows' AND m.table_type IN (10,12)"), ((0,),))
+    tablets = query(conn, "SELECT s.table_name,s.tablet_id FROM oceanbase.__all_table s "
+                          "JOIN oceanbase.__all_table d ON s.data_table_id=d.table_id OR s.table_id=d.table_id "
+                          "WHERE d.table_name='lob_rows' ORDER BY s.tablet_id")
+    expect(len(tablets), 3)
+    for _, tablet in tablets:
+        expect_no_non_mds_sstables(conn, tablet)
 
 
 def create_lob_rows(conn, port):
@@ -1172,7 +1656,7 @@ def create_lob_rows(conn, port):
         for (tablet,) in tablets:
             query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
             expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr "
-                               f"WHERE tablet_id={tablet} AND table_type IN (10,12)"), ((0,),))
+                               f"WHERE tablet_id={tablet} AND table_type BETWEEN 10 AND 22"), ((0,),))
 
     freeze()
     with closing(connect(port)) as reader:
@@ -1235,7 +1719,7 @@ def rebuild_lob_table(conn, table, tablet_query, source_tablets):
     for (tablet,) in target_tablets:
         query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
         expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr "
-                           f"WHERE tablet_id={tablet} AND table_type IN (10,12)"), ((0,),))
+                           f"WHERE tablet_id={tablet} AND table_type BETWEEN 10 AND 22"), ((0,),))
 
 
 def create_json_rows(conn, port):
@@ -1254,7 +1738,7 @@ def create_json_rows(conn, port):
     for (tablet,) in tablets:
         query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
         expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr "
-                           f"WHERE tablet_id={tablet} AND table_type IN (10,12)"), ((0,),))
+                           f"WHERE tablet_id={tablet} AND table_type BETWEEN 10 AND 22"), ((0,),))
 
     with closing(connect(port)) as reader:
         query(reader, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -1311,7 +1795,7 @@ def create_typed_rows(conn, port):
     for (tablet,) in tablets:
         query(conn, f"ALTER SYSTEM MINOR FREEZE TABLET_ID={tablet}")
         expect(query(conn, "SELECT COUNT(*) FROM oceanbase.__all_virtual_table_mgr "
-                           f"WHERE tablet_id={tablet} AND table_type IN (10,12)"), ((0,),))
+                           f"WHERE tablet_id={tablet} AND table_type BETWEEN 10 AND 22"), ((0,),))
 
     with closing(connect(port)) as reader:
         query(reader, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -1359,7 +1843,7 @@ def run(binary, directory):
     with instance(binary, directory, port, extra_args=enable) as (_, writer):
         query(writer, "USE native_rows")
         sampled_native = create_row_sample_table(writer, "native_sample")
-        expect(minor_sstable_end(writer, sampled_native), 0)
+        expect_no_sstables(writer, sampled_native)
         check_native_row_sample(writer, expected_sample)
         expect(query(writer, "SELECT COUNT(*) FROM native_sampling.native_sample "
                              "SAMPLE BASE (99.9999) SEED (23333)"), ((0,),))
@@ -1374,7 +1858,7 @@ def run(binary, directory):
         size_before = row_store.stat().st_size
         query(writer, freeze)
         assert row_store.stat().st_size > size_before, "freeze did not persist rows in the Rust store"
-        expect(minor_sstable_end(writer, tablet), 0)
+        expect_no_sstables(writer, tablet)
 
         expect(query(writer, "SELECT v,w FROM rows_by_id WHERE id=2"), ((12, 9),))
         expect(query(writer, "SELECT id FROM rows_by_id WHERE id IN (2,50,999) ORDER BY id"), ((2,), (50,)))
@@ -1423,7 +1907,8 @@ def run(binary, directory):
         create_json_rows(writer, port)
         create_typed_rows(writer, port)
         create_partitioned_rows(writer)
-        create_partitioned_index(writer)
+        create_partitioned_index(writer, port, directory / "log/seekdb.log")
+        create_subpartitioned_index(writer, port, directory / "log/seekdb.log")
         create_global_index_rows(writer, port)
         change_global_index_partitions(writer)
         fork_native_rows(writer)
@@ -1433,7 +1918,7 @@ def run(binary, directory):
         create_multivalue_rows(writer, port, directory / "log/seekdb.log")
         create_spatial_rows(writer, port, directory / "log/seekdb.log")
         create_ivf_flat_rows(writer)
-        create_hnsw_rows(writer)
+        create_hnsw_rows(writer, port, directory / "log/seekdb.log")
         query(writer, "CREATE TABLE native_global.empty_rows(id INT PRIMARY KEY,v INT,INDEX ix_v(v))")
         with closing(connect(port)) as historical_reader:
             query(historical_reader, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -1454,10 +1939,10 @@ def run(binary, directory):
         expect(query(reader, "SELECT id,v,w FROM native_rows.rows_by_id "
                              "WHERE id <= 4 ORDER BY id"), ((1, 11, 9), (2, 21, 9), (4, 14, 9)))
         expect(query(reader, "SELECT v FROM native_rows.legacy_rows WHERE id=1"), ((b"legacy",),))
-        expect(minor_sstable_end(reader, tablet), 0)
+        expect_no_sstables(reader, tablet)
         expect(sample_rows(reader, "native_sample"), expected_sample)
         expect(block_sample_rows(reader), expected_blocks)
-        expect(minor_sstable_end(reader, sampled_native), 0)
+        expect_no_sstables(reader, sampled_native)
         check_parallel_range_scan(reader)
         check_string_rows(reader)
         check_extended_keys(reader)
@@ -1472,6 +1957,7 @@ def run(binary, directory):
         expect(query(reader, HEAP_INDEX_READ), ((1, "same"), *HEAP_INDEX_ROWS))
         check_partitioned_rows(reader)
         expect(query(reader, PARTITIONED_INDEX_READ), PARTITIONED_INDEX_ROWS)
+        check_subpartitioned_index_rows(reader)
         check_index_rows(reader)
         check_online_index_rows(reader)
         check_global_index_rows(reader)

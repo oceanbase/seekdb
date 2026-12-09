@@ -21,6 +21,8 @@ namespace oceanbase::transaction::transaction_rs
 
 enum class Code : std::uint8_t;
 
+void before_wal_mark_applied();
+
 class CommitNotification
 {
 public:

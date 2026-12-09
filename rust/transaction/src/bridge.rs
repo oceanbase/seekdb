@@ -410,6 +410,7 @@ mod ffi {
     unsafe extern "C++" {
         include!("rust/wal.h");
         include!("rust/transaction/include/commit_notification.h");
+        fn before_wal_mark_applied();
         type CommitNotification;
         fn complete(self: Pin<&mut CommitNotification>, code: Code);
 
@@ -758,6 +759,11 @@ mod ffi {
         ) -> ScanChanges;
         fn status(self: &StatementHandle) -> Code;
     }
+}
+
+#[cfg(feature = "cxx-bridge")]
+pub(crate) fn before_wal_mark_applied() {
+    ffi::before_wal_mark_applied();
 }
 
 use ffi::{

@@ -35,6 +35,8 @@
 #include "storage/multi_data_source/mds_table_mgr.h"
 #include "storage/blocksstable/ob_datum_row_iterator.h"
 
+#include <atomic>
+
 namespace oceanbase
 {
 namespace common
@@ -328,6 +330,14 @@ public:
       const ObTabletID &tablet_id,
       const ObBatchUpdateTableStoreParam &param);
   int get_all_tablet_ids(const bool except_ls_inner_tablet, common::ObIArray<ObTabletID> &tablet_id_array);
+  uint64_t get_catalog_revision() const
+  {
+    return catalog_revision_.load(std::memory_order_acquire);
+  }
+  static bool is_catalog_revision_stable(const uint64_t revision)
+  {
+    return (revision & UINT32_MAX) == 0;
+  }
 
   int flush_mds_table(int64_t recycle_scn);
 
@@ -456,6 +466,7 @@ private:
   mds::ObMdsTableMgr mds_table_mgr_;
   ObTabletIDSet tablet_id_set_;
   common::ObBucketLock bucket_lock_; // for tablet update, not for dml
+  std::atomic<uint64_t> catalog_revision_{0};
   bool is_inited_;
   bool is_stopped_;
 };

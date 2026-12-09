@@ -23,8 +23,11 @@
 #include "data_plane/ddl/ob_direct_load_type.h"
 #include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "query/engine/basic/ob_spill_batch_spool.h"
+#include "rust/config.h"
 #include "share/ob_batch_selector.h"
+#include "share/config/ob_server_config.h"
 #include "share/ob_ddl_common.h"
+#include "share/ob_debug_sync.h"
 #include "storage/ddl/ob_ddl_dag_thread_pool.h"
 #include "storage/ddl/ob_ddl_insert_dag.h"
 #include "storage/ddl/ob_ddl_tablet_context.h"
@@ -75,16 +78,62 @@ int backfill_status(const tablet_rs::Status &status)
   }
 }
 
+void debug_sync_native_index_backfill(const share::schema::ObIndexType index_type,
+    const ObTabletID &tablet)
+{
+  if (OB_UNLIKELY(config::debug_sync_timeout() > 0)) {
+    LOG_INFO("native index backfill write", "index_type", static_cast<int>(index_type),
+        "tablet_id", tablet.id());
+  }
+  switch (index_type) {
+    case share::schema::INDEX_TYPE_ROWKEY_DOC_ID_LOCAL:
+      DEBUG_SYNC(AFTER_NATIVE_ROWKEY_DOC_BACKFILL_WRITE);
+      break;
+    case share::schema::INDEX_TYPE_DOC_ID_ROWKEY_LOCAL:
+      DEBUG_SYNC(AFTER_NATIVE_DOC_ROWKEY_BACKFILL_WRITE);
+      break;
+    case share::schema::INDEX_TYPE_FTS_INDEX_LOCAL:
+      DEBUG_SYNC(AFTER_NATIVE_FTS_INDEX_BACKFILL_WRITE);
+      break;
+    case share::schema::INDEX_TYPE_FTS_DOC_WORD_LOCAL:
+      DEBUG_SYNC(AFTER_NATIVE_FTS_DOC_WORD_BACKFILL_WRITE);
+      break;
+    case share::schema::INDEX_TYPE_NORMAL_MULTIVALUE_LOCAL:
+    case share::schema::INDEX_TYPE_UNIQUE_MULTIVALUE_LOCAL:
+      DEBUG_SYNC(AFTER_NATIVE_MULTIVALUE_BACKFILL_WRITE);
+      break;
+    case share::schema::INDEX_TYPE_VEC_ROWKEY_VID_LOCAL:
+      DEBUG_SYNC(AFTER_NATIVE_VECTOR_ROWKEY_VID_BACKFILL_WRITE);
+      break;
+    case share::schema::INDEX_TYPE_VEC_INDEX_SNAPSHOT_DATA_LOCAL:
+      DEBUG_SYNC(AFTER_NATIVE_VECTOR_SNAPSHOT_BACKFILL_WRITE);
+      break;
+    case share::schema::INDEX_TYPE_VEC_IVFFLAT_CENTROID_LOCAL:
+      DEBUG_SYNC(AFTER_NATIVE_VECTOR_CENTROID_BACKFILL_WRITE);
+      break;
+    case share::schema::INDEX_TYPE_VEC_IVFFLAT_CID_VECTOR_LOCAL:
+      DEBUG_SYNC(AFTER_NATIVE_VECTOR_CID_VECTOR_BACKFILL_WRITE);
+      break;
+    case share::schema::INDEX_TYPE_VEC_IVFFLAT_ROWKEY_CID_LOCAL:
+      DEBUG_SYNC(AFTER_NATIVE_VECTOR_ROWKEY_CID_BACKFILL_WRITE);
+      break;
+    default:
+      DEBUG_SYNC(AFTER_NATIVE_INDEX_BACKFILL_WRITE);
+      break;
+  }
+}
+
 class NativeIndexBackfillAdapter final : public ObIDirectInsertWriter
 {
 public:
   NativeIndexBackfillAdapter(ObIAllocator &allocator, const tablet_rs::BackfillBuildHandle &build,
       const ObIArray<share::schema::ObColDesc> &columns, int64_t keys,
-      const ObTabletID &tablet, int64_t slice, bool has_lob_key, int64_t lob_inrow_threshold,
+      const ObTabletID &tablet, int64_t slice, share::schema::ObIndexType index_type,
+      bool has_lob_key, int64_t lob_inrow_threshold,
       const storage::TransactionRowBatch::InheritedKeys &inherited_keys,
       const ObTabletID &lob_meta, int64_t deadline)
     : allocator_(allocator), build_(build), row_(), count_(0), tablet_(tablet), slice_(slice),
-      columns_(columns), keys_(keys),
+      index_type_(index_type), columns_(columns), keys_(keys),
       batch_(columns, keys, tx_rs::WriteKind::Insert, has_lob_key, lob_inrow_threshold,
              inherited_keys, lob_meta.is_valid())
   {
@@ -151,6 +200,7 @@ public:
       }
     } else {
       ++count_;
+      debug_sync_native_index_backfill(index_type_, tablet_);
     }
     return ret;
   }
@@ -202,6 +252,7 @@ private:
   int64_t count_;
   ObTabletID tablet_;
   int64_t slice_;
+  share::schema::ObIndexType index_type_;
   storage::ObHeapSliceInfo autoinc_;
   const ObIArray<share::schema::ObColDesc> &columns_;
   int64_t keys_;
@@ -715,6 +766,7 @@ private:
     } else if (OB_FAIL(schema->get_store_column_ids(native_columns_))) {
     } else {
       const auto type = schema->get_index_type();
+      native_index_type_ = type;
       native_rowkey_vid_ = share::schema::is_vec_rowkey_vid_type(type);
       train_vectors = share::ObDDLUtil::is_vector_index_complement(type);
       native_keys_ = schema->get_rowkey_column_num();
@@ -796,7 +848,7 @@ private:
       const auto meta = native_lob_tablets_.find(request.tablet_id_.id());
       auto *adapter = OB_NEWx(NativeIndexBackfillAdapter, &allocator, allocator, **native_build_,
           native_columns_, native_keys_, request.tablet_id_, request.slice_index_,
-          native_has_lob_key_, native_lob_inrow_threshold_, native_inherited_keys_,
+          native_index_type_, native_has_lob_key_, native_lob_inrow_threshold_, native_inherited_keys_,
           meta == native_lob_tablets_.end() ? ObTabletID{} : meta->second, THIS_WORKER.get_timeout_ts());
       if (OB_ISNULL(adapter)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -831,6 +883,7 @@ private:
   int64_t native_lob_inrow_threshold_ = 0;
   storage::TransactionRowBatch::InheritedKeys native_inherited_keys_;
   bool native_has_lob_key_ = false;
+  share::schema::ObIndexType native_index_type_ = share::schema::INDEX_TYPE_IS_NOT;
   bool native_rowkey_vid_ = false;
   bool native_offline_rebuild_ = false;
   std::map<uint64_t, ObTabletID> native_lob_tablets_;
@@ -944,8 +997,10 @@ int storage::ObDDLIndependentDag::stage_trained_rows(
       }
       batch.reuse();
       if (OB_FAIL(batch.append(row, nullptr, deadline))) {
+      } else if (OB_FAIL(data_plane::backfill_status(
+          batch.append_backfill(*native_backfill_, tablet.id())))) {
       } else {
-        ret = data_plane::backfill_status(batch.append_backfill(*native_backfill_, tablet.id()));
+        data_plane::debug_sync_native_index_backfill(schema.table_item_.index_type_, tablet);
       }
       return ret;
     };

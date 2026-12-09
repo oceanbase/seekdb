@@ -2352,6 +2352,8 @@ impl CommitPublisher {
         }
         drop(state);
         drop(retired);
+        #[cfg(feature = "cxx-bridge")]
+        crate::bridge::before_wal_mark_applied();
         #[cfg(test)]
         if let Some(callback) = self.before_mark_applied.lock().unwrap().clone() {
             for &(id, _) in &completed {
@@ -4842,6 +4844,8 @@ impl Engine {
         let retired = release_decision_resources(&self.deadlines, &mut state, id, outcome, WaitEnd::Cancelled);
         drop(state);
         drop(retired);
+        #[cfg(feature = "cxx-bridge")]
+        crate::bridge::before_wal_mark_applied();
         #[cfg(test)]
         if let Some(callback) = self.before_mark_applied.lock().unwrap().clone() {
             callback(id);

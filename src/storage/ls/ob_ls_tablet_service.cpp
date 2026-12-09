@@ -46,6 +46,7 @@
 #include "storage/meta_mem/ob_tablet_pointer.h"
 #include "storage/truncate_info/ob_truncate_partition_filter.h"
 #include "storage/meta_store/storage_meta_service.h"
+#include "share/ob_debug_sync.h"
 
 #include <algorithm>
 #include <vector>
@@ -62,6 +63,27 @@ namespace storage
 using namespace mds;
 
 ERRSIM_POINT_DEF(EN_CREATE_EMPTY_SHELL_TABLET_ERROR);
+
+namespace
+{
+class CatalogChangeGuard final
+{
+public:
+  explicit CatalogChangeGuard(std::atomic<uint64_t> &revision) : revision_(revision)
+  {
+    revision_.fetch_add(1, std::memory_order_acq_rel);
+  }
+  ~CatalogChangeGuard()
+  {
+    revision_.fetch_add(GENERATION - 1, std::memory_order_acq_rel);
+  }
+  CatalogChangeGuard(const CatalogChangeGuard &) = delete;
+  CatalogChangeGuard &operator=(const CatalogChangeGuard &) = delete;
+private:
+  static constexpr uint64_t GENERATION = uint64_t{1} << 32;
+  std::atomic<uint64_t> &revision_;
+};
+} // namespace
 
 ObLSTabletService::ObLSTabletService()
   : ls_(nullptr),
@@ -254,8 +276,10 @@ int ObLSTabletService::remove_tablet(const ObTabletHandle& tablet_handle)
     const ObTabletMapKey key(tablet_id);
     ObTabletHandle cur_tablet_handle;
     ObBucketHashWLockGuard lock_guard(bucket_lock_, tablet_id.hash());
+    CatalogChangeGuard catalog_guard(catalog_revision_);
 
-    if (OB_FAIL(ObTabletCreateDeleteHelper::get_tablet(key, cur_tablet_handle))) {
+    if (OB_FAIL(DEBUG_SYNC(BEFORE_TABLET_CATALOG_PUBLISH))) {
+    } else if (OB_FAIL(ObTabletCreateDeleteHelper::get_tablet(key, cur_tablet_handle))) {
       if (OB_TABLET_NOT_EXIST == ret) {
         ret = OB_SUCCESS;
         LOG_INFO("tablet does not exist, maybe already deleted", K(ret), K(key));
@@ -291,6 +315,7 @@ int ObLSTabletService::remove_tablet(const ObTabletID &tablet_id)
     ObTabletHandle tablet_handle;
     ObMetaDiskAddr tablet_addr;
     ObBucketHashWLockGuard lock_guard(bucket_lock_, tablet_id.hash());
+    CatalogChangeGuard catalog_guard(catalog_revision_);
     if (OB_FAIL(ObTabletCreateDeleteHelper::get_tablet(key, tablet_handle))) {
       if (OB_TABLET_NOT_EXIST == ret) {
         ret = OB_SUCCESS;
@@ -327,6 +352,7 @@ int ObLSTabletService::do_remove_tablet(const common::ObTabletID &tablet_id)
 int ObLSTabletService::inner_remove_tablet(const ObTabletID &tablet_id)
 {
   int ret = OB_SUCCESS;
+  CatalogChangeGuard catalog_guard(catalog_revision_);
   const ObTabletMapKey key(tablet_id);
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
 
@@ -457,6 +483,7 @@ int ObLSTabletService::refresh_tablet_addr(
     ObTabletHandle &tablet_handle)
 {
   int ret = OB_SUCCESS;
+  CatalogChangeGuard catalog_guard(catalog_revision_);
   const ObTabletMapKey key(tablet_id);
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
 
@@ -638,6 +665,7 @@ int ObLSTabletService::update_tablet_to_empty_shell(const common::ObTabletID &ta
     } else if (OB_FAIL(ObTabletPersister::transform_empty_shell(param, *tmp_tablet, new_tablet_handle))) {
     } else if (FALSE_IT(time_guard.click("Transform"))) {
     } else {
+      CatalogChangeGuard catalog_guard(catalog_revision_);
       if (OB_FAIL(safe_update_cas_empty_shell(key, old_tablet_handle, new_tablet_handle, time_guard))) {
       }
     }
@@ -1221,6 +1249,7 @@ int ObLSTabletService::create_tablet(
 
   ObUpdateTabletPointerParam param;
   ObBucketHashWLockGuard lock_guard(bucket_lock_, key.tablet_id_.hash());
+  CatalogChangeGuard catalog_guard(catalog_revision_);
   if (OB_FAIL(ObTabletCreateDeleteHelper::create_msd_tablet(key, tablet_handle))) {
   } else if (OB_ISNULL(tablet = tablet_handle.get_obj())
       || OB_ISNULL(allocator = tablet_handle.get_allocator())) {
@@ -1499,6 +1528,7 @@ int ObLSTabletService::rollback_remove_tablet(const common::ObTabletID &tablet_i
 int ObLSTabletService::rollback_remove_tablet_without_lock(const common::ObTabletID &tablet_id)
 {
   int ret = OB_SUCCESS;
+  CatalogChangeGuard catalog_guard(catalog_revision_);
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
   const ObTabletMapKey key(tablet_id);
 
@@ -1824,6 +1854,7 @@ int ObLSTabletService::safe_update_cas_empty_shell(
   } else if (FALSE_IT(tablet->tablet_addr_ = addr)) {
   } else if (FALSE_IT(param.tablet_addr_ = addr)) {
   } else if (FALSE_IT(time_guard.click("PersistMeta"))) {
+  } else if (OB_FAIL(DEBUG_SYNC(BEFORE_TABLET_CATALOG_PUBLISH))) {
   } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>()->compare_and_swap_tablet(key, old_handle, new_handle, param))) {
     LOG_ERROR("failed to compare and swap tablet", K(ret), K(key), K(old_handle), K(new_handle), K(param));
     ob_usleep(1_s);
@@ -1841,6 +1872,7 @@ int ObLSTabletService::safe_create_cas_tablet(
     ObTimeGuard &time_guard, const bool native_storage, const bool pending_backfill)
 {
   int ret = OB_SUCCESS;
+  CatalogChangeGuard catalog_guard(catalog_revision_);
   ObUpdateTabletPointerParam param;
   if (OB_FAIL(tablet_handle.get_obj()->get_updating_tablet_pointer_param(param))) {
   } else if (OB_FAIL(native_storage ? STORAGE_META_SERVICE.create_native_tablet(
@@ -1848,6 +1880,7 @@ int ObLSTabletService::safe_create_cas_tablet(
                                     : STORAGE_META_SERVICE.update_tablet(*tablet_handle.get_obj(), addr))) {
   } else if (FALSE_IT(tablet_handle.get_obj()->set_tablet_addr(param.tablet_addr_))) {
   } else if (FALSE_IT(time_guard.click("PersistMeta"))) {
+  } else if (OB_FAIL(DEBUG_SYNC(BEFORE_TABLET_CATALOG_PUBLISH))) {
   } else if (OB_FAIL(refresh_tablet_addr(tablet_id, param, tablet_handle))) {
     LOG_ERROR("failed to refresh tablet addr", K(ret), K(tablet_id), K(param), K(lbt()));
     ob_usleep(1_s);

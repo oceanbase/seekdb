@@ -24,6 +24,7 @@
 #include "lib/allocator/ob_allocator.h"
 #include "lib/time/ob_time_utility.h"
 #include "share/ob_server_info.h"
+#include "share/ob_debug_sync.h"
 #include "standby/ob_standby_wal_base_info.h"
 #include "standby/standby_rpc_stream_util.h"
 #include "standby/ob_standby_source_util.h"
@@ -39,8 +40,10 @@
 #include "standby/restore/ob_restore_helper_ctx.h"
 #include "logservice/ob_log_handler.h"
 #include <map>
+#include <list>
 #include <mutex>
 #include <string>
+#include <vector>
 #include "lib/profile/ob_trace_id.h"
 
 using namespace oceanbase::common;
@@ -148,6 +151,7 @@ struct PhysicalCopyView final
   ~PhysicalCopyView()
   {
     const auto tablet_count = tablets_.size();
+    native_tablets_.clear();
     tablets_.clear();
     LOG_INFO("physical copy view released", "id", id_.c_str(), K(tablet_count));
   }
@@ -167,6 +171,13 @@ struct PhysicalCopyView final
 
   const std::string id_;
   std::map<uint64_t, ObTabletHandle> tablets_;
+  std::map<uint64_t, ::rust::Box<tablet_storage_rs::TabletImageHandle>> native_tablets_;
+  struct Tablet final
+  {
+    obcall::ObCopyTabletInfo info_;
+    bool native_storage_ = false;
+  };
+  std::list<Tablet> stream_tablets_;
 };
 } // namespace
 
@@ -512,6 +523,8 @@ int StandbyRpcService::fetch_ls_view(
         } else if (!writer->write(response.take_frame())) {
           ret = OB_ERR_UNEXPECTED;
           LOG_ERROR("failed to write ls meta package to stream", K(ret));
+        } else {
+          LOG_INFO("fetch_ls_view meta sent", K(ls_view_meta));
         }
       }
       return ret;
@@ -549,71 +562,163 @@ int StandbyRpcService::fetch_ls_view(
       ret = OB_ERR_UNEXPECTED;
       LOG_WARN("log stream should not be NULL", K(ret), KP(ls), K(ls_id));
     } else {
-      ObStandbyLSViewMeta ls_view_meta;
+      std::optional<ObStandbyLSViewMeta> ls_view_meta;
       std::vector<uint8_t> transaction_checkpoint;
       std::optional<::rust::Box<wal::wal_rs::ReadRetentionHandle>> retention;
-      ObLSTabletIterator tablet_iter(ObMDSGetTabletMode::READ_WITHOUT_CHECK);
+      uint64_t replay_scn = 0;
+      uint64_t replay_lsn = 0;
+      int64_t capture_retries = 0;
       if (OB_FAIL(ls->get_log_handler()->retain_wal_base(retention))) {
         LOG_WARN("failed to retain source WAL while streaming LS view", K(ret), K(ls_id));
-      } else if (OB_FAIL(ls->get_physical_restore_base(
-              ls_view_meta.ls_meta_, ls_view_meta.physical_checkpoint_scn_, transaction_checkpoint))) {
-        LOG_WARN("failed to get physical restore base", K(ret), K(ls_id));
-      } else if (FALSE_IT(ls_view_meta.transaction_checkpoint_bytes_ = transaction_checkpoint.size())) {
-      } else if (!ls_view_meta.is_valid()) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_WARN("invalid standby ls view meta", K(ret), K(ls_view_meta));
-      } else if (OB_FAIL(fill_ls_meta_f(ls_view_meta))) {
-        LOG_WARN("failed to stream ls meta", K(ret), K(ls_id));
-      } else if (OB_FAIL(send_transaction_checkpoint(*writer, transaction_checkpoint))) {
-        LOG_WARN("failed to stream transaction checkpoint", K(ret), K(ls_id));
-      } else if (OB_FAIL(ls->build_tablet_iter(tablet_iter))) {
-        LOG_WARN("failed to build tablet iterator", K(ret), K(ls_id));
-      }
-      const auto position = transaction::transaction_rs::inspect_transaction_checkpoint(
-          {transaction_checkpoint.data(), transaction_checkpoint.size()});
-      if (OB_SUCC(ret) && position.code != transaction::transaction_rs::Code::Ok) {
-        ret = OB_CHECKSUM_ERROR;
-      }
-
-      while (OB_SUCC(ret)) {
-        ObTabletHandle tablet_handle;
-        ObTablet *tablet = nullptr;
-        const tablet_storage_rs::StoreHandle *native_store = nullptr;
-        obcall::ObCopyTabletInfo tablet_info;
-        if (OB_FAIL(tablet_iter.get_next_tablet(tablet_handle))) {
-          if (OB_ITER_END == ret) {
-            ret = OB_SUCCESS;
-          } else {
-            LOG_WARN("failed to iterate source tablets", K(ret), K(ls_id));
+      } else {
+        const int64_t capture_deadline = ObTimeUtil::current_time() + 10L * 1000L * 1000L;
+        while (OB_SUCC(ret)) {
+          bool retry_capture = false;
+          const uint64_t catalog_revision = ls->get_catalog_revision();
+          view = std::make_shared<PhysicalCopyView>(id);
+          ls_view_meta.emplace();
+          transaction_checkpoint.clear();
+          ObLSTabletIterator tablet_iter(ObMDSGetTabletMode::READ_WITHOUT_CHECK);
+          if (!ObLSTabletService::is_catalog_revision_stable(catalog_revision)) {
+            ret = OB_EAGAIN;
+            retry_capture = true;
+          } else if (OB_FAIL(ls->get_physical_restore_base(
+                  ls_view_meta->ls_meta_, ls_view_meta->physical_checkpoint_scn_, transaction_checkpoint))) {
+            LOG_WARN("failed to get physical restore base", K(ret), K(ls_id));
+          } else if (FALSE_IT(ls_view_meta->transaction_checkpoint_bytes_ = transaction_checkpoint.size())) {
+          } else if (!ls_view_meta->is_valid()) {
+            ret = OB_ERR_UNEXPECTED;
+            LOG_WARN("invalid standby ls view meta", K(ret), K(*ls_view_meta));
           }
+          const auto position = transaction::transaction_rs::inspect_transaction_checkpoint(
+              {transaction_checkpoint.data(), transaction_checkpoint.size()});
+          if (OB_SUCC(ret) && position.code != transaction::transaction_rs::Code::Ok) {
+            ret = OB_CHECKSUM_ERROR;
+          } else if (OB_SUCC(ret)) {
+            replay_scn = position.replay_scn;
+            replay_lsn = position.replay_lsn;
+          }
+          if (OB_SUCC(ret) && OB_FAIL(DEBUG_SYNC(BEFORE_PHYSICAL_COPY_TABLET_CAPTURE))) {
+            LOG_WARN("physical copy tablet capture debug sync failed", K(ret), K(ls_id));
+          } else if (OB_SUCC(ret) && OB_FAIL(ls->build_tablet_iter(tablet_iter))) {
+            LOG_WARN("failed to build tablet iterator", K(ret), K(ls_id));
+          }
+
+          while (OB_SUCC(ret)) {
+            ObTabletHandle tablet_handle;
+            ObTablet *tablet = nullptr;
+            const tablet_storage_rs::StoreHandle *native_store = nullptr;
+            view->stream_tablets_.emplace_back();
+            auto &captured = view->stream_tablets_.back();
+            auto &tablet_info = captured.info_;
+            if (OB_FAIL(tablet_iter.get_next_tablet(tablet_handle))) {
+              view->stream_tablets_.pop_back();
+              if (OB_ITER_END == ret) {
+                ret = OB_SUCCESS;
+              } else {
+                LOG_WARN("failed to iterate source tablets", K(ret), K(ls_id));
+              }
+              break;
+            } else if (OB_ISNULL(tablet = tablet_handle.get_obj())) {
+              ret = OB_ERR_UNEXPECTED;
+              LOG_WARN("source tablet is null", K(ret), K(tablet_handle));
+            } else if (FALSE_IT(tablet_info.tablet_id_ = tablet->get_tablet_meta().tablet_id_)) {
+            } else if (!tablet->is_empty_shell() && !tablet_info.tablet_id_.is_ls_inner_tablet()
+                && tablet_info.tablet_id_.is_user_tablet()
+                && STORAGE_META_SERVICE.may_have_native_tablets()
+                && OB_FAIL(DEBUG_SYNC(BEFORE_PHYSICAL_COPY_TABLET_OWNERSHIP))) {
+              LOG_WARN("physical copy tablet ownership debug sync failed", K(ret), K(tablet_info.tablet_id_));
+            } else if (!tablet->is_empty_shell() && !tablet_info.tablet_id_.is_ls_inner_tablet()
+                && STORAGE_META_SERVICE.may_have_native_tablets()
+                && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(tablet_info.tablet_id_, native_store))) {
+            } else if (FALSE_IT(captured.native_storage_ = native_store != nullptr)) {
+            } else if (FALSE_IT(tablet_info.status_ = ObCopyTabletStatus::TABLET_EXIST)) {
+            } else if (FALSE_IT(tablet_info.version_ = DATA_CURRENT_VERSION)) {
+            } else if (OB_FAIL(tablet_info.param_.build_from_tablet(*tablet))) {
+              LOG_WARN("failed to build source tablet meta", K(ret), KPC(tablet));
+            } else if (!view->tablets_.emplace(tablet_info.tablet_id_.id(), tablet_handle).second) {
+              ret = OB_ERR_UNEXPECTED;
+              LOG_WARN("duplicate tablet in physical copy view", K(ret), K(tablet_info.tablet_id_));
+            } else if (native_store != nullptr) {
+              auto image = native_store->capture_tablet_image(
+                  tablet_info.tablet_id_.id(), replay_scn, replay_lsn);
+              const auto status = image->tablet_image_status();
+              if (status.storage != tablet_storage_rs::StorageCode::Ok) {
+                retry_capture = status.storage == tablet_storage_rs::StorageCode::Invalid;
+                ret = retry_capture ? OB_EAGAIN : OB_IO_ERROR;
+                LOG_WARN("failed to capture Rust tablet image", KR(ret), K(tablet_info.tablet_id_));
+              } else if (!view->native_tablets_.emplace(tablet_info.tablet_id_.id(), std::move(image)).second) {
+                ret = OB_ERR_UNEXPECTED;
+                LOG_WARN("duplicate Rust tablet in physical copy view", K(ret), K(tablet_info.tablet_id_));
+              } else {
+                LOG_INFO("captured Rust tablet image snapshot", K(tablet_info.tablet_id_),
+                    K(replay_scn), K(replay_lsn));
+              }
+            }
+          }
+          const uint64_t captured_revision = ls->get_catalog_revision();
+          if (captured_revision != catalog_revision
+              || !ObLSTabletService::is_catalog_revision_stable(captured_revision)) {
+            ret = OB_EAGAIN;
+            retry_capture = true;
+            LOG_INFO("tablet catalog changed during physical copy capture", K(catalog_revision),
+                K(captured_revision), K(replay_scn), K(replay_lsn));
+          }
+          if (!retry_capture || ObTimeUtil::current_time() >= capture_deadline) {
+            break;
+          }
+          ++capture_retries;
+          LOG_INFO("retrying physical copy view capture before first frame", K(capture_retries),
+              K(replay_scn), K(replay_lsn));
+          ob_usleep(10L * 1000L);
+          ret = OB_SUCCESS;
+        }
+      }
+      if (capture_retries > 0) {
+        LOG_INFO("physical copy view capture retry finished", KR(ret), K(capture_retries));
+      }
+      if (OB_SUCC(ret) && OB_FAIL(DEBUG_SYNC(AFTER_PHYSICAL_COPY_CHECKPOINT))) {
+        LOG_WARN("physical copy checkpoint debug sync failed", K(ret), K(ls_id));
+      } else if (OB_SUCC(ret) && OB_FAIL(fill_ls_meta_f(*ls_view_meta))) {
+        LOG_WARN("failed to stream ls meta", K(ret), K(ls_id));
+      } else if (OB_SUCC(ret) && OB_FAIL(send_transaction_checkpoint(*writer, transaction_checkpoint))) {
+        LOG_WARN("failed to stream transaction checkpoint", K(ret), K(ls_id));
+      }
+      for (auto &captured : view->stream_tablets_) {
+        const auto &tablet_info = captured.info_;
+        if (OB_FAIL(ret)) {
           break;
-        } else if (OB_ISNULL(tablet = tablet_handle.get_obj())) {
-          ret = OB_ERR_UNEXPECTED;
-          LOG_WARN("source tablet is null", K(ret), K(tablet_handle));
-        } else if (FALSE_IT(tablet_info.tablet_id_ = tablet->get_tablet_meta().tablet_id_)) {
-        } else if (!tablet->is_empty_shell() && !tablet_info.tablet_id_.is_ls_inner_tablet()
-            && STORAGE_META_SERVICE.may_have_native_tablets()
-            && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(tablet_info.tablet_id_, native_store))) {
-        } else if (FALSE_IT(tablet_info.status_ = ObCopyTabletStatus::TABLET_EXIST)) {
-        } else if (FALSE_IT(tablet_info.version_ = DATA_CURRENT_VERSION)) {
-        } else if (OB_FAIL(tablet_info.param_.build_from_tablet(*tablet))) {
-          LOG_WARN("failed to build source tablet meta", K(ret), KPC(tablet));
-        } else if (!view->tablets_.emplace(tablet_info.tablet_id_.id(), tablet_handle).second) {
-          ret = OB_ERR_UNEXPECTED;
-          LOG_WARN("duplicate tablet in physical copy view", K(ret), K(tablet_info.tablet_id_));
-        } else if (OB_FAIL(fill_tablet_meta_f(tablet_info, native_store != nullptr))) {
+        } else if (OB_FAIL(fill_tablet_meta_f(tablet_info, captured.native_storage_))) {
           LOG_WARN("failed to stream source tablet meta", K(ret), K(tablet_info));
-        } else if (native_store != nullptr) {
-          TabletImageSender sender(*writer);
-          const auto status = native_store->export_tablet_image(
-              tablet_info.tablet_id_.id(), position.replay_scn, position.replay_lsn, sender);
-          if (status.storage != tablet_storage_rs::StorageCode::Ok) {
-            ret = status.storage == tablet_storage_rs::StorageCode::Invalid ? OB_EAGAIN : OB_IO_ERROR;
-            LOG_WARN("failed to export Rust tablet image", KR(ret), K(tablet_info.tablet_id_));
-          } else if (!sender.finish()) {
-            ret = OB_CANCELED;
+        } else if (captured.native_storage_) {
+          const auto image = view->native_tablets_.find(tablet_info.tablet_id_.id());
+          if (image == view->native_tablets_.end()) {
+            ret = OB_ERR_UNEXPECTED;
+            LOG_WARN("captured Rust tablet image is missing", K(ret), K(tablet_info.tablet_id_));
+          } else {
+            {
+              auto captured_image = std::move(image->second);
+              view->native_tablets_.erase(image);
+              TabletImageSender sender(*writer);
+              const auto status = captured_image->export_captured_tablet_image(sender);
+              if (status.storage != tablet_storage_rs::StorageCode::Ok) {
+                ret = status.storage == tablet_storage_rs::StorageCode::Invalid ? OB_EAGAIN : OB_IO_ERROR;
+                LOG_WARN("failed to export captured Rust tablet image", KR(ret), K(tablet_info.tablet_id_));
+              } else if (!sender.finish()) {
+                ret = OB_CANCELED;
+              } else {
+                LOG_INFO("exported Rust tablet image", K(tablet_info.tablet_id_),
+                    K(replay_scn), K(replay_lsn));
+              }
+            }
+            LOG_INFO("released Rust tablet image snapshot", K(tablet_info.tablet_id_),
+                "remaining", view->native_tablets_.size());
           }
         }
+      }
+      if (OB_SUCC(ret)) {
+        LOG_INFO("released all Rust tablet image snapshots",
+            "remaining", view->native_tablets_.size());
       }
     }
 
@@ -765,6 +870,8 @@ int StandbyRpcService::fetch_tablet_sstable_info(
         LOG_WARN("failed to init copy tablets sstable info ob producer", K(ret), K(arg));
       } else if (OB_FAIL(get_copy_view(*request, view))) {
         LOG_WARN("failed to get source copy view", K(ret), K(arg));
+      } else if (OB_FAIL(DEBUG_SYNC(BEFORE_PHYSICAL_COPY_SSTABLE_INFO))) {
+        LOG_WARN("physical copy SSTable info debug sync failed", K(ret), K(arg));
       }
       while (OB_SUCC(ret)) {
         const ObTabletHandle *tablet = nullptr;

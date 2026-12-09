@@ -328,6 +328,7 @@ public:
   // @param [out] iterator, ls tablet iterator to iterate all tablets in ls
   // int build_tablet_iter(ObLSTabletIterator &iter);
   DELEGATE_WITH_RET(ls_tablet_svr_, build_tablet_iter, int);
+  DELEGATE_WITH_RET(ls_tablet_svr_, get_catalog_revision, uint64_t);
   // update medium compaction info for tablet
   DELEGATE_WITH_RET(ls_tablet_svr_, update_medium_compaction_info, int);
   DELEGATE_WITH_RET(ls_tablet_svr_, remove_tablet, int);
