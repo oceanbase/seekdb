@@ -77,6 +77,8 @@ impl BindArithmetic for Arithmetic {
             );
         let (scalar, precision, scale) = match (lhs.exact, rhs.exact) {
             (Some(left), Some(right)) => exact_result(operator, left, right, context)?,
+            (None, Some(exact)) if matches!(left, BoundExpr::Null) => exact_result(operator, exact, exact, context)?,
+            (Some(exact), None) if matches!(right, BoundExpr::Null) => exact_result(operator, exact, exact, context)?,
             _ if operator == ArithmeticOperator::Divide
                 && (lhs.floating || rhs.floating)
                 && (lhs.exact.is_some() || lhs.floating)
