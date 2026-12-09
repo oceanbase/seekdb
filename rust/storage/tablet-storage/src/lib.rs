@@ -14,8 +14,6 @@
 
 //! Durable committed tablet versions and their publication boundary.
 
-#[cfg(feature = "cxx-bridge")]
-mod bridge;
 mod backfill_log;
 mod committed_scan;
 mod fork;

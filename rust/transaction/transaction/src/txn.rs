@@ -29,12 +29,6 @@ pub use object_locks::{
 };
 pub(crate) use object_locks::{OBJECT_LOCK_SIZE, ObjectLockUpdate};
 
-#[cfg(feature = "cxx-bridge")]
-pub(crate) enum ObjectLockActivity {
-    Durable(HeldObjectLock),
-    Transaction { object: LockObject, mode: ObjectLockMode, transaction: TxId },
-}
-
 pub use parallel::{ParallelLaunch, ParallelLockWait, ParallelStatement, PartitionWriteBranch, WriteBranch};
 use parallel::{BranchRead, ParallelScope};
 
@@ -53,7 +47,7 @@ use std::{
 
 use wal::{DurableApply, Stream, TrackedAppend, TrackedAppendBatch};
 
-#[cfg(any(test, feature = "cxx-bridge"))]
+#[cfg(test)]
 use crate::change_stream::{ChangeCheckpoint, ChangeStream};
 
 use crate::{
@@ -475,7 +469,7 @@ impl Snapshot {
     }
 
     /// Check whether the pinned physical tables cover every row visible to this read.
-    #[cfg(any(feature = "cxx-bridge", test))]
+    #[cfg(test)]
     pub(crate) fn can_read_physical_only(&self, tablet: TabletId, coverage: Option<crate::TabletPublication>) -> Result<bool> {
         let check = || {
             let state = self.handles.reader.state.read().unwrap();
@@ -778,10 +772,6 @@ impl PhysicalReadLease {
 
     pub(crate) fn scan_page(&self, range: ScanRange<'_>) -> Result<ScanPage> {
         self.snapshot.handles.reader.scan_page(&self.snapshot, self.tablet, range, self.coverage)
-    }
-
-    pub(crate) fn scan_owned_page(&self, range: ScanRange<'_>) -> Result<Vec<OwnedScanRow>> {
-        self.snapshot.handles.reader.scan_owned_page(&self.snapshot, self.tablet, range, self.coverage)
     }
 
     pub(crate) fn scan_borrowed_page(&self, range: ScanRange<'_>) -> Result<BorrowedScanPage> {
@@ -2379,8 +2369,6 @@ impl CommitPublisher {
         }
         drop(state);
         drop(retired);
-        #[cfg(feature = "cxx-bridge")]
-        crate::bridge::before_wal_mark_applied();
         #[cfg(test)]
         if let Some(callback) = self.before_mark_applied.lock().unwrap().clone() {
             for &(id, _) in &completed {
@@ -2487,11 +2475,6 @@ struct DurableCommit {
 }
 
 impl EffectCommit {
-    #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn reader(&self) -> &Arc<Reader> {
-        self.engine.reader()
-    }
-
     pub fn version(&self) -> u64 {
         self.apply.as_ref().unwrap().decision.position().scn
     }
@@ -2567,11 +2550,6 @@ impl Deref for Engine {
 }
 
 impl Engine {
-    #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn reader(&self) -> &Arc<Reader> {
-        &self.reader
-    }
-
     /// Reclaim unreferenced outcomes and capture an image at the applied WAL cutoff.
     /// The caller must durably publish the complete image before recycling the WAL prefix.
     pub fn checkpoint(&self) -> Result<Checkpoint> {
@@ -3069,7 +3047,7 @@ impl Engine {
         }))
     }
 
-    #[cfg(any(test, feature = "cxx-bridge"))]
+    #[cfg(test)]
     pub(crate) fn seed_change_stream(&self) -> Result<(ChangeStream, ChangeCheckpoint, u64)> {
         let state = self.state.read().unwrap();
         state.accepting()?;
@@ -3086,21 +3064,6 @@ impl Engine {
             catalog_version: state.catalog_version,
         };
         Ok((ChangeStream::open(self.wal.clone(), checkpoint)?, checkpoint, boundary.prev_scn))
-    }
-
-    #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn resume_change_stream(
-        &self,
-        replay_lsn: u64,
-        delivered_through_lsn: u64,
-        catalog_version: u64,
-    ) -> Result<ChangeStream> {
-        self.state.read().unwrap().accepting()?;
-        ChangeStream::open(self.wal.clone(), ChangeCheckpoint {
-            replay_lsn,
-            delivered_through_lsn,
-            catalog_version,
-        })
     }
 
     /// Apply a new default isolation to a transaction that has only taken read snapshots.
@@ -3449,7 +3412,7 @@ impl Engine {
         self.apply_batch(tx, target.into(), mutations, statement, WriteMode::Write, None, None).map(|_| ())
     }
 
-    #[cfg(any(feature = "cxx-bridge", test))]
+    #[cfg(test)]
     pub(crate) fn write_statement_batch_count(
         &self,
         tx: &Transaction,
@@ -4367,19 +4330,6 @@ impl Engine {
         Ok(state.held_object_locks.values().copied().collect())
     }
 
-    #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn object_lock_activity(&self) -> Result<Vec<ObjectLockActivity>> {
-        let state = self.state.read().unwrap();
-        state.running()?;
-        Ok(state.held_object_locks.values().copied().map(ObjectLockActivity::Durable).chain(
-            state.live.transient_object_locks.iter().flat_map(|(&transaction, locks)| {
-                locks.iter().map(move |&(object, mode)| {
-                    ObjectLockActivity::Transaction { object, mode, transaction }
-                })
-            }),
-        ).collect())
-    }
-
     /// Stage an exclusive write reservation that becomes durable with commit.
     /// Partially staged sets are never visible to other transactions.
     pub fn stage_hold_tablet_writes(
@@ -4894,8 +4844,6 @@ impl Engine {
         let retired = release_decision_resources(&self.deadlines, &mut state, id, outcome, WaitEnd::Cancelled);
         drop(state);
         drop(retired);
-        #[cfg(feature = "cxx-bridge")]
-        crate::bridge::before_wal_mark_applied();
         #[cfg(test)]
         if let Some(callback) = self.before_mark_applied.lock().unwrap().clone() {
             callback(id);

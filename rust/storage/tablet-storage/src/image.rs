@@ -44,11 +44,6 @@ impl PhysicalTablet {
         Ok(coverage)
     }
 
-    #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn validate_image(&self, replay_scn: u64, replay_lsn: u64) -> Result<(), Error> {
-        self.image_coverage(replay_scn, replay_lsn).map(drop)
-    }
-
     /// Write the versions through the transaction checkpoint used by the receiver.
     pub fn write_image(
         &self,

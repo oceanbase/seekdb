@@ -389,11 +389,6 @@ impl ChangeStream {
         (self.scanned_through_lsn, self.cursor.scn())
     }
 
-    #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn current_commit(&self) -> Option<ChangeCommit> {
-        self.delivery.as_ref().map(Delivery::commit)
-    }
-
     /// The caller supplies the completed shared replay frontier. Local tracked
     /// appends further limit what the cursor can observe.
     pub fn poll(&mut self, replayed_through: u64, budget: NonZeroUsize) -> Result<ChangePoll> {
@@ -568,16 +563,6 @@ impl ChangeStream {
             return Err(Error::InvalidHandle);
         }
         Ok(self.resume_position())
-    }
-
-    #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn recyclable_scan_checkpoint(
-        &self,
-        previous: ChangeCheckpoint,
-    ) -> Result<Option<ChangeCheckpoint>> {
-        let next = self.checkpoint()?;
-        Ok((next.replay_lsn / wal::BLOCK_SIZE > previous.replay_lsn / wal::BLOCK_SIZE)
-            .then_some(next))
     }
 
     /// Release the previously retained prefix after persisting scan progress.

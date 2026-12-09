@@ -37,7 +37,6 @@ MODULES = {
         "features": IO_FEATURES,
     },
     "tmp-file": {"package": "//rust/storage/tmp-file", "bridge": "src/bridge.rs"},
-    "wal": {"package": "//rust/replication/wal", "bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
     "mvt": {"package": "//rust/libraries/mvt", "bridge": "src/bridge.rs"},
     "fulltext-analysis": {
         "package": "//rust/retrieval/fulltext-analysis",
@@ -45,18 +44,6 @@ MODULES = {
         "headers": ["include/charset.h"],
     },
     "fulltext": {"package": "//rust/retrieval/fulltext", "bridge": "src/bridge.rs"},
-    "transaction": {
-        "package": "//rust/transaction/transaction",
-        "bridge": "src/bridge.rs",
-        "headers": ["include/commit_notification.h"],
-        "deps": [":wal_headers"],
-    },
-    "tablet-storage": {
-        "package": "//rust/storage/tablet-storage",
-        "bridge": "src/bridge.rs",
-        "headers": ["include/index_range_reader.h", "include/tablet_image_stream.h"],
-        "deps": [":transaction_headers"],
-    },
     "fulltext-ranking": {
         "package": "//rust/retrieval/fulltext",
         "bridge": "src/rank_bridge.rs",

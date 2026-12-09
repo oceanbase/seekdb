@@ -31,11 +31,6 @@ impl<'a> Fields<'a> {
             .then_some(Self { bytes, remaining, previous: 0 })
     }
 
-    #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn remaining(&self) -> u32 {
-        self.remaining
-    }
-
     pub(crate) fn next(&mut self) -> Option<Option<(u32, &'a [u8])>> {
         if self.remaining == 0 {
             return self.bytes.is_empty().then_some(None);

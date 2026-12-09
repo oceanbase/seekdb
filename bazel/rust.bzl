@@ -6,7 +6,7 @@ load(":defs.bzl", "cc_library")
 def _platform_label(platform):
     return "//conditions:default" if platform == "default" else "@platforms//os:" + platform
 
-def rust_modules(modules, generated_headers = []):
+def rust_modules(modules, generated_headers = [], retired_modules = []):
     """Paths in each module are relative to its crate directory.
 
     features and platform_cfgs configure the CXX generator.
@@ -47,6 +47,15 @@ def rust_modules(modules, generated_headers = []):
             target_compatible_with = ["@platforms//:incompatible"],
             visibility = ["//visibility:public"],
         )
+
+    # Preserve the old labels as incompatible while archived C++ BUILD files refer to them.
+    for name in retired_modules:
+        for suffix in ["", "_bridge", "_headers"]:
+            cc_library(
+                name = name + suffix,
+                target_compatible_with = ["@platforms//:incompatible"],
+                visibility = ["//visibility:public"],
+            )
 
     native.filegroup(
         name = "generated_headers",

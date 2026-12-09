@@ -534,42 +534,6 @@ pub struct Cursor {
 }
 
 impl Stream {
-    #[cfg(feature = "cxx-bridge")]
-    pub(crate) fn failed(error: Error) -> Self {
-        Self::from_state(State {
-            directory: PathBuf::new(),
-            manifest_writer: None,
-            append_file: None,
-            manifest: Manifest {
-                base_lsn: 0,
-                previous: BaseInfo {
-                    curr_lsn: 0,
-                    prev_lsn: 0,
-                    prev_scn: 0,
-                    prev_log_id: 0,
-                    prev_accumulated_checksum: 0,
-                },
-                ref_scn: 0,
-            },
-            segments: BTreeMap::new(),
-            last_record: None,
-            end_lsn: 0,
-            end_scn: 0,
-            reserved_end_lsn: 0,
-            reserved_end_scn: 0,
-            next_log_id: 1,
-            accumulated_checksum: 0,
-            integrity: false,
-            closed: false,
-            io_in_progress: false,
-            unflushed_appends: 0,
-            pending_apply: BTreeMap::new(),
-            read_retention: BTreeMap::new(),
-            failed: Some(error),
-            #[cfg(test)]
-            fail_append_plan: false,
-        })
-    }
 
     fn from_state(state: State) -> Self {
         Self {
@@ -649,7 +613,7 @@ impl Stream {
             .map_err(|_| Error::Invalid)
     }
 
-    #[cfg(any(feature = "cxx-bridge", test))]
+    #[cfg(test)]
     pub(crate) fn set_failure_callback<F>(&self, callback: F) -> Result<()>
     where
         F: Fn(&WriteFailure) + Send + Sync + 'static,
@@ -1880,7 +1844,6 @@ impl State {
         if let Some(callback) = callback {
             callback(&failure);
         } else {
-            #[cfg(not(feature = "cxx-bridge"))]
             log::error!(
                 "WAL write failed: {:?} during {} at {:?} (OS error {:?})",
                 failure.code, failure.operation, failure.path, failure.raw_os_error

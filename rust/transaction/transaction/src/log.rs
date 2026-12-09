@@ -48,7 +48,7 @@ pub(crate) const REDO_CHUNK_SIZE: usize = MAX_LOG_BODY_SIZE - REDO_CHUNK_HEADER_
 const MAX_SINGLE_ROW_REDO_SIZE: usize = 128 * 1024 * 1024;
 pub(crate) const MAX_BRANCH_UNDO_RANGES: usize =
     (MAX_LOG_BODY_SIZE - HEADER_LEN - size_of::<u32>()) / (2 * size_of::<u64>());
-#[cfg(any(feature = "cxx-bridge", test))]
+#[cfg(test)]
 const REDO_HEADER_LEN: usize = HEADER_LEN + 2 * size_of::<u64>() + size_of::<u32>();
 
 fn redo_row_end(offset: usize, row: &Mutation<'_>) -> usize {
@@ -89,7 +89,7 @@ fn dml_encoded_len(image: Option<&[u8]>) -> usize {
     1usize.saturating_add(image.map_or(0, |image| size_of::<u32>().saturating_add(image.len())))
 }
 
-#[cfg(any(feature = "cxx-bridge", test))]
+#[cfg(test)]
 pub(crate) fn redo_prefix(rows: &[Mutation<'_>]) -> usize {
     let mut length = REDO_HEADER_LEN;
     let mut dml_length = 0usize;
