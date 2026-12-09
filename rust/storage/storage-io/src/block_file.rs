@@ -263,6 +263,7 @@ impl UnmarkedBlockFile {
     ) -> Result<Self, BlockError> {
         Self::open_with(
             path,
+            true,
             config,
             budget,
             durability,
@@ -272,8 +273,23 @@ impl UnmarkedBlockFile {
         )
     }
 
+    /// Open a published data file without creating it if the path is missing.
+    pub fn open_existing(path: &Path, config: BlockConfig) -> Result<Self, BlockError> {
+        Self::open_with(
+            path,
+            false,
+            config,
+            SpaceBudget::default(),
+            file_io::DirectoryDurability::Required,
+            &mut file_io::DirectorySyncSummary::default(),
+            file_io::extend_file,
+            |parent, name, identity| parent.remove_created_file(name, identity),
+        )
+    }
+
     pub(crate) fn open_with(
         path: &Path,
+        allow_create: bool,
         config: BlockConfig,
         budget: SpaceBudget,
         durability: file_io::DirectoryDurability,
@@ -293,7 +309,7 @@ impl UnmarkedBlockFile {
             .unwrap_or(Path::new("."));
         let (file, mut created, initial_size) = match file_io::open_read_write(path, config.direct_io) {
             Ok(file) => (file, None, 0),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if allow_create && error.kind() == io::ErrorKind::NotFound => {
                 let initial_size = config.initial_size.resolve(
                     config.block_size,
                     0,

@@ -73,6 +73,13 @@ def run_startup_validation(binary, work):
             cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT)")
             cursor.execute("INSERT INTO events VALUES (1, 10)")
 
+    wal = directory / "wal"
+    saved_wal = work / "saved-wal"
+    wal.rename(saved_wal)
+    reject_start(binary, directory, password, "MissingWal")
+    assert not wal.exists(), "recovery must leave the missing WAL directory absent"
+    saved_wal.rename(wal)
+
     tablets = directory / "tablet"
     saved = work / "saved-tablets"
     tablets.rename(saved)
@@ -129,6 +136,13 @@ def run_lob_after_recycling(binary, work):
             cursor.execute(f"INSERT INTO payloads VALUES (1, X'{payload.hex()}')")
             cursor.execute("INSERT INTO payloads VALUES (2, X'42')")
             wait_for_log(process, log, r"recycled WAL through [1-9]\d*")
+
+    data = directory / "tablet" / "sstables"
+    saved = work / "saved-lob-sstables"
+    data.rename(saved)
+    reject_start(binary, directory, password, "NotFound")
+    assert not data.exists(), "recovery must leave the missing SSTable file absent"
+    saved.rename(data)
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:

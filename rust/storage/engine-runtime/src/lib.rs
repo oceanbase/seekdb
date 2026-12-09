@@ -101,6 +101,13 @@ impl Instance {
             return Err(Error::MissingWal);
         }
         let tablets = TabletStore::open(directory.join("tablet")).map_err(Error::Tablet)?;
+        let can_bootstrap_wal =
+            initialize && checkpoint.is_none() && tablets.is_empty().map_err(Error::Tablet)?;
+        if can_bootstrap_wal {
+            fs::create_dir_all(&wal_path)?;
+        } else if !wal_path.try_exists()? {
+            return Err(Error::MissingWal);
+        }
         let wal = Env::new(
             wal_path
                 .to_str()
@@ -108,7 +115,6 @@ impl Instance {
                 .map_err(io::Error::from)?,
             0,
         );
-        fs::create_dir_all(wal_path)?;
         file_io::sync_directory(&directory).map_err(Error::DirectorySync)?;
         if let Some(parent) = directory.parent() {
             file_io::sync_directory(parent).map_err(Error::DirectorySync)?;
@@ -117,10 +123,7 @@ impl Instance {
         let stream = match wal.open() {
             Ok(stream) => stream,
             Err(wal::Error::NotFound) => {
-                if !initialize
-                    || checkpoint.is_some()
-                    || !tablets.is_empty().map_err(Error::Tablet)?
-                {
+                if !can_bootstrap_wal {
                     return Err(Error::MissingWal);
                 }
                 let base = BaseInfo {

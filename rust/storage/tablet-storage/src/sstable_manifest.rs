@@ -87,13 +87,17 @@ impl Store {
     ) -> Result<Self> {
         let (current, fallback) = metadata.recovery_snapshots()?;
         let references = reachable(&current, fallback.as_ref())?;
-        let mut file = UnmarkedBlockFile::open(
-            path,
-            config,
-            budget,
-            file_io::DirectoryDurability::Required,
-            &mut file_io::DirectorySyncSummary::default(),
-        )?;
+        let mut file = if references.is_empty() {
+            UnmarkedBlockFile::open(
+                path,
+                config,
+                budget,
+                file_io::DirectoryDurability::Required,
+                &mut file_io::DirectorySyncSummary::default(),
+            )?
+        } else {
+            UnmarkedBlockFile::open_existing(path, config)?
+        };
         let mut tables = Tables::new();
         for (id, (tablet, reference)) in references {
             tables.insert(

@@ -657,6 +657,7 @@ fn partial_creation_extension_is_closed_then_removed() {
     let directory = Directory::new();
     let result = UnmarkedBlockFile::open_with(
         &directory.path(),
+        true,
         BlockConfig {
             block_size: BLOCK,
             initial_size: crate::FileSize::Bytes(BLOCK * 3),
@@ -699,6 +700,7 @@ fn failed_creation_cleanup_preserves_both_errors_and_partial_file() {
         let cleanup_message = cleanup.to_string();
         let result = UnmarkedBlockFile::open_with(
             &directory.path(),
+            true,
             BlockConfig {
                 block_size: BLOCK,
                 initial_size: crate::FileSize::Bytes(BLOCK * 3),
@@ -772,6 +774,7 @@ fn opening_valid_existing_file_never_extends_or_removes_it() {
     let before = fs::read(directory.path()).unwrap();
     let reopened = UnmarkedBlockFile::open_with(
         &directory.path(),
+        true,
         BlockConfig {
             block_size: BLOCK,
             initial_size: crate::FileSize::Bytes(BLOCK * 99),
@@ -1002,6 +1005,7 @@ fn substituted_entry_is_never_removed_after_creation_failure() {
     let moved = path.with_extension("created");
     let error = UnmarkedBlockFile::open_with(
         &path,
+        true,
         BlockConfig {
             block_size: BLOCK,
             initial_size: crate::FileSize::Bytes(BLOCK * 3),
