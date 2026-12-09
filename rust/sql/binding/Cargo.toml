@@ -4,14 +4,10 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[features]
-cxx = ["dep:cxx"]
-
 [dependencies]
 catalog-metadata = { workspace = true }
 bound-statement = { workspace = true }
 json = { workspace = true }
-cxx = { version = "=1.0.202", optional = true }
 parser = { workspace = true }
 sql-decimal = { workspace = true }
 sql-types = { workspace = true }

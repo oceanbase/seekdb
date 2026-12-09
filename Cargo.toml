@@ -46,7 +46,6 @@ scalar = { path = "rust/sql/scalar" }
 spatial-covering = { path = "rust/libraries/spatial-covering" }
 sql-decimal = { path = "rust/shared/sql-decimal" }
 sql-engine = { path = "rust/sql/sql-engine" }
-sql-session = { path = "rust/service/sql-session" }
 sql-types = { path = "rust/shared/sql-types" }
 standby-rpc = { path = "rust/replication/standby-rpc" }
 storage-io = { path = "rust/storage/storage-io" }

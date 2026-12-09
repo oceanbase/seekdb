@@ -16,8 +16,6 @@ mod aggregate;
 mod statement;
 mod arithmetic;
 mod array;
-#[cfg(feature = "cxx")]
-mod bridge;
 mod case;
 mod constraint;
 pub mod catalog;
@@ -76,8 +74,6 @@ pub use temporal::{
 
 pub use aggregate::{Aggregate, AggregateFunction};
 pub use arithmetic::{Arithmetic, ArithmeticOperator};
-#[cfg(feature = "cxx")]
-pub use bridge::RuntimeTemporalConverter;
 pub use case::BoundCase;
 pub use grouping::{BindingWarning, BoundGrouping};
 pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};

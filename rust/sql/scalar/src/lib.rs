@@ -21,8 +21,6 @@ mod assignment;
 mod diagnostics;
 pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};
 pub use diagnostics::overflow_details;
-#[cfg(feature = "cxx")]
-mod bridge;
 use row_data::TemporalInputs;
 use sql_types::collation;
 

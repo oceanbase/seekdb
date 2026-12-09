@@ -1,6 +1,11 @@
 # Rust workspace and the native SELECT pipeline
 
-This page records an earlier layout and replay of the native SELECT pipeline. In the table, the first column gives the crate location at `4a34a55a5` and the second gives its location at the time of that replay. See [the Rust SQL module layout](rust-sql-module-layout.md) for the current directory convention and Cargo dependency paths.
+This page records the earlier SQL migration and its verification. The crate
+table gives the locations at `4a34a55a5` and at the time of replay. The
+statement flow, session behavior, and replay sections describe the retired
+`mysql-service` and `sql-session` path. See the
+[current Rust SQL module layout](rust-sql-module-layout.md) for the standalone
+server entry and current crate dependencies.
 
 | Previous crate directory | Crate directory at replay | Cargo package | Direct production workspace dependencies |
 |---|---|---|---|
@@ -55,7 +60,7 @@ This page records an earlier layout and replay of the native SELECT pipeline. In
 | rust/tmp-file | `rust/storage/tmp-file` | `tmp-file` | file-io |
 | extracted | `rust/transaction/transactions` | `transactions` | — |
 
-## Native statement flow
+## Historical native statement flow
 
 | Owner | Input and output |
 |---|---|

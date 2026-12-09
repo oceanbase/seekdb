@@ -24,9 +24,7 @@ on:
       - 'rust/**'
       - 'bazel/rust*'
       - 'package/ios/**'
-      - 'bazel/cxx_runtime.BUILD.bazel'
       - 'deps/external/**'
-      - 'bazel/cxx.bzl'
       - 'build.py'
       - 'deps/init/**'
       - 'MODULE.bazel'
@@ -66,18 +64,14 @@ jobs:
       - name: Initialize build dependencies
         run: ./build.py init
 
-      - name: clippy (deny warnings)
-        run: ./build.py build --lockfile_mode=error --config=clippy //rust/... //bazel/prost-codegen:prost_codegen
+      - name: Build the Bazel product and check Rust dependencies
+        run: ./build.py build --lockfile_mode=error //:seekdb //bazel:rust_dependency_check
 
-      - name: Expose generated sources to Cargo
-        run: |
-          echo "MVT_PROTO_RS=$PWD/build/bin/rust/libraries/mvt/generated/vector_tile.rs" >> "$GITHUB_ENV"
-          echo "STANDBY_PROTO_RS=$PWD/build/bin/rust/replication/standby-rpc/generated/standbyservice.rs" >> "$GITHUB_ENV"
-          echo "CONFIG_RS=$PWD/build/bin/rust/runtime/config/generated_config.rs" >> "$GITHUB_ENV"
+      - name: Clippy (deny warnings)
+        run: cargo clippy --locked --workspace -- -D warnings
 
       - name: Rust workspace tests
-        working-directory: rust
-        run: cargo test --locked --workspace --exclude crypto --exclude http-client
+        run: cargo test --locked --workspace
 
       # Compile Windows code on Linux; this does not run Windows tests.
       - name: check windows target

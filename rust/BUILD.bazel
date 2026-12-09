@@ -12,22 +12,48 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("//bazel:rust.bzl", "rust_modules")
-load(":modules.bzl", "MODULES")
-
+load("//bazel:rust.bzl", "retired_bridge_labels")
 package(default_visibility = ["//visibility:private"])
 
-rust_modules(
-    modules = MODULES,
-    retired_modules = ["wal", "transaction", "tablet_storage", "storage_io", "file_io", "tmp_file", "fulltext", "fulltext_query", "fulltext_analysis", "fulltext_ranking", "local", "config", "path_utils", "compression", "vector_kernels", "number_parser", "json", "xml_parser", "sql_scalar", "pl_runtime", "id_allocator", "micro_block", "math", "spatial_covering", "uuid_generator", "startup_config", "sql_nio"],
-)
-
-filegroup(
-    name = "generated_sources",
-    srcs = [
-        ":generated_headers",
-        "//rust/libraries/mvt:generated/vector_tile.rs",
-        "//rust/replication/standby-rpc:generated/standbyservice.rs",
-    ],
-    visibility = ["//visibility:public"],
-)
+retired_bridge_labels([
+    "compression",
+    "config",
+    "crypto",
+    "file_io",
+    "fulltext",
+    "fulltext_analysis",
+    "fulltext_query",
+    "fulltext_ranking",
+    "http_client",
+    "id_allocator",
+    "in_process",
+    "json",
+    "local",
+    "logger",
+    "math",
+    "micro_block",
+    "mvt",
+    "native_sql",
+    "number_parser",
+    "path_utils",
+    "pl_runtime",
+    "regex_engine",
+    "spatial_covering",
+    "sql_binding",
+    "sql_nio",
+    "sql_scalar",
+    "sql_text",
+    "standby_rpc",
+    "startup_config",
+    "storage_io",
+    "table_access",
+    "tablet_storage",
+    "tmp_file",
+    "transaction",
+    "transactions",
+    "uuid_generator",
+    "vector_engine",
+    "vector_kernels",
+    "wal",
+    "xml_parser",
+])

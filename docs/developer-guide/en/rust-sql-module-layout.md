@@ -1,10 +1,13 @@
 # Rust SQL module layout
 
-The native SQL entry lives in [the `sql-engine` crate](../../../rust/sql/sql-engine). A caller supplies catalog lookup, privilege checking and a transaction adapter. The SQL entry manages parsing, binding, planning, and statement execution. Workers keep ownership of their sessions while a statement runs.
+The standalone server routes text queries and prepared executions through
+`Session::query`. The session owns the transaction and calls `sql-engine`
+to compile statements. The executor runs physical plans against a statement
+snapshot. [Server session](../../../rust/service/server/src/session.rs)
 
 The directories immediately under `rust/` group related crates. Each Rust product crate lives one level below its group, and its directory name matches its Cargo package name. For example, `rust/sql` groups the SQL crates and `rust/sql/sql-engine` contains the SQL entry crate.
 
-In `rust/sql` and `sql-session`, a module named `foo` starts in `foo.rs`. Its child modules live in `foo/`. Keep the crate entry point in `lib.rs`.
+A module named `foo` starts in `foo.rs`. Its child modules live in `foo/`. Use `lib.rs` for a library root and `main.rs` for a binary root.
 
 ## SQL dependencies
 
@@ -27,13 +30,19 @@ Each crate manifest declares its direct dependencies. The [workspace manifest](.
 
 ## Service dependencies
 
-`mysql-service` depends on `nio` for listening, stream transport, and readiness. MySQL packet decoding, authentication, worker coordination, and packet encoding belong to `mysql-service`.
+- `mysql-wire` defines packet codecs and the MySQL authentication exchange.
+- `server/src/connection.rs` owns command dispatch and writes MySQL responses.
+  The prepared statement handler owns statement IDs, wire parameter types, and
+  buffered parameter data. Prepare returns parameter and result metadata.
+  Execute passes SQL and decoded parameters to the same session entry as text SQL.
+- `server/src/session.rs` owns statement dispatch, session variables, and the
+  transaction handle. The session supplies catalog and storage access to
+  `sql-engine` and pulls typed batches from `CompiledQuery::execute`.
+- `engine-runtime` owns the instance catalog and coordinates storage and WAL.
 
-`mysql-service` depends on `sql-session` for authenticated connections. Each SQL worker keeps its sessions. The reactor delivers requests and sends responses. The worker applies backpressure to the live statement as it encodes and streams a result.
-
-The standalone `server` crate accepts MySQL connections and owns the session and transaction handle for each connection. It uses `mysql-wire` for protocol packets and authentication. The server session supplies catalog and storage adapters to `sql-engine`. The Rust engine runtime owns the instance catalog and storage. `CompiledQuery::execute` exposes typed result batches to the server.
-
-C++ schema code uses the binding bridge for stored expressions and generated-column dependencies. Native DDL publishes catalog changes through `table-access` and uses the storage adapter for tablet creation. The `legacy_ddl_declarations` Bazel target allows mixed C++ source files to compile while those files still contain retired DDL code. It generates a header and provides no link library. See the [SQL pipeline history and schema validation TODO](rust-sql-pipeline.md).
+The old `mysql-service` and `sql-session` paths are documented in the
+[SQL pipeline history](rust-sql-pipeline.md). Archived C++ BUILD files
+reference incompatible bridge targets.
 
 ## Where to make a change
 
@@ -41,8 +50,8 @@ C++ schema code uses the binding bridge for stored expressions and generated-col
 - Resolve business rules in the binding code or the command that owns them. Put declaration validation shared with PL in `sql-types`.
 - Normalize bound predicates in `rewrite`. Construct relational operators in `optimizer`. Select access paths and compile physical operators in `codegen`.
 - Change row processing in `executor` and scalar evaluation in `scalar`. Keep filtering and projection incremental.
-- Change MySQL framing or formatting in `mysql-service`. Change readiness and byte transport in `nio`.
-- Keep session variables, transaction handles, and prepared statement registration in `sql-session`.
+- Change packet codecs in `mysql-wire` and command dispatch or response delivery in `server/src/connection.rs`.
+- Keep session state and statement execution in `server/src/session.rs`. Keep prepared packet handling in `server/src/connection/statements.rs`.
 
 Introduce a crate dependency when the caller needs the dependency's public interface. Use `pub(crate)` for implementation shared inside a crate. Import plan types from their defining crate. Place a test that exercises several stages at the entry that composes them.
 
@@ -59,7 +68,7 @@ Use Cargo to build the smallest crate that owns the changed interface. Use the s
 ```sh
 cargo metadata --offline --locked --no-deps --format-version 1
 cargo test --offline --locked -p binding -p rewrite -p optimizer -p logical-plan -p codegen -p executor -p sql-engine --lib
-./build.py build seekdb //bazel:rust_dependency_check
+./build.py build //:seekdb //bazel:rust_dependency_check
 ```
 
 For an entry or transport refactor, compare the MySQL response before and after the change. Include statements with errors, prepared reads, transactions, streamed results, and disconnect cancellation when the change reaches those paths. Keep the measured protocol cases with the build revision.
