@@ -202,6 +202,11 @@ def run_index_lifecycle(binary, work):
             cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT)")
             cursor.execute("INSERT INTO events VALUES (1, 10), (2, 20)")
             cursor.execute("CREATE INDEX by_value ON events(value)")
+            with closing(connect(port, password)) as other, other.cursor() as writer:
+                writer.execute("START TRANSACTION")
+                writer.execute("UPDATE events SET value=11 WHERE id=1")
+                expect_error(cursor, "DROP INDEX by_value ON events", 1205)
+                writer.execute("ROLLBACK")
             cursor.execute("DROP INDEX BY_VALUE ON events")
             expect_error(cursor, "DROP INDEX by_value ON events", 1091)
             cursor.execute("UPDATE events SET value=30 WHERE id=2")
@@ -271,7 +276,11 @@ def run(binary, work, single_node):
     payload = b"\x00\xff" * (512 * 1024)
 
     with server(binary, primary, password, log) as (process, port):
-        with closing(connect(port, password)) as client, client.cursor() as cursor:
+        with ExitStack() as sessions:
+            client = sessions.enter_context(closing(connect(port, password)))
+            reader = sessions.enter_context(closing(connect(port, password)))
+            cursor = sessions.enter_context(client.cursor())
+            old = sessions.enter_context(reader.cursor())
             cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT)")
             cursor.execute("INSERT INTO events VALUES (1, 10)")
             cursor.execute("START TRANSACTION")
@@ -282,10 +291,23 @@ def run(binary, work, single_node):
             cursor.execute("COMMIT")
             cursor.execute("CREATE UNIQUE INDEX by_amount ON events(amount)")
             cursor.execute("CREATE TABLE payloads(id BIGINT PRIMARY KEY, data LONGBLOB)")
+            old.execute("START TRANSACTION")
+            old.execute("SELECT amount FROM events WHERE id=1")
+            assert old.fetchall() == ((10,),)
+            cursor.execute("UPDATE events SET amount=11 WHERE id=1")
             literal = "X'" + payload.hex() + "'"
             for number in range(1, 21):
                 cursor.execute(f"INSERT INTO payloads VALUES ({number}, {literal})")
-        wait_for_log(process, log, r"recycled WAL through [1-9]\d*")
+            wait_for_log(process, log, r"recycled WAL through [1-9]\d*")
+            old.execute("SELECT id FROM events WHERE amount=10")
+            assert old.fetchall() == ((1,),)
+            old.execute("INSERT INTO events VALUES (90, 900)")
+            expect_error(old, "INSERT INTO events VALUES (91, 200)", 1062)
+            old.execute("SELECT id FROM events WHERE amount=900")
+            assert old.fetchall() == ((90,),)
+            expect_error(old, "UPDATE events SET amount=100 WHERE id=1", 1213)
+            old.execute("SELECT id, amount FROM events ORDER BY id")
+            assert old.fetchall() == ((1, 11), (2, 200))
 
     if not single_node:
         for action in ("seed", "catch-up"):
@@ -315,7 +337,7 @@ def run(binary, work, single_node):
     with server(binary, active, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
-            assert cursor.fetchall() == ((1, 170), (2, 200))
+            assert cursor.fetchall() == ((1, 171), (2, 200))
             cursor.execute("SELECT id FROM events WHERE amount=200")
             assert cursor.fetchall() == ((2,),)
             expect_error(cursor, "INSERT INTO events VALUES (7, 200)", 1062)
@@ -333,7 +355,7 @@ def run(binary, work, single_node):
     with server(binary, active, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
-            assert cursor.fetchall() == ((1, 170), (2, 200), (3, 30))
+            assert cursor.fetchall() == ((1, 171), (2, 200), (3, 30))
 
 
 def main():

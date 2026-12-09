@@ -59,7 +59,11 @@ pub(crate) enum Reply {
 
 impl QueryError {
     pub(crate) fn storage(error: engine_runtime::Error) -> Self {
-        Self::Storage(Arc::new(error))
+        match error {
+            engine_runtime::Error::Transaction(error) => Self::Transaction(error),
+            engine_runtime::Error::Tablet(error) => Self::tablet(error),
+            error => Self::Storage(Arc::new(error)),
+        }
     }
     pub(crate) fn tablet(error: tablet_storage::Error) -> Self {
         match error {
@@ -117,6 +121,9 @@ impl QueryError {
             }
             Self::Transaction(transaction::Error::StaleSchema) => {
                 (1412, b"HY000", "Table definition has changed")
+            }
+            Self::Transaction(transaction::Error::StaleWrite) => {
+                (1213, b"40001", "Concurrent update invalidated the transaction snapshot")
             }
             Self::Transaction(transaction::Error::Deadlock) => (1213, b"40001", "Deadlock"),
             error => {
@@ -397,9 +404,6 @@ impl<'a> Session<'a> {
                 ) {
                     Ok(()) => Ok(()),
                     Err(engine_runtime::Error::IndexExists) if index.if_not_exists => Ok(()),
-                    Err(engine_runtime::Error::Transaction(error)) => {
-                        Err(QueryError::Transaction(error))
-                    }
                     Err(error) => Err(QueryError::storage(error)),
                 }
             }
