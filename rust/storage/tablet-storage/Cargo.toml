@@ -11,6 +11,7 @@ cxx-bridge = ["dep:cxx", "dep:file-io", "transaction/cxx-bridge"]
 cxx = { version = "1", optional = true }
 file-io = { workspace = true, features = ["cxx"], optional = true }
 kv = { workspace = true }
+micro-block = { workspace = true }
 transaction = { workspace = true }
 
 [dev-dependencies]

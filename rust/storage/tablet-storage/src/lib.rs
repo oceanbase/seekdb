@@ -23,6 +23,7 @@ pub use backfill_log::{BackfillAttempt, BackfillBuild, BackfillSource};
 pub mod frozen_sstable;
 mod history;
 mod image;
+pub mod macro_block;
 mod major_sum;
 pub use major_sum::{MajorColumnSum, MajorSumBuild};
 pub mod index_read;

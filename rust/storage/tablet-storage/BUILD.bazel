@@ -18,6 +18,7 @@ rust_library(
     deps = all_crate_deps(normal = True) + [
         "//rust/storage/file-io:file_io",
         "//rust/storage/kv",
+        "//rust/storage/micro-block:micro_block",
         "//rust/transaction/transaction",
     ],
     tags = ["no-remote"],
@@ -33,6 +34,7 @@ native_rust_library(
     crate_name = "tablet_storage",
     deps = [
         "//rust/storage/kv:kv_native",
+        "//rust/storage/micro-block:micro_block_native",
         "//rust/transaction/transaction:transaction_native",
     ],
 )
