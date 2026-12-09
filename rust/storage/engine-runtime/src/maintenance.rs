@@ -88,10 +88,32 @@ impl Maintenance {
                 .map_err(Error::Transaction)?;
         }
         for tablet in engine.tablets_for_freeze(0).map_err(Error::Transaction)? {
-            tablets
-                .flush_and_reclaim(engine, tablet, 0, Instant::now() + Duration::from_secs(1))
-                .result
-                .map_err(Error::Tablet)?;
+            let flush = || {
+                tablets
+                    .flush_and_reclaim(engine, tablet, 0, Instant::now() + Duration::from_secs(1))
+                    .result
+            };
+            match flush() {
+                Err(tablet_storage::Error::UnregisteredTablet(_)) => {
+                    // A backfill may own private rows before its create effect
+                    // installs the root. Never ignore missing committed coverage.
+                    let (_, mut committed) = engine
+                        .freeze_committed_tablet(tablet, 0)
+                        .map_err(Error::Transaction)?
+                        .into_rows();
+                    if committed
+                        .next()
+                        .transpose()
+                        .map_err(Error::Transaction)?
+                        .is_some()
+                    {
+                        flush().map_err(Error::Tablet)?;
+                    }
+                }
+                result => {
+                    result.map_err(Error::Tablet)?;
+                }
+            }
         }
 
         // Keep the position from the start of the pass. Writes admitted while

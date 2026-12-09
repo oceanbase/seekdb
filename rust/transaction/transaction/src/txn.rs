@@ -448,6 +448,28 @@ impl Snapshot {
         Ok(self.handles.reader.make_snapshot(&state, ReadView { version, transaction: None }, None))
     }
 
+    /// Stream committed row versions in (earlier, self]. Both snapshots
+    /// must stay admitted so storage cannot reclaim the requested interval.
+    pub fn committed_rows_since(&self, earlier: &Snapshot, tablet: TabletId) -> Result<crate::CommittedRows> {
+        let reader = self.reader();
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, self)?;
+        reader.validate_snapshot(&state, earlier)?;
+        if self.view.transaction.is_some() || earlier.view.transaction.is_some()
+            || earlier.version() > self.version()
+        {
+            return Err(Error::InvalidSnapshot);
+        }
+        let lower = earlier.version();
+        let through = self.version();
+        let export = if state.can_export_tablet(tablet, lower, through, false)? {
+            state.rows.committed_export(tablet)
+        } else {
+            None
+        };
+        Ok(crate::CommittedRows::new(export, lower, through))
+    }
+
     /// Check whether the pinned physical tables cover every row visible to this read.
     pub(crate) fn can_read_physical_only(&self, tablet: TabletId, coverage: Option<crate::TabletPublication>) -> Result<bool> {
         let check = || {

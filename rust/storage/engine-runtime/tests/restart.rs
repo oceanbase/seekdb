@@ -241,52 +241,82 @@ fn catalog_revision_fences_old_writers_after_replay() {
 }
 
 #[test]
-fn backfill_hides_the_new_index_and_reserves_writers_until_publication() {
+fn index_backfill_catches_writes_before_cutover_and_recovers_them() {
     use std::sync::mpsc;
     use std::thread;
-    use transaction::Error as TxError;
 
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let tablet = instance.create_table("events", b"schema").unwrap();
-    insert(&instance, tablet, b"k", b"v", true);
+    insert(&instance, tablet, b"a", b"old", true);
+    insert(&instance, tablet, b"b", b"removed", true);
     let pinned = instance.engine().snapshot(None).unwrap();
     let old = instance.find_table(&pinned, "events").unwrap().unwrap();
+    // This transaction started before the source snapshot.
+    let engine = instance.engine();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let statement = engine.begin_statement(&writer).unwrap();
+    engine
+        .write_statement_batch(
+            &writer,
+            &statement,
+            old.write_target(),
+            &[
+                Mutation::update(b"a", b"changed", b"old"),
+                Mutation::delete_row(b"b", Some(b"b"), b"removed"),
+            ],
+        )
+        .unwrap();
+    engine.end_statement(&writer, &statement, false).unwrap();
     let (started, in_backfill) = mpsc::channel();
     let (resume, wait) = mpsc::channel();
     thread::scope(|scope| {
         let build = scope.spawn(|| {
+            let mut base_paused = false;
+            let mut catchup_paused = false;
             instance.create_index("events", old.revision, b"idx", 16, move |key, value| {
-                started.send(()).unwrap();
-                wait.recv_timeout(Duration::from_secs(5)).unwrap();
-                assert_eq!(value, b"v");
-                Ok(Some(key.to_vec()))
+                if key == b"b" && value == b"removed" && !base_paused {
+                    base_paused = true;
+                    started.send("base").unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                if key == b"a" && value == b"changed" && !catchup_paused {
+                    catchup_paused = true;
+                    started.send("catchup").unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                let mut index = value.to_vec();
+                index.extend_from_slice(key);
+                Ok(Some(index))
             })
         });
-        in_backfill.recv_timeout(Duration::from_secs(5)).unwrap();
-
-        let now = instance.engine().snapshot(None).unwrap();
+        assert_eq!(
+            in_backfill.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "base"
+        );
+        let now = engine.snapshot(None).unwrap();
         assert!(instance
             .find_table(&now, "events")
             .unwrap()
             .unwrap()
             .indexes
             .is_empty());
-        let current = instance.tablets().pin_read(tablet, &now).unwrap();
-        assert!(current.get_many(&[b"k"]).unwrap()[0].is_some());
-        let engine = instance.engine();
-        let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let statement = engine.begin_statement(&writer).unwrap();
-        let attempt = engine.write_statement_batch(
-            &writer,
-            &statement,
-            old.write_target(),
-            &[Mutation::put(b"concurrent", b"not admitted")],
-        );
-        engine.end_statement(&writer, &statement, true).unwrap();
-        engine.abort(&writer).unwrap();
+        engine.commit(&writer).unwrap();
+        insert(&instance, tablet, b"c", b"inserted", true);
+        // Advancing and reclaiming physical storage must preserve the pinned
+        // baseline and post-baseline versions required by reconciliation.
+        let mut maintenance = engine_runtime::Maintenance::default();
+        maintenance
+            .tick(&instance, engine.snapshot(None).unwrap().version())
+            .unwrap();
         resume.send(()).unwrap();
-        assert_eq!(attempt, Err(TxError::Conflict));
+
+        assert_eq!(
+            in_backfill.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "catchup"
+        );
+        insert(&instance, tablet, b"d", b"last", true);
+        resume.send(()).unwrap();
         build.join().unwrap().unwrap();
     });
     assert!(instance
@@ -295,15 +325,22 @@ fn backfill_hides_the_new_index_and_reserves_writers_until_publication() {
         .unwrap()
         .indexes
         .is_empty());
-    let snapshot = instance.engine().snapshot(None).unwrap();
-    let current = instance.find_table(&snapshot, "events").unwrap().unwrap();
+    drop(pinned);
+    drop(instance);
+
+    let reopened = Instance::open(dir.path()).unwrap();
+    let snapshot = reopened.engine().snapshot(None).unwrap();
+    let current = reopened.find_table(&snapshot, "events").unwrap().unwrap();
     let index = &current.indexes[0];
-    let read = instance
+    let read = reopened
         .tablets()
         .pin_read(index.tablet, &snapshot)
         .unwrap();
-    assert_eq!(
-        &*read.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value,
-        b"k"
-    );
+    let rows = read
+        .get_many(&[b"olda", b"removedb", b"changeda", b"insertedc", b"lastd"])
+        .unwrap();
+    assert!(rows[0].is_none() && rows[1].is_none());
+    assert_eq!(&*rows[2].as_ref().unwrap().value, b"a");
+    assert_eq!(&*rows[3].as_ref().unwrap().value, b"c");
+    assert_eq!(&*rows[4].as_ref().unwrap().value, b"d");
 }

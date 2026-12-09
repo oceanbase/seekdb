@@ -12,7 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{num::NonZeroU64, ops::Bound::Unbounded};
+use std::{
+    num::NonZeroU64,
+    ops::Bound::Unbounded,
+    time::{Duration, Instant},
+};
 
 use tablet_storage::TabletStore;
 use transaction::{
@@ -156,8 +160,8 @@ impl Instance {
         .map(|_| ())
     }
 
-    /// Build and publish an index while the table's write admission is reserved.
-    /// Readers retain their catalog view. New writes use the new catalog revision.
+    /// Build from a pinned snapshot while the base table admits writes.
+    /// Publish after reconciling the remaining changes under a write reservation.
     pub fn create_index(
         &self,
         table: &str,
@@ -205,15 +209,14 @@ impl Instance {
         &self,
         tx: &Transaction,
         table: TabletId,
+        revision: NonZeroU64,
         index: TabletId,
-        mut project: impl FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error>,
+        project: &mut IndexKey<'_>,
     ) -> Result<(), Error> {
-        // The schema effect has excluded writers. Capture the source after
-        // acquiring it so commits that won admission are included.
-        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        let initial = self.engine.snapshot(None).map_err(Error::Transaction)?;
         let source = self
             .tablets
-            .pin_read(table, &snapshot)
+            .pin_read(table, &initial)
             .map_err(Error::Tablet)?;
         let rows = source
             .scan(ScanRange {
@@ -240,6 +243,101 @@ impl Instance {
                         )
                         .map_err(Error::Transaction)?;
                 }
+            }
+            Ok(())
+        })();
+        let end = self.engine.end_statement(tx, &statement, result.is_err());
+        result?;
+        end.map_err(Error::Transaction)?;
+        drop(source);
+
+        // Catch up while the table still accepts writes. Only changes arriving
+        // during this pass or while waiting for admission remain at cutover.
+        let caught_up = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        self.catch_up_index(tx, table, index, &initial, &caught_up, project)?;
+        drop(initial);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.engine.stage_write_schema(tx, &[table], revision) {
+                Err(transaction::Error::Conflict) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                result => {
+                    result.map_err(Error::Transaction)?;
+                    break;
+                }
+            }
+        }
+        let cutover = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        self.catch_up_index(tx, table, index, &caught_up, &cutover, project)
+    }
+
+    fn catch_up_index(
+        &self,
+        tx: &Transaction,
+        table: TabletId,
+        index: TabletId,
+        earlier: &Snapshot,
+        later: &Snapshot,
+        project: &mut IndexKey<'_>,
+    ) -> Result<(), Error> {
+        if earlier.version() == later.version() {
+            return Ok(());
+        }
+        let changes = later
+            .committed_rows_since(earlier, table)
+            .map_err(Error::Transaction)?;
+        let before = self
+            .tablets
+            .pin_read(table, earlier)
+            .map_err(Error::Tablet)?;
+        let after = self.tablets.pin_read(table, later).map_err(Error::Tablet)?;
+        let statement = self
+            .engine
+            .begin_statement(tx)
+            .map_err(Error::Transaction)?;
+        let result: Result<(), Error> = (|| {
+            let mut previous = None;
+            for change in changes {
+                let primary = change.map_err(Error::Transaction)?.key;
+                if previous.as_ref() == Some(&primary) {
+                    continue;
+                }
+                let mut key_at = |read: &tablet_storage::TabletRead| {
+                    read.get_many(&[&primary])
+                        .map_err(Error::Tablet)?
+                        .pop()
+                        .flatten()
+                        .map(|row| project(&primary, &row.value))
+                        .transpose()
+                        .map(Option::flatten)
+                };
+                let old = key_at(&before)?;
+                let new = key_at(&after)?;
+                if old != new {
+                    if let Some(key) = &old {
+                        self.engine
+                            .write_statement_batch(
+                                tx,
+                                &statement,
+                                index,
+                                &[Mutation::delete_row(key, Some(key), &primary)],
+                            )
+                            .map_err(Error::Transaction)?;
+                    }
+                    if let Some(key) = &new {
+                        self.engine
+                            .write_statement_batch(
+                                tx,
+                                &statement,
+                                index,
+                                &[Mutation::put(key, &primary)],
+                            )
+                            .map_err(Error::Transaction)?;
+                    }
+                }
+                previous = Some(primary);
             }
             Ok(())
         })();
@@ -331,11 +429,8 @@ impl Instance {
                         return Err(Error::IndexExists);
                     }
                     let revision = table.revision.checked_add(1).ok_or(Error::InvalidCatalog)?;
-                    self.engine
-                        .stage_write_schema(&tx, &[table.tablet], revision)
-                        .map_err(Error::Transaction)?;
                     let index = self.stage_create_tablet(&tx)?;
-                    self.backfill_index(&tx, table.tablet, index, key)?;
+                    self.backfill_index(&tx, table.tablet, revision, index, key)?;
                     let mut indexes = table.indexes.clone();
                     indexes.push(Index {
                         tablet: index,
