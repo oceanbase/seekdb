@@ -120,8 +120,14 @@ Install the client package on your development machine. Check that `mysql --vers
 Start the server in a terminal. Use a new data directory for a fresh instance.
 
 ```bash
-SEEKDB_ROOT_PASSWORD='change-this-password' target/release/seekdb ./data 127.0.0.1:2881
+seekdb_bin="$PWD/target/release/seekdb"
+mkdir -p ./data
+cd ./data
+"$seekdb_bin" init --listen-address=127.0.0.1 --port=2881
+SEEKDB_ROOT_PASSWORD='change-this-password' "$seekdb_bin"
 ```
+
+Initialization saves the instance settings in `etc/seekdb.conf`. To restart, run the server from the same instance directory. A start option such as `--port=2882` overrides the file for that run only. To save a new port, run `SET GLOBAL port = 2882`, then restart without a port override.
 
 Connect from another terminal with the password you supplied to the server.
 

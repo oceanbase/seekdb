@@ -18,7 +18,9 @@ config_generate(
 )
 
 rust_library(
-    name = "config",
+    name = "config_legacy",
+    crate_name = "config",
+    crate_features = ["legacy"],
     crate_root = "src/lib.rs",
     srcs = glob(["src/**/*.rs"]),
     compile_data = ["generated_config.rs"],
@@ -27,4 +29,11 @@ rust_library(
     version = "0.1.0",
     deps = ["//rust/storage/kv", "@rust_crates//:libc"],
     tags = ["no-remote"],
+)
+
+rust_library(
+    name = "config",
+    crate_root = "src/lib.rs",
+    srcs = ["src/lib.rs", "src/instance.rs"],
+    edition = "2021",
 )

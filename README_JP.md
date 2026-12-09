@@ -546,7 +546,8 @@ cd seekdb
 mkdir -p ~/seekdb/bin
 cp target/release/seekdb ~/seekdb/bin
 cd ~/seekdb
-SEEKDB_ROOT_PASSWORD='change-this-password' ./bin/seekdb ./data 127.0.0.1:2881
+./bin/seekdb init --listen-address=127.0.0.1 --port=2881
+SEEKDB_ROOT_PASSWORD='change-this-password' ./bin/seekdb
 ```
 
 この例では作業ディレクトリとして $HOME/seekdb を使用しています。テストには新しい空のディレクトリを使用してください。詳細は[開発者ガイド](docs/developer-guide/en/README.md)を参照してください。

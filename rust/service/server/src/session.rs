@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::rows::{Access, Table, Writer, DATABASE};
+use config::instance::{Config, Key, Settings};
 use executor::StatementReader;
 use row_data::Value;
 use std::net::TcpStream;
@@ -23,14 +24,14 @@ use engine_runtime::Instance;
 use sql_engine::{
     DdlStatement, SavepointCommand, SessionCommand, Statement, StatementAttempt,
     TextStatement, TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,
-    VariableScope, VariableValue,
+    SessionValue, VariableAssignment, VariableProjection, VariableScope, VariableValue,
 };
 use transaction::{Isolation, Transaction};
 
-use crate::connection::send_error;
+use crate::{connection::send_error, settings_view};
 
 const SERVER_STATUS_IN_TRANS: u16 = 1;
-const SERVER_STATUS_AUTOCOMMIT: u16 = 2;
+pub(crate) const SERVER_STATUS_AUTOCOMMIT: u16 = 2;
 
 #[derive(Debug, Clone)]
 pub(crate) enum QueryError {
@@ -41,6 +42,8 @@ pub(crate) enum QueryError {
     InvalidRow,
     RowTooLarge,
     UnknownTable,
+    UnknownVariable,
+    Configuration(Arc<io::Error>),
     ActiveTransaction,
     Evaluation(scalar::Error),
     Transaction(transaction::Error),
@@ -68,7 +71,7 @@ impl QueryError {
         }
     }
 
-    fn plan(error: sql_engine::QueryError<Self>) -> Self {
+    pub(crate) fn plan(error: sql_engine::QueryError<Self>) -> Self {
         match error {
             sql_engine::QueryError::Catalog(error) => error,
             sql_engine::QueryError::Evaluation(error) => Self::Evaluation(error),
@@ -98,6 +101,11 @@ impl QueryError {
                 b"25001",
                 "Transaction characteristics cannot be changed while a transaction is in progress",
             ),
+            Self::UnknownVariable => (1193, b"HY000", "Unknown system variable"),
+            Self::Configuration(error) => {
+                let code = if error.kind() == io::ErrorKind::InvalidInput { 1231 } else { 1105 };
+                return send_error(stream, sequence, code, b"HY000", error.to_string().as_bytes());
+            }
             Self::UnknownTable => (1146, b"42S02", "Unknown table"),
             Self::RowTooLarge => (1118, b"42000", "Row exceeds the storage size limit"),
             Self::InvalidRow => (1366, b"HY000", "Invalid row value"),
@@ -135,6 +143,7 @@ impl QueryError {
 
 pub(crate) struct Session<'a> {
     instance: &'a Instance,
+    config: &'a Config,
     active: Option<Transaction>,
     autocommit: bool,
     isolation: Isolation,
@@ -149,13 +158,16 @@ struct TransactionOverrides {
 }
 
 impl<'a> Session<'a> {
-    pub(crate) fn new(instance: &'a Instance) -> Self {
+    pub(crate) fn new(instance: &'a Instance, config: &'a Config) -> Self {
+        let snapshot = config.snapshot();
+        let defaults = &snapshot.effective;
         Self {
             instance,
+            config,
             active: None,
-            autocommit: true,
-            isolation: Isolation::RepeatableRead,
-            read_only: false,
+            autocommit: defaults.autocommit,
+            isolation: transaction_isolation(defaults.isolation),
+            read_only: defaults.read_only,
             next: TransactionOverrides::default(),
         }
     }
@@ -181,19 +193,21 @@ impl<'a> Session<'a> {
                     {
                         Ok(Reply::Ok(0))
                     }
-                    Statement::Session(SessionCommand::SetVariable(Some(variable)))
-                        if variable.name.eq_ignore_ascii_case(b"autocommit") =>
-                    {
-                        let enabled = match variable.value {
-                            VariableValue::Integer(0) => false,
-                            VariableValue::Integer(1) | VariableValue::Default => true,
-                            _ => return Err(QueryError::Unsupported),
-                        };
-                        if enabled && !self.autocommit {
-                            self.transaction(TransactionCommand::Commit)?;
-                        }
-                        self.autocommit = enabled;
-                        Ok(Reply::Ok(0))
+                    Statement::Session(SessionCommand::SetVariable(Some(variable))) => {
+                        self.set_session(variable).map(|()| Reply::Ok(0))
+                    }
+                    Statement::Session(SessionCommand::SetGlobalVariables(variables)) => {
+                        let changes = variables.into_iter().map(|variable| {
+                            let key = Key::named(variable.name).ok_or(QueryError::UnknownVariable)?;
+                            Ok((key, setting_text(variable.value)?))
+                        }).collect::<Result<Vec<_>, QueryError>>()?;
+                        self.update_global(&changes).map(|()| Reply::Ok(0))
+                    }
+                    Statement::Session(SessionCommand::ReadVariables { projections, has_row }) => {
+                        self.read_variables(projections, has_row.ok_or(QueryError::Unsupported)?)
+                    }
+                    Statement::Session(SessionCommand::ShowGlobalVariables { like }) => {
+                        self.show_global(like)
                     }
                     Statement::Session(SessionCommand::SetTransaction(settings)) => {
                         self.set_transaction(settings).map(|()| Reply::Ok(0))
@@ -216,6 +230,9 @@ impl<'a> Session<'a> {
     }
 
     fn read(&mut self, query: sql_engine::QuerySource<'_>) -> Result<Reply, QueryError> {
+        if query.single_table().is_some_and(settings_view::matches) {
+            return settings_view::select(query, &self.config.snapshot());
+        }
         let temporary = self.active.is_none()
             && self.autocommit
             && (self.next.isolation.is_some() || self.next.read_only.is_some());
@@ -438,6 +455,83 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    fn update_global(&self, changes: &[(Key, Option<String>)]) -> Result<(), QueryError> {
+        self.config.update(changes).map_err(|error| QueryError::Configuration(Arc::new(error)))
+    }
+
+    fn set_session(&mut self, variable: VariableAssignment<'_>) -> Result<(), QueryError> {
+        let snapshot = self.config.snapshot();
+        let key = Key::named(variable.name).ok_or(QueryError::UnknownVariable)?;
+        let value = setting_text(variable.value)?.unwrap_or_else(|| snapshot.effective.value(key));
+        let settings = Settings::single(key, &value)
+            .map_err(|error| QueryError::Configuration(Arc::new(error)))?;
+        match key {
+            Key::Autocommit => {
+                if settings.autocommit && !self.autocommit {
+                    self.transaction(TransactionCommand::Commit)?;
+                }
+                self.autocommit = settings.autocommit;
+            }
+            Key::TransactionIsolation => {
+                let isolation = transaction_isolation(settings.isolation);
+                if let Some(tx) = self.active.as_mut() {
+                    self.instance.engine().update_idle_isolation(tx, isolation)
+                        .map_err(QueryError::Transaction)?;
+                }
+                self.isolation = isolation;
+            }
+            Key::TransactionReadOnly => self.read_only = settings.read_only,
+            _ => return Err(QueryError::Unsupported),
+        }
+        Ok(())
+    }
+
+    fn read_variables(&self, projections: Vec<VariableProjection<'_>>, has_row: bool)
+        -> Result<Reply, QueryError>
+    {
+        let snapshot = self.config.snapshot();
+        let mut columns = Vec::with_capacity(projections.len());
+        let mut row = Vec::with_capacity(projections.len());
+        for projection in projections {
+            let value = match projection.value.ok_or(QueryError::Unsupported)? {
+                SessionValue::MysqlPort => Value::Signed(i64::from(snapshot.effective.address.port())),
+                SessionValue::Version => settings_view::text("8.0.0-seekdb"),
+                SessionValue::VersionComment => settings_view::text("SeekDB"),
+                SessionValue::GlobalVariable(name) => {
+                    global_value(&snapshot.effective, Key::named(name).ok_or(QueryError::UnknownVariable)?)
+                }
+                SessionValue::Variable(name, scope) => match Key::named(name).ok_or(QueryError::UnknownVariable)? {
+                    Key::Autocommit => Value::Signed(i64::from(self.autocommit)),
+                    Key::TransactionIsolation => settings_view::text(isolation_name(self.isolation)),
+                    Key::TransactionReadOnly => Value::Signed(i64::from(self.read_only)),
+                    _ if scope == VariableScope::Session => return Err(QueryError::UnknownVariable),
+                    key => global_value(&snapshot.effective, key),
+                },
+            };
+            columns.push(settings_view::column(projection.name.ok_or(QueryError::Unsupported)?, &value));
+            row.push(value);
+        }
+        Ok(Reply::Rows(columns, if has_row { vec![row] } else { Vec::new() }))
+    }
+
+    fn show_global(&self, like: Option<(&[u8], &[u8])>) -> Result<Reply, QueryError> {
+        let snapshot = self.config.snapshot();
+        let mut rows = Vec::new();
+        for key in Key::ALL {
+            if let Some((pattern, escape)) = like {
+                if !matches_pattern(key.name().as_bytes(), pattern, escape)? {
+                    continue;
+                }
+            }
+            rows.push(vec![settings_view::text(key.name()), settings_view::text(snapshot.effective.value(key))]);
+        }
+        let text = settings_view::text("");
+        Ok(Reply::Rows(vec![
+            settings_view::column(b"Variable_name", &text),
+            settings_view::column(b"Value", &text),
+        ], rows))
+    }
+
     fn set_transaction(&mut self, settings: TransactionSetting) -> Result<(), QueryError> {
         let read_only = match settings.access {
             TransactionAccess::Default => None,
@@ -470,7 +564,16 @@ impl<'a> Session<'a> {
                 self.next.read_only = read_only.or(self.next.read_only);
             }
             VariableScope::Default => return Err(QueryError::ActiveTransaction),
-            VariableScope::Global => return Err(QueryError::Unsupported),
+            VariableScope::Global => {
+                let mut changes = Vec::new();
+                if let Some(isolation) = isolation {
+                    changes.push((Key::TransactionIsolation, Some(isolation_name(isolation).to_owned())));
+                }
+                if let Some(read_only) = read_only {
+                    changes.push((Key::TransactionReadOnly, Some(read_only.to_string())));
+                }
+                self.update_global(&changes)?;
+            }
         }
         Ok(())
     }
@@ -618,4 +721,68 @@ impl sql_engine::StatementHost for Host<'_> {
             )
         )
     }
+}
+
+fn transaction_isolation(isolation: config::instance::Isolation) -> Isolation {
+    match isolation {
+        config::instance::Isolation::ReadCommitted => Isolation::ReadCommitted,
+        config::instance::Isolation::RepeatableRead => Isolation::RepeatableRead,
+    }
+}
+
+fn isolation_name(isolation: Isolation) -> &'static str {
+    match isolation {
+        Isolation::ReadCommitted => "READ-COMMITTED",
+        Isolation::RepeatableRead => "REPEATABLE-READ",
+    }
+}
+
+fn setting_text(value: VariableValue<'_>) -> Result<Option<String>, QueryError> {
+    match value {
+        VariableValue::Default => Ok(None),
+        VariableValue::Integer(value) => Ok(Some(value.to_string())),
+        VariableValue::Text(value) => std::str::from_utf8(value)
+            .map(|text| Some(text.to_owned())).map_err(|_| QueryError::Unsupported),
+        VariableValue::Invalid => Err(QueryError::Unsupported),
+    }
+}
+
+fn global_value(settings: &Settings, key: Key) -> Value {
+    match key {
+        Key::Port => Value::Signed(i64::from(settings.address.port())),
+        Key::Autocommit => Value::Signed(i64::from(settings.autocommit)),
+        Key::TransactionReadOnly => Value::Signed(i64::from(settings.read_only)),
+        Key::MaintenanceIntervalMs => Value::Signed(settings.maintenance_interval.as_millis() as i64),
+        _ => settings_view::text(settings.value(key)),
+    }
+}
+
+fn matches_pattern(name: &[u8], pattern: &[u8], escape: &[u8]) -> Result<bool, QueryError> {
+    let escape = match escape {
+        [] => None,
+        [byte] => Some(*byte),
+        _ => return Err(QueryError::Unsupported),
+    };
+    let mut matched = vec![false; name.len() + 1];
+    matched[0] = true;
+    let mut pattern = pattern.iter().copied();
+    while let Some(byte) = pattern.next() {
+        if escape == Some(byte) {
+            let literal = pattern.next().unwrap_or(byte);
+            for index in (1..=name.len()).rev() {
+                matched[index] = matched[index - 1] && literal.eq_ignore_ascii_case(&name[index - 1]);
+            }
+            matched[0] = false;
+        } else if byte == b'%' {
+            for index in 1..=name.len() {
+                matched[index] |= matched[index - 1];
+            }
+        } else {
+            for index in (1..=name.len()).rev() {
+                matched[index] = matched[index - 1] && (byte == b'_' || byte.eq_ignore_ascii_case(&name[index - 1]));
+            }
+            matched[0] = false;
+        }
+    }
+    Ok(matched[name.len()])
 }

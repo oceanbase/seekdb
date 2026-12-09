@@ -1,6 +1,9 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    if env::var_os("CARGO_FEATURE_LEGACY").is_none() {
+        return;
+    }
     for input in ["generate.py", "parameters.yaml", "internal_state.yaml"] {
         println!("cargo:rerun-if-changed={input}");
     }

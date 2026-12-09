@@ -607,7 +607,7 @@ impl PartitionReader for NoIndex {
     }
 }
 
-struct NoIndex;
+pub(crate) struct NoIndex;
 
 impl CandidateLookup for NoIndex {
     type Error = QueryError;

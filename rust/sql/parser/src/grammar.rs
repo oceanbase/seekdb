@@ -2055,7 +2055,7 @@ peg::parser! {
             }
             / scope:assignment_scope()? variable:(system_variable() / name:assignment_name(scope.is_some()) { Node::name(name) })
                 (":=" / "=" / kw("to")) _ value:setting_value() {
-                let assignment_scope=scope.unwrap_or(if variable.kind==Kind::SystemVariable && variable.value!=0 { variable.value } else { 2 });
+                let assignment_scope=scope.unwrap_or(if variable.kind==Kind::SystemVariable { variable.value } else { 0 });
                 let value=Node::setting_value(&variable,value);
                 Node::new(Kind::VariableValue,vec![variable,value]).value(assignment_scope)
             }
@@ -2076,7 +2076,19 @@ peg::parser! {
             = kw("set") scope:scope()? kw("transaction") options:transaction_characteristics() {
                 Node::new(Kind::SetTransaction,vec![Node::new(Kind::HiddenInt,vec![]).value(scope.unwrap_or(0)),options])
             }
-            / kw("set") assignments:(variable_assignment() ++ ("," _)) { Node::new(Kind::VariableSet,assignments) }
+            / kw("set") assignments:(variable_assignment() ++ ("," _)) {
+                let mut scope = 2;
+                let assignments = assignments.into_iter().map(|assignment| {
+                    if assignment.kind != Kind::VariableValue || assignment.children[0].kind == Kind::UserVariable {
+                        return assignment;
+                    }
+                    if assignment.value != 0 {
+                        scope = assignment.value;
+                    }
+                    assignment.value(scope)
+                }).collect();
+                Node::new(Kind::VariableSet, assignments)
+            }
         rule show_condition() -> Node
             = kw("like") value:string() escape:(kw("escape") value:string() { value })? {
                 let escape=escape.unwrap_or_else(|| Node::new(Kind::String,vec![]).text("\\".into()));

@@ -39,7 +39,7 @@ rust_library(
     crate_features = select(FEATURES),
     deps = [
         "//rust/libraries/compression",
-        "//rust/runtime/config",
+        "//rust/runtime/config:config_legacy",
         "//rust/runtime/nio",
         "//rust/service/mysql-wire:mysql_wire",
         "//rust/service/sql-session:sql_session",

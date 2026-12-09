@@ -52,6 +52,14 @@ pub struct WriteSource<'sql> {
     pub(crate) source: &'sql [u8],
 }
 
+impl QuerySource<'_> {
+    pub fn single_table(&self) -> Option<TableReference<'_>> {
+        let query = self.node.as_query()?;
+        let [source] = query.sources() else { return None };
+        Some(TableReference::from(&source.as_named_table()?))
+    }
+}
+
 pub enum Statement<'sql> {
     Session(SessionCommand<'sql>),
     Select { query: QuerySource<'sql>, explain: bool },
@@ -167,6 +175,8 @@ pub enum SessionCommand<'sql> {
     Savepoint(SavepointCommand<'sql>),
     SetNames { charset: &'sql [u8], collation: Option<&'sql [u8]> },
     SetVariable(Option<VariableAssignment<'sql>>),
+    SetGlobalVariables(Vec<VariableAssignment<'sql>>),
+    ShowGlobalVariables { like: Option<(&'sql [u8], &'sql [u8])> },
     ReadVariables { projections: Vec<VariableProjection<'sql>>, has_row: Option<bool> },
     ShowWarnings(parser::ShowWarnings),
 }
@@ -189,7 +199,8 @@ pub struct VariableProjection<'sql> {
 }
 
 pub enum SessionValue<'sql> {
-    Variable(&'sql [u8]),
+    Variable(&'sql [u8], VariableScope),
+    GlobalVariable(&'sql [u8]),
     MysqlPort,
     Version,
     VersionComment,
@@ -214,8 +225,25 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     if let Some((charset, collation)) = parser::set_names(root) {
         return Some(SessionCommand::SetNames { charset, collation });
     }
+    if let Some(like) = root.global_variables_filter() {
+        return Some(SessionCommand::ShowGlobalVariables { like });
+    }
     if root.kind() == NodeKind::VariableSet {
-        return Some(SessionCommand::SetVariable(variable_assignment(root)));
+        let assignments = parser::setting_assignments(root);
+        if assignments.first().is_some_and(|first| parser::setting_scope(first) == VariableScope::Global) {
+            let global = assignments.iter().map(|assignment| {
+                if parser::setting_scope(assignment) == VariableScope::Session {
+                    return None;
+                }
+                variable_assignment(assignment)
+            }).collect::<Option<Vec<_>>>();
+            return Some(global.map_or(SessionCommand::SetVariable(None), SessionCommand::SetGlobalVariables));
+        }
+        let single = match assignments {
+            [assignment] => variable_assignment(assignment),
+            _ => None,
+        };
+        return Some(SessionCommand::SetVariable(single));
     }
     let query = root.as_query()?;
     if !query.has_only_projection_source_filter_limit()
@@ -238,10 +266,10 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
                 Some(SessionValue::VersionComment)
             } else if name.eq_ignore_ascii_case(b"version") {
                 Some(SessionValue::Version)
-            } else if parser::expression::variable_scope(expression) != VariableScope::Global {
-                Some(SessionValue::Variable(name))
+            } else if parser::expression::variable_scope(expression) == VariableScope::Global {
+                Some(SessionValue::GlobalVariable(name))
             } else {
-                None
+                Some(SessionValue::Variable(name, parser::expression::variable_scope(expression)))
             }
         } else {
             None
@@ -263,12 +291,9 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     Some(SessionCommand::ReadVariables { projections, has_row })
 }
 
-fn variable_assignment(root: &Node) -> Option<VariableAssignment<'_>> {
-    let [assignment] = parser::setting_assignments(root) else { return None };
+fn variable_assignment(assignment: &Node) -> Option<VariableAssignment<'_>> {
     let (target, value) = parser::setting_target_value(assignment)?;
-    if parser::setting_scope(assignment) == VariableScope::Global
-        || target.kind() == NodeKind::UserVariable
-    {
+    if target.kind() == NodeKind::UserVariable {
         return None;
     }
     let value = if value.kind() == NodeKind::Default {

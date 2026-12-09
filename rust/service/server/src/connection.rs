@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use crate::session::{Reply, Session};
+use crate::session::{Reply, Session, SERVER_STATUS_AUTOCOMMIT};
 use engine_runtime::Instance;
 use mysql_wire::{capability as caps, handshake, login, native_password, packet};
 use row_data::Value;
@@ -33,13 +33,14 @@ const MAX_LOGIN: usize = 1024 * 1024;
 pub(crate) fn serve(
     stream: &mut TcpStream,
     instance: &Instance,
+    config: &config::instance::Config,
     id: u32,
     verifier: &[u8],
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(60)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-    let mut session = Session::new(instance);
+    let greeting_status = u16::from(config.snapshot().effective.autocommit) * SERVER_STATUS_AUTOCOMMIT;
     let scramble =
         native_password::fresh_challenge().ok_or_else(|| io::Error::other("generate challenge"))?;
     stream.write_all(&handshake::build_greeting(
@@ -47,7 +48,7 @@ pub(crate) fn serve(
         &scramble,
         b"8.0.0-seekdb",
         CAPABILITIES,
-        session.status(),
+        greeting_status,
     ))?;
     let mut request = Vec::new();
     let sequence = read_message(stream, 1, MAX_LOGIN, &mut request)?;
@@ -60,6 +61,7 @@ pub(crate) fn serve(
     if !authenticated {
         return send_error(stream, sequence, 1045, b"28000", b"Access denied");
     }
+    let mut session = Session::new(instance, config);
     send_ok(stream, sequence, session.status())?;
 
     loop {

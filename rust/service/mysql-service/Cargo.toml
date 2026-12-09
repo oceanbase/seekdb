@@ -25,7 +25,7 @@ memory-transport = ["nio/memory-transport"]
 mysql-wire = { workspace = true }
 cxx = "1"
 compression = { workspace = true }
-config = { workspace = true }
+config = { workspace = true, features = ["legacy"] }
 nio = { workspace = true }
 sql-session = { workspace = true }
 row-data = { workspace = true }
