@@ -23,7 +23,7 @@ pub use codegen::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, Writ
 pub use optimizer::{IndexPolicy, TableIndexes, Unsupported};
 
 use bound_statement::{BoundQuery, BoundWrite};
-use physical_plan::KeyAccess;
+use physical_plan::PrimaryKeySelection;
 
 pub fn plan_table<'sql, C: TableIndexes>(
     query: BoundQuery<'sql>, input: (C::Table, &[u64]), primary: Option<u64>,
@@ -58,7 +58,7 @@ pub fn plan_join<'sql, T, I, E: From<Unsupported> + From<LoweringError>>(
 
 pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<LoweredWrite, LoweringError> {
     let selection = match &write {
-        BoundWrite::Insert(_) => KeyAccess::Full,
+        BoundWrite::Insert(_) => PrimaryKeySelection::Full,
         BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
             optimizer::primary_access(filter, columns.first().map(|column| column.id))
         }

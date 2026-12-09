@@ -20,7 +20,7 @@ use bound_statement::{BoundQuery, RelationId, Source};
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use planner::{IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
-use physical_plan::{KeyAccess, PhysicalNode, TableAccess};
+use physical_plan::{PrimaryKeySelection, PhysicalNode, PrimaryScan, ScanAccess};
 use row_data::{ColumnDesc, RowLayout, Value};
 use sql_types::SqlType;
 use std::collections::BTreeMap;
@@ -101,13 +101,13 @@ impl<T, I> CompiledQuery<T, I> {
         }
         let PhysicalNode::Scan { table, access } = node else { return None };
         let (access, key) = match access {
-            TableAccess::Fulltext(search) => (&b"FULLTEXT INDEX SEARCH"[..], Some(search.index_name.as_slice())),
-            TableAccess::Ann(search) => (&b"HNSW INDEX SEARCH"[..], Some(search.index_name.as_slice())),
-            TableAccess::ParallelScan => (&b"PARALLEL TABLE SCAN"[..], None),
-            TableAccess::Base(KeyAccess::Point(_)) => (&b"PRIMARY KEY LOOKUP"[..], Some(b"PRIMARY".as_slice())),
-            TableAccess::Base(KeyAccess::Range { .. }) => (&b"PRIMARY KEY RANGE SCAN"[..], Some(b"PRIMARY".as_slice())),
-            TableAccess::Base(KeyAccess::Full) => (&b"TABLE SCAN"[..], None),
-            TableAccess::Index { storage, .. } => (&b"SECONDARY INDEX LOOKUP"[..], Some(index_name(storage))),
+            ScanAccess::Fulltext(search) => (&b"FULLTEXT INDEX SEARCH"[..], Some(search.index_name.as_slice())),
+            ScanAccess::Ann(search) => (&b"HNSW INDEX SEARCH"[..], Some(search.index_name.as_slice())),
+            ScanAccess::Table(PrimaryScan::Partitioned(_)) => (&b"PARALLEL TABLE SCAN"[..], None),
+            ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Point(_))) => (&b"PRIMARY KEY LOOKUP"[..], Some(b"PRIMARY".as_slice())),
+            ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Range { .. })) => (&b"PRIMARY KEY RANGE SCAN"[..], Some(b"PRIMARY".as_slice())),
+            ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => (&b"TABLE SCAN"[..], None),
+            ScanAccess::Secondary { index, .. } => (&b"SECONDARY INDEX LOOKUP"[..], Some(index_name(index))),
         };
         Some(SelectExplanation { table, access, key })
     }

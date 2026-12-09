@@ -14,7 +14,7 @@
 
 use physical_plan::{
     write::{Assignment, WriteOperation, WriteRows},
-    KeyAccess,
+    PrimaryKeySelection,
 };
 use bound_statement::{AssignmentValue, BoundWrite};
 use scalar::{PhysicalExpr, Value};
@@ -43,7 +43,7 @@ pub struct LoweredWrite {
 pub fn generate_write(
     write: BoundWrite,
     columns: &[WriteColumn],
-    selection: KeyAccess,
+    selection: PrimaryKeySelection,
 ) -> Result<LoweredWrite, LoweringError> {
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut lowering = Lowering::new(&ids);
@@ -98,7 +98,7 @@ pub fn generate_write(
 fn select_rows(
     lowering: &mut Lowering<'_>,
     filter: &[bound_statement::BoundPredicate],
-    selection: KeyAccess,
+    selection: PrimaryKeySelection,
 ) -> Result<WriteRows, LoweringError> {
     let condition = filter
         .iter()

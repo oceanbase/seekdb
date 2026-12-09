@@ -15,7 +15,7 @@
 use scalar::PhysicalExpr;
 use std::sync::Arc;
 
-use crate::KeyAccess;
+use crate::PrimaryKeySelection;
 
 pub struct Assignment {
     pub slot: usize,
@@ -23,7 +23,7 @@ pub struct Assignment {
 }
 
 pub struct WriteRows {
-    pub selection: KeyAccess,
+    pub selection: PrimaryKeySelection,
     pub condition: Vec<Arc<PhysicalExpr>>,
 }
 

@@ -13,19 +13,20 @@
 // limitations under the License.
 
 use scalar::{PhysicalExpr, RowLayout};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
-pub enum KeyOperand {
+pub enum PrimaryKeyOperand {
     Signed(i64),
     Parameter(usize),
 }
 
 #[derive(Clone, Copy)]
-pub enum KeyAccess {
+pub enum PrimaryKeySelection {
     Full,
-    Point(KeyOperand),
-    Range { lower: KeyOperand, upper: KeyOperand },
+    Point(PrimaryKeyOperand),
+    Range { lower: PrimaryKeyOperand, upper: PrimaryKeyOperand },
 }
 
 /// Search a ready HNSW L2 index on the statement snapshot.
@@ -47,12 +48,18 @@ pub struct FulltextSearch {
     pub search: Box<[u8]>,
 }
 
-pub enum TableAccess<I> {
-    Base(KeyAccess),
-    Index { storage: I, value: scalar::Value },
-    ParallelScan,
+pub enum ScanAccess<I> {
+    Table(PrimaryScan),
+    Secondary { index: I, key: scalar::Value },
     Ann(AnnSearch),
     Fulltext(FulltextSearch),
+}
+
+/// Each range is assigned to one worker. The planner supplies disjoint
+/// ranges for the full signed primary-key space when parallel scan is enabled.
+pub enum PrimaryScan {
+    Serial(PrimaryKeySelection),
+    Partitioned(Box<[RangeInclusive<i64>]>),
 }
 
 #[derive(Clone, Copy)]
@@ -88,7 +95,7 @@ pub enum Projection {
 
 pub enum PhysicalNode<T, I> {
     OneRow,
-    Scan { table: T, access: TableAccess<I> },
+    Scan { table: T, access: ScanAccess<I> },
     Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
     Projection { input: Box<Self>, expressions: Projection, output: RowLayout },
     Sort { input: Box<Self>, keys: Vec<SortKey> },

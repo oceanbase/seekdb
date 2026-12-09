@@ -22,7 +22,7 @@ use fulltext::optimize_fulltext;
 use ann::optimize_ann;
 
 use catalog_metadata::{AnnIndex, FulltextIndex};
-use physical_plan::{KeyAccess, KeyOperand};
+use physical_plan::{PrimaryKeySelection, PrimaryKeyOperand};
 use row_data::Value;
 use bound_statement::{
     BoundParameter, ColumnRef, Comparison, BoundExpr, LiteralForm, BoundQuery, BoundPredicate, RelationId, Source,
@@ -53,7 +53,7 @@ pub(super) enum ReadStrategy<I> {
 }
 
 pub(super) enum AccessStrategy<I> {
-    Base(KeyAccess),
+    Base(PrimaryKeySelection),
     Index { storage: I, value: Value },
     ParallelScan,
     Ann { index: AnnIndex, order: bound_statement::AnnOrder, output: u64 },
@@ -128,7 +128,7 @@ fn read_access<I, E>(
     find_index: impl FnOnce(u64) -> Result<Option<(I, Value)>, E>,
 ) -> Result<Option<AccessStrategy<I>>, E> {
     let base = primary_access(filter, base_key);
-    if !matches!(base, KeyAccess::Full) && matches!(policy, IndexPolicy::Automatic) {
+    if !matches!(base, PrimaryKeySelection::Full) && matches!(policy, IndexPolicy::Automatic) {
         return Ok(Some(AccessStrategy::Base(base)));
     }
     if let Some(key) = base_key {
@@ -138,7 +138,7 @@ fn read_access<I, E>(
     }
     Ok(match policy {
         IndexPolicy::ForceIndex => None,
-        IndexPolicy::ExcludePrimary => Some(AccessStrategy::Base(KeyAccess::Full)),
+        IndexPolicy::ExcludePrimary => Some(AccessStrategy::Base(PrimaryKeySelection::Full)),
         IndexPolicy::Automatic | IndexPolicy::AllowPrimary => Some(AccessStrategy::Base(base)),
     })
 }
@@ -164,24 +164,24 @@ fn equalities(filter: &[BoundPredicate], id: u64) -> impl Iterator<Item = (&Colu
         })
 }
 
-fn key_operand(expression: &BoundExpr) -> Option<KeyOperand> {
+fn key_operand(expression: &BoundExpr) -> Option<PrimaryKeyOperand> {
     match expression {
-        BoundExpr::SignedInteger { value, .. } => Some(KeyOperand::Signed(*value)),
+        BoundExpr::SignedInteger { value, .. } => Some(PrimaryKeyOperand::Signed(*value)),
         BoundExpr::Parameter(BoundParameter::Prepare { index, .. } | BoundParameter::Value { index, .. }) =>
-            Some(KeyOperand::Parameter(*index)),
+            Some(PrimaryKeyOperand::Parameter(*index)),
         _ => None,
     }
 }
 
-pub(super) fn primary_access(filter: &[BoundPredicate], key_id: Option<u64>) -> KeyAccess {
-    let Some(id) = key_id else { return KeyAccess::Full };
+pub(super) fn primary_access(filter: &[BoundPredicate], key_id: Option<u64>) -> PrimaryKeySelection {
+    let Some(id) = key_id else { return PrimaryKeySelection::Full };
     if let Some(key) = equalities(filter, id).find_map(|(_, value)| key_operand(value)) {
-        return KeyAccess::Point(key);
+        return PrimaryKeySelection::Point(key);
     }
-    primary_range(filter, id).unwrap_or(KeyAccess::Full)
+    primary_range(filter, id).unwrap_or(PrimaryKeySelection::Full)
 }
 
-fn primary_range(filter: &[BoundPredicate], id: u64) -> Option<KeyAccess> {
+fn primary_range(filter: &[BoundPredicate], id: u64) -> Option<PrimaryKeySelection> {
     let primary = |expression: &BoundExpr| {
         matches!(expression, BoundExpr::Column(ValueRef::Column(column)) if column.id == id)
     };
@@ -189,7 +189,7 @@ fn primary_range(filter: &[BoundPredicate], id: u64) -> Option<KeyAccess> {
         if let BoundPredicate::Between { subject, lower, upper, negated: false, .. } = predicate {
             if primary(subject) {
                 if let (Some(lower), Some(upper)) = (key_operand(lower), key_operand(upper)) {
-                    return Some(KeyAccess::Range { lower, upper });
+                    return Some(PrimaryKeySelection::Range { lower, upper });
                 }
             }
         }
@@ -199,7 +199,7 @@ fn primary_range(filter: &[BoundPredicate], id: u64) -> Option<KeyAccess> {
             key_operand(right),
         _ => None,
     });
-    Some(KeyAccess::Range {
+    Some(PrimaryKeySelection::Range {
         lower: bound(Comparison::GreaterEqual)?,
         upper: bound(Comparison::LessEqual)?,
     })
@@ -249,7 +249,7 @@ fn optimize_table<I, E: From<Unsupported>>(
     let access = match read_access(&query.filter, primary_key, policy, |key| {
         find_index(&query.filter, key)
     })? {
-        Some(AccessStrategy::Base(KeyAccess::Full)) if parallel => AccessStrategy::ParallelScan,
+        Some(AccessStrategy::Base(PrimaryKeySelection::Full)) if parallel => AccessStrategy::ParallelScan,
         Some(access) => access,
         None => return Err(Unsupported.into()),
     };
@@ -391,7 +391,7 @@ mod tests {
         assert!(matches!(
             plan.strategy,
             ReadStrategy::Table {
-                access: AccessStrategy::Base(KeyAccess::Point(KeyOperand::Signed(7))),
+                access: AccessStrategy::Base(PrimaryKeySelection::Point(PrimaryKeyOperand::Signed(7))),
                 ..
             }
         ));

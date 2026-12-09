@@ -19,7 +19,7 @@ pub use expression::{Lowering, LoweringError};
 
 use physical_plan::{
     AnnSearch, FulltextSearch, IndexNestedLoopJoin, IndexProbe, PhysicalNode, Projection, SortKey, Sum,
-    TableAccess,
+    PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
 use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundQuery, BoundPredicate};
@@ -57,17 +57,17 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
                 ids
             };
             let access = match access {
-                AccessStrategy::Base(access) => TableAccess::Base(access),
-                AccessStrategy::Index { storage, value } => TableAccess::Index { storage, value },
-                AccessStrategy::ParallelScan => TableAccess::ParallelScan,
-                AccessStrategy::Fulltext { index, matched, output } => TableAccess::Fulltext(FulltextSearch {
+                AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(access)),
+                AccessStrategy::Index { storage, value } => ScanAccess::Secondary { index: storage, key: value },
+                AccessStrategy::ParallelScan => ScanAccess::Table(PrimaryScan::Partitioned(Box::new([i64::MIN..=-1, 0..=i64::MAX]))),
+                AccessStrategy::Fulltext { index, matched, output } => ScanAccess::Fulltext(FulltextSearch {
                     index_id: index.id,
                     index_version: index.version,
                     output_column: output,
                     index_name: index.name,
                     search: matched.search,
                 }),
-                AccessStrategy::Ann { index, order, output } => TableAccess::Ann(AnnSearch {
+                AccessStrategy::Ann { index, order, output } => ScanAccess::Ann(AnnSearch {
                     index_id: index.id,
                     index_version: index.version,
                     output_column: output,
@@ -98,7 +98,7 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
             let input = IndexNestedLoopJoin {
                 outer: Box::new(PhysicalNode::Scan {
                     table: outer,
-                    access: TableAccess::Base(physical_plan::KeyAccess::Full),
+                    access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
                 }),
                 inner: IndexProbe { table: inner, index },
                 outer_slot,
@@ -192,7 +192,7 @@ fn project_query<'sql, T, I>(
             return Err(LoweringError::Unsupported);
         }
     }
-    let ordered_ann = matches!(&input, PhysicalNode::Scan { access: TableAccess::Ann(_), .. });
+    let ordered_ann = matches!(&input, PhysicalNode::Scan { access: ScanAccess::Ann(_), .. });
     if !ordered_ann && (!query.order.is_empty() || query.options.distinct) {
         let mut keys = Vec::new();
         for order in &query.order {

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use physical_plan::{KeyAccess, KeyOperand};
+use physical_plan::{PrimaryKeySelection, PrimaryKeyOperand};
 
 /// Bounds resolved for one parameter set on a statement snapshot.
 #[derive(Clone, Copy)]
@@ -23,13 +23,13 @@ pub enum ScanBounds {
 }
 
 fn resolve_key(
-    key: KeyOperand,
+    key: PrimaryKeyOperand,
     parameters: &[scalar::Value],
 ) -> Result<Option<i128>, scalar::Error> {
     use scalar::{Error, Value};
     match key {
-        KeyOperand::Signed(value) => Ok(Some(i128::from(value))),
-        KeyOperand::Parameter(slot) => match parameters.get(slot).ok_or(Error::MissingInput)? {
+        PrimaryKeyOperand::Signed(value) => Ok(Some(i128::from(value))),
+        PrimaryKeyOperand::Parameter(slot) => match parameters.get(slot).ok_or(Error::MissingInput)? {
             Value::Null => Ok(None),
             Value::Signed(value) => Ok(Some(i128::from(*value))),
             Value::Unsigned(value) => Ok(Some(i128::from(*value))),
@@ -39,15 +39,15 @@ fn resolve_key(
 }
 
 pub(super) fn resolve(
-    access: KeyAccess,
+    access: PrimaryKeySelection,
     parameters: &[scalar::Value],
 ) -> Result<Option<ScanBounds>, scalar::Error> {
     match access {
-        KeyAccess::Full => Ok(Some(ScanBounds::Full)),
-        KeyAccess::Point(key) => Ok(resolve_key(key, parameters)?
+        PrimaryKeySelection::Full => Ok(Some(ScanBounds::Full)),
+        PrimaryKeySelection::Point(key) => Ok(resolve_key(key, parameters)?
             .and_then(|key| i64::try_from(key).ok())
             .map(ScanBounds::PrimaryKey)),
-        KeyAccess::Range { lower, upper } => {
+        PrimaryKeySelection::Range { lower, upper } => {
             let (Some(lower), Some(upper)) = (
                 resolve_key(lower, parameters)?,
                 resolve_key(upper, parameters)?,

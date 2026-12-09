@@ -18,8 +18,8 @@ use std::num::NonZeroUsize;
 use std::sync::{atomic::Ordering, Arc};
 
 use physical_plan::{
-    IndexNestedLoopJoin, PhysicalNode, Projection,
-    TableAccess,
+    IndexNestedLoopJoin, PhysicalNode, PrimaryScan, Projection,
+    ScanAccess,
 };
 use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
 
@@ -265,7 +265,7 @@ fn validate_tables<R: StatementReader>(
         node = input;
     }
     match node {
-        PhysicalNode::Scan { access: TableAccess::Ann(_) | TableAccess::Fulltext(_), .. }
+        PhysicalNode::Scan { access: ScanAccess::Ann(_) | ScanAccess::Fulltext(_), .. }
         | PhysicalNode::OneRow => {}
         PhysicalNode::Scan { table, .. } => {
             reader.prepare(table)?;
@@ -281,7 +281,7 @@ fn validate_tables<R: StatementReader>(
 
 fn scan<R: StatementReader>(
     table: &R::Table,
-    access: &TableAccess<R::Index>,
+    access: &ScanAccess<R::Index>,
     pipeline: &RowPipeline<'_>,
     reader: &R,
     control: ReadControl<'_>,
@@ -290,17 +290,17 @@ fn scan<R: StatementReader>(
     control.check()?;
     let storage;
     match access {
-        TableAccess::Fulltext(search) => {
+        ScanAccess::Fulltext(search) => {
             let source = reader.fulltext(table, search)?;
             let mut scan = FulltextScan::new(source, control)?;
             retrieval_rows(&mut scan, pipeline, run)
         }
-        TableAccess::Ann(search) => {
+        ScanAccess::Ann(search) => {
             let (candidates, source) = reader.ann(table, search)?;
             let mut scan = AnnScan::new(candidates, source, control);
             retrieval_rows(&mut scan, pipeline, run)
         }
-        TableAccess::Base(selection) => {
+        ScanAccess::Table(PrimaryScan::Serial(selection)) => {
             storage = reader.prepare(table)?;
             let Some(selection) = crate::access::resolve(*selection, pipeline.parameters)? else {
                 return run(&mut Scan(|| Ok(None)));
@@ -322,19 +322,19 @@ fn scan<R: StatementReader>(
                 }
             }))
         }
-        TableAccess::Index { storage: index, value } => {
+        ScanAccess::Secondary { index, key } => {
             storage = reader.prepare(table)?;
-            let mut source = index_rows(reader, &storage, index, value, control, |row| {
+            let mut source = index_rows(reader, &storage, index, key, control, |row| {
                 pipeline.borrowed(row).map_err(R::Error::from)
             })?;
             run(&mut source)
         }
-        TableAccess::ParallelScan => {
+        ScanAccess::Table(PrimaryScan::Partitioned(partitions)) => {
             storage = reader.prepare(table)?;
             let snapshot = reader.snapshot(&storage)?;
             let layout = R::layout(&storage);
             with_partitions(
-                [i64::MIN..=-1, 0..=i64::MAX],
+                partitions.iter().cloned(),
                 |range, cancelled| {
                     control.check()?;
                     let mut cursor = snapshot.open(range)?;
