@@ -97,10 +97,19 @@ impl Instance {
             Err(error) => return Err(error.into()),
         };
         let wal_path = directory.join("wal");
-        if !initialize && !wal_path.is_dir() {
-            return Err(Error::MissingWal);
+        let wal_has_files = match fs::read_dir(&wal_path) {
+            Ok(mut entries) => entries.next().transpose()?.is_some(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && initialize => false,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Error::MissingWal),
+            Err(error) => return Err(error.into()),
+        };
+        let tablet_path = directory.join("tablet");
+        let tablets = if !initialize || checkpoint.is_some() || wal_has_files {
+            TabletStore::open_existing(tablet_path)
+        } else {
+            TabletStore::open(tablet_path)
         }
-        let tablets = TabletStore::open(directory.join("tablet")).map_err(Error::Tablet)?;
+        .map_err(Error::Tablet)?;
         let can_bootstrap_wal =
             initialize && checkpoint.is_none() && tablets.is_empty().map_err(Error::Tablet)?;
         if can_bootstrap_wal {

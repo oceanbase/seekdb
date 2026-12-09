@@ -226,17 +226,38 @@ impl Store {
         )
     }
 
+    /// Recover a published store without initializing missing metadata.
+    pub fn open_existing(directory: impl AsRef<Path>) -> Result<Self> {
+        Self::open_directory(
+            directory.as_ref(),
+            Options::default(),
+            file_io::DirectoryDurability::Required,
+            &mut file_io::DirectorySyncSummary::default(),
+            false,
+        )
+    }
+
     pub fn open_with_options(
         directory: impl AsRef<Path>,
         options: Options,
         durability: file_io::DirectoryDurability,
         summary: &mut file_io::DirectorySyncSummary,
     ) -> Result<Self> {
+        Self::open_directory(directory.as_ref(), options, durability, summary, true)
+    }
+
+    fn open_directory(
+        directory: &Path,
+        options: Options,
+        durability: file_io::DirectoryDurability,
+        summary: &mut file_io::DirectorySyncSummary,
+        allow_create: bool,
+    ) -> Result<Self> {
         summary.clear();
         if options.max_transaction_pages == 0 {
             return Err(Error::InvalidOptions);
         }
-        let files = file::open(directory.as_ref(), durability, summary)?;
+        let files = file::open(directory, durability, summary, allow_create)?;
         let root = files.roots[files.slot].unwrap();
         let store = Self {
             shared: Arc::new(Shared {

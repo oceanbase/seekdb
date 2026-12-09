@@ -690,7 +690,15 @@ impl TabletStore {
 
     pub fn open(directory: impl AsRef<Path>) -> Result<Self, Error> {
         let directory = directory.as_ref();
-        let store = kv::Store::open(directory)?;
+        Self::open_with_store(directory, kv::Store::open(directory)?)
+    }
+
+    pub fn open_existing(directory: impl AsRef<Path>) -> Result<Self, Error> {
+        let directory = directory.as_ref();
+        Self::open_with_store(directory, kv::Store::open_existing(directory)?)
+    }
+
+    fn open_with_store(directory: &Path, store: kv::Store) -> Result<Self, Error> {
         let tables = sstable_manifest::Store::open(
             store.clone(),
             &directory.join("sstables"),

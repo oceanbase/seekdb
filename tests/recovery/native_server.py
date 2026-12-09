@@ -83,10 +83,16 @@ def run_startup_validation(binary, work):
     tablets = directory / "tablet"
     saved = work / "saved-tablets"
     tablets.rename(saved)
-    reject_start(binary, directory, password, "UnregisteredTablet(TabletId(1))")
-    if tablets.exists():
-        tablets.rename(work / "empty-replacement")
+    reject_start(binary, directory, password, "NotFound")
+    assert not tablets.exists(), "recovery must leave the missing tablet directory absent"
     saved.rename(tablets)
+
+    metadata = tablets / "data"
+    saved_metadata = work / "saved-tablet-metadata"
+    metadata.rename(saved_metadata)
+    reject_start(binary, directory, password, "NotFound")
+    assert not metadata.exists(), "recovery must leave the missing tablet metadata absent"
+    saved_metadata.rename(metadata)
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:

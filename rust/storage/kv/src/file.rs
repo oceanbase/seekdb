@@ -48,8 +48,16 @@ pub(crate) fn open(
     directory: &Path,
     durability: DirectoryDurability,
     summary: &mut DirectorySyncSummary,
+    allow_create: bool,
 ) -> Result<Files> {
-    create_directory(directory, durability, summary)?;
+    let path = directory.join("data");
+    let existing = if allow_create {
+        create_directory(directory, durability, summary)?;
+        None
+    } else {
+        // Report missing metadata before acquiring a lock or rebuilding allocation state.
+        Some(options().open(&path)?)
+    };
     let lock = options()
         .create(true)
         .truncate(false)
@@ -64,11 +72,15 @@ pub(crate) fn open(
         })?;
     }
     let lock = FileLock(lock);
-    let path = directory.join("data");
-    if !path.try_exists()? {
-        initialize(directory, &path, durability, summary)?;
-    }
-    let data = options().open(path)?;
+    let data = match existing {
+        Some(data) => data,
+        None => {
+            if !path.try_exists()? {
+                initialize(directory, &path, durability, summary)?;
+            }
+            options().open(path)?
+        }
+    };
     sync_directory(directory, durability, summary)?;
     file_io::order_device_writes(&data)?;
     let length = data.metadata()?.len();
