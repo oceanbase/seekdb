@@ -46,6 +46,7 @@ pub struct QuerySource<'sql> {
     pub(crate) source: &'sql [u8],
 }
 
+#[derive(Clone, Copy)]
 pub struct WriteSource<'sql> {
     pub(crate) node: &'sql Node,
     pub(crate) source: &'sql [u8],

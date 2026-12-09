@@ -16,13 +16,14 @@ use crate::rows::{Access, Table, Writer, DATABASE};
 use executor::StatementReader;
 use row_data::Value;
 use std::net::TcpStream;
+use std::time::{Duration, Instant};
 use std::{io, num::NonZeroUsize, sync::Arc};
 
 use engine_runtime::Instance;
 use sql_engine::{
-    DdlStatement, SavepointCommand, SessionCommand, StackBounds, Statement, TextStatement,
-    TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting, VariableScope,
-    VariableValue,
+    DdlStatement, SavepointCommand, SessionCommand, StackBounds, Statement, StatementAttempt,
+    TextStatement, TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,
+    VariableScope, VariableValue,
 };
 use transaction::{Isolation, Transaction};
 
@@ -280,7 +281,7 @@ impl<'a> Session<'a> {
 
     fn with_statement<T>(
         &mut self,
-        operation: impl FnOnce(&mut Access<'_>, &mut Writer<'_>) -> Result<T, QueryError>,
+        mut operation: impl FnMut(&mut Access<'_>, &mut Writer<'_>) -> Result<T, QueryError>,
     ) -> Result<T, QueryError> {
         let instance = self.instance;
         let engine = instance.engine();
@@ -289,24 +290,39 @@ impl<'a> Session<'a> {
             isolation: self.isolation,
             next: std::cell::Cell::new(self.next_isolation),
         };
-        let result = sql_engine::run_statement(
-            &host,
-            &mut self.active,
-            self.autocommit,
-            |(tx, statement)| {
-                let snapshot = engine
-                    .statement_snapshot(statement)
-                    .map_err(QueryError::Transaction)?;
-                operation(
-                    &mut Access { instance, snapshot },
-                    &mut Writer {
-                        instance,
-                        tx,
-                        statement,
-                    },
-                )
-            },
-        );
+        let mut run = |(tx, statement): &mut (&Transaction, transaction::Statement)| {
+            let snapshot = engine
+                .statement_snapshot(statement)
+                .map_err(QueryError::Transaction)?;
+            operation(
+                &mut Access { instance, snapshot },
+                &mut Writer {
+                    instance,
+                    tx,
+                    statement,
+                },
+            )
+        };
+        let result = if self.autocommit && self.active.is_none() {
+            let retry_until = Instant::now() + Duration::from_secs(1);
+            let mut delay = Duration::from_micros(50);
+            loop {
+                if Instant::now() >= retry_until {
+                    break sql_engine::run_statement(&host, &mut self.active, true, &mut run);
+                }
+                match sql_engine::run_retryable_statement(&host, &mut self.active, true, &mut run) {
+                    Ok(StatementAttempt::Complete(value)) => break Ok(value),
+                    Ok(StatementAttempt::Retry) => {
+                        host.next.set(self.next_isolation);
+                        std::thread::sleep(delay);
+                        delay = (delay * 2).min(Duration::from_millis(2));
+                    }
+                    Err(error) => break Err(error),
+                }
+            }
+        } else {
+            sql_engine::run_statement(&host, &mut self.active, self.autocommit, run)
+        };
         self.next_isolation = host.next.get();
         result
     }
