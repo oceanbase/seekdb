@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sql_engine::{ParsedStatement, PrepareError, StackBounds, Statement, StatementTime, TransactionCommand};
+use sql_engine::{ParsedStatement, StackBounds, Statement, StatementTime, TransactionCommand};
 
 use crate::native_bridge::ffi::{
     NativeConnectionCode as Code, NativeConnectionResult as Reply,
@@ -31,7 +31,9 @@ use crate::statement_adapter::{ddl, explain, select, write, StatementError};
 use crate::native_session_variables::{SessionDefaults, SessionVariables, VariableError};
 use crate::native_transaction::{ActiveTransaction, ExecutionError, ReadStatement};
 
+mod prepared;
 mod session_commands;
+use prepared::PreparedStatement;
 mod transactions;
 use transactions::{commit_open_connection, SessionStatementHost};
 
@@ -40,11 +42,6 @@ enum CompiledStatement {
     Transaction(TransactionCommand),
     Query(Arc<select::Plan>),
     Write(Arc<write::CompiledWrite>),
-}
-
-struct PreparedStatement {
-    plan: CompiledStatement,
-    parameters: u16,
 }
 
 pub enum StatementReply {
@@ -257,65 +254,6 @@ impl NativeConnection {
         }
     }
 
-    pub fn native_prepare(
-        &mut self, sql: &[u8], bounds: StackBounds,
-        parameter_types: &mut Vec<Option<sql_types::SqlType>>,
-        describe: impl FnOnce(&[sql_engine::SelectColumn]) -> bool,
-    ) -> Reply {
-        let Ok(parsed) = sql_engine::parse_statement(sql, bounds, self.variables.compile_settings()) else {
-            return reply(Code::Syntax);
-        };
-        let parameters = match parsed.parameter_count() {
-            Ok(count) => count,
-            Err(PrepareError::Unsupported) => return reply(Code::Unsupported),
-            Err(PrepareError::TooManyParameters) => return reply(Code::TooManyStatements),
-        };
-        let plan = match parsed.classify().and_then(|statement| self.compile_statement(statement, true)) {
-            Ok(plan) => plan,
-            Err(error) => return statement_error(error),
-        };
-        if let CompiledStatement::Query(query) = &plan {
-            if !describe(query.columns()) {
-                return reply(Code::Unsupported);
-            }
-        }
-        let id = self.next_statement;
-        let Some(next) = id.checked_add(1).filter(|_| self.prepared.len() < 16_382) else {
-            return reply(Code::TooManyStatements);
-        };
-        let count = usize::from(parameters);
-        *parameter_types = match &plan {
-            CompiledStatement::Transaction(_) => Vec::new(),
-            CompiledStatement::Query(plan) => plan.parameter_types(count),
-            CompiledStatement::Write(plan) => plan.parameter_types(count),
-        };
-        self.next_statement = next;
-        self.prepared.insert(id, PreparedStatement { plan, parameters });
-        Reply { statement_id: id, count: parameters, ..reply(Code::Ok) }
-    }
-
-    pub fn prepared_parameter_count(&self, id: u32) -> Option<u16> {
-        self.prepared.get(&id).map(|prepared| prepared.parameters)
-    }
-
-    pub fn native_execute_prepared(
-        &mut self, id: u32, parameters: Vec<row_data::Value>,
-        sink: &mut impl QueryResultSink,
-    ) -> StatementReply {
-        let Some(prepared) = self.prepared.get(&id) else {
-            return reply(Code::UnknownStatement).into();
-        };
-        if parameters.len() != usize::from(prepared.parameters) {
-            return reply(Code::MalformedExecute).into();
-        }
-        let plan = prepared.plan.clone();
-        self.warnings.clear();
-        self.statement_insert_id = 0;
-        let statement_time = StatementTime::capture();
-        let timeout = self.variables.timeout(60_000_000);
-        self.run_compiled(plan, parameters, statement_time, timeout, sink)
-    }
-
     fn run_compiled(
         &mut self, plan: CompiledStatement, parameters: Vec<row_data::Value>,
         statement_time: StatementTime, timeout: Duration,
@@ -373,9 +311,7 @@ impl NativeConnection {
         }
     }
 
-    pub fn native_close_statement(&mut self, id: u32) {
-        self.prepared.remove(&id);
-    }
+
 
     pub fn native_disconnect(&mut self) -> Reply {
         self.pending_write = None;

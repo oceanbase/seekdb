@@ -299,7 +299,9 @@ fn dispatch(
                 .get(10..)
                 .ok_or_else(|| sql_error(Code::MalformedExecute))?;
             let statement = command.scalar0 as u32;
-            execute_prepared(connection, prepared_types, writer, statement, tail)?;
+            execute_prepared(
+                connection, prepared_types, writer, statement, tail, StackBounds { low: stack.low, high: stack.high },
+            )?;
         }
         _ => return Err(sql_error(Code::Unsupported)),
     }
@@ -312,6 +314,7 @@ fn execute_prepared(
     writer: &mut PacketWriter<'_>,
     statement: u32,
     tail: &[u8],
+    bounds: StackBounds,
 ) -> Result<(), CommandError> {
     use row_data::Value;
     let count = connection.prepared_parameter_count(statement)
@@ -351,7 +354,7 @@ fn execute_prepared(
     }).collect::<Result<Vec<_>, _>>()?;
 
     let mut stream = QueryStream::new(writer, RowProtocol::Binary);
-    let reply = connection.native_execute_prepared(statement, parameters, &mut stream);
+    let reply = connection.native_execute_prepared(statement, parameters, bounds, &mut stream);
     if let Some(error) = stream.error {
         return Err(error);
     }
