@@ -41,7 +41,6 @@ fn insert(instance: &Instance, tablet: TabletId, key: &[u8], value: &[u8], commi
 #[test]
 fn restart_combines_checkpoint_tablet_and_wal_tail() {
     let dir = tempfile::tempdir().unwrap();
-    let tablet = TabletId(1);
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "write_before_exit"])
         .env("SEEKDB_TEST_RUNTIME_DIRECTORY", dir.path())
@@ -50,7 +49,17 @@ fn restart_combines_checkpoint_tablet_and_wal_tail() {
     assert_eq!(status.code(), Some(42));
     let instance = Instance::open(dir.path()).unwrap();
     let snapshot = instance.engine().snapshot(None).unwrap();
-    let read = instance.tablets().pin_read(tablet, &snapshot).unwrap();
+    let table = instance.find_table(&snapshot, "events").unwrap().unwrap();
+    assert_eq!(table.definition, b"event schema");
+    assert!(instance.find_table(&snapshot, "dropped").unwrap().is_none());
+    let tail = instance.find_table(&snapshot, "tail").unwrap().unwrap();
+    assert_ne!(tail.tablet, table.tablet);
+    assert_eq!(tail.definition, b"new schema");
+    assert!(instance.tablets().pin(tail.tablet).is_ok());
+    let read = instance
+        .tablets()
+        .pin_read(table.tablet, &snapshot)
+        .unwrap();
     let rows = read
         .get_many(&[b"on disk", b"in wal", b"aborted", &[17]])
         .unwrap();
@@ -65,10 +74,14 @@ fn write_before_exit() {
     let Some(dir) = std::env::var_os("SEEKDB_TEST_RUNTIME_DIRECTORY") else {
         return;
     };
-    let tablet = TabletId(1);
     let instance = Instance::open(std::path::Path::new(&dir)).unwrap();
     assert!(Instance::open(std::path::Path::new(&dir)).is_err());
-    instance.tablets().register(tablet).unwrap();
+    let tablet = instance.create_table("events", b"event schema").unwrap();
+    let dropped = instance.create_table("dropped", b"old schema").unwrap();
+    assert!(matches!(
+        instance.create_table("events", b"duplicate"),
+        Err(engine_runtime::Error::TableExists)
+    ));
     insert(&instance, tablet, b"on disk", b"first", true);
     instance
         .tablets()
@@ -85,6 +98,17 @@ fn write_before_exit() {
         insert(&instance, tablet, &[index], &payload, true);
     }
     assert!(instance.checkpoint().unwrap() >= wal::BLOCK_SIZE);
+    let previous = instance.engine().snapshot(None).unwrap();
+    assert_eq!(instance.drop_table("dropped").unwrap(), dropped);
+    assert_eq!(
+        instance
+            .find_table(&previous, "dropped")
+            .unwrap()
+            .unwrap()
+            .tablet,
+        dropped
+    );
+    instance.create_table("tail", b"new schema").unwrap();
     insert(&instance, tablet, b"in wal", b"second", true);
     insert(&instance, tablet, b"aborted", b"third", false);
     // Simulate loss of the process without running Instance::drop.

@@ -12,10 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod catalog;
+
+pub use catalog::Table;
+
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use file_io::ExclusiveFile;
 use tablet_storage::TabletStore;
@@ -32,6 +36,10 @@ pub enum Error {
     Transaction(transaction::Error),
     Tablet(tablet_storage::Error),
     MissingWal,
+    InvalidCatalog,
+    TableExists,
+    TableNotFound,
+    CommitUnknown(Box<Error>),
 }
 
 impl From<io::Error> for Error {
@@ -41,7 +49,8 @@ impl From<io::Error> for Error {
 }
 
 pub struct Instance {
-    engine: Engine,
+    engine: Arc<Engine>,
+    ddl: Mutex<()>,
     tablets: TabletStore,
     stream: Stream,
     wal: Env,
@@ -99,9 +108,11 @@ impl Instance {
             }
             Err(error) => return Err(Error::Wal(error)),
         };
+        tablets.register(catalog::TABLET).map_err(Error::Tablet)?;
         let engine = recover(&tablets, &stream, checkpoint.as_deref())?;
         Ok(Self {
-            engine,
+            engine: Arc::new(engine),
+            ddl: Mutex::new(()),
             tablets,
             stream,
             wal,
@@ -172,9 +183,19 @@ fn recover(tablets: &TabletStore, stream: &Stream, image: Option<&[u8]>) -> Resu
     loop {
         match cursor.next(tail.end_scn).map_err(Error::Wal)? {
             Next::Entry if cursor.end_lsn() <= tail.end_lsn => {
-                recovery
-                    .apply_record(cursor.lsn(), cursor.scn(), cursor.payload())
-                    .map_err(Error::Transaction)?;
+                match recovery.apply_record(cursor.lsn(), cursor.scn(), cursor.payload()) {
+                    Ok(()) => {}
+                    Err(transaction::Error::EffectsPending) => {
+                        let pending = recovery
+                            .pending_effect_commit()
+                            .ok_or(Error::Transaction(transaction::Error::InvalidLog))?;
+                        catalog::install(tablets, &pending.effects)?;
+                        recovery
+                            .acknowledge_effect_commit(cursor.lsn())
+                            .map_err(Error::Transaction)?;
+                    }
+                    Err(error) => return Err(Error::Transaction(error)),
+                }
             }
             Next::End => break,
             _ => return Err(Error::Transaction(transaction::Error::InvalidLog)),
