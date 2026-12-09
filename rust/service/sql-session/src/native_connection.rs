@@ -339,6 +339,11 @@ impl NativeConnection {
                 self.pending_write = Some(pending);
                 StatementReply::RetryWrite
             }
+            Err(ExecutionError::Engine(QUERY_TIMEOUT))
+                if pending.lock_wait_deadline.is_some_and(|deadline| Instant::now() >= deadline) =>
+            {
+                execution_error(ExecutionError::Engine(LOCK_WAIT_TIMEOUT)).into()
+            }
             Err(error) => execution_error(error).into(),
         }
     }
