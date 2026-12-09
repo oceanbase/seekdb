@@ -31,7 +31,7 @@ use crate::native_catalog::{
     Access, Catalog, CatalogError, LOCAL_TENANT_ID, Session, Table, adapt_column, name_matches, storage_column,
 };
 use crate::native_connection::{Diagnostic, QUERY_INTERRUPTED, disconnected};
-use super::QueryError;
+use super::StatementError;
 use crate::native_transaction::backfill_native_index;
 
 const RETRY_LATER: i32 = -4023; // OB_EAGAIN
@@ -61,7 +61,7 @@ impl Plan<'_> {
 
 pub(crate) fn bind<'sql>(
     session: &Session, ddl: DdlStatement<'_>, sql: &'sql [u8],
-) -> Result<Option<Plan<'sql>>, QueryError> {
+) -> Result<Option<Plan<'sql>>, StatementError> {
     match ddl {
         DdlStatement::CreateTable(ddl) => bind_create(session, ddl, sql).map(|plan| plan.map(Plan::Relation)),
         DdlStatement::DropTables { relations, if_exists } => {
@@ -194,7 +194,7 @@ struct IndexBase {
     layout: NativeRowLayout,
 }
 
-fn bind_create(session: &Session, ddl: CreateTable<'_>, sql: &[u8]) -> Result<Option<CreatePlan>, QueryError> {
+fn bind_create(session: &Session, ddl: CreateTable<'_>, sql: &[u8]) -> Result<Option<CreatePlan>, StatementError> {
     let mut catalog = session.catalog()?;
     let (database, table, occupied) = catalog.create_target(ddl.target.database, ddl.target.name)?;
     let (tenant_id, user_id, case_mode) = catalog.ddl_identity();
@@ -215,7 +215,7 @@ fn bind_create(session: &Session, ddl: CreateTable<'_>, sql: &[u8]) -> Result<Op
 
 fn bind_create_index(
     session: &Session, index: sql_engine::CreateIndex<'_>, sql: &[u8],
-) -> Result<Option<CreatePlan>, QueryError> {
+) -> Result<Option<CreatePlan>, StatementError> {
     let key_name = &index.column;
     let mut catalog = session.catalog()?;
     let base = catalog.resolve(index.database, index.table, Access::Index)?;
@@ -230,19 +230,19 @@ fn bind_create_index(
     let mut columns = catalog.column_definitions(&base)?;
     columns.sort_by_key(|column| (column.key_position == 0, column.key_position, column.id));
     let Some(primary) = columns.first().filter(|column| column.key_position == 1) else {
-        return Err(QueryError::Unsupported);
+        return Err(StatementError::Unsupported);
     };
     if !matches!(primary.data_type, ColumnKind::Signed(_))
         || columns[1..].iter().any(|column| column.key_position != 0)
         || columns.iter().any(|column| !column.visible || column.generated
             || column.data_type == ColumnKind::Other || column.storage.descending)
     {
-        return Err(QueryError::Unsupported);
+        return Err(StatementError::Unsupported);
     }
     let slot = columns.iter().position(|column| name_matches(false, &column.name, key_name))
-        .ok_or(QueryError::UnknownColumn)?;
+        .ok_or(StatementError::UnknownColumn)?;
     if slot == 0 {
-        return Err(QueryError::Unsupported);
+        return Err(StatementError::Unsupported);
     }
     let index_columns = vec![index_column(&columns[slot], 1), index_column(primary, 2)];
     let layout = NativeRowLayout {

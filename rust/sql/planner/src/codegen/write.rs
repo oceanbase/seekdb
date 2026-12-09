@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use physical_plan::{
-    write::{Assignment, PhysicalWrite, WriteOperation, WriteRows},
+    write::{Assignment, WriteOperation, WriteRows},
     KeyAccess,
 };
 use bound_statement::{AssignmentValue, BoundWrite};
@@ -35,11 +35,16 @@ pub enum ColumnDefault {
     Unsupported,
 }
 
+pub struct LoweredWrite {
+    pub parameter_types: std::collections::BTreeMap<usize, sql_types::SqlType>,
+    pub operation: WriteOperation,
+}
+
 pub fn generate_write(
     write: BoundWrite,
     columns: &[WriteColumn],
     selection: KeyAccess,
-) -> Result<PhysicalWrite, LoweringError> {
+) -> Result<LoweredWrite, LoweringError> {
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut lowering = Lowering::new(&ids);
     let operation = match write {
@@ -84,7 +89,7 @@ pub fn generate_write(
             WriteOperation::Delete(select_rows(&mut lowering, &filter, selection)?)
         }
     };
-    Ok(PhysicalWrite {
+    Ok(LoweredWrite {
         parameter_types: lowering.parameter_types(),
         operation,
     })

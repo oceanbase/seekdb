@@ -14,7 +14,7 @@
 
 use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, SqlMode, VariableScope};
 
-use crate::{ddl, DdlStatement, QueryError};
+use crate::{ddl, DdlStatement, StatementError};
 
 pub struct StackBounds {
     pub low: usize,
@@ -30,14 +30,14 @@ pub enum TransactionCommand {
     Rollback,
 }
 
-pub enum TextStatement<'sql> {
+enum ParsedSyntax {
     Transaction(TransactionCommand),
-    Sql(ParsedStatement<'sql>),
+    Sql(Parsed),
 }
 
 /// Keep the parsed tree private while a session chooses and applies SQL work.
 pub struct ParsedStatement<'sql> {
-    parsed: Parsed,
+    syntax: ParsedSyntax,
     source: &'sql [u8],
 }
 
@@ -52,18 +52,20 @@ pub struct WriteSource<'sql> {
 }
 
 pub enum Statement<'sql> {
+    Transaction(TransactionCommand),
     Session(SessionCommand<'sql>),
     Select { query: QuerySource<'sql>, explain: bool },
     Ddl { command: DdlStatement<'sql>, source: &'sql [u8] },
     Write(WriteSource<'sql>),
 }
 
-pub fn parse_text(sql: &[u8], bounds: StackBounds) -> Result<TextStatement<'_>, SyntaxError> {
+pub fn parse_statement(sql: &[u8], bounds: StackBounds) -> Result<ParsedStatement<'_>, SyntaxError> {
     let source = sql[..parser::normalized_sql_length(sql)].trim_ascii();
-    if let Some(transaction) = transaction_command(source) {
-        return Ok(TextStatement::Transaction(transaction));
-    }
-    Ok(TextStatement::Sql(ParsedStatement { parsed: parse(source, bounds)?, source }))
+    let syntax = match transaction_command(source) {
+        Some(transaction) => ParsedSyntax::Transaction(transaction),
+        None => ParsedSyntax::Sql(parse(source, bounds)?),
+    };
+    Ok(ParsedStatement { syntax, source })
 }
 
 fn transaction_command(source: &[u8]) -> Option<TransactionCommand> {
@@ -77,8 +79,21 @@ fn transaction_command(source: &[u8]) -> Option<TransactionCommand> {
 }
 
 impl ParsedStatement<'_> {
-    pub fn classify<E>(&self) -> Result<Statement<'_>, QueryError<E>> {
-        let node = self.parsed.root();
+    pub fn parameter_count(&self) -> Result<u16, PrepareError> {
+        let ParsedSyntax::Sql(parsed) = &self.syntax else {
+            return Ok(0);
+        };
+        if parsed.named_parameters() {
+            return Err(PrepareError::Unsupported);
+        }
+        u16::try_from(parsed.parameters()).map_err(|_| PrepareError::TooManyParameters)
+    }
+
+    pub fn classify<E>(&self) -> Result<Statement<'_>, StatementError<E>> {
+        let node = match &self.syntax {
+            ParsedSyntax::Transaction(command) => return Ok(Statement::Transaction(*command)),
+            ParsedSyntax::Sql(parsed) => parsed.root(),
+        };
         if let Some(command) = session_command(node, self.source) {
             return Ok(Statement::Session(command));
         }
@@ -103,15 +118,10 @@ fn parse(source: &[u8], bounds: StackBounds) -> Result<Parsed, SyntaxError> {
     }).map_err(|_| SyntaxError)
 }
 
+#[derive(Debug)]
 pub enum PrepareError {
-    Syntax,
     Unsupported,
     TooManyParameters,
-}
-
-pub enum PrepareStatement<'sql> {
-    Transaction(TransactionCommand),
-    Sql { statement: ParsedStatement<'sql>, parameters: u16 },
 }
 
 #[derive(Clone, Copy)]
@@ -123,20 +133,6 @@ pub struct TableReference<'sql> {
 impl<'sql> From<&parser::query::NamedTable<'sql>> for TableReference<'sql> {
     fn from(table: &parser::query::NamedTable<'sql>) -> Self {
         Self { database: table.database.map(Node::as_text), name: table.name.as_text() }
-    }
-}
-
-pub fn parse_prepare(source: &[u8], bounds: StackBounds) -> Result<PrepareStatement<'_>, PrepareError> {
-    match parse_text(source, bounds).map_err(|_| PrepareError::Syntax)? {
-        TextStatement::Transaction(command) => Ok(PrepareStatement::Transaction(command)),
-        TextStatement::Sql(statement) => {
-            if statement.parsed.named_parameters() {
-                return Err(PrepareError::Unsupported);
-            }
-            let parameters = u16::try_from(statement.parsed.parameters())
-                .map_err(|_| PrepareError::TooManyParameters)?;
-            Ok(PrepareStatement::Sql { statement, parameters })
-        }
     }
 }
 

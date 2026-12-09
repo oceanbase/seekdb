@@ -22,8 +22,8 @@ mod columns;
 
 use crate::native_catalog::CatalogError;
 
-pub(crate) type QueryError = sql_engine::QueryError<CatalogError>;
+pub(crate) type StatementError = sql_engine::StatementError<CatalogError>;
 
-impl From<CatalogError> for QueryError {
+impl From<CatalogError> for StatementError {
     fn from(error: CatalogError) -> Self { Self::Catalog(error) }
 }

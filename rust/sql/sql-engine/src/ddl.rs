@@ -17,7 +17,7 @@ use parser::{DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, T
 pub use binding::ddl::CreateIndex;
 use catalog_metadata::column_history::ColumnDefinition;
 
-use crate::{QueryError, TableReference};
+use crate::{StatementError, TableReference};
 
 pub enum DdlStatement<'sql> {
     CreateTable(CreateTable<'sql>),
@@ -27,12 +27,12 @@ pub enum DdlStatement<'sql> {
 }
 
 /// Resolve the native DDL shape before invoking the catalog publisher.
-pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, QueryError<E>> {
+pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, StatementError<E>> {
     let ddl = match node.kind() {
         NodeKind::CreateTable => {
             let ddl = binding::ddl::create_table(node).map_err(|error| match error {
-                binding::ddl::CreateTableError::Unsupported => QueryError::Unsupported,
-                binding::ddl::CreateTableError::InvalidEngine => QueryError::Syntax,
+                binding::ddl::CreateTableError::Unsupported => StatementError::Unsupported,
+                binding::ddl::CreateTableError::InvalidEngine => StatementError::Syntax,
             })?;
             let syntax = ddl.syntax;
             DdlStatement::CreateTable(CreateTable {
@@ -49,7 +49,7 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, Qu
             let Some(TableMutationSyntax::Drop { relations, view: false, temporary: false, if_exists }) =
                 node.table_mutation()
             else {
-                return Err(QueryError::Unsupported);
+                return Err(StatementError::Unsupported);
             };
             let relations = relations.iter().map(|relation| {
                 let name = TableNameSyntax::from_relation(relation);
@@ -58,16 +58,16 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, Qu
             DdlStatement::DropTables { relations, if_exists }
         }
         NodeKind::CreateIndex => DdlStatement::CreateIndex(
-            binding::ddl::create_index(node).ok_or(QueryError::Unsupported)?,
+            binding::ddl::create_index(node).ok_or(StatementError::Unsupported)?,
         ),
         NodeKind::CreateDatabase => {
             let Some(DatabaseDefinitionSyntax::Create { name, if_not_exists, options }) =
                 node.database_definition()
             else {
-                return Err(QueryError::Unsupported);
+                return Err(StatementError::Unsupported);
             };
             if !options.is_empty() {
-                return Err(QueryError::Unsupported);
+                return Err(StatementError::Unsupported);
             }
             DdlStatement::CreateDatabase { name, if_not_exists }
         }
@@ -95,44 +95,44 @@ pub struct InlineIndex {
 
 impl CreateTable<'_> {
     /// Bind column and inline index declarations after the caller authorizes the target.
-    pub fn bind_elements<E>(&self) -> Result<CreateTableElements, QueryError<E>> {
+    pub fn bind_elements<E>(&self) -> Result<CreateTableElements, StatementError<E>> {
         let (indexes, columns): (Vec<_>, Vec<_>) = self.elements.iter()
             .partition(|element| matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
         let columns = binding::ddl::bind_column_elements(columns).map_err(|error| match error {
-            binding::ddl::ColumnError::Unsupported => QueryError::Unsupported,
-            binding::ddl::ColumnError::UnknownColumn => QueryError::UnknownColumn,
+            binding::ddl::ColumnError::Unsupported => StatementError::Unsupported,
+            binding::ddl::ColumnError::UnknownColumn => StatementError::UnknownColumn,
         })?;
         let indexes = bind_inline_indexes(&indexes, &columns)?;
         Ok(CreateTableElements { columns, indexes })
     }
 }
 
-fn bind_inline_indexes<E>(elements: &[&Node], columns: &[ColumnDefinition]) -> Result<Vec<InlineIndex>, QueryError<E>> {
+fn bind_inline_indexes<E>(elements: &[&Node], columns: &[ColumnDefinition]) -> Result<Vec<InlineIndex>, StatementError<E>> {
     use catalog_metadata::name_matches;
 
     let mut indexes = Vec::<InlineIndex>::new();
     for element in elements {
         let Some(TableIndexSource::Explicit(index)) = element.table_index_source() else {
-            return Err(QueryError::Unsupported);
+            return Err(StatementError::Unsupported);
         };
         let name = index.name.filter(|name| !name.is_empty() && name.len() <= 64 && !name.contains(&0))
-            .ok_or(QueryError::Unsupported)?;
+            .ok_or(StatementError::Unsupported)?;
         let mut keys = index.columns();
-        let key = keys.next().ok_or(QueryError::Unsupported)?;
+        let key = keys.next().ok_or(StatementError::Unsupported)?;
         if index.kind != IndexKind::Normal || index.method != IndexMethod::Default
             || index.partition.is_some() || !index.options.is_empty() || keys.len() != 0
             || key.prefix.is_some() || key.explicit_direction
         {
-            return Err(QueryError::Unsupported);
+            return Err(StatementError::Unsupported);
         }
         if indexes.iter().any(|other| name_matches(false, &other.name, name)) {
-            return Err(QueryError::DuplicateIndex);
+            return Err(StatementError::DuplicateIndex);
         }
-        let column = key.plain_name.ok_or(QueryError::Unsupported)?;
+        let column = key.plain_name.ok_or(StatementError::Unsupported)?;
         let slot = columns.iter().position(|item| name_matches(false, &item.name, column))
-            .ok_or(QueryError::UnknownColumn)?;
+            .ok_or(StatementError::UnknownColumn)?;
         if columns[slot].key_position != 0 {
-            return Err(QueryError::Unsupported);
+            return Err(StatementError::Unsupported);
         }
         indexes.push(InlineIndex { name: name.to_vec(), slot });
     }

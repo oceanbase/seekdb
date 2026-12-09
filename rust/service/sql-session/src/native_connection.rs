@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sql_engine::{ParsedStatement, PrepareError, PrepareStatement, StackBounds, Statement, TextStatement, TransactionCommand};
+use sql_engine::{ParsedStatement, PrepareError, StackBounds, Statement, TransactionCommand};
 
 use crate::native_bridge::ffi::{
     NativeConnectionCode as Code, NativeConnectionResult as Reply,
@@ -27,7 +27,7 @@ use crate::native_bridge::ffi::{
 };
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{CatalogError, Session, SessionIdentity};
-use crate::statement_adapter::{ddl, explain, select, write, QueryError};
+use crate::statement_adapter::{ddl, explain, select, write, StatementError};
 use crate::native_session_variables::{SessionDefaults, SessionVariables, VariableError};
 use crate::native_transaction::{ActiveTransaction, ExecutionError, ReadStatement};
 
@@ -35,10 +35,11 @@ mod session_commands;
 mod transactions;
 use transactions::{commit_open_connection, SessionStatementHost};
 
+#[derive(Clone)]
 enum CompiledStatement {
     Transaction(TransactionCommand),
-    Select(select::Plan),
-    Write(Arc<write::MutationPlan>),
+    Query(Arc<select::Plan>),
+    Write(Arc<write::CompiledWrite>),
 }
 
 struct PreparedStatement {
@@ -58,7 +59,7 @@ impl From<Reply> for StatementReply {
 }
 
 struct PendingWrite {
-    plan: Arc<write::MutationPlan>,
+    plan: Arc<write::CompiledWrite>,
     parameters: Vec<row_data::Value>,
     deadline: Instant,
 }
@@ -167,14 +168,8 @@ impl NativeConnection {
     ) -> StatementReply {
         self.statement_insert_id = 0;
         let timeout = self.variables.timeout(timeout_us);
-        match sql_engine::parse_text(sql, bounds) {
-            Ok(TextStatement::Transaction(command)) => {
-                self.warnings.clear();
-                self.transaction_command(command, timeout).into()
-            }
-            Ok(TextStatement::Sql(parsed)) => self.execute_sql(
-                parsed, timeout, ddl_timeout_us, out, sink, mysql_port,
-            ),
+        match sql_engine::parse_statement(sql, bounds) {
+            Ok(parsed) => self.execute_sql(parsed, timeout, ddl_timeout_us, out, sink, mysql_port),
             Err(_) => {
                 self.warnings.clear();
                 reply(Code::Syntax).into()
@@ -192,7 +187,7 @@ impl NativeConnection {
             Ok(statement) => statement,
             Err(error) => {
                 self.warnings.clear();
-                return query_error(error).into();
+                return statement_error(error).into();
             }
         };
         if !matches!(statement, Statement::Session(sql_engine::SessionCommand::ShowWarnings(_))) {
@@ -200,17 +195,13 @@ impl NativeConnection {
         }
         match statement {
             Statement::Session(command) => self.session_command(command, out, mysql_port).into(),
-            Statement::Select { query, explain } => {
+            Statement::Select { query, explain: true } => {
                 let plan = match select::prepare(&self.session, query, false) {
-                    Ok(plan) if sink.describe(&plan.columns) => plan,
-                    Ok(_) => return query_error(QueryError::Unsupported).into(),
-                    Err(error) => return query_error(error).into(),
+                    Ok(plan) if sink.describe(plan.columns()) => plan,
+                    Ok(_) => return statement_error(StatementError::Unsupported).into(),
+                    Err(error) => return statement_error(error).into(),
                 };
-                if explain {
-                    return explain::explain(plan, out).map_or_else(query_error, |_| reply(Code::Ok)).into();
-                }
-                let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
-                run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &[], sink).into()
+                explain::explain(plan, out).map_or_else(statement_error, |_| reply(Code::Ok)).into()
             }
             Statement::Ddl { mut command, source } => {
                 let engines = match &mut command {
@@ -219,7 +210,7 @@ impl NativeConnection {
                 };
                 let request = match ddl::bind(&self.session, command, source) {
                     Ok(request) => request,
-                    Err(error) => return query_error(error).into(),
+                    Err(error) => return statement_error(error).into(),
                 };
                 if let Some(transaction) = self.transaction.take() {
                     if let Err(error) = commit_open_connection(transaction, self.closed.as_deref()) {
@@ -240,16 +231,26 @@ impl NativeConnection {
                 }));
                 reply(Code::Ok).into()
             }
+            executable => match self.compile_statement(executable, false) {
+                Ok(plan) => self.run_compiled(plan, Vec::new(), timeout, sink),
+                Err(error) => statement_error(error).into(),
+            }
+        }
+    }
+
+    fn compile_statement(
+        &self, statement: Statement<'_>, parameters: bool,
+    ) -> Result<CompiledStatement, StatementError> {
+        match statement {
+            Statement::Transaction(command) => Ok(CompiledStatement::Transaction(command)),
+            Statement::Select { query, explain: false } => {
+                select::prepare(&self.session, query, parameters).map(Arc::new).map(CompiledStatement::Query)
+            }
             Statement::Write(source) => {
-                let plan = match write::bind(&self.session, source, false) {
-                    Ok(plan) => plan,
-                    Err(error) => return query_error(error).into(),
-                };
-                self.run_write(PendingWrite {
-                    plan: Arc::new(plan),
-                    parameters: Vec::new(),
-                    deadline: Instant::now() + timeout,
-                })
+                write::bind(&self.session, source, parameters).map(Arc::new).map(CompiledStatement::Write)
+            }
+            Statement::Select { explain: true, .. } | Statement::Ddl { .. } | Statement::Session(_) => {
+                Err(StatementError::Unsupported)
             }
         }
     }
@@ -259,30 +260,23 @@ impl NativeConnection {
         parameter_types: &mut Vec<Option<sql_types::SqlType>>,
         describe: impl FnOnce(&[sql_engine::SelectColumn]) -> bool,
     ) -> Reply {
-        let parsed = match sql_engine::parse_prepare(sql, bounds) {
-            Ok(parsed) => parsed,
-            Err(PrepareError::Syntax) => return reply(Code::Syntax),
+        let Ok(parsed) = sql_engine::parse_statement(sql, bounds) else {
+            return reply(Code::Syntax);
+        };
+        let parameters = match parsed.parameter_count() {
+            Ok(count) => count,
             Err(PrepareError::Unsupported) => return reply(Code::Unsupported),
             Err(PrepareError::TooManyParameters) => return reply(Code::TooManyStatements),
         };
-        let (plan, parameters) = match parsed {
-            PrepareStatement::Transaction(command) => (CompiledStatement::Transaction(command), 0),
-            PrepareStatement::Sql { statement, parameters } => {
-                let result = match statement.classify() {
-                    Ok(Statement::Select { query, explain: false }) => select::prepare(&self.session, query, true)
-                        .and_then(|plan| {
-                            if describe(&plan.columns) { Ok(plan) } else { Err(QueryError::Unsupported) }
-                        }).map(CompiledStatement::Select),
-                    Ok(Statement::Write(source)) => write::bind(&self.session, source, true).map(Arc::new).map(CompiledStatement::Write),
-                    Ok(_) => Err(QueryError::Unsupported),
-                    Err(error) => Err(error),
-                };
-                match result {
-                    Ok(plan) => (plan, parameters),
-                    Err(error) => return query_error(error),
-                }
-            }
+        let plan = match parsed.classify().and_then(|statement| self.compile_statement(statement, true)) {
+            Ok(plan) => plan,
+            Err(error) => return statement_error(error),
         };
+        if let CompiledStatement::Query(query) = &plan {
+            if !describe(query.columns()) {
+                return reply(Code::Unsupported);
+            }
+        }
         let id = self.next_statement;
         let Some(next) = id.checked_add(1).filter(|_| self.prepared.len() < 16_382) else {
             return reply(Code::TooManyStatements);
@@ -290,7 +284,7 @@ impl NativeConnection {
         let count = usize::from(parameters);
         *parameter_types = match &plan {
             CompiledStatement::Transaction(_) => Vec::new(),
-            CompiledStatement::Select(plan) => plan.parameter_types(count),
+            CompiledStatement::Query(plan) => plan.parameter_types(count),
             CompiledStatement::Write(plan) => plan.parameter_types(count),
         };
         self.next_statement = next;
@@ -312,19 +306,28 @@ impl NativeConnection {
         if parameters.len() != usize::from(prepared.parameters) {
             return reply(Code::MalformedExecute).into();
         }
+        let plan = prepared.plan.clone();
         self.warnings.clear();
         self.statement_insert_id = 0;
         let timeout = self.variables.timeout(60_000_000);
-        let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
-        let autocommit = self.variables.autocommit;
-        match &prepared.plan {
-            CompiledStatement::Transaction(command) => self.transaction_command(*command, timeout).into(),
-            CompiledStatement::Select(plan) if sink.describe(&plan.columns) => {
-                run_select(&host, &mut self.transaction, autocommit, plan, &parameters, sink).into()
+        self.run_compiled(plan, parameters, timeout, sink)
+    }
+
+    fn run_compiled(
+        &mut self, plan: CompiledStatement, parameters: Vec<row_data::Value>, timeout: Duration,
+        sink: &mut impl QueryResultSink,
+    ) -> StatementReply {
+        match plan {
+            CompiledStatement::Transaction(command) => self.transaction_command(command, timeout).into(),
+            CompiledStatement::Query(plan) => {
+                if !sink.describe(plan.columns()) {
+                    return reply(Code::Unsupported).into();
+                }
+                let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
+                run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &parameters, sink).into()
             }
-            CompiledStatement::Select(_) => query_error(QueryError::Unsupported).into(),
             CompiledStatement::Write(plan) => self.run_write(PendingWrite {
-                plan: Arc::clone(plan),
+                plan,
                 parameters,
                 deadline: Instant::now() + timeout,
             }),
@@ -397,15 +400,15 @@ fn variable_error(error: VariableError) -> Reply {
     Reply { engine_error, ..reply(Code::Engine) }
 }
 
-fn query_error(error: QueryError) -> Reply {
+fn statement_error(error: StatementError) -> Reply {
     match error {
-        QueryError::Syntax => reply(Code::Syntax),
-        QueryError::Catalog(error) => query_catalog_error(error),
-        QueryError::InvalidArgument => execution_error(ExecutionError::Engine(-4002)),
-        QueryError::UnknownColumn => reply(Code::UnknownColumn),
-        QueryError::DuplicateIndex => execution_error(ExecutionError::Engine(-5025)),
-        QueryError::Unsupported => reply(Code::Unsupported),
-        QueryError::Evaluation(error) => execution_error(crate::native_transaction::scalar_error(error)),
+        StatementError::Syntax => reply(Code::Syntax),
+        StatementError::Catalog(error) => query_catalog_error(error),
+        StatementError::InvalidArgument => execution_error(ExecutionError::Engine(-4002)),
+        StatementError::UnknownColumn => reply(Code::UnknownColumn),
+        StatementError::DuplicateIndex => execution_error(ExecutionError::Engine(-5025)),
+        StatementError::Unsupported => reply(Code::Unsupported),
+        StatementError::Evaluation(error) => execution_error(crate::native_transaction::scalar_error(error)),
     }
 }
 

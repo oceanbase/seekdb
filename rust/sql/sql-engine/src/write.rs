@@ -15,9 +15,9 @@
 use binding::{QueryContext, StatementContext};
 use catalog_metadata::Table;
 use executor::StatementWriter;
-use physical_plan::write::PhysicalWrite;
+use physical_plan::write::WriteOperation;
 
-use crate::{catalog::Snapshot, QueryError, TableReference, WriteSource};
+use crate::{catalog::Snapshot, StatementError, TableReference, WriteSource};
 
 pub use binding::WriteKind;
 pub use planner::{ColumnDefault, WriteColumn};
@@ -30,18 +30,19 @@ pub struct WriteTable<T> {
     pub columns: Vec<WriteColumn>,
 }
 
-pub struct MutationPlan<T> {
+pub struct CompiledWrite<T> {
     pub table: T,
     pub kind: WriteKind,
-    write: PhysicalWrite,
+    operation: WriteOperation,
+    parameter_types: std::collections::BTreeMap<usize, sql_types::SqlType>,
 }
 
 pub fn prepare_write<T, E>(
     statement: WriteSource<'_>, parameters: bool,
-    resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> Result<WriteTable<T>, QueryError<E>>,
-) -> Result<MutationPlan<T>, QueryError<E>> {
+    resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> Result<WriteTable<T>, StatementError<E>>,
+) -> Result<CompiledWrite<T>, StatementError<E>> {
     let WriteSource { node, source } = statement;
-    let target = binding::write_target(node).ok_or(QueryError::Unsupported)?;
+    let target = binding::write_target(node).ok_or(StatementError::Unsupported)?;
     let table = resolve((&target.source).into(), &target.kind)?;
     let context = StatementContext {
         query: QueryContext::for_session(&table.database, false),
@@ -50,19 +51,19 @@ pub fn prepare_write<T, E>(
     let snapshot = Snapshot::<_, E>::new(std::iter::once((
         table.database.as_slice(), table.name.as_slice(), &table.catalog,
     )), parameters);
-    let bound = target.bind(node, source, context, &snapshot)?.ok_or(QueryError::Unsupported)?;
-    let write = planner::plan_write(bound, &table.columns)?;
-    Ok(MutationPlan { table: table.handle, kind: target.kind, write })
+    let bound = target.bind(node, source, context, &snapshot)?.ok_or(StatementError::Unsupported)?;
+    let planner::LoweredWrite { operation, parameter_types } = planner::plan_write(bound, &table.columns)?;
+    Ok(CompiledWrite { table: table.handle, kind: target.kind, operation, parameter_types })
 }
 
-impl<T> MutationPlan<T> {
+impl<T> CompiledWrite<T> {
     pub fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
-        (0..count).map(|slot| self.write.parameter_types.get(&slot).copied()).collect()
+        (0..count).map(|slot| self.parameter_types.get(&slot).copied()).collect()
     }
 
     pub fn execute<W: StatementWriter>(
         &self, writer: &mut W, storage: &W::Storage, parameters: &[row_data::Value],
     ) -> Result<(u64, u64), W::Error> {
-        executor::execute_write(&self.write, parameters, writer, storage)
+        executor::execute_write(&self.operation, parameters, writer, storage)
     }
 }

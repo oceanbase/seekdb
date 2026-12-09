@@ -14,17 +14,17 @@
 
 //! Adapt an authenticated session to SELECT planning and result delivery.
 
-use sql_engine::{QuerySource, ReadCatalog, ReadTable, SelectPlan, TableReference};
+use sql_engine::{QuerySource, ReadCatalog, ReadTable, CompiledQuery, TableReference};
 
 use crate::native_catalog::{Access, Catalog, CatalogError, Session, Table};
 use crate::native_transaction::{IndexStorage, Statement};
-use super::{columns::catalog_column, QueryError};
+use super::{columns::catalog_column, StatementError};
 
-pub(crate) type Plan = SelectPlan<Table, IndexStorage>;
+pub(crate) type Plan = CompiledQuery<Table, IndexStorage>;
 
 pub(crate) fn prepare(
     session: &Session, query: QuerySource<'_>, parameters: bool,
-) -> Result<SelectPlan<Table, IndexStorage>, QueryError> {
+) -> Result<CompiledQuery<Table, IndexStorage>, StatementError> {
     sql_engine::prepare_select(session.database_name(), query, parameters, || session.catalog().map(AuthorizedCatalog))
 }
 
@@ -35,7 +35,7 @@ impl ReadCatalog for AuthorizedCatalog<'_> {
     type Index = IndexStorage;
     type Error = CatalogError;
 
-    fn resolve(&mut self, source: TableReference<'_>) -> Result<ReadTable<Table>, QueryError> {
+    fn resolve(&mut self, source: TableReference<'_>) -> Result<ReadTable<Table>, StatementError> {
         let table = self.0.resolve(
             source.database,
             source.name,
@@ -60,7 +60,7 @@ impl ReadCatalog for AuthorizedCatalog<'_> {
         for column in &physical {
             let bound = match catalog_column(column) {
                 Ok(bound) => bound,
-                Err(QueryError::Unsupported) => {
+                Err(StatementError::Unsupported) => {
                     ordinary_columns = false;
                     fulltext_columns &= !column.visible;
                     let vector = ann_indexes.iter()

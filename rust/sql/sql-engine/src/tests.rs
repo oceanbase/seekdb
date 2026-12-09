@@ -21,8 +21,8 @@ use physical_plan::{AnnSearch, FulltextSearch, RowSelection};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use sql_types::{IntegerType, IntegerWidth, SqlType, column::{BINARY_COLLATION, ScalarType}};
 
-use crate::{parse_text, prepare_select, QueryError, ReadCatalog, ReadTable, StackBounds, Statement,
-    TableReference, TextStatement};
+use crate::{parse_statement, prepare_select, StatementError, ReadCatalog, ReadTable, StackBounds, Statement,
+    TableReference};
 
 #[derive(Debug, Clone)]
 struct StorageError;
@@ -37,7 +37,7 @@ impl ReadCatalog for LocalCatalog {
     type Index = ();
     type Error = StorageError;
 
-    fn resolve(&mut self, source: TableReference<'_>) -> Result<ReadTable<()>, QueryError<StorageError>> {
+    fn resolve(&mut self, source: TableReference<'_>) -> Result<ReadTable<()>, StatementError<StorageError>> {
         assert_eq!(source.name, b"sample");
         Ok(ReadTable {
             handle: (),
@@ -171,32 +171,32 @@ impl FulltextSource for PointReader {
 #[test]
 fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     let source = b"SELECT id + 1 AS n FROM sample WHERE id = 7";
-    let TextStatement::Sql(parsed) = parse_text(source, StackBounds {
+    let statement = parse_statement(source, StackBounds {
         low: 0, high: usize::MAX,
-    }).unwrap_or_else(|_| panic!("failed to parse SELECT")) else { panic!("expected SQL") };
-    let Statement::Select { query, explain: false } = parsed.classify::<StorageError>()
+    }).unwrap_or_else(|_| panic!("failed to parse SELECT"));
+    let Statement::Select { query, explain: false } = statement.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan SELECT"));
     let mut values = Vec::new();
     plan.execute(&[], &PointReader, |mut batches| {
-        assert_eq!(plan.columns[0].name, b"n");
+        assert_eq!(plan.columns()[0].name, b"n");
         while let Some(batch) = batches.next_batch(NonZeroUsize::new(1).unwrap())? {
             values.extend(batch);
         }
         Ok(())
     }).unwrap();
-    assert_eq!(plan.columns[0].name, b"n");
+    assert_eq!(plan.columns()[0].name, b"n");
     assert_eq!(values, [vec![Value::Signed(8)]]);
 }
 
 #[test]
 fn native_signed_arithmetic_preserves_smallint_boundary() {
     let source = b"SELECT -32768, -32767-1, 8+1 FROM sample WHERE id=1";
-    let TextStatement::Sql(parsed) = parse_text(source, StackBounds {
+    let statement = parse_statement(source, StackBounds {
         low: 0, high: usize::MAX,
-    }).unwrap_or_else(|_| panic!("failed to parse SELECT")) else { panic!("expected SQL") };
-    let Statement::Select { query, explain: false } = parsed.classify::<StorageError>()
+    }).unwrap_or_else(|_| panic!("failed to parse SELECT"));
+    let Statement::Select { query, explain: false } = statement.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan signed arithmetic"));
@@ -213,16 +213,15 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
 #[test]
 fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     let compile = |source: Vec<u8>| {
-        use crate::{parse_prepare, PrepareStatement};
-        let PrepareStatement::Sql { statement, parameters: 2 } = parse_prepare(
-            &source, StackBounds { low: 0, high: usize::MAX },
-        ).unwrap_or_else(|_| panic!("failed to parse prepared SELECT")) else { panic!("expected two parameters") };
+        let statement = parse_statement(&source, StackBounds { low: 0, high: usize::MAX })
+            .unwrap_or_else(|_| panic!("failed to parse prepared SELECT"));
+        assert_eq!(statement.parameter_count().unwrap(), 2);
         let Statement::Select { query, explain: false } = statement.classify::<StorageError>()
             .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
         prepare_select(b"test", query, true, || Ok(LocalCatalog))
             .unwrap_or_else(|_| panic!("failed to plan prepared range: {}", String::from_utf8_lossy(&source)))
     };
-    let run = |plan: &crate::SelectPlan<(), ()>, bounds: [Value; 2]| {
+    let run = |plan: &crate::CompiledQuery<(), ()>, bounds: [Value; 2]| {
         let mut values = Vec::new();
         plan.execute(&bounds, &PointReader, |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
@@ -267,11 +266,10 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
 
 #[test]
 fn native_abs_and_round_execute_exact_values() {
-    let parsed = parse_text(
+    let statement = parse_statement(
         b"SELECT ABS(-42), ABS(-12.30), ROUND(-15, -1), ROUND(-1.25, 1), ROUND(ROUND(1.499, 2), 0)",
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("expected numeric projections"));
-    let TextStatement::Sql(statement) = parsed else { panic!("expected SQL statement") };
     let Statement::Select { query, .. } = statement.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
@@ -297,9 +295,8 @@ fn native_string_functions_use_bound_character_or_binary_output() {
     let sql = "SELECT SUBSTRING('é🙂Z', 2, 1), CONCAT('é', 123, -0.20), \
         CONCAT(X'61', '好'), SUBSTRING(X'E5A5BD', 2, 1), CONCAT('a', NULL), \
         CONCAT('é' COLLATE utf8mb4_bin, '好')";
-    let parsed = parse_text(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX })
+    let statement = parse_statement(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX })
         .unwrap_or_else(|_| panic!("expected string projections"));
-    let TextStatement::Sql(statement) = parsed else { panic!("expected SQL statement") };
     let Statement::Select { query, .. } = statement.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
@@ -327,11 +324,8 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
     let sql = "SELECT LENGTH('好'), CHAR_LENGTH('好'), LENGTH(X'E5A5BD'), \
         CHARACTER_LENGTH(X'E5A5BD'), OCTET_LENGTH(''), LENGTH(-123), \
         CHAR_LENGTH(-12.30), LENGTH(0.00), LENGTH(NULL), CHAR_LENGTH(NULL)";
-    let parsed = parse_text(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX })
+    let statement = parse_statement(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX })
         .unwrap_or_else(|_| panic!("expected length projections"));
-    let TextStatement::Sql(statement) = parsed else {
-        panic!("expected a SQL statement");
-    };
     let Statement::Select { query, .. } = statement.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("expected SELECT")) else {
             panic!("expected SELECT");
@@ -341,8 +335,8 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
     let bigint = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let mut values = Vec::new();
     plan.execute(&[], &PointReader, |mut batches| {
-        assert_eq!(plan.columns[8].descriptor, ColumnDesc { ty: bigint, nullable: true });
-        assert_eq!(plan.columns[9].descriptor, ColumnDesc { ty: SqlType::Null, nullable: true });
+        assert_eq!(plan.columns()[8].descriptor, ColumnDesc { ty: bigint, nullable: true });
+        assert_eq!(plan.columns()[9].descriptor, ColumnDesc { ty: SqlType::Null, nullable: true });
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);
         }
@@ -357,13 +351,10 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
 
 #[test]
 fn result_layout_uses_bound_predicate_types_and_nullability() {
-    let parsed = parse_text(
+    let statement = parse_statement(
         b"SELECT id = 1, id <=> NULL, id IS NULL, id = NULL FROM sample WHERE id = 1",
         StackBounds { low: 0, high: usize::MAX },
     ).unwrap_or_else(|_| panic!("expected SELECT"));
-    let TextStatement::Sql(statement) = parsed else {
-        panic!("expected SQL statement");
-    };
     let Statement::Select { query, .. } = statement.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("expected SELECT")) else {
             panic!("expected SELECT");

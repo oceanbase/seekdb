@@ -19,7 +19,7 @@ use std::ops::RangeInclusive;
 use std::sync::{atomic::Ordering, Arc};
 
 use physical_plan::{
-    AnnSearch, FulltextSearch, IndexNestedLoopJoin, PhysicalNode, PhysicalQuery, Projection, RowSelection,
+    AnnSearch, FulltextSearch, IndexNestedLoopJoin, PhysicalNode, Projection, RowSelection,
     TableAccess,
 };
 use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
@@ -230,13 +230,14 @@ impl<E> QueryBatches<'_, E> {
 /// Instantiate a read on a live statement. Returning from the callback,
 /// including on error or before EOF, releases its cursors and joins workers.
 pub fn execute<R: StatementReader>(
-    plan: &PhysicalQuery<R::Table, R::Index>,
+    plan: &PhysicalNode<R::Table, R::Index>,
+    layout: &RowLayout,
     parameters: &[Value],
     reader: &R,
     mut consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
 ) -> Result<(), R::Error> {
-    instantiate(&plan.root, parameters, reader, &mut |root| {
-        consume(QueryBatches { layout: &plan.output, root: &mut &mut *root })
+    instantiate(plan, parameters, reader, &mut |root| {
+        consume(QueryBatches { layout, root: &mut &mut *root })
     })
 }
 

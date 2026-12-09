@@ -23,15 +23,15 @@ mod write;
 mod transaction;
 pub use transaction::{run_retryable_statement, run_statement, StatementAttempt, StatementHost};
 pub use ddl::{CreateIndex, CreateTable, CreateTableElements, DdlStatement, InlineIndex};
-pub use select::{prepare_select, QueryBatches, ReadCatalog, ReadTable, SelectColumn, SelectExplanation, SelectPlan};
-pub use statement::{parse_prepare, parse_text, ParsedStatement, PrepareStatement,
+pub use select::{prepare_select, QueryBatches, ReadCatalog, ReadTable, SelectColumn, SelectExplanation, CompiledQuery};
+pub use statement::{parse_statement, ParsedStatement,
     PrepareError, QuerySource, SessionCommand, SessionValue, StackBounds, Statement,
-    SyntaxError, TableReference, TextStatement, TransactionCommand, VariableAssignment,
+    SyntaxError, TableReference, TransactionCommand, VariableAssignment,
     VariableProjection, VariableValue, WriteSource};
 pub use parser::ShowWarnings;
-pub use write::{prepare_write, ColumnDefault, MutationPlan, WriteColumn, WriteKind, WriteTable};
+pub use write::{prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable};
 
-pub enum QueryError<E> {
+pub enum StatementError<E> {
     Syntax,
     Unsupported,
     InvalidArgument,
@@ -41,7 +41,7 @@ pub enum QueryError<E> {
     Evaluation(scalar::Error),
 }
 
-impl<E> From<planner::LoweringError> for QueryError<E> {
+impl<E> From<planner::LoweringError> for StatementError<E> {
     fn from(error: planner::LoweringError) -> Self {
         match error {
             planner::LoweringError::Unsupported => Self::Unsupported,
@@ -50,13 +50,13 @@ impl<E> From<planner::LoweringError> for QueryError<E> {
     }
 }
 
-impl<E> From<planner::Unsupported> for QueryError<E> {
+impl<E> From<planner::Unsupported> for StatementError<E> {
     fn from(_: planner::Unsupported) -> Self {
         Self::Unsupported
     }
 }
 
-impl<E> From<binding::BindError<E>> for QueryError<E> {
+impl<E> From<binding::BindError<E>> for StatementError<E> {
     fn from(error: binding::BindError<E>) -> Self {
         match error {
             binding::BindError::InvalidAnnArgument => Self::InvalidArgument,

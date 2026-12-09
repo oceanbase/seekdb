@@ -23,10 +23,10 @@ use sql_types::{CollationCoercibility, IntegerType, SqlType};
 use crate::native_bridge::ffi::NativeStorageColumn;
 
 use crate::native_catalog::{Access, Session, Table};
-use super::{columns::catalog_column, QueryError};
+use super::{columns::catalog_column, StatementError};
 use crate::native_transaction::{ExecutionError, Statement};
 
-pub(crate) type MutationPlan = sql_engine::MutationPlan<Table>;
+pub(crate) type CompiledWrite = sql_engine::CompiledWrite<Table>;
 
 fn access(kind: &WriteKind) -> Access {
     match kind {
@@ -36,22 +36,22 @@ fn access(kind: &WriteKind) -> Access {
     }
 }
 
-pub(crate) fn bind(session: &Session, statement: WriteSource<'_>, parameters: bool) -> Result<MutationPlan, QueryError> {
+pub(crate) fn bind(session: &Session, statement: WriteSource<'_>, parameters: bool) -> Result<CompiledWrite, StatementError> {
     sql_engine::prepare_write(statement, parameters, |source, kind| {
-        let mut catalog = session.catalog().map_err(QueryError::Catalog)?;
+        let mut catalog = session.catalog().map_err(StatementError::Catalog)?;
         let table = catalog.resolve(
             source.database, source.name, access(kind),
-        ).map_err(QueryError::Catalog)?;
-        let mut columns = catalog.columns(&table).map_err(QueryError::Catalog)?;
+        ).map_err(StatementError::Catalog)?;
+        let mut columns = catalog.columns(&table).map_err(StatementError::Catalog)?;
         columns.sort_by_key(|column| (column.key_position == 0, column.key_position, column.id));
         let (mut bound_columns, columns): (Vec<_>, Vec<_>) = columns.iter().map(|column| {
             let bound = catalog_column(column)?;
-            let ty = bound.ty.sql_type(CollationCoercibility::Implicit).ok_or(QueryError::Unsupported)?;
+            let ty = bound.ty.sql_type(CollationCoercibility::Implicit).ok_or(StatementError::Unsupported)?;
             let write = sql_engine::WriteColumn {
                 id: bound.id, ty, default: column_default(ty, &column.storage),
             };
             Ok((bound, write))
-        }).collect::<Result<Vec<_>, QueryError>>()?.into_iter().unzip();
+        }).collect::<Result<Vec<_>, StatementError>>()?.into_iter().unzip();
         bound_columns.sort_by_key(|column| column.id);
         let (database, name) = table.names();
         let database = database.to_vec();
@@ -85,7 +85,7 @@ fn column_default(ty: SqlType, storage: &NativeStorageColumn) -> ColumnDefault {
     ColumnDefault::Unsupported
 }
 
-pub(crate) fn execute(plan: &MutationPlan, statement: &mut Statement<'_, '_>, parameters: &[Value]) -> Result<(u64, u64, u64), ExecutionError> {
+pub(crate) fn execute(plan: &CompiledWrite, statement: &mut Statement<'_, '_>, parameters: &[Value]) -> Result<(u64, u64, u64), ExecutionError> {
     let storage = statement.prepare_storage(&plan.table, access(&plan.kind))?;
     let mut writer = crate::native_transaction::writer::WriteStatement {
         statement,

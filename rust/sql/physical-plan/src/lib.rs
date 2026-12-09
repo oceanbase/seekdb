@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::{PhysicalExpr, RowLayout, SqlType};
-use std::collections::BTreeMap;
+use scalar::{PhysicalExpr, RowLayout};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -115,12 +114,6 @@ impl<T, I> PhysicalNode<T, I> {
             Self::OneRow | Self::Scan { .. } | Self::IndexNestedLoopJoin(_) => None,
         }
     }
-}
-
-pub struct PhysicalQuery<T, I> {
-    pub root: PhysicalNode<T, I>,
-    pub parameter_types: BTreeMap<usize, SqlType>,
-    pub output: RowLayout,
 }
 
 pub mod write;

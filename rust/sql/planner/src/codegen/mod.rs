@@ -18,23 +18,26 @@ mod expression;
 pub use expression::{Lowering, LoweringError};
 
 use physical_plan::{
-    AnnSearch, FulltextSearch, IndexNestedLoopJoin, IndexProbe, PhysicalNode, PhysicalQuery, Projection, SortKey, Sum,
+    AnnSearch, FulltextSearch, IndexNestedLoopJoin, IndexProbe, PhysicalNode, Projection, SortKey, Sum,
     TableAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
 use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundQuery, BoundPredicate};
 use super::optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy};
 use sql_types::SqlType;
+use std::collections::BTreeMap;
 
-pub struct GeneratedQuery<'sql, T, I> {
-    pub root: PhysicalQuery<T, I>,
-    pub projection: Vec<bound_statement::OutputColumn<'sql>>,
+pub struct LoweredQuery<'sql, T, I> {
+    pub plan: PhysicalNode<T, I>,
+    pub layout: RowLayout,
+    pub parameter_types: BTreeMap<usize, SqlType>,
+    pub output_columns: Vec<bound_statement::OutputColumn<'sql>>,
 }
 
 pub(super) fn generate<'sql, T, I, const N: usize>(
     plan: OptimizedQuery<'sql, I>,
     inputs: [(T, &[u64]); N],
-) -> Result<GeneratedQuery<'sql, T, I>, LoweringError> {
+) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
     let mut inputs = inputs.map(Some);
     let mut take_input = |bound_statement::RelationId(relation)| {
         inputs
@@ -77,7 +80,7 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
             (
                 PhysicalNode::Scan { table, access },
                 Lowering::new(ids),
-                &[][..],
+                None,
             )
         }
         ReadStrategy::IndexNestedLoop {
@@ -100,31 +103,21 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
                 inner: IndexProbe { table: inner, index },
                 outer_slot,
             };
-            let Some(bound_statement::Source::Join { conditions, .. }) =
-                plan.query.sources.get(conditions)
-            else {
-                return Err(LoweringError::Unsupported);
-            };
             (
                 PhysicalNode::IndexNestedLoopJoin(input),
                 Lowering::join(outer_slots, inner_slots),
-                conditions.as_slice(),
+                Some(conditions),
             )
         }
     };
-    let root = project_query(&plan.query, lowering, conditions, input, count)?;
-    Ok(GeneratedQuery {
-        root,
-        projection: plan.query.projection,
-    })
+    project_query(plan.query, lowering, conditions, input, count)
 }
 
 pub(super) fn generate_singleton<T, I>(
     query: BoundQuery<'_>,
-) -> Result<GeneratedQuery<'_, T, I>, LoweringError> {
+) -> Result<LoweredQuery<'_, T, I>, LoweringError> {
     let count = limit_count(&query)?;
-    let root = project_query(&query, Lowering::new(&[]), &[], PhysicalNode::OneRow, count)?;
-    Ok(GeneratedQuery { root, projection: query.projection })
+    project_query(query, Lowering::new(&[]), None, PhysicalNode::OneRow, count)
 }
 
 fn limit_count(query: &BoundQuery<'_>) -> Result<u64, LoweringError> {
@@ -141,13 +134,20 @@ fn limit_count(query: &BoundQuery<'_>) -> Result<u64, LoweringError> {
     })
 }
 
-fn project_query<T, I>(
-    query: &BoundQuery<'_>,
+fn project_query<'sql, T, I>(
+    query: BoundQuery<'sql>,
     mut lowering: Lowering<'_>,
-    join_conditions: &[BoundPredicate],
+    join: Option<bound_statement::SourceId>,
     input: PhysicalNode<T, I>,
     count: u64,
-) -> Result<PhysicalQuery<T, I>, LoweringError> {
+) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
+    let join_conditions: &[BoundPredicate] = match join {
+        Some(source) => match query.sources.get(source) {
+            Some(bound_statement::Source::Join { conditions, .. }) => conditions,
+            _ => return Err(LoweringError::Unsupported),
+        },
+        None => &[],
+    };
     let filter: Vec<_> = join_conditions
         .iter()
         .chain(&query.filter)
@@ -253,10 +253,11 @@ fn project_query<T, I>(
             output: output.clone(),
         };
     }
-    Ok(PhysicalQuery {
-        root,
+    Ok(LoweredQuery {
+        plan: root,
+        layout: output,
         parameter_types: lowering.parameter_types(),
-        output,
+        output_columns: query.projection,
     })
 }
 
@@ -269,7 +270,7 @@ fn output_column(expression: &BoundExpr) -> Result<ColumnDesc, LoweringError> {
 }
 
 mod write;
-pub use write::{generate_write, ColumnDefault, WriteColumn};
+pub use write::{generate_write, ColumnDefault, LoweredWrite, WriteColumn};
 
 #[cfg(test)]
 mod tests {

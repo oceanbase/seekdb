@@ -19,16 +19,16 @@
 mod codegen;
 mod optimizer;
 
-pub use codegen::{ColumnDefault, GeneratedQuery, LoweringError, WriteColumn};
+pub use codegen::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
 pub use optimizer::{IndexPolicy, TableIndexes, Unsupported};
 
 use bound_statement::{BoundQuery, BoundWrite};
-use physical_plan::{write::PhysicalWrite, KeyAccess};
+use physical_plan::KeyAccess;
 
 pub fn plan_table<'sql, C: TableIndexes>(
     query: BoundQuery<'sql>, input: (C::Table, &[u64]), primary: Option<u64>,
     policy: IndexPolicy, parallel: bool, indexes: &mut C,
-) -> Result<GeneratedQuery<'sql, C::Table, C::Storage>, C::Error>
+) -> Result<LoweredQuery<'sql, C::Table, C::Storage>, C::Error>
 where
     C::Error: From<LoweringError>,
 {
@@ -38,7 +38,7 @@ where
 
 pub fn plan_singleton<T, I, E: From<Unsupported> + From<LoweringError>>(
     query: BoundQuery<'_>,
-) -> Result<GeneratedQuery<'_, T, I>, E> {
+) -> Result<LoweredQuery<'_, T, I>, E> {
     optimizer::check_native_query(&query)?;
     if query.sources.single_root().is_some() || query.ann.is_some() {
         return Err(Unsupported.into());
@@ -49,14 +49,14 @@ pub fn plan_singleton<T, I, E: From<Unsupported> + From<LoweringError>>(
 pub fn plan_join<'sql, T, I, E: From<Unsupported> + From<LoweringError>>(
     query: BoundQuery<'sql>, inputs: [(T, &[u64]); 2], primary: u64,
     find_index: impl FnOnce(&T, u64, u64) -> Result<Option<I>, E>,
-) -> Result<GeneratedQuery<'sql, T, I>, E> {
+) -> Result<LoweredQuery<'sql, T, I>, E> {
     let plan = optimizer::optimize_join(query, primary, |key, column| {
         find_index(&inputs[1].0, key, column)
     })?;
     Ok(codegen::generate(plan, inputs)?)
 }
 
-pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<PhysicalWrite, LoweringError> {
+pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<LoweredWrite, LoweringError> {
     let selection = match &write {
         BoundWrite::Insert(_) => KeyAccess::Full,
         BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {

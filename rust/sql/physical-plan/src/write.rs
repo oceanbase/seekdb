@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::{PhysicalExpr, SqlType};
-use std::collections::BTreeMap;
+use scalar::PhysicalExpr;
 use std::sync::Arc;
 
 use crate::KeyAccess;
@@ -35,9 +34,4 @@ pub enum WriteOperation {
         assignments: Vec<Assignment>,
     },
     Delete(WriteRows),
-}
-
-pub struct PhysicalWrite {
-    pub parameter_types: BTreeMap<usize, SqlType>,
-    pub operation: WriteOperation,
 }

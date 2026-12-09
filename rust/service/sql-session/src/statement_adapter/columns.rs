@@ -20,31 +20,31 @@ use sql_types::IntegerType;
 
 use crate::native_bridge::ffi::{NativeColumnDefinition, NativeColumnType};
 use crate::native_catalog::CatalogError;
-use super::QueryError;
+use super::StatementError;
 
-pub(crate) fn catalog_column(column: &NativeColumnDefinition) -> Result<catalog::Column, QueryError> {
+pub(crate) fn catalog_column(column: &NativeColumnDefinition) -> Result<catalog::Column, StatementError> {
     let scalar = match column.data_type {
         NativeColumnType::Varbinary | NativeColumnType::Utf8mb4GeneralCi => ScalarType::Varchar,
         NativeColumnType::Utf8mb4CharGeneralCi => ScalarType::Character,
-        kind => ScalarType::Integer(IntegerType::Signed(kind.signed_width().ok_or(QueryError::Unsupported)?)),
+        kind => ScalarType::Integer(IntegerType::Signed(kind.signed_width().ok_or(StatementError::Unsupported)?)),
     };
     catalog_typed_column(column, scalar)
 }
 
-pub(crate) fn catalog_vector_column(column: &NativeColumnDefinition, dimension: u16) -> Result<catalog::Column, QueryError> {
+pub(crate) fn catalog_vector_column(column: &NativeColumnDefinition, dimension: u16) -> Result<catalog::Column, StatementError> {
     catalog_typed_column(column, ScalarType::DenseVector(dimension))
 }
 
-pub(crate) fn catalog_typed_column(column: &NativeColumnDefinition, scalar: ScalarType) -> Result<catalog::Column, QueryError> {
+pub(crate) fn catalog_typed_column(column: &NativeColumnDefinition, scalar: ScalarType) -> Result<catalog::Column, StatementError> {
     let text = column.data_type.is_utf8mb4();
     Ok(catalog::Column {
-        id: u64::try_from(column.id).map_err(|_| QueryError::Catalog(CatalogError::InvalidSnapshot))?,
+        id: u64::try_from(column.id).map_err(|_| StatementError::Catalog(CatalogError::InvalidSnapshot))?,
         name: column.name.clone(), generated: column.generated, auto_increment: column.storage.autoincrement,
         visibility: if column.visible { ColumnVisibility::Visible } else { ColumnVisibility::Invisible },
         not_null_for_read: !column.nullable,
         ty: ColumnType {
             scalar, nullable: column.nullable, precision: column.storage.precision, scale: column.storage.scale,
-            length: i32::try_from(column.size).map_err(|_| QueryError::Catalog(CatalogError::InvalidSnapshot))?,
+            length: i32::try_from(column.size).map_err(|_| StatementError::Catalog(CatalogError::InvalidSnapshot))?,
             length_in_characters: text, collation: if text { UTF8MB4_GENERAL_CI } else { BINARY_COLLATION },
         },
     })

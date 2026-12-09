@@ -15,12 +15,12 @@
 //! Native EXPLAIN renders a physical access description without opening a statement.
 
 use crate::native_bridge::ffi::{NativeColumnType, NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextResult, NativeTextRow};
-use super::QueryError;
+use super::StatementError;
 use super::select::Plan;
 
-pub(crate) fn explain(plan: Plan, out: &mut NativeTextResult) -> Result<(), QueryError> {
+pub(crate) fn explain(plan: Plan, out: &mut NativeTextResult) -> Result<(), StatementError> {
         let sql_engine::SelectExplanation { table, access, key } = plan.explain(|index| &index.fact.name)
-            .ok_or(QueryError::Unsupported)?;
+            .ok_or(StatementError::Unsupported)?;
         let (_, table) = table.names();
         for name in [b"access".as_slice(), b"table", b"key"] {
             out.columns.push(NativeTextColumn {

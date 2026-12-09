@@ -16,14 +16,16 @@ use binding::QueryContext;
 use catalog_metadata::{name_matches, Table};
 use executor::StatementReader;
 pub use executor::QueryBatches;
-use bound_statement::{BoundExpr, BoundQuery, RelationId, Source, ValueRef};
+use bound_statement::{BoundQuery, RelationId, Source};
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use planner::{IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
-use physical_plan::{KeyAccess, PhysicalNode, PhysicalQuery, TableAccess};
-use row_data::{ColumnDesc, Value};
+use physical_plan::{KeyAccess, PhysicalNode, TableAccess};
+use row_data::{ColumnDesc, RowLayout, Value};
+use sql_types::SqlType;
+use std::collections::BTreeMap;
 
-use crate::{catalog::Snapshot, QueryError, QuerySource, TableReference};
+use crate::{catalog::Snapshot, StatementError, QuerySource, TableReference};
 
 /// Access to tables and indexes authorized for this statement.
 pub trait ReadCatalog {
@@ -31,7 +33,7 @@ pub trait ReadCatalog {
     type Index;
     type Error;
 
-    fn resolve(&mut self, source: TableReference<'_>) -> Result<ReadTable<Self::Table>, QueryError<Self::Error>>;
+    fn resolve(&mut self, source: TableReference<'_>) -> Result<ReadTable<Self::Table>, StatementError<Self::Error>>;
     fn require_base_storage(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
     fn find_index<V>(
@@ -68,9 +70,11 @@ pub struct SelectColumn {
     pub original_name: Vec<u8>,
 }
 
-pub struct SelectPlan<T, I> {
-    pub root: PhysicalQuery<T, I>,
-    pub columns: Vec<SelectColumn>,
+pub struct CompiledQuery<T, I> {
+    plan: PhysicalNode<T, I>,
+    layout: RowLayout,
+    parameter_types: BTreeMap<usize, SqlType>,
+    columns: Vec<SelectColumn>,
 }
 
 pub struct SelectExplanation<'a, T> {
@@ -79,15 +83,19 @@ pub struct SelectExplanation<'a, T> {
     pub key: Option<&'a [u8]>,
 }
 
-impl<T, I> SelectPlan<T, I> {
-    pub fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
-        (0..count).map(|slot| self.root.parameter_types.get(&slot).copied()).collect()
+impl<T, I> CompiledQuery<T, I> {
+    pub fn columns(&self) -> &[SelectColumn] {
+        &self.columns
+    }
+
+    pub fn parameter_types(&self, count: usize) -> Vec<Option<SqlType>> {
+        (0..count).map(|slot| self.parameter_types.get(&slot).copied()).collect()
     }
 
     pub fn explain<'a>(
         &'a self, index_name: impl FnOnce(&'a I) -> &'a [u8],
     ) -> Option<SelectExplanation<'a, T>> {
-        let mut node = &self.root.root;
+        let mut node = &self.plan;
         while let Some(input) = node.unary_input() {
             node = input;
         }
@@ -112,7 +120,7 @@ impl<T, I> SelectPlan<T, I> {
     where
         R: StatementReader<Table = T, Index = I>,
     {
-        executor::execute(&self.root, parameters, reader, consume)
+        executor::execute(&self.plan, &self.layout, parameters, reader, consume)
     }
 }
 
@@ -140,11 +148,11 @@ fn native_read_parallel(query: parser::query::Query<'_>) -> Option<bool> {
 pub fn prepare_select<C: ReadCatalog>(
     database: &[u8], query: QuerySource<'_>, parameters: bool,
     catalog: impl FnOnce() -> Result<C, C::Error>,
-) -> Result<SelectPlan<C::Table, C::Index>, QueryError<C::Error>> {
+) -> Result<CompiledQuery<C::Table, C::Index>, StatementError<C::Error>> {
     let QuerySource { node, source: sql } = query;
-    let query = node.as_query().ok_or(QueryError::Unsupported)?;
-    let parallel = native_read_parallel(query).ok_or(QueryError::Unsupported)?;
-    let mut catalog = catalog().map_err(QueryError::Catalog)?;
+    let query = node.as_query().ok_or(StatementError::Unsupported)?;
+    let parallel = native_read_parallel(query).ok_or(StatementError::Unsupported)?;
+    let mut catalog = catalog().map_err(StatementError::Catalog)?;
     let mut inputs = Vec::new();
     let mut index_hints = &[][..];
     match query.sources() {
@@ -152,24 +160,24 @@ pub fn prepare_select<C: ReadCatalog>(
         [source] => {
             if let Some(join) = source.as_joined_table() {
                 if parallel || !matches!(join.kind, JoinKind::Inner | JoinKind::Straight) {
-                    return Err(QueryError::Unsupported);
+                    return Err(StatementError::Unsupported);
                 }
                 for node in [join.left, join.right] {
                     let source = node.as_named_query_table().filter(|s| s.index_hints.is_empty())
-                        .ok_or(QueryError::Unsupported)?;
+                        .ok_or(StatementError::Unsupported)?;
                     let input = resolve(&mut catalog, &source)?;
                     if input.table.primary_key.is_none() || !input.table.ordinary_columns {
-                        return Err(QueryError::Unsupported);
+                        return Err(StatementError::Unsupported);
                     }
                     inputs.push(input);
                 }
             } else {
-                let source = source.as_named_query_table().ok_or(QueryError::Unsupported)?;
+                let source = source.as_named_query_table().ok_or(StatementError::Unsupported)?;
                 index_hints = source.index_hints;
                 inputs.push(resolve(&mut catalog, &source)?);
             }
         }
-        _ => return Err(QueryError::Unsupported),
+        _ => return Err(StatementError::Unsupported),
     }
 
     let context = QueryContext::for_session(database, parallel);
@@ -178,29 +186,29 @@ pub fn prepare_select<C: ReadCatalog>(
         (table.database.as_slice(), table.name.as_slice(), &table.columns)
     }), parameters);
     let bound = binding::bind_native_read(node, sql, context, &snapshot)?
-        .ok_or(QueryError::Unsupported)?;
+        .ok_or(StatementError::Unsupported)?;
     match bound.sources.single_root() {
         Some(Source::Table(_)) => {
-            let [input] = inputs.try_into().map_err(|_| QueryError::Unsupported)?;
+            let [input] = inputs.try_into().map_err(|_| StatementError::Unsupported)?;
             plan_table(&mut catalog, input, index_hints, bound, parallel)
         }
         Some(Source::Join { .. }) => {
-            let pair: [Input<C::Table>; 2] = inputs.try_into().map_err(|_| QueryError::Unsupported)?;
+            let pair: [Input<C::Table>; 2] = inputs.try_into().map_err(|_| StatementError::Unsupported)?;
             for input in &pair {
-                catalog.require_base_storage(&input.table.handle).map_err(QueryError::Catalog)?;
+                catalog.require_base_storage(&input.table.handle).map_err(StatementError::Catalog)?;
             }
             plan_join(&mut catalog, pair, bound)
         }
-        None if inputs.is_empty() => make_plan(planner::plan_singleton::<_, _, QueryError<C::Error>>(bound)?, |_| None),
-        None => Err(QueryError::Unsupported),
+        None if inputs.is_empty() => make_plan(planner::plan_singleton::<_, _, StatementError<C::Error>>(bound)?, |_| None),
+        None => Err(StatementError::Unsupported),
     }
 }
 
 fn resolve<C: ReadCatalog>(
     catalog: &mut C, source: &NamedTable<'_>,
-) -> Result<Input<C::Table>, QueryError<C::Error>> {
+) -> Result<Input<C::Table>, StatementError<C::Error>> {
     if source.snapshot.is_some() || source.sampling.is_some() || !source.partitions.is_empty() {
-        return Err(QueryError::Unsupported);
+        return Err(StatementError::Unsupported);
     }
     let table = catalog.resolve(source.into())?;
     let alias = source.alias.unwrap_or(source.name).as_text().to_vec();
@@ -218,7 +226,7 @@ struct AuthorizedIndexes<'a, C: ReadCatalog, F> {
 impl<C: ReadCatalog, F: Fn(&[u8]) -> bool> TableIndexes for AuthorizedIndexes<'_, C, F> {
     type Table = C::Table;
     type Storage = C::Index;
-    type Error = QueryError<C::Error>;
+    type Error = StatementError<C::Error>;
 
     fn ann(&mut self) -> Result<Vec<AnnIndex>, Self::Error> {
         Ok(std::mem::take(&mut self.ann_indexes))
@@ -226,33 +234,33 @@ impl<C: ReadCatalog, F: Fn(&[u8]) -> bool> TableIndexes for AuthorizedIndexes<'_
 
     fn fulltext(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error> {
         if !self.fulltext_columns {
-            return Err(QueryError::Unsupported);
+            return Err(StatementError::Unsupported);
         }
-        self.catalog.fulltext_indexes(table).map_err(QueryError::Catalog)
+        self.catalog.fulltext_indexes(table).map_err(StatementError::Catalog)
     }
 
     fn ordinary(&mut self, table: &Self::Table) -> Result<(), Self::Error> {
         if !self.ordinary_columns {
-            return Err(QueryError::Unsupported);
+            return Err(StatementError::Unsupported);
         }
-        self.catalog.require_base_storage(table).map_err(QueryError::Catalog)
+        self.catalog.require_base_storage(table).map_err(StatementError::Catalog)
     }
 
     fn secondary(
         &mut self, table: &Self::Table, primary: u64, match_column: impl FnMut(u64) -> Option<Value>,
     ) -> Result<Option<(Self::Storage, Value)>, Self::Error> {
-        self.catalog.find_index(table, primary, &self.allowed, match_column).map_err(QueryError::Catalog)
+        self.catalog.find_index(table, primary, &self.allowed, match_column).map_err(StatementError::Catalog)
     }
 }
 
 fn plan_table<C: ReadCatalog>(
     catalog: &mut C, input: Input<C::Table>, index_hints: &[Node], bound: BoundQuery<'_>, parallel: bool,
-) -> Result<SelectPlan<C::Table, C::Index>, QueryError<C::Error>> {
+) -> Result<CompiledQuery<C::Table, C::Index>, StatementError<C::Error>> {
     let Input { table, alias } = input;
     let hint = match index_hints {
         [] => None,
         [hint] => Some((index_hint_kind(hint), index_hint_names(hint))),
-        _ => return Err(QueryError::Unsupported),
+        _ => return Err(StatementError::Unsupported),
     };
     let allowed = |name: &[u8]| {
         hint.is_none_or(|(kind, names)| {
@@ -278,7 +286,7 @@ fn plan_table<C: ReadCatalog>(
 
 fn plan_join<C: ReadCatalog>(
     catalog: &mut C, [outer, inner]: [Input<C::Table>; 2], bound: BoundQuery<'_>,
-) -> Result<SelectPlan<C::Table, C::Index>, QueryError<C::Error>> {
+) -> Result<CompiledQuery<C::Table, C::Index>, StatementError<C::Error>> {
     let origins = [
         (outer.table.database, outer.alias, outer.table.name),
         (inner.table.database, inner.alias, inner.table.name),
@@ -286,34 +294,29 @@ fn plan_join<C: ReadCatalog>(
     let generated = planner::plan_join(
         bound,
         [(outer.table.handle, &outer.table.slots), (inner.table.handle, &inner.table.slots)],
-        inner.table.primary_key.ok_or(QueryError::Unsupported)?,
+        inner.table.primary_key.ok_or(StatementError::Unsupported)?,
         |table, primary, column| {
             catalog.find_index(table, primary, |_| true, |key| (key == column).then_some(()))
                 .map(|found| found.map(|(index, ())| index))
-                .map_err(QueryError::Catalog)
+                .map_err(StatementError::Catalog)
         },
     )?;
-    make_plan(generated, |expr| match expr {
-        BoundExpr::Column(ValueRef::Column(column)) => {
-            Some(&origins[usize::from(column.relation != RelationId(0))])
-        }
-        _ => None,
-    })
+    make_plan(generated, |relation| relation.and_then(|RelationId(id)| origins.get(id)))
 }
 
 type ColumnOrigin = (Vec<u8>, Vec<u8>, Vec<u8>);
 
 fn make_plan<'a, T, I, E>(
-    planner::GeneratedQuery { root, projection }: planner::GeneratedQuery<'_, T, I>,
-    origin: impl Fn(&BoundExpr) -> Option<&'a ColumnOrigin>,
-) -> Result<SelectPlan<T, I>, QueryError<E>> {
-    let columns = projection.into_iter().enumerate().map(|(slot, item)| {
-        let descriptor = root.output.column(slot).ok_or(QueryError::<E>::Unsupported)?;
-        let (database, table, original_table) = origin(&item.expression).cloned().unwrap_or_default();
+    planner::LoweredQuery { plan, layout, parameter_types, output_columns }: planner::LoweredQuery<'_, T, I>,
+    origin: impl Fn(Option<RelationId>) -> Option<&'a ColumnOrigin>,
+) -> Result<CompiledQuery<T, I>, StatementError<E>> {
+    let columns = output_columns.into_iter().enumerate().map(|(slot, item)| {
+        let descriptor = layout.column(slot).ok_or(StatementError::<E>::Unsupported)?;
+        let (database, table, original_table) = origin(item.source_relation()).cloned().unwrap_or_default();
         Ok(SelectColumn {
             descriptor: *descriptor, database, table, original_table,
             name: item.display_name.into_owned(), original_name: item.source_name.into_owned(),
         })
-    }).collect::<Result<_, QueryError<E>>>()?;
-    Ok(SelectPlan { root, columns })
+    }).collect::<Result<_, StatementError<E>>>()?;
+    Ok(CompiledQuery { plan, layout, parameter_types, columns })
 }

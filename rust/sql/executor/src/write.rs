@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use physical_plan::{
-    write::{PhysicalWrite, WriteOperation, WriteRows},
+    write::{WriteOperation, WriteRows},
     RowSelection,
 };
 use row_data::{OwnedRow, Row, RowLayout, Value};
@@ -47,12 +47,11 @@ pub trait StatementWriter {
 }
 
 pub fn execute_write<W: StatementWriter>(
-    plan: &PhysicalWrite,
+    operation: &WriteOperation,
     parameters: &[Value],
     writer: &mut W,
     storage: &W::Storage,
 ) -> Result<(u64, u64), W::Error> {
-    let PhysicalWrite { operation, .. } = plan;
     match operation {
         WriteOperation::Insert(rows) => {
             let count = rows.len() as u64;

@@ -241,6 +241,15 @@ pub struct OutputColumn<'sql> {
     pub parameter_template: Option<Box<ProjectionTemplate>>,
 }
 
+impl OutputColumn<'_> {
+    pub fn source_relation(&self) -> Option<crate::RelationId> {
+        match self.expression {
+            BoundExpr::Column(ValueRef::Column(column)) => Some(column.relation),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AggregateFunction {
     Count,
