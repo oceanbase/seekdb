@@ -22,7 +22,7 @@ use tablet_storage::{PhysicalTablet, TabletStore};
 use transaction::Checkpoint;
 use wal::{BaseInfo, ImportedGroup, Next, ReadRetention, Stream};
 
-use crate::{lock_instance, Error, Instance, CHECKPOINT};
+use crate::{lock_instance, Error, Instance, checkpoint::FILE_NAME as CHECKPOINT};
 
 pub(crate) const STANDBY_ROLE: &str = "standby.role";
 pub(crate) const DEMOTED_ROLE: &str = "demoted.role";
@@ -47,10 +47,7 @@ pub struct Standby {
 impl Instance {
     pub fn capture_baseline(&self) -> Result<Baseline<'_>, Error> {
         let _ddl = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
-        let _checkpoint = self
-            .checkpoint
-            .lock()
-            .map_err(|_| io::Error::other("checkpoint lock poisoned"))?;
+        let _checkpoint = self.checkpoint.pin_selection()?;
         // Keep history at the checkpoint available until the physical generation is pinned.
         let _history = self.engine.snapshot(None).map_err(Error::Transaction)?;
         let wal_base = self.stream.applied_segment_boundary().map_err(Error::Wal)?;

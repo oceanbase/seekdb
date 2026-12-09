@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod catalog;
+mod checkpoint;
 mod maintenance;
 mod replication;
 
@@ -21,7 +22,7 @@ pub use maintenance::{Maintenance, MaintenanceReport};
 pub use replication::{Baseline, Standby};
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -30,7 +31,7 @@ use tablet_storage::TabletStore;
 use transaction::{Engine, Recovery};
 use wal::{BaseInfo, Env, Next, Stream};
 
-const CHECKPOINT: &str = "transaction.checkpoint";
+use checkpoint::CheckpointStore;
 
 #[derive(Debug)]
 pub enum Error {
@@ -67,8 +68,7 @@ pub struct Instance {
     stream: Stream,
     wal: Env,
     directory: PathBuf,
-    // The mutex also serializes checkpoint publication with physical reclamation.
-    checkpoint: Mutex<u64>,
+    checkpoint: CheckpointStore,
     _lock: ExclusiveFile,
 }
 
@@ -91,11 +91,7 @@ impl Instance {
         if directory.join(replication::DEMOTED_ROLE).try_exists()? {
             return Err(Error::DemotedRole);
         }
-        let checkpoint = match fs::read(directory.join(CHECKPOINT)) {
-            Ok(image) => Some(image),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
+        let checkpoint = CheckpointStore::load(&directory)?;
         let wal_path = directory.join("wal");
         if !initialize && !wal_path.try_exists()? {
             return Err(Error::MissingWal);
@@ -163,7 +159,7 @@ impl Instance {
             stream,
             wal,
             directory,
-            checkpoint: Mutex::new(checkpoint_scn),
+            checkpoint: CheckpointStore::new(checkpoint_scn),
             _lock: lock,
         })
     }
@@ -177,34 +173,9 @@ impl Instance {
     }
 
     /// Select a durable transaction checkpoint before advancing WAL retention.
-    /// Physical tablet deletion must share this serialization boundary.
     pub fn checkpoint(&self) -> Result<u64, Error> {
-        let mut selected_scn = self
-            .checkpoint
-            .lock()
-            .map_err(|_| io::Error::other("checkpoint lock poisoned"))?;
-        let base = self.stream.applied_segment_boundary().map_err(Error::Wal)?;
-        let image = self.engine.checkpoint().map_err(Error::Transaction)?;
-        self.tablets.prepare_checkpoint(&image).map_err(Error::Tablet)?;
-        let pending = self.directory.join("transaction.checkpoint.pending");
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&pending)?;
-        file.write_all(image.bytes())?;
-        file_io::order_file_writes(&file)?;
-        file_io::close_file(file)?;
-        fs::rename(pending, self.directory.join(CHECKPOINT))?;
-        file_io::sync_directory(&self.directory).map_err(Error::DirectorySync)?;
-        self.engine
-            .acknowledge_checkpoint(&image)
-            .map_err(Error::Transaction)?;
-        *selected_scn = image.replay_scn();
-        self.stream
-            .set_base_lsn(base.curr_lsn)
-            .map(|progress| progress.base_lsn)
-            .map_err(Error::Wal)
+        self.checkpoint
+            .publish(&self.directory, &self.stream, &self.engine, &self.tablets)
     }
 }
 

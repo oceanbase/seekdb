@@ -138,22 +138,13 @@ impl Maintenance {
             return Ok(());
         };
 
-        let selected_scn = instance
-            .checkpoint
-            .lock()
-            .map_err(|_| std::io::Error::other("checkpoint lock poisoned"))?;
-        // An older checkpoint can still replay the tablet's creation.
-        if retired_scn <= *selected_scn
-            && engine
-                .can_release_tablet(tablet)
-                .map_err(Error::Transaction)?
-        {
-            instance
-                .tablets()
-                .remove_retired_tablet(tablet, ROW_BUDGET)
-                .map_err(Error::Tablet)?;
-        }
-        Ok(())
+        instance.checkpoint.reclaim_retired(
+            engine,
+            instance.tablets(),
+            tablet,
+            retired_scn,
+            ROW_BUDGET,
+        )
     }
 }
 
