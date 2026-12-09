@@ -22,7 +22,11 @@ use tablet_storage::{PhysicalTablet, TabletStore};
 use transaction::Checkpoint;
 use wal::{BaseInfo, ImportedGroup, Next, ReadRetention, Stream};
 
-use crate::{lock_instance, Error, Instance, checkpoint::FILE_NAME as CHECKPOINT};
+use crate::{
+    Error, Instance,
+    checkpoint::FILE_NAME as CHECKPOINT,
+    startup::{lock_instance, replay},
+};
 
 pub(crate) const STANDBY_ROLE: &str = "standby.role";
 pub(crate) const DEMOTED_ROLE: &str = "demoted.role";
@@ -106,7 +110,7 @@ impl Baseline<'_> {
         let stream = Stream::create(path_str(&wal_path)?, self.wal_base, self.wal_base.prev_scn);
         stream.set_local_append_enabled(false).map_err(Error::Wal)?;
         copy_wal(self.stream, &stream, self.wal_base, self.position)?;
-        crate::replay(&tablets, &stream, Some(self.image.bytes()))?;
+        replay(&tablets, &stream, Some(self.image.bytes()))?;
         stream.close().map_err(Error::Wal)?;
         drop(tablets);
 
@@ -196,7 +200,7 @@ impl Standby {
     pub fn verify(&mut self) -> Result<BaseInfo, Error> {
         let image = fs::read(self.directory.join(CHECKPOINT))?;
         let tablets = TabletStore::open(self.directory.join("tablet")).map_err(Error::Tablet)?;
-        crate::replay(&tablets, &self.stream, Some(&image))?;
+        replay(&tablets, &self.stream, Some(&image))?;
         self.position()
     }
 
