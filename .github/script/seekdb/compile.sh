@@ -32,6 +32,14 @@ flock --close "$CARGO_HOME/.rustup-install.lock" \
 flock --close "$CARGO_HOME/.seekdb-vendor.lock" \
   python3 ./build.py fetch "${args[@]}" //:seekdb 2>&1 | tee "$task_dir/compile_fetch.output"
 graph="$task_dir/seekdb_cpp_actions.json"
+legacy="$task_dir/seekdb_legacy_deps.txt"
+python3 ./build.py cquery --nofetch "${args[@]}" --output=label \
+  'filter("^(@@)?//(src/|rust/service/seekdb-rust:|rust:archive$)|cxxbridge", deps(//:seekdb))' > "$legacy"
+if [[ -s "$legacy" ]]; then
+  echo "//:seekdb depends on legacy sources or bridge targets" >&2
+  cat "$legacy" >&2
+  exit 1
+fi
 python3 ./build.py aquery --nofetch "${args[@]}" --output=jsonproto \
   'mnemonic("Cpp.*|Cxx.*", deps(//:seekdb))' > "$graph"
 python3 - "$graph" <<'PY'

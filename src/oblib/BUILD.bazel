@@ -21,15 +21,6 @@ load(
 
 package(default_visibility = ["//visibility:private"])
 
-filegroup(
-    name = "utf8_collation_data",
-    srcs = [
-        "lib/charset/ob_ctype_uca_tab.h",
-        "lib/charset/ob_ctype_utf8_tab.h",
-    ],
-    visibility = ["//rust/shared/sql-types:__pkg__"],
-)
-
 _OBLIB_INTERFACE_VISIBILITY = [
     "//src/oblib:__subpackages__",
     "//src:__subpackages__",
