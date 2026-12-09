@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use crate::session::{Reply, Session};
+use crate::session::{QueryError, Reply, Session};
 use engine_runtime::Instance;
 use mysql_wire::{capability as caps, handshake, login, native_password, packet};
 use row_data::Value;
@@ -73,15 +73,20 @@ pub(crate) fn serve(
         match request.split_first() {
             Some((&1, [])) => return Ok(()),
             Some((&14, [])) => send_ok(stream, sequence, session.status())?,
-            Some((&3, query)) => match session.query(query) {
-                Ok(Reply::Ok(affected)) => {
-                    send_affected(stream, sequence, session.status(), affected)?
+            Some((&3, query)) => {
+                let mut result = ResultWriter::new(stream, sequence);
+                match session.query(query, |status, columns, rows| {
+                    result.rows(status, columns, rows)
+                }) {
+                    Ok(Reply::Ok(affected)) => {
+                        send_affected(result.stream, result.sequence, session.status(), affected)?
+                    }
+                    Ok(Reply::Rows) => {
+                        send_eof(result.stream, result.sequence, session.status())?;
+                    }
+                    Err(error) => error.send(result.stream, result.sequence)?,
                 }
-                Ok(Reply::Rows(columns, rows)) => {
-                    send_rows(stream, sequence, session.status(), columns, rows)?
-                }
-                Err(error) => error.send(stream, sequence)?,
-            },
+            }
             _ => send_error(stream, sequence, 1047, b"08S01", b"Unknown command")?,
         }
         if request.capacity() > MAX_LOGIN {
@@ -200,20 +205,71 @@ fn send_affected(
     send_message(stream, sequence, &body).map(|_| ())
 }
 
-fn send_rows(
+struct ResultWriter<'a> {
+    stream: &'a mut TcpStream,
+    sequence: u8,
+    started: bool,
+    row: Vec<u8>,
+}
+
+impl<'a> ResultWriter<'a> {
+    fn new(stream: &'a mut TcpStream, sequence: u8) -> Self {
+        Self {
+            stream,
+            sequence,
+            started: false,
+            row: Vec::new(),
+        }
+    }
+
+    fn rows(
+        &mut self,
+        status: u16,
+        columns: &[sql_engine::SelectColumn],
+        rows: Vec<Vec<Value>>,
+    ) -> Result<(), QueryError> {
+        for row in rows {
+            self.row.clear();
+            for value in row {
+                match value {
+                    Value::Null => self.row.push(0xfb),
+                    Value::Signed(value) => {
+                        field_bytes(&mut self.row, value.to_string().as_bytes())
+                    }
+                    Value::Unsigned(value) => {
+                        field_bytes(&mut self.row, value.to_string().as_bytes())
+                    }
+                    Value::Text(value, _) | Value::Binary(value) => {
+                        field_bytes(&mut self.row, &value)
+                    }
+                    _ => return Err(QueryError::Unsupported),
+                }
+            }
+            self.begin(status, columns)?;
+            self.sequence = send_message(self.stream, self.sequence, &self.row)?;
+        }
+        self.begin(status, columns)?;
+        Ok(())
+    }
+
+    fn begin(&mut self, status: u16, columns: &[sql_engine::SelectColumn]) -> io::Result<()> {
+        if !self.started {
+            self.sequence = send_columns(self.stream, self.sequence, status, columns)?;
+            self.started = true;
+        }
+        Ok(())
+    }
+}
+
+fn send_columns(
     stream: &mut TcpStream,
     mut sequence: u8,
     status: u16,
-    columns: Vec<sql_engine::SelectColumn>,
-    rows: Vec<Vec<Value>>,
-) -> io::Result<()> {
-    let mut send = |payload: &[u8]| -> io::Result<()> {
-        sequence = send_message(stream, sequence, payload)?;
-        Ok(())
-    };
+    columns: &[sql_engine::SelectColumn],
+) -> io::Result<u8> {
     let mut payload = Vec::new();
     lenenc(&mut payload, columns.len() as u64);
-    send(&payload)?;
+    sequence = send_message(stream, sequence, &payload)?;
     for column in columns {
         payload.clear();
         for value in [
@@ -246,23 +302,12 @@ fn send_rows(
         payload.push(ty);
         payload.extend_from_slice(&flags.to_le_bytes());
         payload.extend_from_slice(&[0, 0, 0]);
-        send(&payload)?;
+        sequence = send_message(stream, sequence, &payload)?;
     }
+    send_eof(stream, sequence, status)
+}
+
+fn send_eof(stream: &mut TcpStream, sequence: u8, status: u16) -> io::Result<u8> {
     let [lo, hi] = status.to_le_bytes();
-    let eof = [0xfe, 0, 0, lo, hi];
-    send(&eof)?;
-    for row in rows {
-        payload.clear();
-        for value in row {
-            match value {
-                Value::Null => payload.push(0xfb),
-                Value::Signed(value) => field_bytes(&mut payload, value.to_string().as_bytes()),
-                Value::Unsigned(value) => field_bytes(&mut payload, value.to_string().as_bytes()),
-                Value::Text(value, _) | Value::Binary(value) => field_bytes(&mut payload, &value),
-                _ => return Err(io::Error::other("unsupported result cell")),
-            }
-        }
-        send(&payload)?;
-    }
-    send(&eof)
+    send_message(stream, sequence, &[0xfe, 0, 0, lo, hi])
 }

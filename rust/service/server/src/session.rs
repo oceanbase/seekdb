@@ -42,6 +42,7 @@ pub(crate) enum QueryError {
     RowTooLarge,
     UnknownTable,
     ActiveTransaction,
+    Output(Arc<io::Error>),
     Evaluation(scalar::Error),
     Transaction(transaction::Error),
 }
@@ -54,7 +55,13 @@ impl From<scalar::Error> for QueryError {
 
 pub(crate) enum Reply {
     Ok(u64),
-    Rows(Vec<sql_engine::SelectColumn>, Vec<Vec<Value>>),
+    Rows,
+}
+
+impl From<io::Error> for QueryError {
+    fn from(error: io::Error) -> Self {
+        Self::Output(Arc::new(error))
+    }
 }
 
 impl QueryError {
@@ -122,10 +129,13 @@ impl QueryError {
             Self::Transaction(transaction::Error::StaleSchema) => {
                 (1412, b"HY000", "Table definition has changed")
             }
-            Self::Transaction(transaction::Error::StaleWrite) => {
-                (1213, b"40001", "Concurrent update invalidated the transaction snapshot")
-            }
+            Self::Transaction(transaction::Error::StaleWrite) => (
+                1213,
+                b"40001",
+                "Concurrent update invalidated the transaction snapshot",
+            ),
             Self::Transaction(transaction::Error::Deadlock) => (1213, b"40001", "Deadlock"),
+            Self::Output(error) => return Err(io::Error::new(error.kind(), error)),
             error => {
                 return send_error(
                     stream,
@@ -172,7 +182,15 @@ impl<'a> Session<'a> {
             | u16::from(self.active.is_some()) * SERVER_STATUS_IN_TRANS
     }
 
-    pub(crate) fn query(&mut self, query: &[u8]) -> Result<Reply, QueryError> {
+    pub(crate) fn query(
+        &mut self,
+        query: &[u8],
+        mut emit: impl FnMut(
+            u16,
+            &[sql_engine::SelectColumn],
+            Vec<Vec<Value>>,
+        ) -> Result<(), QueryError>,
+    ) -> Result<Reply, QueryError> {
         let parsed = sql_engine::parse_text(
             query,
             StackBounds {
@@ -221,7 +239,7 @@ impl<'a> Session<'a> {
                     Statement::Select {
                         query,
                         explain: false,
-                    } => self.read(query),
+                    } => self.read(query, &mut emit),
                     Statement::Write(write) => self.write(write),
                     _ => Err(QueryError::Unsupported),
                 }
@@ -229,13 +247,26 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn read(&mut self, query: sql_engine::QuerySource<'_>) -> Result<Reply, QueryError> {
+    fn read(
+        &mut self,
+        query: sql_engine::QuerySource<'_>,
+        emit: &mut impl FnMut(
+            u16,
+            &[sql_engine::SelectColumn],
+            Vec<Vec<Value>>,
+        ) -> Result<(), QueryError>,
+    ) -> Result<Reply, QueryError> {
         let temporary = self.active.is_none()
             && self.autocommit
             && (self.next.isolation.is_some() || self.next.read_only.is_some());
         if self.active.is_none() && (!self.autocommit || temporary) {
             self.begin()?;
         }
+        let status = if temporary {
+            self.status() & !SERVER_STATUS_IN_TRANS
+        } else {
+            self.status()
+        };
         let result = (|| {
             let snapshot = self
                 .instance
@@ -253,41 +284,25 @@ impl<'a> Session<'a> {
                 })
             })
             .map_err(QueryError::plan)?;
-            let mut rows = Vec::new();
-            let mut bytes = 0_usize;
-            let columns =
-                plan.execute(&mut access, NonZeroUsize::new(64).unwrap(), |_, batch| {
-                    for row in &batch {
-                        bytes = bytes
-                            .saturating_add(row.len().saturating_mul(std::mem::size_of::<Value>()));
-                        for value in row {
-                            match value {
-                                Value::Text(value, _) | Value::Binary(value) => {
-                                    bytes = bytes.saturating_add(value.len());
-                                }
-                                Value::Null | Value::Signed(_) | Value::Unsigned(_) => {}
-                                _ => return Err(QueryError::Unsupported),
-                            }
-                        }
-                    }
-                    if bytes > 32 * 1024 * 1024 {
-                        return Err(QueryError::Unsupported);
-                    }
-                    rows.extend(batch);
-                    Ok(())
-                })?;
-            Ok(Reply::Rows(columns, rows))
+            // A single row can contain a large LOB. Let socket backpressure
+            // suspend the scan before the executor materializes the next row.
+            plan.execute(&mut access, NonZeroUsize::MIN, |columns, batch| {
+                emit(status, columns, batch)
+            })
         })();
-        if temporary {
+        let columns = if temporary {
             let command = if result.is_ok() {
                 TransactionCommand::Commit
             } else {
                 TransactionCommand::Rollback
             };
             let finish = self.transaction(command);
-            return result.and_then(|reply| finish.map(|()| reply));
-        }
-        result
+            result.and_then(|columns| finish.map(|()| columns))?
+        } else {
+            result?
+        };
+        emit(status, &columns, Vec::new())?;
+        Ok(Reply::Rows)
     }
 
     fn write(&mut self, write: sql_engine::WriteSource<'_>) -> Result<Reply, QueryError> {

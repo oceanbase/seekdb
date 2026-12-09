@@ -13,6 +13,7 @@ import tempfile
 import time
 
 import pymysql
+from pymysql.constants import COMMAND
 
 
 def wait_for_log(process, log, pattern):
@@ -113,6 +114,54 @@ def run_crash_with_open_transaction(binary, work):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute(select)
             assert cursor.fetchall() == ((1, b"\x01"), (2, b"\x02"))
+
+
+def run_streamed_lobs(binary, work):
+    password = secrets.token_hex(16)
+    directory = work / "streamed-results"
+    log = work / "streamed-results.log"
+    payload = b"\x00\xff" * (4 * 1024 * 1024)
+    with server(binary, directory, password, log) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("CREATE TABLE payloads(id BIGINT PRIMARY KEY, data LONGBLOB)")
+            literal = "X'" + payload.hex() + "'"
+            for number in range(1, 4):
+                cursor.execute(f"INSERT INTO payloads VALUES ({number}, {literal})")
+
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+        read = "SELECT id, data, data FROM payloads"
+        with closing(connect(port, password)) as client:
+            with client.cursor(pymysql.cursors.SSCursor) as stream:
+                stream.execute(read)
+                for number in range(1, 4):
+                    assert stream.fetchone() == (number, payload, payload)
+                assert stream.fetchone() is None
+                stream.execute("SELECT data FROM payloads WHERE id=99")
+                assert stream.fetchone() is None
+
+                stream.execute("SELECT id+9223372036854775806 FROM payloads")
+                assert stream.fetchone() == (9223372036854775807,)
+                try:
+                    stream.fetchone()
+                except pymysql.MySQLError as error:
+                    assert error.args[0] == 1105 and "Overflow" in error.args[1], error
+                else:
+                    raise AssertionError("arithmetic error did not terminate the result stream")
+                stream.execute("SELECT 1")
+                assert stream.fetchone() == (1,)
+                assert stream.fetchone() is None
+
+            with closing(connect(port, password)) as abandoned:
+                abandoned.begin()
+                with abandoned.cursor() as cursor:
+                    cursor.execute("INSERT INTO payloads VALUES (4, X'01')")
+                # Read only the field count so the client cannot drain the result on close.
+                abandoned._execute_command(COMMAND.COM_QUERY, read)
+                assert abandoned._read_packet().read_length_encoded_integer() == 3
+            with client.cursor() as cursor:
+                cursor.execute("INSERT INTO payloads VALUES (4, X'02')")
+                cursor.execute("SELECT data FROM payloads WHERE id=4")
+                assert cursor.fetchall() == ((b"\x02",),)
 
 
 def replica(binary, action, primary, standby):
@@ -367,12 +416,13 @@ def main():
         binary = options.binary.resolve(strict=True)
         run_startup_validation(binary, Path(directory))
         run_crash_with_open_transaction(binary, Path(directory))
+        run_streamed_lobs(binary, Path(directory))
         run_transaction_modes(binary, Path(directory))
         run_index_lifecycle(binary, Path(directory))
         run_unique_index(binary, Path(directory))
         run(binary, Path(directory), options.single_node)
     recovery = "single-node recovery" if options.single_node else "switchover"
-    print("Native MySQL startup validation, open-transaction crash, transaction modes, index "
+    print("Native MySQL startup validation, open-transaction crash, streamed LOBs, transaction modes, index "
           f"lifecycle, savepoints, concurrent writes, WAL recycling, {recovery}, and shutdown passed")
 
 
