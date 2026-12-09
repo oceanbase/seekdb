@@ -176,6 +176,21 @@ assigned value per changed column of a net sparse UPDATE.
 
 ## Open follow-ups
 
+### Batch standalone MemTable flushes
+
+The standalone Rust server checks the applied WAL position every second by
+default. When the position advances, maintenance tries to flush eligible
+tablets. Under sparse writes this can produce a small SSTable on each pass.
+
+TODO: Keep the periodic check and batch flushes using pending MemTable bytes,
+memory or WAL pressure, and an age limit for the oldest unflushed data. Check
+that sparse writes still make checkpoint and WAL-recycling progress.
+
+For short resident-data benchmarks, set `SET GLOBAL maintenance_interval_ms = 600000`
+on the disposable standalone instance before loading data. Allow the worker's
+previous wait interval to elapse so it picks up the new setting. Measure
+SSTable reads separately after confirming the data has been flushed.
+
 ### Independent major compaction on primary and standby
 
 Give the primary and standby separate major compaction targets and progress.
