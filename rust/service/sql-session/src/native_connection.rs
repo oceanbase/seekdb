@@ -66,7 +66,7 @@ struct PendingWrite {
     lock_timeout: Option<Duration>,
     lock_wait_deadline: Option<Instant>,
     division_by_zero_is_error: bool,
-    truncate_temporal_fraction: bool,
+    temporal_write_mode: scalar::TemporalWriteMode,
 }
 
 pub struct NativeConnection {
@@ -395,7 +395,7 @@ impl NativeConnection {
                     lock_timeout: self.variables.lock_timeout(),
                     lock_wait_deadline: None,
                     division_by_zero_is_error: self.variables.compile_settings().sql_mode.division_by_zero_is_error(),
-                    truncate_temporal_fraction: self.variables.compile_settings().sql_mode.truncate_temporal_fraction(),
+                    temporal_write_mode: self.variables.compile_settings().sql_mode.temporal_write_mode(),
                 })
             }
         }
@@ -427,7 +427,7 @@ impl NativeConnection {
         let mut evaluation = pending.statement_time.evaluation(Some(&pending.time_zone));
         evaluation.warning = Some(&warn);
         evaluation.division_by_zero_is_error = pending.division_by_zero_is_error;
-        evaluation.truncate_temporal_fraction = pending.truncate_temporal_fraction;
+        evaluation.temporal_write_mode = pending.temporal_write_mode;
         let result = sql_engine::run_retryable_statement(
             &host, &mut self.transaction, self.variables.autocommit, |statement| {
                 let control = statement.read_control(host.deadline, host.closed, host.cancelled);
@@ -459,6 +459,14 @@ impl NativeConnection {
                 self.warnings = warnings.into_inner();
                 if matches!(error, ExecutionError::Engine(-4078)) {
                     self.warnings.push(Diagnostic { level: b"Error", code: 1365, message: b"Divided by zero".to_vec() });
+                }
+                if let ExecutionError::InvalidTemporalAssignment { column, row } = error {
+                    let name = pending.plan.column_name(column).unwrap_or_default();
+                    let message = format!(
+                        "Incorrect datetime value for column '{}' at row {row}", String::from_utf8_lossy(name),
+                    ).into_bytes();
+                    self.warnings.push(Diagnostic { level: b"Error", code: 1292, message: message.clone() });
+                    return Reply { engine_error: -4219, error_message: message, ..reply(Code::Engine) }.into();
                 }
                 execution_error(error).into()
             }

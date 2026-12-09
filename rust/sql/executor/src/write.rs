@@ -59,11 +59,12 @@ pub fn execute_write<W: StatementWriter>(
     match operation {
         WriteOperation::Insert(rows) => {
             let count = rows.len() as u64;
-            for assignments in rows {
+            for (index, assignments) in rows.iter().enumerate() {
                 control.check()?;
                 let mut row = OwnedRow::nulls(W::layout(storage));
                 for assignment in assignments {
-                    let value = assignment.value.evaluate_without_row(parameters, eval)?;
+                    let value = assignment.value.evaluate_without_row(parameters, eval)
+                        .map_err(|error| assignment_error::<W>(storage, assignment.slot, index, error))?;
                     row.set(assignment.slot.0, value).map_err(Error::from)?;
                 }
                 writer.insert(storage, row.values())?;
@@ -87,11 +88,12 @@ pub fn execute_write<W: StatementWriter>(
                 .map(|assignment| W::column_id(storage, assignment.slot.0))
                 .collect::<Vec<_>>();
             let mut changed = 0;
-            for before in rows {
+            for (index, before) in rows.into_iter().enumerate() {
                 control.check()?;
                 let mut after = before.clone();
                 for assignment in assignments {
-                    let value = assignment.value.evaluate_row_with_parameters(&after, parameters, eval)?;
+                    let value = assignment.value.evaluate_row_with_parameters(&after, parameters, eval)
+                        .map_err(|error| assignment_error::<W>(storage, assignment.slot, index, error))?;
                     after.set(assignment.slot.0, value).map_err(Error::from)?;
                 }
                 let (before, after) = (before.values(), after.values());
@@ -106,6 +108,17 @@ pub fn execute_write<W: StatementWriter>(
             Ok((matched, changed))
         }
     }
+}
+
+fn assignment_error<W: StatementWriter>(
+    storage: &W::Storage, slot: scalar::InputSlot, index: usize, error: Error,
+) -> Error {
+    if matches!(error, Error::InvalidTemporal | Error::UnexpectedTimeZoneTransition)
+        && W::layout(storage).column(slot.0).is_some_and(|column| matches!(column.ty, scalar::SqlType::Temporal(_)))
+    {
+        return Error::InvalidTemporalAssignment { column: W::column_id(storage, slot.0), row: index as u64 + 1 };
+    }
+    error
 }
 
 fn read_images<'a, W: StatementWriter>(

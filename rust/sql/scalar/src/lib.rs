@@ -45,12 +45,25 @@ pub struct EvalContext<'a> {
     pub statement_timestamp: Option<i64>,
     pub warning: Option<&'a dyn Fn(Warning<'_>)>,
     pub division_by_zero_is_error: bool,
-    pub truncate_temporal_fraction: bool,
+    pub temporal_write_mode: TemporalWriteMode,
     pub control: ExecutionControl<'a>,
 }
 
 pub enum Warning<'a> {
     InvalidUtf8(&'a [u8]),
+}
+
+#[derive(Clone, Copy)]
+pub struct TemporalWriteMode {
+    pub strict: bool,
+    pub reject_zero_dates: bool,
+    pub truncate_fraction: bool,
+}
+
+impl Default for TemporalWriteMode {
+    fn default() -> Self {
+        Self { strict: true, reject_zero_dates: false, truncate_fraction: false }
+    }
 }
 
 impl<'a> EvalContext<'a> {
@@ -180,6 +193,7 @@ pub enum Error {
     InvalidRow,
     TypeMismatch,
     InvalidTemporal,
+    InvalidTemporalAssignment { column: u64, row: u64 },
     SpillMemory,
     SpillLimit,
     SpillIo(std::io::ErrorKind),
@@ -1852,24 +1866,40 @@ impl PhysicalExpr {
             },
             PhysicalExprKind::AssignSqlTemporal { input, target } => {
                 let input = operand(input)?;
-                let mode = if context.truncate_temporal_fraction {
+                let policy = context.temporal_write_mode;
+                let mode = if policy.truncate_fraction {
                     FractionalSecondsMode::Truncate
                 } else {
                     FractionalSecondsMode::Round
                 };
                 let temporal = match input.as_ref() {
                     ValueRef::Null => return Ok(Value::Null),
-                    ValueRef::Temporal(value) => value,
+                    ValueRef::Temporal(value) => Some(value),
                     ValueRef::Binary(bytes) | ValueRef::Text(bytes, _) => {
                         let full = FractionalSecondsPrecision::new(6).unwrap();
-                        canonical_datetime(bytes, full, mode).ok_or(Error::InvalidTemporal)?
+                        canonical_datetime(bytes, full, mode)
                     }
                     _ => return Err(Error::TypeMismatch),
                 };
-                temporal.assign(
-                    *target, mode, DateRepresentation::Epoch,
-                    context.temporal(), OverflowPolicy::Error,
-                )?.map(Value::Temporal).ok_or(Error::InvalidTemporal)
+                let zero = match target {
+                    TemporalType::DateTime(_) => Temporal::DateTime(None),
+                    TemporalType::Timestamp(_) => Temporal::Timestamp(None),
+                    _ => return Err(Error::TypeMismatch),
+                };
+                let converted = temporal.ok_or(row_data::Error::InvalidTemporal).and_then(|temporal| {
+                    temporal.assign(
+                        *target, mode, DateRepresentation::Epoch,
+                        context.temporal(), OverflowPolicy::Error,
+                    )?.ok_or(row_data::Error::InvalidTemporal)
+                });
+                match converted {
+                    Ok(value) if value == zero && policy.strict && policy.reject_zero_dates =>
+                        Err(Error::InvalidTemporal),
+                    Ok(value) => Ok(Value::Temporal(value)),
+                    Err(row_data::Error::InvalidTemporal | row_data::Error::UnexpectedTimeZoneTransition)
+                        if !policy.strict => Ok(Value::Temporal(zero)),
+                    Err(error) => Err(error.into()),
+                }
             }
             PhysicalExprKind::TryInteger(input) => match child(input) {
                 Err(Error::Overflow { .. } | Error::SignedOutOfRange { .. }) => Ok(Value::Null),

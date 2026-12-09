@@ -95,8 +95,12 @@ impl SqlMode {
         self.has(26) && (self.has(21) || self.has(22))
     }
 
-    pub fn truncate_temporal_fraction(self) -> bool {
-        self.has(33)
+    pub fn temporal_write_mode(self) -> scalar::TemporalWriteMode {
+        scalar::TemporalWriteMode {
+            strict: self.has(21) || self.has(22),
+            reject_zero_dates: self.has(24),
+            truncate_fraction: self.has(33),
+        }
     }
 
     pub(crate) fn parser_mode(self) -> parser::SqlMode {

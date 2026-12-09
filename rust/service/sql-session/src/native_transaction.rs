@@ -43,6 +43,7 @@ pub enum ExecutionError {
     InvalidTimeout,
     ResultTooLarge,
     WriteConflict,
+    InvalidTemporalAssignment { column: u64, row: u64 },
     StatementFailed,
     Engine(i32),
     InvalidHandle,
@@ -732,6 +733,8 @@ pub(crate) fn scalar_error(error: impl Into<scalar::Error>) -> ExecutionError {
         Error::SpillLimit => -4184,
         Error::SpillIo(_) => -4009,
         Error::InvalidTemporal | Error::UnexpectedTimeZoneTransition => -4219,
+        Error::InvalidTemporalAssignment { column, row } =>
+            return ExecutionError::InvalidTemporalAssignment { column, row },
         Error::Interrupted(reason) => return reason.into(),
         Error::TypeMismatch | Error::ProgramLimit => -4007,
         _ => -4016,
