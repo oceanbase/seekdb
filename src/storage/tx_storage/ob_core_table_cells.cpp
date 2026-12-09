@@ -272,10 +272,10 @@ public:
     return acquire_and_start(connection_id);
   }
 
-  int read_snapshot(transaction::ObTxReadSnapshot &snapshot)
+  int read_snapshot(transaction::ObTxReadSnapshot &snapshot, int64_t deadline)
   {
     prepare_tx_for_statement(*tx_);
-    return service_->get_read_snapshot(*tx_, transaction::ObTxIsolationLevel::RC, deadline_, snapshot);
+    return service_->get_read_snapshot(*tx_, transaction::ObTxIsolationLevel::RC, deadline, snapshot);
   }
 
   int create_savepoint(transaction::ObTxSEQ &savepoint)
@@ -1678,29 +1678,35 @@ EngineStatement &EngineTransaction::statement() noexcept { return *state_->state
 
 int32_t EngineTransaction::refresh_statement() noexcept
 {
+  return refresh_statement_before(0);
+}
+
+int32_t EngineTransaction::refresh_statement_before(int64_t deadline) noexcept
+{
   auto &state = *state_;
   state.statement.reset();
   state.snapshot_pin.emplace(reserve_storage_snapshot());
   state.snapshot.reset();
   state.touched_storage = false;
   auto &owner = state.owner;
-  const int ret = owner.read_snapshot(state.snapshot);
+  const int64_t effective_deadline = deadline > 0 ? std::min(deadline, owner.deadline()) : owner.deadline();
+  const int ret = owner.read_snapshot(state.snapshot, effective_deadline);
   if (ret == OB_SUCCESS) {
     const auto &version = state.snapshot.version();
     if (version.is_valid() && !version.is_min() && !version.is_max()) {
       (*state.snapshot_pin)->set_snapshot(version.get_val_for_tx());
     }
-    state.statement.emplace(owner.tx(), state.snapshot, owner.deadline(), state.touched_storage);
+    state.statement.emplace(owner.tx(), state.snapshot, effective_deadline, state.touched_storage);
   } else {
     state.snapshot_pin.reset();
   }
   return ret;
 }
 
-int32_t EngineTransaction::start_savepoint_statement() noexcept
+int32_t EngineTransaction::start_savepoint_statement(int64_t deadline) noexcept
 {
   auto &state = *state_;
-  int ret = refresh_statement();
+  int ret = refresh_statement_before(deadline);
   if (OB_SUCC(ret)) {
     ret = state.snapshot.is_valid() ? state.owner.create_savepoint(state.savepoint) : OB_ERR_UNEXPECTED;
   }

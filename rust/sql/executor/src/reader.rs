@@ -26,26 +26,35 @@ use crate::{CandidateLookup, FulltextSource, ScanBounds};
 pub enum ReadInterruption {
     Cancelled,
     TimedOut,
+    TransactionTimedOut,
 }
 
 /// Execution-local limits shared by the SQL worker and any partition workers.
 /// Storage also retains the statement deadline in its snapshot handle.
 #[derive(Clone, Copy, Default)]
 pub struct ReadControl<'a> {
-    deadline: Option<Instant>,
+    deadline: Option<(Instant, ReadInterruption)>,
     cancelled: Option<&'a AtomicBool>,
 }
 
 impl<'a> ReadControl<'a> {
     pub fn new(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
-        Self { deadline: Some(deadline), cancelled }
+        Self { deadline: Some((deadline, ReadInterruption::TimedOut)), cancelled }
+    }
+
+    pub fn transaction_deadline(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
+        Self { deadline: Some((deadline, ReadInterruption::TransactionTimedOut)), cancelled }
+    }
+
+    pub fn deadline(self) -> Option<Instant> {
+        self.deadline.map(|(deadline, _)| deadline)
     }
 
     pub(crate) fn check(self) -> Result<(), ReadInterruption> {
         if self.cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
             Err(ReadInterruption::Cancelled)
-        } else if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            Err(ReadInterruption::TimedOut)
+        } else if let Some((_, error)) = self.deadline.filter(|(deadline, _)| Instant::now() >= *deadline) {
+            Err(error)
         } else {
             Ok(())
         }

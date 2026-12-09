@@ -12,28 +12,48 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
 use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, VariableScope};
 
 use crate::{ddl, CompileSettings, DdlStatement, StatementError};
 
-/// The wall-clock timestamp captured when SQL execution enters the session.
+/// The clocks captured when a request enters the SQL service. Elapsed time
+/// uses the monotonic clock while storage uses epoch microseconds.
 #[derive(Clone, Copy)]
-pub struct StatementTime(i64);
+pub struct StatementTime {
+    received: Instant,
+    timestamp: i64,
+}
+
+#[derive(Clone, Copy)]
+pub struct StatementDeadline {
+    pub instant: Instant,
+    pub timestamp: i64,
+}
 
 impl StatementTime {
     pub fn capture() -> Self {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let micros = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        let received = Instant::now();
+        let timestamp = match SystemTime::now().duration_since(UNIX_EPOCH) {
             Ok(elapsed) => i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX),
             Err(before) => -i64::try_from(before.duration().as_micros()).unwrap_or(i64::MAX),
         };
-        Self(micros)
+        Self { received, timestamp }
+    }
+
+    pub fn deadline(self, timeout: Duration) -> StatementDeadline {
+        let micros = i64::try_from(timeout.as_micros()).unwrap_or(i64::MAX);
+        StatementDeadline {
+            instant: self.received + timeout,
+            timestamp: self.timestamp.saturating_add(micros),
+        }
     }
 
     pub fn evaluation(self, time_zone: Option<&dyn scalar::TimestampTimeZone>) -> scalar::EvalContext<'_> {
         scalar::EvalContext {
             time_zone,
-            statement_timestamp: Some(self.0),
+            statement_timestamp: Some(self.timestamp),
         }
     }
 }

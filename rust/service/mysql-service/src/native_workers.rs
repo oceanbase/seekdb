@@ -72,6 +72,7 @@ struct Job {
     kind: JobKind,
     generation: u64,
     body: Vec<u8>,
+    received: sql_session::native_client::StatementTime,
 }
 
 pub(crate) fn greet(conn: &Conn, greeting: &mut NioGreetingInfo) -> bool {
@@ -320,7 +321,7 @@ fn process(
             let action = if slot.closed.load(Ordering::Acquire) {
                 NativeCommandAction::Close
             } else if let Some(session) = sessions.get_mut(&slot.id) {
-                dispatch_native_command(&mut session.connection, &mut session.prepared_types, &handle, generation, body, stack)
+                dispatch_native_command(&mut session.connection, &mut session.prepared_types, &handle, generation, body, stack, job.received)
             } else {
                 NativeCommandAction::TransportError
             };
@@ -472,6 +473,7 @@ pub(crate) fn deliver_login(
 }
 
 fn submit(conn: &Arc<Conn>, packet: DecodedPacket, peer_eof: bool, kind: JobKind) -> bool {
+    let received = sql_session::native_client::StatementTime::capture();
     if peer_eof {
         request_close(conn);
         return true;
@@ -497,6 +499,7 @@ fn submit(conn: &Arc<Conn>, packet: DecodedPacket, peer_eof: bool, kind: JobKind
         kind,
         generation,
         body: packet.body,
+        received,
     };
     if !conn.native_queue.submit(job) {
         let handle = NioConnectionHandle {

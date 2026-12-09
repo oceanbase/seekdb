@@ -112,6 +112,7 @@ impl NativeConnection {
 
     pub fn native_execute_prepared(
         &mut self, id: u32, parameters: Vec<row_data::Value>, bounds: StackBounds,
+        statement_time: StatementTime,
         sink: &mut impl QueryResultSink,
     ) -> StatementReply {
         let Some(prepared) = self.prepared.get(&id) else {
@@ -122,7 +123,6 @@ impl NativeConnection {
         }
         self.warnings.clear();
         self.statement_insert_id = 0;
-        let statement_time = StatementTime::capture();
         let plan = match prepared.plan.is_valid(self) {
             Ok(true) => prepared.plan.compiled.clone(),
             Ok(false) => match self.compile_prepared(&prepared.source, bounds) {

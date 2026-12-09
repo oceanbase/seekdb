@@ -36,7 +36,7 @@ pub(crate) mod ffi {
         ) -> UniquePtr<EngineTransaction>;
         fn statement(self: Pin<&mut EngineTransaction>) -> Pin<&mut StatementHandle>;
         fn refresh_statement(self: Pin<&mut EngineTransaction>) -> i32;
-        fn start_savepoint_statement(self: Pin<&mut EngineTransaction>) -> i32;
+        fn start_savepoint_statement(self: Pin<&mut EngineTransaction>, deadline: i64) -> i32;
         fn finish_savepoint_statement(self: Pin<&mut EngineTransaction>, succeeded: bool) -> i32;
         fn finish(self: Pin<&mut EngineTransaction>, commit: bool) -> i32;
         fn descriptor(self: &EngineTransaction) -> *mut ObTxDesc;

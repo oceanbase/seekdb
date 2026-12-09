@@ -33,7 +33,7 @@ public:
   ~EngineTransaction();
   EngineStatement &statement() noexcept;
   int32_t refresh_statement() noexcept;
-  int32_t start_savepoint_statement() noexcept;
+  int32_t start_savepoint_statement(int64_t deadline) noexcept;
   int32_t finish_savepoint_statement(bool succeeded) noexcept;
   transaction::ObTxDesc *descriptor() const noexcept;
   int32_t finish(bool commit) noexcept;
@@ -42,6 +42,7 @@ private:
   friend std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int64_t deadline, int32_t &code) noexcept;
   friend std::unique_ptr<EngineTransaction> begin_connected_transaction(
       uint32_t connection_id, int64_t timeout_us, int32_t &code) noexcept;
+  int32_t refresh_statement_before(int64_t deadline) noexcept;
   struct State;
   explicit EngineTransaction(std::unique_ptr<State> state);
   std::unique_ptr<State> state_;

@@ -15,7 +15,7 @@
 use physical_plan::{
     write::{WriteOperation, WriteRows},
 };
-use crate::ScanBounds;
+use crate::{ReadControl, ReadInterruption, ScanBounds};
 use row_data::{OwnedRow, Row, RowLayout, Value};
 use scalar::{Error, EvalContext};
 
@@ -23,7 +23,7 @@ use scalar::{Error, EvalContext};
 pub trait StatementWriter {
     type Storage;
     type Row<'row>: Row;
-    type Error: From<Error>;
+    type Error: From<Error> + From<ReadInterruption>;
 
     fn layout(storage: &Self::Storage) -> &RowLayout;
     fn column_id(storage: &Self::Storage, slot: usize) -> u64;
@@ -52,11 +52,14 @@ pub fn execute_write<W: StatementWriter>(
     writer: &mut W,
     storage: &W::Storage,
     eval: EvalContext<'_>,
+    control: ReadControl<'_>,
 ) -> Result<(u64, u64), W::Error> {
+    control.check()?;
     match operation {
         WriteOperation::Insert(rows) => {
             let count = rows.len() as u64;
             for assignments in rows {
+                control.check()?;
                 let mut row = OwnedRow::nulls(W::layout(storage));
                 for assignment in assignments {
                     let value = assignment.value.evaluate_without_row(parameters, eval)?;
@@ -67,15 +70,16 @@ pub fn execute_write<W: StatementWriter>(
             Ok((count, count))
         }
         WriteOperation::Delete(input) => {
-            let rows = read_images(input, writer, storage, parameters, eval)?;
+            let rows = read_images(input, writer, storage, parameters, eval, control)?;
             let count = rows.len() as u64;
             for row in rows {
+                control.check()?;
                 writer.delete(storage, row.values())?;
             }
             Ok((count, count))
         }
         WriteOperation::Update { rows, assignments } => {
-            let rows = read_images(rows, writer, storage, parameters, eval)?;
+            let rows = read_images(rows, writer, storage, parameters, eval, control)?;
             let matched = rows.len() as u64;
             let columns = assignments
                 .iter()
@@ -83,6 +87,7 @@ pub fn execute_write<W: StatementWriter>(
                 .collect::<Vec<_>>();
             let mut changed = 0;
             for before in rows {
+                control.check()?;
                 let mut after = before.clone();
                 for assignment in assignments {
                     let value = assignment.value.evaluate_row_with_parameters(&after, parameters, eval)?;
@@ -108,6 +113,7 @@ fn read_images<'a, W: StatementWriter>(
     storage: &'a W::Storage,
     parameters: &[Value],
     eval: EvalContext<'_>,
+    control: ReadControl<'_>,
 ) -> Result<Vec<OwnedRow<'a>>, W::Error> {
     // Release the cursor before applying changes to its source.
     let mut rows = Vec::new();
@@ -115,6 +121,7 @@ fn read_images<'a, W: StatementWriter>(
         return Ok(rows);
     };
     writer.visit(storage, selection, |row| {
+        control.check()?;
         if scalar::matches_filter(&input.condition, &row, parameters, eval)? {
             rows.push(OwnedRow::materialize(W::layout(storage), &row).map_err(Error::from)?);
         }

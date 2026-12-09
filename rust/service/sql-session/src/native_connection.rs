@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sql_engine::{ParsedStatement, StackBounds, Statement, StatementTime, TransactionCommand};
+use sql_engine::{ParsedStatement, StackBounds, Statement, StatementDeadline, StatementTime, TransactionCommand};
 
 use crate::native_bridge::ffi::{
     NativeConnectionCode as Code, NativeConnectionResult as Reply,
@@ -58,7 +58,7 @@ impl From<Reply> for StatementReply {
 struct PendingWrite {
     plan: Arc<write::CompiledWrite>,
     parameters: Vec<row_data::Value>,
-    deadline: Instant,
+    deadline: StatementDeadline,
     statement_time: StatementTime,
 }
 
@@ -84,6 +84,7 @@ pub(crate) struct Diagnostic {
 }
 
 pub const QUERY_INTERRUPTED: i32 = -5065;
+const QUERY_TIMEOUT: i32 = -4012;
 
 /// A consumer describes the schema before opening the transaction and pulls
 /// results on the SQL worker while the statement and its snapshot are live.
@@ -160,12 +161,12 @@ impl NativeConnection {
 
     pub fn native_query(
         &mut self, sql: &[u8], timeout_us: u64, ddl_timeout_us: i64, bounds: StackBounds,
+        statement_time: StatementTime,
         out: &mut NativeTextResult,
         sink: &mut impl QueryResultSink,
         mysql_port: impl Fn() -> u16,
     ) -> StatementReply {
         self.statement_insert_id = 0;
-        let statement_time = StatementTime::capture();
         let timeout = self.variables.timeout(timeout_us);
         match sql_engine::parse_statement(sql, bounds, self.variables.compile_settings()) {
             Ok(parsed) => self.execute_sql(parsed, statement_time, timeout, ddl_timeout_us, out, sink, mysql_port),
@@ -259,19 +260,26 @@ impl NativeConnection {
         statement_time: StatementTime, timeout: Duration,
         sink: &mut impl QueryResultSink,
     ) -> StatementReply {
+        let deadline = statement_time.deadline(timeout);
+        if Instant::now() >= deadline.instant {
+            return execution_error(ExecutionError::Engine(QUERY_TIMEOUT)).into();
+        }
         match plan {
-            CompiledStatement::Transaction(command) => self.transaction_command(command, timeout).into(),
+            CompiledStatement::Transaction(command) => self.transaction_command(command, self.variables.transaction_timeout()).into(),
             CompiledStatement::Query(plan) => {
                 if !sink.describe(plan.columns()) {
                     return reply(Code::Unsupported).into();
                 }
-                let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
+                let host = SessionStatementHost {
+                    session: &self.session, transaction_timeout: self.variables.transaction_timeout(),
+                    deadline, closed: self.closed.as_deref(),
+                };
                 run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &parameters, statement_time.evaluation(None), sink).into()
             }
             CompiledStatement::Write(plan) => self.run_write(PendingWrite {
                 plan,
                 parameters,
-                deadline: Instant::now() + timeout,
+                deadline,
                 statement_time,
             }),
         }
@@ -288,14 +296,18 @@ impl NativeConnection {
         if disconnected(self.closed.as_deref()) {
             return execution_error(ExecutionError::Engine(QUERY_INTERRUPTED)).into();
         }
-        let Some(timeout) = pending.deadline.checked_duration_since(Instant::now()) else {
+        if Instant::now() >= pending.deadline.instant {
             const OB_ERR_EXCLUSIVE_LOCK_CONFLICT: i32 = -6003;
             return execution_error(ExecutionError::Engine(OB_ERR_EXCLUSIVE_LOCK_CONFLICT)).into();
+        }
+        let host = SessionStatementHost {
+            session: &self.session, transaction_timeout: self.variables.transaction_timeout(),
+            deadline: pending.deadline, closed: self.closed.as_deref(),
         };
-        let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
         let result = sql_engine::run_retryable_statement(
             &host, &mut self.transaction, self.variables.autocommit, |statement| {
-                write::execute(&pending.plan, statement, &pending.parameters, pending.statement_time.evaluation(None))
+                let control = statement.read_control(host.deadline, host.closed);
+                write::execute(&pending.plan, statement, &pending.parameters, pending.statement_time.evaluation(None), control)
             },
         );
         match result {
@@ -381,10 +393,11 @@ fn run_select(
     sink: &mut impl QueryResultSink,
 ) -> Reply {
     let in_transaction = transaction.is_some() || !autocommit;
-    let deadline = std::time::Instant::now() + host.timeout;
+    let mut deadline = host.deadline.instant;
     let mut started = false;
     let result = sql_engine::run_statement(host, transaction, autocommit, |statement| {
-        let control = statement.read_control(host.closed);
+        let control = statement.read_control(host.deadline, host.closed);
+        deadline = control.deadline().unwrap_or(deadline);
         let reader = ReadStatement::new(statement);
         plan.execute(parameters, &reader, control, eval, |batches| {
             started = sink.consume(batches, in_transaction, autocommit, deadline)?;

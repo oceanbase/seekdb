@@ -29,6 +29,7 @@ pub const MYSQL_COMPATIBILITY_VERSION: &[u8] = b"5.7.25";
 pub(crate) struct SessionVariables {
     pub(crate) autocommit: bool,
     query_timeout_us: i64,
+    transaction_timeout_us: i64,
     compile: CompileSettings,
 }
 
@@ -51,6 +52,7 @@ impl SessionDefaults {
 pub struct SessionOverrides {
     autocommit: Option<i64>,
     query_timeout: Option<i64>,
+    transaction_timeout: Option<i64>,
 }
 
 impl SessionOverrides {
@@ -64,6 +66,7 @@ impl SessionOverrides {
         let slot = match variable {
             Variable::Autocommit => &mut self.autocommit,
             Variable::QueryTimeout => &mut self.query_timeout,
+            Variable::TransactionTimeout => &mut self.transaction_timeout,
         };
         *slot = Some(value);
         Ok(true)
@@ -76,6 +79,7 @@ impl SessionOverrides {
             for (variable, name, override_value) in [
                 (Variable::Autocommit, &b"autocommit"[..], self.autocommit),
                 (Variable::QueryTimeout, &b"ob_query_timeout"[..], self.query_timeout),
+                (Variable::TransactionTimeout, &b"ob_trx_timeout"[..], self.transaction_timeout),
             ] {
                 let value = match override_value {
                     Some(value) => value,
@@ -102,6 +106,7 @@ impl Default for SessionVariables {
         Self {
             autocommit: true,
             query_timeout_us: 10_000_000,
+            transaction_timeout_us: 86_400_000_000,
             compile: CompileSettings::default(),
         }
     }
@@ -111,6 +116,7 @@ impl Default for SessionVariables {
 enum Variable {
     Autocommit,
     QueryTimeout,
+    TransactionTimeout,
 }
 
 impl Variable {
@@ -119,6 +125,8 @@ impl Variable {
             Ok(Self::Autocommit)
         } else if name.eq_ignore_ascii_case(b"ob_query_timeout") {
             Ok(Self::QueryTimeout)
+        } else if name.eq_ignore_ascii_case(b"ob_trx_timeout") {
+            Ok(Self::TransactionTimeout)
         } else {
             Err(VariableError::Unknown)
         }
@@ -128,6 +136,7 @@ impl Variable {
         match self {
             Self::Autocommit => i64::from(session.autocommit),
             Self::QueryTimeout => session.query_timeout_us,
+            Self::TransactionTimeout => session.transaction_timeout_us,
         }
     }
 
@@ -160,7 +169,7 @@ impl Variable {
     fn check_value(self, integer: i64) -> Result<i64, VariableError> {
         match self {
             Self::Autocommit if matches!(integer, 0 | 1) => Ok(integer),
-            Self::QueryTimeout if integer > 0 => Ok(integer),
+            Self::QueryTimeout | Self::TransactionTimeout if integer > 0 => Ok(integer),
             _ => Err(VariableError::Invalid),
         }
     }
@@ -169,6 +178,7 @@ impl Variable {
         match self {
             Self::Autocommit => variables.autocommit = value != 0,
             Self::QueryTimeout => variables.query_timeout_us = value,
+            Self::TransactionTimeout => variables.transaction_timeout_us = value,
         }
     }
 }
@@ -195,6 +205,10 @@ impl SessionVariables {
             None => sql_types::TextCollation::Utf8mb4GeneralCi,
         };
         Ok(())
+    }
+
+    pub(crate) fn transaction_timeout(self) -> Duration {
+        Duration::from_micros(self.transaction_timeout_us as u64)
     }
 
     pub(crate) fn timeout(self, transport_limit_us: u64) -> Duration {

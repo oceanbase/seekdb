@@ -107,8 +107,13 @@ impl WriteTransaction {
     }
 
     pub fn savepoint_statement(&mut self) -> Result<SavepointStatement<'_>> {
+        self.savepoint_statement_before(0)
+    }
+
+    /// A positive deadline also bounds the snapshot and storage calls of this statement.
+    pub fn savepoint_statement_before(&mut self, deadline: i64) -> Result<SavepointStatement<'_>> {
         self.check_usable()?;
-        checked(self.engine.pin_mut().start_savepoint_statement())?;
+        checked(self.engine.pin_mut().start_savepoint_statement(deadline))?;
         Ok(SavepointStatement {
             transaction: self,
             closed: false,

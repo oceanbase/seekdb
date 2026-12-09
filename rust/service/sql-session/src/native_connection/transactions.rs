@@ -14,7 +14,7 @@
 
 use super::{execution_error, finish, reply, ActiveTransaction, Code, ExecutionError, NativeConnection, Reply};
 use crate::{native_catalog::Session, native_transaction::Statement};
-use sql_engine::TransactionCommand;
+use sql_engine::{StatementDeadline, TransactionCommand};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -51,7 +51,8 @@ impl NativeConnection {
 
 pub(super) struct SessionStatementHost<'a> {
     pub session: &'a Session,
-    pub timeout: Duration,
+    pub transaction_timeout: Duration,
+    pub deadline: StatementDeadline,
     pub closed: Option<&'a AtomicBool>,
 }
 
@@ -61,13 +62,19 @@ impl<'session> sql_engine::StatementHost for SessionStatementHost<'session> {
     type Error = ExecutionError;
 
     fn begin(&self) -> Result<Self::Transaction, Self::Error> {
-        ActiveTransaction::begin(self.session, self.timeout)
+        ActiveTransaction::begin(self.session, self.transaction_timeout)
     }
 
     fn begin_statement<'txn>(&self, transaction: &'txn mut Self::Transaction)
         -> Result<Self::Statement<'txn>, Self::Error>
     {
-        transaction.statement(self.session)
+        if super::disconnected(self.closed) {
+            return Err(ExecutionError::Engine(super::QUERY_INTERRUPTED));
+        }
+        if std::time::Instant::now() >= self.deadline.instant {
+            return Err(ExecutionError::Engine(super::QUERY_TIMEOUT));
+        }
+        transaction.statement_before(self.session, self.deadline.timestamp)
     }
 
     fn finish_statement(&self, statement: Self::Statement<'_>, succeeded: bool)

@@ -165,7 +165,13 @@ impl ActiveTransaction {
     pub(crate) fn statement<'txn, 'session>(
         &'txn mut self, session: &'session Session,
     ) -> Result<Statement<'txn, 'session>, ExecutionError> {
-        let inner = self.inner.savepoint_statement().map_err(transaction_error)?;
+        self.statement_before(session, 0)
+    }
+
+    pub(crate) fn statement_before<'txn, 'session>(
+        &'txn mut self, session: &'session Session, deadline: i64,
+    ) -> Result<Statement<'txn, 'session>, ExecutionError> {
+        let inner = self.inner.savepoint_statement_before(deadline).map_err(transaction_error)?;
         Ok(Statement { inner, session, failed: false })
     }
 

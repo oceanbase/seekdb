@@ -23,7 +23,7 @@ use sql_session::native_client::{
     NativeColumnType, NativeConnection, NativeConnectionCode as Code,
     NativeConnectionResult as Reply, NativePointColumn,
     NativeTextColumn, NativeTextResult, NativeTextRow,
-    QueryBatches, QueryResultSink, SelectColumn, StackBounds, QUERY_INTERRUPTED,
+    QueryBatches, QueryResultSink, SelectColumn, StackBounds, StatementTime, QUERY_INTERRUPTED,
 };
 
 use sql_session::native_transaction::ExecutionError;
@@ -172,6 +172,7 @@ pub(crate) fn dispatch_native_command(
     generation: u64,
     body: Option<&[u8]>,
     stack: &NativeStackBounds,
+    received: StatementTime,
 ) -> NativeCommandAction {
     let initial_sequence = {
         let mut guard = handle.conn.mu.lock().unwrap();
@@ -192,7 +193,7 @@ pub(crate) fn dispatch_native_command(
         status: 0,
     };
     let action = match body {
-        Some(body) => dispatch(connection, prepared_types, body, stack, &mut writer),
+        Some(body) => dispatch(connection, prepared_types, body, stack, received, &mut writer),
         None => {
             let reply = connection.resume_write();
             check_statement_reply(reply)
@@ -216,6 +217,7 @@ fn dispatch(
     prepared_types: &mut PreparedTypes,
     body: &[u8],
     stack: &NativeStackBounds,
+    received: StatementTime,
     writer: &mut PacketWriter<'_>,
 ) -> Result<NativeCommandAction, CommandError> {
     let command =
@@ -254,6 +256,7 @@ fn dispatch(
                 60_000_000,
                 config::config::rpc_timeout(),
                 StackBounds { low: stack.low, high: stack.high },
+                received,
                 &mut rows,
                 &mut stream,
                 listener_port,
@@ -300,7 +303,7 @@ fn dispatch(
                 .ok_or_else(|| sql_error(Code::MalformedExecute))?;
             let statement = command.scalar0 as u32;
             execute_prepared(
-                connection, prepared_types, writer, statement, tail, StackBounds { low: stack.low, high: stack.high },
+                connection, prepared_types, writer, statement, tail, StackBounds { low: stack.low, high: stack.high }, received,
             )?;
         }
         _ => return Err(sql_error(Code::Unsupported)),
@@ -315,6 +318,7 @@ fn execute_prepared(
     statement: u32,
     tail: &[u8],
     bounds: StackBounds,
+    received: StatementTime,
 ) -> Result<(), CommandError> {
     use row_data::Value;
     let count = connection.prepared_parameter_count(statement)
@@ -354,7 +358,7 @@ fn execute_prepared(
     }).collect::<Result<Vec<_>, _>>()?;
 
     let mut stream = QueryStream::new(writer, RowProtocol::Binary);
-    let reply = connection.native_execute_prepared(statement, parameters, bounds, &mut stream);
+    let reply = connection.native_execute_prepared(statement, parameters, bounds, received, &mut stream);
     if let Some(error) = stream.error {
         return Err(error);
     }
