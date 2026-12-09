@@ -236,6 +236,8 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
         Ok(())
     }).unwrap();
     assert_eq!(plan.columns()[0].name, b"n");
+    assert_eq!(plan.columns()[0].database, b"test");
+    assert_eq!(plan.columns()[0].original_table, b"sample");
     assert_eq!(values, [vec![Value::Signed(8)]]);
 }
 

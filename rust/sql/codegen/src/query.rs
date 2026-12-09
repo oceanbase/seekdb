@@ -15,7 +15,7 @@
 //! Lower a logical query block against the statement's authorized storage handles.
 
 use bound_statement::{AnnOrder, BoundTable, FulltextMatch, RelationId};
-use catalog_metadata::{name_matches, AnnIndex, FulltextIndex};
+use catalog_metadata::{AnnIndex, FulltextIndex, name_matches};
 use logical_plan::{LogicalPlan, Unsupported};
 use physical_plan::{
     IndexNestedLoopJoin, IndexProbe, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
@@ -33,6 +33,20 @@ pub struct ColumnOrigin {
     pub primary_key: Option<u64>,
 }
 
+pub enum ColumnOrigins {
+    SingleTable(ColumnOrigin),
+    Relations(Vec<ColumnOrigin>),
+}
+
+impl ColumnOrigins {
+    pub fn get(&self, relation: Option<RelationId>) -> Option<&ColumnOrigin> {
+        match self {
+            Self::SingleTable(origin) => Some(origin),
+            Self::Relations(origins) => relation.and_then(|RelationId(id)| origins.get(id)),
+        }
+    }
+}
+
 pub struct ScanTable<T> {
     pub handle: T,
     pub slots: Vec<u64>,
@@ -47,7 +61,10 @@ pub trait PlanCatalog {
     type Index;
     type Error: From<Unsupported> + From<LoweringError>;
 
-    fn take_table(&mut self, source: &BoundTable<'_>) -> Result<ScanTable<Self::Table>, Self::Error>;
+    fn take_table(
+        &mut self,
+        source: &BoundTable<'_>,
+    ) -> Result<ScanTable<Self::Table>, Self::Error>;
     fn require_base(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
     fn fulltext(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
     fn index<V>(
@@ -63,12 +80,16 @@ pub fn generate<'sql, C: PlanCatalog>(
     mut node: LogicalPlan<'sql>,
     catalog: &mut C,
     parallel: bool,
-) -> Result<(LoweredQuery<'sql, C::Table, C::Index>, Vec<ColumnOrigin>), C::Error> {
+) -> Result<(LoweredQuery<'sql, C::Table, C::Index>, ColumnOrigins), C::Error> {
     let mut spec = ProjectionSpec::default();
     let mut count = u64::MAX;
     let mut ann = None;
     // Fuse the block's projection with hidden ordering, grouping and window inputs.
-    if let LogicalPlan::Limit { input, count: limit } = node {
+    if let LogicalPlan::Limit {
+        input,
+        count: limit,
+    } = node
+    {
         count = limit;
         node = *input;
     }
@@ -87,7 +108,11 @@ pub fn generate<'sql, C: PlanCatalog>(
         node = *input;
     }
     match node {
-        LogicalPlan::Aggregate { input, keys, columns } => {
+        LogicalPlan::Aggregate {
+            input,
+            keys,
+            columns,
+        } => {
             spec.group_keys = keys;
             spec.projection = columns;
             node = *input;
@@ -108,7 +133,9 @@ pub fn generate<'sql, C: PlanCatalog>(
     match node {
         LogicalPlan::Scan { relation, table } => {
             let mut input = catalog.take_table(&table)?;
-            let access = scan(&mut spec, ann, relation, &table, &mut input, catalog, parallel)?;
+            let access = scan(
+                &mut spec, ann, relation, &table, &mut input, catalog, parallel,
+            )?;
             let lookup_column;
             let ids = match &access {
                 AccessStrategy::Ann { output, .. } | AccessStrategy::Fulltext { output, .. } => {
@@ -124,7 +151,7 @@ pub fn generate<'sql, C: PlanCatalog>(
             };
             Ok((
                 lower::project_query(spec, lowering, root, count)?,
-                vec![input.origin],
+                ColumnOrigins::SingleTable(input.origin),
             ))
         }
         LogicalPlan::Join {
@@ -154,7 +181,12 @@ pub fn generate<'sql, C: PlanCatalog>(
             catalog.require_base(&inner.handle)?;
             let (outer_key, key) = access::join_keys(&conditions)?;
             let (index, ()) = catalog
-                .index(&inner.handle, primary, |_| true, |id| (id == key).then_some(()))?
+                .index(
+                    &inner.handle,
+                    primary,
+                    |_| true,
+                    |id| (id == key).then_some(()),
+                )?
                 .ok_or(Unsupported)?;
             let column = outer_key.catalog_id().ok_or(Unsupported)?.0;
             let outer_slot = InputSlot(
@@ -179,15 +211,23 @@ pub fn generate<'sql, C: PlanCatalog>(
             predicates.append(&mut spec.filter);
             spec.filter = predicates;
             Ok((
-                lower::project_query(spec, Lowering::join(&outer.slots, &inner.slots), root, count)?,
-                vec![outer.origin, inner.origin],
+                lower::project_query(
+                    spec,
+                    Lowering::join(&outer.slots, &inner.slots),
+                    root,
+                    count,
+                )?,
+                ColumnOrigins::Relations(vec![outer.origin, inner.origin]),
             ))
         }
         LogicalPlan::OneRow => Ok((
             lower::project_query(spec, Lowering::new(&[]), PhysicalNode::OneRow, count)?,
-            vec![],
+            ColumnOrigins::Relations(vec![]),
         )),
-        LogicalPlan::Values { cells } => Ok((lower::generate_set_values(spec, cells, count)?, vec![])),
+        LogicalPlan::Values { cells } => Ok((
+            lower::generate_set_values(spec, cells, count)?,
+            ColumnOrigins::Relations(vec![]),
+        )),
         LogicalPlan::Inline { input, alias, name } => {
             let (child, _) = generate(*input, catalog, false)?;
             let mut plan = lower::project_query(
@@ -199,18 +239,18 @@ pub fn generate<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(child.parameter_types);
             Ok((
                 plan,
-                vec![ColumnOrigin {
+                ColumnOrigins::Relations(vec![ColumnOrigin {
                     alias,
                     table: name,
                     ..Default::default()
-                }],
+                }]),
             ))
         }
         LogicalPlan::ScalarSubquery { input } => {
             let (child, _) = generate(*input, catalog, false)?;
             Ok((
                 lower::generate_scalar_subquery(spec.projection, count, child)?,
-                vec![],
+                ColumnOrigins::Relations(vec![]),
             ))
         }
         _ => Err(Unsupported.into()),
@@ -288,7 +328,9 @@ fn scan<C: PlanCatalog>(
         })?
         .ok_or(Unsupported)?
         {
-            AccessStrategy::Base(PrimaryKeySelection::Full) if parallel => AccessStrategy::ParallelScan,
+            AccessStrategy::Base(PrimaryKeySelection::Full) if parallel => {
+                AccessStrategy::ParallelScan
+            }
             other => other,
         },
     )

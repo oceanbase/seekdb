@@ -15,9 +15,9 @@
 use catalog_metadata::Table;
 use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
-use bound_statement::{BoundColumnRef, BoundExpr, BoundTable, CatalogColumnId, RelationId};
+use bound_statement::{BoundColumnRef, BoundExpr, BoundTable, CatalogColumnId};
 use catalog_metadata::{AnnIndex, FulltextIndex};
-use codegen::{ColumnOrigin, PlanCatalog, ScanTable};
+use codegen::{ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use physical_plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use row_data::{ColumnDesc, Value};
 use sql_types::SqlType;
@@ -226,7 +226,7 @@ pub fn prepare_select<C: ReadCatalog>(
     let mut storage = StorageCatalog { catalog: &mut catalog, tables };
     let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
     if !storage.tables.is_empty() { return Err(StatementError::Unsupported); }
-    let mut plan = make_plan(physical, |relation| relation.and_then(|RelationId(id)| origins.get(id)))?;
+    let mut plan = make_plan(physical, origins)?;
     plan.timeout_hint_us = timeout_hint_us;
     Ok(plan)
 }
@@ -269,14 +269,14 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     }
 }
 
-fn make_plan<'a, T, I, E>(
+fn make_plan<T, I, E>(
     codegen::LoweredQuery { plan, parameter_types, output_columns }: codegen::LoweredQuery<'_, T, I>,
-    origin: impl Fn(Option<RelationId>) -> Option<&'a ColumnOrigin>,
+    origins: ColumnOrigins,
 ) -> Result<CompiledQuery<T, I>, StatementError<E>> {
     let columns = output_columns.into_iter().enumerate().map(|(slot, item)| {
         let descriptor = plan.output.column(slot).ok_or(StatementError::<E>::Unsupported)?;
         let ColumnOrigin { database, alias, table, primary_key } =
-            origin(item.source_relation()).cloned().unwrap_or_default();
+            origins.get(item.source_relation()).cloned().unwrap_or_default();
         let catalog_id = match item.expression {
             BoundExpr::Column(BoundColumnRef::Column(column)) => column.catalog_id(),
             _ => None,

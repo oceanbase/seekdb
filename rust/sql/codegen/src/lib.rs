@@ -19,7 +19,7 @@ mod lower;
 mod query;
 
 pub use lower::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
-pub use query::{generate, ColumnOrigin, PlanCatalog, ScanTable};
+pub use query::{generate, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 pub use logical_plan::Unsupported;
 
 use bound_statement::BoundWrite;
