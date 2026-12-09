@@ -66,12 +66,16 @@ fulltext-analysis:
 # Runtime (rust/runtime)
 config: kv
 local: dev/file-io kv
+path-utils:
 
 # Services (rust/service)
 mysql-wire:
 server: catalog-metadata engine-runtime executor fulltext mysql-wire physical-plan row-data scalar sql-engine sql-types tablet-storage transaction
 
 # Libraries (rust/libraries)
+number-parser:
+vector-kernels:
+compression:
 json:
 
 # Build tooling (bazel/prost-codegen)

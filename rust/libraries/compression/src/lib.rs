@@ -14,6 +14,5 @@
 
 //! Compression and checksum primitives.
 
-mod bridge;
 pub mod zlib;
 pub mod zstd;

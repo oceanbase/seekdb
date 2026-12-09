@@ -44,7 +44,6 @@ MODULES = {
         "headers": ["include/reservation_log.h"],
     },
     "logger": {"package": "//rust/runtime/logger", "bridge": "src/bridge.rs"},
-    "number-parser": {"package": "//rust/libraries/number-parser", "bridge": "src/bridge.rs"},
     "sql-nio": {
         "package": "//rust/service/mysql-service",
         "bridge": "src/bridge.rs",
@@ -53,7 +52,6 @@ MODULES = {
     },
     "regex-engine": {"package": "//rust/libraries/regex-engine", "bridge": "src/bridge.rs"},
     "xml-parser": {"package": "//rust/libraries/xml-parser", "bridge": "src/bridge.rs", "headers": ["include/callbacks.h"]},
-    "compression": {"package": "//rust/libraries/compression", "bridge": "src/bridge.rs"},
     "crypto": {
         "package": "//rust/libraries/crypto",
         "bridge": "src/bridge.rs",
@@ -91,14 +89,12 @@ MODULES = {
     },
     "uuid-generator": {"package": "//rust/libraries/uuid-generator", "bridge": "src/bridge.rs"},
     "math": {"package": "//rust/libraries/math", "bridge": "src/bridge.rs"},
-    "vector-kernels": {"package": "//rust/libraries/vector-kernels", "bridge": "src/bridge.rs"},
     "vector-engine": {
         "package": "//rust/retrieval/vector-engine",
         "bridge": "src/bridge.rs",
         "headers": ["include/vsag_backend.h"],
         "deps": ["//rust/retrieval/vector-engine:vsag_backend_headers"],
     },
-    "path-utils": {"package": "//rust/runtime/path-utils", "bridge": "src/bridge.rs"},
     "in-process": {
         "package": "//rust/service/in-process",
         "bridge": "src/bridge.rs",

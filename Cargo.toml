@@ -1,7 +1,7 @@
 # Cargo workspace for the SeekDB server and its Rust crates.
 [workspace]
 resolver = "2"
-members = ["rust/service/server", "rust/runtime/local", "rust/runtime/config", "rust/storage/storage-io", "rust/storage/tmp-file", "rust/retrieval/fulltext-analysis", "rust/storage/engine-runtime", "rust/sql/pl-runtime", "rust/sql/scalar", "rust/shared/sql-decimal", "rust/shared/sql-types", "bazel/prost-codegen"]
+members = ["rust/service/server", "rust/libraries/number-parser", "rust/libraries/vector-kernels", "rust/libraries/compression", "rust/runtime/path-utils", "rust/runtime/local", "rust/runtime/config", "rust/storage/storage-io", "rust/storage/tmp-file", "rust/retrieval/fulltext-analysis", "rust/storage/engine-runtime", "rust/sql/pl-runtime", "rust/sql/scalar", "rust/shared/sql-decimal", "rust/shared/sql-types", "bazel/prost-codegen"]
 default-members = ["rust/service/server"]
 
 [workspace.dependencies]
