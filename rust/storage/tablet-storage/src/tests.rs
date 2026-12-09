@@ -200,11 +200,11 @@ fn publishes_real_frozen_rows_and_reopens_the_installed_root() {
     let mut recovery = Recovery::open(wal.clone(), Some(checkpoint.bytes())).unwrap();
     let incomplete = TabletStore::open(directory.join("incomplete")).unwrap();
     incomplete.register(tablet).unwrap();
+    let required = recovery.required_physical_tablets();
+    let incomplete_coverage = incomplete.physical_coverage(&required).unwrap();
     assert!(matches!(
-        incomplete.validate_recovery(&mut recovery),
-        Err(Error::Transaction(
-            transaction::Error::PhysicalMergeRequired
-        ))
+        recovery.validate_physical_coverage(&incomplete_coverage),
+        Err(transaction::Error::PhysicalMergeRequired)
     ));
     let copied_store = TabletStore::open(directory.join("restored-physical")).unwrap();
     let mut image = Vec::new();
@@ -213,7 +213,8 @@ fn publishes_real_frozen_rows_and_reopens_the_installed_root() {
         Err(Error::Transfer(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof));
     assert!(matches!(copied_store.pin(tablet), Err(Error::UnregisteredTablet(_))));
     copied_store.read_image(tablet, image.as_slice()).unwrap();
-    copied_store.validate_recovery(&mut recovery).unwrap();
+    let coverage = copied_store.physical_coverage(&required).unwrap();
+    recovery.validate_physical_coverage(&coverage).unwrap();
     let start = transaction::Checkpoint::inspect_position(checkpoint.bytes()).unwrap();
     let progress = wal.progress().unwrap();
     let mut cursor = wal.cursor(start.curr_lsn, false);
@@ -1116,7 +1117,10 @@ fn check_backfill_wal(directory: &Path) {
     clipped.read_image(tablet, image.as_slice()).unwrap();
     assert_eq!(clipped.pin(tablet).unwrap().coverage().unwrap().through, start.prev_scn);
     let mut recovery = Recovery::open(wal.clone(), Some(checkpoint.bytes())).unwrap();
-    standby.validate_recovery(&mut recovery).unwrap();
+    let coverage = standby
+        .physical_coverage(&recovery.required_physical_tablets())
+        .unwrap();
+    recovery.validate_physical_coverage(&coverage).unwrap();
     let progress = wal.progress().unwrap();
     let mut cursor = wal.cursor(start.curr_lsn, false);
     let mut applied = 0;

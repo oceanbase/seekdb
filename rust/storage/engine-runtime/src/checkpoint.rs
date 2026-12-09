@@ -68,7 +68,9 @@ impl CheckpointStore {
         let mut selected = self.pin_selection()?;
         let base = stream.applied_segment_boundary().map_err(Error::Wal)?;
         let image = engine.checkpoint().map_err(Error::Transaction)?;
-        tablets.prepare_checkpoint(&image).map_err(Error::Tablet)?;
+        tablets
+            .prepare_checkpoint(image.replay_lsn(), image.required_publications())
+            .map_err(Error::Tablet)?;
 
         let pending = directory.join("transaction.checkpoint.pending");
         let mut file = OpenOptions::new()

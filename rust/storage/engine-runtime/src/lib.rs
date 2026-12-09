@@ -226,9 +226,12 @@ fn validate_tablet_wal(tablets: &TabletStore, stream: &Stream) -> Result<(), Err
 
 fn replay(tablets: &TabletStore, stream: &Stream, image: Option<&[u8]>) -> Result<Recovery, Error> {
     let mut recovery = Recovery::open(stream.clone(), image).map_err(Error::Transaction)?;
-    tablets
-        .validate_recovery(&mut recovery)
+    let coverage = tablets
+        .physical_coverage(&recovery.required_physical_tablets())
         .map_err(Error::Tablet)?;
+    recovery
+        .validate_physical_coverage(&coverage)
+        .map_err(|error| Error::Tablet(tablet_storage::Error::Transaction(error)))?;
     recovery.enable_history_retention();
     let start = recovery.checkpoint_lsn();
     let tail = stream.progress().map_err(Error::Wal)?;

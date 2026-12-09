@@ -765,25 +765,25 @@ impl TabletStore {
         Ok(())
     }
 
-    /// Validate all required roots from one durable view before recovery admits reads.
-    pub fn validate_recovery(&self, recovery: &mut transaction::Recovery) -> Result<(), Error> {
+    /// Read the published coverage for the requested tablets from one durable view.
+    pub fn physical_coverage(&self, tablets: &[TabletId]) -> Result<Vec<TabletPublication>, Error> {
         let snapshot = self.store.snapshot()?;
         let mut installed = Vec::new();
-        for tablet in recovery.required_physical_tablets() {
-            if let Some(root) = snapshot.get(&prefix(0, tablet))? {
-                installed.extend(TabletRoot::decode(tablet, &root)?.coverage);
-            }
+        for &tablet in tablets {
+            installed.extend(Self::root_coverage(&snapshot, tablet)?);
         }
-        recovery
-            .validate_physical_coverage(&installed)
-            .map_err(Error::Transaction)
+        Ok(installed)
     }
 
     /// Make the checkpoint recoverable through every selectable tablet root.
     /// The caller serializes this with checkpoint selection and tablet deletion.
-    pub fn prepare_checkpoint(&self, checkpoint: &transaction::Checkpoint) -> Result<(), Error> {
+    pub fn prepare_checkpoint(
+        &self,
+        replay_lsn: u64,
+        required: &[TabletPublication],
+    ) -> Result<(), Error> {
         let selected = self.store.snapshot()?;
-        Self::check_checkpoint_coverage(&selected, checkpoint)?;
+        Self::check_checkpoint_coverage(&selected, required)?;
         let generation = selected.generation();
         drop(selected);
 
@@ -792,34 +792,41 @@ impl TabletStore {
         // Rotate the fallback past every tablet effect visible at capture.
         const CHECKPOINT_FENCE_KEY: &[u8] = &[11];
         let mut write = self.store.begin()?;
-        write.put(CHECKPOINT_FENCE_KEY, &checkpoint.replay_lsn().to_be_bytes())?;
+        write.put(CHECKPOINT_FENCE_KEY, &replay_lsn.to_be_bytes())?;
         write.commit()?;
 
         let (current, fallback) = self.store.recovery_snapshots()?;
         let fallback = fallback
             .filter(|snapshot| snapshot.generation() >= generation)
             .ok_or(Error::Corrupt)?;
-        Self::check_checkpoint_coverage(&current, checkpoint)?;
-        Self::check_checkpoint_coverage(&fallback, checkpoint)?;
+        Self::check_checkpoint_coverage(&current, required)?;
+        Self::check_checkpoint_coverage(&fallback, required)?;
         self.tables.reclaim_superseded()?;
         Ok(())
     }
 
     fn check_checkpoint_coverage(
         snapshot: &kv::Snapshot,
-        checkpoint: &transaction::Checkpoint,
+        required: &[TabletPublication],
     ) -> Result<(), Error> {
-        for &required in checkpoint.required_publications() {
-            let installed = snapshot
-                .get(&prefix(0, required.tablet))?
-                .map(|root| TabletRoot::decode(required.tablet, &root))
-                .transpose()?
-                .and_then(|root| root.coverage);
-            if !installed.is_some_and(|installed| installed.covers(required)) {
+        for &coverage in required {
+            let installed = Self::root_coverage(snapshot, coverage.tablet)?;
+            if !installed.is_some_and(|proof| proof.covers(coverage)) {
                 return Err(Error::Transaction(transaction::Error::PhysicalMergeRequired));
             }
         }
         Ok(())
+    }
+
+    fn root_coverage(
+        snapshot: &kv::Snapshot,
+        tablet: TabletId,
+    ) -> Result<Option<TabletPublication>, Error> {
+        Ok(snapshot
+            .get(&prefix(0, tablet))?
+            .map(|root| TabletRoot::decode(tablet, &root))
+            .transpose()?
+            .and_then(|root| root.coverage))
     }
 
     pub fn pin(&self, tablet: TabletId) -> Result<PhysicalTablet, Error> {
