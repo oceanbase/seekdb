@@ -519,6 +519,7 @@ fn signed_value_fits(data_type: NativeColumnType, value: i64) -> bool {
 pub(crate) fn backfill_native_index(
     statement: &mut SavepointStatement<'_>, definition: &NativeCreateTable,
     catalog_version: i64, id: u64, tablet: u64, version: i64,
+    check_control: impl Fn() -> table_access::Result<()>,
 ) -> table_access::Result<()> {
     let check = |code| if code == 0 { Ok(()) } else { Err(table_access::Error::Engine(code)) };
     let layout = &definition.index_base_layout;
@@ -529,10 +530,12 @@ pub(crate) fn backfill_native_index(
         catalog_version, table_version: definition.index_base_version,
         scan: Scan::All,
     };
+    check_control()?;
     let mut code = 0;
     let mut cursor = storage::open_scan(statement, &scan, layout, &mut code);
     check(code)?;
     loop {
+        check_control()?;
         let mut found = false;
         check(cursor.pin_mut().advance(&mut found))?;
         if !found {

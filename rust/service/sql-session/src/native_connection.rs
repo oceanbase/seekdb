@@ -127,7 +127,7 @@ impl Diagnostics {
 }
 
 pub const QUERY_INTERRUPTED: i32 = -5065;
-const QUERY_TIMEOUT: i32 = -4012;
+pub(crate) const QUERY_TIMEOUT: i32 = -4012;
 const LOCK_WAIT_TIMEOUT: i32 = -6003;
 
 /// A consumer describes the schema before opening the transaction and pulls
@@ -291,6 +291,14 @@ impl NativeConnection {
                 explain::explain(&plan, format, out).map_or_else(statement_error, |_| reply(Code::Ok)).into()
             }
             Statement::Ddl { mut command, source } => {
+                let control = ddl::PublicationControl {
+                    deadline: statement_time.deadline(Duration::from_micros(ddl_timeout_us.max(0) as u64)),
+                    closed: self.closed.as_deref(),
+                    cancelled: self.cancelled.as_deref(),
+                };
+                if let Err(error) = control.check() {
+                    return execution_error(ExecutionError::Engine(error.code())).into();
+                }
                 let engines = match &mut command {
                     sql_engine::DdlStatement::CreateTable(table) => std::mem::take(&mut table.ignored_engines),
                     _ => Vec::new(),
@@ -299,6 +307,9 @@ impl NativeConnection {
                     Ok(request) => request,
                     Err(error) => return statement_error(error).into(),
                 };
+                if let Err(error) = control.check() {
+                    return execution_error(ExecutionError::Engine(error.code())).into();
+                }
                 if let Some(transaction) = self.transaction.take() {
                     if let Err(error) = commit_open_connection(transaction, self.closed.as_deref()) {
                         return execution_error(error).into();
@@ -306,7 +317,7 @@ impl NativeConnection {
                 }
                 if let Some(request) = request {
                     let mut warnings = Vec::new();
-                    let code = request.execute(&self.session, ddl_timeout_us, self.closed.as_deref(), &mut warnings);
+                    let code = request.execute(&self.session, control, &mut warnings);
                     for warning in warnings {
                         self.warnings.push(warning);
                     }

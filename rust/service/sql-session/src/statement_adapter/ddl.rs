@@ -15,9 +15,9 @@
 //! Bind native table definitions before passing a physical schema to the catalog.
 
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use sql_engine::{CreateTable, DdlStatement, InlineIndex};
+use sql_engine::{CreateTable, DdlStatement, InlineIndex, StatementDeadline};
 use catalog_metadata::change::{DatabaseDefinition, ObjectId, RelationDefinition};
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog::{CatalogEdit, CatalogWriter, reserve_tablets};
@@ -30,7 +30,7 @@ use crate::native_bridge::ffi::{
 use crate::native_catalog::{
     Access, Catalog, CatalogError, LOCAL_TENANT_ID, NativeIndexFact, Session, Table, adapt_column, name_matches, storage_column,
 };
-use crate::native_connection::{Diagnostic, QUERY_INTERRUPTED, signaled};
+use crate::native_connection::{Diagnostic, QUERY_INTERRUPTED, QUERY_TIMEOUT, signaled};
 use super::StatementError;
 use crate::native_transaction::backfill_native_index;
 
@@ -47,17 +47,36 @@ pub(crate) enum Plan<'sql> {
     Database { name: Vec<u8>, sql: &'sql [u8], if_not_exists: bool },
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PublicationControl<'a> {
+    pub deadline: StatementDeadline,
+    pub closed: Option<&'a AtomicBool>,
+    pub cancelled: Option<&'a AtomicBool>,
+}
+
+impl PublicationControl<'_> {
+    pub fn check(self) -> table_access::Result<()> {
+        if signaled(self.closed) || signaled(self.cancelled) {
+            Err(table_access::Error::Engine(QUERY_INTERRUPTED))
+        } else if Instant::now() >= self.deadline.instant {
+            Err(table_access::Error::Engine(QUERY_TIMEOUT))
+        } else {
+            Ok(())
+        }
+    }
+}
+
 impl Plan<'_> {
-    pub(crate) fn execute(&self, session: &Session, timeout_us: i64, closed: Option<&AtomicBool>,
+    pub(crate) fn execute(&self, session: &Session, control: PublicationControl<'_>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> i32 {
         match self {
-            Self::Relation(plan) => publish_native_table(session, plan, timeout_us, closed),
+            Self::Relation(plan) => publish_native_table(session, plan, control),
             Self::Drop { names, sql, if_exists } =>
-                publish_drop(session, names, sql, *if_exists, timeout_us, closed, diagnostics),
+                publish_drop(session, names, sql, *if_exists, control, diagnostics),
             Self::DropIndex { table, name, sql } =>
-                publish_drop_index(session, *table, name, sql, timeout_us, closed),
-            Self::Database { name, sql, if_not_exists } => publish_database(session, name, sql, *if_not_exists, timeout_us, closed),
+                publish_drop_index(session, *table, name, sql, control),
+            Self::Database { name, sql, if_not_exists } => publish_database(session, name, sql, *if_not_exists, control),
         }
     }
 }
@@ -105,12 +124,12 @@ fn resolve_drop_index(
 
 fn publish_drop_index(
     session: &Session, table: sql_engine::TableReference<'_>, name: &[u8], sql: &[u8],
-    timeout_us: i64, closed: Option<&AtomicBool>,
+    control: PublicationControl<'_>,
 ) -> i32 {
     let publish = || -> table_access::Result<()> {
-        let (expires, deadline) = publication_deadlines(timeout_us)?;
-        let cancelled = || check_connected(closed);
-        let mut writer = CatalogWriter::acquire(expires, cancelled)?;
+        let deadline = control.deadline.timestamp;
+        let check = || control.check();
+        let mut writer = CatalogWriter::acquire(control.deadline.instant, check)?;
         let mut catalog = session.catalog().map_err(publication_error)?;
         let (table, index) = resolve_drop_index(&mut catalog, table, name).map_err(publication_error)?;
         let published = writer.publish(deadline, allocate_revision, |catalog| {
@@ -122,7 +141,7 @@ fn publish_drop_index(
             check_storage(remove_native_tablets(
                 table_access::point_adapter::statement(catalog.statement()), &[tablet],
             ))
-        }, cancelled)?;
+        }, check)?;
         refresh_committed(published, deadline)
     };
     publish().err().map_or(0, table_access::Error::code)
@@ -162,15 +181,15 @@ fn resolve_drop_targets(
 
 fn publish_drop(
     session: &Session, names: &[DropTarget], sql: &[u8], if_exists: bool,
-    timeout_us: i64, closed: Option<&AtomicBool>, diagnostics: &mut Vec<Diagnostic>,
+    control: PublicationControl<'_>, diagnostics: &mut Vec<Diagnostic>,
 ) -> i32 {
     use catalog_metadata::revision::StoredValue;
     use table_access::{catalog::committed_schema_version, read_transaction, Error};
 
     let publish = || -> table_access::Result<Vec<Diagnostic>> {
-        let (expires, deadline) = publication_deadlines(timeout_us)?;
-        let cancelled = || check_connected(closed);
-        let mut writer = CatalogWriter::acquire(expires, cancelled)?;
+        let deadline = control.deadline.timestamp;
+        let check = || control.check();
+        let mut writer = CatalogWriter::acquire(control.deadline.instant, check)?;
         let mut catalog = session.catalog().map_err(publication_error)?;
         let (mut tables, notes) = resolve_drop_targets(&mut catalog, names, if_exists)
             .map_err(|error| match error {
@@ -181,7 +200,7 @@ fn publish_drop(
                 other => publication_error(other),
             })?;
         if tables.is_empty() {
-            return Ok(notes);
+            return check().map(|()| notes);
         }
         let recycle_disabled = read_transaction(|statement| {
             let version = committed_schema_version(statement)?;
@@ -207,7 +226,7 @@ fn publish_drop(
             check_storage(remove_native_tablets(
                 table_access::point_adapter::statement(catalog.statement()), &tablets,
             ))
-        }, cancelled)?;
+        }, check)?;
         refresh_committed(published, deadline)?;
         Ok(notes)
     };
@@ -309,23 +328,6 @@ fn bind_create_index(
     }))
 }
 
-fn publication_deadlines(timeout_us: i64) -> table_access::Result<(Instant, i64)> {
-    let expires = Instant::now() + Duration::from_micros(timeout_us.max(0) as u64);
-    let deadline = SystemTime::now().duration_since(UNIX_EPOCH).ok()
-        .and_then(|now| i64::try_from(now.as_micros()).ok())
-        .and_then(|now| now.checked_add(timeout_us))
-        .ok_or(table_access::Error::Unexpected)?;
-    Ok((expires, deadline))
-}
-
-fn check_connected(closed: Option<&AtomicBool>) -> table_access::Result<()> {
-    if signaled(closed) {
-        Err(table_access::Error::Engine(QUERY_INTERRUPTED))
-    } else {
-        Ok(())
-    }
-}
-
 fn publication_error(error: CatalogError) -> table_access::Error {
     match error {
         CatalogError::Engine(code) => table_access::Error::Engine(code),
@@ -356,34 +358,34 @@ fn refresh_committed(published: i64, deadline: i64) -> table_access::Result<()> 
 }
 
 fn publish_database(session: &Session, name: &[u8], sql: &[u8], if_not_exists: bool,
-    timeout_us: i64, closed: Option<&AtomicBool>,
+    control: PublicationControl<'_>,
 ) -> i32 {
     let publish = || -> table_access::Result<()> {
-        let (expires, deadline) = publication_deadlines(timeout_us)?;
-        let cancelled = || check_connected(closed);
-        let mut writer = CatalogWriter::acquire(expires, cancelled)?;
+        let deadline = control.deadline.timestamp;
+        let check = || control.check();
+        let mut writer = CatalogWriter::acquire(control.deadline.instant, check)?;
         let mut catalog = session.catalog().map_err(publication_error)?;
         let (name, exists) = catalog.create_database_target(name).map_err(publication_error)?;
         if exists {
-            return if if_not_exists { Ok(()) } else { Err(catalog::DATABASE_EXISTS) };
+            return if if_not_exists { check() } else { Err(catalog::DATABASE_EXISTS) };
         }
         let case_sensitive = catalog.ddl_identity().2 == 0;
         let published = writer.publish(deadline, allocate_revision, |catalog| {
             catalog.create_database(next_object_id(deadline)?,
                 &DatabaseDefinition { name: &name, source_sql: sql }, case_sensitive)
-        }, cancelled)?;
+        }, check)?;
         refresh_committed(published, deadline)
     };
     publish().err().map_or(0, table_access::Error::code)
 }
 
 fn publish_native_table(
-    session: &Session, plan: &CreatePlan, timeout_us: i64, closed: Option<&AtomicBool>,
+    session: &Session, plan: &CreatePlan, control: PublicationControl<'_>,
 ) -> i32 {
     let publish = || -> table_access::Result<()> {
-        let (expires, deadline) = publication_deadlines(timeout_us)?;
-        let cancelled = || check_connected(closed);
-        let mut writer = CatalogWriter::acquire(expires, cancelled)?;
+        let deadline = control.deadline.timestamp;
+        let check = || control.check();
+        let mut writer = CatalogWriter::acquire(control.deadline.instant, check)?;
         if plan.tenant_id != LOCAL_TENANT_ID {
             return Err(table_access::Error::Engine(RETRY_SCHEMA));
         }
@@ -412,7 +414,7 @@ fn publish_native_table(
         } else {
             None
         };
-        let result = persist_native_table(&mut writer, plan, deadline, current, cancelled)
+        let result = persist_native_table(&mut writer, plan, current, control)
             .and_then(|published| refresh_committed(published, deadline));
         if let Some(barrier) = barrier {
             let released = barrier.rollback();
@@ -426,9 +428,10 @@ fn publish_native_table(
 }
 
 fn persist_native_table(
-    writer: &mut CatalogWriter, plan: &CreatePlan, deadline: i64, current: i64,
-    before_commit: impl FnOnce() -> table_access::Result<()>,
+    writer: &mut CatalogWriter, plan: &CreatePlan, current: i64, control: PublicationControl<'_>,
 ) -> table_access::Result<i64> {
+    control.check()?;
+    let deadline = control.deadline.timestamp;
     let mut tablets = reserve_tablets(1 + plan.inline_indexes.len(), deadline)?.into_iter();
     writer.publish(deadline, allocate_revision, |catalog| {
         catalog.require_database(plan.definition.database_id, plan.database_version)?;
@@ -436,7 +439,7 @@ fn persist_native_table(
             catalog.require_table(base.id, base.version)?;
         }
         let tablet = tablets.next().ok_or(table_access::Error::Unexpected)?;
-        let table = create_relation(catalog, plan, &plan.definition, tablet, None, current, deadline)?;
+        let table = create_relation(catalog, plan, &plan.definition, tablet, None, current, control)?;
         for index in &plan.inline_indexes {
             let primary = plan.definition.columns.iter().find(|column| column.key_position == 1)
                 .ok_or(table_access::Error::InvalidData)?;
@@ -446,10 +449,10 @@ fn persist_native_table(
                 name: index.name.clone(), source_sql: Vec::new(), base: Some(table), columns,
             };
             create_relation(catalog, plan, &definition, tablets.next().ok_or(table_access::Error::Unexpected)?,
-                Some(tablet), current, deadline)?;
+                Some(tablet), current, control)?;
         }
         Ok(())
-    }, before_commit)
+    }, || control.check())
 }
 
 fn index_column(column: &ColumnDefinition, position: i64) -> ColumnDefinition {
@@ -464,15 +467,17 @@ fn create_relation(
     tablet: u64,
     inline_base_tablet: Option<u64>,
     current: i64,
-    deadline: i64,
+    control: PublicationControl<'_>,
 ) -> table_access::Result<ObjectId> {
-    let id = next_object_id(deadline)?;
+    control.check()?;
+    let id = next_object_id(control.deadline.timestamp)?;
     let relation = catalog.create_relation(id, tablet, definition, plan.case_mode == 0)?;
     let request = storage_request(plan, definition, inline_base_tablet)?;
     check_storage(create_native_tablet(table_access::point_adapter::statement(catalog.statement()),
         &request, &relation.catalog_name(), id.0, tablet, relation.revision))?;
     if plan.index_base.is_some() {
-        backfill_native_index(catalog.statement(), &request, current, id.0, tablet, relation.revision)?;
+        backfill_native_index(catalog.statement(), &request, current, id.0, tablet, relation.revision,
+            || control.check())?;
     }
     Ok(id)
 }
