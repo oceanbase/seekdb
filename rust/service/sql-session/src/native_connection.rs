@@ -383,7 +383,9 @@ impl NativeConnection {
             CompiledStatement::Transaction(_) => None,
         };
         let deadline = statement_time.deadline(self.variables.timeout(transport_limit_us, hint));
-        if Instant::now() >= deadline.instant {
+        // Transaction control uses the transaction lifetime. An expired query
+        // budget must still allow the client to complete or discard its writes.
+        if !matches!(plan, CompiledStatement::Transaction(_)) && Instant::now() >= deadline.instant {
             return execution_error(ExecutionError::Engine(QUERY_TIMEOUT)).into();
         }
         match plan {
