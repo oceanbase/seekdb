@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use row_data::{Error as RowError, TimestampTimeZone};
 use sql_engine::{CompileSettings, SqlMode, SessionValue, VariableAssignment, VariableProjection, VariableValue};
+use sql_types::{CharacterSet, TextCollation};
 use table_access::{catalog::committed_schema_version, read_transaction, CatalogTable, Error, ReadStatement};
 
 use catalog_metadata::revision::{Revision, StoredValue};
@@ -33,6 +34,7 @@ pub(crate) struct SessionVariables {
     transaction_timeout_us: i64,
     lock_timeout_us: i64,
     compile: CompileSettings,
+    pub(crate) result_charset: Option<CharacterSet>,
     pub(crate) time_zone: FixedTimeZone,
 }
 
@@ -152,6 +154,7 @@ impl Default for SessionVariables {
             transaction_timeout_us: 86_400_000_000,
             lock_timeout_us: -1,
             compile: CompileSettings::default(),
+            result_charset: Some(CharacterSet::Utf8mb4),
             time_zone: FixedTimeZone(8 * 3600),
         }
     }
@@ -248,14 +251,25 @@ impl SessionVariables {
     }
 
     pub(crate) fn set_names(&mut self, charset: &[u8], collation: Option<&[u8]>) -> Result<(), VariableError> {
-        if !charset.eq_ignore_ascii_case(b"utf8mb4") {
-            return Err(VariableError::Unsupported);
-        }
-        self.compile.connection_collation = match collation {
-            Some(name) => sql_types::TextCollation::from_sql_name(name).ok_or(VariableError::Invalid)?,
-            None => sql_types::TextCollation::Utf8mb4GeneralCi,
+        let charset = CharacterSet::from_sql_name(charset).ok_or(VariableError::Engine(-5142))?;
+        let collation = match collation {
+            Some(name) => {
+                let collation = parse_collation(name)?;
+                if collation.is_some() != (charset == CharacterSet::Utf8mb4) {
+                    return Err(VariableError::Engine(-5144));
+                }
+                collation
+            }
+            None => charset.default_collation(),
         };
+        self.compile.client_charset = charset;
+        self.compile.connection_collation = collation;
+        self.result_charset = Some(charset);
         Ok(())
+    }
+
+    fn connection_charset(self) -> CharacterSet {
+        if self.compile.connection_collation.is_some() { CharacterSet::Utf8mb4 } else { CharacterSet::Binary }
     }
 
     pub(crate) fn transaction_timeout(self) -> Duration {
@@ -271,6 +285,28 @@ impl SessionVariables {
     }
 
     pub(crate) fn change(self, assignment: VariableAssignment<'_>, defaults: SessionDefaults) -> Result<Self, VariableError> {
+        if assignment.name.eq_ignore_ascii_case(b"character_set_client") {
+            let mut next = self;
+            next.compile.client_charset = parse_charset(assignment.value, defaults.variables().compile.client_charset)?;
+            return Ok(next);
+        }
+        if assignment.name.eq_ignore_ascii_case(b"character_set_connection") {
+            let mut next = self;
+            next.compile.connection_collation = match assignment.value {
+                VariableValue::Default => defaults.variables().compile.connection_collation,
+                value => parse_charset(value, defaults.variables().connection_charset())?.default_collation(),
+            };
+            return Ok(next);
+        }
+        if assignment.name.eq_ignore_ascii_case(b"character_set_results") {
+            let mut next = self;
+            next.result_charset = match assignment.value {
+                VariableValue::Default => defaults.variables().result_charset,
+                VariableValue::Null => None,
+                value => Some(parse_charset(value, CharacterSet::Utf8mb4)?),
+            };
+            return Ok(next);
+        }
         if assignment.name.eq_ignore_ascii_case(b"time_zone") {
             let mut next = self;
             next.time_zone = match assignment.value {
@@ -285,7 +321,7 @@ impl SessionVariables {
                 VariableValue::Default => Ok(defaults.variables().compile.sql_mode),
                 VariableValue::Text(text) => SqlMode::parse(text),
                 VariableValue::Integer(bits) => SqlMode::from_bits(u64::try_from(bits).map_err(|_| VariableError::Invalid)?),
-                VariableValue::Invalid => return Err(VariableError::Invalid),
+                VariableValue::Invalid | VariableValue::Null => return Err(VariableError::Invalid),
             }.map_err(|_| VariableError::Invalid)?;
             let mut next = self;
             next.compile.sql_mode = mode;
@@ -295,7 +331,7 @@ impl SessionVariables {
             let mut next = self;
             next.compile.connection_collation = match assignment.value {
                 VariableValue::Default => defaults.variables().compile.connection_collation,
-                VariableValue::Text(name) => sql_types::TextCollation::from_sql_name(name).ok_or(VariableError::Invalid)?,
+                VariableValue::Text(name) => parse_collation(name)?,
                 _ => return Err(VariableError::Invalid),
             };
             return Ok(next);
@@ -319,18 +355,30 @@ impl SessionVariables {
             cells: Vec::with_capacity(projections.len()),
         };
         for projection in projections {
-            let (bytes, kind, size) = match projection.value.ok_or(VariableError::Unsupported)? {
+            let value = projection.value.ok_or(VariableError::Unsupported)?;
+            let is_null = matches!(value, SessionValue::Variable(name)
+                if name.eq_ignore_ascii_case(b"character_set_results") && self.result_charset.is_none());
+            let (bytes, mut kind, size) = match value {
                 SessionValue::MysqlPort => integer_result(i64::from(mysql_port())),
                 SessionValue::Variable(name) if name.eq_ignore_ascii_case(b"sql_mode") =>
                     text_result(self.compile.sql_mode.sql_names().into_bytes()),
                 SessionValue::Variable(name) if name.eq_ignore_ascii_case(b"collation_connection") =>
-                    text_result(self.compile.connection_collation.sql_name().as_bytes().to_vec()),
+                    text_result(self.compile.connection_collation.map_or("binary", TextCollation::sql_name).as_bytes().to_vec()),
+                SessionValue::Variable(name) if name.eq_ignore_ascii_case(b"character_set_client") =>
+                    text_result(self.compile.client_charset.sql_name().as_bytes().to_vec()),
+                SessionValue::Variable(name) if name.eq_ignore_ascii_case(b"character_set_connection") =>
+                    text_result(self.connection_charset().sql_name().as_bytes().to_vec()),
+                SessionValue::Variable(name) if name.eq_ignore_ascii_case(b"character_set_results") =>
+                    text_result(self.result_charset.map_or_else(Vec::new, |charset| charset.sql_name().as_bytes().to_vec())),
                 SessionValue::Variable(name) if name.eq_ignore_ascii_case(b"time_zone") =>
                     text_result(self.time_zone.sql_name()),
                 SessionValue::Variable(name) => integer_result(Variable::named(name)?.read(self)),
                 SessionValue::Version => text_result(MYSQL_COMPATIBILITY_VERSION.to_vec()),
                 SessionValue::VersionComment => text_result(version_comment()?),
             };
+            if kind == NativeColumnType::Utf8mb4GeneralCi && self.connection_charset() == CharacterSet::Binary {
+                kind = NativeColumnType::Varbinary;
+            }
             let name = projection.name.ok_or(VariableError::Invalid)?;
             out.columns.push(NativeTextColumn {
                 field: NativePointColumn {
@@ -340,18 +388,34 @@ impl SessionVariables {
                     name: name.to_vec(),
                     original_name: Vec::new(),
                     size,
-                    nullable: false,
+                    nullable: is_null,
                 },
                 kind,
                 is_unsigned: false, collation: 0, decimals: 0,
             });
             row.cells.push(NativeTextCell {
                 bytes,
-                is_null: false,
+                is_null,
             });
         }
         if has_row { out.rows.push(row); }
         Ok(out)
+    }
+}
+
+fn parse_charset(value: VariableValue<'_>, default: CharacterSet) -> Result<CharacterSet, VariableError> {
+    match value {
+        VariableValue::Default => Ok(default),
+        VariableValue::Text(name) => CharacterSet::from_sql_name(name).ok_or(VariableError::Engine(-5142)),
+        _ => Err(VariableError::Invalid),
+    }
+}
+
+fn parse_collation(name: &[u8]) -> Result<Option<TextCollation>, VariableError> {
+    if name.eq_ignore_ascii_case(b"binary") {
+        Ok(None)
+    } else {
+        TextCollation::from_sql_name(name).map(Some).ok_or(VariableError::Engine(-5143))
     }
 }
 

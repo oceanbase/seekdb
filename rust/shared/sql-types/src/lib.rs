@@ -328,6 +328,38 @@ impl TryFrom<u8> for CollationCoercibility {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CharacterSet {
+    Utf8mb4,
+    Binary,
+}
+
+impl CharacterSet {
+    pub const fn sql_name(self) -> &'static str {
+        match self {
+            Self::Utf8mb4 => "utf8mb4",
+            Self::Binary => "binary",
+        }
+    }
+
+    pub fn from_sql_name(name: &[u8]) -> Option<Self> {
+        if name.eq_ignore_ascii_case(b"binary") {
+            Some(Self::Binary)
+        } else if [b"utf8mb4".as_slice(), b"utf8mb3", b"utf8"].iter().any(|alias| alias.eq_ignore_ascii_case(name)) {
+            Some(Self::Utf8mb4)
+        } else {
+            None
+        }
+    }
+
+    pub const fn default_collation(self) -> Option<TextCollation> {
+        match self {
+            Self::Utf8mb4 => Some(TextCollation::Utf8mb4GeneralCi),
+            Self::Binary => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextCollation {
     Utf8mb4Bin,
     Utf8mb4GeneralCi,

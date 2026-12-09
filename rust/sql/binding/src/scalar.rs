@@ -253,6 +253,16 @@ impl<'sql> OperandInput<'sql> {
                 } else {
                     (Cow::Borrowed(literal.text), LiteralForm::Text)
                 };
+                if context.binary_client && charset.is_empty() && utf8 && !bytes.is_ascii() {
+                    let mut rest = bytes.as_ref();
+                    let mut length = 0usize;
+                    while !rest.is_empty() {
+                        let width = sql_types::collation::decode_utf8(rest).map_or(1, |(_, width)| width);
+                        rest = &rest[width..];
+                        length += 1;
+                    }
+                    return text_literal_with_length(bytes, collation, form, length).map(Self::Constant);
+                }
                 return text_literal(bytes, collation, utf8, form).map(Self::Constant);
             }
             if literal.kind == LiteralKind::Binary && literal.charset.is_empty() {
@@ -2981,7 +2991,6 @@ fn integer_cast_metadata(value: &BoundExpr) -> Option<(i16, bool)> {
 }
 
 pub(crate) fn text_literal(text: Cow<'_, [u8]>, collation: u16, utf8: bool, form: LiteralForm) -> Option<BoundExpr> {
-    i32::try_from(text.len()).ok()?;
     let length = if text.is_ascii() || collation == BINARY_COLLATION {
         text.len()
     } else if utf8 {
@@ -2989,6 +2998,11 @@ pub(crate) fn text_literal(text: Cow<'_, [u8]>, collation: u16, utf8: bool, form
     } else {
         return None;
     };
+    text_literal_with_length(text, collation, form, length)
+}
+
+fn text_literal_with_length(text: Cow<'_, [u8]>, collation: u16, form: LiteralForm, length: usize) -> Option<BoundExpr> {
+    i32::try_from(text.len()).ok()?;
     Some(BoundExpr::Literal(Box::new(crate::BoundLiteral {
         bytes: text.into_owned().into_boxed_slice(),
         form,

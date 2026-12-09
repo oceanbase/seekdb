@@ -18,6 +18,8 @@ use std::num::NonZeroUsize;
 use std::ptr;
 use std::time::Instant;
 
+use sql_types::CharacterSet;
+
 use sql_session::native_client::{
     StatementReply,
     NativeColumnType, NativeConnection, NativeConnectionCode as Code,
@@ -133,6 +135,7 @@ pub(crate) fn login_reply(
         generation,
         caps,
         status: 0,
+        result_charset: None,
     };
     match accepted {
         Ok(status) => {
@@ -157,6 +160,7 @@ pub(crate) fn reject_busy(handle: &NioConnectionHandle, generation: u64) -> Nati
         generation,
         caps,
         status: 0,
+        result_charset: None,
     };
     writer.error(&Reply {
         engine_error: crate::wire_diagnostics::queue_full_code(),
@@ -193,6 +197,7 @@ pub(crate) fn dispatch_native_command(
         generation,
         caps,
         status: 0,
+        result_charset: connection.result_charset(),
     };
     let action = match body {
         Some(body) => dispatch(connection, prepared_types, body, stack, received, &mut writer),
@@ -346,13 +351,10 @@ fn execute_prepared(
             kind if kind == ExecuteKind::Bytes.repr => {
                 let start = value.value_off as usize;
                 let bytes = &tail[start..start + value.value_len as usize];
-                use sql_types::{CollationCoercibility, TextCollation, TextType};
                 if matches!(value.mysql_type, 249..=252) {
                     Value::Binary(bytes.into())
                 } else {
-                    Value::Text(bytes.into(), TextType::utf8mb4(
-                        TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Coercible,
-                    ))
+                    connection.decode_text_parameter(bytes).map_err(CommandError::Sql)?
                 }
             }
             _ => return Err(sql_error(Code::Unsupported)),
@@ -476,7 +478,7 @@ impl QueryResultSink for QueryStream<'_, '_> {
 fn write_text_header(writer: &mut PacketWriter<'_>, columns: &[NativeTextColumn]) -> Result<(), CommandError> {
     writer.header(columns.len() as u64)?;
     for column in columns {
-        writer.field(&text_field(column))?;
+        writer.field(&text_field(column, writer.result_charset))?;
     }
     writer.eof()
 }
@@ -528,7 +530,7 @@ fn reply_to_prepare(
         writer.eof()?;
     }
     for column in columns {
-        writer.field(&text_field(column))?;
+        writer.field(&text_field(column, writer.result_charset))?;
     }
     if result_count != 0 && writer.caps & CLIENT_DEPRECATE_EOF == 0 {
         writer.eof()?;
@@ -589,7 +591,7 @@ fn mysql_type(kind: NativeColumnType) -> u32 {
     }
 }
 
-fn text_field(column: &NativeTextColumn) -> NioMysqlFieldView {
+fn text_field(column: &NativeTextColumn, charset: Option<CharacterSet>) -> NioMysqlFieldView {
     let mut field = point_field(&column.field);
     field.field_type = mysql_type(column.kind);
     field.decimals = column.decimals;
@@ -603,6 +605,9 @@ fn text_field(column: &NativeTextColumn) -> NioMysqlFieldView {
     }
     if column.is_unsigned {
         field.flags |= UNSIGNED_FLAG;
+    }
+    if charset == Some(CharacterSet::Binary) && column.kind.is_utf8mb4() {
+        field.charset = CHARSET_BINARY;
     }
     field
 }
@@ -664,6 +669,7 @@ struct PacketWriter<'a> {
     generation: u64,
     caps: u32,
     status: u16,
+    result_charset: Option<CharacterSet>,
 }
 
 impl PacketWriter<'_> {

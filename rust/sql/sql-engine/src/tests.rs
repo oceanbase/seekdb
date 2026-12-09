@@ -341,10 +341,18 @@ fn compile_settings_capture_lexical_semantics_and_literal_collation() {
     let source = br"SELECT LENGTH('a\nb'), 'a'='A'";
     let first = compile(source, settings);
     settings.sql_mode = SqlMode::parse(b"NO_BACKSLASH_ESCAPES").unwrap();
-    settings.connection_collation = TextCollation::Utf8mb4Bin;
+    settings.connection_collation = Some(TextCollation::Utf8mb4Bin);
     let second = compile(source, settings);
     assert_eq!(run(&second), [vec![Value::Signed(4), Value::Signed(0)]]);
     assert_eq!(run(&first), [vec![Value::Signed(3), Value::Signed(1)]]);
+
+    settings.client_charset = sql_types::CharacterSet::Binary;
+    let bytes = b"SELECT LENGTH('\xff'), CHAR_LENGTH('\xff')";
+    assert_eq!(run(&compile(bytes, settings)), [vec![Value::Signed(1), Value::Signed(1)]]);
+    settings.connection_collation = None;
+    assert_eq!(run(&compile("SELECT LENGTH('é'), CHAR_LENGTH('é')".as_bytes(), settings)), [
+        vec![Value::Signed(2), Value::Signed(2)],
+    ]);
 }
 
 #[test]

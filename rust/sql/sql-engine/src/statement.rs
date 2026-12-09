@@ -196,6 +196,7 @@ pub struct VariableAssignment<'sql> {
 
 pub enum VariableValue<'sql> {
     Default,
+    Null,
     Integer(i128),
     Text(&'sql [u8]),
     Invalid,
@@ -280,7 +281,8 @@ fn variable_assignment(root: &Node) -> Option<VariableAssignment<'_>> {
     let value = if value.kind() == NodeKind::Default {
         VariableValue::Default
     } else {
-        let (value, sign) = match value.as_unary() {
+        let original = value;
+        let (value, sign) = match original.as_unary() {
             Some(unary) if unary.operator() == parser::UnaryOperator::Minus => (unary.operand(), -1),
             Some(unary) if unary.operator() == parser::UnaryOperator::Plus => (unary.operand(), 1),
             _ => (value, 1),
@@ -290,9 +292,13 @@ fn variable_assignment(root: &Node) -> Option<VariableAssignment<'_>> {
                 LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean =>
                     VariableValue::Integer(i128::from(literal.integer) * sign),
                 LiteralKind::String if sign == 1 => VariableValue::Text(literal.text),
+                LiteralKind::Null => VariableValue::Null,
                 _ => VariableValue::Invalid,
             },
-            None => VariableValue::Invalid,
+            None => match original.column_path() {
+                Some([name]) => VariableValue::Text(name.as_text()),
+                _ => VariableValue::Invalid,
+            },
         }
     };
     Some(VariableAssignment { name: target.as_text(), value })

@@ -15,7 +15,7 @@
 //! Session inputs that affect parsing and binding.
 
 use binding::QueryContext;
-use sql_types::TextCollation;
+use sql_types::{CharacterSet, TextCollation, column::BINARY_COLLATION};
 
 /// SQL mode flags use the same bit positions as the catalog's sql_mode value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -107,12 +107,17 @@ impl SqlMode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CompileSettings {
     pub sql_mode: SqlMode,
-    pub connection_collation: TextCollation,
+    pub client_charset: CharacterSet,
+    /// A missing character collation means a binary connection.
+    pub connection_collation: Option<TextCollation>,
 }
 
 impl Default for CompileSettings {
     fn default() -> Self {
-        Self { sql_mode: SqlMode::default(), connection_collation: TextCollation::Utf8mb4GeneralCi }
+        Self {
+            sql_mode: SqlMode::default(), client_charset: CharacterSet::Utf8mb4,
+            connection_collation: CharacterSet::Utf8mb4.default_collation(),
+        }
     }
 }
 
@@ -121,8 +126,10 @@ impl CompileSettings {
         let mut context = QueryContext::for_session(database, parallel);
         context.no_backslash_escapes = self.sql_mode.has(20);
         context.no_unsigned_subtraction = self.sql_mode.has(6);
-        context.connection_collation = self.connection_collation.catalog_id();
+        context.connection_collation = self.connection_collation.map_or(BINARY_COLLATION, TextCollation::catalog_id);
         context.cast_default_collation = context.connection_collation;
+        context.utf8_connection = self.connection_collation.is_some();
+        context.binary_client = self.client_charset == CharacterSet::Binary;
         context
     }
 }

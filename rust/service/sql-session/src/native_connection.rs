@@ -151,6 +151,23 @@ impl NativeConnection {
         u16::try_from(self.warnings.len()).unwrap_or(u16::MAX)
     }
 
+    pub fn result_charset(&self) -> Option<sql_types::CharacterSet> {
+        self.variables.result_charset
+    }
+
+    pub fn decode_text_parameter(&self, bytes: &[u8]) -> Result<row_data::Value, Reply> {
+        use sql_types::{CharacterSet, CollationCoercibility, TextType};
+
+        let settings = self.variables.compile_settings();
+        let Some(collation) = settings.connection_collation else {
+            return Ok(row_data::Value::Binary(bytes.into()));
+        };
+        if settings.client_charset == CharacterSet::Utf8mb4 && std::str::from_utf8(bytes).is_err() {
+            return Err(execution_error(ExecutionError::Engine(-5250)));
+        }
+        Ok(row_data::Value::Text(bytes.into(), TextType::utf8mb4(collation, CollationCoercibility::Coercible)))
+    }
+
     pub fn native_use_database(&mut self, name: &[u8]) -> Reply {
         match self.session.use_database(name) {
             Ok(()) => reply(Code::Ok),
