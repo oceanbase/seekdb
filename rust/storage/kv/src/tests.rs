@@ -30,6 +30,68 @@ thread_local! {
 }
 
 #[test]
+fn recovery_snapshots_pin_both_manifests_after_more_publications() {
+    let directory = Directory::new();
+    let store = directory.open();
+    write(&store, b"tablet", b"previous-blocks");
+    write(&store, b"tablet", b"current-blocks");
+    drop(store);
+
+    let store = directory.open();
+    let (current, fallback) = store.recovery_snapshots().unwrap();
+    let fallback = fallback.unwrap();
+    assert!(fallback.generation() < current.generation());
+    for generation in 0..20u8 {
+        write(&store, b"tablet", &[generation]);
+    }
+    assert_eq!(store.get(b"tablet").unwrap(), Some(vec![19]));
+    assert_eq!(
+        current.get(b"tablet").unwrap().as_deref(),
+        Some(&b"current-blocks"[..])
+    );
+    assert_eq!(
+        fallback.get(b"tablet").unwrap().as_deref(),
+        Some(&b"previous-blocks"[..])
+    );
+}
+
+#[test]
+fn recovery_snapshots_wait_for_root_publication() {
+    let directory = Directory::new();
+    let store = directory.open();
+    write(&store, b"tablet", b"old");
+    let (entered, syncing) = mpsc::channel();
+    let (resume, proceed) = mpsc::channel();
+    let writer = store.clone();
+    let publication = thread::spawn(move || {
+        PAUSE.set(Some((entered, proceed)));
+        write(&writer, b"tablet", b"new");
+    });
+    syncing.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let (started, reading) = mpsc::channel();
+    let (completed, snapshots) = mpsc::channel();
+    let reader = store.clone();
+    let recovery = thread::spawn(move || {
+        started.send(()).unwrap();
+        completed.send(reader.recovery_snapshots()).unwrap();
+    });
+    reading.recv_timeout(Duration::from_secs(10)).unwrap();
+    let early = snapshots.recv_timeout(Duration::from_millis(100));
+    resume.send(()).unwrap();
+    publication.join().unwrap();
+    assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+
+    let (current, fallback) = snapshots.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+    recovery.join().unwrap();
+    assert_eq!(current.get(b"tablet").unwrap().as_deref(), Some(&b"new"[..]));
+    assert_eq!(
+        fallback.unwrap().get(b"tablet").unwrap().as_deref(),
+        Some(&b"old"[..])
+    );
+}
+
+#[test]
 fn range_estimate_splits_inside_the_requested_bounds() {
     let directory = Directory::new();
     let store = directory.open();
