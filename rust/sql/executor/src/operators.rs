@@ -60,7 +60,9 @@ fn sort<E: From<Error>>(rows: &mut [SortRow], keys: &[SortKey], check: Check<'_,
         if comparisons.is_multiple_of(1024) {
             check()?;
         }
-        Ok(compare(&left.values, &right.values, keys)? == Ordering::Greater)
+        Ok(compare(&left.values, &right.values, keys)?
+            .then_with(|| left.ordinal.cmp(&right.ordinal))
+            .is_gt())
     };
     fn sift<E>(
         rows: &mut [SortRow],
@@ -166,7 +168,8 @@ where
             while let Some(batch) = input.next_batch(max_rows)? {
                 for row in batch {
                     (self.check)()?;
-                    self.retain(&mut rows, SortRow::new(row))?;
+                    let ordinal = rows.len();
+                    self.retain(&mut rows, SortRow::new(row, ordinal))?;
                 }
             }
             sort(&mut rows, self.keys, self.check)?;

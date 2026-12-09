@@ -28,6 +28,7 @@ use crate::memory::row_bytes;
 
 pub(super) struct SortRow {
     pub(crate) values: Vec<Value>,
+    pub(super) ordinal: usize,
     payloads: Vec<Payload>,
 }
 
@@ -39,8 +40,8 @@ struct Payload {
 }
 
 impl SortRow {
-    pub(super) fn new(values: Vec<Value>) -> Self {
-        Self { values, payloads: Vec::new() }
+    pub(super) fn new(values: Vec<Value>, ordinal: usize) -> Self {
+        Self { values, ordinal, payloads: Vec::new() }
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
