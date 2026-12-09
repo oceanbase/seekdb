@@ -15,7 +15,7 @@
 //! SQL type declarations and their qualifiers, shared by schemas and expressions.
 
 use crate::{
-    BinaryStringType, CharacterType, CollationCoercibility, DecimalType, SqlCollation, SqlType,
+    LobKind, TextLobType, BinaryStringType, CharacterType, CollationCoercibility, DecimalType, SqlCollation, SqlType,
     TextCollation, TextType,
     IntegerType::{self, Signed, Unsigned},
     IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64},
@@ -65,6 +65,21 @@ impl ColumnType {
                     } else {
                         SqlType::Varchar(ty)
                     }
+                }
+            }
+            ScalarType::TinyText | ScalarType::Text | ScalarType::MediumText | ScalarType::LongText => {
+                let kind = match self.scalar {
+                    ScalarType::TinyText => LobKind::Tiny,
+                    ScalarType::Text => LobKind::Regular,
+                    ScalarType::MediumText => LobKind::Medium,
+                    _ => LobKind::Long,
+                };
+                if self.collation == BINARY_COLLATION {
+                    SqlType::Blob(kind)
+                } else {
+                    let collation = TextCollation::from_catalog_id(self.collation)
+                        .map_or(SqlCollation::Other(self.collation), SqlCollation::Native);
+                    SqlType::Text(TextLobType { kind, text: TextType { collation, coercibility } })
                 }
             }
             _ => return None,

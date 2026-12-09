@@ -71,6 +71,9 @@ impl From<kv::Error> for Error {
     }
 }
 
+/// Largest logical row that leaves room for its physical record tag.
+pub const MAX_ROW_BYTES: usize = kv::MAX_VALUE_SIZE - 1;
+
 pub struct TabletStore {
     store: kv::Store,
     publishers: [Mutex<()>; 64],

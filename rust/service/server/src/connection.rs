@@ -27,7 +27,8 @@ const CAPABILITIES: u32 = caps::CLIENT_PROTOCOL_41
     | caps::CLIENT_PLUGIN_AUTH
     | caps::CLIENT_CONNECT_ATTRS
     | caps::CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA;
-const MAX_REQUEST: usize = 1024 * 1024;
+const MAX_REQUEST: usize = 32 * 1024 * 1024;
+const MAX_LOGIN: usize = 1024 * 1024;
 
 pub(crate) fn serve(
     mut stream: TcpStream,
@@ -35,6 +36,7 @@ pub(crate) fn serve(
     id: u32,
     verifier: &[u8],
 ) -> io::Result<()> {
+    stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(60)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
     let mut session = Session::new(instance);
@@ -48,7 +50,7 @@ pub(crate) fn serve(
         session.status(),
     ))?;
     let mut request = Vec::new();
-    read_packet(&mut stream, 1, &mut request)?;
+    let sequence = read_message(&mut stream, 1, MAX_LOGIN, &mut request)?;
     let authenticated = login::parse_login(&request, CAPABILITIES).is_some_and(|login| {
         field(&request, login.user) == Some(b"root")
             && field(&request, login.auth).is_some_and(|response| {
@@ -56,28 +58,31 @@ pub(crate) fn serve(
             })
     });
     if !authenticated {
-        return send_error(&mut stream, 2, 1045, b"28000", b"Access denied");
+        return send_error(&mut stream, sequence, 1045, b"28000", b"Access denied");
     }
-    send_ok(&mut stream, 2, session.status())?;
+    send_ok(&mut stream, sequence, session.status())?;
 
     loop {
-        match read_packet(&mut stream, 0, &mut request) {
+        let sequence = match read_message(&mut stream, 0, MAX_REQUEST, &mut request) {
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             result => result?,
-        }
+        };
         match request.split_first() {
             Some((&1, [])) => return Ok(()),
-            Some((&14, [])) => send_ok(&mut stream, 1, session.status())?,
+            Some((&14, [])) => send_ok(&mut stream, sequence, session.status())?,
             Some((&3, query)) => match session.query(query) {
                 Ok(Reply::Ok(affected)) => {
-                    send_affected(&mut stream, 1, session.status(), affected)?
+                    send_affected(&mut stream, sequence, session.status(), affected)?
                 }
                 Ok(Reply::Rows(columns, rows)) => {
-                    send_rows(&mut stream, session.status(), columns, rows)?
+                    send_rows(&mut stream, sequence, session.status(), columns, rows)?
                 }
-                Err(error) => error.send(&mut stream)?,
+                Err(error) => error.send(&mut stream, sequence)?,
             },
-            _ => send_error(&mut stream, 1, 1047, b"08S01", b"Unknown command")?,
+            _ => send_error(&mut stream, sequence, 1047, b"08S01", b"Unknown command")?,
+        }
+        if request.capacity() > MAX_LOGIN {
+            request = Vec::new();
         }
     }
 }
@@ -88,36 +93,56 @@ fn field(data: &[u8], (start, len): (i32, i32)) -> Option<&[u8]> {
     data.get(start..start.checked_add(len)?)
 }
 
-fn read_packet(stream: &mut TcpStream, sequence: u8, body: &mut Vec<u8>) -> io::Result<()> {
-    let mut header = [0; packet::HEADER_SIZE];
-    stream.read_exact(&mut header)?;
-    let size = u32::from_le_bytes([header[0], header[1], header[2], 0]) as usize;
-    if header[3] != sequence || size > MAX_REQUEST {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid MySQL packet",
-        ));
+fn read_message(
+    stream: &mut TcpStream,
+    mut sequence: u8,
+    maximum: usize,
+    body: &mut Vec<u8>,
+) -> io::Result<u8> {
+    body.clear();
+    loop {
+        let mut header = [0; packet::HEADER_SIZE];
+        stream.read_exact(&mut header)?;
+        let size = u32::from_le_bytes([header[0], header[1], header[2], 0]) as usize;
+        let start = body.len();
+        if header[3] != sequence || size > maximum - start {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid MySQL packet",
+            ));
+        }
+        body.try_reserve_exact(size).map_err(io::Error::other)?;
+        body.resize(start + size, 0);
+        stream.read_exact(&mut body[start..])?;
+        sequence = sequence.wrapping_add(1);
+        if size < packet::MAX_PAYLOAD {
+            return Ok(sequence);
+        }
     }
-    body.resize(size, 0);
-    stream.read_exact(body)
 }
 
-fn send_packet(stream: &mut TcpStream, sequence: u8, payload: &[u8]) -> io::Result<()> {
-    if payload.len() >= packet::MAX_PAYLOAD {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "response packet too large",
-        ));
+fn send_message(stream: &mut TcpStream, mut sequence: u8, payload: &[u8]) -> io::Result<u8> {
+    let mut chunks = payload.chunks_exact(packet::MAX_PAYLOAD);
+    let mut header = Vec::with_capacity(packet::HEADER_SIZE);
+    for chunk in &mut chunks {
+        header.clear();
+        packet::write_header(&mut header, chunk.len(), sequence);
+        stream.write_all(&header)?;
+        stream.write_all(chunk)?;
+        sequence = sequence.wrapping_add(1);
     }
-    let mut bytes = Vec::with_capacity(packet::HEADER_SIZE + payload.len());
-    packet::write_header(&mut bytes, payload.len(), sequence);
-    bytes.extend_from_slice(payload);
-    stream.write_all(&bytes)
+    // Exact multiples and empty messages both terminate with an empty packet.
+    let tail = chunks.remainder();
+    header.clear();
+    packet::write_header(&mut header, tail.len(), sequence);
+    stream.write_all(&header)?;
+    stream.write_all(tail)?;
+    Ok(sequence.wrapping_add(1))
 }
 
 fn send_ok(stream: &mut TcpStream, sequence: u8, status: u16) -> io::Result<()> {
     let [lo, hi] = status.to_le_bytes();
-    send_packet(stream, sequence, &[0, 0, 0, lo, hi, 0, 0])
+    send_message(stream, sequence, &[0, 0, 0, lo, hi, 0, 0]).map(|_| ())
 }
 
 pub(crate) fn send_error(
@@ -132,7 +157,7 @@ pub(crate) fn send_error(
     payload.push(b'#');
     payload.extend_from_slice(state);
     payload.extend_from_slice(message);
-    send_packet(stream, sequence, &payload)
+    send_message(stream, sequence, &payload).map(|_| ())
 }
 
 fn lenenc(out: &mut Vec<u8>, value: u64) {
@@ -169,20 +194,19 @@ fn send_affected(
     body.push(0);
     body.extend_from_slice(&status.to_le_bytes());
     body.extend_from_slice(&[0, 0]);
-    send_packet(stream, sequence, &body)
+    send_message(stream, sequence, &body).map(|_| ())
 }
 
 fn send_rows(
     stream: &mut TcpStream,
+    mut sequence: u8,
     status: u16,
     columns: Vec<sql_engine::SelectColumn>,
     rows: Vec<Vec<Value>>,
 ) -> io::Result<()> {
-    let mut sequence = 1_u8;
-    let mut send = |payload: &[u8]| {
-        let result = send_packet(stream, sequence, payload);
-        sequence = sequence.wrapping_add(1);
-        result
+    let mut send = |payload: &[u8]| -> io::Result<()> {
+        sequence = send_message(stream, sequence, payload)?;
+        Ok(())
     };
     let mut payload = Vec::new();
     lenenc(&mut payload, columns.len() as u64);
@@ -207,6 +231,8 @@ fn send_rows(
             sql_types::SqlType::Varchar(ty) | sql_types::SqlType::Char(ty) => {
                 (45, ty.max_chars.saturating_mul(4), 253, 0)
             }
+            sql_types::SqlType::Text(ty) => (45, ty.kind.max_bytes(), 252, 0),
+            sql_types::SqlType::Blob(kind) => (63, kind.max_bytes(), 252, 128),
             _ => (45, 1024, 253, 0),
         };
         let flags = flags | u16::from(!column.descriptor.nullable);

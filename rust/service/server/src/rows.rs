@@ -29,7 +29,7 @@ use fulltext::{
 use physical_plan::{AnnSearch, FulltextSearch, RowSelection};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use sql_engine::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
-use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, SqlType};
+use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, LobKind, SqlType};
 use tablet_storage::{TabletRead, TabletScan};
 use transaction::{Mutation, ScanRange, Snapshot, TabletId, Transaction};
 
@@ -83,6 +83,8 @@ impl Table {
                     (ScalarType::Integer(IntegerType::Signed(width)), 63, false)
                 }
                 ColumnKind::Utf8mb4 if slot != 0 => (ScalarType::Varchar, 45, true),
+                ColumnKind::Text(kind) if slot != 0 => (lob_scalar(kind), 45, false),
+                ColumnKind::Blob(kind) if slot != 0 => (lob_scalar(kind), 63, false),
                 _ => return Err(QueryError::Unsupported),
             };
             let nullable = c.nullable && slot != 0;
@@ -198,11 +200,23 @@ impl Table {
                     if std::str::from_utf8(value)
                         .is_ok_and(|s| s.chars().count() <= ty.max_chars as usize) =>
                 {
-                    let len = u32::try_from(value.len()).map_err(|_| QueryError::InvalidRow)?;
-                    encoded.extend_from_slice(&len.to_le_bytes());
-                    encoded.extend_from_slice(value);
+                    append_bytes(&mut encoded, value)?;
+                }
+                (SqlType::Text(ty), Value::Text(value, _))
+                    if value.len() <= ty.kind.max_bytes() as usize
+                        && std::str::from_utf8(value).is_ok() =>
+                {
+                    append_bytes(&mut encoded, value)?
+                }
+                (SqlType::Blob(kind), Value::Binary(value))
+                    if value.len() <= kind.max_bytes() as usize =>
+                {
+                    append_bytes(&mut encoded, value)?
                 }
                 _ => return Err(QueryError::InvalidRow),
+            }
+            if encoded.len() > tablet_storage::MAX_ROW_BYTES {
+                return Err(QueryError::RowTooLarge);
             }
         }
         Ok(encoded)
@@ -217,13 +231,9 @@ impl Table {
             let value = match (tag, column.ty) {
                 (0, _) if column.nullable => Value::Null,
                 (1, SqlType::Integer(_)) => Value::Signed(i64::from_le_bytes(take(&mut bytes)?)),
-                (1, SqlType::Varchar(ty)) => {
-                    let size = u32::from_le_bytes(take(&mut bytes)?) as usize;
-                    let (value, rest) =
-                        bytes.split_at_checked(size).ok_or(QueryError::InvalidRow)?;
-                    bytes = rest;
-                    Value::Text(value.into(), ty.text)
-                }
+                (1, SqlType::Varchar(ty)) => Value::Text(read_bytes(&mut bytes)?.into(), ty.text),
+                (1, SqlType::Text(ty)) => Value::Text(read_bytes(&mut bytes)?.into(), ty.text),
+                (1, SqlType::Blob(_)) => Value::Binary(read_bytes(&mut bytes)?.into()),
                 _ => return Err(QueryError::InvalidRow),
             };
             values.push(value);
@@ -233,6 +243,32 @@ impl Table {
         }
         OwnedRow::new(&self.layout, values).map_err(|_| QueryError::InvalidRow)
     }
+}
+
+fn lob_scalar(kind: LobKind) -> ScalarType {
+    match kind {
+        LobKind::Tiny => ScalarType::TinyText,
+        LobKind::Regular => ScalarType::Text,
+        LobKind::Medium => ScalarType::MediumText,
+        LobKind::Long => ScalarType::LongText,
+    }
+}
+
+fn append_bytes(encoded: &mut Vec<u8>, value: &[u8]) -> Result<(), QueryError> {
+    if encoded.len().saturating_add(4).saturating_add(value.len()) > tablet_storage::MAX_ROW_BYTES {
+        return Err(QueryError::RowTooLarge);
+    }
+    let len = u32::try_from(value.len()).map_err(|_| QueryError::RowTooLarge)?;
+    encoded.extend_from_slice(&len.to_le_bytes());
+    encoded.extend_from_slice(value);
+    Ok(())
+}
+
+fn read_bytes<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], QueryError> {
+    let size = u32::from_le_bytes(take(bytes)?) as usize;
+    let (value, rest) = bytes.split_at_checked(size).ok_or(QueryError::InvalidRow)?;
+    *bytes = rest;
+    Ok(value)
 }
 
 fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], QueryError> {
@@ -284,7 +320,7 @@ impl Access<'_> {
             return Err(QueryError::InvalidRow);
         };
         let columns = create
-            .bind_elements::<()>()
+            .bind_elements_for_storage::<()>(true)
             .map_err(|_| QueryError::InvalidRow)?;
         let (layout, columns) = Table::layout_for(columns.columns)?;
         Ok(Table {

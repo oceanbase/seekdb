@@ -38,6 +38,7 @@ pub(crate) enum QueryError {
     Storage(Arc<engine_runtime::Error>),
     Tablet(Arc<tablet_storage::Error>),
     InvalidRow,
+    RowTooLarge,
     UnknownTable,
     ActiveTransaction,
     Evaluation(scalar::Error),
@@ -75,7 +76,7 @@ impl QueryError {
         }
     }
 
-    pub(crate) fn send(self, stream: &mut TcpStream) -> io::Result<()> {
+    pub(crate) fn send(self, stream: &mut TcpStream, sequence: u8) -> io::Result<()> {
         let (code, state, message) = match self {
             Self::Syntax => (1064, b"42000", "Invalid SQL"),
             Self::Unsupported => (1235, b"42000", "SQL statement is not supported"),
@@ -94,6 +95,7 @@ impl QueryError {
                 "Transaction characteristics cannot be changed while a transaction is in progress",
             ),
             Self::UnknownTable => (1146, b"42S02", "Unknown table"),
+            Self::RowTooLarge => (1118, b"42000", "Row exceeds the storage size limit"),
             Self::InvalidRow => (1366, b"HY000", "Invalid row value"),
             Self::Transaction(transaction::Error::InvalidSavepoint) => {
                 (1305, b"42000", "SAVEPOINT does not exist")
@@ -108,9 +110,17 @@ impl QueryError {
                 (1412, b"HY000", "Table definition has changed")
             }
             Self::Transaction(transaction::Error::Deadlock) => (1213, b"40001", "Deadlock"),
-            error => return send_error(stream, 1, 1105, b"HY000", format!("{error:?}").as_bytes()),
+            error => {
+                return send_error(
+                    stream,
+                    sequence,
+                    1105,
+                    b"HY000",
+                    format!("{error:?}").as_bytes(),
+                )
+            }
         };
-        send_error(stream, 1, code, state, message.as_bytes())
+        send_error(stream, sequence, code, state, message.as_bytes())
     }
 }
 
@@ -307,7 +317,7 @@ impl<'a> Session<'a> {
                 if table.target.database.is_none_or(|db| db == DATABASE) =>
             {
                 let columns = table
-                    .bind_elements::<()>()
+                    .bind_elements_for_storage::<()>(true)
                     .map_err(|_| QueryError::Unsupported)?;
                 if !columns.indexes.is_empty() {
                     return Err(QueryError::Unsupported);

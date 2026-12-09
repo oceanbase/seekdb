@@ -19,6 +19,8 @@ pub enum ColumnKind {
     Varbinary,
     Utf8mb4,
     Utf8mb4Char,
+    Text(sql_types::LobKind),
+    Blob(sql_types::LobKind),
     Other,
 }
 

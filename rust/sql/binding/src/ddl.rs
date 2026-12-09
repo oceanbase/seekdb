@@ -15,7 +15,7 @@
 //! Bind the table and index syntax accepted by the native SQL service.
 
 use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node, NodeKind, TypeName};
-use sql_types::{declaration::IntegerDeclarationInput, BinaryStringType, CharacterType, IntegerType};
+use sql_types::{declaration::IntegerDeclarationInput, BinaryStringType, CharacterType, IntegerType, LobKind};
 use catalog_metadata::change::FIRST_USER_COLUMN_ID;
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
@@ -97,6 +97,12 @@ pub fn bind_columns(elements: &[Node]) -> Result<Vec<ColumnDefinition>, ColumnEr
 }
 
 pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) -> Result<Vec<ColumnDefinition>, ColumnError> {
+    bind_columns_with_lobs(elements, false)
+}
+
+pub fn bind_columns_with_lobs<'a>(
+    elements: impl IntoIterator<Item = &'a Node>, allow_lobs: bool,
+) -> Result<Vec<ColumnDefinition>, ColumnError> {
     let mut columns: Vec<ColumnDefinition> = Vec::new();
     let mut explicit_nullable = Vec::new();
     let mut table_primary = None;
@@ -121,14 +127,16 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
         let integer = syntax.integer_declaration()
             .and_then(|input| input.map(IntegerDeclarationInput::bind).transpose())
             .map_err(|_| ColumnError::Unsupported)?;
-        let (kind, size) = match integer {
-            Some(integer) => {
+        let lob = allow_lobs.then(|| lob_kind(&syntax)).flatten();
+        let (kind, size) = match (integer, lob) {
+            (Some(integer), _) => {
                 let IntegerType::Signed(width) = integer.ty else { return Err(ColumnError::Unsupported); };
                 let kind = ColumnKind::Signed(width);
                 let size = sql_types::column::integer_display_precision(integer.ty) as u32;
                 (kind, integer.declared_display_width.map_or(size, |width| width as u32))
             }
-            None => {
+            (None, Some(lob)) => lob,
+            (None, None) => {
                 if !syntax.has_length || syntax.argument_count != 1 || syntax.length == 0
                     || syntax.length > u64::from(BinaryStringType::MAX_VARBINARY_BYTES)
                 {
@@ -167,7 +175,7 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
                 NodeKind::ColumnDefault if default.is_none() => {
                     default = Some(column_default(kind, size, attribute)?);
                 }
-                NodeKind::Collation if matches!(kind, ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char)
+                NodeKind::Collation if matches!(kind, ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char | ColumnKind::Text(_))
                     && native_collation(attribute.as_text()) => (),
                 _ => return Err(ColumnError::Unsupported),
             }
@@ -208,6 +216,30 @@ pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) ->
         }
     }
     Ok(columns)
+}
+
+fn lob_kind(syntax: &parser::TypeSyntax<'_>) -> Option<(ColumnKind, u32)> {
+    if syntax.argument_count != 0 || syntax.binary {
+        return None;
+    }
+    let (tier, binary) = match syntax.name {
+        TypeName::TinyText => (LobKind::Tiny, false),
+        TypeName::Text => (LobKind::Regular, false),
+        TypeName::MediumText => (LobKind::Medium, false),
+        TypeName::LongText => (LobKind::Long, false),
+        TypeName::TinyBlob => (LobKind::Tiny, true),
+        TypeName::Blob => (LobKind::Regular, true),
+        TypeName::MediumBlob => (LobKind::Medium, true),
+        TypeName::LongBlob => (LobKind::Long, true),
+        _ => return None,
+    };
+    if binary {
+        (!syntax.has_charset && !syntax.has_collation).then_some((ColumnKind::Blob(tier), tier.max_bytes()))
+    } else {
+        ((!syntax.has_charset || syntax.charset.eq_ignore_ascii_case(b"utf8mb4"))
+            && (!syntax.has_collation || native_collation(syntax.collation)))
+            .then_some((ColumnKind::Text(tier), tier.max_bytes()))
+    }
 }
 
 fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u8>, ColumnError> {

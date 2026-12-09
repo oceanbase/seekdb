@@ -96,9 +96,13 @@ pub struct InlineIndex {
 impl CreateTable<'_> {
     /// Bind column and inline index declarations after the caller authorizes the target.
     pub fn bind_elements<E>(&self) -> Result<CreateTableElements, QueryError<E>> {
+        self.bind_elements_for_storage(false)
+    }
+
+    pub fn bind_elements_for_storage<E>(&self, allow_lobs: bool) -> Result<CreateTableElements, QueryError<E>> {
         let (indexes, columns): (Vec<_>, Vec<_>) = self.elements.iter()
             .partition(|element| matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
-        let columns = binding::ddl::bind_column_elements(columns).map_err(|error| match error {
+        let columns = binding::ddl::bind_columns_with_lobs(columns, allow_lobs).map_err(|error| match error {
             binding::ddl::ColumnError::Unsupported => QueryError::Unsupported,
             binding::ddl::ColumnError::UnknownColumn => QueryError::UnknownColumn,
         })?;
