@@ -1,7 +1,7 @@
 """Exercise the release server over the MySQL protocol and across SIGKILL."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 import os
@@ -224,11 +224,13 @@ def replica(binary, action, primary, standby):
                           capture_output=True, text=True, timeout=60)
 
 
-def expect_error(cursor, sql, code):
+def expect_error(cursor, sql, code, message=None):
     try:
         cursor.execute(sql)
     except pymysql.MySQLError as error:
         assert error.args[0] == code, error
+        if message is not None:
+            assert error.args[1] == message, error
     else:
         raise AssertionError(f"expected MySQL error {code} executing {sql}")
 
@@ -468,6 +470,114 @@ def run_transaction_modes(binary, work):
             read.execute("CREATE TABLE allowed(id BIGINT PRIMARY KEY)")
 
 
+def run_row_lock_waits(binary, work):
+    password = secrets.token_hex(16)
+
+    def waiting(future):
+        try:
+            future.result(timeout=0.08)
+        except TimeoutError:
+            return
+        raise AssertionError("conflicting write completed before the holder released its lock")
+
+    with server(binary, work / "row-locks", password, work / "row-locks.log", stop=signal.SIGTERM) as (_, port):
+        with ExitStack() as resources:
+            connections = [resources.enter_context(closing(connect(port, password))) for _ in range(3)]
+            holder, waiter, observer = [resources.enter_context(c.cursor()) for c in connections]
+            pool = resources.enter_context(ThreadPoolExecutor(max_workers=2))
+            holder.execute("CREATE TABLE locked_rows(id BIGINT PRIMARY KEY, value BIGINT)")
+            holder.execute("INSERT INTO locked_rows VALUES (1,10),(2,20)")
+            waiter.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            holder.execute("BEGIN")
+            holder.execute("UPDATE locked_rows SET value=15 WHERE id=1")
+            waiter.execute("BEGIN")
+            waiter.execute("UPDATE locked_rows SET value=25 WHERE id=2")
+            update_id, _ = prepare_statement(
+                connections[1], b"UPDATE locked_rows SET value=value+1 WHERE id=?", 1, 0
+            )
+            parameter = bytes((0, 1, FIELD_TYPE.LONG, 0)) + struct.pack("<i", 1)
+            update = pool.submit(execute_statement, connections[1], update_id, parameter)
+            waiting(update)
+            holder.execute("COMMIT")
+            affected, status = update.result(timeout=5)
+            assert affected == 1 and status & 1
+            observer.execute("SELECT value FROM locked_rows ORDER BY id")
+            assert observer.fetchall() == ((15,), (20,))
+            waiter.execute("SELECT value FROM locked_rows ORDER BY id")
+            assert waiter.fetchall() == ((16,), (25,))
+            waiter.execute("COMMIT")
+            observer.execute("SELECT value FROM locked_rows ORDER BY id")
+            assert observer.fetchall() == ((16,), (25,))
+
+            holder.execute("BEGIN")
+            holder.execute("UPDATE locked_rows SET value=19 WHERE id=1")
+            waiter.execute("SET ob_trx_lock_timeout=160000")
+            waiter.execute("BEGIN")
+            waiter.execute("UPDATE locked_rows SET value=26 WHERE id=2")
+            started = time.monotonic()
+            expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", 1205)
+            assert time.monotonic() - started >= 0.12
+            waiter.execute("COMMIT")
+            observer.execute("SELECT value FROM locked_rows WHERE id=2")
+            assert observer.fetchall() == ((26,),)
+
+            waiter.execute("SET ob_trx_lock_timeout=-1")
+            waiter.execute("SET ob_query_timeout=160000")
+            expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", 4012, "Statement timeout")
+            waiter.execute("SET ob_query_timeout=10000000")
+            waiter.execute("SET ob_trx_timeout=500000")
+            waiter.execute("BEGIN")
+            waiter.execute("UPDATE locked_rows SET value=29 WHERE id=2")
+            expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", 4012, "Transaction timeout")
+            waiter.execute("SET ob_trx_timeout=86400000000")
+            observer.execute("SELECT value FROM locked_rows WHERE id=2")
+            assert observer.fetchall() == ((26,),)
+            holder.execute("ROLLBACK")
+
+            holder.execute("CREATE UNIQUE INDEX locked_value ON locked_rows(value)")
+            holder.execute("BEGIN")
+            holder.execute("INSERT INTO locked_rows VALUES (3,30)")
+            duplicate = pool.submit(
+                expect_error, waiter, "INSERT INTO locked_rows VALUES (4,40),(5,30)", 1062
+            )
+            waiting(duplicate)
+            holder.execute("COMMIT")
+            duplicate.result(timeout=5)
+            observer.execute("SELECT id FROM locked_rows ORDER BY id")
+            assert observer.fetchall() == ((1,), (2,), (3,))
+
+            holder.execute("BEGIN")
+            holder.execute("UPDATE locked_rows SET value=17 WHERE id=1")
+            waiter.execute("BEGIN")
+            waiter.execute("UPDATE locked_rows SET value=27 WHERE id=2")
+            older = pool.submit(holder.execute, "UPDATE locked_rows SET value=28 WHERE id=2")
+            waiting(older)
+            expect_error(waiter, "UPDATE locked_rows SET value=18 WHERE id=1", 1213)
+            assert older.result(timeout=5) == 1
+            holder.execute("COMMIT")
+            observer.execute("SELECT value FROM locked_rows ORDER BY id")
+            assert observer.fetchall() == ((17,), (28,), (30,))
+
+            holder.execute("BEGIN")
+            holder.execute("UPDATE locked_rows SET value=18 WHERE id=1")
+            waiter.execute("BEGIN")
+            waiter.execute("UPDATE locked_rows SET value=40 WHERE id=2")
+            disconnected = pool.submit(waiter.execute, "UPDATE locked_rows SET value=19 WHERE id=1")
+            waiting(disconnected)
+            connections[1]._sock.shutdown(socket.SHUT_RDWR)
+            try:
+                disconnected.result(timeout=5)
+            except pymysql.MySQLError as error:
+                assert error.args[0] == 2013, error
+            else:
+                raise AssertionError("closed connection returned a result")
+            observer.execute("SET ob_trx_lock_timeout=2000000")
+            observer.execute("UPDATE locked_rows SET value=value+1 WHERE id=2")
+            observer.execute("SELECT value FROM locked_rows WHERE id=2")
+            assert observer.fetchall() == ((29,),)
+            holder.execute("ROLLBACK")
+
+
 def run_index_lifecycle(binary, work):
     password = secrets.token_hex(16)
     directory = work / "index-lifecycle"
@@ -660,13 +770,14 @@ def main():
         run_lob_after_recycling(binary, Path(directory))
         run_databases(binary, Path(directory))
         run_transaction_modes(binary, Path(directory))
+        run_row_lock_waits(binary, Path(directory))
         run_prepared_statements(binary, Path(directory))
         run_index_lifecycle(binary, Path(directory))
         run_unique_index(binary, Path(directory))
         run(binary, Path(directory), options.single_node)
     recovery = "single-node recovery" if options.single_node else "switchover"
     print("Native MySQL startup validation, open-transaction crash, streamed LOBs, database "
-          "namespaces, transaction modes, prepared statements, index lifecycle, savepoints, concurrent writes, "
+          "namespaces, transaction modes, row lock waits, prepared statements, index lifecycle, savepoints, concurrent writes, "
           f"WAL recycling with a near-limit LOB, {recovery}, and shutdown passed")
 
 

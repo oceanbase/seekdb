@@ -120,29 +120,21 @@ Parser projection accessors expose the expression, explicit alias and source spa
 
 Restore table schema validation in Rust before publishing a DDL change and when accepting schema during startup or recovery. The removed `check_schema_row_width` covered row and row-key width for column additions, replacements and complete definitions. The removed `validate_schema_columns` checked column IDs and lengths, key and partition column counts, and total row and row-key widths. During this transition, the C++ table-schema entry point checks the base table metadata. Column validity, column count, and the separate ALTER key-width checks still apply.
 
-## Event-driven row lock waits TODO
+## Row lock waits
 
-Add event-driven row lock waits after the transaction subsystem moves to Rust.
-The lock manager should wake the waiting SQL statement when the lock is
-released and report timeouts, deadlocks, and cancellation. Verify that an
-unlock during waiter registration cannot lose the wakeup.
+The standalone Rust server rechecks and watches the failed base-table or index
+key inside the transaction engine while the statement is live. Registration
+and the blocker check run under the same state lock. The server rolls back
+the failed statement before waiting and starts a new statement after wakeup.
+It bounds retries by the original query deadline, the transaction deadline,
+and the lock wait limit measured from the first live blocker.
 
-Before waiting, roll back the failed statement attempt to its savepoint.
-After wakeup, retry the full statement using its compiled plan and parameters.
-Use a fresh statement snapshot under READ COMMITTED. Keep the original
-deadline and match C++ behavior for affected rows and transaction state.
-
-The current bridge returns storage error `6005` when a write hits a row lock.
-After the failed attempt rolls back successfully, the MySQL service puts the
-same request at the tail of its existing worker queue with no backoff.
-The SQL session reuses the compiled plan, parameters, and original deadline.
-An explicit transaction keeps its earlier statements. An implicit transaction
-rolls back before the next attempt. After a lock conflict, `ob_trx_lock_timeout`
-and the remaining statement time bound the wait. The client gets `1205` when
-the lock wait expires. Storage can report transaction timeout `4012` when the
-transaction expires first. A lock cycle can persist until one request expires.
-Replace queue-based retries after the Rust transaction subsystem can wake lock
-waiters and detect deadlocks.
+An autocommit write keeps its transaction ID and refreshes the snapshot after
+undo. An explicit transaction keeps earlier successful statements across a
+row lock timeout. READ COMMITTED takes a fresh statement snapshot after wakeup.
+REPEATABLE READ retains its transaction snapshot and can report a stale
+write after the holder commits. The transaction engine detects wait cycles
+and aborts the victim durably.
 
 ## Expression representation
 

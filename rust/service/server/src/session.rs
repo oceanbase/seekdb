@@ -12,25 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::rows::{table_name, Access, Table, Writer};
+use crate::rows::{table_name, Access, Table};
 use variables::instance::{Config, Input};
 use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
-use executor::ScanReader;
 use mysql_wire::prepared::Parameter;
 use row_data::Value;
 use std::net::TcpStream;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use std::{io, num::NonZeroUsize, sync::Arc};
 
 use engine_runtime::Instance;
 use sql_engine::{
-    DdlStatement, SavepointCommand, SessionCommand, Statement, StatementAttempt,
+    DdlStatement, SavepointCommand, SessionCommand, Statement,
     TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,
     SessionValue, VariableAssignment, VariableProjection, VariableScope, VariableValue,
 };
 use transaction::{Isolation, Transaction};
 
 use crate::{connection::send_error, settings_view};
+
+mod write;
 
 const SERVER_STATUS_IN_TRANS: u16 = 1;
 pub(crate) const SERVER_STATUS_AUTOCOMMIT: u16 = 2;
@@ -54,6 +55,7 @@ pub(crate) enum QueryError {
     Output(Arc<io::Error>),
     Evaluation(scalar::Error),
     Transaction(transaction::Error),
+    RowConflict(Option<transaction::LockRelease>),
 }
 
 impl From<scalar::Error> for QueryError {
@@ -91,6 +93,7 @@ impl QueryError {
     pub(crate) fn storage(error: engine_runtime::Error) -> Self {
         match error {
             engine_runtime::Error::Transaction(error) => Self::Transaction(error),
+            engine_runtime::Error::RowConflict(release) => Self::RowConflict(release),
             engine_runtime::Error::Tablet(error) => Self::tablet(error),
             error => Self::Storage(Arc::new(error)),
         }
@@ -161,7 +164,13 @@ impl QueryError {
             Self::Transaction(transaction::Error::DuplicateKey { .. }) => {
                 (1062, b"23000", "Duplicate key")
             }
-            Self::Transaction(transaction::Error::Conflict) => {
+            Self::Evaluation(scalar::Error::Interrupted(scalar::ExecutionInterruption::TimedOut)) => {
+                (4012, b"HY000", "Statement timeout")
+            }
+            Self::Evaluation(scalar::Error::Interrupted(scalar::ExecutionInterruption::TransactionTimedOut))
+            | Self::Transaction(transaction::Error::TimedOut) => (4012, b"HY000", "Transaction timeout"),
+            Self::Evaluation(scalar::Error::Interrupted(_)) => (1317, b"70100", "Query execution was interrupted"),
+            Self::RowConflict(_) | Self::Transaction(transaction::Error::Conflict) => {
                 (1205, b"HY000", "Row lock conflict")
             }
             Self::Transaction(transaction::Error::StaleSchema) => {
@@ -258,6 +267,8 @@ fn parameter_value(value: Parameter<'_>, expected: Option<sql_types::SqlType>) -
 
 pub(crate) struct Session<'a> {
     instance: &'a Instance,
+    socket: TcpStream,
+    client_id: u32,
     database: String,
     config: &'a Config,
     active: Option<Transaction>,
@@ -272,10 +283,12 @@ struct TransactionOverrides {
 }
 
 impl<'a> Session<'a> {
-    pub(crate) fn new(instance: &'a Instance, config: &'a Config) -> Self {
+    pub(crate) fn new(instance: &'a Instance, config: &'a Config, socket: TcpStream, client_id: u32) -> Self {
         let snapshot = config.snapshot();
         Self {
             instance,
+            socket,
+            client_id,
             database: engine_runtime::DEFAULT_DATABASE.to_owned(),
             config,
             active: None,
@@ -464,75 +477,6 @@ impl<'a> Session<'a> {
         };
         emit(status, &columns, Vec::new())?;
         Ok(Reply::Rows)
-    }
-
-    fn write(&mut self, database: &[u8], write: sql_engine::WriteSource<'_>,
-        parameters: Option<&[Parameter<'_>]>) -> Result<Reply, QueryError> {
-        self.with_statement(database, |access, writer| {
-            let plan = compile_write(access, write, parameters.is_some())?;
-            if writer.tx.is_read_only() {
-                return Err(QueryError::Transaction(transaction::Error::ReadOnly));
-            }
-            let storage = access.prepare(&plan.table)?;
-            let parameters = bind_parameters(parameters, |count| plan.parameter_types(count))?;
-            let (_, changed) = plan.execute(writer, &storage, &parameters, Default::default(), Default::default())?;
-            Ok(Reply::Ok(changed))
-        })
-    }
-
-    fn with_statement<T>(
-        &mut self,
-        database: &[u8],
-        mut operation: impl FnMut(&mut Access<'_>, &mut Writer<'_>) -> Result<T, QueryError>,
-    ) -> Result<T, QueryError> {
-        let instance = self.instance;
-        let engine = instance.engine();
-        let host = Host {
-            instance,
-            isolation: self.isolation(),
-            read_only: self.read_only(),
-            next: std::cell::Cell::new(self.next),
-        };
-        let mut run = |(tx, statement): &mut (&Transaction, transaction::Statement)| {
-            let snapshot = engine
-                .statement_snapshot(statement)
-                .map_err(QueryError::Transaction)?;
-            operation(
-                &mut Access {
-                    instance,
-                    snapshot,
-                    database,
-                },
-                &mut Writer {
-                    instance,
-                    tx,
-                    statement,
-                },
-            )
-        };
-        let autocommit = self.autocommit();
-        let result = if autocommit && self.active.is_none() {
-            let retry_until = Instant::now() + Duration::from_secs(1);
-            let mut delay = Duration::from_micros(50);
-            loop {
-                if Instant::now() >= retry_until {
-                    break sql_engine::run_statement(&host, &mut self.active, true, &mut run);
-                }
-                match sql_engine::run_retryable_statement(&host, &mut self.active, true, &mut run) {
-                    Ok(StatementAttempt::Complete(value)) => break Ok(value),
-                    Ok(StatementAttempt::Retry) => {
-                        host.next.set(self.next);
-                        std::thread::sleep(delay);
-                        delay = (delay * 2).min(Duration::from_millis(2));
-                    }
-                    Err(error) => break Err(error),
-                }
-            }
-        } else {
-            sql_engine::run_statement(&host, &mut self.active, autocommit, run)
-        };
-        self.next = host.next.get();
-        result
     }
 
     fn ddl(&mut self, command: DdlStatement<'_>, source: &[u8]) -> Result<(), QueryError> {
@@ -789,16 +733,19 @@ impl<'a> Session<'a> {
     }
 
     fn begin(&mut self) -> Result<(), QueryError> {
+        self.active = Some(self.begin_transaction(true)?);
+        Ok(())
+    }
+
+    fn begin_transaction(&mut self, explicit: bool) -> Result<Transaction, QueryError> {
         let isolation = self.next.isolation.unwrap_or(self.isolation());
         let read_only = self.next.read_only.unwrap_or(self.read_only());
-        self.active = Some(
-            self.instance
-                .engine()
-                .begin(isolation, read_only)
-                .map_err(QueryError::Transaction)?,
-        );
+        let deadline = self.timeout(b"ob_trx_timeout").and_then(|timeout| Instant::now().checked_add(timeout));
+        let tx = self.instance.begin_client_transaction(
+            isolation, read_only, deadline, self.client_id, explicit,
+        ).map_err(QueryError::Transaction)?;
         self.next = TransactionOverrides::default();
-        Ok(())
+        Ok(tx)
     }
 
     fn savepoint(&mut self, command: SavepointCommand<'_>) -> Result<(), QueryError> {
@@ -852,84 +799,6 @@ impl Drop for Session<'_> {
         if let Some(tx) = self.active.take() {
             let _ = self.instance.engine().abort(&tx);
         }
-    }
-}
-
-struct Host<'a> {
-    instance: &'a Instance,
-    isolation: Isolation,
-    read_only: bool,
-    next: std::cell::Cell<TransactionOverrides>,
-}
-
-impl sql_engine::StatementHost for Host<'_> {
-    type Transaction = Transaction;
-    type Statement<'tx> = (&'tx Transaction, transaction::Statement);
-    type Error = QueryError;
-
-    fn begin(&self) -> Result<Transaction, QueryError> {
-        let next = self.next.get();
-        let tx = self
-            .instance
-            .engine()
-            .begin(
-                next.isolation.unwrap_or(self.isolation),
-                next.read_only.unwrap_or(self.read_only),
-            )
-            .map_err(QueryError::Transaction)?;
-        self.next.set(TransactionOverrides::default());
-        Ok(tx)
-    }
-
-    fn begin_statement<'tx>(
-        &self,
-        tx: &'tx mut Transaction,
-    ) -> Result<Self::Statement<'tx>, QueryError> {
-        let statement = self
-            .instance
-            .engine()
-            .begin_statement(tx)
-            .map_err(QueryError::Transaction)?;
-        Ok((tx, statement))
-    }
-
-    fn finish_statement(
-        &self,
-        (tx, statement): Self::Statement<'_>,
-        succeeded: bool,
-    ) -> Result<(), QueryError> {
-        self.instance
-            .engine()
-            .end_statement(tx, &statement, !succeeded)
-            .map_err(QueryError::Transaction)
-    }
-
-    fn commit(&self, tx: Transaction) -> Result<(), QueryError> {
-        self.instance
-            .engine()
-            .commit(&tx)
-            .map(|_| ())
-            .map_err(QueryError::Transaction)
-    }
-
-    fn rollback(&self, tx: Transaction) -> Result<(), QueryError> {
-        self.instance
-            .engine()
-            .abort(&tx)
-            .map_err(QueryError::Transaction)
-    }
-
-    fn is_write_conflict(&self, error: &QueryError) -> bool {
-        matches!(
-            error,
-            QueryError::Transaction(
-                transaction::Error::Conflict
-                    | transaction::Error::Deadlock
-                    | transaction::Error::StaleSchema
-                    | transaction::Error::StaleWrite
-                    | transaction::Error::RollbackRequired
-            )
-        )
     }
 }
 

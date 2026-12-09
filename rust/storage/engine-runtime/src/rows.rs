@@ -132,7 +132,7 @@ impl Instance {
         mutation: Mutation<'_>,
         check_absent: bool,
     ) -> Result<(), Error> {
-        if check_absent {
+        let result = if check_absent {
             self.tablets
                 .insert_batch(&self.engine, tx, statement, target, &[mutation])
                 .map_err(Error::Tablet)
@@ -140,6 +140,18 @@ impl Instance {
             self.engine
                 .write_statement_batch(tx, statement, target, &[mutation])
                 .map_err(Error::Transaction)
+        };
+        match result {
+            Err(Error::Transaction(transaction::Error::Conflict)
+                | Error::Tablet(tablet_storage::Error::Transaction(transaction::Error::Conflict))) => {
+                // The current statement boundary and exact key are both live here.
+                // A missing watch means the holder already released the lock.
+                let release = self.engine.watch_statement_write_blocker(
+                    tx, statement, target, &[mutation.key()],
+                ).map_err(Error::Transaction)?;
+                Err(Error::RowConflict(release))
+            }
+            result => result,
         }
     }
 }

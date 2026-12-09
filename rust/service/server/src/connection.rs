@@ -14,6 +14,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::os::fd::AsRawFd;
 use std::time::Duration;
 
 use crate::session::{QueryError, Reply, SERVER_STATUS_AUTOCOMMIT, Session};
@@ -66,7 +67,7 @@ pub(crate) fn serve(
     let Some(authenticated) = authenticated else {
         return send_error(stream, sequence, 1045, b"28000", b"Access denied");
     };
-    let mut session = Session::new(instance, config);
+    let mut session = Session::new(instance, config, stream.try_clone()?, id);
     if let Some(database) =
         field(&request, authenticated.db).filter(|database| !database.is_empty())
     {
@@ -106,6 +107,31 @@ pub(crate) fn serve(
         if request.capacity() > MAX_LOGIN {
             request = Vec::new();
         }
+    }
+}
+
+/// Peek without consuming the next command or changing socket configuration.
+pub(crate) fn closed(stream: &TcpStream) -> bool {
+    // Observe a FIN even if the receive queue still holds another command.
+    #[cfg(target_os = "linux")]
+    let event = libc::POLLRDHUP;
+    #[cfg(not(target_os = "linux"))]
+    let event = 0;
+    let mut fd = libc::pollfd { fd: stream.as_raw_fd(), events: event, revents: 0 };
+    // SAFETY: the socket and fd live through the nonblocking poll.
+    if unsafe { libc::poll(&mut fd, 1, 0) } > 0 && fd.revents & (event | libc::POLLHUP | libc::POLLERR) != 0 {
+        return true;
+    }
+    let mut byte = 0u8;
+    // SAFETY: the socket and the one-byte destination live through the call.
+    let read = unsafe {
+        libc::recv(stream.as_raw_fd(), (&mut byte as *mut u8).cast(), 1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT)
+    };
+    if read >= 0 {
+        read == 0
+    } else {
+        !matches!(io::Error::last_os_error().kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
     }
 }
 

@@ -41,6 +41,7 @@ pub enum Error {
     DirectorySync(file_io::DirectorySyncError),
     Wal(wal::Error),
     Transaction(transaction::Error),
+    RowConflict(Option<transaction::LockRelease>),
     Tablet(tablet_storage::Error),
     TabletWalMismatch(transaction::TabletPublication),
     MissingWal,
@@ -77,6 +78,16 @@ pub struct Instance {
 impl Instance {
     pub fn engine(&self) -> &Engine {
         &self.engine
+    }
+
+    pub fn begin_client_transaction(
+        &self, isolation: transaction::Isolation, read_only: bool,
+        deadline: Option<std::time::Instant>, client_id: u32, explicit: bool,
+    ) -> transaction::Result<transaction::Transaction> {
+        match deadline {
+            Some(deadline) => self.engine.begin_for_client_until(isolation, read_only, deadline, client_id, explicit),
+            None => self.engine.begin(isolation, read_only),
+        }
     }
 
     pub fn tablets(&self) -> &TabletStore {
