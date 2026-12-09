@@ -276,27 +276,12 @@ impl Directory {
 #[derive(Debug)]
 pub struct Entry {
     name: OsString,
-    #[cfg(feature = "cxx")]
-    pub(crate) record: Record,
 }
 
 impl Entry {
     pub fn file_name(&self) -> OsString {
         self.name.clone()
     }
-}
-
-#[cfg(feature = "cxx")]
-#[derive(Debug, Default)]
-pub(crate) struct Record {
-    pub inode: u64,
-    pub offset: i64,
-    pub seek_offset: u64,
-    #[cfg_attr(not(unix), allow(dead_code))]
-    pub record_length: u16,
-    #[cfg_attr(not(unix), allow(dead_code))]
-    pub name_length: u64,
-    pub raw_type: u32,
 }
 
 /// A pull iterator. EOF and errors are terminal, and EOF reports a failed stream close.

@@ -14,8 +14,6 @@
 
 mod allocation;
 mod asynchronous;
-#[cfg(feature = "cxx")]
-pub mod bridge;
 mod buffer;
 mod capability;
 mod direct;

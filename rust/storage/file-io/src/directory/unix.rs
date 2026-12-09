@@ -13,8 +13,6 @@
 // limitations under the License.
 
 use super::{BindingRequirement, Entry, EntryKind, Follow, LeafName, Observation};
-#[cfg(feature = "cxx")]
-use super::Record;
 use std::ffi::{CStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -340,32 +338,7 @@ unsafe fn copy_entry(entry: *const libc::dirent) -> Entry {
                 .to_vec(),
         )
     };
-    #[cfg(feature = "cxx")]
-    #[allow(
-        clippy::unnecessary_cast,
-        reason = "ino_t and off_t vary with the target ABI"
-    )]
-    let record = unsafe {
-        Record {
-            inode: (*entry).d_ino as u64,
-            record_length: (*entry).d_reclen,
-            raw_type: u32::from((*entry).d_type),
-            #[cfg(target_vendor = "apple")]
-            seek_offset: (*entry).d_seekoff,
-            #[cfg(target_vendor = "apple")]
-            name_length: u64::from((*entry).d_namlen),
-            #[cfg(not(target_vendor = "apple"))]
-            offset: (*entry).d_off as i64,
-            #[cfg(not(target_vendor = "apple"))]
-            name_length: name.len() as u64,
-            ..Record::default()
-        }
-    };
-    Entry {
-        name,
-        #[cfg(feature = "cxx")]
-        record,
-    }
+    Entry { name }
 }
 
 fn errno_address() -> *mut libc::c_int {
@@ -432,19 +405,5 @@ mod tests {
         }
         let value = unsafe { copy_entry(entry) };
         assert_eq!(value.name, "x");
-        #[cfg(feature = "cxx")]
-        {
-            assert_eq!(value.record.name_length, 1);
-            assert_eq!(value.record.raw_type, u32::from(libc::DT_UNKNOWN));
-            assert_eq!(value.record.inode, 123);
-            assert_eq!(
-                value.record.record_length as usize,
-                std::mem::size_of_val(&storage)
-            );
-            #[cfg(target_vendor = "apple")]
-            assert_eq!(value.record.seek_offset, 456);
-            #[cfg(not(target_vendor = "apple"))]
-            assert_eq!(value.record.offset, -7);
-        }
     }
 }

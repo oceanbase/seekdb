@@ -195,8 +195,6 @@ fn short_and_corrupt_synchronous_transfers_are_io_errors() {
         let (result, calls) = with_faults(&[fault], || probe_directory(&directory.0));
         let error = result.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        #[cfg(feature = "cxx")]
-        assert_eq!(crate::bridge::error_number(error), libc::EIO);
         assert!(!calls.contains(&Stage::Sync));
         #[cfg(not(target_os = "emscripten"))]
         assert_eq!(calls.last(), Some(&Stage::Close));

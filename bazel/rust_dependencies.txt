@@ -49,6 +49,7 @@ engine-runtime: file-io tablet-storage transaction wal
 file-io:
 kv: file-io
 storage-io: file-io
+tmp-file: file-io
 tablet-storage: dev/wal kv transaction
 
 # Transactions (rust/transaction)

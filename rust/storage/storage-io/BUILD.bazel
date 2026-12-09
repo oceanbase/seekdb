@@ -2,8 +2,6 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 
 package(default_visibility = ["//rust:__subpackages__"])
 
-exports_files(["features.bzl"], visibility = ["//rust:__subpackages__"])
-
 rust_library(
     name = "storage_io",
     crate_root = "src/lib.rs",

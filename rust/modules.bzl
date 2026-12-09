@@ -1,7 +1,6 @@
 """CXX interfaces exposed to C++ callers; Rust targets live in each crate."""
 
 load("//rust/service/mysql-service:features.bzl", "FEATURES")
-load("//rust/storage/storage-io:features.bzl", IO_FEATURES = "FEATURES")
 
 _CXX_TARGET_OS = {
     "@platforms//os:linux": ['target_os="linux"'],
@@ -28,8 +27,6 @@ MODULES = {
         ],
     },
     "fulltext-query": {"package": "//rust/retrieval/fulltext-query", "bridge": "src/bridge.rs"},
-    "file-io": {"package": "//rust/storage/file-io", "bridge": "src/bridge.rs", "features": IO_FEATURES},
-    "tmp-file": {"package": "//rust/storage/tmp-file", "bridge": "src/bridge.rs"},
     "mvt": {"package": "//rust/libraries/mvt", "bridge": "src/bridge.rs"},
     "fulltext-analysis": {
         "package": "//rust/retrieval/fulltext-analysis",
