@@ -21,7 +21,7 @@ mod value;
 pub use row::{ColumnDesc, OwnedRow, Row, RowLayout};
 pub use temporal::{
     CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsMode, Temporal,
-    TemporalContext, TimestampTimeZone,
+    TemporalInputs, TimestampTimeZone,
 };
 pub use value::{EnumSetInner, NullOrder, Truth, Value, ValueRef};
 

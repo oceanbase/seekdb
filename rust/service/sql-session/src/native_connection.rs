@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sql_engine::{ParsedStatement, PrepareError, StackBounds, Statement, TransactionCommand};
+use sql_engine::{ParsedStatement, PrepareError, StackBounds, Statement, StatementTime, TransactionCommand};
 
 use crate::native_bridge::ffi::{
     NativeConnectionCode as Code, NativeConnectionResult as Reply,
@@ -62,6 +62,7 @@ struct PendingWrite {
     plan: Arc<write::CompiledWrite>,
     parameters: Vec<row_data::Value>,
     deadline: Instant,
+    statement_time: StatementTime,
 }
 
 pub struct NativeConnection {
@@ -167,9 +168,10 @@ impl NativeConnection {
         mysql_port: impl Fn() -> u16,
     ) -> StatementReply {
         self.statement_insert_id = 0;
+        let statement_time = StatementTime::capture();
         let timeout = self.variables.timeout(timeout_us);
         match sql_engine::parse_statement(sql, bounds) {
-            Ok(parsed) => self.execute_sql(parsed, timeout, ddl_timeout_us, out, sink, mysql_port),
+            Ok(parsed) => self.execute_sql(parsed, statement_time, timeout, ddl_timeout_us, out, sink, mysql_port),
             Err(_) => {
                 self.warnings.clear();
                 reply(Code::Syntax).into()
@@ -178,7 +180,7 @@ impl NativeConnection {
     }
 
     fn execute_sql(
-        &mut self, parsed: ParsedStatement<'_>, timeout: Duration, ddl_timeout_us: i64,
+        &mut self, parsed: ParsedStatement<'_>, statement_time: StatementTime, timeout: Duration, ddl_timeout_us: i64,
         out: &mut NativeTextResult,
         sink: &mut impl QueryResultSink,
         mysql_port: impl Fn() -> u16,
@@ -232,7 +234,7 @@ impl NativeConnection {
                 reply(Code::Ok).into()
             }
             executable => match self.compile_statement(executable, false) {
-                Ok(plan) => self.run_compiled(plan, Vec::new(), timeout, sink),
+                Ok(plan) => self.run_compiled(plan, Vec::new(), statement_time, timeout, sink),
                 Err(error) => statement_error(error).into(),
             }
         }
@@ -309,12 +311,14 @@ impl NativeConnection {
         let plan = prepared.plan.clone();
         self.warnings.clear();
         self.statement_insert_id = 0;
+        let statement_time = StatementTime::capture();
         let timeout = self.variables.timeout(60_000_000);
-        self.run_compiled(plan, parameters, timeout, sink)
+        self.run_compiled(plan, parameters, statement_time, timeout, sink)
     }
 
     fn run_compiled(
-        &mut self, plan: CompiledStatement, parameters: Vec<row_data::Value>, timeout: Duration,
+        &mut self, plan: CompiledStatement, parameters: Vec<row_data::Value>,
+        statement_time: StatementTime, timeout: Duration,
         sink: &mut impl QueryResultSink,
     ) -> StatementReply {
         match plan {
@@ -324,12 +328,13 @@ impl NativeConnection {
                     return reply(Code::Unsupported).into();
                 }
                 let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
-                run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &parameters, sink).into()
+                run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &parameters, statement_time.evaluation(None), sink).into()
             }
             CompiledStatement::Write(plan) => self.run_write(PendingWrite {
                 plan,
                 parameters,
                 deadline: Instant::now() + timeout,
+                statement_time,
             }),
         }
     }
@@ -352,7 +357,7 @@ impl NativeConnection {
         let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
         let result = sql_engine::run_retryable_statement(
             &host, &mut self.transaction, self.variables.autocommit, |statement| {
-                write::execute(&pending.plan, statement, &pending.parameters)
+                write::execute(&pending.plan, statement, &pending.parameters, pending.statement_time.evaluation(None))
             },
         );
         match result {
@@ -436,7 +441,7 @@ pub(crate) fn query_catalog_error(error: CatalogError) -> Reply {
 
 fn run_select(
     host: &SessionStatementHost<'_>, transaction: &mut Option<ActiveTransaction>, autocommit: bool,
-    plan: &select::Plan, parameters: &[row_data::Value],
+    plan: &select::Plan, parameters: &[row_data::Value], eval: scalar::EvalContext<'_>,
     sink: &mut impl QueryResultSink,
 ) -> Reply {
     let in_transaction = transaction.is_some() || !autocommit;
@@ -445,7 +450,7 @@ fn run_select(
     let result = sql_engine::run_statement(host, transaction, autocommit, |statement| {
         let control = statement.read_control(host.closed);
         let reader = ReadStatement::new(statement);
-        plan.execute(parameters, &reader, control, |batches| {
+        plan.execute(parameters, &reader, control, eval, |batches| {
             started = sink.consume(batches, in_transaction, autocommit, deadline)?;
             Ok(())
         })

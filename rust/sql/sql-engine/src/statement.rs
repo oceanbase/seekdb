@@ -16,6 +16,28 @@ use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, SqlMode, VariableSc
 
 use crate::{ddl, DdlStatement, StatementError};
 
+/// The wall-clock timestamp captured when SQL execution enters the session.
+#[derive(Clone, Copy)]
+pub struct StatementTime(i64);
+
+impl StatementTime {
+    pub fn capture() -> Self {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let micros = match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(elapsed) => i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX),
+            Err(before) => -i64::try_from(before.duration().as_micros()).unwrap_or(i64::MAX),
+        };
+        Self(micros)
+    }
+
+    pub fn evaluation(self, time_zone: Option<&dyn scalar::TimestampTimeZone>) -> scalar::EvalContext<'_> {
+        scalar::EvalContext {
+            time_zone,
+            statement_timestamp: Some(self.0),
+        }
+    }
+}
+
 pub struct StackBounds {
     pub low: usize,
     pub high: usize,

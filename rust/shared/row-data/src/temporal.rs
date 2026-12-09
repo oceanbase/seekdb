@@ -66,9 +66,9 @@ pub trait TimestampTimeZone {
     fn offset_at_local(&self, seconds: i64) -> Result<i32, Error>;
 }
 
-/// Inputs borrowed for a scalar evaluation. The statement timestamp is UTC in microseconds.
+/// Inputs for temporal conversion. The statement timestamp is UTC in microseconds.
 #[derive(Clone, Copy, Default)]
-pub struct TemporalContext<'a> {
+pub struct TemporalInputs<'a> {
     pub time_zone: Option<&'a dyn TimestampTimeZone>,
     pub statement_timestamp: Option<i64>,
 }
@@ -124,7 +124,7 @@ impl Temporal {
             }
             _ => return None,
         };
-        value.assign(target, mode, dates, TemporalContext::default(), OverflowPolicy::Error).ok()?
+        value.assign(target, mode, dates, TemporalInputs::default(), OverflowPolicy::Error).ok()?
     }
 
     /// Date-time and timestamp offsets are in microseconds. Timestamp offsets
@@ -147,7 +147,7 @@ impl Temporal {
         target: TemporalType,
         mode: FractionalSecondsMode,
         dates: DateRepresentation,
-        context: TemporalContext<'_>,
+        context: TemporalInputs<'_>,
         overflow: OverflowPolicy,
     ) -> Result<Option<Self>, Error> {
         let zone = context.time_zone;
@@ -287,7 +287,7 @@ fn parse_clock(text: &[u8], max_hour_digits: usize) -> Option<(u16, u8, u8, u32)
     (minute < 60 && second < 60).then_some((hour, minute, second, microsecond))
 }
 
-fn local_datetime_from_time(duration: i64, context: TemporalContext<'_>) -> Result<i64, Error> {
+fn local_datetime_from_time(duration: i64, context: TemporalInputs<'_>) -> Result<i64, Error> {
     let now = context.statement_timestamp.ok_or(Error::MissingStatementTimestamp)?;
     let local = shift_by_zone(now, context.time_zone, true)?;
     let days = local / MICROS_PER_DAY;

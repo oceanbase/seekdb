@@ -214,7 +214,7 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan SELECT"));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(plan.columns()[0].name, b"n");
         while let Some(batch) = batches.next_batch(NonZeroUsize::new(1).unwrap())? {
             values.extend(batch);
@@ -236,7 +236,7 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan signed arithmetic"));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
         while let Some(batch) = batches.next_batch(NonZeroUsize::new(1).unwrap())? {
             values.extend(batch);
         }
@@ -258,7 +258,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     };
     let run = |plan: &crate::CompiledQuery<(), ()>, bounds: [Value; 2]| {
         let mut values = Vec::new();
-        plan.execute(&bounds, &PointReader::default(), ReadControl::default(), |mut batches| {
+        plan.execute(&bounds, &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
                 values.extend(batch);
             }
@@ -320,12 +320,58 @@ fn composed_projections_evaluate_the_child_output() {
         PhysicalExpr::constant(Value::Signed(23)),
     )).unwrap());
 
-    executor::execute(&second, &layout, &[], &PointReader::default(), ReadControl::default(), |mut batches| {
+    executor::execute(&second, &layout, &[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.layout(), &layout);
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![Value::Signed(42)]]));
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
         Ok(())
     }).unwrap();
+}
+
+#[test]
+fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
+    use physical_plan::{PhysicalNode, Projection};
+    use scalar::{
+        DateRepresentation, EvalContext, FractionalSecondsMode, FractionalSecondsPrecision,
+        OverflowPolicy, PhysicalExpr, PhysicalExprKind, Temporal, TemporalType, TimestampTimeZone,
+    };
+
+    struct FixedOffset(i32);
+
+    impl TimestampTimeZone for FixedOffset {
+        fn offset_at_utc(&self, _: i64) -> Result<i32, row_data::Error> { Ok(self.0) }
+
+        fn offset_at_local(&self, _: i64) -> Result<i32, row_data::Error> { Ok(self.0) }
+    }
+
+    let target = TemporalType::Timestamp(FractionalSecondsPrecision::new(6).unwrap());
+    let layout = RowLayout::new(vec![ColumnDesc { ty: SqlType::Temporal(target), nullable: false }]);
+    let cast = PhysicalExpr::try_new(PhysicalExprKind::AssignTemporal {
+        input: PhysicalExpr::constant(Value::Temporal(Temporal::Time(3_600_000_000))),
+        target,
+        mode: FractionalSecondsMode::Round,
+        dates: DateRepresentation::Epoch,
+        overflow: OverflowPolicy::Error,
+    }).unwrap();
+    let plan = PhysicalNode::Projection {
+        input: Box::new(PhysicalNode::OneRow),
+        expressions: Projection::Expressions(vec![cast]),
+        output: layout.clone(),
+    };
+
+    for (offset, timestamp, expected) in [
+        (0, 86_400_000_000, 90_000_000_000),
+        (7200, 86_400_000_000, 82_800_000_000),
+        (0, 172_800_000_000, 176_400_000_000),
+    ] {
+        let zone = FixedOffset(offset);
+        let eval = EvalContext { time_zone: Some(&zone), statement_timestamp: Some(timestamp) };
+        executor::execute(&plan, &layout, &[], &PointReader::default(), ReadControl::default(), eval, |mut batches| {
+            assert_eq!(batches.next_batch(NonZeroUsize::MIN)?,
+                Some(vec![vec![Value::Temporal(Temporal::Timestamp(Some(expected)))]]));
+            Ok(())
+        }).unwrap();
+    }
 }
 
 #[test]
@@ -340,7 +386,7 @@ fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     };
     let limited = compile(b"SELECT id FROM sample WHERE id BETWEEN 1 AND 100 AND id > 3 LIMIT 2");
     let reader = PointReader::default();
-    limited.execute(&[], &reader, ReadControl::default(), |mut batches| {
+    limited.execute(&[], &reader, ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::new(64).unwrap())?, Some(vec![
             vec![Value::Signed(4)], vec![Value::Signed(5)],
         ]));
@@ -353,7 +399,7 @@ fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     let reader = PointReader::default();
     let cancelled = AtomicBool::new(false);
     let control = ReadControl::new(Instant::now() + Duration::from_secs(10), Some(&cancelled));
-    let result = limited.execute(&[], &reader, control, |mut batches| {
+    let result = limited.execute(&[], &reader, control, scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![Value::Signed(4)]]));
         cancelled.store(true, Ordering::Release);
         batches.next_batch(NonZeroUsize::MIN)?;
@@ -375,7 +421,7 @@ fn native_abs_and_round_execute_exact_values() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable numeric projection"));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);
         }
@@ -402,7 +448,7 @@ fn native_string_functions_use_bound_character_or_binary_output() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable string projection"));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);
         }
@@ -434,7 +480,7 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
         .unwrap_or_else(|_| panic!("expected an executable length projection"));
     let bigint = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(plan.columns()[8].descriptor, ColumnDesc { ty: bigint, nullable: true });
         assert_eq!(plan.columns()[9].descriptor, ColumnDesc { ty: SqlType::Null, nullable: true });
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
@@ -464,7 +510,7 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
     let expected = [false, false, false, true].map(|nullable| ColumnDesc { ty, nullable });
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
         assert!((0..batches.layout().len()).map(|slot| *batches.layout().column(slot).unwrap()).eq(expected));
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);

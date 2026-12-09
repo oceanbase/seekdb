@@ -608,7 +608,7 @@ fn timestamp_conversion_reacquires_the_time_zone_after_sql() {
     use parser::{ParseMode, SqlMode, StackBounds, parse};
     use scalar::{
         CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsPrecision,
-        SqlType, Temporal, TemporalContext, TemporalType, TimestampTimeZone,
+        SqlType, Temporal, EvalContext, TemporalType, TimestampTimeZone,
     };
 
     struct Offset(i32);
@@ -656,7 +656,7 @@ fn timestamp_conversion_reacquires_the_time_zone_after_sql() {
         let mut runtime = Runtime::default();
         let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![stamp.clone()]).unwrap();
         let request = loop {
-            let context = TemporalContext { time_zone: Some(&Offset(0)), ..TemporalContext::default() };
+            let context = EvalContext { time_zone: Some(&Offset(0)), ..EvalContext::default() };
             match runtime.step_with_context(frame, 100, context).unwrap() {
                 Event::CheckStatus => {}
                 Event::Sql(request) => break request,
@@ -664,7 +664,7 @@ fn timestamp_conversion_reacquires_the_time_zone_after_sql() {
             }
         };
         runtime.resume(request.id, SqlReply::Values(vec![Value::Signed(1)]), WarningWindow::default()).unwrap();
-        let context = TemporalContext { time_zone: Some(&Offset(19_800)), ..TemporalContext::default() };
+        let context = EvalContext { time_zone: Some(&Offset(19_800)), ..EvalContext::default() };
         let Event::Complete(Ok(result)) = runtime.step_with_context(frame, 100, context).unwrap() else {
             panic!("temporal conversions should complete after the host reply");
         };
@@ -678,7 +678,7 @@ fn local_timestamp_gap_respects_calendar_conversion_mode() {
     use parser::{ParseMode, SqlMode, StackBounds, parse};
     use scalar::{
         CalendarDate, CalendarDateTime, Error, FractionalSecondsPrecision, SqlType, Temporal,
-        TemporalContext, TemporalType, TimestampTimeZone,
+        EvalContext, TemporalType, TimestampTimeZone,
     };
 
     struct Gap;
@@ -717,7 +717,7 @@ fn local_timestamp_gap_respects_calendar_conversion_mode() {
         ).unwrap().unwrap();
         let mut runtime = Runtime::default();
         let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![Value::Temporal(input)]).unwrap();
-        let context = TemporalContext { time_zone: Some(&Gap), ..TemporalContext::default() };
+        let context = EvalContext { time_zone: Some(&Gap), ..EvalContext::default() };
         let Event::Complete(result) = runtime.step_with_context(frame, 100, context).unwrap() else {
             panic!("time-zone conversion should complete without host SQL");
         };
@@ -731,7 +731,7 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
     use parser::{ParseMode, SqlMode, StackBounds, parse};
     use scalar::{
         CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsPrecision,
-        IntegerType, IntegerWidth, SqlType, Temporal, TemporalContext, TemporalType, TimestampTimeZone,
+        IntegerType, IntegerWidth, SqlType, Temporal, EvalContext, TemporalType, TimestampTimeZone,
     };
 
     struct FallBack;
@@ -769,7 +769,7 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
             Value::Temporal(Temporal::Timestamp(Some(1_730_615_400_123_456))),
             wall,
         ]).unwrap();
-        let context = TemporalContext { time_zone: Some(&FallBack), ..TemporalContext::default() };
+        let context = EvalContext { time_zone: Some(&FallBack), ..EvalContext::default() };
         let Event::Complete(Ok(result)) = runtime.step_with_context(frame, 100, context).unwrap() else {
             panic!("the selected temporal comparison should complete without SQL");
         };
@@ -2836,7 +2836,7 @@ fn time_casts_use_the_current_statement_date_and_report_zone_transition_errors()
     use parser::{ParseMode, SqlMode, StackBounds, parse};
     use scalar::{
         CalendarDate, DateRepresentation, Error, FractionalSecondsPrecision, SqlType, Temporal,
-        TemporalContext, TemporalType, TimestampTimeZone,
+        EvalContext, TemporalType, TimestampTimeZone,
     };
 
     struct Zone { offset: i32, reject_local: bool }
@@ -2862,7 +2862,7 @@ fn time_casts_use_the_current_statement_date_and_report_zone_transition_errors()
         ).unwrap().unwrap();
         let mut runtime = Runtime::default();
         let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![Value::Temporal(Temporal::Time(duration))]).unwrap();
-        let context = TemporalContext {
+        let context = EvalContext {
             time_zone: Some(zone),
             statement_timestamp: Some(1_704_670_200_000_000),
         };

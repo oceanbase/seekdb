@@ -115,12 +115,13 @@ impl<T, I> CompiledQuery<T, I> {
 
     pub fn execute<R>(
         &self, parameters: &[Value], reader: &R, control: ReadControl<'_>,
+        eval: scalar::EvalContext<'_>,
         consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
     ) -> Result<(), R::Error>
     where
         R: StatementReader<Table = T, Index = I>,
     {
-        executor::execute(&self.plan, &self.layout, parameters, reader, control, consume)
+        executor::execute(&self.plan, &self.layout, parameters, reader, control, eval, consume)
     }
 }
 

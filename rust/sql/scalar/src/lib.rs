@@ -19,12 +19,13 @@ use std::sync::Arc;
 
 #[cfg(feature = "cxx")]
 mod bridge;
+use row_data::TemporalInputs;
 use sql_types::collation;
 
 mod enumset;
 pub use row_data::{
     CalendarDate, CalendarDateTime, ColumnDesc, DateRepresentation, EnumSetInner, FractionalSecondsMode,
-    NullOrder, OverflowPolicy, OwnedRow, Row, RowLayout, Temporal, TemporalContext, TimestampTimeZone,
+    NullOrder, OverflowPolicy, OwnedRow, Row, RowLayout, Temporal, TimestampTimeZone,
     Truth, Value, ValueRef,
 };
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
@@ -33,6 +34,23 @@ pub use sql_types::{
     FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth, SqlCollation,
     SqlType, TemporalType, TextCollation, LobKind, TextLobType, TextType,
 };
+
+/// The session semantics used by every scalar expression in one execution.
+#[derive(Clone, Copy, Default)]
+pub struct EvalContext<'a> {
+    pub time_zone: Option<&'a dyn TimestampTimeZone>,
+    /// Statement start in UTC microseconds since the Unix epoch.
+    pub statement_timestamp: Option<i64>,
+}
+
+impl<'a> EvalContext<'a> {
+    fn temporal(self) -> TemporalInputs<'a> {
+        TemporalInputs {
+            time_zone: self.time_zone,
+            statement_timestamp: self.statement_timestamp,
+        }
+    }
+}
 
 fn compare_with_collation(
     left: ValueRef<'_>,
@@ -120,7 +138,7 @@ fn compare_temporal_in_choice(
             TemporalType::DateTime(precision),
             FractionalSecondsMode::Round,
             dates,
-            TemporalContext { time_zone: zone, ..TemporalContext::default() },
+            TemporalInputs { time_zone: zone, ..TemporalInputs::default() },
             OverflowPolicy::Error,
         )?.ok_or(Error::InvalidTemporal)
     };
@@ -1248,42 +1266,44 @@ impl PhysicalExpr {
     }
 
     pub fn evaluate(&self, inputs: &[Value]) -> Result<Value, Error> {
-        self.evaluate_with_context(inputs, TemporalContext::default())
+        self.evaluate_with_context(inputs, EvalContext::default())
     }
 
     pub fn evaluate_with_context(
         &self,
         inputs: &[Value],
-        context: TemporalContext<'_>,
+        context: EvalContext<'_>,
     ) -> Result<Value, Error> {
         self.eval(&|slot| inputs.get(slot.0).cloned().ok_or(Error::MissingInput), &[], context)
     }
 
     pub fn evaluate_row(&self, row: &(impl Row + ?Sized)) -> Result<Value, Error> {
-        self.evaluate_row_with_parameters(row, &[])
+        self.evaluate_row_with_parameters(row, &[], EvalContext::default())
     }
 
     pub fn evaluate_row_with_parameters(
         &self,
         row: &(impl Row + ?Sized),
         parameters: &[Value],
+        context: EvalContext<'_>,
     ) -> Result<Value, Error> {
-        self.evaluate_with_input(|slot| Ok(row.value(slot.0)?.into_owned()), parameters)
+        self.evaluate_with_input(|slot| Ok(row.value(slot.0)?.into_owned()), parameters, context)
     }
 
     pub fn evaluate_with_input(
         &self,
         input: impl Fn(InputSlot) -> Result<Value, Error>,
         parameters: &[Value],
+        context: EvalContext<'_>,
     ) -> Result<Value, Error> {
-        self.eval(&input, parameters, TemporalContext::default())
+        self.eval(&input, parameters, context)
     }
 
-    pub fn evaluate_without_row(&self, parameters: &[Value]) -> Result<Value, Error> {
-        self.eval(&|_| Err(Error::MissingInput), parameters, TemporalContext::default())
+    pub fn evaluate_without_row(&self, parameters: &[Value], context: EvalContext<'_>) -> Result<Value, Error> {
+        self.eval(&|_| Err(Error::MissingInput), parameters, context)
     }
 
-    fn eval(&self, input: &impl Fn(InputSlot) -> Result<Value, Error>, parameters: &[Value], context: TemporalContext<'_>) -> Result<Value, Error> {
+    fn eval(&self, input: &impl Fn(InputSlot) -> Result<Value, Error>, parameters: &[Value], context: EvalContext<'_>) -> Result<Value, Error> {
         let child = |expr: &Arc<Self>| expr.eval(input, parameters, context);
         let kind = &self.kind;
         match kind {
@@ -1569,7 +1589,7 @@ impl PhysicalExpr {
             PhysicalExprKind::CastBit { input, target, overflow } => cast_bit(*target, &child(input)?, *overflow),
             PhysicalExprKind::AssignTemporal { input, target, mode, dates, overflow } => match child(input)? {
                 Value::Null => Ok(Value::Null),
-                Value::Temporal(value) => Ok(value.assign(*target, *mode, *dates, context, *overflow)?.map_or(Value::Null, Value::Temporal)),
+                Value::Temporal(value) => Ok(value.assign(*target, *mode, *dates, context.temporal(), *overflow)?.map_or(Value::Null, Value::Temporal)),
                 _ => Err(Error::TypeMismatch),
             },
             PhysicalExprKind::TryInteger(input) => match child(input) {
@@ -1668,9 +1688,10 @@ pub fn matches_filter(
     filter: &[Arc<PhysicalExpr>],
     row: &(impl Row + ?Sized),
     parameters: &[Value],
+    context: EvalContext<'_>,
 ) -> Result<bool, Error> {
     for expression in filter {
-        if expression.evaluate_row_with_parameters(row, parameters)?.truth()? != Truth::True {
+        if expression.evaluate_row_with_parameters(row, parameters, context)?.truth()? != Truth::True {
             return Ok(false);
         }
     }

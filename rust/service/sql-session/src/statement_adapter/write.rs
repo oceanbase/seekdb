@@ -85,13 +85,16 @@ fn column_default(ty: SqlType, storage: &NativeStorageColumn) -> ColumnDefault {
     ColumnDefault::Unsupported
 }
 
-pub(crate) fn execute(plan: &CompiledWrite, statement: &mut Statement<'_, '_>, parameters: &[Value]) -> Result<(u64, u64, u64), ExecutionError> {
+pub(crate) fn execute(
+    plan: &CompiledWrite, statement: &mut Statement<'_, '_>, parameters: &[Value],
+    eval: scalar::EvalContext<'_>,
+) -> Result<(u64, u64, u64), ExecutionError> {
     let storage = statement.prepare_storage(&plan.table, access(&plan.kind))?;
     let mut writer = crate::native_transaction::writer::WriteStatement {
         statement,
         generate_ids: matches!(plan.kind, WriteKind::Insert),
         first_insert_id: 0,
     };
-    let (matched, changed) = plan.execute(&mut writer, &storage, parameters)?;
+    let (matched, changed) = plan.execute(&mut writer, &storage, parameters, eval)?;
     Ok((matched, changed, writer.first_insert_id))
 }

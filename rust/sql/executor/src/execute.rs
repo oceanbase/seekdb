@@ -26,7 +26,7 @@ use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
 use crate::retrieval::{AnnScan, FulltextScan};
 use crate::{Cursor, IndexReader, PartitionReader, ReadControl, ReadInterruption, ScanBounds, StatementReader};
 use crate::operators::{Aggregate, Distinct, Sort};
-use scalar::PhysicalExpr;
+use scalar::{EvalContext, PhysicalExpr};
 use crate::{with_partitions, BatchSource, FilterProject, IndexNestedLoop, Limit, Scan};
 
 enum RowValues<'a> {
@@ -75,6 +75,7 @@ enum RowStep<'a> {
 struct RowPipeline<'a> {
     steps: Vec<RowStep<'a>>,
     parameters: &'a [Value],
+    eval: EvalContext<'a>,
 }
 
 impl RowPipeline<'_> {
@@ -83,14 +84,14 @@ impl RowPipeline<'_> {
             match step {
                 RowStep::Filter(predicates) => {
                     for predicate in *predicates {
-                        if predicate.evaluate_with_input(|slot| row.get(slot.0), self.parameters)?.truth()? != Truth::True {
+                        if predicate.evaluate_with_input(|slot| row.get(slot.0), self.parameters, self.eval)?.truth()? != Truth::True {
                             return Ok(None);
                         }
                     }
                 }
                 RowStep::Projection(Projection::Expressions(expressions), _) => {
                     let values = expressions.iter()
-                        .map(|expr| expr.evaluate_with_input(|slot| row.get(slot.0), self.parameters))
+                        .map(|expr| expr.evaluate_with_input(|slot| row.get(slot.0), self.parameters, self.eval))
                         .collect::<Result<_, _>>()?;
                     row = RowValues::Owned(values);
                 }
@@ -188,9 +189,10 @@ pub fn execute<R: StatementReader>(
     parameters: &[Value],
     reader: &R,
     control: ReadControl<'_>,
+    eval: EvalContext<'_>,
     mut consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
 ) -> Result<(), R::Error> {
-    instantiate(plan, parameters, reader, control, &mut |root| {
+    instantiate(plan, parameters, reader, control, eval, &mut |root| {
         consume(QueryBatches { layout, root: Some(&mut &mut *root), control })
     })
 }
@@ -200,9 +202,10 @@ fn instantiate<R: StatementReader>(
     parameters: &[Value],
     reader: &R,
     control: ReadControl<'_>,
+    eval: EvalContext<'_>,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
-    let mut pipeline = RowPipeline { steps: Vec::new(), parameters };
+    let mut pipeline = RowPipeline { steps: Vec::new(), parameters, eval };
     let check = || control.check().map_err(R::Error::from);
     loop {
         match node {
@@ -230,17 +233,17 @@ fn instantiate<R: StatementReader>(
                 return join_rows(join, &pipeline, reader, control, run);
             }
             PhysicalNode::Sort { input, keys } => {
-                return instantiate(input, parameters, reader, control, &mut |child| {
+                return instantiate(input, parameters, reader, control, eval, &mut |child| {
                     pipeline.batches(&mut Sort::new(child, keys, &check), run)
                 });
             }
             PhysicalNode::Distinct { input, keys } => {
-                return instantiate(input, parameters, reader, control, &mut |child| {
+                return instantiate(input, parameters, reader, control, eval, &mut |child| {
                     pipeline.batches(&mut Distinct::new(child, keys), run)
                 });
             }
             PhysicalNode::Aggregate { input, sums } => {
-                return instantiate(input, parameters, reader, control, &mut |child| {
+                return instantiate(input, parameters, reader, control, eval, &mut |child| {
                     pipeline.batches(&mut Aggregate::new(child, sums, &check), run)
                 });
             }
@@ -249,7 +252,7 @@ fn instantiate<R: StatementReader>(
                 return run(&mut Scan(|| Ok(None)));
             }
             PhysicalNode::Limit { input, count } => {
-                return instantiate(input, parameters, reader, control, &mut |child| {
+                return instantiate(input, parameters, reader, control, eval, &mut |child| {
                     pipeline.batches(&mut Limit::new(child, *count), run)
                 });
             }
@@ -391,7 +394,7 @@ fn join_rows<R: StatementReader>(
     control: ReadControl<'_>,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
-    instantiate(&join.outer, pipeline.parameters, reader, control, &mut |outer| {
+    instantiate(&join.outer, pipeline.parameters, reader, control, pipeline.eval, &mut |outer| {
         let inner = reader.prepare(&join.inner.table)?;
         let inner = &inner;
         let probe = |row: Vec<Value>| {

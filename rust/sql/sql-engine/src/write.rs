@@ -63,7 +63,8 @@ impl<T> CompiledWrite<T> {
 
     pub fn execute<W: StatementWriter>(
         &self, writer: &mut W, storage: &W::Storage, parameters: &[row_data::Value],
+        eval: scalar::EvalContext<'_>,
     ) -> Result<(u64, u64), W::Error> {
-        executor::execute_write(&self.operation, parameters, writer, storage)
+        executor::execute_write(&self.operation, parameters, writer, storage, eval)
     }
 }

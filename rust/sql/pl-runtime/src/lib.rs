@@ -361,7 +361,7 @@ enum Progress {
 }
 
 impl Frame {
-    fn run_one(&mut self, context: scalar::TemporalContext<'_>) -> Result<Progress, Fault> {
+    fn run_one(&mut self, context: scalar::EvalContext<'_>) -> Result<Progress, Fault> {
         let Some(statement) = self.program.instructions.get(self.next) else {
             return Ok(Progress::Return { returned: Return::FellThrough, consume_warning: false });
         };
@@ -641,11 +641,11 @@ impl Runtime {
     }
 
     pub fn step(&mut self, id: FrameId, budget: usize) -> Result<Event, ProtocolError> {
-        self.step_with_context(id, budget, scalar::TemporalContext::default())
+        self.step_with_context(id, budget, scalar::EvalContext::default())
     }
 
     pub fn step_with_context(
-        &mut self, id: FrameId, budget: usize, context: scalar::TemporalContext<'_>,
+        &mut self, id: FrameId, budget: usize, context: scalar::EvalContext<'_>,
     ) -> Result<Event, ProtocolError> {
         let frame = self.current(id)?;
         if frame.pending.is_some() {
@@ -731,7 +731,7 @@ impl Runtime {
     /// Evaluate one Rust operand while the host constructs the ordered argument list.
     /// A failure ends the request at the CALL instruction, including for a CONTINUE handler.
     pub fn evaluate_call_argument(
-        &mut self, request: RequestId, index: usize, context: scalar::TemporalContext<'_>,
+        &mut self, request: RequestId, index: usize, context: scalar::EvalContext<'_>,
     ) -> Result<Result<Value, Event>, ProtocolError> {
         let frame = self.current(request.frame)?;
         if frame.pending != Some(request) {
