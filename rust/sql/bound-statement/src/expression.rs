@@ -681,6 +681,20 @@ impl ConcatSyntax<&str> {
 }
 
 impl BoundExpr {
+    pub fn collation_coercibility(&self) -> CollationCoercibility {
+        use CollationCoercibility::{Coercible, Explicit, Implicit};
+        match self {
+            Self::Collate { .. } => Explicit,
+            Self::Literal(_) => Coercible,
+            Self::Concat { operands, .. }
+                if operands.iter().any(|value| value.collation_coercibility() == Explicit) => Explicit,
+            Self::Case(case) if case.arms.iter().map(|arm| &arm[1])
+                .chain(std::iter::once(&case.otherwise))
+                .any(|value| value.collation_coercibility() == Explicit) => Explicit,
+            _ => Implicit,
+        }
+    }
+
     pub fn value_width(&self) -> usize {
         match self {
             Self::Row(items) => items.len(),
@@ -781,11 +795,7 @@ impl BoundExpr {
                 let Some(ty) = self.scalar_type() else {
                     return Unresolved;
                 };
-                let coercibility = match self {
-                    Self::Literal(_) => CollationCoercibility::Coercible,
-                    Self::Collate { .. } => CollationCoercibility::Explicit,
-                    _ => CollationCoercibility::Implicit,
-                };
+                let coercibility = self.collation_coercibility();
                 match ty.sql_type(coercibility) {
                     Some(sql_type) => Resolved { ty: sql_type, nullable: ty.nullable },
                     None => BoundExprType::Unrepresentable,

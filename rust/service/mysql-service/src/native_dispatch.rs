@@ -93,6 +93,7 @@ pub(crate) fn reply_with_code(code: Code) -> Reply {
     Reply {
         code,
         engine_error: 0,
+        error_message: Vec::new(),
         statement_id: 0,
         count: 0,
         affected_rows: 0,
@@ -696,6 +697,11 @@ impl PacketWriter<'_> {
 
     fn error(&mut self, result: &Reply) -> NativeCommandAction {
         let diagnostic = wire_diagnostic(result);
+        let message = if result.error_message.is_empty() {
+            diagnostic.message
+        } else {
+            &result.error_message
+        };
         match self.write(|handle, generation, len| unsafe {
             nio_response_append_error(
                 handle,
@@ -703,8 +709,8 @@ impl PacketWriter<'_> {
                 diagnostic.number,
                 diagnostic.state.as_ptr().cast(),
                 diagnostic.state.len() as i64,
-                diagnostic.message.as_ptr().cast(),
-                diagnostic.message.len() as i64,
+                message.as_ptr().cast(),
+                message.len() as i64,
                 len,
             )
         }) {

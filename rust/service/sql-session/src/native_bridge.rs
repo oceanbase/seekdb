@@ -160,6 +160,7 @@ pub(crate) mod ffi {
     struct NativeConnectionResult {
         code: NativeConnectionCode,
         engine_error: i32,
+        error_message: Vec<u8>,
         statement_id: u32,
         count: u16,
         affected_rows: u64,

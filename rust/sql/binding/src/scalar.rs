@@ -1060,6 +1060,7 @@ impl<'sql> OperandInput<'sql> {
                         }
                     }
                     Self::Concat(syntax, _) => {
+                        crate::type_rules::explicit_collation(&values)?;
                         let Some(ty) = concat_type(&values, *syntax, context.connection_collation) else { return Ok(None) };
                         if matches!(syntax, crate::ConcatSyntax::Function(_)) {
                             for value in &mut values {
@@ -2364,7 +2365,7 @@ fn string_collation_rank(operand: &BoundExpr) -> Option<u8> {
     const IMPLICIT: u8 = 2;
     const COERCIBLE: u8 = 4;
     const NUMERIC: u8 = 5;
-    if matches!(operand, BoundExpr::Collate { .. }) {
+    if operand.collation_coercibility() == sql_types::CollationCoercibility::Explicit {
         return Some(EXPLICIT);
     }
     if matches!(operand, BoundExpr::Parameter(BoundParameter::Prepare { .. })) {

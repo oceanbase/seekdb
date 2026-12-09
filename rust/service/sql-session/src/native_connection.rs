@@ -226,12 +226,26 @@ impl NativeConnection {
         mysql_port: impl Fn() -> u16,
     ) -> StatementReply {
         self.statement_insert_id = 0;
-        match sql_engine::parse_statement(sql, bounds, self.variables.compile_settings()) {
+        let response = match sql_engine::parse_statement(sql, bounds, self.variables.compile_settings()) {
             Ok(parsed) => self.execute_sql(parsed, statement_time, timeout_us, ddl_timeout_us, out, sink, mysql_port),
             Err(_) => {
                 self.warnings.clear();
                 reply(Code::Syntax).into()
             }
+        };
+        if let StatementReply::Complete(reply) = &response {
+            self.record_error(reply);
+        }
+        response
+    }
+
+    fn record_error(&mut self, reply: &Reply) {
+        if reply.engine_error == COLLATION_CONFLICT {
+            self.warnings.push(Diagnostic {
+                level: b"Error",
+                code: 1267,
+                message: reply.error_message.clone(),
+            });
         }
     }
 
@@ -444,7 +458,7 @@ impl NativeConnection {
 }
 
 pub(crate) fn reply(code: Code) -> Reply {
-    Reply { code, engine_error: 0, statement_id: 0, count: 0, affected_rows: 0, matched_rows: 0 }
+    Reply { code, engine_error: 0, error_message: Vec::new(), statement_id: 0, count: 0, affected_rows: 0, matched_rows: 0 }
 }
 
 fn finish(result: Result<(), ExecutionError>) -> Reply {
@@ -461,11 +475,22 @@ fn variable_error(error: VariableError) -> Reply {
     Reply { engine_error, ..reply(Code::Engine) }
 }
 
+const COLLATION_CONFLICT: i32 = -5177;
+
 fn statement_error(error: StatementError) -> Reply {
     match error {
         StatementError::Syntax => reply(Code::Syntax),
         StatementError::Catalog(error) => query_catalog_error(error),
         StatementError::InvalidArgument => execution_error(ExecutionError::Engine(-4002)),
+        StatementError::CollationConflict(left, right) => Reply {
+            engine_error: COLLATION_CONFLICT,
+            error_message: format!(
+                "Illegal mix of collations ({},EXPLICIT), ({},EXPLICIT)",
+                left.sql_name(),
+                right.sql_name(),
+            ).into_bytes(),
+            ..reply(Code::Engine)
+        },
         StatementError::UnknownColumn => reply(Code::UnknownColumn),
         StatementError::DuplicateIndex => execution_error(ExecutionError::Engine(-5025)),
         StatementError::Unsupported => reply(Code::Unsupported),

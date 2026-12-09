@@ -271,6 +271,7 @@ impl QueryUse {
 #[derive(Debug)]
 pub enum BindError<CatalogError> {
     InvalidAnnArgument,
+    CollationConflict(sql_types::TextCollation, sql_types::TextCollation),
     InvalidView { database: Vec<u8>, name: Vec<u8> },
     RecursiveView { database: Vec<u8>, name: Vec<u8> },
     InvalidSourceSpan,

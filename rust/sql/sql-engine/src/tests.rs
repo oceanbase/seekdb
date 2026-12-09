@@ -450,6 +450,36 @@ fn unix_time_conversion_uses_the_offset_at_each_input_instant() {
 }
 
 #[test]
+fn explicit_collation_survives_composite_text_and_rejects_conflicts() {
+    use sql_types::TextCollation;
+
+    let bounds = || StackBounds { low: 0, high: usize::MAX };
+    let sql = b"SELECT CASE WHEN 1=1 THEN 'a' COLLATE utf8mb4_bin ELSE 'A' END = 'A', CONCAT('a' COLLATE utf8mb4_bin,'A') = 'Aa'";
+    let parsed = parse_statement(sql, bounds(), crate::CompileSettings::default())
+        .unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected binary collation on both comparisons"));
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
+            Value::Signed(0), Value::Signed(0),
+        ]]));
+        Ok(())
+    }).unwrap();
+
+    let sql = b"SELECT 'a' COLLATE utf8mb4_general_ci IN ('A' COLLATE utf8mb4_unicode_ci, 'b')";
+    let parsed = parse_statement(sql, bounds(), crate::CompileSettings::default())
+        .unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+    assert!(matches!(
+        prepare_select(b"test", query, false, || Ok(LocalCatalog)),
+        Err(StatementError::CollationConflict(TextCollation::Utf8mb4GeneralCi, TextCollation::Utf8mb4UnicodeCi)),
+    ));
+}
+
+#[test]
 fn membership_uses_three_valued_logic_for_lists() {
     let sql = b"SELECT 2 IN (1,2,NULL), 3 IN (1,2,NULL), 2 NOT IN (1,2,NULL), 3 NOT IN (1,2), NULL NOT IN (1,2), 'a' IN ('b','A')";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())

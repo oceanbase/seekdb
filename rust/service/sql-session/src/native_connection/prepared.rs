@@ -84,7 +84,11 @@ impl NativeConnection {
     ) -> Reply {
         let (plan, parameters) = match self.compile_prepared(sql, bounds) {
             Ok(prepared) => prepared,
-            Err(error) => return error,
+            Err(error) => {
+                self.warnings.clear();
+                self.record_error(&error);
+                return error;
+            }
         };
         if let CompiledStatement::Query(query) = &plan.compiled {
             if !describe(query.columns()) {
@@ -132,7 +136,10 @@ impl NativeConnection {
                     compiled
                 }
                 Ok(_) => return reply(Code::MalformedExecute).into(),
-                Err(error) => return error.into(),
+                Err(error) => {
+                    self.record_error(&error);
+                    return error.into();
+                }
             },
             Err(error) => return error.into(),
         };

@@ -36,6 +36,29 @@ pub(crate) fn bind_comparison(
     Some(comparison_type(left, right))
 }
 
+pub(crate) fn explicit_collation<'a, E>(
+    values: impl IntoIterator<Item = &'a BoundExpr>,
+) -> Result<Option<sql_types::TextCollation>, crate::BindError<E>> {
+    let mut chosen = None;
+    for value in values {
+        if value.collation_coercibility() != CollationCoercibility::Explicit {
+            continue;
+        }
+        let Some(collation) = value.scalar_type()
+            .and_then(|ty| sql_types::TextCollation::from_catalog_id(ty.collation))
+        else {
+            continue;
+        };
+        if let Some(previous) = chosen {
+            if previous != collation {
+                return Err(crate::BindError::CollationConflict(previous, collation));
+            }
+        }
+        chosen = Some(collation);
+    }
+    Ok(chosen)
+}
+
 pub(crate) fn bind_membership_item(subject: &BoundExpr, value: &mut BoundExpr) -> bool {
     if !comparable_membership_operands(subject, value) {
         return false;
@@ -212,8 +235,8 @@ fn enum_set_comparison(left: ScalarType, right: ScalarType) -> bool {
 }
 
 fn comparable_expressions(left: &BoundExpr, right: &BoundExpr) -> bool {
-    let left_explicit = matches!(left, BoundExpr::Collate { .. });
-    let right_explicit = matches!(right, BoundExpr::Collate { .. });
+    let left_explicit = left.collation_coercibility() == CollationCoercibility::Explicit;
+    let right_explicit = right.collation_coercibility() == CollationCoercibility::Explicit;
     let (Some(left), Some(right)) = (left.scalar_type(), right.scalar_type()) else {
         return true;
     };

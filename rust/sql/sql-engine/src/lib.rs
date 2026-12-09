@@ -39,6 +39,7 @@ pub enum StatementError<E> {
     Syntax,
     Unsupported,
     InvalidArgument,
+    CollationConflict(sql_types::TextCollation, sql_types::TextCollation),
     UnknownColumn,
     DuplicateIndex,
     Catalog(E),
@@ -64,6 +65,7 @@ impl<E> From<binding::BindError<E>> for StatementError<E> {
     fn from(error: binding::BindError<E>) -> Self {
         match error {
             binding::BindError::InvalidAnnArgument => Self::InvalidArgument,
+            binding::BindError::CollationConflict(left, right) => Self::CollationConflict(left, right),
             binding::BindError::UnknownColumn(..) => Self::UnknownColumn,
             binding::BindError::Catalog(error) => Self::Catalog(error),
             _ => Self::Unsupported,

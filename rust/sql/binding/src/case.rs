@@ -127,12 +127,10 @@ impl<'sql> CaseInput<'sql> {
         )? else {
             return Ok(None);
         };
-        if let Some(ty) = result_type(
-            bound.arms.iter()
-                .map(|arm| &arm[1])
-                .chain(std::iter::once(&bound.otherwise)),
-            context.connection_collation,
-        ) {
+        let values = bound.arms.iter().map(|arm| &arm[1])
+            .chain(std::iter::once(&bound.otherwise));
+        crate::type_rules::explicit_collation(values.clone())?;
+        if let Some(ty) = result_type(values, context.connection_collation) {
             bound.ty = ty;
         } else if scope.lambda.is_none() {
             return Ok(None);
@@ -152,12 +150,20 @@ pub(crate) fn result_type<'a>(
     let mut nullable = false;
     let mut integral = 0;
     let mut fractional = 0;
+    let explicit = crate::type_rules::explicit_collation::<()>(values.clone()).ok()?;
     for value in values {
         if is_null_output(value) {
             nullable = true;
             continue;
         }
-        let ty = value.scalar_type()?;
+        let mut ty = value.scalar_type()?;
+        if let Some(collation) = explicit {
+            if ty.scalar == ScalarType::Varchar
+                && crate::scalar::same_utf8mb4_charset(ty.collation, collation.catalog_id())
+            {
+                ty.collation = collation.catalog_id();
+            }
+        }
         let exact = ty.scalar.integer().is_some()
             || matches!(
                 ty.scalar,
