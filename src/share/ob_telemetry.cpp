@@ -25,7 +25,6 @@
 #include "share/ob_server_struct.h"
 #include "share/ob_telemetry.h"
 #include "share/inner_table/local_table_schema.h"
-#include "common/ob_version_def.h"
 #include "common/json_type/json_builder.h"
 #ifndef __EMSCRIPTEN__
 #include "rust/http_client.h"
@@ -1147,7 +1146,6 @@ static int generate_telemetry_json(const char* reporter, const char* event_name,
   int64_t cpu_count = common::get_cpu_count();
   int64_t host_cpu_count = common::get_cpu_num();
   int64_t port = config::mysql_port();
-  char version[OB_SERVER_VERSION_LENGTH] = {'\0'};
   char memory_budget[SIZE_STR_LEN] = {'\0'};
   char host_memory_size[SIZE_STR_LEN] = {'\0'};
   char log_disk_size[SIZE_STR_LEN] = {'\0'};
@@ -1162,7 +1160,6 @@ static int generate_telemetry_json(const char* reporter, const char* event_name,
   snprintf(host_memory_size, sizeof(host_memory_size), "%.9gG", host_memory_size_gb);
   snprintf(log_disk_size, sizeof(log_disk_size), "%.9gG", log_disk_size_gb);
   snprintf(datafile_size, sizeof(datafile_size), "%.9gG", datafile_size_gb);
-  VersionUtil::print_version_str(version, sizeof(version), SERVER_CURRENT_VERSION);
   get_host_hash(host_hash, sizeof(host_hash));
   get_os_info(os_name, sizeof(os_name), os_version, sizeof(os_version));
   get_cpu_model(cpu_model, sizeof(cpu_model));
@@ -1197,7 +1194,7 @@ static int generate_telemetry_json(const char* reporter, const char* event_name,
   // construct content
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(content.append_string("id", id))) {
-  } else if (OB_FAIL(content.append_string("version", version))) {
+  } else if (OB_FAIL(content.append_string("version", PACKAGE_VERSION))) {
   } else if (OB_FAIL(content.append_string("reporter", reporter))) {
   } else if (OB_FAIL(content.append_container("host", host))) {
   } else if (OB_FAIL(content.append_container("instance", instance))) {
