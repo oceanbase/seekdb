@@ -26,10 +26,14 @@ use transaction::TabletId;
 
 use crate::macro_block::{self, append_index, finish_index, index_writer};
 
-const MAGIC: [u8; 8] = *b"STROOT01";
-const HEADER: usize = 16;
+mod rows;
+pub use rows::{RowWriter, Rows};
+
+const MAGIC: [u8; 8] = *b"STROOT02";
+const HEADER: usize = 24;
 const INDEX_COLUMNS: usize = 4;
 const MAX_INDEX_BYTES: usize = u32::MAX as usize - HEADER;
+const REFERENCE_BYTES: usize = 24;
 
 #[derive(Debug)]
 pub enum Error {
@@ -60,6 +64,7 @@ pub struct Writer<'a> {
     pending: macro_block::Writer,
     index: FlatWriter,
     macros: Vec<Macro>,
+    overflow: Vec<BlockObject>,
     failed: bool,
 }
 
@@ -73,6 +78,7 @@ pub struct Sstable {
     tablet: TabletId,
     root: BlockObject,
     macros: Vec<Macro>,
+    overflow: Vec<BlockObject>,
 }
 
 impl<'a> Writer<'a> {
@@ -95,8 +101,20 @@ impl<'a> Writer<'a> {
             pending: macro_block::Writer::new(macroblock_limit)?,
             index: index_writer(INDEX_COLUMNS, MAX_INDEX_BYTES)?,
             macros: Vec::new(),
+            overflow: Vec::new(),
             failed: false,
         })
+    }
+
+    /// Store an out-of-row payload in data blocks owned by this SSTable.
+    pub(crate) fn write_overflow(&mut self, value: &[u8]) -> Result<u64> {
+        self.overflow.try_reserve(1).map_err(BlockError::Memory)?;
+        let ordinal = self.overflow.len() as u64;
+        let mut writer =
+            BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Data)?;
+        writer.append(value)?;
+        self.overflow.push(writer.finish()?);
+        Ok(ordinal)
     }
 
     /// Accept one sealed Flat microblock, rotating the macroblock if necessary.
@@ -161,15 +179,26 @@ impl<'a> Writer<'a> {
             return Ok(None);
         }
         let index = finish_index(&mut self.index)?;
+        let root_size = (HEADER + index.len())
+            .checked_add(self.overflow.len().saturating_mul(REFERENCE_BYTES))
+            .filter(|&size| size <= u32::MAX as usize)
+            .ok_or(micro_block::Error::SizeOverflow)?;
         let mut root =
             BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Metadata)?;
         root.append(&MAGIC)?;
         root.append(&self.tablet.0.to_le_bytes())?;
+        root.append(&(index.len() as u64).to_le_bytes())?;
         root.append(&index)?;
+        for value in &self.overflow {
+            root.append(&value.reference().encode())?;
+        }
+        let root = root.finish()?;
+        debug_assert_eq!(root.reference().length.get(), root_size as u64);
         Ok(Some(Sstable {
             tablet: self.tablet,
-            root: root.finish()?,
+            root,
             macros: self.macros,
+            overflow: self.overflow,
         }))
     }
 }
@@ -210,10 +239,19 @@ impl Sstable {
         let root = file.recover_object(reference, BlockKind::Metadata)?;
         let bytes = read_object(&root)?;
         let header = bytes.get(..HEADER).ok_or(micro_block::Error::InvalidData)?;
-        if header[..8] != MAGIC || header[8..] != tablet.0.to_le_bytes() {
+        if header[..8] != MAGIC || header[8..16] != tablet.0.to_le_bytes() {
             return Err(micro_block::Error::InvalidData.into());
         }
-        let index = FlatBlock::new(&bytes[HEADER..])?;
+        let index_size = usize::try_from(u64::from_le_bytes(header[16..24].try_into().unwrap()))
+            .map_err(|_| micro_block::Error::InvalidData)?;
+        let rest = &bytes[HEADER..];
+        let (index, refs) = rest
+            .split_at_checked(index_size)
+            .ok_or(micro_block::Error::InvalidData)?;
+        let index = FlatBlock::new(index)?;
+        if !refs.len().is_multiple_of(REFERENCE_BYTES) {
+            return Err(micro_block::Error::InvalidData.into());
+        }
         if index.row_count() == 0 || index.column_count() != INDEX_COLUMNS {
             return Err(micro_block::Error::InvalidData.into());
         }
@@ -248,11 +286,34 @@ impl Sstable {
                 object,
             });
         }
+        let mut overflow = Vec::new();
+        overflow
+            .try_reserve_exact(refs.len() / REFERENCE_BYTES)
+            .map_err(BlockError::Memory)?;
+        for reference in refs.chunks_exact(REFERENCE_BYTES) {
+            let reference = BlockObjectRef::decode(reference)?;
+            if !block_indices.insert(reference.first.index())
+                || reference.length.get() > crate::MAX_ROW_BYTES as u64
+            {
+                return Err(micro_block::Error::InvalidData.into());
+            }
+            overflow.push(file.recover_object(reference, BlockKind::Data)?);
+        }
         Ok(Self {
             tablet,
             root,
             macros,
+            overflow,
         })
+    }
+
+    pub(crate) fn read_overflow(&self, ordinal: u64) -> Result<Vec<u8>> {
+        let ordinal = usize::try_from(ordinal).map_err(|_| micro_block::Error::InvalidData)?;
+        let object = self
+            .overflow
+            .get(ordinal)
+            .ok_or(micro_block::Error::InvalidData)?;
+        read_object(object)
     }
 
     pub fn macroblock_count(&self) -> usize {

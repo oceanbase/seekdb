@@ -406,12 +406,93 @@ fn publishes_real_frozen_rows_and_reopens_the_installed_root() {
     check_batched_publication(&engine, &directory.join("batched-physical"));
     check_long_row_keys(&engine, &directory.join("long-keys"));
     check_block_sstable(&engine, &directory.join("sstable-data"));
+    check_sstable_rows(&directory.join("sstable-rows"));
     check_backfill_writer(&engine, &directory.join("backfill-writer"));
     check_sequence_restore(&engine, &directory.join("native-sequence"));
     check_backfill_wal(&directory.join("index-backfill-wal"));
     check_history_compaction(&directory.join("native-history"));
     check_interrupted_restore(&directory.join("interrupted-restore"));
     check_major_sums(&directory.join("major-sums"));
+}
+
+fn check_sstable_rows(path: &Path) {
+    use storage_io::{BlockConfig, FileSize, GrowthPolicy, SpaceBudget};
+
+    let tablet = TabletId(813);
+    let block_size = 64 * 1024;
+    let budget = SpaceBudget::default();
+    let config = BlockConfig {
+        block_size,
+        initial_size: FileSize::Bytes(2 * block_size),
+        direct_io: false,
+        punch_holes: false,
+    };
+    let growth = GrowthPolicy {
+        max_bytes: 32 * 1024 * 1024,
+        next_bytes: 16 * block_size,
+    };
+    let open = || {
+        let metadata = kv::Store::open(path.with_extension("metadata")).unwrap();
+        sstable_manifest::Store::open(metadata, path, config, budget).unwrap()
+    };
+    let store = open();
+    let table = store.writer(tablet, 60 * 1024, growth, budget).unwrap();
+    let mut writer = sstable::RowWriter::new(table, 512).unwrap();
+    let mut lob = vec![0x5a; MAX_ROW_BYTES];
+    lob[127 * 1024] = 0x75;
+    let expected = [
+        PhysicalRow {
+            key: b"k\0".to_vec(),
+            version: 5,
+            data: FrozenTabletData::Delete(Arc::from(b"k\0".as_slice())),
+        },
+        PhysicalRow {
+            key: b"k\0".to_vec(),
+            version: 2,
+            data: FrozenTabletData::Value(Arc::from(lob)),
+        },
+        PhysicalRow {
+            key: b"t".repeat(20_000),
+            version: 3,
+            data: FrozenTabletData::Value(Arc::from(b"wide key".as_slice())),
+        },
+        PhysicalRow {
+            key: b"z".repeat(20_000),
+            version: 8,
+            data: FrozenTabletData::Value(Arc::from(b"last".as_slice())),
+        },
+    ];
+    for row in &expected {
+        writer.append(row).unwrap();
+    }
+    let table = Arc::new(writer.finish().unwrap().unwrap());
+    assert!(table.macroblock_count() > 1);
+    store.publish(tablet, &[], &[table], |_| Ok(())).unwrap();
+    drop(store);
+
+    let store = open();
+    let table = store
+        .snapshot()
+        .unwrap()
+        .tables(tablet)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let rows = table
+        .rows(kv::Range::all(), false)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows, expected);
+    let rows = table
+        .rows(point_range(tablet, b"k\0", 4), false)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows, expected[1..2]);
+    let rows = table
+        .rows(kv::Range::all(), true)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(rows.iter().eq(expected.iter().rev()));
 }
 
 fn check_block_sstable(engine: &Engine, path: &Path) {

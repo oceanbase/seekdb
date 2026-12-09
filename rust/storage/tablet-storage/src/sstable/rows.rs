@@ -1,0 +1,288 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::ops::{Bound, RangeBounds};
+use std::sync::Arc;
+
+use micro_block::{Cell, FlatDatum, FlatFinishOptions, FlatWriter};
+use transaction::FrozenTabletData;
+
+use super::{Result, Sstable, Writer, append_index, index_writer};
+use crate::{PhysicalRow, decode_key, prefix, row_prefix};
+
+const COLUMNS: usize = 3;
+const OVERFLOW_THRESHOLD: usize = 16 * 1024;
+
+pub struct RowWriter<'a> {
+    table: Writer<'a>,
+    microblock: FlatWriter,
+    microblock_limit: usize,
+    last_key: Option<Vec<u8>>,
+    has_overflow: bool,
+}
+
+impl<'a> RowWriter<'a> {
+    pub fn new(table: Writer<'a>, microblock_limit: usize) -> Result<Self> {
+        if microblock_limit > table.limit / 2 {
+            return Err(micro_block::Error::InvalidArgument.into());
+        }
+        Ok(Self {
+            table,
+            microblock: index_writer(COLUMNS, microblock_limit)?,
+            microblock_limit,
+            last_key: None,
+            has_overflow: false,
+        })
+    }
+
+    /// Rows arrive in ascending key order and descending commit version order.
+    pub fn append(&mut self, row: &PhysicalRow) -> Result<()> {
+        if self.table.failed {
+            return Err(micro_block::Error::InvalidData.into());
+        }
+        let result = self.append_row(row);
+        self.table.failed = result.is_err();
+        result
+    }
+
+    fn append_row(&mut self, row: &PhysicalRow) -> Result<()> {
+        let mut key = row_prefix(self.table.tablet, &row.key);
+        key.extend_from_slice(&(!row.version).to_be_bytes());
+        if row.version == 0 || self.last_key.as_ref().is_some_and(|last| last >= &key) {
+            return Err(micro_block::Error::InvalidArgument.into());
+        }
+        let (tag, payload) = match &row.data {
+            FrozenTabletData::Value(payload) => (0, payload),
+            FrozenTabletData::Delete(payload) => (1, payload),
+            _ => return Err(micro_block::Error::InvalidArgument.into()),
+        };
+        if payload.len() > crate::MAX_ROW_BYTES {
+            return Err(micro_block::Error::SizeOverflow.into());
+        }
+        let threshold = OVERFLOW_THRESHOLD.min(self.microblock_limit / 4);
+        let ordinal;
+        let spill = payload.len() > threshold;
+        let payload = if spill {
+            ordinal = self.table.write_overflow(payload)?.to_le_bytes();
+            FlatDatum::Outrow(&ordinal)
+        } else {
+            FlatDatum::RawBytes(payload)
+        };
+        let tag = [tag];
+        let cells = [
+            FlatDatum::RawBytes(&key),
+            FlatDatum::RawBytes(&tag),
+            payload,
+        ];
+        // One wide key can occupy a larger microblock. Leave room to repeat
+        // its end key in the macroblock index.
+        let upper_bound = self.table.limit / 2;
+        if !append_index(&mut self.microblock, &cells, upper_bound)? {
+            self.seal_microblock()?;
+            if !append_index(&mut self.microblock, &cells, upper_bound)? {
+                return Err(micro_block::Error::OutputTooSmall.into());
+            }
+        }
+        self.last_key = Some(key);
+        self.has_overflow |= spill;
+        Ok(())
+    }
+
+    fn seal_microblock(&mut self) -> Result<()> {
+        if self.microblock.row_count() != 0 {
+            let bytes = self.microblock.finish(
+                FlatFinishOptions {
+                    single_version_rows: false,
+                    contain_uncommitted_rows: false,
+                    is_last_row_last_flag: false,
+                    has_string_out_row: false,
+                    all_lob_in_row: !self.has_overflow,
+                    has_min_merged_trans_version: false,
+                    min_merged_trans_version: 0,
+                    max_merged_trans_version: 0,
+                },
+                &[],
+            )?;
+            self.table.append_microblock(&bytes)?;
+            self.microblock = index_writer(COLUMNS, self.microblock_limit)?;
+            self.has_overflow = false;
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<Option<Sstable>> {
+        if self.table.failed {
+            return Err(micro_block::Error::InvalidData.into());
+        }
+        self.seal_microblock()?;
+        self.table.finish()
+    }
+}
+
+struct StoredRow {
+    key: Vec<u8>,
+    version: u64,
+    deleted: bool,
+    payload: Payload,
+}
+
+enum Payload {
+    Inline(Arc<[u8]>),
+    Overflow(u64),
+}
+
+impl StoredRow {
+    fn decode(self, table: &Sstable) -> Result<PhysicalRow> {
+        let payload = match self.payload {
+            Payload::Inline(bytes) => bytes,
+            Payload::Overflow(ordinal) => Arc::from(table.read_overflow(ordinal)?),
+        };
+        let data = if self.deleted {
+            FrozenTabletData::Delete(payload)
+        } else {
+            FrozenTabletData::Value(payload)
+        };
+        Ok(PhysicalRow {
+            key: self.key,
+            version: self.version,
+            data,
+        })
+    }
+}
+
+/// Visits each macroblock once, retaining only that block's inline rows and LOB references.
+pub struct Rows<'a> {
+    table: &'a Sstable,
+    bounds: kv::Range,
+    blocks: std::ops::Range<usize>,
+    rows: std::vec::IntoIter<StoredRow>,
+    reverse: bool,
+    failed: bool,
+}
+
+impl Sstable {
+    /// Scan physical versions over encoded composite keys (key ascending, version descending).
+    pub fn rows(&self, bounds: kv::Range, reverse: bool) -> Rows<'_> {
+        let first = match &bounds.start {
+            Bound::Included(key) | Bound::Excluded(key) => {
+                self.lower_bound(key).unwrap_or(self.macros.len())
+            }
+            Bound::Unbounded => 0,
+        };
+        let end = match &bounds.end {
+            Bound::Included(key) | Bound::Excluded(key) => self
+                .lower_bound(key)
+                .map_or(self.macros.len(), |index| index + 1),
+            Bound::Unbounded => self.macros.len(),
+        };
+        Rows {
+            table: self,
+            bounds,
+            blocks: first..end,
+            rows: Vec::new().into_iter(),
+            reverse,
+            failed: false,
+        }
+    }
+}
+
+impl Rows<'_> {
+    fn load(&self, index: usize) -> Result<Vec<StoredRow>> {
+        let block = self.table.read_macroblock(index)?;
+        let block = block.open()?;
+        let owner = prefix(1, self.table.tablet);
+        let bounds = (
+            self.bounds.start.as_ref().map(Vec::as_slice),
+            self.bounds.end.as_ref().map(Vec::as_slice),
+        );
+        let mut rows = Vec::new();
+        for position in 0..block.microblock_count() {
+            let micro = block.microblock(position)?;
+            if micro.column_count() != COLUMNS {
+                return Err(micro_block::Error::InvalidData.into());
+            }
+            for position in 0..micro.row_count() {
+                let key = micro.cell(position, 0)?.bytes()?;
+                if !RangeBounds::<[u8]>::contains(&bounds, key) {
+                    continue;
+                }
+                if !key.starts_with(&owner) {
+                    return Err(micro_block::Error::InvalidData.into());
+                }
+                let (key, version) =
+                    decode_key(key).map_err(|_| micro_block::Error::InvalidData)?;
+                if version == 0 {
+                    return Err(micro_block::Error::InvalidData.into());
+                }
+                let deleted = match micro.cell(position, 1)?.bytes()? {
+                    [0] => false,
+                    [1] => true,
+                    _ => return Err(micro_block::Error::InvalidData.into()),
+                };
+                let payload = match micro.cell(position, 2)? {
+                    Cell::Bytes(bytes) => Payload::Inline(Arc::from(bytes)),
+                    Cell::Outrow(bytes) => {
+                        let raw = bytes
+                            .try_into()
+                            .map_err(|_| micro_block::Error::InvalidData)?;
+                        Payload::Overflow(u64::from_le_bytes(raw))
+                    }
+                    _ => return Err(micro_block::Error::InvalidData.into()),
+                };
+                rows.push(StoredRow {
+                    key,
+                    version,
+                    deleted,
+                    payload,
+                });
+            }
+        }
+        Ok(rows)
+    }
+
+    fn advance(&mut self) -> Result<Option<PhysicalRow>> {
+        loop {
+            let row = if self.reverse {
+                self.rows.next_back()
+            } else {
+                self.rows.next()
+            };
+            if let Some(row) = row {
+                return Ok(Some(row.decode(self.table)?));
+            }
+            let block = if self.reverse {
+                self.blocks.next_back()
+            } else {
+                self.blocks.next()
+            };
+            let Some(block) = block else {
+                return Ok(None);
+            };
+            self.rows = self.load(block)?.into_iter();
+        }
+    }
+}
+
+impl Iterator for Rows<'_> {
+    type Item = Result<PhysicalRow>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        let next = self.advance();
+        self.failed = next.is_err();
+        next.transpose()
+    }
+}
