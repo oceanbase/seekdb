@@ -1,0 +1,133 @@
+"""Exercise the release server over the MySQL protocol and across SIGKILL."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from pathlib import Path
+import os
+import re
+import secrets
+import signal
+import subprocess
+import tempfile
+import time
+
+import pymysql
+
+
+def wait_for_log(process, log, pattern):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and process.poll() is None:
+        match = re.search(pattern, log.read_text())
+        if match:
+            return match
+        time.sleep(0.05)
+    raise AssertionError(f"did not observe {pattern!r} in {log.read_text()}")
+
+
+@contextmanager
+def server(binary, directory, password, log):
+    with log.open("w") as stderr:
+        process = subprocess.Popen(
+            [binary, directory, "127.0.0.1:0"], stderr=stderr,
+            env={**os.environ, "SEEKDB_ROOT_PASSWORD": password},
+        )
+        try:
+            match = wait_for_log(process, log, r"listening on 127\.0\.0\.1:(\d+)")
+            yield process, int(match[1])
+        finally:
+            if process.poll() is None:
+                process.kill()
+            status = process.wait(timeout=10)
+            if status != -signal.SIGKILL:
+                raise AssertionError(f"server exited with {status}: {log.read_text()}")
+
+
+def connect(port, password):
+    return pymysql.connect(host="127.0.0.1", port=port, user="root", password=password,
+                           autocommit=True, connect_timeout=3, read_timeout=30, write_timeout=30)
+
+
+def reject_start(binary, directory, password, role):
+    rejected = subprocess.run(
+        [binary, directory, "127.0.0.1:0"], env={**os.environ, "SEEKDB_ROOT_PASSWORD": password},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert rejected.returncode and role in rejected.stderr, rejected
+
+
+def replica(binary, action, primary, standby):
+    return subprocess.run([binary, "replica", action, primary, standby],
+                          capture_output=True, text=True, timeout=60)
+
+
+def run(binary, work):
+    primary, standby = work / "primary", work / "standby"
+    password = secrets.token_hex(16)
+    log = work / "server.log"
+    payload = b"\x00\xff" * (512 * 1024)
+
+    with server(binary, primary, password, log) as (process, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT)")
+            cursor.execute("INSERT INTO events VALUES (1, 10)")
+            cursor.execute("START TRANSACTION")
+            cursor.execute("SAVEPOINT before_insert")
+            cursor.execute("INSERT INTO events VALUES (9, 90)")
+            cursor.execute("ROLLBACK TO SAVEPOINT before_insert")
+            cursor.execute("INSERT INTO events VALUES (2, 20)")
+            cursor.execute("COMMIT")
+            cursor.execute("CREATE INDEX by_amount ON events(amount)")
+            cursor.execute("CREATE TABLE payloads(id BIGINT PRIMARY KEY, data LONGBLOB)")
+            literal = "X'" + payload.hex() + "'"
+            for number in range(1, 21):
+                cursor.execute(f"INSERT INTO payloads VALUES ({number}, {literal})")
+        wait_for_log(process, log, r"recycled WAL through [1-9]\d*")
+
+    for action in ("seed", "catch-up"):
+        result = replica(binary, action, primary, standby)
+        assert result.returncode == 0, result.stderr
+    reject_start(binary, standby, password, "StandbyRole")
+
+    with server(binary, primary, password, log) as (_, port):
+        def increment(_):
+            with closing(connect(port, password)) as client, client.cursor() as cursor:
+                for _ in range(20):
+                    cursor.execute("UPDATE events SET amount=amount+1 WHERE id=1")
+                    assert cursor.rowcount == 1, cursor.rowcount
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(increment, range(8)))
+        assert replica(binary, "switchover", primary, standby).returncode != 0
+
+    result = replica(binary, "switchover", primary, standby)
+    assert result.returncode == 0, result.stderr
+    reject_start(binary, primary, password, "DemotedRole")
+
+    with server(binary, standby, password, log) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("SELECT id, amount FROM events ORDER BY id")
+            assert cursor.fetchall() == ((1, 170), (2, 20))
+            cursor.execute("SELECT id FROM events WHERE amount=20")
+            assert cursor.fetchall() == ((2,),)
+            cursor.execute("SELECT data FROM payloads WHERE id=20")
+            assert cursor.fetchall() == ((payload,),)
+            cursor.execute("INSERT INTO events VALUES (3, 30)")
+
+    with server(binary, standby, password, log) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("SELECT id, amount FROM events ORDER BY id")
+            assert cursor.fetchall() == ((1, 170), (2, 20), (3, 30))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    options = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
+        run(options.binary.resolve(strict=True), Path(directory))
+    print("Native MySQL savepoints, concurrent writes, WAL recycling, and switchover passed")
+
+
+if __name__ == "__main__":
+    main()
