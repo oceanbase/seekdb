@@ -2931,10 +2931,8 @@ impl Engine {
             let state = self.state.read().unwrap();
             state.accepting()?;
             self.wal.check_local_append_enabled().map_err(Error::Wal)?;
-            if let Ok(previous) = state.live.last_id.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
-                (last < state.transactions.admission_limit()).then(|| last + 1)
-            }) {
-                let id = TxId(previous + 1);
+            if let Some(id) = Self::take_reserved_id(&state) {
+                let id = TxId(id.get());
                 let entry = TxEntry {
                     workspace: OnceLock::from(Box::new(TransactionWorkspace {
                         client_id, explicit, read_only, deadline,
@@ -2966,6 +2964,28 @@ impl Engine {
                     self.deadlines.insert(deadline, &tx);
                 }
                 return Ok(tx);
+            }
+            drop(state);
+            self.reserve_ids()?;
+        }
+    }
+
+    fn take_reserved_id(state: &State) -> Option<NonZeroU64> {
+        let previous = state.live.last_id.try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+            (last < state.transactions.admission_limit()).then(|| last + 1)
+        }).ok()?;
+        NonZeroU64::new(previous + 1)
+    }
+
+    /// Consume a durably reserved ID without opening a transaction. Catalog
+    /// objects can share the allocation range with transaction-derived IDs.
+    pub fn allocate_object_id(&self) -> Result<NonZeroU64> {
+        loop {
+            let state = self.state.read().unwrap();
+            state.accepting()?;
+            self.wal.check_local_append_enabled().map_err(Error::Wal)?;
+            if let Some(id) = Self::take_reserved_id(&state) {
+                return Ok(id);
             }
             drop(state);
             self.reserve_ids()?;

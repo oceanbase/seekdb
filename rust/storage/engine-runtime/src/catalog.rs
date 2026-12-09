@@ -97,6 +97,7 @@ type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error> + 
 enum Change<'a> {
     Create(&'a [u8]),
     Drop,
+    Truncate,
     AddIndex {
         expected: NonZeroU64,
         name: &'a [u8],
@@ -354,6 +355,11 @@ impl Instance {
         self.change_table(name.into(), Change::Drop)
     }
 
+    /// Replace the base and secondary index tablets in one catalog commit.
+    pub fn truncate_table<'a>(&self, name: impl Into<TableName<'a>>) -> Result<TabletId, Error> {
+        self.change_table(name.into(), Change::Truncate)
+    }
+
     /// Publish metadata for the same physical layout. The expected revision
     /// protects a caller that prepared the new metadata before acquiring DDL admission.
     pub fn revise_table<'a>(
@@ -410,23 +416,41 @@ impl Instance {
     }
 
     fn stage_create_tablet(&self, tx: &Transaction) -> Result<TabletId, Error> {
-        let tablet = TabletId(
-            tx.id()
-                .0
-                .checked_add(TABLET.0)
-                .ok_or(Error::InvalidCatalog)?,
-        );
-        let id = tablet.0.to_le_bytes();
+        Ok(self.stage_create_tablets(tx, 0)?[0])
+    }
+
+    fn stage_create_tablets(
+        &self,
+        tx: &Transaction,
+        additional: usize,
+    ) -> Result<Vec<TabletId>, Error> {
+        let tablet_id = |id: u64| {
+            id.checked_add(TABLET.0)
+                .map(TabletId)
+                .ok_or(Error::InvalidCatalog)
+        };
+        let mut tablets = vec![tablet_id(tx.id().0)?];
+        for _ in 0..additional {
+            let id = self
+                .engine
+                .allocate_object_id()
+                .map_err(Error::Transaction)?;
+            tablets.push(tablet_id(id.get())?);
+        }
+        let ids = tablets
+            .iter()
+            .flat_map(|tablet| tablet.0.to_le_bytes())
+            .collect::<Vec<_>>();
         self.engine
             .stage_storage_effect(
                 tx,
                 StorageEffect {
                     kind: EffectKind::CreateNativeTablets,
-                    payload: &id,
+                    payload: &ids,
                 },
             )
             .map_err(Error::Transaction)?;
-        Ok(tablet)
+        Ok(tablets)
     }
 
     fn insert_backfill_key(
@@ -612,6 +636,7 @@ impl Instance {
                 (Change::Create(_), Some(_)) => return Err(Error::TableExists),
                 (
                     Change::Drop
+                    | Change::Truncate
                     | Change::Revise { .. }
                     | Change::AddIndex { .. }
                     | Change::DropIndex(_),
@@ -637,6 +662,30 @@ impl Instance {
                         .stage_tablet_removal(&tx, &tablets)
                         .map_err(Error::Transaction)?;
                     (None, table.tablet)
+                }
+                (Change::Truncate, Some(table)) => {
+                    let old: Vec<_> = std::iter::once(table.tablet)
+                        .chain(table.indexes.iter().map(|index| index.tablet))
+                        .collect();
+                    self.engine
+                        .stage_tablet_removal(&tx, &old)
+                        .map_err(Error::Transaction)?;
+                    let mut indexes = table.indexes.clone();
+                    let tablets = self.stage_create_tablets(&tx, indexes.len())?;
+                    let tablet = tablets[0];
+                    for (index, id) in indexes.iter_mut().zip(tablets.into_iter().skip(1)) {
+                        index.tablet = id;
+                    }
+                    let revision = table.revision.checked_add(1).ok_or(Error::InvalidCatalog)?;
+                    (
+                        Some(Table {
+                            tablet,
+                            revision,
+                            definition: table.definition.clone(),
+                            indexes,
+                        }),
+                        tablet,
+                    )
                 }
                 (Change::DropIndex(name), Some(table)) => {
                     let mut indexes = table.indexes.clone();
@@ -809,9 +858,17 @@ pub(crate) fn install<T: AsRef<[u8]>>(
 ) -> Result<(), Error> {
     for effect in effects {
         match effect.kind {
-            EffectKind::CreateNativeTablets => tablets
-                .register(decode_tablet(effect.payload.as_ref())?)
-                .map_err(Error::Tablet)?,
+            EffectKind::CreateNativeTablets => {
+                let (ids, trailing) = effect.payload.as_ref().as_chunks::<8>();
+                if ids.is_empty() || !trailing.is_empty() {
+                    return Err(Error::InvalidCatalog);
+                }
+                for id in ids {
+                    tablets
+                        .register(decode_tablet(id)?)
+                        .map_err(Error::Tablet)?;
+                }
+            }
             // The transaction engine publishes retirement at the commit version.
             EffectKind::DropTablets => {
                 let ids = effect.removed_tablets().ok_or(Error::InvalidCatalog)?;
@@ -834,35 +891,31 @@ mod tests {
     #[test]
     fn restart_installs_root_before_publishing_catalog_row() {
         let dir = tempfile::tempdir().unwrap();
-        let tablet;
+        let roots;
         {
             let instance = Instance::open(dir.path()).unwrap();
             let tx = instance
                 .engine
                 .begin(Isolation::ReadCommitted, false)
                 .unwrap();
-            tablet = TabletId(tx.id().0 + TABLET.0);
-            persist_without_installing(&instance, &tx, tablet);
+            roots = instance.stage_create_tablets(&tx, 1).unwrap();
+            persist_with_one_root(&instance, &tx, &roots);
             assert!(matches!(
-                instance.tablets.pin(tablet),
-                Err(tablet_storage::Error::UnregisteredTablet(id)) if id == tablet
+                instance.tablets.pin(roots[1]),
+                Err(tablet_storage::Error::UnregisteredTablet(id)) if id == roots[1]
             ));
         }
         let instance = Instance::open(dir.path()).unwrap();
         let snapshot = instance.engine.snapshot(None).unwrap();
-        assert_eq!(
-            instance
-                .find_table(&snapshot, "pending")
-                .unwrap()
-                .unwrap()
-                .tablet,
-            tablet
-        );
-        assert!(instance.tablets.pin(tablet).is_ok());
+        let table = instance.find_table(&snapshot, "pending").unwrap().unwrap();
+        assert_eq!(table.tablet, roots[0]);
+        assert_eq!(table.indexes[0].tablet, roots[1]);
+        assert!(roots
+            .into_iter()
+            .all(|tablet| instance.tablets.pin(tablet).is_ok()));
     }
 
-    fn persist_without_installing(instance: &Instance, tx: &Transaction, tablet: TabletId) {
-        let id = tablet.0.to_le_bytes();
+    fn persist_with_one_root(instance: &Instance, tx: &Transaction, roots: &[TabletId]) {
         let statement = instance.engine.begin_statement(tx).unwrap();
         instance
             .tablets
@@ -874,10 +927,15 @@ mod tests {
                 &[Mutation::insert(
                     &TableName::from("pending").key().unwrap(),
                     &Table {
-                        tablet,
+                        tablet: roots[0],
                         revision: NonZeroU64::MIN,
                         definition: vec![],
-                        indexes: vec![],
+                        indexes: vec![Index {
+                            tablet: roots[1],
+                            column: 2,
+                            name: b"by_value".to_vec(),
+                            unique: false,
+                        }],
                     }
                     .encode(),
                 )],
@@ -887,20 +945,11 @@ mod tests {
             .engine
             .end_statement(tx, &statement, false)
             .unwrap();
-        instance
-            .engine
-            .stage_storage_effect(
-                tx,
-                StorageEffect {
-                    kind: EffectKind::CreateNativeTablets,
-                    payload: &id,
-                },
-            )
-            .unwrap();
         let CommitProgress::Install(receipt) = instance.engine.commit_with_storage(tx).unwrap()
         else {
             panic!("create must wait for tablet installation");
         };
+        instance.tablets.register(roots[0]).unwrap();
         drop(receipt);
     }
 }

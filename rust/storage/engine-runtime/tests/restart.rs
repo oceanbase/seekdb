@@ -147,6 +147,117 @@ fn startup_finishes_bootstrapping_an_empty_wal() {
 }
 
 #[test]
+fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let (new_ids, old_ids) = {
+        let instance = Instance::open(dir.path()).unwrap();
+        let engine = instance.engine();
+        let old_base = instance.create_table("events", b"schema").unwrap();
+        insert(&instance, old_base, b"key", b"value", true);
+        for name in [b"one".as_slice(), b"two".as_slice()] {
+            let read = engine.snapshot(None).unwrap();
+            let table = instance.find_table(&read, "events").unwrap().unwrap();
+            instance
+                .create_index("events", table.revision, name, 2, true, |key, _| {
+                    Ok(Some(key.to_vec()))
+                })
+                .unwrap();
+        }
+        let old = engine.snapshot(None).unwrap();
+        let previous = instance.find_table(&old, "events").unwrap().unwrap();
+        let old_ids: Vec<_> = std::iter::once(old_base)
+            .chain(previous.indexes.iter().map(|index| index.tablet))
+            .collect();
+        let mut maintenance = engine_runtime::Maintenance::default();
+        maintenance.tick(&instance, old.version()).unwrap();
+
+        let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&writer).unwrap();
+        engine
+            .write_statement_batch(
+                &writer,
+                &statement,
+                previous.write_target(),
+                &[Mutation::put(b"active", b"pending")],
+            )
+            .unwrap();
+        engine.end_statement(&writer, &statement, false).unwrap();
+        assert!(matches!(
+            instance.truncate_table("events"),
+            Err(engine_runtime::Error::Transaction(
+                transaction::Error::Conflict
+            ))
+        ));
+        engine.abort(&writer).unwrap();
+
+        let new_base = instance.truncate_table("events").unwrap();
+        let latest = engine.snapshot(None).unwrap();
+        let table = instance.find_table(&latest, "events").unwrap().unwrap();
+        assert_eq!(table.tablet, new_base);
+        assert_eq!(table.definition, previous.definition);
+        assert!(table.revision > previous.revision);
+        assert_eq!(table.indexes.len(), 2);
+        let new_ids: Vec<_> = std::iter::once(new_base)
+            .chain(table.indexes.iter().map(|index| index.tablet))
+            .collect();
+        assert!(new_ids.windows(2).all(|pair| pair[0] < pair[1]));
+        for id in &new_ids {
+            assert!(!old_ids.contains(id));
+            let read = instance.tablets().pin_read(*id, &latest).unwrap();
+            assert!(read.get_many(&[b"key"]).unwrap()[0].is_none());
+        }
+        for id in &old_ids {
+            let read = instance.tablets().pin_read(*id, &old).unwrap();
+            assert!(read.get_many(&[b"key"]).unwrap()[0].is_some());
+        }
+        let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&writer).unwrap();
+        assert_eq!(
+            engine.write_statement_batch(
+                &writer,
+                &statement,
+                previous.write_target(),
+                &[Mutation::put(b"key", b"stale")],
+            ),
+            Err(transaction::Error::StaleWrite)
+        );
+        engine.end_statement(&writer, &statement, true).unwrap();
+        engine.abort(&writer).unwrap();
+        insert(&instance, new_base, b"key", b"replacement", true);
+        (new_ids, old_ids)
+    };
+
+    let instance = Instance::open_existing(dir.path()).unwrap();
+    let snapshot = instance.engine().snapshot(None).unwrap();
+    let table = instance.find_table(&snapshot, "events").unwrap().unwrap();
+    assert_eq!(table.tablet, new_ids[0]);
+    assert_eq!(
+        [table.indexes[0].tablet, table.indexes[1].tablet],
+        new_ids[1..]
+    );
+    let read = instance
+        .tablets()
+        .pin_read(table.tablet, &snapshot)
+        .unwrap();
+    assert_eq!(
+        &*read.get_many(&[b"key"]).unwrap()[0].as_ref().unwrap().value,
+        b"replacement"
+    );
+    let next = instance.create_table("other", b"schema").unwrap();
+    assert!(next > *new_ids.last().unwrap());
+    let mut maintenance = engine_runtime::Maintenance::default();
+    for _ in 0..6 {
+        maintenance.tick(&instance, snapshot.version()).unwrap();
+    }
+    for retired in old_ids {
+        assert!(matches!(
+            instance.tablets().pin(retired),
+            Err(tablet_storage::Error::UnregisteredTablet(id)) if id == retired
+        ));
+    }
+}
+
+#[test]
 fn dropping_a_database_reclaims_its_table_and_index_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let app = engine_runtime::TableName {

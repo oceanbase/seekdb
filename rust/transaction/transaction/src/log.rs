@@ -161,10 +161,10 @@ impl EffectKind {
         match self {
             Self::CreateTablets | Self::CompleteTabletDdl | Self::TabletBinding
             | Self::ForkTabletMetadata | Self::CreateForkTablets | Self::TruncateIndex
-            | Self::CreateNativeTablets | Self::StageTabletBackfill | Self::FinishTabletBackfill => !payload.is_empty(),
+            | Self::StageTabletBackfill | Self::FinishTabletBackfill => !payload.is_empty(),
             Self::ReserveTabletSequence => payload.len() == 16,
             Self::DdlSignal => decode_schema_version(payload).is_some(),
-            Self::DropTablets => valid_tablet_ids(payload),
+            Self::DropTablets | Self::CreateNativeTablets => valid_tablet_ids(payload),
             Self::ObjectLocks => crate::txn::ObjectLockUpdate::decode(payload).is_some_and(|update| update.is_canonical()),
             Self::SnapshotRetention => decode_snapshot_retention(payload).is_some(),
             Self::WriteReservation => decode_write_reservation(payload).is_some(),
