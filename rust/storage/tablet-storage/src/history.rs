@@ -24,8 +24,9 @@ pub(crate) fn read_floor(snapshot: &kv::Snapshot, tablet: TabletId) -> Result<u6
 }
 
 impl TabletStore {
-    /// Visit one registered tablet per maintenance tick.
-    pub fn compact_next_tablet(&self, engine: &Engine, _budget: NonZeroUsize) -> Result<usize, Error> {
+    /// Try one registered tablet per maintenance tick without waiting for its publisher.
+    /// Compaction rewrites the whole tablet before selecting replacement roots.
+    pub fn compact_next_tablet_history(&self, engine: &Engine) -> Result<usize, Error> {
         let Some(tablet) = self.next_history_tablet()? else {
             return Ok(0);
         };
@@ -121,14 +122,9 @@ impl TabletStore {
         Ok(!more)
     }
 
-    /// Rewrite one tablet while preserving the current snapshot anchors.
-    /// Keep the newest version at or below the floor for each key.
-    pub fn compact_history(
-        &self,
-        engine: &Engine,
-        tablet: TabletId,
-        _budget: NonZeroUsize,
-    ) -> Result<usize, Error> {
+    /// Rewrite one whole tablet while preserving the current snapshot anchors.
+    /// Select the replacement roots and history floor atomically.
+    pub fn compact_history(&self, engine: &Engine, tablet: TabletId) -> Result<usize, Error> {
         let _guard = self.lock_publisher(tablet)?;
         self.compact_history_locked(engine, tablet)
     }

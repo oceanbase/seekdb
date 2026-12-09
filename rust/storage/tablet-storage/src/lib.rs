@@ -18,6 +18,8 @@
 mod bridge;
 mod backfill_log;
 mod committed_scan;
+mod flush;
+pub use flush::FlushOutcome;
 mod fork;
 pub use backfill_log::{BackfillAttempt, BackfillBuild, BackfillSource};
 pub mod frozen_sstable;
@@ -36,7 +38,7 @@ pub mod row_merge;
 pub mod sstable;
 pub mod sstable_manifest;
 pub mod table_set;
-pub use publication::{Backfill, FlushOutcome, TabletRestorePoint};
+pub use publication::{Backfill, TabletRestorePoint};
 
 use std::{
     cmp::Ordering,

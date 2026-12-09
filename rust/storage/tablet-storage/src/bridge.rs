@@ -1071,7 +1071,7 @@ impl StoreHandle {
             let store = self.0.as_ref().map_err(ffi::Status::error)?;
             let engine = engine.native().map_err(transaction_status)?;
             let deadline = maintenance_deadline(timeout_us)?;
-            store.resume_reclamation(engine, TabletId(tablet), deadline)
+            store.resume_resident_eviction(engine, TabletId(tablet), deadline)
                 .map_err(|error| ffi::Status::error(&error))
         })();
         result.map_or_else(|status| status, |_| ffi::Status::ok())
@@ -1081,9 +1081,11 @@ impl StoreHandle {
         let result = (|| {
             let store = self.0.as_ref().map_err(ffi::Status::error)?;
             let engine = engine.native().map_err(transaction_status)?;
-            let budget = std::num::NonZeroUsize::new(budget)
-                .ok_or_else(|| ffi::Status::error(&Error::InvalidExport))?;
-            store.compact_next_tablet(engine, budget)
+            // Preserve the legacy argument check. One call attempts one whole tablet.
+            if budget == 0 {
+                return Err(ffi::Status::error(&Error::InvalidExport));
+            }
+            store.compact_next_tablet_history(engine)
                 .map_err(|error| ffi::Status::error(&error))
         })();
         result.map_or_else(|status| status, |_| ffi::Status::ok())

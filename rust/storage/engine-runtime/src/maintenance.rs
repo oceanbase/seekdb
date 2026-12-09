@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use crate::{Error, Instance};
 
-const ROW_BUDGET: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
+const RETIRED_METADATA_BATCH: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
+const TABLET_MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Progress through the applied WAL is local to one maintenance worker.
 #[derive(Default)]
@@ -54,7 +55,7 @@ impl Maintenance {
         // commits on other tablets keep the flush path busy.
         instance
             .tablets()
-            .compact_next_tablet(instance.engine(), ROW_BUDGET)
+            .compact_next_tablet_history(instance.engine())
             .map_err(Error::Tablet)?;
         Ok(report)
     }
@@ -70,7 +71,11 @@ impl Maintenance {
         let eviction = engine.tablets_for_eviction();
         for tablet in &eviction {
             tablets
-                .resume_reclamation(engine, *tablet, Instant::now() + Duration::from_secs(1))
+                .resume_resident_eviction(
+                    engine,
+                    *tablet,
+                    Instant::now() + TABLET_MAINTENANCE_TIMEOUT,
+                )
                 .map_err(Error::Tablet)?;
         }
         let applied = engine.applied_wal_position(0).map_err(Error::Transaction)?;
@@ -91,34 +96,7 @@ impl Maintenance {
                 .advance_history_floor(history_floor)
                 .map_err(Error::Transaction)?;
         }
-        for tablet in engine.tablets_for_freeze(0).map_err(Error::Transaction)? {
-            let flush = || {
-                tablets
-                    .flush_and_reclaim(engine, tablet, 0, Instant::now() + Duration::from_secs(1))
-                    .result
-            };
-            match flush() {
-                Err(tablet_storage::Error::UnregisteredTablet(_)) => {
-                    // A backfill may own private rows before its create effect
-                    // installs the root. Never ignore missing committed coverage.
-                    let (_, mut committed) = engine
-                        .freeze_committed_tablet(tablet, 0)
-                        .map_err(Error::Transaction)?
-                        .into_rows();
-                    if committed
-                        .next()
-                        .transpose()
-                        .map_err(Error::Transaction)?
-                        .is_some()
-                    {
-                        flush().map_err(Error::Tablet)?;
-                    }
-                }
-                result => {
-                    result.map_err(Error::Tablet)?;
-                }
-            }
-        }
+        flush_applied_tablets(instance)?;
 
         // Keep the position from the start of the pass. Writes admitted while
         // individual roots were published may still need a follow-up flush.
@@ -143,9 +121,43 @@ impl Maintenance {
             instance.tablets(),
             tablet,
             retired_scn,
-            ROW_BUDGET,
+            RETIRED_METADATA_BATCH,
         )
     }
+}
+
+fn flush_applied_tablets(instance: &Instance) -> Result<(), Error> {
+    let engine = instance.engine();
+    let tablets = instance.tablets();
+    for tablet in engine.tablets_for_freeze(0).map_err(Error::Transaction)? {
+        let flush = || {
+            tablets
+                .flush_and_reclaim(engine, tablet, 0, Instant::now() + TABLET_MAINTENANCE_TIMEOUT)
+                .result
+        };
+        match flush() {
+            Err(tablet_storage::Error::UnregisteredTablet(_)) => {
+                // A backfill may own private rows before its create effect
+                // installs the root. Never ignore missing committed coverage.
+                let (_, mut committed) = engine
+                    .freeze_committed_tablet(tablet, 0)
+                    .map_err(Error::Transaction)?
+                    .into_rows();
+                if committed
+                    .next()
+                    .transpose()
+                    .map_err(Error::Transaction)?
+                    .is_some()
+                {
+                    flush().map_err(Error::Tablet)?;
+                }
+            }
+            result => {
+                result.map_err(Error::Tablet)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -291,7 +303,7 @@ mod tests {
             drop(old);
             instance
                 .tablets()
-                .resume_reclamation(engine, tablet, Instant::now() + Duration::from_secs(10))
+                .resume_resident_eviction(engine, tablet, Instant::now() + Duration::from_secs(10))
                 .unwrap();
             assert!(!engine.tablets_for_freeze(0).unwrap().contains(&tablet));
             for value in 6..=9 {
@@ -341,7 +353,7 @@ mod tests {
             let engine = instance.engine();
             let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
             let statement = engine.begin_statement(&writer).unwrap();
-            let keys: Vec<_> = (0..=ROW_BUDGET.get()).map(usize::to_be_bytes).collect();
+            let keys: Vec<_> = (0..=RETIRED_METADATA_BATCH.get()).map(usize::to_be_bytes).collect();
             let rows: Vec<_> = keys
                 .iter()
                 .map(|key| Mutation::put(key, b"value"))

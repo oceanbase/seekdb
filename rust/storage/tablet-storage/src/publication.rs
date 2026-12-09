@@ -14,9 +14,8 @@
 
 //! Atomic publication of durable tablet SSTables and coverage.
 
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::NonZeroU64;
 use std::sync::{Arc, MutexGuard};
-use std::time::Instant;
 
 use transaction::{
     FrozenRowVersion, FrozenTablet, FrozenTabletData, FrozenTabletRow, SnapshotId,
@@ -27,8 +26,6 @@ use crate::{
     BackfillAttempt, Error, InstalledFlush, PhysicalRow, PhysicalTablet, TabletRoot, TabletStore,
     backfill_log, prefix, sstable, table_set,
 };
-
-const RECLAIM_BUDGET: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
 struct StagedBackfill {
     expected: Vec<storage_io::BlockObjectRef>,
@@ -90,13 +87,6 @@ impl Backfill {
             (Some(source), version) => Ok(Some(Self::Published { source, version: NonZeroU64::new(version).unwrap() })),
         }
     }
-}
-
-pub struct FlushOutcome {
-    /// Newly published coverage after the resident reclamation pass succeeds.
-    pub published_through: u64,
-    /// The current coverage after maintenance, or the error from that pass.
-    pub result: Result<u64, Error>,
 }
 
 /// Coverage and history from the same pinned root as a tablet version stream.
@@ -164,64 +154,8 @@ impl TabletStore {
         Ok(())
     }
 
-    /// Publish all applied changes, then reclaim resident and physical history.
-    /// A nonzero minimum requires durable storage through that WAL cutoff.
-    /// A timeout during reclamation leaves the durable publication installed.
-    pub fn flush_and_reclaim(
-        &self,
-        engine: &transaction::Engine,
-        tablet: TabletId,
-        minimum: u64,
-        deadline: Instant,
-    ) -> FlushOutcome {
-        let mut published_through = 0;
-        let result = (|| {
-            check_deadline(deadline)?;
-            if minimum != 0 {
-                let through = self.pin(tablet)?.published_through();
-                if through >= minimum {
-                    return Ok(through);
-                }
-                engine.seal_freeze_boundary(minimum).map_err(Error::Transaction)?;
-                if engine.applied_wal_position(minimum).map_err(Error::Transaction)?.prev_scn < minimum {
-                    return Err(Error::CutoffPending);
-                }
-            }
-            let through = match self.flush(engine, tablet)? {
-                Some(installed) => {
-                    published_through = installed.coverage().through;
-                    reclaim_until(deadline, || installed.evict(engine, RECLAIM_BUDGET))?;
-                    published_through
-                }
-                None => self.resume_reclamation(engine, tablet, deadline)?,
-            };
-            if Instant::now() < deadline {
-                self.compact_history(engine, tablet, RECLAIM_BUDGET)?;
-            }
-            if through < minimum { Err(Error::CutoffPending) } else { Ok(through) }
-        })();
-        FlushOutcome { published_through, result }
-    }
-
-    pub fn resume_reclamation(
-        &self,
-        engine: &transaction::Engine,
-        tablet: TabletId,
-        deadline: Instant,
-    ) -> Result<u64, Error> {
-        let Some(coverage) = self.pin(tablet)?.coverage() else {
-            return Ok(0);
-        };
-        reclaim_until(deadline, || {
-            match engine.evict_installed_tablet_rows(coverage, RECLAIM_BUDGET) {
-                // Another publisher may advance the root during reclamation.
-                Err(transaction::Error::PhysicalMergeRequired) => Ok((0, false)),
-                result => result.map_err(Error::Transaction),
-            }
-        })?;
-        Ok(coverage.through)
-    }
-
+    /// Freeze and atomically publish applied versions for one tablet.
+    /// The returned receipt authorizes eviction of the corresponding resident rows.
     pub fn flush(
         &self,
         engine: &transaction::Engine,
@@ -568,25 +502,6 @@ impl TabletStore {
         Ok(InstalledFlush { coverage, boundary })
     }
 
-}
-
-fn check_deadline(deadline: Instant) -> Result<(), Error> {
-    if Instant::now() >= deadline {
-        return Err(Error::DeadlineExpired);
-    }
-    Ok(())
-}
-
-fn reclaim_until(
-    deadline: Instant,
-    mut reclaim: impl FnMut() -> Result<(usize, bool), Error>,
-) -> Result<(), Error> {
-    loop {
-        check_deadline(deadline)?;
-        if !reclaim()?.1 {
-            return Ok(());
-        }
-    }
 }
 
 fn prepare_row(
