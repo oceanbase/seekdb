@@ -6,7 +6,7 @@ and run from the SeekDB repository root.
 
 ```sh
 sqltest --standalone --ps-protocol --seekdb /path/to/seekdb \
-  --run-dir "$(mktemp -d)" --test-root tests/mysqltest/rust prepare.binary_prepared_statement
+  --run-dir "$(mktemp -d)" --test-root tests/mysqltest --user root --init-files= rust.binary_prepared_statement
 ```
 
 The prepared case compares the same results in both modes. Run the command
