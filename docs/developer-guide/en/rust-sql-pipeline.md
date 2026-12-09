@@ -87,11 +87,11 @@ The MySQL worker records the request receipt time. A supported `SELECT` hint sup
 
 ## Compilation and evaluation settings
 
-Parsing reads lexical `sql_mode` flags. Binding reads the connection collation and the modes that affect type resolution. `SET NAMES utf8mb4` sets the connection collation. The session supplies these settings to both text and prepared compilation.
+Parsing reads the client character set and lexical `sql_mode` flags. Binding reads the connection collation and the modes that affect type resolution. `SET NAMES` assigns the client, connection, and result settings together. Native SQL accepts `utf8mb4` and `binary`, including the C++ aliases `utf8` and `utf8mb3`. Each execution decodes binary-protocol text parameters with the active client setting. The result writer uses the current result character set for metadata and row encoding.
 
-At execution, `EvalContext` supplies the statement clock and the session time zone to SQL and PL. `NOW` reads the session offset and `UTC_TIMESTAMP` reads UTC. Repeated calls within one statement use the same clock. A fixed-offset `SET time_zone` takes effect on the next execution, including for an existing prepared statement.
+At execution, `EvalContext` supplies the statement clock and the session time zone to SQL and PL. `NOW` reads the session offset and `UTC_TIMESTAMP` reads UTC. Repeated calls within one statement use the same clock. Fixed offsets and names from the published time zone catalog take effect on the next execution, including for an existing prepared statement. A named zone contributes a snapshot of the transition rules. A write retry retains the original snapshot. Native storage TIMESTAMP and SQL tests for daylight saving gaps and overlaps remain open.
 
-Named time zone lookup and SQL tests for daylight saving transitions remain open. Changes to the client and result character sets still require decoding and encoding support.
+The native warning collector retains diagnostics for `SHOW WARNINGS` and exposes the warning count on text and binary protocol completions. `CONVERT(... USING utf8mb4)` reports invalid UTF-8. Strict DML can report division by zero through the same diagnostic state. PL uses the shared evaluator, and native delivery of evaluator warnings into the PL diagnostics area remains open.
 
 The design follows DataFusion's child operators and schema-bearing pull streams, DuckDB's batch boundary, and PostgreSQL's separation of plans from execution state and cached plans. [DataFusion ExecutionPlan](https://docs.rs/datafusion/latest/datafusion/physical_plan/trait.ExecutionPlan.html) · [DuckDB execution format](https://duckdb.org/docs/current/internals/vector) · [PostgreSQL PlanState](https://github.com/postgres/postgres/blob/master/src/include/nodes/execnodes.h) · [PostgreSQL plan cache](https://github.com/postgres/postgres/blob/master/src/backend/utils/cache/plancache.c)
 
@@ -154,21 +154,31 @@ deterministic expression. `CASE`, `AND`, and `OR` evaluate their branches on dem
 
 Grouped aggregates sort the bound grouping keys and keep the current group
 across input batches. They use the same key comparison as sort and distinct.
-The values operator supplies literal rows for `UNION` and `UNION ALL`.
+The values operator supplies literal rows for `UNION` and `UNION ALL`. A
+sorted input can supply one `ROW_NUMBER` window with partition and ordering
+keys. A tableless derived relation or single nonrecursive CTE binds output
+ordinals to the child's physical plan. An uncorrelated scalar subquery with a
+tableless child returns NULL for zero rows and raises a cardinality error on
+the second row.
 
-Column-oriented evaluation and sharing of expressions within conditional trees
-remain open. Operator memory accounting and spill also remain open.
+Sort, distinct, grouping, windows, and index probes charge retained state to
+a statement memory budget. Internal execution can override the default
+64 MiB budget. The executor releases charges with its operator state on
+completion, failure, or cancellation. External spill remains open.
 
-## Character sets and collations TODO
+The native planner rejects general correlated subqueries, recursive or
+multiply referenced CTEs, general table-derived relations, additional window
+functions, `INTERSECT`, and `EXCEPT`. Column-oriented evaluation and sharing
+of expressions within conditional trees remain open.
 
-Pass the session character set settings to SQL input decoding, binding, and
-result encoding. Centralize collation resolution and charset conversion rules
-in binding. Carry resolved rules in the compiled expression and use consistent
-comparison and hashing rules for sort, grouping, distinct, and join keys.
+## Character sets and collations
 
-Continue migrating expressions whose SQL semantics fit the current scalar
-and type contracts. Before enabling an expression that needs a missing text
-rule or conversion, implement and verify that behavior.
+Binding resolves the collation for supported comparisons, concatenation,
+explicit `COLLATE`, and `CASE`. Scalar evaluation consumes the bound
+conversion and comparison rules. Sorting, grouping, and duplicate elimination
+use the same key comparison. Index joins use the storage key types supported
+by their access path. General collation-aware hash keys and diagnostic parity
+for all collation conflicts and implicit conversions remain open.
 
 ## Build and replay record
 
