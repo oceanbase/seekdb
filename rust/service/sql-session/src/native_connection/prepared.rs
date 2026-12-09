@@ -44,7 +44,7 @@ struct PlanDependencies {
 impl PreparedPlan {
     fn is_valid(&self, connection: &NativeConnection) -> Result<bool, Reply> {
         let Some(required) = &self.dependencies else { return Ok(true) };
-        if required.settings != connection.variables.compile_settings()
+        if !required.settings.same_plan_inputs(connection.variables.compile_settings())
             || required.database != connection.session.database_name()
             || required.active_roles != connection.session.active_roles()
         {

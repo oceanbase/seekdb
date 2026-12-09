@@ -356,6 +356,27 @@ fn compile_settings_capture_lexical_semantics_and_literal_collation() {
 }
 
 #[test]
+fn prepared_plan_inputs_exclude_execution_only_sql_modes() {
+    use crate::{CompileSettings, SqlMode};
+
+    let base = CompileSettings { sql_mode: SqlMode::parse(b"").unwrap(), ..CompileSettings::default() };
+    let execution = CompileSettings {
+        sql_mode: SqlMode::parse(b"STRICT_ALL_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ZERO_DATE,TIME_TRUNCATE_FRACTIONAL").unwrap(),
+        ..base
+    };
+    assert!(execution.same_plan_inputs(base));
+    assert!(execution.sql_mode.division_by_zero_is_error());
+    assert!(execution.sql_mode.assignment_mode().truncate_fraction);
+
+    for mode in [b"NO_BACKSLASH_ESCAPES".as_slice(), b"ANSI_QUOTES", b"NO_UNSIGNED_SUBTRACTION"] {
+        let changed = CompileSettings { sql_mode: SqlMode::parse(mode).unwrap(), ..base };
+        assert!(!changed.same_plan_inputs(base));
+    }
+    assert!(!CompileSettings { connection_collation: Some(sql_types::TextCollation::Utf8mb4Bin), ..base }.same_plan_inputs(base));
+    assert!(!CompileSettings { client_charset: sql_types::CharacterSet::Binary, ..base }.same_plan_inputs(base));
+}
+
+#[test]
 fn parallel_select_retains_its_statement_timeout() {
     let sql = b"SELECT /*+ PARALLEL(2) QUERY_TIMEOUT(700000) */ id FROM sample WHERE id = ?";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())

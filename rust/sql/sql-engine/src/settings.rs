@@ -103,6 +103,10 @@ impl SqlMode {
         }
     }
 
+    fn no_unsigned_subtraction(self) -> bool {
+        self.has(6)
+    }
+
     pub(crate) fn parser_mode(self) -> parser::SqlMode {
         parser::SqlMode {
             ansi_quotes: self.has(2),
@@ -134,10 +138,17 @@ impl Default for CompileSettings {
 }
 
 impl CompileSettings {
+    pub fn same_plan_inputs(self, previous: Self) -> bool {
+        self.client_charset == previous.client_charset
+            && self.connection_collation == previous.connection_collation
+            && self.sql_mode.parser_mode() == previous.sql_mode.parser_mode()
+            && self.sql_mode.no_unsigned_subtraction() == previous.sql_mode.no_unsigned_subtraction()
+    }
+
     pub(crate) fn binding(self, database: &[u8], parallel: bool) -> QueryContext<'_> {
         let mut context = QueryContext::for_session(database, parallel);
         context.no_backslash_escapes = self.sql_mode.has(20);
-        context.no_unsigned_subtraction = self.sql_mode.has(6);
+        context.no_unsigned_subtraction = self.sql_mode.no_unsigned_subtraction();
         context.connection_collation = self.connection_collation.map_or(BINARY_COLLATION, TextCollation::catalog_id);
         context.cast_default_collation = context.connection_collation;
         context.utf8_connection = self.connection_collation.is_some();
