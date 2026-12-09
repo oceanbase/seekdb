@@ -295,7 +295,7 @@ fn native_string_functions_use_bound_character_or_binary_output() {
     assert_eq!(result[4], Value::Null);
     assert!(matches!(&result[5], Value::Text(bytes, ty)
         if bytes.as_ref() == "é好".as_bytes()
-        && ty.collation == sql_types::SqlCollation::Native(sql_types::TextCollation::Utf8mb4Bin)));
+        && ty.collation == sql_types::SqlCollation::Supported(sql_types::TextCollation::Utf8mb4Bin)));
 }
 
 #[test]

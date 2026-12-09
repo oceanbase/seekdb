@@ -158,7 +158,7 @@ fn worker_fault_suppresses_the_syscall_and_toggle_preserves_error() {
 #[test]
 fn native_backend_rejects_worker_fault_without_taking_ownership() {
     let file = TestFile::new();
-    let backend = Backend::new(BackendKind::NativeAio, 1).unwrap();
+    let backend = Backend::new(BackendKind::LinuxAio, 1).unwrap();
     let operation = operation(&file, Direction::Write, b"bad", 0)
         .with_worker_fault(WorkerFault::new(Duration::ZERO, true));
     let rejected = backend.submit(operation).unwrap_err();
@@ -171,7 +171,7 @@ fn native_backend_rejects_worker_fault_without_taking_ownership() {
 #[cfg(target_os = "linux")]
 #[test]
 fn native_roundtrip_and_short_eof() {
-    roundtrip(BackendKind::NativeAio);
+    roundtrip(BackendKind::LinuxAio);
 }
 
 fn read_only_write_error(kind: BackendKind) {
@@ -199,7 +199,7 @@ fn worker_preserves_operation_on_syscall_error() {
 #[cfg(target_os = "linux")]
 #[test]
 fn native_preserves_operation_on_submission_error() {
-    read_only_write_error(BackendKind::NativeAio);
+    read_only_write_error(BackendKind::LinuxAio);
 }
 
 #[test]
@@ -449,7 +449,7 @@ fn worker_cancellation_is_explicitly_unsupported() {
 #[test]
 fn stale_or_foreign_native_cancel_never_targets_a_new_operation() {
     let file = TestFile::new();
-    let first = Backend::new(BackendKind::NativeAio, 1).unwrap();
+    let first = Backend::new(BackendKind::LinuxAio, 1).unwrap();
     let stale = first
         .submit(operation(&file, Direction::Write, b"a", 0))
         .unwrap();
@@ -460,7 +460,7 @@ fn stale_or_foreign_native_cancel_never_targets_a_new_operation() {
         io::ErrorKind::NotFound
     );
     first.shutdown().unwrap();
-    let second = Backend::new(BackendKind::NativeAio, 1).unwrap();
+    let second = Backend::new(BackendKind::LinuxAio, 1).unwrap();
     let live = second
         .submit(operation(&file, Direction::Write, b"b", 1))
         .unwrap();
@@ -638,7 +638,7 @@ fn backend_shutdown_waits_for_an_inflight_listener() {
 #[test]
 fn dropped_native_backend_drains_all_accepted_writes() {
     let file = TestFile::new();
-    let backend = Backend::new(BackendKind::NativeAio, 32).unwrap();
+    let backend = Backend::new(BackendKind::LinuxAio, 32).unwrap();
     let shared = backend.shared.clone();
     for offset in 0..32 {
         backend
@@ -669,7 +669,7 @@ fn dropped_native_backend_drains_all_accepted_writes() {
 fn native_direct_io_roundtrip_owns_aligned_buffers() {
     let file = TestFile::new();
     crate::enable_direct_io(&file.file).unwrap();
-    let backend = Backend::new(BackendKind::NativeAio, 4).unwrap();
+    let backend = Backend::new(BackendKind::LinuxAio, 4).unwrap();
     for page in 0..4 {
         backend
             .submit(operation(
@@ -707,7 +707,7 @@ fn native_direct_io_roundtrip_owns_aligned_buffers() {
 #[test]
 fn native_aio_is_explicitly_unsupported_off_linux() {
     assert!(
-        matches!(Backend::new(BackendKind::NativeAio, 1), Err(error) if error.kind() == io::ErrorKind::Unsupported)
+        matches!(Backend::new(BackendKind::LinuxAio, 1), Err(error) if error.kind() == io::ErrorKind::Unsupported)
     );
 }
 

@@ -555,5 +555,5 @@ fn syscall_retry(mut call: impl FnMut() -> libc::c_long) -> io::Result<libc::c_l
 }
 
 #[cfg(test)]
-#[path = "native_tests.rs"]
+#[path = "linux_aio_tests.rs"]
 pub(crate) mod tests;

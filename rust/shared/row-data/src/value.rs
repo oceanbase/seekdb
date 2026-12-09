@@ -163,7 +163,7 @@ impl ValueRef<'_> {
             (Self::Binary(left), ValueRef::Binary(right)) => left.cmp(right),
             (Self::Text(left, ty), ValueRef::Text(right, right_ty)) if ty.collation == right_ty.collation => {
                 match ty.collation {
-                    SqlCollation::Native(collation) => collation::compare(collation, left, right),
+                    SqlCollation::Supported(collation) => collation::compare(collation, left, right),
                     SqlCollation::Other(_) => return Err(Error::TypeMismatch),
                 }
             }

@@ -292,7 +292,7 @@ pub struct TextType {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlCollation {
-    Native(TextCollation),
+    Supported(TextCollation),
     Other(u16),
 }
 
@@ -510,7 +510,7 @@ impl BinaryStringType {
 impl TextType {
     pub const fn utf8mb4(collation: TextCollation, coercibility: CollationCoercibility) -> Self {
         Self {
-            collation: SqlCollation::Native(collation),
+            collation: SqlCollation::Supported(collation),
             coercibility,
         }
     }
@@ -520,7 +520,7 @@ impl TextType {
     pub fn merge_utf8mb4(self, other: Self) -> Option<Self> {
         use CollationCoercibility::{Explicit, Invalid};
         use TextCollation::Utf8mb4Bin;
-        let (SqlCollation::Native(left), SqlCollation::Native(right)) =
+        let (SqlCollation::Supported(left), SqlCollation::Supported(right)) =
             (self.collation, other.collation)
         else {
             return None;

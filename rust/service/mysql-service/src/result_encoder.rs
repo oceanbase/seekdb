@@ -98,7 +98,7 @@ pub(crate) fn wire_type(ty: SqlType) -> Option<WireType> {
             };
             result.size = text.max_chars.saturating_mul(4);
             result.collation = match text.text.collation {
-                SqlCollation::Native(collation) => collation.catalog_id(),
+                SqlCollation::Supported(collation) => collation.catalog_id(),
                 SqlCollation::Other(_) => return None,
             };
         }

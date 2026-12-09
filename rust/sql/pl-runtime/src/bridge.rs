@@ -862,7 +862,7 @@ impl ffi::Scalar {
                 Arc::from(self.bytes.as_slice()),
                 TextType {
                     collation: native_collation(self.kind)
-                        .map_or(SqlCollation::Other(self.text_collation_id), SqlCollation::Native),
+                        .map_or(SqlCollation::Other(self.text_collation_id), SqlCollation::Supported),
                     coercibility: CollationCoercibility::try_from(self.text_coercibility).ok()?,
                 },
             ),
@@ -983,9 +983,9 @@ impl From<Value> for ffi::Scalar {
             }
             Value::Text(value, ty) => {
                 scalar.kind = match ty.collation {
-                    SqlCollation::Native(TextCollation::Utf8mb4Bin) => ffi::ScalarKind::Utf8mb4Bin,
-                    SqlCollation::Native(TextCollation::Utf8mb4GeneralCi) => ffi::ScalarKind::Utf8mb4GeneralCi,
-                    SqlCollation::Native(TextCollation::Utf8mb4UnicodeCi) => ffi::ScalarKind::Utf8mb4UnicodeCi,
+                    SqlCollation::Supported(TextCollation::Utf8mb4Bin) => ffi::ScalarKind::Utf8mb4Bin,
+                    SqlCollation::Supported(TextCollation::Utf8mb4GeneralCi) => ffi::ScalarKind::Utf8mb4GeneralCi,
+                    SqlCollation::Supported(TextCollation::Utf8mb4UnicodeCi) => ffi::ScalarKind::Utf8mb4UnicodeCi,
                     SqlCollation::Other(id) => {
                         scalar.text_collation_id = id;
                         ffi::ScalarKind::OtherCollationText
@@ -1031,7 +1031,7 @@ fn expression(spec: &ffi::ExpressionSpec, slots: usize) -> Option<Node> {
     };
     let text_type = || {
         Some(TextType {
-            collation: SqlCollation::Native(native_collation(spec.text_kind)?),
+            collation: SqlCollation::Supported(native_collation(spec.text_kind)?),
             coercibility: CollationCoercibility::try_from(spec.text_coercibility).ok()?,
         })
     };

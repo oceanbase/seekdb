@@ -161,7 +161,7 @@ pub(crate) fn comparison_type(left: &Expression, right: &Expression) -> Comparis
         return ComparisonType::Value;
     };
     match collation {
-        SqlCollation::Native(collation) => ComparisonType::Text(collation),
+        SqlCollation::Supported(collation) => ComparisonType::Text(collation),
         SqlCollation::Other(_) => ComparisonType::Value,
     }
 }

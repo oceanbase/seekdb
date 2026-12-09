@@ -23,7 +23,7 @@ pub(crate) fn cast(definition: &EnumSetType, value: ValueRef<'_>, policy: Overfl
         ValueRef::Signed(value) => cast_integer(definition, value as u64, policy),
         ValueRef::Unsigned(value) => cast_integer(definition, value, policy),
         ValueRef::Text(bytes, text_type)
-            if matches!(text_type.collation, SqlCollation::Native(_)) =>
+            if matches!(text_type.collation, SqlCollation::Supported(_)) =>
         {
             match definition.kind() {
                 EnumSetKind::Enum => parse_enum(definition, bytes, policy),

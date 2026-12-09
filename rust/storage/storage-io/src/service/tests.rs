@@ -287,7 +287,7 @@ fn native_service_retires_block_lease_before_consumed_buffer_is_released() {
         .register_device(DeviceConfig {
             id: DEVICE,
             worker: backend(),
-            native: Some(Backend::new(BackendKind::NativeAio, 4).unwrap()),
+            native: Some(Backend::new(BackendKind::LinuxAio, 4).unwrap()),
         })
         .unwrap();
     let written = service

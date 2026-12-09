@@ -30,7 +30,7 @@ pub(crate) struct Endpoint {
 
 impl Endpoint {
     pub(crate) fn native_aio(&self) -> bool {
-        self.capability == DirectoryCapabilities::DirectNativeAio
+        self.capability == DirectoryCapabilities::DirectLinuxAio
     }
 
     pub(crate) fn direct_io(&self) -> bool {
@@ -86,9 +86,9 @@ impl FileSession {
             },
             depth,
         )?;
-        let native_aio = capability == DirectoryCapabilities::DirectNativeAio;
+        let native_aio = capability == DirectoryCapabilities::DirectLinuxAio;
         let native = if native_aio {
-            Some(Backend::new(BackendKind::NativeAio, depth)?)
+            Some(Backend::new(BackendKind::LinuxAio, depth)?)
         } else {
             None
         };
