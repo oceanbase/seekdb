@@ -1,6 +1,6 @@
 # Rust SQL module layout
 
-The native SQL entry lives in [the `sql-engine` crate](../../../rust/sql/sql-engine). A caller supplies authorized catalog access and a transaction adapter. The SQL entry manages parsing, binding, planning, and statement execution. Workers keep ownership of their sessions while a statement runs.
+The native SQL entry lives in [the `sql-engine` crate](../../../rust/sql/sql-engine). A caller supplies catalog lookup, privilege checking and a transaction adapter. The SQL entry manages parsing, binding, planning, and statement execution. Workers keep ownership of their sessions while a statement runs.
 
 The directories immediately under `rust/` group related crates. Each Rust product crate lives one level below its group, and its directory name matches its Cargo package name. For example, `rust/sql` groups the SQL crates and `rust/sql/sql-engine` contains the SQL entry crate.
 
@@ -13,9 +13,12 @@ The following dependencies are direct dependencies within the SQL pipeline. Shar
 - `parser` owns the AST and the source ranges. It has no dependency on another SQL crate.
 - `bound-statement` owns the typed query and write descriptions. `BoundQuery` and `BoundWrite` contain resolved identifiers and operands. The model uses resolved facts and source ranges for diagnostics.
 - `binding` depends on `parser` and `bound-statement`. It resolves names, types, expressions, and statement-specific syntax.
-- `scalar` owns the scalar program, its evaluator, and `EvalContext`. The planner builds programs. The executor and PL runtime supply the statement clock and time zone when they evaluate a program.
+- `scalar` owns the scalar program, its evaluator, and `EvalContext`. Codegen builds programs. The executor and PL runtime supply the statement clock and time zone when they evaluate a program.
 - `physical-plan` depends on `scalar`. It owns physical plan descriptions. A read root connects scans, row operators, blocking operators, and joins through child plans.
-- `planner` depends on `bound-statement`, `physical-plan`, and `scalar`. Its optimizer selects an access strategy and identifies typed subexpressions that can share a result within a projection. Its code generator assigns physical slots and turns that strategy into a physical plan. `OptimizedQuery` is private to the planner.
+- `rewrite` normalizes predicates in bound query blocks. It depends on `bound-statement`.
+- `logical-plan` defines relational operators over bound expressions and relation IDs.
+- `optimizer` builds the initial logical tree from the rewritten query. Its dependencies are logical types and SQL types.
+- `codegen` lowers that tree to a `PhysicalPlan` containing the operator root and output layout. It selects access paths and join implementations, assigns physical slots and identifies shared expressions within projections.
 - `executor` depends on `physical-plan` and `scalar`. It creates cursors, buffers, and partition workers on a statement snapshot. Consumers pull typed batches with a result layout. Adjacent row operators borrow storage input and produce owned values when a batch crosses the executor boundary.
 - `pl-runtime` depends on `parser` and `scalar`. SQL binding and PL share declaration rules in `sql-types`.
 - `sql-engine` composes parsing, binding, planning, and execution. It owns compiled query and write plans and translates errors before they reach the caller.
@@ -36,7 +39,7 @@ C++ schema code uses the binding bridge for stored expressions and generated-col
 
 - Add grammar and syntax details in `parser`. Return written facts through the existing AST accessors.
 - Resolve business rules in the binding code or the command that owns them. Put declaration validation shared with PL in `sql-types`.
-- Select a read or write strategy in the optimizer under `planner`. Compile that strategy into a plan in the code generator.
+- Normalize bound predicates in `rewrite`. Construct relational operators in `optimizer`. Select access paths and compile physical operators in `codegen`.
 - Change row processing in `executor` and scalar evaluation in `scalar`. Keep filtering and projection incremental.
 - Change MySQL framing or formatting in `mysql-service`. Change readiness and byte transport in `nio`.
 - Keep session variables, transaction handles, and prepared statement registration in `sql-session`.
@@ -45,7 +48,7 @@ Introduce a crate dependency when the caller needs the dependency's public inter
 
 ## Split parallel changes at a crate interface
 
-Keep independent work in separate worktrees. Assign parser changes to syntax, binder changes to resolved expressions, planner changes to access paths, and executor changes to row processing. Give each change the smallest test that exercises its public interface.
+Keep independent work in separate worktrees. Assign parser changes to syntax, binder changes to resolved expressions, codegen changes to access paths, and executor changes to row processing. Give each change the smallest test that exercises its public interface.
 
 When an interface changes, update its consumers together before starting work that depends on the new interface. Coordinate manifest changes and refresh the shared lockfiles after integration. Keep protocol replay and other cross-stage tests at the entry that runs the complete path.
 
@@ -55,7 +58,7 @@ Use Cargo to build the smallest crate that owns the changed interface. Use the s
 
 ```sh
 cargo metadata --offline --locked --no-deps --format-version 1
-cargo test --offline --locked -p binding -p planner -p executor -p sql-engine --lib
+cargo test --offline --locked -p binding -p rewrite -p optimizer -p logical-plan -p codegen -p executor -p sql-engine --lib
 ./build.py build seekdb //bazel:rust_dependency_check
 ```
 

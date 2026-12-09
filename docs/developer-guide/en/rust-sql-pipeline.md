@@ -62,10 +62,14 @@ This page records an earlier layout and replay of the native SELECT pipeline. In
 | `mysql-service` | Decode COM_QUERY, COM_STMT_PREPARE, and COM_STMT_EXECUTE. Cache wire parameter types by statement ID, convert SQL metadata and values, and frame MySQL responses. |
 | `sql-session` | Parse and classify the request through `sql-engine`. Compile ordinary and prepared reads and writes through the same dispatch. Register prepared plans by statement ID and supply an authorized catalog and a live statement snapshot. |
 | `binding` and `bound-statement` | Resolve syntax and produce `BoundExpr`, `BoundPredicate`, and statement descriptions. Supply result names and source columns. Distinguish catalog IDs from output ordinals. |
-| `planner` | Rewrite bound predicates, choose access paths, and lower expressions to `PhysicalExpr` with physical input slots. Emit a physical plan and the metadata needed to compile a statement. |
+| `rewrite` | Normalize bound predicates in each query block before logical planning. |
+| `optimizer` and `logical-plan` | Construct a relational tree with logical column identities. |
+| `codegen` | Choose access paths and physical join implementations, assign input slots, and emit a `PhysicalPlan` with its output layout. |
 | `sql-engine` | Own the plan, parameter types, and result schema in `CompiledQuery`. Own the write operation, target, and parameter types in `CompiledWrite`. Run each statement under a savepoint. |
 | `executor` | Instantiate physical operators on the live snapshot. Pull typed result batches or apply typed writes through the snapshot and write adapters. |
 | `mysql-service` | Pull each batch on demand, encode it, then flush before requesting more rows. |
+
+During SELECT binding, the binder requests table metadata from the catalog as it resolves names. The statement checks SELECT privilege for each resolved relation against that catalog and supplies authorized handles to codegen. Prepared and ordinary queries use the same entry.
 
 A query plan owns one root. Filters, projections, sort, distinct, aggregation, and limits each own their input. An index nested loop join owns an outer plan and a correlated index probe. Plain `EXPLAIN` reports `access`, `table`, and `key` for a scan. `EXPLAIN EXTENDED` walks the operator tree and describes filters, projections, and access paths.
 
@@ -77,7 +81,7 @@ The executor owns cursors, sort and aggregate buffers, and parallel workers for 
 
 The statement adapter supplies separate read capabilities for base scans, secondary index lookup, partitioned scans, ANN, and fulltext. A serial table scan resolves its primary key selection against the execution's parameters. Parallel scans use the disjoint primary key ranges in the plan. Storage opens the cursors on the statement snapshot.
 
-Primary bounds and secondary index keys restrict candidate rows. SQL rechecks their predicates and index join conditions after fetching base rows. The fulltext operator evaluates the supported natural-language MATCH predicate from snapshot posting streams and fetches the matching documents. The planner consumes that MATCH predicate when it chooses the fulltext path. ANN uses the selected index for approximate ordering and fetches candidate rows on the same snapshot.
+Primary bounds and secondary index keys restrict candidate rows. SQL rechecks their predicates and index join conditions after fetching base rows. The fulltext operator evaluates the supported natural-language MATCH predicate from snapshot posting streams and fetches the matching documents. Codegen consumes that MATCH predicate when it chooses the fulltext path. ANN uses the selected index for approximate ordering and fetches candidate rows on the same snapshot.
 
 ## Statement and transaction lifetime
 
@@ -144,7 +148,7 @@ waiters and detect deadlocks.
 
 The parser exposes `AstExpr` views for query projections and filters. Binding
 produces `BoundExpr` and `BoundPredicate`. The optimizer uses these same bound
-types. The planner compiles them into `scalar::PhysicalExpr` roots that own
+types. Codegen compiles them into `scalar::PhysicalExpr` roots that own
 references to their children. Physical plans and PL instructions hold the
 roots directly. The PL CXX bridge resolves input indices during preparation.
 
@@ -153,7 +157,7 @@ roots directly. The PL CXX bridge resolves input indices during preparation.
 Comparisons, membership predicates, lengths, and branch conditions can borrow
 input values. A projected value owns its output bytes after the input cursor
 advances. Prefix projections shrink the input row buffer. Filters compact
-owned batches in place. The planner identifies reusable physical expressions
+owned batches in place. Codegen identifies reusable physical expressions
 within a projection. The evaluator stores each reached reusable value in a
 slot scoped to one input row, including when a consumer appears in a branch
 of `CASE`, `AND`, or `OR`.
