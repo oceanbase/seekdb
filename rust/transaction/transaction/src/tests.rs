@@ -4244,10 +4244,10 @@ fn aborting_one_waiter_wakes_only_that_waiter() {
     let remaining = engine.watch_write_blocker(&second, TEST_TABLET, &[KEY]).unwrap().unwrap();
 
     engine.abort(&first).unwrap();
-    assert!(cancelled.is_ready());
-    assert!(!remaining.is_ready());
+    assert!(cancelled.wait(std::time::Duration::ZERO));
+    assert!(!remaining.wait(std::time::Duration::ZERO));
     engine.abort(&holder).unwrap();
-    assert!(remaining.is_ready());
+    assert!(remaining.wait(std::time::Duration::ZERO));
     engine.abort(&second).unwrap();
 }
 
@@ -4269,7 +4269,7 @@ fn statement_conflict_rechecks_the_read_version_after_the_holder_finishes() {
     assert_eq!(watch.holder(), owner.id());
 
     engine.commit(&owner).unwrap();
-    assert!(watch.is_ready());
+    assert!(watch.wait(std::time::Duration::ZERO));
     assert!(matches!(
         engine.watch_statement_write_blocker(&rival, &statement, TEST_TABLET, &[KEY]),
         Err(Error::StaleWrite),

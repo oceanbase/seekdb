@@ -25,7 +25,14 @@ use super::{
 };
 
 /// Observe a live writer's next release. Recheck the write after a release.
+#[derive(Clone)]
 pub struct LockRelease(Arc<WaitEdge>);
+
+impl std::fmt::Debug for LockRelease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LockRelease").field("holder", &self.holder()).finish()
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum WaitEnd {
@@ -36,7 +43,7 @@ pub(super) enum WaitEnd {
 struct WaitEdge {
     holder: TxId,
     waiter_operation: Arc<OperationHandle>,
-    released: Arc<AtomicBool>,
+    released: Arc<LockReleaseSignal>,
     cancelled: AtomicBool,
 }
 
@@ -49,8 +56,13 @@ impl LockRelease {
         // SQL already parked this statement with its own lock deadline.
         // Expiring its transaction rolls back writes without shortening that wait.
         self.0.cancelled.load(Ordering::Acquire)
-            || self.0.released.load(Ordering::Acquire)
+            || self.0.released.is_ready()
     }
+    /// Wait for the holder to release locks or the watch to be cancelled.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        self.0.released.wait_until(timeout, || self.0.cancelled.load(Ordering::Acquire))
+    }
+
 }
 
 #[derive(Default)]
@@ -65,10 +77,18 @@ impl LockReleaseSignal {
         self.ready.notify_all();
     }
 
+    fn is_ready(&self) -> bool {
+        *self.released.lock().unwrap()
+    }
+
     fn wait(&self, timeout: Duration) -> bool {
+        self.wait_until(timeout, || false)
+    }
+
+    fn wait_until(&self, timeout: Duration, cancelled: impl Fn() -> bool) -> bool {
         let notified = self.released.lock().unwrap();
-        let (ready, _) = self.ready.wait_timeout_while(notified, timeout, |ready| !*ready).unwrap();
-        *ready
+        let (ready, _) = self.ready.wait_timeout_while(notified, timeout, |ready| !*ready && !cancelled()).unwrap();
+        *ready || cancelled()
     }
 }
 
@@ -80,7 +100,7 @@ pub(super) struct LockWaits {
     object_locks_changed: Arc<LockReleaseSignal>,
     schema_lock_waiters: BTreeSet<TxId>,
     schema_locks_changed: Arc<LockReleaseSignal>,
-    release_watches: BTreeMap<TxId, Weak<AtomicBool>>,
+    release_watches: BTreeMap<TxId, Weak<LockReleaseSignal>>,
     waits: BTreeMap<TxId, Weak<WaitEdge>>,
 }
 
@@ -89,13 +109,17 @@ impl LockWaits {
         self.waits
             .get(&tx)
             .and_then(Weak::upgrade)
-            .filter(|edge| !edge.released.load(Ordering::Acquire))
+            .filter(|edge| !edge.released.is_ready())
     }
 
     pub(super) fn notify_release(&mut self, holder: TxId) {
         if let Some(signal) = self.release_watches.remove(&holder).and_then(|weak| weak.upgrade()) {
-            signal.store(true, Ordering::Release);
+            signal.notify();
         }
+        self.notify_write_admission_waiters(holder);
+    }
+
+    pub(super) fn notify_write_admission_waiters(&mut self, holder: TxId) {
         self.notify_object_lock_waiters();
         if self.schema_lock_waiters.contains(&holder) {
             self.notify_schema_lock_waiters();
@@ -106,7 +130,7 @@ impl LockWaits {
         self.waits.clear();
         for watch in std::mem::take(&mut self.release_watches).into_values() {
             if let Some(signal) = watch.upgrade() {
-                signal.store(true, Ordering::Release);
+                signal.notify();
             }
         }
         self.notify_object_lock_waiters();
@@ -130,7 +154,10 @@ impl LockWaits {
     pub(super) fn finish(&mut self, tx: TxId, reason: WaitEnd) {
         let edge = self.waits.remove(&tx);
         if let (WaitEnd::Cancelled, Some(edge)) = (reason, edge.and_then(|edge| edge.upgrade())) {
+            // Synchronize cancellation with the transition into Condvar::wait.
+            let _notification = edge.released.released.lock().unwrap();
             edge.cancelled.store(true, Ordering::Release);
+            edge.released.ready.notify_all();
         }
         self.notify_release(tx);
     }
@@ -153,7 +180,7 @@ impl LockWaits {
     fn register(&mut self, tx: &Transaction, holder: TxId) -> LockRelease {
         let entry = self.release_watches.entry(holder).or_default();
         let released = entry.upgrade().unwrap_or_else(|| {
-            let released = Arc::new(AtomicBool::new(false));
+            let released = Arc::new(LockReleaseSignal::default());
             *entry = Arc::downgrade(&released);
             released
         });

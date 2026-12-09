@@ -271,6 +271,14 @@ impl Transaction {
         self.id
     }
 
+    pub fn isolation(&self) -> Isolation {
+        self.isolation
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
     pub fn is_read_only(&self) -> bool {
         self.read_only
     }
@@ -3620,7 +3628,14 @@ impl Engine {
                     }
                     if let Some(old) = previous { writer.tablets.insert(tablet, old); } else { writer.tablets.remove(&tablet); }
                     state.live.buffered_redo_bytes.fetch_sub(allocated, Ordering::Relaxed);
-                    state.live.lock_waits.notify_release(tx.id);
+                    if installed {
+                        state.live.lock_waits.notify_release(tx.id);
+                    } else {
+                        // Batch validation installed no row versions. Losing a
+                        // row wait edge here can hide a deadlock between writers
+                        // that still hold rows from earlier statements.
+                        state.live.lock_waits.notify_write_admission_waiters(tx.id);
+                    }
                     return Err(error);
                 }
             }
