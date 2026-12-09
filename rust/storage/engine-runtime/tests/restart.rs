@@ -897,7 +897,7 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
 }
 
 #[test]
-fn unique_backfill_replays_a_key_moved_to_an_earlier_primary() {
+fn unique_backfill_replays_key_transfers_in_both_catchup_passes() {
     use std::{sync::mpsc, thread, time::Duration};
 
     let directory = tempfile::tempdir().unwrap();
@@ -914,7 +914,8 @@ fn unique_backfill_replays_a_key_moved_to_an_earlier_primary() {
 
         thread::scope(|scope| {
             let build = scope.spawn(|| {
-                let mut paused = false;
+                let mut initial_paused = false;
+                let mut catchup_paused = false;
                 instance.create_index(
                     "events",
                     table.revision,
@@ -922,16 +923,23 @@ fn unique_backfill_replays_a_key_moved_to_an_earlier_primary() {
                     2,
                     true,
                     move |_, value| {
-                        if !paused {
-                            paused = true;
-                            entered.send(()).unwrap();
+                        if !initial_paused {
+                            initial_paused = true;
+                            entered.send("initial").unwrap();
+                            wait_for_write.recv_timeout(Duration::from_secs(5)).unwrap();
+                        } else if value == b"other" && !catchup_paused {
+                            catchup_paused = true;
+                            entered.send("catchup").unwrap();
                             wait_for_write.recv_timeout(Duration::from_secs(5)).unwrap();
                         }
                         Ok(Some(value.to_vec()))
                     },
                 )
             });
-            wait_for_build.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(
+                wait_for_build.recv_timeout(Duration::from_secs(5)).unwrap(),
+                "initial"
+            );
             let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
             let statement = engine.begin_statement(&tx).unwrap();
             engine
@@ -948,6 +956,32 @@ fn unique_backfill_replays_a_key_moved_to_an_earlier_primary() {
             engine.end_statement(&tx, &statement, false).unwrap();
             engine.commit(&tx).unwrap();
             finished.send(()).unwrap();
+
+            assert_eq!(
+                wait_for_build.recv_timeout(Duration::from_secs(5)).unwrap(),
+                "catchup"
+            );
+            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            let statement = engine.begin_statement(&tx).unwrap();
+            engine
+                .write_statement_batch(
+                    &tx,
+                    &statement,
+                    table.write_target(),
+                    &[
+                        Mutation::update(b"a", b"late", b"moved"),
+                        Mutation::put(b"b", b"other"),
+                        Mutation::update(b"z", b"moved", b"other"),
+                    ],
+                )
+                .unwrap();
+            engine.end_statement(&tx, &statement, false).unwrap();
+            engine.commit(&tx).unwrap();
+            let mut maintenance = engine_runtime::Maintenance::default();
+            maintenance
+                .tick(&instance, engine.snapshot(None).unwrap().version())
+                .unwrap();
+            finished.send(()).unwrap();
             build.join().unwrap().unwrap();
         });
     }
@@ -963,8 +997,11 @@ fn unique_backfill_replays_a_key_moved_to_an_earlier_primary() {
         .tablets()
         .pin_read(index.tablet, &snapshot)
         .unwrap();
-    let rows = read.get_many(&[b"original", b"moved", b"other"]).unwrap();
+    let rows = read
+        .get_many(&[b"original", b"moved", b"other", b"late"])
+        .unwrap();
     assert!(rows[0].is_none());
-    assert_eq!(&*rows[1].as_ref().unwrap().value, b"a");
-    assert_eq!(&*rows[2].as_ref().unwrap().value, b"z");
+    assert_eq!(&*rows[1].as_ref().unwrap().value, b"z");
+    assert_eq!(&*rows[2].as_ref().unwrap().value, b"b");
+    assert_eq!(&*rows[3].as_ref().unwrap().value, b"a");
 }
