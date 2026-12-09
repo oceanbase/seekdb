@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod block_file;
+mod block_object;
 mod capacity;
 pub use capacity::{FileSize, GrowthPolicy};
 mod named;
@@ -40,6 +41,7 @@ pub use block_file::{
     SpaceBudget,
     UnmarkedBlockFile,
 };
+pub use block_object::{BlockObject, BlockObjectRef, BlockObjectWriter};
 #[cfg(test)]
 pub(crate) use block_file::ReleaseOutcome;
 pub use header::{encode_block_header, validate_block_header, HEADER_PAGE_SIZE};

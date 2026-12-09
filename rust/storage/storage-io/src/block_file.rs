@@ -247,6 +247,10 @@ impl InitialFile {
 }
 
 impl UnmarkedBlockFile {
+    pub(crate) fn block_size(&self) -> u64 {
+        self.inner.block_size
+    }
+
     /// The caller must control the pathname and its ancestors during creation,
     /// including the working directory for relative paths. The file lock does
     /// not prevent another actor from replacing the directory entry.
@@ -584,6 +588,10 @@ fn cleanup_creation(
 }
 
 impl BlockFile {
+    pub(crate) fn block_size(&self) -> u64 {
+        self.inner.block_size
+    }
+
     #[cfg(test)]
     pub(crate) fn allocate(&self) -> Result<BlockId, BlockError> {
         let mut state = self.inner.lock();
@@ -626,8 +634,17 @@ impl BlockFile {
         policy: GrowthPolicy,
         budget: SpaceBudget,
     ) -> Result<(BlockId, BlockGroup), BlockError> {
+        self.allocate_owned_as(policy, budget, BlockKind::Metadata)
+    }
+
+    pub(crate) fn allocate_owned_as(
+        &self,
+        policy: GrowthPolicy,
+        budget: SpaceBudget,
+        kind: BlockKind,
+    ) -> Result<(BlockId, BlockGroup), BlockError> {
         let id = self.allocate_with_policy(policy, budget, false)?;
-        let member = BlockMember { id, kind: BlockKind::Metadata };
+        let member = BlockMember { id, kind };
         Ok((id, self.inner.group(HeldBlocks::Single([member]))))
     }
 
@@ -1122,6 +1139,10 @@ impl Drop for RegionLease {
 }
 
 impl BlockGroup {
+    pub(crate) fn region(&self, id: BlockId, range: Range<u64>) -> Result<BlockRegion, BlockError> {
+        self.0.inner.region(id, range)
+    }
+
     /// Marks a group's current durable publication. Old readers can keep the
     /// same blocks alive after the publication is replaced.
     pub fn set_published(&self, published: bool) {

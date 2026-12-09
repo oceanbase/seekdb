@@ -1,0 +1,321 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Immutable byte streams in a block file. The metadata owner publishes object references.
+
+use std::io;
+use std::num::NonZeroU64;
+use std::sync::Arc;
+
+use file_io::AlignedBuffer;
+
+use crate::header::raw_crc32c;
+use crate::{
+    BlockError, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion, GrowthPolicy,
+    SpaceBudget, UnmarkedBlockFile, HEADER_PAGE_SIZE,
+};
+
+const MAGIC: [u8; 8] = *b"BLKOBJ01";
+const HEADER: usize = 48;
+const CHECKSUM: usize = 8;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BlockObjectRef {
+    pub first: BlockId,
+    pub length: NonZeroU64,
+}
+
+/// An immutable stream whose blocks remain allocated while any handle is held.
+#[derive(Clone)]
+pub struct BlockObject(Arc<Object>);
+
+struct Object {
+    reference: BlockObjectRef,
+    block_size: usize,
+    members: Vec<BlockMember>,
+    hold: BlockGroup,
+}
+
+/// A streaming writer with one aligned block of staging space.
+pub struct BlockObjectWriter<'a> {
+    file: &'a BlockFile,
+    growth: GrowthPolicy,
+    budget: SpaceBudget,
+    kind: BlockKind,
+    buffer: AlignedBuffer,
+    members: Vec<BlockMember>,
+    holds: Vec<BlockGroup>,
+    used: usize,
+    length: u64,
+    failed: bool,
+}
+
+impl<'a> BlockObjectWriter<'a> {
+    pub fn new(
+        file: &'a BlockFile,
+        growth: GrowthPolicy,
+        budget: SpaceBudget,
+        kind: BlockKind,
+    ) -> Result<Self, BlockError> {
+        let buffer = block_buffer(file.block_size())?;
+        Ok(Self {
+            file,
+            growth,
+            budget,
+            kind,
+            buffer,
+            members: Vec::new(),
+            holds: Vec::new(),
+            used: 0,
+            length: 0,
+            failed: false,
+        })
+    }
+
+    pub fn append(&mut self, bytes: &[u8]) -> Result<(), BlockError> {
+        if self.failed {
+            return Err(BlockError::InvalidInput("object writer has failed"));
+        }
+        let result = self.append_inner(bytes);
+        self.failed = result.is_err();
+        result
+    }
+
+    fn append_inner(&mut self, mut bytes: &[u8]) -> Result<(), BlockError> {
+        let length = self
+            .length
+            .checked_add(bytes.len() as u64)
+            .ok_or(BlockError::InvalidInput("object length overflow"))?;
+        let payload_size = self.buffer.len() - HEADER - CHECKSUM;
+        while !bytes.is_empty() {
+            if self.members.is_empty() {
+                self.allocate()?;
+            } else if self.used == payload_size {
+                let position = self.members.len() - 1;
+                let next = self.allocate()?;
+                self.write_fragment(position, Some(next))?;
+                self.used = 0;
+            }
+            let count = bytes.len().min(payload_size - self.used);
+            let start = HEADER + self.used;
+            self.buffer.as_mut_slice()[start..start + count].copy_from_slice(&bytes[..count]);
+            self.used += count;
+            bytes = &bytes[count..];
+        }
+        self.length = length;
+        Ok(())
+    }
+
+    fn allocate(&mut self) -> Result<BlockId, BlockError> {
+        self.members.try_reserve(1)?;
+        self.holds.try_reserve(1)?;
+        let (id, hold) = self
+            .file
+            .allocate_owned_as(self.growth, self.budget, self.kind)?;
+        self.members.push(BlockMember {
+            id,
+            kind: self.kind,
+        });
+        self.holds.push(hold);
+        Ok(id)
+    }
+
+    fn write_fragment(&mut self, position: usize, next: Option<BlockId>) -> Result<(), BlockError> {
+        let id = self.members[position].id;
+        let bytes = self.buffer.as_mut_slice();
+        bytes[..8].copy_from_slice(&MAGIC);
+        encode_id(&mut bytes[8..24], Some(id));
+        encode_id(&mut bytes[24..40], next);
+        bytes[40..HEADER].copy_from_slice(&(position as u64).to_le_bytes());
+        let checksum_at = bytes.len() - CHECKSUM;
+        bytes[HEADER + self.used..checksum_at].fill(0);
+        let checksum = raw_crc32c(&bytes[..HEADER + self.used]);
+        bytes[checksum_at..].copy_from_slice(&checksum.to_le_bytes());
+        self.file
+            .region(id, 0..bytes.len() as u64)?
+            .write_at(bytes, 0)
+            .result?;
+        Ok(())
+    }
+
+    /// Synchronize the data before handing a reference to the metadata publisher.
+    pub fn finish(mut self) -> Result<BlockObject, BlockError> {
+        if self.failed {
+            return Err(BlockError::InvalidInput("object writer has failed"));
+        }
+        let length =
+            NonZeroU64::new(self.length).ok_or(BlockError::InvalidInput("empty block object"))?;
+        self.write_fragment(self.members.len() - 1, None)?;
+        self.file.sync()?;
+        let hold = self.file.hold(&self.members)?;
+        let reference = BlockObjectRef {
+            first: self.members[0].id,
+            length,
+        };
+        Ok(BlockObject(Arc::new(Object {
+            reference,
+            block_size: self.buffer.len(),
+            members: self.members,
+            hold,
+        })))
+    }
+}
+
+impl UnmarkedBlockFile {
+    /// Check and mark a published object's complete chain before permitting reuse.
+    pub fn recover_object(
+        &mut self,
+        reference: BlockObjectRef,
+        kind: BlockKind,
+    ) -> Result<BlockObject, BlockError> {
+        self.check_marking()?;
+        let result = self.read_object_chain(reference, kind);
+        if result.is_err() {
+            self.abort_marking();
+        }
+        result
+    }
+
+    fn read_object_chain(
+        &mut self,
+        reference: BlockObjectRef,
+        kind: BlockKind,
+    ) -> Result<BlockObject, BlockError> {
+        let mut buffer = block_buffer(self.block_size())?;
+        let block_size = buffer.len();
+        let payload_size = block_size - HEADER - CHECKSUM;
+        let mut remaining = reference.length.get();
+        let mut next = Some(reference.first);
+        let mut members = Vec::new();
+        while remaining != 0 {
+            let id = next.ok_or(BlockError::InvalidHeader)?;
+            let count = remaining.min(payload_size as u64) as usize;
+            let region = self.region(id, 0..block_size as u64)?;
+            next = read_fragment(&region, &mut buffer, id, members.len(), count)?;
+            members.try_reserve(1)?;
+            members.push(BlockMember { id, kind });
+            remaining -= count as u64;
+        }
+        if next.is_some() {
+            return Err(BlockError::InvalidHeader);
+        }
+        let hold = self.recover(&members)?;
+        Ok(BlockObject(Arc::new(Object {
+            reference,
+            block_size,
+            members,
+            hold,
+        })))
+    }
+}
+
+impl BlockObject {
+    pub fn reference(&self) -> BlockObjectRef {
+        self.0.reference
+    }
+
+    pub fn set_published(&self, published: bool) {
+        self.0.hold.set_published(published);
+    }
+
+    /// Read an exact logical range, verifying each physical block it touches.
+    pub fn read_at(&self, mut offset: u64, mut bytes: &mut [u8]) -> Result<(), BlockError> {
+        let object = &self.0;
+        let length = object.reference.length.get();
+        if offset
+            .checked_add(bytes.len() as u64)
+            .is_none_or(|end| end > length)
+        {
+            return Err(BlockError::InvalidInput("read exceeds block object"));
+        }
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let payload_size = object.block_size - HEADER - CHECKSUM;
+        let mut buffer = block_buffer(object.block_size as u64)?;
+        while !bytes.is_empty() {
+            let position = (offset / payload_size as u64) as usize;
+            let start = (offset % payload_size as u64) as usize;
+            let block_offset = offset - start as u64;
+            let valid = (length - block_offset).min(payload_size as u64) as usize;
+            let id = object.members[position].id;
+            let region = object.hold.region(id, 0..object.block_size as u64)?;
+            let next = read_fragment(&region, &mut buffer, id, position, valid)?;
+            if next != object.members.get(position + 1).map(|member| member.id) {
+                return Err(BlockError::InvalidHeader);
+            }
+            let count = bytes.len().min(valid - start);
+            let start = HEADER + start;
+            bytes[..count].copy_from_slice(&buffer.as_slice()[start..start + count]);
+            offset += count as u64;
+            bytes = &mut bytes[count..];
+        }
+        Ok(())
+    }
+}
+
+fn block_buffer(block_size: u64) -> Result<AlignedBuffer, BlockError> {
+    let size = usize::try_from(block_size)
+        .map_err(|_| BlockError::InvalidInput("block size exceeds address space"))?;
+    Ok(AlignedBuffer::zeroed(size, HEADER_PAGE_SIZE)?)
+}
+
+fn read_fragment(
+    region: &BlockRegion,
+    buffer: &mut AlignedBuffer,
+    id: BlockId,
+    position: usize,
+    payload_size: usize,
+) -> Result<Option<BlockId>, BlockError> {
+    let bytes = buffer.as_mut_slice();
+    let transfer = region.read_at(bytes, 0);
+    transfer.result?;
+    if transfer.bytes != bytes.len() {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+    }
+    if bytes[..8] != MAGIC
+        || decode_id(&bytes[8..24])? != Some(id)
+        || number(&bytes[40..HEADER]) != position as u64
+    {
+        return Err(BlockError::InvalidHeader);
+    }
+    if number(&bytes[bytes.len() - CHECKSUM..]) != raw_crc32c(&bytes[..HEADER + payload_size]) {
+        return Err(BlockError::ChecksumMismatch);
+    }
+    decode_id(&bytes[24..40])
+}
+
+fn encode_id(bytes: &mut [u8], id: Option<BlockId>) {
+    let (index, generation) = id.map_or((0, 0), |id| (id.index(), id.generation()));
+    bytes[..8].copy_from_slice(&index.to_le_bytes());
+    bytes[8..].copy_from_slice(&generation.to_le_bytes());
+}
+
+fn decode_id(bytes: &[u8]) -> Result<Option<BlockId>, BlockError> {
+    let index = number(&bytes[..8]);
+    let generation = number(&bytes[8..]);
+    match (index, generation) {
+        (0, 0) => Ok(None),
+        (0, _) | (_, 0) => Err(BlockError::InvalidHeader),
+        _ => BlockId::new(index, generation).map(Some),
+    }
+}
+
+fn number(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(
+        bytes
+            .try_into()
+            .expect("eight bytes in block object header"),
+    )
+}
