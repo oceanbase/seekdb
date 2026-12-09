@@ -721,7 +721,27 @@ impl TabletStore {
         let root = snapshot
             .get(&prefix(0, tablet))?
             .ok_or(Error::UnregisteredTablet(tablet))?;
-        let TabletRoot { coverage, backfill } = TabletRoot::decode(tablet, &root)?;
+        Self::pin_root(snapshot, tablet, &root)
+    }
+
+    pub fn pin_all(&self) -> Result<Vec<PhysicalTablet>, Error> {
+        let snapshot = self.store.snapshot()?;
+        snapshot
+            .scan(kv::Range::prefix(&[0]))?
+            .map(|record| {
+                let (key, root) = record?;
+                let id = key[1..].try_into().map_err(|_| Error::Corrupt)?;
+                Self::pin_root(snapshot.pin_same_root()?, TabletId(u64::from_be_bytes(id)), &root)
+            })
+            .collect()
+    }
+
+    fn pin_root(
+        snapshot: kv::Snapshot,
+        tablet: TabletId,
+        root: &[u8],
+    ) -> Result<PhysicalTablet, Error> {
+        let TabletRoot { coverage, backfill } = TabletRoot::decode(tablet, root)?;
         let history_floor = history::read_floor(&snapshot, tablet)?;
         if history_floor > coverage.map_or(0, |root| root.through) {
             return Err(Error::Corrupt);
@@ -833,6 +853,10 @@ impl TabletStore {
 }
 
 impl PhysicalTablet {
+    pub fn id(&self) -> TabletId {
+        self.tablet
+    }
+
     pub fn coverage(&self) -> Option<TabletPublication> {
         self.coverage
     }

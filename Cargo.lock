@@ -541,6 +541,7 @@ name = "engine-runtime"
 version = "0.1.0"
 dependencies = [
  "file-io",
+ "rustix",
  "tablet-storage",
  "tempfile",
  "transaction",

@@ -14,9 +14,11 @@
 
 mod catalog;
 mod maintenance;
+mod replication;
 
 pub use catalog::{Index, Table};
 pub use maintenance::{Maintenance, MaintenanceReport};
+pub use replication::{Baseline, Standby};
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -38,6 +40,9 @@ pub enum Error {
     Transaction(transaction::Error),
     Tablet(tablet_storage::Error),
     MissingWal,
+    StandbyRole,
+    DemotedRole,
+    ReplicationPosition,
     InvalidCatalog,
     TableExists,
     IndexExists,
@@ -65,22 +70,32 @@ pub struct Instance {
 impl Instance {
     pub fn open(directory: &Path) -> Result<Self, Error> {
         fs::create_dir_all(directory)?;
+        Self::open_directory(directory, true)
+    }
+
+    pub fn open_existing(directory: &Path) -> Result<Self, Error> {
+        Self::open_directory(directory, false)
+    }
+
+    fn open_directory(directory: &Path, initialize: bool) -> Result<Self, Error> {
         let directory = directory.canonicalize()?;
-        let lock = ExclusiveFile::try_new(
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(directory.join("instance.lock"))?,
-        )?;
+        let lock = lock_instance(&directory)?;
+        if directory.join(replication::STANDBY_ROLE).try_exists()? {
+            return Err(Error::StandbyRole);
+        }
+        if directory.join(replication::DEMOTED_ROLE).try_exists()? {
+            return Err(Error::DemotedRole);
+        }
         let checkpoint = match fs::read(directory.join(CHECKPOINT)) {
             Ok(image) => Some(image),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
-        let tablets = TabletStore::open(directory.join("tablet")).map_err(Error::Tablet)?;
         let wal_path = directory.join("wal");
+        if !initialize && !wal_path.is_dir() {
+            return Err(Error::MissingWal);
+        }
+        let tablets = TabletStore::open(directory.join("tablet")).map_err(Error::Tablet)?;
         let wal = Env::new(
             wal_path
                 .to_str()
@@ -97,7 +112,10 @@ impl Instance {
         let stream = match wal.open() {
             Ok(stream) => stream,
             Err(wal::Error::NotFound) => {
-                if checkpoint.is_some() || !tablets.is_empty().map_err(Error::Tablet)? {
+                if !initialize
+                    || checkpoint.is_some()
+                    || !tablets.is_empty().map_err(Error::Tablet)?
+                {
                     return Err(Error::MissingWal);
                 }
                 let base = BaseInfo {
@@ -163,6 +181,17 @@ impl Instance {
     }
 }
 
+fn lock_instance(directory: &Path) -> io::Result<ExclusiveFile> {
+    ExclusiveFile::try_new(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(directory.join("instance.lock"))?,
+    )
+}
+
 impl Drop for Instance {
     fn drop(&mut self) {
         self.engine.retire();
@@ -171,6 +200,12 @@ impl Drop for Instance {
 }
 
 fn recover(tablets: &TabletStore, stream: &Stream, image: Option<&[u8]>) -> Result<Engine, Error> {
+    replay(tablets, stream, image)?
+        .promote()
+        .map_err(Error::Transaction)
+}
+
+fn replay(tablets: &TabletStore, stream: &Stream, image: Option<&[u8]>) -> Result<Recovery, Error> {
     let mut recovery = Recovery::open(stream.clone(), image).map_err(Error::Transaction)?;
     tablets
         .validate_recovery(&mut recovery)
@@ -205,5 +240,5 @@ fn recover(tablets: &TabletStore, stream: &Stream, image: Option<&[u8]>) -> Resu
         }
     }
     recovery.seal(tail.end_lsn).map_err(Error::Transaction)?;
-    recovery.promote().map_err(Error::Transaction)
+    Ok(recovery)
 }

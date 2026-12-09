@@ -532,6 +532,15 @@ pub struct RangeEstimate {
 }
 
 impl Snapshot {
+    pub fn pin_same_root(&self) -> Result<Self> {
+        let mut visible = self.shared.visible.lock().map_err(|_| Error::Poisoned)?;
+        *visible.pins.get_mut(&self.root.generation).unwrap() += 1;
+        Ok(Self {
+            shared: Arc::clone(&self.shared),
+            root: self.root,
+        })
+    }
+
     pub fn generation(&self) -> u64 {
         self.root.generation
     }

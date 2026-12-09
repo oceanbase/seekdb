@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use engine_runtime::Instance;
+use engine_runtime::{Instance, Standby};
 use std::time::{Duration, Instant};
 use transaction::{Isolation, Mutation, TabletId};
 
@@ -67,6 +67,129 @@ fn restart_combines_checkpoint_tablet_and_wal_tail() {
     assert_eq!(&*rows[1].as_ref().unwrap().value, b"second");
     assert!(rows[2].is_none());
     assert_eq!(&*rows[3].as_ref().unwrap().value, vec![0x42; 1024 * 1024]);
+}
+
+#[test]
+fn standby_seeds_from_physical_roots_and_resumes_after_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let primary_path = directory.path().join("primary");
+    let primary = Instance::open(&primary_path).unwrap();
+    let destination = directory.path().join("standby");
+    let tablet = primary.create_table("events", b"initial").unwrap();
+    insert(&primary, tablet, b"flushed", b"baseline", true);
+    let payload = vec![0x42; 1024 * 1024];
+    for index in 0..18_u8 {
+        insert(&primary, tablet, &[index], &payload, true);
+    }
+    primary
+        .tablets()
+        .flush_and_reclaim(
+            primary.engine(),
+            tablet,
+            0,
+            Instant::now() + Duration::from_secs(10),
+        )
+        .result
+        .unwrap();
+    assert!(primary.checkpoint().unwrap() >= wal::BLOCK_SIZE);
+
+    let baseline = primary.capture_baseline().unwrap();
+    baseline.seed(&destination).unwrap();
+    let mut standby = Standby::open(&destination).unwrap();
+    let base = standby.verify().unwrap();
+    assert!(base.curr_lsn > wal::BLOCK_SIZE);
+    assert_ne!(base.curr_lsn % wal::BLOCK_SIZE, 0);
+    drop(standby);
+    assert!(matches!(
+        Instance::open(&destination),
+        Err(engine_runtime::Error::StandbyRole)
+    ));
+    assert!(matches!(
+        baseline.seed(&destination),
+        Err(engine_runtime::Error::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists
+    ));
+    let empty = directory.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    assert!(matches!(
+        baseline.seed(&empty),
+        Err(engine_runtime::Error::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists
+    ));
+    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+
+    insert(&primary, tablet, b"tail", b"after backup", true);
+    let tail_tablet = primary.create_table("tail", b"new").unwrap();
+    insert(&primary, tail_tablet, b"new", b"tail tablet", true);
+    for index in 20..38_u8 {
+        insert(&primary, tablet, &[index], &payload, true);
+    }
+    assert!(primary.checkpoint().unwrap() <= base.curr_lsn);
+    let mut standby = Standby::open(&destination).unwrap();
+    let end = baseline.catch_up(&mut standby).unwrap();
+    assert!(end.curr_lsn > base.curr_lsn + wal::BLOCK_SIZE);
+    assert_eq!(standby.verify().unwrap(), end);
+    drop(standby);
+
+    let mut standby = Standby::open(&destination).unwrap();
+    assert_eq!(standby.verify().unwrap(), end);
+    assert_eq!(baseline.catch_up(&mut standby).unwrap(), end);
+    insert(&primary, tablet, b"resume", b"after restart", true);
+    let resumed = baseline.catch_up(&mut standby).unwrap();
+    assert!(resumed.curr_lsn > end.curr_lsn);
+    assert_eq!(standby.verify().unwrap(), resumed);
+    assert!(matches!(
+        standby.switchover(&primary_path),
+        Err(engine_runtime::Error::Io(_))
+    ));
+
+    insert(&primary, tablet, b"before stop", b"final tail", true);
+    drop(baseline);
+    drop(primary);
+    let standby = Standby::open(&destination).unwrap();
+    assert!(standby.switchover(&primary_path).unwrap().curr_lsn > resumed.curr_lsn);
+    assert!(matches!(
+        Instance::open(&primary_path),
+        Err(engine_runtime::Error::DemotedRole)
+    ));
+    let promoted = Instance::open(&destination).unwrap();
+    insert(&promoted, tablet, b"promoted", b"new primary", true);
+    drop(promoted);
+
+    let promoted = Instance::open(&destination).unwrap();
+    let snapshot = promoted.engine().snapshot(None).unwrap();
+    assert_eq!(
+        promoted
+            .find_table(&snapshot, "events")
+            .unwrap()
+            .unwrap()
+            .tablet,
+        tablet
+    );
+    assert_eq!(
+        promoted
+            .find_table(&snapshot, "tail")
+            .unwrap()
+            .unwrap()
+            .tablet,
+        tail_tablet
+    );
+    let read = promoted.tablets().pin_read(tablet, &snapshot).unwrap();
+    let rows = read
+        .get_many(&[b"flushed", b"tail", b"resume", b"before stop", b"promoted"])
+        .unwrap();
+    for (row, expected) in rows.into_iter().zip([
+        b"baseline".as_slice(),
+        b"after backup",
+        b"after restart",
+        b"final tail",
+        b"new primary",
+    ]) {
+        assert_eq!(&*row.unwrap().value, expected);
+    }
+    let read = promoted.tablets().pin_read(tail_tablet, &snapshot).unwrap();
+    assert_eq!(
+        &*read.get_many(&[b"new"]).unwrap()[0].as_ref().unwrap().value,
+        b"tail tablet"
+    );
 }
 
 #[test]

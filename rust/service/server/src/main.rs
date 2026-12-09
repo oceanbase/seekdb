@@ -24,17 +24,33 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use engine_runtime::Instance;
+use engine_runtime::{Instance, Standby};
 use mysql_wire::native_password::password_verifier;
 
 const MAX_CONNECTIONS: usize = 128;
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [command, action, primary, standby] = args.as_slice() {
+        if command == "replica" {
+            let primary = Path::new(primary);
+            let standby = Path::new(standby);
+            return match action.to_str() {
+                Some("seed") => Instance::open_existing(primary)
+                    .and_then(|instance| instance.capture_baseline()?.seed(standby)),
+                Some("catch-up") => Standby::open(standby)
+                    .and_then(|mut receiver| receiver.catch_up_from(primary))
+                    .map(|_| ()),
+                Some("switchover") => Standby::open(standby)
+                    .and_then(|receiver| receiver.switchover(primary))
+                    .map(|_| ()),
+                _ => return Err(usage()),
+            }
+            .map_err(|error| io::Error::other(format!("replica {action:?}: {error:?}")));
+        }
+    }
     let [directory, address] = args.as_slice() else {
-        return Err(io::Error::other(
-            "usage: seekdb DATA_DIRECTORY LISTEN_ADDRESS",
-        ));
+        return Err(usage());
     };
     let address: SocketAddr = address
         .to_str()
@@ -72,6 +88,12 @@ fn main() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn usage() -> io::Error {
+    io::Error::other(
+        "usage: seekdb DATA_DIRECTORY LISTEN_ADDRESS\n       seekdb replica <seed|catch-up|switchover> STOPPED_PRIMARY_DIR STANDBY_DIR",
+    )
 }
 
 struct Slot(Arc<AtomicUsize>);
