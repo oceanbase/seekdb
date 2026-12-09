@@ -20,7 +20,7 @@ mod set;
 pub(super) use set::generate_set_values;
 
 use physical_plan::{
-    AggregateExpr, AnnSearch, FulltextSearch, IndexNestedLoopJoin, IndexProbe, PhysicalNode, Projection, SortKey,
+    AggregateExpr, AnnSearch, FulltextSearch, IndexNestedLoopJoin, IndexProbe, PhysicalNode, PhysicalPlan, Projection, SortKey,
     PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
@@ -30,8 +30,7 @@ use sql_types::SqlType;
 use std::collections::BTreeMap;
 
 pub struct LoweredQuery<'sql, T, I> {
-    pub plan: PhysicalNode<T, I>,
-    pub layout: RowLayout,
+    pub plan: PhysicalPlan<T, I>,
     pub parameter_types: BTreeMap<usize, SqlType>,
     pub output_columns: Vec<bound_statement::OutputColumn<'sql>>,
 }
@@ -127,7 +126,7 @@ pub(super) fn generate_inline<'sql, T, I>(
     query: BoundQuery<'sql>, child: LoweredQuery<'sql, T, I>,
 ) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
     let count = limit_count(&query)?;
-    let mut plan = project_query(query, Lowering::inline(child.layout.len()), None, child.plan, count)?;
+    let mut plan = project_query(query, Lowering::inline(child.plan.output.len()), None, child.plan.root, count)?;
     plan.parameter_types.extend(child.parameter_types);
     Ok(plan)
 }
@@ -142,21 +141,21 @@ pub(super) fn generate_scalar_subquery<'sql, T, I>(
     {
         return Err(LoweringError::Unsupported);
     }
-    let Some(value) = child.layout.column(0).filter(|_| child.layout.len() == 1) else {
+    let Some(value) = child.plan.output.column(0).filter(|_| child.plan.output.len() == 1) else {
         return Err(LoweringError::Unsupported);
     };
-    let mut source = &child.plan;
+    let mut source = &child.plan.root;
     while let PhysicalNode::Projection { input, .. } = source {
         source = input;
     }
     let nullable = value.nullable || !matches!(source, PhysicalNode::OneRow);
-    let mut plan = PhysicalNode::ScalarSubquery { input: Box::new(child.plan) };
+    let mut plan = PhysicalNode::ScalarSubquery { input: Box::new(child.plan.root) };
     let count = limit_count(&query)?;
     if count == 0 {
         plan = PhysicalNode::Limit { input: Box::new(plan), count };
     }
     let layout = RowLayout::new(vec![ColumnDesc { nullable, ..*value }]);
-    Ok(LoweredQuery { plan, layout, parameter_types: child.parameter_types, output_columns: query.projection })
+    Ok(LoweredQuery { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: query.projection })
 }
 
 fn limit_count(query: &BoundQuery<'_>) -> Result<u64, LoweringError> {
@@ -377,8 +376,7 @@ fn project_query<'sql, T, I>(
         };
     }
     Ok(LoweredQuery {
-        plan: root,
-        layout: output,
+        plan: PhysicalPlan { root, output },
         parameter_types: lowering.parameter_types(),
         output_columns: query.projection,
     })

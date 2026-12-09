@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use bound_statement::{BoundExpr, BoundQuery, SetInput};
-use physical_plan::{PhysicalNode, SortKey};
+use physical_plan::{PhysicalNode, PhysicalPlan, SortKey};
 use row_data::{ColumnDesc, RowLayout};
 use scalar::InputSlot;
 use sql_types::{SqlType, query::SetOperator};
@@ -73,6 +73,6 @@ pub(crate) fn generate_set_values<T, I>(
         root = PhysicalNode::Limit { input: Box::new(root), count };
     }
     Ok(LoweredQuery {
-        plan: root, layout: RowLayout::new(output), parameter_types: lowering.parameter_types(), output_columns: query.projection,
+        plan: PhysicalPlan { root, output: RowLayout::new(output) }, parameter_types: lowering.parameter_types(), output_columns: query.projection,
     })
 }

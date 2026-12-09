@@ -19,8 +19,8 @@ use bound_statement::{BoundColumnRef, BoundExpr, BoundQuery, BoundRelation, Cata
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use planner::{IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
-use physical_plan::{PrimaryKeySelection, PhysicalNode, PrimaryScan, Projection, ScanAccess};
-use row_data::{ColumnDesc, RowLayout, Value};
+use physical_plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
+use row_data::{ColumnDesc, Value};
 use sql_types::SqlType;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -74,8 +74,7 @@ pub struct SelectColumn {
 }
 
 pub struct CompiledQuery<T, I> {
-    plan: PhysicalNode<T, I>,
-    layout: RowLayout,
+    plan: PhysicalPlan<T, I>,
     parameter_types: BTreeMap<usize, SqlType>,
     columns: Vec<SelectColumn>,
     timeout_hint_us: Option<u64>,
@@ -103,7 +102,7 @@ impl<T, I> CompiledQuery<T, I> {
     pub fn explain<'a>(
         &'a self, index_name: impl FnOnce(&'a I) -> &'a [u8],
     ) -> Option<SelectExplanation<'a, T>> {
-        let mut node = &self.plan;
+        let mut node = &self.plan.root;
         while let Some(input) = node.unary_input() {
             node = input;
         }
@@ -116,7 +115,7 @@ impl<T, I> CompiledQuery<T, I> {
         &'a self, table_name: impl Fn(&'a T) -> &'a [u8], index_name: impl Fn(&'a I) -> &'a [u8],
     ) -> String {
         let mut description = String::new();
-        describe_node(&mut description, &self.plan, 0, &table_name, &index_name).unwrap();
+        describe_node(&mut description, &self.plan.root, 0, &table_name, &index_name).unwrap();
         description
     }
 
@@ -128,7 +127,7 @@ impl<T, I> CompiledQuery<T, I> {
     where
         R: StatementReader<Table = T, Index = I>,
     {
-        executor::execute(&self.plan, &self.layout, parameters, reader, control, eval, consume)
+        executor::execute(&self.plan, parameters, reader, control, eval, consume)
     }
 }
 
@@ -412,11 +411,11 @@ struct ColumnOrigin {
 }
 
 fn make_plan<'a, T, I, E>(
-    planner::LoweredQuery { plan, layout, parameter_types, output_columns }: planner::LoweredQuery<'_, T, I>,
+    planner::LoweredQuery { plan, parameter_types, output_columns }: planner::LoweredQuery<'_, T, I>,
     origin: impl Fn(Option<RelationId>) -> Option<&'a ColumnOrigin>,
 ) -> Result<CompiledQuery<T, I>, StatementError<E>> {
     let columns = output_columns.into_iter().enumerate().map(|(slot, item)| {
-        let descriptor = layout.column(slot).ok_or(StatementError::<E>::Unsupported)?;
+        let descriptor = plan.output.column(slot).ok_or(StatementError::<E>::Unsupported)?;
         let ColumnOrigin { database, alias, table, primary_key } =
             origin(item.source_relation()).cloned().unwrap_or_default();
         let catalog_id = match item.expression {
@@ -441,5 +440,5 @@ fn make_plan<'a, T, I, E>(
             original_name: item.original_name.map_or_else(Vec::new, |name| name.into_owned()),
         })
     }).collect::<Result<_, StatementError<E>>>()?;
-    Ok(CompiledQuery { plan, layout, parameter_types, columns, timeout_hint_us: None })
+    Ok(CompiledQuery { plan, parameter_types, columns, timeout_hint_us: None })
 }

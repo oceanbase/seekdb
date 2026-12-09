@@ -820,7 +820,8 @@ fn composed_projections_evaluate_the_child_output() {
         PhysicalExpr::constant(Value::Signed(23)),
     )).unwrap());
 
-    executor::execute(&second, &layout, &[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+    let plan = physical_plan::PhysicalPlan { root: second, output: layout.clone() };
+    executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.layout(), &layout);
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![Value::Signed(42)]]));
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
@@ -859,6 +860,7 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
         output: layout.clone(),
     };
 
+    let plan = physical_plan::PhysicalPlan { root: plan, output: layout };
     for (offset, timestamp, expected) in [
         (0, 86_400_000_000, 90_000_000_000),
         (7200, 86_400_000_000, 82_800_000_000),
@@ -866,7 +868,7 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
     ] {
         let zone = FixedOffset(offset);
         let eval = EvalContext { time_zone: Some(&zone), statement_timestamp: Some(timestamp), ..scalar::EvalContext::default() };
-        executor::execute(&plan, &layout, &[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
+        executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
             assert_eq!(batches.next_batch(NonZeroUsize::MIN)?,
                 Some(vec![vec![Value::Temporal(Temporal::Timestamp(Some(expected)))]]));
             Ok(())

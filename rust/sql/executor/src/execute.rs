@@ -18,7 +18,7 @@ use std::num::NonZeroUsize;
 use std::sync::{atomic::Ordering, Arc};
 
 use physical_plan::{
-    IndexNestedLoopJoin, PhysicalNode, PrimaryScan, Projection,
+    IndexNestedLoopJoin, PhysicalNode, PhysicalPlan, PrimaryScan, Projection,
     ScanAccess,
 };
 use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
@@ -217,8 +217,7 @@ impl<E: From<ReadInterruption>> QueryBatches<'_, E> {
 /// Instantiate a read on a live statement. Returning from the callback,
 /// including on error or before EOF, releases its cursors and joins workers.
 pub fn execute<R: StatementReader>(
-    plan: &PhysicalNode<R::Table, R::Index>,
-    layout: &RowLayout,
+    plan: &PhysicalPlan<R::Table, R::Index>,
     parameters: &[Value],
     reader: &R,
     control: ExecContext<'_>,
@@ -227,8 +226,8 @@ pub fn execute<R: StatementReader>(
 ) -> Result<(), R::Error> {
     let memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
     let eval = EvalContext { control: control.execution(), ..eval };
-    instantiate(plan, parameters, reader, control, eval, &memory, &mut |root| {
-        consume(QueryBatches { layout, root: Some(&mut &mut *root), control })
+    instantiate(&plan.root, parameters, reader, control, eval, &memory, &mut |root| {
+        consume(QueryBatches { layout: &plan.output, root: Some(&mut &mut *root), control })
     })
 }
 

@@ -96,6 +96,11 @@ pub enum Projection {
     Prefix,
 }
 
+pub struct PhysicalPlan<T, I> {
+    pub root: PhysicalNode<T, I>,
+    pub output: RowLayout,
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
