@@ -1556,7 +1556,7 @@ impl From<Event> for ffi::StepResult {
                 | scalar::Error::MixedIntegerOverflow { .. }
                 | scalar::Error::FloatingOverflow { .. }
             )))) => {
-                let (ty, expression) = crate::conditions::scalar_overflow(error)
+                let (ty, expression) = scalar::overflow_details(error)
                     .expect("arithmetic overflow has an expression");
                 let mut overflow_type = ty.as_bytes().to_vec();
                 overflow_type.push(0);

@@ -43,7 +43,8 @@ pub enum ExecutionError {
     InvalidTimeout,
     ResultTooLarge,
     WriteConflict,
-    InvalidTemporalAssignment { column: u64, row: u64 },
+    Assignment(scalar::AssignmentDiagnostic),
+    ArithmeticOverflow(scalar::Error),
     StatementFailed,
     Engine(i32),
     InvalidHandle,
@@ -726,8 +727,10 @@ impl From<executor::MemoryLimit> for ExecutionError {
 pub(crate) fn scalar_error(error: impl Into<scalar::Error>) -> ExecutionError {
     use scalar::Error;
     ExecutionError::Engine(match error.into() {
-        Error::Overflow { .. } | Error::UnsignedOverflow { .. } | Error::SignedSubtractOverflow { .. }
-        | Error::MixedIntegerOverflow { .. } | Error::NegationOverflow | Error::NumericFunctionOverflow => -4157,
+        error @ (Error::Overflow { .. } | Error::UnsignedOverflow { .. } | Error::SignedSubtractOverflow { .. }
+            | Error::MixedIntegerOverflow { .. } | Error::FloatingOverflow { .. }) =>
+            return ExecutionError::ArithmeticOverflow(error),
+        Error::NegationOverflow | Error::NumericFunctionOverflow => -4157,
         Error::SignedOutOfRange { .. } | Error::UnsignedOutOfRange { .. } | Error::IntegerDomainOutOfRange => -4224,
         Error::StringTooLong | Error::ValueTooLong => -5167,
         Error::SubqueryCardinality => -5153,
@@ -736,8 +739,7 @@ pub(crate) fn scalar_error(error: impl Into<scalar::Error>) -> ExecutionError {
         Error::SpillLimit => -4184,
         Error::SpillIo(_) => -4009,
         Error::InvalidTemporal | Error::UnexpectedTimeZoneTransition => -4219,
-        Error::InvalidTemporalAssignment { column, row } =>
-            return ExecutionError::InvalidTemporalAssignment { column, row },
+        Error::Assignment(diagnostic) => return ExecutionError::Assignment(diagnostic),
         Error::Interrupted(reason) => return reason.into(),
         Error::TypeMismatch | Error::ProgramLimit => -4007,
         _ => -4016,

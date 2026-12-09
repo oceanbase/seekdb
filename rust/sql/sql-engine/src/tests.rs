@@ -601,6 +601,7 @@ fn explicit_charset_conversion_reports_each_invalid_value() {
     let warnings = std::cell::RefCell::new(Vec::new());
     let warn = |warning: scalar::Warning<'_>| match warning {
         scalar::Warning::InvalidUtf8(bytes) => warnings.borrow_mut().push(bytes.to_vec()),
+        scalar::Warning::Assignment(diagnostic) => panic!("unexpected assignment diagnostic: {diagnostic:?}"),
     };
     let eval = scalar::EvalContext { warning: Some(&warn), ..scalar::EvalContext::default() };
     plan.execute(&[], &PointReader::default(), ReadControl::default(), eval, |mut batches| {

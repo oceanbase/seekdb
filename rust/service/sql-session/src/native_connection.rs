@@ -66,7 +66,7 @@ struct PendingWrite {
     lock_timeout: Option<Duration>,
     lock_wait_deadline: Option<Instant>,
     division_by_zero_is_error: bool,
-    temporal_write_mode: scalar::TemporalWriteMode,
+    assignment_mode: scalar::AssignmentMode,
 }
 
 pub struct NativeConnection {
@@ -110,7 +110,7 @@ impl Diagnostics {
         }
     }
 
-    fn warning(&mut self, warning: scalar::Warning<'_>) {
+    fn warning(&mut self, warning: scalar::Warning<'_>, plan: Option<&write::CompiledWrite>) {
         use std::fmt::Write;
 
         match warning {
@@ -121,6 +121,12 @@ impl Diagnostics {
                 }
                 message.push('\'');
                 self.push(Diagnostic { level: b"Warning", code: 1300, message: message.into_bytes() });
+            }
+            scalar::Warning::Assignment(diagnostic) => {
+                if let Some(plan) = plan {
+                    let (code, _, message) = assignment_diagnostic(plan, diagnostic, true);
+                    self.push(Diagnostic { level: b"Warning", code, message });
+                }
             }
         }
     }
@@ -249,6 +255,10 @@ impl NativeConnection {
                 reply(Code::Syntax).into()
             }
         };
+        self.finish_statement(response)
+    }
+
+    fn finish_statement(&mut self, response: StatementReply) -> StatementReply {
         if let StatementReply::Complete(reply) = &response {
             self.record_error(reply);
         }
@@ -256,12 +266,17 @@ impl NativeConnection {
     }
 
     fn record_error(&mut self, reply: &Reply) {
-        if reply.engine_error == COLLATION_CONFLICT {
-            self.warnings.push(Diagnostic {
-                level: b"Error",
-                code: 1267,
-                message: reply.error_message.clone(),
-            });
+        let code = match reply.engine_error {
+            COLLATION_CONFLICT => 1267,
+            -4078 => 1365,
+            -4157 => 1690,
+            -4219 => 1292,
+            -4224 => 1264,
+            -5167 => 1406,
+            _ => return,
+        };
+        if !reply.error_message.is_empty() {
+            self.warnings.push(Diagnostic { level: b"Error", code, message: reply.error_message.clone() });
         }
     }
 
@@ -387,7 +402,7 @@ impl NativeConnection {
                     cancelled: self.cancelled.as_deref(),
                 };
                 let warnings = RefCell::new(&mut self.warnings);
-                let warn = |warning: scalar::Warning<'_>| warnings.borrow_mut().warning(warning);
+                let warn = |warning: scalar::Warning<'_>| warnings.borrow_mut().warning(warning, None);
                 let mut evaluation = statement_time.evaluation(Some(&time_zone));
                 evaluation.warning = Some(&warn);
                 run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &parameters, evaluation, sink).into()
@@ -406,7 +421,7 @@ impl NativeConnection {
                     lock_timeout: self.variables.lock_timeout(),
                     lock_wait_deadline: None,
                     division_by_zero_is_error: self.variables.compile_settings().sql_mode.division_by_zero_is_error(),
-                    temporal_write_mode: self.variables.compile_settings().sql_mode.temporal_write_mode(),
+                    assignment_mode: self.variables.compile_settings().sql_mode.assignment_mode(),
                 })
             }
         }
@@ -416,7 +431,8 @@ impl NativeConnection {
         let Some(write) = self.pending_write.take() else {
             return reply(Code::Internal).into();
         };
-        self.run_write(write)
+        let response = self.run_write(write);
+        self.finish_statement(response)
     }
 
     fn run_write(&mut self, mut pending: PendingWrite) -> StatementReply {
@@ -434,11 +450,11 @@ impl NativeConnection {
             cancelled: self.cancelled.as_deref(),
         };
         let warnings = RefCell::new(Diagnostics::default());
-        let warn = |warning: scalar::Warning<'_>| warnings.borrow_mut().warning(warning);
+        let warn = |warning: scalar::Warning<'_>| warnings.borrow_mut().warning(warning, Some(&pending.plan));
         let mut evaluation = pending.statement_time.evaluation(Some(&pending.time_zone));
         evaluation.warning = Some(&warn);
         evaluation.division_by_zero_is_error = pending.division_by_zero_is_error;
-        evaluation.temporal_write_mode = pending.temporal_write_mode;
+        evaluation.assignment_mode = pending.assignment_mode;
         let result = sql_engine::run_retryable_statement(
             &host, &mut self.transaction, self.variables.autocommit, |statement| {
                 let control = statement.read_control(host.deadline, host.closed, host.cancelled);
@@ -468,16 +484,9 @@ impl NativeConnection {
             }
             Err(error) => {
                 self.warnings = warnings.into_inner();
-                if matches!(error, ExecutionError::Engine(-4078)) {
-                    self.warnings.push(Diagnostic { level: b"Error", code: 1365, message: b"Divided by zero".to_vec() });
-                }
-                if let ExecutionError::InvalidTemporalAssignment { column, row } = error {
-                    let name = pending.plan.column_name(column).unwrap_or_default();
-                    let message = format!(
-                        "Incorrect datetime value for column '{}' at row {row}", String::from_utf8_lossy(name),
-                    ).into_bytes();
-                    self.warnings.push(Diagnostic { level: b"Error", code: 1292, message: message.clone() });
-                    return Reply { engine_error: -4219, error_message: message, ..reply(Code::Engine) }.into();
+                if let ExecutionError::Assignment(diagnostic) = error {
+                    let (_, engine_error, error_message) = assignment_diagnostic(&pending.plan, diagnostic, false);
+                    return Reply { engine_error, error_message, ..reply(Code::Engine) }.into();
                 }
                 execution_error(error).into()
             }
@@ -537,8 +546,40 @@ fn statement_error(error: StatementError) -> Reply {
     }
 }
 
+fn assignment_diagnostic(
+    plan: &write::CompiledWrite, diagnostic: scalar::AssignmentDiagnostic, warning: bool,
+) -> (u16, i32, Vec<u8>) {
+    use scalar::AssignmentIssue;
+
+    let scalar::AssignmentSite { column, row } = diagnostic.site;
+    let name = String::from_utf8_lossy(plan.column_name(column).unwrap_or_default());
+    let (code, engine, message) = match diagnostic.issue {
+        AssignmentIssue::OutOfRange => (1264, -4224, format!("Out of range value for column '{name}' at row {row}")),
+        AssignmentIssue::TooLong if warning => {
+            let (database, table) = plan.table.names();
+            let qualified = [String::from_utf8_lossy(database), String::from_utf8_lossy(table), name]
+                .map(|identifier| format!("\"{}\"", identifier.replace('"', "\"\"")))
+                .join(".");
+            (1265, -4249, format!("Data truncated for column '{qualified}' at row {row}"))
+        }
+        AssignmentIssue::TooLong => (1406, -5167, format!("Data too long for column '{name}' at row {row}")),
+        AssignmentIssue::InvalidDateTime => (1292, -4219, format!("Incorrect datetime value for column '{name}' at row {row}")),
+    };
+    (code, engine, message.into_bytes())
+}
+
 fn execution_error(error: ExecutionError) -> Reply {
     match error {
+        ExecutionError::Engine(-4078) => Reply {
+            engine_error: -4078, error_message: b"Divided by zero".to_vec(), ..reply(Code::Engine)
+        },
+        ExecutionError::ArithmeticOverflow(error) => {
+            let error_message = scalar::overflow_details(error).map_or_else(
+                || b"value is out of range".to_vec(),
+                |(ty, expression)| format!("{ty} value is out of range in '{expression}'").into_bytes(),
+            );
+            Reply { engine_error: -4157, error_message, ..reply(Code::Engine) }
+        }
         ExecutionError::Engine(code) => Reply { engine_error: code, ..reply(Code::Engine) },
         ExecutionError::WriteConflict => reply(Code::WriteConflict),
         ExecutionError::ResultTooLarge => reply(Code::ResultTooLarge),

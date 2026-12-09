@@ -289,52 +289,6 @@ impl Handler {
     }
 }
 
-fn scientific_operand(value: f64) -> String {
-    let text = format!("{value:.6e}");
-    let Some((mantissa, exponent)) = text.split_once('e') else {
-        return text;
-    };
-    let exponent: i16 = exponent.parse().expect("f64 exponent fits in i16");
-    let sign = if exponent < 0 { '-' } else { '+' };
-    format!("{mantissa}e{sign}{:02}", exponent.unsigned_abs())
-}
-
-pub(crate) fn scalar_overflow(error: scalar::Error) -> Option<(&'static str, String)> {
-    use scalar::Error;
-    let (ty, operands) = match error {
-        Error::Overflow { operation, left, right } => {
-            let operator = operation.sql_operator();
-            ("BIGINT", format!("{left} {operator} {right}"))
-        }
-        Error::UnsignedOverflow { operation, left, right } => {
-            let operator = operation.sql_operator();
-            ("BIGINT UNSIGNED", format!("{left} {operator} {right}"))
-        }
-        Error::SignedSubtractOverflow { left, right } => ("BIGINT", format!("{left} - {right}")),
-        Error::MixedIntegerOverflow { operation, signed, unsigned, signed_left } => {
-            let operator = operation.sql_operator();
-            let expression = if signed_left {
-                format!("{signed} {operator} {unsigned}")
-            } else {
-                format!("{unsigned} {operator} {signed}")
-            };
-            ("BIGINT UNSIGNED", expression)
-        }
-        Error::FloatingOverflow { operation, single_precision, left_bits, right_bits } => {
-            let ty = match (single_precision, operation) {
-                (false, _) => "DOUBLE",
-                (true, scalar::FloatingOperation::Div) => "BINARY_FLOAT",
-                (true, _) => "FLOAT",
-            };
-            let left = scientific_operand(f64::from_bits(left_bits));
-            let right = scientific_operand(f64::from_bits(right_bits));
-            (ty, format!("{left} {} {right}", operation.sql_operator()))
-        }
-        _ => return None,
-    };
-    Some((ty, format!("'({operands})'")))
-}
-
 pub(crate) fn scalar_condition(error: scalar::Error) -> Option<Condition> {
     use scalar::Error;
     let (mysql_errno, sqlstate, message) = match error {
@@ -343,7 +297,7 @@ pub(crate) fn scalar_condition(error: scalar::Error) -> Option<Condition> {
         | Error::SignedSubtractOverflow { .. }
         | Error::MixedIntegerOverflow { .. }
         | Error::FloatingOverflow { .. } => {
-            let (ty, expression) = scalar_overflow(error)?;
+            let (ty, expression) = scalar::overflow_details(error)?;
             let message = format!("{ty} value is out of range in '{expression}'");
             (1690, *b"22003", message.into_bytes().into_boxed_slice())
         }

@@ -146,7 +146,8 @@ impl NativeConnection {
             },
             Err(error) => return error.into(),
         };
-        self.run_compiled(plan, parameters, statement_time, 60_000_000, sink)
+        let response = self.run_compiled(plan, parameters, statement_time, 60_000_000, sink);
+        self.finish_statement(response)
     }
 
     pub fn native_close_statement(&mut self, id: u32) {

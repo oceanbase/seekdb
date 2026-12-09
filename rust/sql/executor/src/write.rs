@@ -17,7 +17,7 @@ use physical_plan::{
 };
 use crate::{ReadControl, ReadInterruption, ScanBounds};
 use row_data::{OwnedRow, Row, RowLayout, Value};
-use scalar::{Error, EvalContext};
+use scalar::{AssignmentSite, Error, EvalContext};
 
 /// Writes through a statement-owned snapshot and savepoint.
 pub trait StatementWriter {
@@ -63,8 +63,8 @@ pub fn execute_write<W: StatementWriter>(
                 control.check()?;
                 let mut row = OwnedRow::nulls(W::layout(storage));
                 for assignment in assignments {
-                    let value = assignment.value.evaluate_without_row(parameters, eval)
-                        .map_err(|error| assignment_error::<W>(storage, assignment.slot, index, error))?;
+                    let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: index as u64 + 1 });
+                    let value = assignment.value.evaluate_without_row(parameters, EvalContext { assignment_site, ..eval })?;
                     row.set(assignment.slot.0, value).map_err(Error::from)?;
                 }
                 writer.insert(storage, row.values())?;
@@ -91,9 +91,9 @@ pub fn execute_write<W: StatementWriter>(
             for (index, before) in rows.into_iter().enumerate() {
                 control.check()?;
                 let mut after = before.clone();
-                for assignment in assignments {
-                    let value = assignment.value.evaluate_row_with_parameters(&after, parameters, eval)
-                        .map_err(|error| assignment_error::<W>(storage, assignment.slot, index, error))?;
+                for (assignment, &column) in assignments.iter().zip(&columns) {
+                    let assignment_site = Some(AssignmentSite { column, row: index as u64 + 1 });
+                    let value = assignment.value.evaluate_row_with_parameters(&after, parameters, EvalContext { assignment_site, ..eval })?;
                     after.set(assignment.slot.0, value).map_err(Error::from)?;
                 }
                 let (before, after) = (before.values(), after.values());
@@ -108,17 +108,6 @@ pub fn execute_write<W: StatementWriter>(
             Ok((matched, changed))
         }
     }
-}
-
-fn assignment_error<W: StatementWriter>(
-    storage: &W::Storage, slot: scalar::InputSlot, index: usize, error: Error,
-) -> Error {
-    if matches!(error, Error::InvalidTemporal | Error::UnexpectedTimeZoneTransition)
-        && W::layout(storage).column(slot.0).is_some_and(|column| matches!(column.ty, scalar::SqlType::Temporal(_)))
-    {
-        return Error::InvalidTemporalAssignment { column: W::column_id(storage, slot.0), row: index as u64 + 1 };
-    }
-    error
 }
 
 fn read_images<'a, W: StatementWriter>(

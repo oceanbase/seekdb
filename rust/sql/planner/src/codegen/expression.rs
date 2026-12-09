@@ -339,11 +339,13 @@ impl<'a> Lowering<'a> {
     }
 
     fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: SqlType) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        if let SqlType::Temporal(temporal @ (sql_types::TemporalType::Timestamp(_) | sql_types::TemporalType::DateTime(_))) = target {
-            return self.build(PhysicalExprKind::AssignSqlTemporal { input, target: temporal });
-        }
         if matches!(target, SqlType::Varbinary(_)) {
             input = PhysicalExpr::try_new(PhysicalExprKind::ToBinary(input))?;
+        }
+        if matches!(target, SqlType::Integer(_) | SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Varbinary(_)
+            | SqlType::Temporal(sql_types::TemporalType::Timestamp(_) | sql_types::TemporalType::DateTime(_)))
+        {
+            return self.build(PhysicalExprKind::AssignSqlValue { input, target });
         }
         let assignment = PhysicalExprKind::assignment(input, target, OverflowPolicy::Error)
             .ok_or(LoweringError::Unsupported)?;

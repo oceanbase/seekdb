@@ -95,8 +95,8 @@ impl SqlMode {
         self.has(26) && (self.has(21) || self.has(22))
     }
 
-    pub fn temporal_write_mode(self) -> scalar::TemporalWriteMode {
-        scalar::TemporalWriteMode {
+    pub fn assignment_mode(self) -> scalar::AssignmentMode {
+        scalar::AssignmentMode {
             strict: self.has(21) || self.has(22),
             reject_zero_dates: self.has(24),
             truncate_fraction: self.has(33),
