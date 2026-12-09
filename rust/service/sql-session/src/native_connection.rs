@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sql_engine::{ParsedStatement, StackBounds, Statement, StatementDeadline, StatementTime, TransactionCommand};
 
@@ -61,6 +61,8 @@ struct PendingWrite {
     deadline: StatementDeadline,
     statement_time: StatementTime,
     time_zone: FixedTimeZone,
+    lock_timeout: Option<Duration>,
+    lock_wait_deadline: Option<Instant>,
 }
 
 pub struct NativeConnection {
@@ -86,6 +88,7 @@ pub(crate) struct Diagnostic {
 
 pub const QUERY_INTERRUPTED: i32 = -5065;
 const QUERY_TIMEOUT: i32 = -4012;
+const LOCK_WAIT_TIMEOUT: i32 = -6003;
 
 /// A consumer describes the schema before opening the transaction and pulls
 /// results on the SQL worker while the statement and its snapshot are live.
@@ -286,6 +289,8 @@ impl NativeConnection {
                 deadline,
                 statement_time,
                 time_zone: self.variables.time_zone,
+                lock_timeout: self.variables.lock_timeout(),
+                lock_wait_deadline: None,
             }),
         }
     }
@@ -297,13 +302,14 @@ impl NativeConnection {
         self.run_write(write)
     }
 
-    fn run_write(&mut self, pending: PendingWrite) -> StatementReply {
+    fn run_write(&mut self, mut pending: PendingWrite) -> StatementReply {
         if disconnected(self.closed.as_deref()) {
             return execution_error(ExecutionError::Engine(QUERY_INTERRUPTED)).into();
         }
-        if Instant::now() >= pending.deadline.instant {
-            const OB_ERR_EXCLUSIVE_LOCK_CONFLICT: i32 = -6003;
-            return execution_error(ExecutionError::Engine(OB_ERR_EXCLUSIVE_LOCK_CONFLICT)).into();
+        let (expires, error) = pending.lock_wait_deadline
+            .map_or((pending.deadline.instant, QUERY_TIMEOUT), |deadline| (deadline, LOCK_WAIT_TIMEOUT));
+        if Instant::now() >= expires {
+            return execution_error(ExecutionError::Engine(error)).into();
         }
         let host = SessionStatementHost {
             session: &self.session, transaction_timeout: self.variables.transaction_timeout(),
@@ -322,6 +328,14 @@ impl NativeConnection {
                 Reply { matched_rows: matched, affected_rows: changed, ..reply(Code::Ok) }.into()
             }
             Ok(sql_engine::StatementAttempt::Retry) => {
+                let now = Instant::now();
+                let expires = *pending.lock_wait_deadline.get_or_insert_with(|| {
+                    pending.lock_timeout.and_then(|limit| now.checked_add(limit))
+                        .map_or(pending.deadline.instant, |lock| pending.deadline.instant.min(lock))
+                });
+                if now >= expires {
+                    return execution_error(ExecutionError::Engine(LOCK_WAIT_TIMEOUT)).into();
+                }
                 self.pending_write = Some(pending);
                 StatementReply::RetryWrite
             }

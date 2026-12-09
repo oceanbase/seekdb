@@ -31,6 +31,7 @@ pub(crate) struct SessionVariables {
     pub(crate) autocommit: bool,
     query_timeout_us: i64,
     transaction_timeout_us: i64,
+    lock_timeout_us: i64,
     compile: CompileSettings,
     pub(crate) time_zone: FixedTimeZone,
 }
@@ -92,6 +93,7 @@ pub struct SessionOverrides {
     autocommit: Option<i64>,
     query_timeout: Option<i64>,
     transaction_timeout: Option<i64>,
+    lock_timeout: Option<i64>,
 }
 
 impl SessionOverrides {
@@ -106,6 +108,7 @@ impl SessionOverrides {
             Variable::Autocommit => &mut self.autocommit,
             Variable::QueryTimeout => &mut self.query_timeout,
             Variable::TransactionTimeout => &mut self.transaction_timeout,
+            Variable::LockTimeout => &mut self.lock_timeout,
         };
         *slot = Some(value);
         Ok(true)
@@ -119,6 +122,7 @@ impl SessionOverrides {
                 (Variable::Autocommit, &b"autocommit"[..], self.autocommit),
                 (Variable::QueryTimeout, &b"ob_query_timeout"[..], self.query_timeout),
                 (Variable::TransactionTimeout, &b"ob_trx_timeout"[..], self.transaction_timeout),
+                (Variable::LockTimeout, &b"ob_trx_lock_timeout"[..], self.lock_timeout),
             ] {
                 let value = match override_value {
                     Some(value) => value,
@@ -146,6 +150,7 @@ impl Default for SessionVariables {
             autocommit: true,
             query_timeout_us: 10_000_000,
             transaction_timeout_us: 86_400_000_000,
+            lock_timeout_us: -1,
             compile: CompileSettings::default(),
             time_zone: FixedTimeZone(8 * 3600),
         }
@@ -157,6 +162,7 @@ enum Variable {
     Autocommit,
     QueryTimeout,
     TransactionTimeout,
+    LockTimeout,
 }
 
 impl Variable {
@@ -167,6 +173,8 @@ impl Variable {
             Ok(Self::QueryTimeout)
         } else if name.eq_ignore_ascii_case(b"ob_trx_timeout") {
             Ok(Self::TransactionTimeout)
+        } else if name.eq_ignore_ascii_case(b"ob_trx_lock_timeout") {
+            Ok(Self::LockTimeout)
         } else {
             Err(VariableError::Unknown)
         }
@@ -177,6 +185,7 @@ impl Variable {
             Self::Autocommit => i64::from(session.autocommit),
             Self::QueryTimeout => session.query_timeout_us,
             Self::TransactionTimeout => session.transaction_timeout_us,
+            Self::LockTimeout => session.lock_timeout_us,
         }
     }
 
@@ -210,6 +219,7 @@ impl Variable {
         match self {
             Self::Autocommit if matches!(integer, 0 | 1) => Ok(integer),
             Self::QueryTimeout | Self::TransactionTimeout if integer > 0 => Ok(integer),
+            Self::LockTimeout => Ok(integer),
             _ => Err(VariableError::Invalid),
         }
     }
@@ -219,6 +229,7 @@ impl Variable {
             Self::Autocommit => variables.autocommit = value != 0,
             Self::QueryTimeout => variables.query_timeout_us = value,
             Self::TransactionTimeout => variables.transaction_timeout_us = value,
+            Self::LockTimeout => variables.lock_timeout_us = value,
         }
     }
 }
@@ -251,6 +262,10 @@ impl SessionVariables {
         Duration::from_micros(self.transaction_timeout_us as u64)
     }
 
+    pub(crate) fn lock_timeout(self) -> Option<Duration> {
+        u64::try_from(self.lock_timeout_us).ok().map(Duration::from_micros)
+    }
+
     pub(crate) fn timeout(self, transport_limit_us: u64, hint_us: Option<u64>) -> Duration {
         Duration::from_micros(hint_us.unwrap_or(self.query_timeout_us as u64).min(transport_limit_us))
     }
@@ -269,7 +284,7 @@ impl SessionVariables {
             let mode = match assignment.value {
                 VariableValue::Default => Ok(defaults.variables().compile.sql_mode),
                 VariableValue::Text(text) => SqlMode::parse(text),
-                VariableValue::Integer(bits) => SqlMode::from_bits(bits),
+                VariableValue::Integer(bits) => SqlMode::from_bits(u64::try_from(bits).map_err(|_| VariableError::Invalid)?),
                 VariableValue::Invalid => return Err(VariableError::Invalid),
             }.map_err(|_| VariableError::Invalid)?;
             let mut next = self;
