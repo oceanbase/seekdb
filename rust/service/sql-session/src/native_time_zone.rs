@@ -139,4 +139,3 @@ impl FixedTimeZone {
         format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60).into_bytes()
     }
 }
-

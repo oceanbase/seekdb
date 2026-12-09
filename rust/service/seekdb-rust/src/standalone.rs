@@ -966,6 +966,7 @@ fn serve_clients(
     embedded_client_lease: Option<&File>,
     next_history_cleanup: Instant,
 ) -> Result<(), String> {
+    refresh_time_zone_cache(storage.as_mut());
     let cpus = std::thread::available_parallelism().map_or(1, |count| count.get() as i64);
     let session_defaults = session_overrides
         .load()
@@ -980,12 +981,12 @@ fn serve_clients(
         storage.as_mut().configure_replication_listener(replication_enabled),
     )?;
     publish_server_ready();
-    wait_for_server_shutdown(&storage, embedded_client_lease, next_history_cleanup)
+    wait_for_server_shutdown(storage, embedded_client_lease, next_history_cleanup)
         .map_err(|error| format!("wait for shutdown: {error}"))
 }
 
 fn wait_for_server_shutdown(
-    storage: &EngineRuntime,
+    mut storage: Pin<&mut EngineRuntime>,
     embedded_client_lease: Option<&File>,
     mut next_history_cleanup: Instant,
 ) -> io::Result<()> {
@@ -1001,10 +1002,20 @@ fn wait_for_server_shutdown(
         if wait_for_shutdown_signal(delay)? {
             return Ok(());
         }
+        if table_access::timezone::take_refresh_request() {
+            refresh_time_zone_cache(storage.as_mut());
+        }
         if Instant::now() >= next_history_cleanup {
-            cleanup_deadlock_history(storage);
+            cleanup_deadlock_history(storage.as_ref().get_ref());
             next_history_cleanup = Instant::now() + DEADLOCK_HISTORY_CLEANUP_INTERVAL;
         }
+    }
+}
+
+fn refresh_time_zone_cache(storage: Pin<&mut EngineRuntime>) {
+    let code = storage.refresh_timezone_cache();
+    if code != 0 {
+        eprintln!("seekdb: refresh time zone catalog: storage error {code}");
     }
 }
 
