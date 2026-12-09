@@ -16,13 +16,6 @@ use scalar::{PhysicalExpr, RowLayout};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
-pub enum RowSelection {
-    Full,
-    PrimaryKey(i64),
-    PrimaryRange { first: i64, last: i64 },
-}
-
-#[derive(Clone, Copy)]
 pub enum KeyOperand {
     Signed(i64),
     Parameter(usize),

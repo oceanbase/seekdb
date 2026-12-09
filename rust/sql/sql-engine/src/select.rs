@@ -14,7 +14,7 @@
 
 use binding::QueryContext;
 use catalog_metadata::{name_matches, Table};
-use executor::StatementReader;
+use executor::{ReadControl, StatementReader};
 pub use executor::QueryBatches;
 use bound_statement::{BoundQuery, RelationId, Source};
 use catalog_metadata::{AnnIndex, FulltextIndex};
@@ -114,13 +114,13 @@ impl<T, I> CompiledQuery<T, I> {
 
 
     pub fn execute<R>(
-        &self, parameters: &[Value], reader: &R,
+        &self, parameters: &[Value], reader: &R, control: ReadControl<'_>,
         consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
     ) -> Result<(), R::Error>
     where
         R: StatementReader<Table = T, Index = I>,
     {
-        executor::execute(&self.plan, &self.layout, parameters, reader, consume)
+        executor::execute(&self.plan, &self.layout, parameters, reader, control, consume)
     }
 }
 

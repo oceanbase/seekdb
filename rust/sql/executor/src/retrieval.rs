@@ -18,35 +18,34 @@ use fulltext::ranker::{self, DocId, Hit, MatchRule, Mode, Query, Ranker, Source}
 use row_data::Value;
 use std::num::NonZeroUsize;
 
-use crate::BatchSource;
+use crate::{BatchSource, ReadControl, ReadInterruption};
 
 const BATCH_ROWS: usize = 64;
 
 /// Performs a heap lookup under the snapshot used to search the index.
 pub trait CandidateLookup {
-    type Error: From<scalar::Error>;
+    type Error: From<ReadInterruption>;
 
     fn lookup(&mut self, key: u64) -> Result<Option<Value>, Self::Error>;
-    fn check_cancelled(&self) -> Result<(), Self::Error>;
 }
 
 /// An analyzed query and its physical posting streams on one snapshot.
 pub trait FulltextSource: Source {
-    type Error: From<scalar::Error>;
+    type Error: From<ReadInterruption>;
 
     fn terms(&self) -> usize;
     fn lookup_document(&mut self, id: DocId) -> Result<Option<Value>, Self::Error>;
-    fn check_cancelled(&self) -> Result<(), Self::Error>;
     fn rank_error(&self, error: ranker::Error) -> Self::Error;
 }
 
-pub(crate) struct FulltextScan<S> {
+pub(crate) struct FulltextScan<'a, S> {
     source: S,
+    control: ReadControl<'a>,
     ranker: Option<Ranker>,
 }
 
-impl<S: FulltextSource> FulltextScan<S> {
-    pub(crate) fn new(source: S) -> Result<Self, S::Error> {
+impl<'a, S: FulltextSource> FulltextScan<'a, S> {
+    pub(crate) fn new(source: S, control: ReadControl<'a>) -> Result<Self, S::Error> {
         let terms = source.terms();
         let ranker = if terms == 0 {
             None
@@ -62,11 +61,11 @@ impl<S: FulltextSource> FulltextScan<S> {
                 lookup: None,
             }).map_err(|error| source.rank_error(error))?)
         };
-        Ok(Self { source, ranker })
+        Ok(Self { source, ranker, control })
     }
 }
 
-impl<S: FulltextSource> BatchSource for FulltextScan<S> {
+impl<S: FulltextSource> BatchSource for FulltextScan<'_, S> {
     type Row = Value;
     type Error = S::Error;
 
@@ -76,7 +75,7 @@ impl<S: FulltextSource> BatchSource for FulltextScan<S> {
         let mut rows = Vec::new();
         let mut hits = [Hit { id: [0; 16], score: 0.0 }; BATCH_ROWS];
         while rows.len() < max {
-            self.source.check_cancelled()?;
+            self.control.check()?;
             let count = ranker.pull(&mut self.source, &mut hits[..max - rows.len()])
                 .map_err(|error| self.source.rank_error(error))?;
             if count == 0 {
@@ -92,25 +91,26 @@ impl<S: FulltextSource> BatchSource for FulltextScan<S> {
     }
 }
 
-pub(crate) struct AnnScan<S> {
+pub(crate) struct AnnScan<'a, S> {
     candidates: std::vec::IntoIter<u64>,
     source: S,
+    control: ReadControl<'a>,
 }
 
-impl<S> AnnScan<S> {
-    pub(crate) fn new(candidates: Vec<u64>, source: S) -> Self {
-        Self { candidates: candidates.into_iter(), source }
+impl<'a, S> AnnScan<'a, S> {
+    pub(crate) fn new(candidates: Vec<u64>, source: S, control: ReadControl<'a>) -> Self {
+        Self { candidates: candidates.into_iter(), source, control }
     }
 }
 
-impl<S: CandidateLookup> BatchSource for AnnScan<S> {
+impl<S: CandidateLookup> BatchSource for AnnScan<'_, S> {
     type Row = Value;
     type Error = S::Error;
 
     fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, S::Error> {
         let mut rows = Vec::new();
         while rows.len() < max_rows.get() {
-            self.source.check_cancelled()?;
+            self.control.check()?;
             let Some(key) = self.candidates.next() else { break };
             if let Some(value) = self.source.lookup(key)? {
                 rows.push(value);

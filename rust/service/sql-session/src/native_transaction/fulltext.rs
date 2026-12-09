@@ -18,7 +18,6 @@ use fulltext::ranker::{self, DocId, Posting, Source, Start};
 use physical_plan::FulltextSearch;
 use row_data::Value;
 use executor::FulltextSource;
-use std::sync::atomic::AtomicBool;
 use table_access::point_adapter;
 
 use crate::native_bridge::ffi::{
@@ -27,9 +26,8 @@ use crate::native_bridge::ffi::{
 use crate::native_catalog::{Access, Table};
 use super::{check_code, ExecutionError, ReadStatement, INVALID_PHYSICAL_ROW};
 
-struct PostingSource<'a> {
+struct PostingSource {
     scan: UniquePtr<NativeFulltextScan>,
-    closed: Option<&'a AtomicBool>,
 }
 
 fn doc_id(id: u64) -> DocId {
@@ -40,7 +38,7 @@ fn heap_key(id: DocId) -> u64 {
     u128::from_be_bytes(id) as u64
 }
 
-impl Source for PostingSource<'_> {
+impl Source for PostingSource {
     fn corpus_stats(&mut self) -> Result<CorpusStats, ranker::Error> {
         Err(ranker::Error::Invalid)
     }
@@ -75,7 +73,7 @@ impl Source for PostingSource<'_> {
     }
 }
 
-impl FulltextSource for PostingSource<'_> {
+impl FulltextSource for PostingSource {
     type Error = ExecutionError;
 
     fn terms(&self) -> usize {
@@ -87,14 +85,6 @@ impl FulltextSource for PostingSource<'_> {
         let mut found = false;
         check_code(self.scan.pin_mut().lookup(heap_key(id), &mut row, &mut found))?;
         Ok(found.then(|| if row.is_null { Value::Null } else { Value::Signed(row.value) }))
-    }
-
-    fn check_cancelled(&self) -> Result<(), ExecutionError> {
-        if crate::native_connection::disconnected(self.closed) {
-            Err(ExecutionError::Engine(crate::native_connection::QUERY_INTERRUPTED))
-        } else {
-            Ok(())
-        }
     }
 
     fn rank_error(&self, error: ranker::Error) -> ExecutionError {
@@ -122,5 +112,5 @@ pub(super) fn open<'a>(
     if owner.is_null() {
         return Err(ExecutionError::InvalidHandle);
     }
-    Ok(PostingSource { scan: owner, closed: reader.closed })
+    Ok(PostingSource { scan: owner })
 }

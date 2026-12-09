@@ -14,8 +14,8 @@
 
 use physical_plan::{
     write::{WriteOperation, WriteRows},
-    RowSelection,
 };
+use crate::ScanBounds;
 use row_data::{OwnedRow, Row, RowLayout, Value};
 use scalar::Error;
 
@@ -31,7 +31,7 @@ pub trait StatementWriter {
     fn visit(
         &mut self,
         storage: &Self::Storage,
-        selection: RowSelection,
+        selection: ScanBounds,
         consume: impl FnMut(Self::Row<'_>) -> Result<(), Self::Error>,
     ) -> Result<(), Self::Error>;
 

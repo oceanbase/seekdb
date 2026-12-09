@@ -97,7 +97,7 @@ pub struct Row<'statement> {
     _statement: std::marker::PhantomData<&'statement mut ()>,
 }
 
-pub use physical_plan::RowSelection;
+use executor::ScanBounds;
 
 pub(crate) struct StorageTable {
     id: u64,
@@ -180,12 +180,9 @@ impl ActiveTransaction {
 
 pub(crate) struct ReadStatement<'a, 'txn, 'session> {
     statement: std::cell::RefCell<&'a mut Statement<'txn, 'session>>,
-    closed: Option<&'a std::sync::atomic::AtomicBool>,
-    deadline: std::time::Instant,
 }
 
 pub(crate) struct ReadCursor<'a> {
-    closed: Option<&'a std::sync::atomic::AtomicBool>,
     raw: UniquePtr<NativeScanRow>,
     layout: &'a NativeRowLayout,
     row_layout: &'a RowLayout,
@@ -255,7 +252,7 @@ impl Statement<'_, '_> {
 
     /// Visit ordinary table rows using the same statement snapshot as point writes.
     pub fn visit(
-        &mut self, table: &Table, selection: RowSelection,
+        &mut self, table: &Table, selection: ScanBounds,
         consume: impl FnMut(RowRef<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let storage = self.prepare_storage(table, Access::Select)?;
@@ -335,10 +332,10 @@ impl Statement<'_, '_> {
     }
 
     pub(crate) fn visit_storage(
-        &mut self, storage: &StorageTable, selection: RowSelection,
+        &mut self, storage: &StorageTable, selection: ScanBounds,
         consume: impl FnMut(RowRef<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        let read = ReadStatement::new(self, None);
+        let read = ReadStatement::new(self);
         let mut cursor = read.scan(storage, selection)?;
         let mut consume = consume;
         while let Some(row) = cursor.advance()? {

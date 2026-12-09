@@ -16,19 +16,17 @@ use cxx::UniquePtr;
 use physical_plan::AnnSearch;
 use row_data::Value;
 use executor::CandidateLookup;
-use std::sync::atomic::AtomicBool;
 use table_access::point_adapter;
 
 use crate::native_bridge::ffi::{open_native_ann, NativeAnnRequest, NativeAnnScan, NativeIntegerRow};
 use crate::native_catalog::{Access, Table};
 use super::{check_code, ExecutionError, ReadStatement};
 
-struct AnnLookup<'a> {
+struct AnnLookup {
     scan: UniquePtr<NativeAnnScan>,
-    closed: Option<&'a AtomicBool>,
 }
 
-impl CandidateLookup for AnnLookup<'_> {
+impl CandidateLookup for AnnLookup {
     type Error = ExecutionError;
 
     fn lookup(&mut self, key: u64) -> Result<Option<Value>, ExecutionError> {
@@ -37,21 +35,12 @@ impl CandidateLookup for AnnLookup<'_> {
         check_code(self.scan.pin_mut().lookup(key, &mut row, &mut found))?;
         Ok(found.then(|| if row.is_null { Value::Null } else { Value::Signed(row.value) }))
     }
-
-    fn check_cancelled(&self) -> Result<(), ExecutionError> {
-        if crate::native_connection::disconnected(self.closed) {
-            Err(ExecutionError::Engine(crate::native_connection::QUERY_INTERRUPTED))
-        } else {
-            Ok(())
-        }
-    }
 }
 
 pub(super) fn open<'a>(
     reader: &'a ReadStatement<'_, '_, '_>,
     table: &Table,
     search: &AnnSearch,
-    count: u64,
 ) -> Result<(Vec<u64>, impl CandidateLookup<Error = ExecutionError> + 'a), ExecutionError> {
     let mut statement = reader.statement.borrow_mut();
     statement.validate(table, Access::Select)?;
@@ -64,7 +53,7 @@ pub(super) fn open<'a>(
         projection: search.output_column,
         vector: &search.vector,
         ef_search: search.ef_search.unwrap_or_default(),
-        count: u32::try_from(count).map_err(|_| ExecutionError::InvalidHandle)?,
+        count: u32::try_from(search.count).map_err(|_| ExecutionError::InvalidHandle)?,
     };
     let mut candidates = Vec::new();
     let mut code = 0;
@@ -73,5 +62,5 @@ pub(super) fn open<'a>(
     if scan.is_null() {
         return Err(ExecutionError::InvalidHandle);
     }
-    Ok((candidates, AnnLookup { scan, closed: reader.closed }))
+    Ok((candidates, AnnLookup { scan }))
 }

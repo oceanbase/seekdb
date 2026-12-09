@@ -12,12 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{num::NonZeroUsize, ops::RangeInclusive};
+use std::{
+    num::NonZeroUsize,
+    ops::RangeInclusive,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    time::{Duration, Instant},
+};
 
 use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
-use executor::{CandidateLookup, Cursor, FulltextSource, PartitionReader, StatementReader};
+use executor::{
+    AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
+    PartitionReader, PartitionedReader, ReadControl, ReadInterruption, ReadTypes, ScanBounds, ScanReader,
+};
 use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as RankError, Posting, Source, Start}};
-use physical_plan::{AnnSearch, FulltextSearch, RowSelection};
+use physical_plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use sql_types::{IntegerType, IntegerWidth, SqlType, column::{BINARY_COLLATION, ScalarType}};
 
@@ -29,6 +37,10 @@ struct StorageError;
 
 impl From<scalar::Error> for StorageError {
     fn from(_: scalar::Error) -> Self { Self }
+}
+
+impl From<ReadInterruption> for StorageError {
+    fn from(_: ReadInterruption) -> Self { Self }
 }
 
 struct LocalCatalog;
@@ -85,25 +97,37 @@ impl ReadCatalog for LocalCatalog {
 struct PointCursor<'a> {
     layout: &'a RowLayout,
     keys: RangeInclusive<i64>,
+    reader: &'a PointReader,
 }
 
 impl Cursor for PointCursor<'_> {
     type Error = StorageError;
     fn advance(&mut self) -> Result<Option<impl Row + '_>, StorageError> {
+        self.reader.advances.fetch_add(1, Ordering::Relaxed);
         Ok(self.keys.next().map(|key| OwnedRow::new(self.layout, vec![Value::Signed(key)]).unwrap()))
     }
 }
 
-struct PointReader;
+impl Drop for PointCursor<'_> {
+    fn drop(&mut self) {
+        self.reader.closed.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
-impl StatementReader for PointReader {
+#[derive(Default)]
+struct PointReader {
+    advances: AtomicUsize,
+    closed: AtomicUsize,
+}
+
+impl ReadTypes for PointReader {
     type Table = ();
-    type Storage = RowLayout;
-    type Index = ();
-    type Cursor<'a> = PointCursor<'a>;
     type Error = StorageError;
-    const INVALID_ROW: StorageError = StorageError;
-    const WORKER_UNAVAILABLE: StorageError = StorageError;
+}
+
+impl ScanReader for PointReader {
+    type Storage = RowLayout;
+    type Cursor<'a> = PointCursor<'a>;
 
     fn prepare(&self, _: &()) -> Result<RowLayout, StorageError> {
         Ok(RowLayout::new(vec![ColumnDesc {
@@ -111,28 +135,41 @@ impl StatementReader for PointReader {
         }]))
     }
 
-    fn layout(storage: &RowLayout) -> &RowLayout { storage }
-
-    fn scan<'a>(&'a self, layout: &'a RowLayout, selection: RowSelection) -> Result<PointCursor<'a>, StorageError> {
+    fn scan<'a>(&'a self, layout: &'a RowLayout, selection: ScanBounds) -> Result<PointCursor<'a>, StorageError> {
         let keys = match selection {
-            RowSelection::PrimaryKey(key) => key..=key,
-            RowSelection::PrimaryRange { first, last } => first..=last,
-            RowSelection::Full => panic!("expected a bounded primary key access"),
+            ScanBounds::PrimaryKey(key) => key..=key,
+            ScanBounds::PrimaryRange { first, last } => first..=last,
+            ScanBounds::Full => panic!("expected a bounded primary key access"),
         };
-        Ok(PointCursor { layout, keys })
+        Ok(PointCursor { layout, keys, reader: self })
     }
+}
+
+impl IndexReader for PointReader {
+    type Index = ();
+    const INVALID_ROW: StorageError = StorageError;
 
     fn lookup<'a>(&'a self, _: &'a RowLayout, _: &'a (), _: &Value) -> Result<PointCursor<'a>, StorageError> {
         panic!("unexpected index lookup")
     }
+}
 
-    fn ann(&self, _: &(), _: &AnnSearch, _: u64) -> Result<(Vec<u64>, impl CandidateLookup<Error = StorageError>), StorageError> {
+impl AnnReader for PointReader {
+    fn ann(&self, _: &(), _: &AnnSearch) -> Result<(Vec<u64>, impl CandidateLookup<Error = StorageError>), StorageError> {
         Err::<(Vec<u64>, Self), _>(StorageError)
     }
+}
 
+impl FulltextReader for PointReader {
     fn fulltext(&self, _: &(), _: &FulltextSearch) -> Result<impl FulltextSource<Error = StorageError>, StorageError> {
         Err::<Self, _>(StorageError)
     }
+}
+
+impl PartitionedReader for PointReader {
+    const WORKER_UNAVAILABLE: StorageError = StorageError;
+
+    fn layout(storage: &RowLayout) -> &RowLayout { storage }
 
     fn snapshot(&self, _: &RowLayout) -> Result<impl PartitionReader<Error = StorageError>, StorageError> {
         Err::<Self, _>(StorageError)
@@ -142,7 +179,6 @@ impl StatementReader for PointReader {
 impl CandidateLookup for PointReader {
     type Error = StorageError;
     fn lookup(&mut self, _: u64) -> Result<Option<Value>, StorageError> { Err(StorageError) }
-    fn check_cancelled(&self) -> Result<(), StorageError> { Err(StorageError) }
 }
 
 impl PartitionReader for PointReader {
@@ -164,7 +200,6 @@ impl FulltextSource for PointReader {
     type Error = StorageError;
     fn terms(&self) -> usize { panic!("unexpected fulltext read") }
     fn lookup_document(&mut self, _: DocId) -> Result<Option<Value>, StorageError> { Err(StorageError) }
-    fn check_cancelled(&self) -> Result<(), StorageError> { Err(StorageError) }
     fn rank_error(&self, _: RankError) -> StorageError { StorageError }
 }
 
@@ -179,7 +214,7 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan SELECT"));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader, |mut batches| {
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), |mut batches| {
         assert_eq!(plan.columns()[0].name, b"n");
         while let Some(batch) = batches.next_batch(NonZeroUsize::new(1).unwrap())? {
             values.extend(batch);
@@ -201,7 +236,7 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan signed arithmetic"));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader, |mut batches| {
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), |mut batches| {
         while let Some(batch) = batches.next_batch(NonZeroUsize::new(1).unwrap())? {
             values.extend(batch);
         }
@@ -223,7 +258,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     };
     let run = |plan: &crate::CompiledQuery<(), ()>, bounds: [Value; 2]| {
         let mut values = Vec::new();
-        plan.execute(&bounds, &PointReader, |mut batches| {
+        plan.execute(&bounds, &PointReader::default(), ReadControl::default(), |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
                 values.extend(batch);
             }
@@ -265,6 +300,42 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
 }
 
 #[test]
+fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
+    let compile = |sql: &[u8]| {
+        let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX })
+            .unwrap_or_else(|_| panic!("expected a query"));
+        let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+            .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+        prepare_select(b"test", query, false, || Ok(LocalCatalog))
+            .unwrap_or_else(|_| panic!("expected a physical plan"))
+    };
+    let limited = compile(b"SELECT id FROM sample WHERE id BETWEEN 1 AND 100 AND id > 3 LIMIT 2");
+    let reader = PointReader::default();
+    limited.execute(&[], &reader, ReadControl::default(), |mut batches| {
+        assert_eq!(batches.next_batch(NonZeroUsize::new(64).unwrap())?, Some(vec![
+            vec![Value::Signed(4)], vec![Value::Signed(5)],
+        ]));
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
+        Ok(())
+    }).unwrap();
+    assert_eq!(reader.advances.load(Ordering::Relaxed), 5);
+    assert_eq!(reader.closed.load(Ordering::Relaxed), 1);
+
+    let reader = PointReader::default();
+    let cancelled = AtomicBool::new(false);
+    let control = ReadControl::new(Instant::now() + Duration::from_secs(10), Some(&cancelled));
+    let result = limited.execute(&[], &reader, control, |mut batches| {
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![Value::Signed(4)]]));
+        cancelled.store(true, Ordering::Release);
+        batches.next_batch(NonZeroUsize::MIN)?;
+        panic!("pull succeeded after cancellation");
+    });
+    assert!(result.is_err());
+    assert_eq!(reader.advances.load(Ordering::Relaxed), 4);
+    assert_eq!(reader.closed.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn native_abs_and_round_execute_exact_values() {
     let statement = parse_statement(
         b"SELECT ABS(-42), ABS(-12.30), ROUND(-15, -1), ROUND(-1.25, 1), ROUND(ROUND(1.499, 2), 0)",
@@ -275,7 +346,7 @@ fn native_abs_and_round_execute_exact_values() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable numeric projection"));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader, |mut batches| {
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), |mut batches| {
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);
         }
@@ -302,7 +373,7 @@ fn native_string_functions_use_bound_character_or_binary_output() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable string projection"));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader, |mut batches| {
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), |mut batches| {
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);
         }
@@ -334,7 +405,7 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
         .unwrap_or_else(|_| panic!("expected an executable length projection"));
     let bigint = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader, |mut batches| {
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), |mut batches| {
         assert_eq!(plan.columns()[8].descriptor, ColumnDesc { ty: bigint, nullable: true });
         assert_eq!(plan.columns()[9].descriptor, ColumnDesc { ty: SqlType::Null, nullable: true });
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
@@ -364,7 +435,7 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
     let expected = [false, false, false, true].map(|nullable| ColumnDesc { ty, nullable });
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader, |mut batches| {
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), |mut batches| {
         assert!((0..batches.layout().len()).map(|slot| *batches.layout().column(slot).unwrap()).eq(expected));
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);

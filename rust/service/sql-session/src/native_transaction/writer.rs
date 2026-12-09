@@ -17,7 +17,7 @@ use std::ops::ControlFlow;
 use row_data::{RowLayout, Value};
 use executor::StatementWriter;
 
-use super::{ExecutionError, RowSelection, Statement, StorageTable};
+use super::{ExecutionError, ScanBounds, Statement, StorageTable};
 use crate::native_bridge::ffi::NativeMutation;
 
 pub(crate) struct WriteStatement<'a, 'txn, 'session> {
@@ -42,7 +42,7 @@ impl StatementWriter for WriteStatement<'_, '_, '_> {
     fn visit(
         &mut self,
         storage: &StorageTable,
-        selection: RowSelection,
+        selection: ScanBounds,
         mut consume: impl FnMut(Self::Row<'_>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         self.statement.visit_storage(storage, selection, |row| {

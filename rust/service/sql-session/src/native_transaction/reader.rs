@@ -14,7 +14,7 @@
 
 use super::{
     check_code, signed_value_fits, ExecutionError, IndexStorage, ReadCursor, ReadStatement,
-    RowSelection, Statement, StorageTable, INVALID_PHYSICAL_ROW,
+    ScanBounds, Statement, StorageTable, INVALID_PHYSICAL_ROW,
 };
 use crate::native_bridge::ffi::{capture_scan_snapshot, NativeColumnType, NativeRowLayout, ScanSnapshot};
 use super::storage::{self, RowRef};
@@ -22,7 +22,10 @@ use table_scan::{IndexKey, IndexRange, Scan, ScanRequest};
 use crate::native_catalog::{Access, Table};
 use cxx::UniquePtr;
 use row_data::{Row, RowLayout, Value, ValueRef};
-use executor::{CandidateLookup, Cursor, FulltextSource, PartitionReader, StatementReader};
+use executor::{
+    AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
+    PartitionReader, PartitionedReader, ReadControl, ReadInterruption, ReadTypes, ScanReader,
+};
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
 use table_access::point_adapter;
@@ -34,7 +37,6 @@ unsafe impl Sync for ScanSnapshot {}
 struct PartitionSnapshot<'a> {
     owner: UniquePtr<ScanSnapshot>,
     table: &'a StorageTable,
-    closed: Option<&'a AtomicBool>,
 }
 
 impl PartitionReader for PartitionSnapshot<'_> {
@@ -61,7 +63,6 @@ impl PartitionReader for PartitionSnapshot<'_> {
         }
         Ok(ReadCursor {
             raw,
-            closed: self.closed,
             layout: &self.table.layout,
             row_layout: &self.table.row_layout,
             point: None,
@@ -77,43 +78,40 @@ impl Cursor for ReadCursor<'_> {
     }
 }
 
-impl StatementReader for ReadStatement<'_, '_, '_> {
+impl From<ReadInterruption> for ExecutionError {
+    fn from(interruption: ReadInterruption) -> Self {
+        match interruption {
+            ReadInterruption::Cancelled => Self::Engine(crate::native_connection::QUERY_INTERRUPTED),
+            ReadInterruption::TimedOut => Self::Engine(-4012),
+        }
+    }
+}
+
+impl ReadTypes for ReadStatement<'_, '_, '_> {
     type Table = Table;
-    type Storage = StorageTable;
-    type Index = IndexStorage;
-    type Cursor<'a>
-        = ReadCursor<'a>
-    where
-        Self: 'a;
     type Error = ExecutionError;
-    const INVALID_ROW: ExecutionError = ExecutionError::InvalidHandle;
-    const WORKER_UNAVAILABLE: ExecutionError = ExecutionError::Engine(-4153);
+}
+
+impl ScanReader for ReadStatement<'_, '_, '_> {
+    type Storage = StorageTable;
+    type Cursor<'a> = ReadCursor<'a> where Self: 'a;
 
     fn prepare(&self, table: &Table) -> Result<StorageTable, ExecutionError> {
         self.statement.borrow_mut().prepare_storage(table, Access::Select)
     }
 
-    fn check(&self) -> Result<(), Self::Error> {
-        if crate::native_connection::disconnected(self.closed) {
-            return Err(ExecutionError::Engine(crate::native_connection::QUERY_INTERRUPTED));
-        }
-        if std::time::Instant::now() >= self.deadline {
-            return Err(ExecutionError::Engine(-4012));
-        }
-        Ok(())
-    }
-
-    fn layout(storage: &StorageTable) -> &RowLayout {
-        &storage.row_layout
-    }
-
     fn scan<'a>(
         &'a self,
         table: &'a StorageTable,
-        selection: RowSelection,
+        selection: ScanBounds,
     ) -> Result<ReadCursor<'a>, ExecutionError> {
         ReadStatement::scan(self, table, selection)
     }
+}
+
+impl IndexReader for ReadStatement<'_, '_, '_> {
+    type Index = IndexStorage;
+    const INVALID_ROW: ExecutionError = ExecutionError::InvalidHandle;
 
     fn lookup<'a>(
         &'a self,
@@ -123,20 +121,31 @@ impl StatementReader for ReadStatement<'_, '_, '_> {
     ) -> Result<ReadCursor<'a>, ExecutionError> {
         self.index(table, index, key)
     }
+}
 
+impl AnnReader for ReadStatement<'_, '_, '_> {
     fn ann<'a>(
         &'a self,
         table: &'a Table,
         search: &'a physical_plan::AnnSearch,
-        count: u64,
     ) -> Result<(Vec<u64>, impl CandidateLookup<Error = ExecutionError> + 'a), ExecutionError> {
-        super::ann::open(self, table, search, count)
+        super::ann::open(self, table, search)
     }
+}
 
+impl FulltextReader for ReadStatement<'_, '_, '_> {
     fn fulltext<'a>(
         &'a self, table: &'a Table, search: &'a physical_plan::FulltextSearch,
     ) -> Result<impl FulltextSource<Error = ExecutionError> + 'a, ExecutionError> {
         super::fulltext::open(self, table, search)
+    }
+}
+
+impl PartitionedReader for ReadStatement<'_, '_, '_> {
+    const WORKER_UNAVAILABLE: ExecutionError = ExecutionError::Engine(-4153);
+
+    fn layout(storage: &StorageTable) -> &RowLayout {
+        &storage.row_layout
     }
 
     fn snapshot<'a>(
@@ -157,16 +166,12 @@ impl StatementReader for ReadStatement<'_, '_, '_> {
         Ok(PartitionSnapshot {
             owner,
             table,
-            closed: self.closed,
         })
     }
 }
 
 impl ReadCursor<'_> {
     pub(crate) fn advance(&mut self) -> Result<Option<RowRef<'_>>, ExecutionError> {
-        if crate::native_connection::disconnected(self.closed) {
-            return Err(ExecutionError::Engine(crate::native_connection::QUERY_INTERRUPTED));
-        }
         if self.done { return Ok(None); }
         let mut found = false;
         check_code(self.raw.pin_mut().advance(&mut found))?;
@@ -182,17 +187,21 @@ impl ReadCursor<'_> {
     }
 }
 
-impl<'a, 'txn, 'session> ReadStatement<'a, 'txn, 'session> {
-    pub(crate) fn new(statement: &'a mut Statement<'txn, 'session>, closed: Option<&'a std::sync::atomic::AtomicBool>) -> Self {
+impl Statement<'_, '_> {
+    pub(crate) fn read_control<'a>(&mut self, closed: Option<&'a AtomicBool>) -> ReadControl<'a> {
         let started = std::time::Instant::now();
-        let expires = point_adapter::statement(&mut statement.inner).deadline_micros();
+        let expires = point_adapter::statement(&mut self.inner).deadline_micros();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |now| now.as_micros() as i64);
         let remaining = std::time::Duration::from_micros(expires.saturating_sub(now).max(0) as u64);
-        Self { statement: std::cell::RefCell::new(statement), closed, deadline: started + remaining }
+        ReadControl::new(started + remaining, closed)
     }
+}
 
-
+impl<'a, 'txn, 'session> ReadStatement<'a, 'txn, 'session> {
+    pub(crate) fn new(statement: &'a mut Statement<'txn, 'session>) -> Self {
+        Self { statement: std::cell::RefCell::new(statement) }
+    }
 
     fn open<'s>(&'s self, request: &ScanRequest<'_>, layout: &'s NativeRowLayout, row_layout: &'s RowLayout)
         -> Result<ReadCursor<'s>, ExecutionError>
@@ -202,21 +211,21 @@ impl<'a, 'txn, 'session> ReadStatement<'a, 'txn, 'session> {
         check_code(code)?;
         if raw.is_null() { return Err(ExecutionError::InvalidHandle); }
         let point = match request.scan { Scan::Point(key) => Some(key), _ => None };
-        Ok(ReadCursor { closed: self.closed, raw, layout, row_layout, point, done: false })
+        Ok(ReadCursor { raw, layout, row_layout, point, done: false })
     }
 
-    pub(crate) fn scan<'s>(&'s self, storage: &'s StorageTable, selection: RowSelection) -> Result<ReadCursor<'s>, ExecutionError> {
+    pub(crate) fn scan<'s>(&'s self, storage: &'s StorageTable, selection: ScanBounds) -> Result<ReadCursor<'s>, ExecutionError> {
         let scan = match selection {
-            RowSelection::Full => Scan::All,
-            RowSelection::PrimaryKey(key_value) if signed_value_fits(storage.layout.columns[0].data_type, key_value) =>
+            ScanBounds::Full => Scan::All,
+            ScanBounds::PrimaryKey(key_value) if signed_value_fits(storage.layout.columns[0].data_type, key_value) =>
                 Scan::Point(key_value),
-            RowSelection::PrimaryKey(_) => return Ok(ReadCursor { closed: self.closed, raw: UniquePtr::null(), layout: &storage.layout, row_layout: &storage.row_layout, point: None, done: true }),
-            RowSelection::PrimaryRange { first, last } => {
+            ScanBounds::PrimaryKey(_) => return Ok(ReadCursor { raw: UniquePtr::null(), layout: &storage.layout, row_layout: &storage.row_layout, point: None, done: true }),
+            ScanBounds::PrimaryRange { first, last } => {
                 let width = storage.layout.columns[0].data_type.signed_width().ok_or(ExecutionError::InvalidHandle)?;
                 let maximum = (width.unsigned_max() >> 1) as i64;
                 let (first, last) = (first.max(-maximum - 1), last.min(maximum));
                 if first > last {
-                    return Ok(ReadCursor { closed: self.closed, raw: UniquePtr::null(), layout: &storage.layout,
+                    return Ok(ReadCursor { raw: UniquePtr::null(), layout: &storage.layout,
                         row_layout: &storage.row_layout, point: None, done: true });
                 }
                 Scan::PrimaryRange { first, last }
@@ -233,7 +242,7 @@ impl<'a, 'txn, 'session> ReadStatement<'a, 'txn, 'session> {
         let key = match value {
             Value::Signed(integer) => {
                 if !signed_value_fits(index.layout.columns[0].data_type, *integer) {
-                    return Ok(ReadCursor { closed: self.closed, raw: UniquePtr::null(), layout: &index.layout, row_layout: &index.row_layout, point: None, done: true });
+                    return Ok(ReadCursor { raw: UniquePtr::null(), layout: &index.layout, row_layout: &index.row_layout, point: None, done: true });
                 }
                 IndexKey::Signed(*integer)
             }

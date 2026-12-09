@@ -443,8 +443,9 @@ fn run_select(
     let deadline = std::time::Instant::now() + host.timeout;
     let mut started = false;
     let result = sql_engine::run_statement(host, transaction, autocommit, |statement| {
-        let reader = ReadStatement::new(statement, host.closed);
-        plan.execute(parameters, &reader, |batches| {
+        let control = statement.read_control(host.closed);
+        let reader = ReadStatement::new(statement);
+        plan.execute(parameters, &reader, control, |batches| {
             started = sink.consume(batches, in_transaction, autocommit, deadline)?;
             Ok(())
         })

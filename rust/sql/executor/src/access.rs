@@ -12,7 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use physical_plan::{KeyAccess, KeyOperand, RowSelection};
+use physical_plan::{KeyAccess, KeyOperand};
+
+/// Bounds resolved for one parameter set on a statement snapshot.
+#[derive(Clone, Copy)]
+pub enum ScanBounds {
+    Full,
+    PrimaryKey(i64),
+    PrimaryRange { first: i64, last: i64 },
+}
 
 fn resolve_key(
     key: KeyOperand,
@@ -33,12 +41,12 @@ fn resolve_key(
 pub(super) fn resolve(
     access: KeyAccess,
     parameters: &[scalar::Value],
-) -> Result<Option<RowSelection>, scalar::Error> {
+) -> Result<Option<ScanBounds>, scalar::Error> {
     match access {
-        KeyAccess::Full => Ok(Some(RowSelection::Full)),
+        KeyAccess::Full => Ok(Some(ScanBounds::Full)),
         KeyAccess::Point(key) => Ok(resolve_key(key, parameters)?
             .and_then(|key| i64::try_from(key).ok())
-            .map(RowSelection::PrimaryKey)),
+            .map(ScanBounds::PrimaryKey)),
         KeyAccess::Range { lower, upper } => {
             let (Some(lower), Some(upper)) = (
                 resolve_key(lower, parameters)?,
@@ -52,7 +60,7 @@ pub(super) fn resolve(
             ) else {
                 return Ok(None);
             };
-            Ok((first <= last).then_some(RowSelection::PrimaryRange { first, last }))
+            Ok((first <= last).then_some(ScanBounds::PrimaryRange { first, last }))
         }
     }
 }
