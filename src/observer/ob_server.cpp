@@ -1983,6 +1983,9 @@ int32_t EngineRuntime::open(StorageRole role, bool initialize, const StartupVari
       rust::Slice<const table_access::BootstrapVariableRow>(provisional.data(), provisional.size()),
       prepare_log_output, schema_requests, standby_log_poll);
   if (ret == OB_SUCCESS) {
+    ret = engine.init_tz_info_mgr();
+  }
+  if (ret == OB_SUCCESS) {
     engine.gctx_.status_ = SS_STARTING;
     state_->phase = State::Phase::Open;
   }

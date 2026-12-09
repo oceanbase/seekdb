@@ -140,8 +140,8 @@ impl Catalog {
                     rows.push((None, default));
                 }
                 rows.sort_unstable_by_key(|&(at, _)| at);
-                for (at, rule) in rows {
-                    for (index, (_, name)) in names.iter().enumerate() {
+                for (index, (_, name)) in names.iter().enumerate() {
+                    for &(at, rule) in &rows {
                         publish(Transition {
                             zone: first + index,
                             name,

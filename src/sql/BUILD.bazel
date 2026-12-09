@@ -416,6 +416,7 @@ cc_library(
         "//src/share:_generated_inner_table_headers",
         "//src/share:cluster_metadata_persistence",
         "//src/share:runtime_context",
+        "//src/share:runtime_foundation",
         "//src/share:schema_model_interface",
         "//src/share:schema_registry",
         "//src/share:system_variable_metadata",

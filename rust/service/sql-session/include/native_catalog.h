@@ -15,11 +15,31 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
+
+#include "rust/cxx.h"
 
 namespace oceanbase::sql::binding
 {
 
 // The most recent installed physical schema generation.
 int32_t physical_schema_version(int64_t &version) noexcept;
+
+class TimeZoneSnapshot
+{
+public:
+  ~TimeZoneSnapshot();
+  int32_t offset_at(int64_t seconds, bool from_utc, int32_t &offset) const noexcept;
+
+private:
+  struct State;
+  explicit TimeZoneSnapshot(std::unique_ptr<State> state) noexcept;
+  friend std::unique_ptr<TimeZoneSnapshot> snapshot_time_zone(
+      rust::Slice<const uint8_t>, bool, int32_t &) noexcept;
+  std::unique_ptr<State> state_;
+};
+
+std::unique_ptr<TimeZoneSnapshot> snapshot_time_zone(
+    rust::Slice<const uint8_t> name, bool refresh, int32_t &code) noexcept;
 
 } // namespace oceanbase::sql::binding

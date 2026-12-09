@@ -305,6 +305,7 @@ int ObTimeZoneInfoManager::fill_tz_info_map(int64_t &version)
 
 int ObTimeZoneInfoManager::find_time_zone_info(const common::ObString &tz_name, ObTimeZoneInfoPos &tz_info)
 {
+  lib::ObMutexGuard guard(refresh_lock_);
   int ret = OB_SUCCESS;
   if (OB_FAIL(tz_info_map_.get_tz_info_by_name(tz_name, tz_info))) {
     if (OB_ENTRY_NOT_EXIST == ret) {

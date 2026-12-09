@@ -504,6 +504,9 @@ pub(crate) mod ffi {
         fn open_partition(self: &ScanSnapshot, table: u64, tablet: u64, catalog_version: i64,
             version: i64, layout: &NativeRowLayout, first: i64, last: i64, code: &mut i32) -> UniquePtr<NativeScanRow>;
         fn physical_schema_version(version: &mut i64) -> i32;
+        type TimeZoneSnapshot;
+        fn snapshot_time_zone(name: &[u8], refresh: bool, code: &mut i32) -> UniquePtr<TimeZoneSnapshot>;
+        fn offset_at(self: &TimeZoneSnapshot, seconds: i64, from_utc: bool, offset: &mut i32) -> i32;
         fn allocate_native_object_id(deadline: i64, id: &mut u64) -> i32;
         fn allocate_native_schema_revision(version: &mut i64) -> i32;
         fn create_native_tablet(statement: Pin<&mut EngineStatement>, request: &NativeCreateTable,

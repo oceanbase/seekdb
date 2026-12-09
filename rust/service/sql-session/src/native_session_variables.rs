@@ -14,12 +14,12 @@
 
 use std::time::Duration;
 
-use row_data::{Error as RowError, TimestampTimeZone};
 use sql_engine::{CompileSettings, SqlMode, SessionValue, VariableAssignment, VariableProjection, VariableValue};
 use sql_types::{CharacterSet, TextCollation};
 use table_access::{catalog::committed_schema_version, read_transaction, CatalogTable, Error, ReadStatement};
 
 use catalog_metadata::revision::{Revision, StoredValue};
+use crate::native_time_zone::TimeZoneSetting;
 use crate::native_bridge::ffi::{
     NativeColumnType, NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextResult,
     NativeTextRow,
@@ -35,44 +35,7 @@ pub(crate) struct SessionVariables {
     lock_timeout_us: i64,
     compile: CompileSettings,
     pub(crate) result_charset: Option<CharacterSet>,
-    pub(crate) time_zone: FixedTimeZone,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct FixedTimeZone(i32);
-
-impl FixedTimeZone {
-    fn parse(name: &[u8]) -> Option<Self> {
-        let (sign, clock) = match name.split_first()? {
-            (b'+', clock) => (1, clock),
-            (b'-', clock) => (-1, clock),
-            _ => return None,
-        };
-        let clock = std::str::from_utf8(clock).ok()?;
-        let (hour, minute) = clock.split_once(':')?;
-        if !hour.bytes().chain(minute.bytes()).all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        let hour = hour.parse::<i32>().ok()?;
-        let minute = minute.parse::<i32>().ok()?;
-        if hour > 13 || minute >= 60 {
-            return None;
-        }
-        let offset = sign * (hour * 60 + minute);
-        (-779..=780).contains(&offset).then_some(Self(offset * 60))
-    }
-
-    fn sql_name(self) -> Vec<u8> {
-        let sign = if self.0 < 0 { '-' } else { '+' };
-        let minutes = self.0.unsigned_abs() / 60;
-        format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60).into_bytes()
-    }
-}
-
-impl TimestampTimeZone for FixedTimeZone {
-    fn offset_at_utc(&self, _: i64) -> Result<i32, RowError> { Ok(self.0) }
-
-    fn offset_at_local(&self, _: i64) -> Result<i32, RowError> { Ok(self.0) }
+    pub(crate) time_zone: TimeZoneSetting,
 }
 
 /// The immutable defaults shared by the MySQL greeting and new sessions.
@@ -155,7 +118,7 @@ impl Default for SessionVariables {
             lock_timeout_us: -1,
             compile: CompileSettings::default(),
             result_charset: Some(CharacterSet::Utf8mb4),
-            time_zone: FixedTimeZone(8 * 3600),
+            time_zone: TimeZoneSetting::DEFAULT,
         }
     }
 }
@@ -311,7 +274,7 @@ impl SessionVariables {
             let mut next = self;
             next.time_zone = match assignment.value {
                 VariableValue::Default => defaults.variables().time_zone,
-                VariableValue::Text(name) => FixedTimeZone::parse(name).ok_or(VariableError::Engine(-5192))?,
+                VariableValue::Text(name) => TimeZoneSetting::parse(name).map_err(VariableError::Engine)?,
                 _ => return Err(VariableError::Invalid),
             };
             return Ok(next);

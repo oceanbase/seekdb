@@ -29,7 +29,8 @@ use crate::native_bridge::ffi::{
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{CatalogError, Session, SessionIdentity};
 use crate::statement_adapter::{ddl, explain, select, write, StatementError};
-use crate::native_session_variables::{FixedTimeZone, SessionDefaults, SessionVariables, VariableError};
+use crate::native_time_zone::StatementTimeZone;
+use crate::native_session_variables::{SessionDefaults, SessionVariables, VariableError};
 use crate::native_transaction::{ActiveTransaction, ExecutionError, ReadStatement};
 
 mod prepared;
@@ -61,7 +62,7 @@ struct PendingWrite {
     parameters: Vec<row_data::Value>,
     deadline: StatementDeadline,
     statement_time: StatementTime,
-    time_zone: FixedTimeZone,
+    time_zone: StatementTimeZone,
     lock_timeout: Option<Duration>,
     lock_wait_deadline: Option<Instant>,
     division_by_zero_is_error: bool,
@@ -331,6 +332,10 @@ impl NativeConnection {
         match plan {
             CompiledStatement::Transaction(command) => self.transaction_command(command, self.variables.transaction_timeout()).into(),
             CompiledStatement::Query(plan) => {
+                let time_zone = match self.variables.time_zone.resolve() {
+                    Ok(zone) => zone,
+                    Err(code) => return execution_error(ExecutionError::Engine(code)).into(),
+                };
                 if !sink.describe(plan.columns()) {
                     return reply(Code::Unsupported).into();
                 }
@@ -340,20 +345,26 @@ impl NativeConnection {
                 };
                 let warnings = RefCell::new(&mut self.warnings);
                 let warn = |warning: scalar::Warning<'_>| warnings.borrow_mut().warning(warning);
-                let mut evaluation = statement_time.evaluation(Some(&self.variables.time_zone));
+                let mut evaluation = statement_time.evaluation(Some(&time_zone));
                 evaluation.warning = Some(&warn);
                 run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &parameters, evaluation, sink).into()
             }
-            CompiledStatement::Write(plan) => self.run_write(PendingWrite {
-                plan,
-                parameters,
-                deadline,
-                statement_time,
-                time_zone: self.variables.time_zone,
-                lock_timeout: self.variables.lock_timeout(),
-                lock_wait_deadline: None,
-                division_by_zero_is_error: self.variables.compile_settings().sql_mode.division_by_zero_is_error(),
-            }),
+            CompiledStatement::Write(plan) => {
+                let time_zone = match self.variables.time_zone.resolve() {
+                    Ok(zone) => zone,
+                    Err(code) => return execution_error(ExecutionError::Engine(code)).into(),
+                };
+                self.run_write(PendingWrite {
+                    plan,
+                    parameters,
+                    deadline,
+                    statement_time,
+                    time_zone,
+                    lock_timeout: self.variables.lock_timeout(),
+                    lock_wait_deadline: None,
+                    division_by_zero_is_error: self.variables.compile_settings().sql_mode.division_by_zero_is_error(),
+                })
+            }
         }
     }
 

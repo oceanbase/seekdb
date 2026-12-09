@@ -19,6 +19,7 @@ mod native_principal;
 pub mod native_catalog;
 mod native_bridge;
 mod native_session_variables;
+mod native_time_zone;
 mod native_connection;
 mod statement_adapter;
 mod native_auth;
