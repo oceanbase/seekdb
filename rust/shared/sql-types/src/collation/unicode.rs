@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{decode_utf8, find, hex, matches_at, skip_whitespace};
+use super::{decode_utf8, find, hash_padded_weights, hex, matches_at, skip_whitespace};
 use std::cmp::Ordering;
+use std::hash::Hasher;
 
 pub(super) fn compare(left: &[u8], right: &[u8], pad_space: bool) -> Ordering {
     let mut left = Scanner::new(left);
@@ -31,6 +32,10 @@ pub(super) fn compare(left: &[u8], right: &[u8], pad_space: bool) -> Ordering {
             (None, None) => return Ordering::Equal,
         }
     }
+}
+
+pub(super) fn hash(text: &str, state: &mut impl Hasher) {
+    hash_padded_weights(Scanner::new(text.as_bytes()), UNICODE_WEIGHTS.character(0x20)[0], state);
 }
 
 fn compare_suffix(first: u16, rest: Scanner<'_>, pad: u16) -> Ordering {

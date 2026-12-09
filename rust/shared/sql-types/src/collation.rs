@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::cmp::Ordering;
-use std::hash::Hasher;
+use std::hash::{Hash, Hasher};
 
 mod unicode;
 
@@ -40,16 +40,59 @@ pub fn compare_no_pad(collation: TextCollation, left: &[u8], right: &[u8]) -> Or
     }
 }
 
-/// Hash valid UTF-8 using the same weights and space padding as the
-/// `utf8mb4_general_ci` comparator. The original value remains available to
-/// return to the caller.
-pub fn hash_utf8mb4_general_ci(text: &str, state: &mut impl Hasher) {
-    let mut count = 0;
-    for character in text.trim_end_matches(' ').chars() {
-        state.write_u16(general_weight(u32::from(character)));
-        count += 1;
+/// A validated UTF-8 key for operators that use SQL text equality.
+#[derive(Clone, Copy, Debug)]
+pub struct TextKey<'a> {
+    collation: TextCollation,
+    text: &'a str,
+}
+
+impl<'a> TextKey<'a> {
+    pub fn new(collation: TextCollation, text: &'a str) -> Self {
+        Self { collation, text }
     }
-    // Terminate this value when hashing several fields into the same state.
+}
+
+impl PartialEq for TextKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.collation == other.collation
+            && compare(self.collation, self.text.as_bytes(), other.text.as_bytes()).is_eq()
+    }
+}
+
+impl Eq for TextKey<'_> {}
+
+impl Hash for TextKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.collation.hash(state);
+        match self.collation {
+            Utf8mb4Bin => self.text.trim_end_matches(' ').as_bytes().hash(state),
+            Utf8mb4GeneralCi => hash_utf8mb4_general_ci(self.text, state),
+            Utf8mb4UnicodeCi => unicode::hash(self.text, state),
+        }
+    }
+}
+
+/// Hash a general-ci value without normalizing away the stored source bytes.
+pub fn hash_utf8mb4_general_ci(text: &str, state: &mut impl Hasher) {
+    hash_padded_weights(text.chars().map(|character| general_weight(u32::from(character))), general_weight(32), state);
+}
+
+fn hash_padded_weights(weights: impl Iterator<Item = u16>, pad: u16, state: &mut impl Hasher) {
+    let mut pending_spaces = 0;
+    let mut count = 0;
+    for weight in weights {
+        if weight == pad {
+            pending_spaces += 1;
+        } else {
+            for _ in 0..pending_spaces {
+                state.write_u16(pad);
+            }
+            state.write_u16(weight);
+            count += pending_spaces + 1;
+            pending_spaces = 0;
+        }
+    }
     state.write_usize(count);
 }
 
@@ -234,15 +277,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn general_ci_equal_text_has_the_same_hash() {
-        let hash = |text| {
+    fn text_keys_share_sql_equality_and_hashing() {
+        let hash = |key: TextKey<'_>| {
             let mut state = DefaultHasher::new();
-            hash_utf8mb4_general_ci(text, &mut state);
+            key.hash(&mut state);
             state.finish()
         };
-        for (left, right) in [("É ", "e"), ("X", "x   "), (" ", ""), ("😀", "🚀")] {
-            assert_eq!(compare(Utf8mb4GeneralCi, left.as_bytes(), right.as_bytes()), Ordering::Equal);
+        for (collation, left, right) in [
+            (Utf8mb4GeneralCi, "É ", "e"),
+            (Utf8mb4GeneralCi, "X", "x   "),
+            (Utf8mb4GeneralCi, " ", ""),
+            (Utf8mb4GeneralCi, "😀", "🚀"),
+            (Utf8mb4Bin, "É", "É  "),
+            (Utf8mb4UnicodeCi, "straße ", "strasse"),
+            (Utf8mb4UnicodeCi, "é", "E\u{301}  "),
+        ] {
+            let (left, right) = (TextKey::new(collation, left), TextKey::new(collation, right));
+            assert_eq!(left, right);
             assert_eq!(hash(left), hash(right));
         }
+        assert_ne!(TextKey::new(Utf8mb4Bin, "É"), TextKey::new(Utf8mb4Bin, "é"));
+        assert_ne!(TextKey::new(Utf8mb4GeneralCi, "a"), TextKey::new(Utf8mb4UnicodeCi, "a"));
     }
 }
