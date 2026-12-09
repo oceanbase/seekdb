@@ -18,6 +18,7 @@ use std::ops::{
 };
 
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
+use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex};
 use executor::{
     CandidateLookup, Cursor, FulltextSource, PartitionReader, AnnReader, FulltextReader, IndexReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader, StatementWriter,
@@ -36,6 +37,12 @@ use transaction::{ScanRange, Snapshot, TabletId, Transaction};
 use crate::session::QueryError;
 use engine_runtime::{IndexKeys, Instance, PinnedRows, RowWrite};
 
+pub(crate) struct TableLayout {
+    layout: RowLayout,
+    columns: Vec<Column>,
+    defaults: Vec<Option<Value>>,
+}
+
 #[derive(Clone)]
 pub(crate) struct Table {
     tablet: TabletId,
@@ -44,12 +51,13 @@ pub(crate) struct Table {
     indexes: Vec<engine_runtime::Index>,
     layout: RowLayout,
     columns: Vec<Column>,
+    defaults: Vec<Option<Value>>,
 }
 
 impl Table {
     pub(crate) fn layout_for(
         columns: Vec<ColumnDefinition>,
-    ) -> Result<(RowLayout, Vec<Column>), QueryError> {
+    ) -> Result<TableLayout, QueryError> {
         if columns
             .first()
             .is_none_or(|column| column.key_position != 1)
@@ -62,12 +70,13 @@ impl Table {
         }
         let mut typed = Vec::new();
         let mut metadata = Vec::new();
+        let mut defaults = Vec::new();
         for (slot, c) in columns.into_iter().enumerate() {
             if c.generated
                 || !c.visible
                 || c.storage.autoincrement
                 || c.storage.descending
-                || c.storage.has_current_default
+                || c.storage.current_default_is_expression
             {
                 return Err(QueryError::Unsupported);
             }
@@ -76,6 +85,7 @@ impl Table {
                     (ScalarType::Integer(IntegerType::Signed(width)), 63, false)
                 }
                 ColumnKind::Utf8mb4 if slot != 0 => (ScalarType::Varchar, 45, true),
+                ColumnKind::Utf8mb4Char if slot != 0 => (ScalarType::Character, 45, true),
                 ColumnKind::Varbinary if slot != 0 => (ScalarType::Varchar, 63, false),
                 ColumnKind::Text(kind) if slot != 0 => (lob_scalar(kind), 45, false),
                 ColumnKind::Blob(kind) if slot != 0 => (lob_scalar(kind), 63, false),
@@ -91,12 +101,27 @@ impl Table {
                 length_in_characters: chars,
                 collation,
             };
-            typed.push(ColumnDesc {
-                ty: ty
-                    .sql_type(CollationCoercibility::Implicit)
-                    .ok_or(QueryError::Unsupported)?,
-                nullable,
-            });
+            let sql_type = ty
+                .sql_type(CollationCoercibility::Implicit)
+                .ok_or(QueryError::Unsupported)?;
+            typed.push(ColumnDesc { ty: sql_type, nullable });
+            let default = if c.storage.has_current_default {
+                let raw = &c.storage.current_default;
+                let value = match sql_type {
+                    SqlType::Integer(kind) => match decode_integer(kind, raw) {
+                        Ok(IntegerDefault::Signed(value)) => Value::Signed(value),
+                        _ => return Err(QueryError::Unsupported),
+                    },
+                    SqlType::Varchar(ty) | SqlType::Char(ty) if std::str::from_utf8(raw).is_ok() => {
+                        Value::Text(raw.as_slice().into(), ty.text)
+                    }
+                    _ => return Err(QueryError::Unsupported),
+                };
+                Some(value)
+            } else {
+                None
+            };
+            defaults.push(default);
             metadata.push(Column {
                 id: c.storage.id,
                 name: c.name,
@@ -107,7 +132,11 @@ impl Table {
                 ty,
             });
         }
-        Ok((RowLayout::new(typed), metadata))
+        Ok(TableLayout {
+            layout: RowLayout::new(typed),
+            columns: metadata,
+            defaults,
+        })
     }
 
     pub(crate) fn revision(&self) -> std::num::NonZeroU64 {
@@ -194,11 +223,17 @@ impl Table {
                 {
                     encoded.extend_from_slice(&value.to_le_bytes());
                 }
-                (SqlType::Varchar(ty), Value::Text(value, _))
-                    if std::str::from_utf8(value)
-                        .is_ok_and(|s| s.chars().count() <= ty.max_chars as usize) =>
-                {
-                    append_bytes(&mut encoded, value)?;
+                (SqlType::Varchar(ty) | SqlType::Char(ty), Value::Text(value, _)) => {
+                    let text = std::str::from_utf8(value).map_err(|_| QueryError::InvalidRow)?;
+                    if text.chars().count() > ty.max_chars as usize {
+                        return Err(QueryError::InvalidRow);
+                    }
+                    let stored = if matches!(column.ty, SqlType::Char(_)) {
+                        text.trim_end_matches(' ')
+                    } else {
+                        text
+                    };
+                    append_bytes(&mut encoded, stored.as_bytes())?;
                 }
                 (SqlType::Text(ty), Value::Text(value, _))
                     if value.len() <= ty.kind.max_bytes() as usize
@@ -234,7 +269,7 @@ impl Table {
             let value = match (tag, column.ty) {
                 (0, _) if column.nullable => Value::Null,
                 (1, SqlType::Integer(_)) => Value::Signed(i64::from_le_bytes(take(&mut bytes)?)),
-                (1, SqlType::Varchar(ty)) => Value::Text(read_bytes(&mut bytes)?.into(), ty.text),
+                (1, SqlType::Varchar(ty) | SqlType::Char(ty)) => Value::Text(read_bytes(&mut bytes)?.into(), ty.text),
                 (1, SqlType::Text(ty)) => Value::Text(read_bytes(&mut bytes)?.into(), ty.text),
                 (1, SqlType::Blob(_) | SqlType::Varbinary(_)) => {
                     Value::Binary(read_bytes(&mut bytes)?.into())
@@ -334,13 +369,15 @@ impl Access<'_> {
         let columns = create
             .bind_elements_for_storage::<()>(true)
             .map_err(|_| QueryError::InvalidRow)?;
-        let (layout, columns) = Table::layout_for(columns.columns)?;
+        let TableLayout { layout, columns, defaults } =
+            Table::layout_for(columns.columns)?;
         Ok(Table {
             tablet: table.tablet,
             write_target: table.write_target(),
             revision: i64::try_from(table.revision.get()).map_err(|_| QueryError::InvalidRow)?,
             layout,
             columns,
+            defaults,
             indexes: table.indexes,
         })
     }
@@ -357,7 +394,9 @@ impl Access<'_> {
             .map(|(slot, column)| WriteColumn {
                 id: column.id,
                 ty: table.layout.column(slot).unwrap().ty,
-                default: ColumnDefault::Absent,
+                default: table.defaults[slot]
+                    .clone()
+                    .map_or(ColumnDefault::Absent, ColumnDefault::Constant),
             })
             .collect();
         Ok(WriteTable {
