@@ -770,7 +770,9 @@ fn sql_value(value: &Setting) -> Value {
             Decimal::from_sql_text(value.as_bytes()).expect("validated variable decimal"),
         )),
         Setting::Bool(value) => Value::Signed(i64::from(*value)),
-        Setting::Integer(value) => i64::try_from(*value).map_or(Value::Unsigned(*value), Value::Signed),
+        Setting::Integer(value) | Setting::DurationMicros(value) => {
+            i64::try_from(*value).map_or(Value::Unsigned(*value), Value::Signed)
+        }
         Setting::Text(value) => settings_view::text(value.as_bytes()),
         other => settings_view::text(other.to_string()),
     }

@@ -40,28 +40,36 @@ impl Input {
 }
 
 fn parse_inputs(values: &Values) -> io::Result<FileValues> {
-    values
-        .iter()
-        .map(|(&key, value)| {
-            key.require_writable(false)?;
-            Ok((key, key.parse(value)?))
-        })
-        .collect()
+    let mut parsed = BTreeMap::new();
+    for (&key, value) in values {
+        key.require_configurable()?;
+        if parsed
+            .insert(key.storage_key(), key.parse(value)?)
+            .is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("duplicate configuration key {}", key.name()),
+            ));
+        }
+    }
+    Ok(parsed)
 }
 
 pub struct Snapshot {
     pub effective: Arc<Settings>,
     file: FileValues,
-    overrides: Values,
+    overrides: FileValues,
     startup_file: BTreeSet<Key>,
 }
 
 impl Snapshot {
     pub fn file_value(&self, key: Key) -> Option<&Value> {
-        self.file.get(&key)
+        self.file.get(&key.storage_key())
     }
 
     pub fn source(&self, key: Key) -> &'static str {
+        let key = key.storage_key();
         if self.overrides.contains_key(&key) {
             "COMMAND_LINE"
         } else if if key.restart() {
@@ -76,6 +84,7 @@ impl Snapshot {
     }
 
     pub fn pending_restart(&self, key: Key) -> bool {
+        let key = key.storage_key();
         (key.restart() || self.overrides.contains_key(&key))
             && self.effective.get(key) != self.file.get(&key).unwrap_or_else(|| key.default_value())
     }
@@ -106,14 +115,12 @@ impl Config {
         Ok(())
     }
 
-    pub fn open(path: &Path, mut overrides: Values) -> io::Result<Self> {
+    pub fn open(path: &Path, overrides: Values) -> io::Result<Self> {
         let file = parse(&fs::read_to_string(path)?)?;
         let mut effective = Settings::from_values(file.clone());
-        for (&key, value) in &mut overrides {
-            key.require_writable(false)?;
-            let parsed = key.parse(value)?;
-            *value = parsed.to_string();
-            effective.set(key, parsed);
+        let overrides = parse_inputs(&overrides)?;
+        for (&key, value) in &overrides {
+            effective.set(key, value.clone());
         }
         let startup_file = file.keys().copied().filter(|key| key.restart()).collect();
         Ok(Self {
@@ -140,14 +147,14 @@ impl Config {
         for (key, value) in changes {
             key.require_writable(false)?;
             if let Some(value) = value {
-                file.insert(*key, value.parse(*key)?);
+                file.insert(key.storage_key(), value.parse(*key)?);
             } else {
-                file.remove(key);
+                file.remove(&key.storage_key());
             }
         }
         let mut effective = Settings::from_values(file.clone());
         // Startup-only and command-line values stay pinned for this process.
-        for key in Key::all().filter(|key| key.global()) {
+        for key in Key::all().filter(|key| key.global() && *key == key.storage_key()) {
             if key.restart() || current.overrides.contains_key(&key) {
                 effective.set(key, current.effective.get(key).clone());
             }
@@ -185,7 +192,7 @@ fn parse(text: &str) -> io::Result<FileValues> {
             .ok_or_else(|| invalid("expected key = value"))?;
         let key = Key::named(name.trim().as_bytes())
             .ok_or_else(|| invalid("unknown configuration key"))?;
-        key.require_writable(false)
+        key.require_configurable()
             .map_err(|error| invalid(&error.to_string()))?;
         let value = value.trim();
         let decoded = read_value(value).map_err(invalid)?;
@@ -197,7 +204,7 @@ fn parse(text: &str) -> io::Result<FileValues> {
         let value = input
             .parse(key)
             .map_err(|error| invalid(&error.to_string()))?;
-        if values.insert(key, value).is_some() {
+        if values.insert(key.storage_key(), value).is_some() {
             return Err(invalid("duplicate configuration key"));
         }
     }
@@ -355,6 +362,31 @@ mod tests {
         assert_eq!(restarted.effective.port(), 2883);
         assert!(!restarted.pending_restart(Key::PORT));
     }
+    #[test]
+    fn both_port_names_edit_the_same_restart_only_setting() {
+        let directory = Directory::new();
+        let path = directory.0.join(PATH);
+        Config::install(&path, Values::from([(Key::MYSQL_PORT, "2881".to_owned())])).unwrap();
+        let config = Config::open(&path, Values::new()).unwrap();
+
+        config
+            .update(&[(Key::MYSQL_PORT, Some(Input::Text("2883".to_owned())))])
+            .unwrap();
+        let waiting = config.snapshot();
+        for key in [Key::PORT, Key::MYSQL_PORT] {
+            assert_eq!(waiting.effective.get(key), &Value::Integer(2881));
+            assert_eq!(waiting.file_value(key), Some(&Value::Integer(2883)));
+            assert!(waiting.pending_restart(key));
+        }
+
+        let reopened = Config::open(&path, Values::new()).unwrap().snapshot();
+        assert_eq!(reopened.effective.port(), 2883);
+        assert!(!reopened.pending_restart(Key::MYSQL_PORT));
+
+        fs::write(&path, "port = 2881\nmysql_port = 2883\n").unwrap();
+        assert!(Config::open(&path, Values::new()).is_err());
+    }
+
     #[test]
     fn persisted_null_is_distinct_from_quoted_text_and_default() {
         let directory = Directory::new();

@@ -26,6 +26,7 @@ pub struct Key(&'static str);
 
 impl Key {
     pub const PORT: Self = Self("port");
+    pub const MYSQL_PORT: Self = Self("mysql_port");
     pub const LISTEN_ADDRESS: Self = Self("listen_address");
     pub const AUTOCOMMIT: Self = Self("autocommit");
     pub const TRANSACTION_ISOLATION: Self = Self("transaction_isolation");
@@ -56,6 +57,14 @@ impl Key {
             })
             .ok()
             .map(|index| CATALOG[index].key)
+    }
+
+    /// The listener exposes both names through the same stored value.
+    pub(crate) fn storage_key(self) -> Self {
+        match self {
+            Self::MYSQL_PORT => Self::PORT,
+            _ => self,
+        }
     }
 
     pub fn name(self) -> &'static str {
@@ -101,13 +110,23 @@ impl Key {
             self.require_global()?;
         }
         let access = self.definition().access;
-        if access == Access::ReadOnly || (session && access == Access::SessionReadOnly) {
+        if matches!(access, Access::ReadOnly | Access::StartupOnly)
+            || (session && access == Access::SessionReadOnly)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{} is read-only in this scope", self.name()),
             ));
         }
         Ok(())
+    }
+
+    pub(crate) fn require_configurable(self) -> io::Result<()> {
+        if self.definition().access == Access::StartupOnly {
+            self.require_global()
+        } else {
+            self.require_writable(false)
+        }
     }
 
     pub(crate) fn default_value(self) -> &'static Value {
@@ -156,6 +175,7 @@ pub enum Value {
     Bool(bool),
     Signed(i64),
     Integer(u64),
+    DurationMicros(u64),
     Decimal(Cow<'static, str>),
     Address(IpAddr),
     Isolation(Isolation),
@@ -170,11 +190,53 @@ impl fmt::Display for Value {
             Self::Decimal(value) => formatter.write_str(value),
             Self::Bool(value) => value.fmt(formatter),
             Self::Integer(value) => value.fmt(formatter),
+            Self::DurationMicros(value) => write!(formatter, "{value}us"),
             Self::Address(value) => value.fmt(formatter),
             Self::Isolation(value) => formatter.write_str(value.name()),
             Self::Text(value) => formatter.write_str(value),
         }
     }
+}
+
+const CAPACITY_UNITS: &[(&str, u64)] = &[
+    ("", 1),
+    ("b", 1),
+    ("byte", 1),
+    ("k", 1 << 10),
+    ("kb", 1 << 10),
+    ("m", 1 << 20),
+    ("mb", 1 << 20),
+    ("g", 1 << 30),
+    ("gb", 1 << 30),
+    ("t", 1 << 40),
+    ("tb", 1 << 40),
+    ("p", 1 << 50),
+    ("pb", 1 << 50),
+];
+
+const DURATION_UNITS: &[(&str, u64)] = &[
+    ("us", 1),
+    ("ms", 1_000),
+    ("", 1_000_000),
+    ("s", 1_000_000),
+    ("m", 60_000_000),
+    ("h", 3_600_000_000),
+    ("d", 86_400_000_000),
+];
+
+fn parse_quantity(text: &str, units: &[(&str, u64)], min: u64, max: u64) -> Option<u64> {
+    let text = text.trim();
+    let text = text.strip_prefix('+').unwrap_or(text);
+    let end = text
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (digits, suffix) = text.split_at(end);
+    let amount = digits.parse::<u64>().ok()?;
+    let (_, multiplier) = units
+        .iter()
+        .find(|(unit, _)| unit.eq_ignore_ascii_case(suffix))?;
+    let value = amount.checked_mul(*multiplier)?;
+    (min..=max).contains(&value).then_some(value)
 }
 
 #[derive(Clone, Copy)]
@@ -185,6 +247,14 @@ enum Kind {
         max: i64,
     },
     Integer {
+        min: u64,
+        max: u64,
+    },
+    Capacity {
+        min: u64,
+        max: u64,
+    },
+    Duration {
         min: u64,
         max: u64,
     },
@@ -244,6 +314,12 @@ impl Kind {
                     .ok()
                     .filter(|value| (min..=max).contains(value))?,
             ),
+            Self::Capacity { min, max } => {
+                Value::Integer(parse_quantity(text, CAPACITY_UNITS, min, max)?)
+            }
+            Self::Duration { min, max } => {
+                Value::DurationMicros(parse_quantity(text, DURATION_UNITS, min, max)?)
+            }
             Self::Address => Value::Address(text.parse().ok()?),
             Self::Isolation => {
                 Value::Isolation(match text.to_ascii_uppercase().replace(' ', "-").as_str() {
@@ -273,6 +349,7 @@ enum Scope {
 enum Access {
     ReadWrite,
     ReadOnly,
+    StartupOnly,
     SessionReadOnly,
 }
 
@@ -287,16 +364,38 @@ struct Definition {
 }
 
 impl Definition {
-    const fn global(key: Key, kind: Kind, default: Value, restart: bool) -> Self {
+    const fn port(key: Key) -> Self {
+        Self::global(
+            key,
+            Kind::Integer {
+                min: 1,
+                max: u16::MAX as u64,
+            },
+            Value::Integer(2881),
+            true,
+        )
+    }
+
+    const fn parameter(
+        key: Key,
+        kind: Kind,
+        default: Value,
+        access: Access,
+        restart: bool,
+    ) -> Self {
         Self {
             key,
             kind,
             default,
             scope: Scope::Global,
-            access: Access::ReadWrite,
+            access,
             allows_null: false,
             restart,
         }
+    }
+
+    const fn global(key: Key, kind: Kind, default: Value, restart: bool) -> Self {
+        Self::parameter(key, kind, default, Access::ReadWrite, restart)
     }
 
     const fn inherited(key: Key, kind: Kind, default: Value) -> Self {
@@ -342,15 +441,7 @@ impl Definition {
 }
 
 const DEFINITIONS: &[Definition] = &[
-    Definition::global(
-        Key::PORT,
-        Kind::Integer {
-            min: 1,
-            max: u16::MAX as u64,
-        },
-        Value::Integer(2881),
-        true,
-    ),
+    Definition::port(Key::PORT),
     Definition::global(
         Key::LISTEN_ADDRESS,
         Kind::Address,
@@ -432,7 +523,7 @@ impl Settings {
     }
 
     fn find(&self, key: Key) -> Option<&Value> {
-        self.0.get(&key)
+        self.0.get(&key.storage_key())
     }
 
     pub fn boolean(&self, key: Key) -> bool {
@@ -457,7 +548,9 @@ impl Settings {
     }
 
     pub fn port(&self) -> u16 {
-        self.integer(Key::PORT).try_into().expect("validated port")
+        self.integer(Key::MYSQL_PORT)
+            .try_into()
+            .expect("validated port")
     }
 
     pub fn socket_address(&self) -> std::net::SocketAddr {
@@ -468,7 +561,7 @@ impl Settings {
     }
 
     pub(crate) fn set(&mut self, key: Key, value: Value) {
-        self.0.insert(key, value);
+        self.0.insert(key.storage_key(), value);
     }
 }
 
