@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 
 use file_io::ExclusiveFile;
 use tablet_storage::TabletStore;
-use transaction::{Checkpoint, Engine, Recovery};
+use transaction::{Engine, Recovery};
 use wal::{BaseInfo, Env, Next, Stream};
 
 const CHECKPOINT: &str = "transaction.checkpoint";
@@ -66,7 +66,8 @@ pub struct Instance {
     stream: Stream,
     wal: Env,
     directory: PathBuf,
-    checkpoint: Mutex<()>,
+    // The mutex also serializes checkpoint publication with physical reclamation.
+    checkpoint: Mutex<u64>,
     _lock: ExclusiveFile,
 }
 
@@ -144,7 +145,9 @@ impl Instance {
             }
             Err(error) => return Err(Error::Tablet(error)),
         }
-        let engine = recover(&tablets, &stream, checkpoint.as_deref())?;
+        let recovery = replay(&tablets, &stream, checkpoint.as_deref())?;
+        let checkpoint_scn = recovery.checkpoint_scn();
+        let engine = recovery.promote().map_err(Error::Transaction)?;
         catalog::validate_live_roots(&engine, &tablets)?;
         Ok(Self {
             engine: Arc::new(engine),
@@ -153,7 +156,7 @@ impl Instance {
             stream,
             wal,
             directory,
-            checkpoint: Mutex::new(()),
+            checkpoint: Mutex::new(checkpoint_scn),
             _lock: lock,
         })
     }
@@ -169,7 +172,7 @@ impl Instance {
     /// Select a durable transaction checkpoint before advancing WAL retention.
     /// Physical tablet deletion must share this serialization boundary.
     pub fn checkpoint(&self) -> Result<u64, Error> {
-        let _guard = self
+        let mut selected_scn = self
             .checkpoint
             .lock()
             .map_err(|_| io::Error::other("checkpoint lock poisoned"))?;
@@ -189,6 +192,7 @@ impl Instance {
         self.engine
             .acknowledge_checkpoint(&image)
             .map_err(Error::Transaction)?;
+        *selected_scn = image.replay_scn();
         self.stream
             .set_base_lsn(base.curr_lsn)
             .map(|progress| progress.base_lsn)
@@ -214,23 +218,13 @@ impl Drop for Instance {
     }
 }
 
-fn recover(tablets: &TabletStore, stream: &Stream, image: Option<&[u8]>) -> Result<Engine, Error> {
-    replay(tablets, stream, image)?
-        .promote()
-        .map_err(Error::Transaction)
-}
-
 fn replay(tablets: &TabletStore, stream: &Stream, image: Option<&[u8]>) -> Result<Recovery, Error> {
     let mut recovery = Recovery::open(stream.clone(), image).map_err(Error::Transaction)?;
     tablets
         .validate_recovery(&mut recovery)
         .map_err(Error::Tablet)?;
     recovery.enable_history_retention();
-    let start = image
-        .map(Checkpoint::inspect_position)
-        .transpose()
-        .map_err(Error::Transaction)?
-        .map_or(0, |position| position.curr_lsn);
+    let start = recovery.checkpoint_lsn();
     let tail = stream.progress().map_err(Error::Wal)?;
     let mut cursor = stream.cursor(start, false);
     loop {

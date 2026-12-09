@@ -56,6 +56,14 @@ pub struct Recovery {
 }
 
 impl Recovery {
+    pub fn checkpoint_lsn(&self) -> u64 {
+        self.replay_from
+    }
+
+    pub fn checkpoint_scn(&self) -> u64 {
+        self.checkpoint_scn
+    }
+
     #[cfg(feature = "cxx-bridge")]
     pub(crate) fn reader(&self) -> &Arc<Reader> {
         &self.reader

@@ -126,19 +126,23 @@ impl Maintenance {
 
     fn reclaim_retired(&mut self, instance: &Instance) -> Result<(), Error> {
         let engine = instance.engine();
-        let tablet = engine
+        let retired = engine
             .next_retired_tablet(self.retired_after)
             .map_err(Error::Transaction)?;
-        self.retired_after = tablet;
-        let Some(tablet) = tablet else { return Ok(()) };
+        self.retired_after = retired.map(|(tablet, _)| tablet);
+        let Some((tablet, retired_scn)) = retired else {
+            return Ok(());
+        };
 
-        let _checkpoint = instance
+        let selected_scn = instance
             .checkpoint
             .lock()
             .map_err(|_| std::io::Error::other("checkpoint lock poisoned"))?;
-        if engine
-            .can_release_tablet(tablet)
-            .map_err(Error::Transaction)?
+        // An older checkpoint can still replay the tablet's creation.
+        if retired_scn <= *selected_scn
+            && engine
+                .can_release_tablet(tablet)
+                .map_err(Error::Transaction)?
         {
             instance
                 .tablets()
@@ -153,6 +157,75 @@ impl Maintenance {
 mod tests {
     use super::*;
     use transaction::{Isolation, Mutation};
+
+    #[test]
+    fn retirement_must_be_in_the_selected_checkpoint_before_physically_reclaiming() {
+        let directory = tempfile::tempdir().unwrap();
+        let tablet = {
+            let instance = Instance::open(directory.path()).unwrap();
+            instance.checkpoint().unwrap();
+            let tablet = instance.create_table("events", b"schema").unwrap();
+            let engine = instance.engine();
+            let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            let statement = engine.begin_statement(&writer).unwrap();
+            let keys: Vec<_> = (0..=ROW_BUDGET.get()).map(usize::to_be_bytes).collect();
+            let rows: Vec<_> = keys
+                .iter()
+                .map(|key| Mutation::put(key, b"value"))
+                .collect();
+            engine
+                .write_statement_batch(&writer, &statement, tablet, &rows)
+                .unwrap();
+            engine.end_statement(&writer, &statement, false).unwrap();
+            engine.commit(&writer).unwrap();
+            drop(statement);
+            instance
+                .tablets()
+                .flush_and_reclaim(engine, tablet, 0, Instant::now() + Duration::from_secs(10))
+                .result
+                .unwrap();
+            instance.drop_table("events").unwrap();
+            engine
+                .advance_history_floor(engine.snapshot(None).unwrap().version())
+                .unwrap();
+            assert!(engine.can_release_tablet(tablet).unwrap());
+
+            // A drop can publish after the maintenance worker chose the
+            // checkpoint, but before it visits the retired roots.
+            Maintenance::default().reclaim_retired(&instance).unwrap();
+            assert!(instance.tablets().pin(tablet).is_ok());
+            tablet
+        };
+
+        let instance = Instance::open_existing(directory.path()).unwrap();
+        let snapshot = instance.engine().snapshot(None).unwrap();
+        assert!(instance.find_table(&snapshot, "events").unwrap().is_none());
+        Maintenance::default().reclaim_retired(&instance).unwrap();
+        assert!(instance.tablets().pin(tablet).is_ok());
+
+        instance.checkpoint().unwrap();
+        Maintenance::default().reclaim_retired(&instance).unwrap();
+        assert!(matches!(
+            instance.tablets().pin(tablet),
+            Err(tablet_storage::Error::UnregisteredTablet(id)) if id == tablet
+        ));
+        // One bounded pass leaves a tombstone until the last stored row is removed.
+        assert!(matches!(
+            instance.tablets().register(tablet),
+            Err(tablet_storage::Error::StaleRoot)
+        ));
+        drop(snapshot);
+        drop(instance);
+
+        let reopened = Instance::open_existing(directory.path()).unwrap();
+        let snapshot = reopened.engine().snapshot(None).unwrap();
+        assert!(reopened.find_table(&snapshot, "events").unwrap().is_none());
+        Maintenance::default().reclaim_retired(&reopened).unwrap();
+        assert!(matches!(
+            reopened.tablets().pin(tablet),
+            Err(tablet_storage::Error::UnregisteredTablet(id)) if id == tablet
+        ));
+    }
 
     #[test]
     fn flushes_earlier_commits_while_a_later_wal_group_is_pending() {
