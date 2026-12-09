@@ -405,12 +405,154 @@ fn publishes_real_frozen_rows_and_reopens_the_installed_root() {
     check_fork_snapshot(&engine, &directory.join("fork-snapshot"));
     check_batched_publication(&engine, &directory.join("batched-physical"));
     check_long_row_keys(&engine, &directory.join("long-keys"));
+    check_block_sstable(&engine, &directory.join("sstable-data"));
     check_backfill_writer(&engine, &directory.join("backfill-writer"));
     check_sequence_restore(&engine, &directory.join("native-sequence"));
     check_backfill_wal(&directory.join("index-backfill-wal"));
     check_history_compaction(&directory.join("native-history"));
     check_interrupted_restore(&directory.join("interrupted-restore"));
     check_major_sums(&directory.join("major-sums"));
+}
+
+fn check_block_sstable(engine: &Engine, path: &Path) {
+    use micro_block::{
+        Cell, FlatAppendOptions, FlatDatum, FlatFinishOptions, FlatRowInfo, FlatWriter,
+        FlatWriterConfig,
+    };
+    use storage_io::{
+        BlockConfig, BlockError, BlockObjectRef, FileSize, GrowthPolicy, SpaceBudget, UnmarkedBlockFile,
+        HEADER_PAGE_SIZE,
+    };
+
+    let tablet = TabletId(812);
+    let block_size = HEADER_PAGE_SIZE as u64;
+    let capacity = block_size * 8;
+    let config = BlockConfig {
+        block_size,
+        initial_size: FileSize::Bytes(capacity),
+        direct_io: false,
+        punch_holes: false,
+    };
+    let budget = SpaceBudget::default();
+    let open = || {
+        UnmarkedBlockFile::open(
+            path,
+            config,
+            budget,
+            file_io::DirectoryDurability::Required,
+            &mut file_io::DirectorySyncSummary::default(),
+        )
+        .unwrap()
+    };
+    let file = open().finish_marking().unwrap();
+    let write = |mutations: &[Mutation<'_>]| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&tx).unwrap();
+        engine
+            .write_statement_batch(&tx, &statement, tablet, mutations)
+            .unwrap();
+        engine.end_statement(&tx, &statement, false).unwrap();
+        engine.commit(&tx).unwrap()
+    };
+    let old = [0x81; 600];
+    let new = [0x82; 600];
+    let tail = [0x83; 600];
+    let before = write(&[Mutation::put(b"k", &old)]);
+    let after = write(&[Mutation::put(b"k", &new), Mutation::put(b"k\0", &tail)]);
+
+    let mut writer = sstable::Writer::new(
+        &file,
+        tablet,
+        1024,
+        GrowthPolicy { max_bytes: capacity, next_bytes: 0 },
+        budget,
+    )
+    .unwrap();
+    let (_, rows) = engine.freeze_committed_tablet(tablet, 0).unwrap().into_rows();
+    for row in rows {
+        let row = row.unwrap();
+        let transaction::FrozenRowVersion::Committed { version } = row.version else {
+            panic!("expected committed row");
+        };
+        let mut microblock = FlatWriter::new(FlatWriterConfig {
+            column_count: 3,
+            rowkey_column_count: 2,
+            micro_block_size_limit: 1024,
+            block_size_upper_bound: 1024,
+            need_column_checksums: false,
+            build_hash_index: false,
+        }).unwrap();
+        assert!(!microblock.append_row(
+            &[
+                FlatDatum::RawBytes(&row.key),
+                FlatDatum::Bytes(&version.to_le_bytes()),
+                FlatDatum::RawBytes(row.data.payload()),
+            ],
+            FlatRowInfo {
+                row_flag: 3,
+                multi_version_flag: 0,
+                rowkey_column_count: 2,
+                column_count: 3,
+                trans_id: 0,
+            },
+            FlatAppendOptions { block_size_upper_bound: 1024, skip_hash_index: true, ends_rowkey: true },
+            || unreachable!(),
+        ).unwrap().is_full);
+        let bytes = microblock.finish(
+            FlatFinishOptions {
+                single_version_rows: false,
+                contain_uncommitted_rows: false,
+                is_last_row_last_flag: false,
+                has_string_out_row: false,
+                all_lob_in_row: true,
+                has_min_merged_trans_version: false,
+                min_merged_trans_version: 0,
+                max_merged_trans_version: 0,
+            },
+            &[],
+        ).unwrap();
+        writer.append_microblock(&bytes).unwrap();
+    }
+    let table = writer.finish().unwrap().unwrap();
+    assert_eq!(table.macroblock_count(), 3);
+    let metadata = path.with_extension("metadata");
+    let store = kv::Store::open(&metadata).unwrap();
+    let key = tablet.0.to_be_bytes();
+    let mut write = store.begin().unwrap();
+    write.put(&key, &table.reference().encode()).unwrap();
+    write.commit().unwrap();
+    drop(store);
+    drop(table);
+    drop(file);
+
+    let store = kv::Store::open(metadata).unwrap();
+    let encoded = store.get(&key).unwrap().unwrap();
+    assert_eq!(encoded.len(), 24);
+    let reference = BlockObjectRef::decode(&encoded).unwrap();
+    let mut recovery = open();
+    let table = sstable::Sstable::recover(&mut recovery, tablet, reference).unwrap();
+    let file = recovery.finish_marking().unwrap();
+    assert_eq!(table.lower_bound(b"k"), Some(0));
+    assert_eq!(table.lower_bound(b"k\0"), Some(2));
+    assert_eq!(table.lower_bound(b"z"), None);
+    let expected = [(b"k".as_slice(), after, new), (b"k", before, old), (b"k\0", after, tail)];
+    for (position, (key, version, value)) in expected.iter().enumerate() {
+        let bytes = table.read_macroblock(position).unwrap();
+        let block = bytes.open().unwrap();
+        let child = block.microblock(block.lower_bound(key).unwrap().unwrap()).unwrap();
+        assert_eq!(child.cell(0, 0).unwrap(), Cell::Bytes(key));
+        assert_eq!(child.cell(0, 1).unwrap().as_u64().unwrap(), *version);
+        assert_eq!(child.cell(0, 2).unwrap(), Cell::Bytes(value));
+    }
+    drop(table);
+    drop(file);
+
+    let mut recovery = open();
+    assert!(matches!(
+        sstable::Sstable::recover(&mut recovery, TabletId(tablet.0 + 1), reference),
+        Err(sstable::Error::Format(micro_block::Error::InvalidData))
+    ));
+    assert!(matches!(recovery.finish_marking(), Err(BlockError::MarkingAborted)));
 }
 
 fn check_fork_snapshot(engine: &Arc<transaction::Engine>, directory: &Path) {

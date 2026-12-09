@@ -12,7 +12,9 @@ cxx = { version = "1", optional = true }
 file-io = { workspace = true, features = ["cxx"], optional = true }
 kv = { workspace = true }
 micro-block = { workspace = true }
+storage-io = { workspace = true }
 transaction = { workspace = true }
 
 [dev-dependencies]
+file-io = { workspace = true }
 wal = { workspace = true }

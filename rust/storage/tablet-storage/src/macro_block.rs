@@ -39,14 +39,7 @@ impl Writer {
         Ok(Self {
             limit,
             data: Vec::new(),
-            index: FlatWriter::new(FlatWriterConfig {
-                column_count: INDEX_COLUMNS,
-                rowkey_column_count: 1,
-                micro_block_size_limit: index_limit,
-                block_size_upper_bound: index_limit,
-                need_column_checksums: false,
-                build_hash_index: false,
-            })?,
+            index: index_writer(INDEX_COLUMNS, index_limit)?,
             last_key: Vec::new(),
         })
     }
@@ -81,27 +74,16 @@ impl Writer {
         self.last_key
             .try_reserve(key.len().saturating_sub(self.last_key.len()))
             .map_err(|_| Error::SizeOverflow)?;
-        let outcome = self.index.append_row(
+        let accepted = append_index(
+            &mut self.index,
             &[
                 FlatDatum::RawBytes(key),
                 FlatDatum::Bytes(&offset),
                 FlatDatum::Bytes(&length),
             ],
-            FlatRowInfo {
-                row_flag: 0,
-                multi_version_flag: 0,
-                rowkey_column_count: 1,
-                column_count: INDEX_COLUMNS,
-                trans_id: 0,
-            },
-            FlatAppendOptions {
-                block_size_upper_bound: index_limit,
-                skip_hash_index: true,
-                ends_rowkey: true,
-            },
-            || unreachable!("macroblock index has no hash index"),
+            index_limit,
         )?;
-        if outcome.is_full {
+        if !accepted {
             return Ok(false);
         }
         self.last_key.clear();
@@ -114,19 +96,7 @@ impl Writer {
         if self.index.row_count() == 0 {
             return Ok(None);
         }
-        let index = self.index.finish(
-            FlatFinishOptions {
-                single_version_rows: false,
-                contain_uncommitted_rows: false,
-                is_last_row_last_flag: false,
-                has_string_out_row: false,
-                all_lob_in_row: true,
-                has_min_merged_trans_version: false,
-                min_merged_trans_version: 0,
-                max_merged_trans_version: 0,
-            },
-            &[],
-        )?;
+        let index = finish_index(&mut self.index)?;
         let offset = (self.data.len() as u64).to_le_bytes();
         self.data
             .try_reserve_exact(index.len() + FOOTER_SIZE)
@@ -136,6 +106,61 @@ impl Writer {
         self.data.extend_from_slice(MAGIC);
         Ok(Some(self.data))
     }
+
+    pub(crate) fn end_key(&self) -> &[u8] {
+        &self.last_key
+    }
+}
+
+pub(crate) fn index_writer(columns: usize, limit: usize) -> Result<FlatWriter> {
+    FlatWriter::new(FlatWriterConfig {
+        column_count: columns,
+        rowkey_column_count: 1,
+        micro_block_size_limit: limit,
+        block_size_upper_bound: limit,
+        need_column_checksums: false,
+        build_hash_index: false,
+    })
+}
+
+pub(crate) fn append_index(
+    index: &mut FlatWriter,
+    cells: &[FlatDatum<'_>],
+    limit: usize,
+) -> Result<bool> {
+    let outcome = index.append_row(
+        cells,
+        FlatRowInfo {
+            row_flag: 0,
+            multi_version_flag: 0,
+            rowkey_column_count: 1,
+            column_count: cells.len(),
+            trans_id: 0,
+        },
+        FlatAppendOptions {
+            block_size_upper_bound: limit,
+            skip_hash_index: true,
+            ends_rowkey: true,
+        },
+        || unreachable!("block index has no hash index"),
+    )?;
+    Ok(!outcome.is_full)
+}
+
+pub(crate) fn finish_index(index: &mut FlatWriter) -> Result<Vec<u8>> {
+    index.finish(
+        FlatFinishOptions {
+            single_version_rows: false,
+            contain_uncommitted_rows: false,
+            is_last_row_last_flag: false,
+            has_string_out_row: false,
+            all_lob_in_row: true,
+            has_min_merged_trans_version: false,
+            min_merged_trans_version: 0,
+            max_merged_trans_version: 0,
+        },
+        &[],
+    )
 }
 
 pub struct Block<'a> {
@@ -180,6 +205,10 @@ impl<'a> Block<'a> {
 
     pub fn microblock_count(&self) -> usize {
         self.index.row_count()
+    }
+
+    pub(crate) fn end_key(&self) -> Result<&'a [u8]> {
+        key_cell(&self.index, self.microblock_count() - 1)
     }
 
     /// The first microblock whose end key can cover the search key.

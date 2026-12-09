@@ -19,6 +19,7 @@ rust_library(
         "//rust/storage/file-io:file_io",
         "//rust/storage/kv",
         "//rust/storage/micro-block:micro_block",
+        "//rust/storage/storage-io:storage_io",
         "//rust/transaction/transaction",
     ],
     tags = ["no-remote"],
@@ -35,6 +36,7 @@ native_rust_library(
     deps = [
         "//rust/storage/kv:kv_native",
         "//rust/storage/micro-block:micro_block_native",
+        "//rust/storage/storage-io:storage_io_native",
         "//rust/transaction/transaction:transaction_native",
     ],
 )

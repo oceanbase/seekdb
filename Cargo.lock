@@ -2292,6 +2292,7 @@ dependencies = [
  "file-io",
  "kv",
  "micro-block",
+ "storage-io",
  "transaction",
  "wal",
 ]

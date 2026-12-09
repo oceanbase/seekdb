@@ -30,10 +30,39 @@ const MAGIC: [u8; 8] = *b"BLKOBJ01";
 const HEADER: usize = 48;
 const CHECKSUM: usize = 8;
 
+impl BlockFile {
+    /// Maximum payload in an object backed by a single physical block.
+    pub fn object_payload_capacity(&self) -> u64 {
+        self.block_size() - (HEADER + CHECKSUM) as u64
+    }
+}
+
+impl UnmarkedBlockFile {
+    pub fn object_payload_capacity(&self) -> u64 {
+        self.block_size() - (HEADER + CHECKSUM) as u64
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BlockObjectRef {
     pub first: BlockId,
     pub length: NonZeroU64,
+}
+
+impl BlockObjectRef {
+    pub fn encode(self) -> [u8; 24] {
+        let mut bytes = [0; 24];
+        encode_id(&mut bytes[..16], Some(self.first));
+        bytes[16..].copy_from_slice(&self.length.get().to_le_bytes());
+        bytes
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, BlockError> {
+        let bytes: &[u8; 24] = bytes.try_into().map_err(|_| BlockError::InvalidHeader)?;
+        let first = decode_id(&bytes[..16])?.ok_or(BlockError::InvalidHeader)?;
+        let length = NonZeroU64::new(number(&bytes[16..])).ok_or(BlockError::InvalidHeader)?;
+        Ok(Self { first, length })
+    }
 }
 
 /// An immutable stream whose blocks remain allocated while any handle is held.
