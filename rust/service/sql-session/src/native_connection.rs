@@ -541,6 +541,7 @@ fn statement_error(error: StatementError) -> Reply {
             ).into_bytes(),
             ..reply(Code::Engine)
         },
+        StatementError::NoDatabase => reply(Code::NoDatabase),
         StatementError::UnknownColumn => reply(Code::UnknownColumn),
         StatementError::DuplicateIndex => execution_error(ExecutionError::Engine(-5025)),
         StatementError::Unsupported => reply(Code::Unsupported),

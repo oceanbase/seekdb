@@ -41,6 +41,7 @@ pub enum StatementError<E> {
     Unsupported,
     InvalidArgument,
     CollationConflict(sql_types::TextCollation, sql_types::TextCollation),
+    NoDatabase,
     UnknownColumn,
     DuplicateIndex,
     Catalog(E),
@@ -73,6 +74,7 @@ impl<E> StatementError<E> {
         match error {
             binding::BindError::InvalidAnnArgument => Self::InvalidArgument,
             binding::BindError::CollationConflict(left, right) => Self::CollationConflict(left, right),
+            binding::BindError::NoDatabase => Self::NoDatabase,
             binding::BindError::UnknownColumn(..) => Self::UnknownColumn,
             binding::BindError::Catalog(error) => catalog(error),
             _ => Self::Unsupported,
