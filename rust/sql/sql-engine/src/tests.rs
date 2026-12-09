@@ -297,6 +297,15 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     let [Value::Decimal(value)] = values[0].as_slice() else { panic!("expected a decimal SUM") };
     assert_eq!(value.to_sql_text(), "6");
     assert_eq!(run(&sum, [Value::Signed(3), Value::Signed(1)]), [vec![Value::Null]]);
+
+    let count = compile(b"SELECT COUNT(*), COUNT(id), COUNT(NULL), SUM(id) FROM sample WHERE id BETWEEN ? AND ?".to_vec());
+    let values = run(&count, [Value::Signed(1), Value::Signed(3)]);
+    let [Value::Signed(3), Value::Signed(3), Value::Signed(0), Value::Decimal(total)] = values[0].as_slice()
+        else { panic!("expected counts and a decimal sum") };
+    assert_eq!(total.to_sql_text(), "6");
+    assert_eq!(run(&count, [Value::Signed(3), Value::Signed(1)]), [vec![
+        Value::Signed(0), Value::Signed(0), Value::Signed(0), Value::Null,
+    ]]);
 }
 
 #[test]

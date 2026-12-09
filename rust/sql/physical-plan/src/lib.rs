@@ -69,9 +69,10 @@ pub struct SortKey {
     pub nulls_first: bool,
 }
 
-pub struct Sum {
-    pub slot: InputSlot,
-    pub ty: scalar::DecimalType,
+pub enum AggregateExpr {
+    CountAll,
+    Count(InputSlot),
+    Sum { slot: InputSlot, ty: scalar::DecimalType },
 }
 
 /// The inner child of an index nested loop is a correlated scan. Its key
@@ -100,7 +101,7 @@ pub enum PhysicalNode<T, I> {
     Projection { input: Box<Self>, expressions: Projection, output: RowLayout },
     Sort { input: Box<Self>, keys: Vec<SortKey> },
     Distinct { input: Box<Self>, keys: Vec<SortKey> },
-    Aggregate { input: Box<Self>, sums: Vec<Sum> },
+    Aggregate { input: Box<Self>, expressions: Vec<AggregateExpr> },
     Limit { input: Box<Self>, count: u64 },
     IndexNestedLoopJoin(IndexNestedLoopJoin<T, I>),
 }

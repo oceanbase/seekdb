@@ -16,7 +16,7 @@ use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 use std::vec::IntoIter;
 
-use physical_plan::{SortKey, Sum};
+use physical_plan::{AggregateExpr, SortKey};
 use row_data::{NullOrder, Value, ValueRef};
 use scalar::{Decimal, Error};
 
@@ -185,13 +185,13 @@ where
 
 pub(super) struct Aggregate<'a, S: BatchSource> {
     input: Option<S>,
-    sums: &'a [Sum],
+    expressions: &'a [AggregateExpr],
     check: Check<'a, S::Error>,
 }
 
 impl<'a, S: BatchSource> Aggregate<'a, S> {
-    pub(super) fn new(input: S, sums: &'a [Sum], check: Check<'a, S::Error>) -> Self {
-        Self { input: Some(input), sums, check }
+    pub(super) fn new(input: S, expressions: &'a [AggregateExpr], check: Check<'a, S::Error>) -> Self {
+        Self { input: Some(input), expressions, check }
     }
 }
 
@@ -206,39 +206,52 @@ where
         let Some(mut input) = self.input.take() else {
             return Ok(None);
         };
-        let mut states: Vec<Option<i128>> = vec![None; self.sums.len()];
+        let mut states = vec![None; self.expressions.len()];
         while let Some(batch) = input.next_batch(max_rows)? {
             (self.check)()?;
             for row in batch {
-                for (sum, state) in self.sums.iter().zip(&mut states) {
-                    let number = match row.get(sum.slot.0).ok_or(Error::InvalidRow)? {
-                        Value::Null => continue,
-                        Value::Signed(value) => i128::from(*value),
-                        Value::Unsigned(value) => i128::from(*value),
-                        _ => return Err(Error::TypeMismatch.into()),
-                    };
-                    *state = Some(
-                        state
-                            .unwrap_or_default()
-                            .checked_add(number)
-                            .ok_or(Error::IntegerDomainOutOfRange)?,
-                    );
+                for (expression, state) in self.expressions.iter().zip(&mut states) {
+                    accumulate(expression, state, &row)?;
                 }
             }
         }
-        let row = self
-            .sums
-            .iter()
-            .zip(states)
-            .map(|(sum, state)| {
-                let Some(value) = state else {
-                    return Ok(Value::Null);
-                };
-                let decimal = Decimal::parse_literal(value.to_string().as_bytes(), sum.ty)
-                    .map_err(Error::Decimal)?;
-                Ok(Value::Decimal(decimal.into()))
-            })
+        let row = self.expressions.iter().zip(states)
+            .map(|(expression, state)| aggregate_value(expression, state))
             .collect::<Result<_, Error>>()?;
         Ok(Some(vec![row]))
+    }
+}
+
+fn accumulate(expression: &AggregateExpr, state: &mut Option<i128>, row: &Row) -> Result<(), Error> {
+    let number = match expression {
+        AggregateExpr::CountAll => 1,
+        AggregateExpr::Count(slot) => {
+            if row.get(slot.0).ok_or(Error::InvalidRow)?.is_null() {
+                return Ok(());
+            }
+            1
+        }
+        AggregateExpr::Sum { slot, .. } => match row.get(slot.0).ok_or(Error::InvalidRow)? {
+            Value::Null => return Ok(()),
+            Value::Signed(value) => i128::from(*value),
+            Value::Unsigned(value) => i128::from(*value),
+            _ => return Err(Error::TypeMismatch),
+        },
+    };
+    *state = Some(state.unwrap_or_default().checked_add(number).ok_or(Error::IntegerDomainOutOfRange)?);
+    Ok(())
+}
+
+fn aggregate_value(expression: &AggregateExpr, state: Option<i128>) -> Result<Value, Error> {
+    match expression {
+        AggregateExpr::CountAll | AggregateExpr::Count(_) => {
+            let count = i64::try_from(state.unwrap_or_default()).map_err(|_| Error::IntegerDomainOutOfRange)?;
+            Ok(Value::Signed(count))
+        }
+        AggregateExpr::Sum { ty, .. } => {
+            let Some(value) = state else { return Ok(Value::Null) };
+            let decimal = Decimal::parse_literal(value.to_string().as_bytes(), *ty).map_err(Error::Decimal)?;
+            Ok(Value::Decimal(decimal.into()))
+        }
     }
 }

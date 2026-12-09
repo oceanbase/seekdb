@@ -18,7 +18,7 @@ mod expression;
 pub use expression::{Lowering, LoweringError};
 
 use physical_plan::{
-    AnnSearch, FulltextSearch, IndexNestedLoopJoin, IndexProbe, PhysicalNode, Projection, SortKey, Sum,
+    AggregateExpr, AnnSearch, FulltextSearch, IndexNestedLoopJoin, IndexProbe, PhysicalNode, Projection, SortKey,
     PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
@@ -158,25 +158,33 @@ fn project_query<'sql, T, I>(
     let mut columns = Vec::with_capacity(query.projection.len());
     let mut output = Vec::with_capacity(query.projection.len());
     let mut ordering = None;
-    let mut sums = Vec::new();
+    let mut aggregates = Vec::new();
     for item in &query.projection {
         let descriptor = output_column(&item.expression)?;
         output.push(descriptor);
         let expression = match &item.expression {
             BoundExpr::Aggregate(aggregate) => {
-                let [argument] = aggregate.arguments.as_slice() else {
-                    return Err(LoweringError::Unsupported);
-                };
-                let SqlType::Decimal(ty) = descriptor.ty else {
-                    return Err(LoweringError::Unsupported);
-                };
-                if aggregate.function != AggregateFunction::Sum || aggregate.distinct
-                    || !aggregate.order.is_empty() || !matches!(output_column(argument)?.ty, SqlType::Integer(_))
-                {
+                if aggregate.distinct || !aggregate.order.is_empty() {
                     return Err(LoweringError::Unsupported);
                 }
-                sums.push(Sum { slot: scalar::InputSlot(slots.len()), ty });
-                argument
+                let slot = scalar::InputSlot(slots.len());
+                match (aggregate.function, aggregate.arguments.as_slice(), descriptor.ty) {
+                    (AggregateFunction::Count, [], _) => {
+                        aggregates.push(AggregateExpr::CountAll);
+                        continue;
+                    }
+                    (AggregateFunction::Count, [argument], _) => {
+                        aggregates.push(AggregateExpr::Count(slot));
+                        argument
+                    }
+                    (AggregateFunction::Sum, [argument], SqlType::Decimal(ty))
+                        if matches!(output_column(argument)?.ty, SqlType::Integer(_)) =>
+                    {
+                        aggregates.push(AggregateExpr::Sum { slot, ty });
+                        argument
+                    }
+                    _ => return Err(LoweringError::Unsupported),
+                }
             }
             expression => expression,
         };
@@ -188,10 +196,10 @@ fn project_query<'sql, T, I>(
         };
         slots.push(slot);
     }
-    if !sums.is_empty() {
-        if sums.len() != slots.len() || !query.order.is_empty() || query.options.distinct {
-            return Err(LoweringError::Unsupported);
-        }
+    if !aggregates.is_empty()
+        && (aggregates.len() != output.len() || !query.order.is_empty() || query.options.distinct)
+    {
+        return Err(LoweringError::Unsupported);
     }
     let ordered_ann = matches!(&input, PhysicalNode::Scan { access: ScanAccess::Ann(_), .. });
     if !ordered_ann && (!query.order.is_empty() || query.options.distinct) {
@@ -233,8 +241,8 @@ fn project_query<'sql, T, I>(
         expressions: Projection::Expressions(slots),
         output: RowLayout::new(columns),
     };
-    if !sums.is_empty() {
-        root = PhysicalNode::Aggregate { input: Box::new(root), sums };
+    if !aggregates.is_empty() {
+        root = PhysicalNode::Aggregate { input: Box::new(root), expressions: aggregates };
     }
     if let Some(keys) = ordering {
         let distinct_keys = query.options.distinct.then(|| keys.clone());
