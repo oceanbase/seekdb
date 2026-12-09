@@ -418,6 +418,27 @@ fn membership_uses_three_valued_logic_for_lists() {
 }
 
 #[test]
+fn searched_case_converts_only_the_selected_result() {
+    let compile = |sql: &[u8]| {
+        let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+            .unwrap_or_else(|_| panic!("expected SQL"));
+        let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+            .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+        prepare_select(b"test", query, false, || Ok(LocalCatalog))
+            .unwrap_or_else(|_| panic!("expected executable SQL"))
+    };
+    let plan = compile(b"SELECT CASE WHEN 1 = 1 THEN 7 ELSE 9223372036854775807 + 1 END, CASE WHEN NULL THEN 3 END");
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![Value::Signed(7), Value::Null]]);
+        Ok(())
+    }).unwrap();
+    let overflow = compile(b"SELECT CASE WHEN 1 = 0 THEN 7 ELSE 9223372036854775807 + 1 END");
+    assert!(overflow.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+        batches.next_batch(NonZeroUsize::MIN).map(|_| ())
+    }).is_err());
+}
+
+#[test]
 fn projection_shares_computed_values_and_keeps_context_calls_independent() {
     use std::cell::Cell;
     use scalar::{EvalContext, TimestampTimeZone};

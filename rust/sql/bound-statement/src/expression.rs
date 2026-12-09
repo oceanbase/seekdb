@@ -767,6 +767,11 @@ impl BoundExpr {
             {
                 Resolved { ty: SqlType::Null, nullable: true }
             }
+            Self::Case(case) if case.ty.is_none() && matches!(case.otherwise, Self::Null)
+                && case.arms.iter().all(|[_, value]| matches!(value, Self::Null)) =>
+            {
+                Resolved { ty: SqlType::Null, nullable: true }
+            }
             _ => {
                 let Some(ty) = self.scalar_type() else {
                     return Unresolved;

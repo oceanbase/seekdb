@@ -176,6 +176,17 @@ impl<'a> Lowering<'a> {
                     .collect::<Result<_, _>>()?;
                 PhysicalExprKind::Concat { inputs, text_type, max_bytes }
             }
+            BoundExpr::Case(case) if case.operand.is_none() => {
+                let target = resolved_type(expression)?;
+                let mut arms = Vec::with_capacity(case.arms.len());
+                for [condition, value] in &case.arms {
+                    let condition = self.expression(condition)?;
+                    let value = if target == SqlType::Null { self.expression(value)? } else { self.assignment(value, target)? };
+                    arms.push((condition, value));
+                }
+                let otherwise = if target == SqlType::Null { None } else { Some(self.assignment(&case.otherwise, target)?) };
+                PhysicalExprKind::Case { selector: None, arms, otherwise, text_type: None, fixed_scales: Vec::new() }
+            }
             BoundExpr::StringLength { kind, operands, .. } => {
                 let [operand] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
                 match kind {
