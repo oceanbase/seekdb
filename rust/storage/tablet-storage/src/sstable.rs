@@ -70,6 +70,7 @@ struct Macro {
 
 /// Holds the root and all macroblocks for the lifetime of a pinned table.
 pub struct Sstable {
+    tablet: TabletId,
     root: BlockObject,
     macros: Vec<Macro>,
 }
@@ -166,6 +167,7 @@ impl<'a> Writer<'a> {
         root.append(&self.tablet.0.to_le_bytes())?;
         root.append(&index)?;
         Ok(Some(Sstable {
+            tablet: self.tablet,
             root: root.finish()?,
             macros: self.macros,
         }))
@@ -173,6 +175,14 @@ impl<'a> Writer<'a> {
 }
 
 impl Sstable {
+    pub(crate) fn tablet(&self) -> TabletId {
+        self.tablet
+    }
+
+    pub(crate) fn belongs_to(&self, file: &BlockFile) -> bool {
+        self.root.belongs_to(file)
+    }
+
     pub fn reference(&self) -> BlockObjectRef {
         self.root.reference()
     }
@@ -238,7 +248,11 @@ impl Sstable {
                 object,
             });
         }
-        Ok(Self { root, macros })
+        Ok(Self {
+            tablet,
+            root,
+            macros,
+        })
     }
 
     pub fn macroblock_count(&self) -> usize {

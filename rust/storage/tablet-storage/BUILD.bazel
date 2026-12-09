@@ -34,6 +34,7 @@ rust_test(
 native_rust_library(
     crate_name = "tablet_storage",
     deps = [
+        "//rust/storage/file-io:file_io_native",
         "//rust/storage/kv:kv_native",
         "//rust/storage/micro-block:micro_block_native",
         "//rust/storage/storage-io:storage_io_native",

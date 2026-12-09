@@ -588,6 +588,10 @@ fn cleanup_creation(
 }
 
 impl BlockFile {
+    pub(crate) fn owns_group(&self, group: &BlockGroup) -> bool {
+        Arc::ptr_eq(&self.inner, &group.0.inner)
+    }
+
     pub(crate) fn block_size(&self) -> u64 {
         self.inner.block_size
     }

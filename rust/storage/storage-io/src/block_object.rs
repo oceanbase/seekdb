@@ -250,6 +250,10 @@ impl UnmarkedBlockFile {
 }
 
 impl BlockObject {
+    pub fn belongs_to(&self, file: &BlockFile) -> bool {
+        file.owns_group(&self.0.hold)
+    }
+
     pub fn reference(&self) -> BlockObjectRef {
         self.0.reference
     }

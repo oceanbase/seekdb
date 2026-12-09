@@ -33,6 +33,7 @@ pub use verification::{IndexCheck, IndexColumn, IndexVerification, RowDigest};
 mod sequence;
 pub mod row_merge;
 pub mod sstable;
+pub mod sstable_manifest;
 pub mod table_set;
 pub use publication::{Backfill, FlushOutcome, TabletRestorePoint};
 
