@@ -166,7 +166,7 @@ fn describe_node<'a, T, I>(
             write!(description, "Projection (first {} columns)", output.len()),
         PhysicalNode::Sort { keys, .. } => write!(description, "Sort {keys:?}"),
         PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
-        PhysicalNode::Aggregate { expressions, .. } => write!(description, "Aggregate {expressions:?}"),
+        PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
         PhysicalNode::Limit { count, .. } => write!(description, "Limit {count}"),
         PhysicalNode::IndexNestedLoopJoin(join) => {
             writeln!(description, "Index nested loop join (outer slot {})", join.outer_slot.0)?;

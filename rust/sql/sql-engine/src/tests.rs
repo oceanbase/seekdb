@@ -458,6 +458,26 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
 }
 
 #[test]
+fn grouped_counts_pull_across_multiple_output_batches() {
+    let sql = b"SELECT id, COUNT(*), COUNT(id) FROM sample WHERE id BETWEEN 1 AND 4 GROUP BY id ORDER BY id DESC";
+    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+        .unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected executable SQL"));
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+        for id in (1..=4).rev() {
+            assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![
+                Value::Signed(id), Value::Signed(1), Value::Signed(1),
+            ]]);
+        }
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn hidden_sort_projection_keeps_the_earlier_batch_owned() {
     let sql = b"SELECT id FROM sample WHERE id BETWEEN 1 AND 5 ORDER BY id + 1 DESC";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())

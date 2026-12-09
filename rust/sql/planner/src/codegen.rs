@@ -160,6 +160,20 @@ fn project_query<'sql, T, I>(
     let mut output = Vec::with_capacity(query.projection.len());
     let mut ordering = None;
     let mut aggregates = Vec::new();
+    let mut group_keys = Vec::new();
+    if let Some(grouping) = &query.grouping {
+        for key in &grouping.keys {
+            let expression = match &key.expression {
+                BoundExpr::OutputColumn { index, .. } => &query.projection.get(index.0).ok_or(LoweringError::Unsupported)?.expression,
+                expression => expression,
+            };
+            let slot = scalar::InputSlot(slots.len());
+            group_keys.push(SortKey { slot, descending: key.descending, nulls_first: key.nulls_first });
+            slots.push(ProjectedExpr::Evaluate(lowering.expression(expression)?));
+            slot_expressions.push(expression);
+            columns.push(output_column(expression)?);
+        }
+    }
     for item in &query.projection {
         let descriptor = output_column(&item.expression)?;
         output.push(descriptor);
@@ -187,6 +201,12 @@ fn project_query<'sql, T, I>(
                     _ => return Err(LoweringError::Unsupported),
                 }
             }
+            expression if !group_keys.is_empty() => {
+                let slot = slot_expressions[..group_keys.len()].iter().position(|key| *key == expression)
+                    .ok_or(LoweringError::Unsupported)?;
+                aggregates.push(AggregateExpr::GroupKey(scalar::InputSlot(slot)));
+                continue;
+            }
             expression => expression,
         };
         columns.push(output_column(expression)?);
@@ -201,11 +221,10 @@ fn project_query<'sql, T, I>(
         });
         slot_expressions.push(expression);
     }
-    if !aggregates.is_empty()
-        && (aggregates.len() != output.len() || !query.order.is_empty() || query.options.distinct)
-    {
+    if !aggregates.is_empty() && aggregates.len() != output.len() {
         return Err(LoweringError::Unsupported);
     }
+    let mut has_hidden_columns = false;
     let ordered_ann = matches!(&input, PhysicalNode::Scan { access: ScanAccess::Ann(_), .. });
     if !ordered_ann && (!query.order.is_empty() || query.options.distinct) {
         let mut keys = Vec::new();
@@ -217,7 +236,7 @@ fn project_query<'sql, T, I>(
             let slot = if let Some(slot) = projected {
                 slot
             } else {
-                if query.options.distinct {
+                if query.options.distinct || !aggregates.is_empty() {
                     return Err(LoweringError::Unsupported);
                 }
                 let slot = slots.len();
@@ -229,6 +248,7 @@ fn project_query<'sql, T, I>(
                 });
                 slot_expressions.push(expression);
                 columns.push(output_column(&order.expression)?);
+                has_hidden_columns = true;
                 slot
             };
             keys.push(SortKey { slot: scalar::InputSlot(slot), descending: order.descending, nulls_first: order.nulls_first });
@@ -242,7 +262,6 @@ fn project_query<'sql, T, I>(
         }
         ordering = Some(keys);
     }
-    let has_hidden_columns = columns.len() != output.len();
     let mut root = input;
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
@@ -260,7 +279,10 @@ fn project_query<'sql, T, I>(
         output: RowLayout::new(columns),
     };
     if !aggregates.is_empty() {
-        root = PhysicalNode::Aggregate { input: Box::new(root), expressions: aggregates };
+        if !group_keys.is_empty() {
+            root = PhysicalNode::Sort { input: Box::new(root), keys: group_keys.clone() };
+        }
+        root = PhysicalNode::Aggregate { input: Box::new(root), keys: group_keys, expressions: aggregates };
     }
     if let Some(keys) = ordering {
         let distinct_keys = query.options.distinct.then(|| keys.clone());

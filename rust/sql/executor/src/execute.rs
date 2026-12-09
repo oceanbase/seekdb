@@ -273,9 +273,9 @@ fn instantiate<R: StatementReader>(
                     pipeline.batches(&mut Distinct::new(child, keys), run)
                 });
             }
-            PhysicalNode::Aggregate { input, expressions } => {
+            PhysicalNode::Aggregate { input, keys, expressions } => {
                 return instantiate(input, parameters, reader, control, eval, &mut |child| {
-                    pipeline.batches(&mut Aggregate::new(child, expressions, &check), run)
+                    pipeline.batches(&mut Aggregate::new(child, keys, expressions, &check), run)
                 });
             }
             PhysicalNode::Limit { input, count: 0 } => {

@@ -77,7 +77,8 @@ pub trait TableIndexes {
 pub(super) fn check_native_query(query: &BoundQuery<'_>) -> Result<(), Unsupported> {
     if query.options.calc_found_rows || query.options.straight_join
         || query.lock.is_some() || query.output_target.is_some()
-        || query.grouping.is_some() || !query.having.is_empty()
+        || query.grouping.as_ref().is_some_and(|grouping| grouping.rollup || query.approximate.is_some())
+        || !query.having.is_empty()
         || !query.named_window_columns.is_empty() || !query.subqueries.is_empty()
         || !query.common_tables.is_empty() || query.set.is_some()
     {

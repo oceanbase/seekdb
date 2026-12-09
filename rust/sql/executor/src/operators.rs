@@ -185,13 +185,34 @@ where
 
 pub(super) struct Aggregate<'a, S: BatchSource> {
     input: Option<S>,
+    keys: &'a [SortKey],
     expressions: &'a [AggregateExpr],
     check: Check<'a, S::Error>,
+    pending: IntoIter<Row>,
+    current: Option<Group>,
 }
 
 impl<'a, S: BatchSource> Aggregate<'a, S> {
-    pub(super) fn new(input: S, expressions: &'a [AggregateExpr], check: Check<'a, S::Error>) -> Self {
-        Self { input: Some(input), expressions, check }
+    pub(super) fn new(input: S, keys: &'a [SortKey], expressions: &'a [AggregateExpr], check: Check<'a, S::Error>) -> Self {
+        Self { input: Some(input), keys, expressions, check, pending: Vec::new().into_iter(), current: None }
+    }
+}
+
+struct Group {
+    first: Row,
+    states: Vec<Option<i128>>,
+}
+
+impl Group {
+    fn new(first: Row, expressions: &[AggregateExpr]) -> Result<Self, Error> {
+        let mut states = vec![None; expressions.len()];
+        accumulate_row(expressions, &mut states, &first)?;
+        Ok(Self { first, states })
+    }
+
+    fn finish(self, expressions: &[AggregateExpr]) -> Result<Row, Error> {
+        expressions.iter().zip(self.states)
+            .map(|(expression, state)| aggregate_value(expression, state, &self.first)).collect()
     }
 }
 
@@ -203,27 +224,51 @@ where
     type Error = S::Error;
 
     fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Row>>, S::Error> {
-        let Some(mut input) = self.input.take() else {
+        let Some(input) = self.input.as_mut() else {
             return Ok(None);
         };
-        let mut states = vec![None; self.expressions.len()];
-        while let Some(batch) = input.next_batch(max_rows)? {
-            (self.check)()?;
-            for row in batch {
-                for (expression, state) in self.expressions.iter().zip(&mut states) {
-                    accumulate(expression, state, &row)?;
+        let mut output = Vec::new();
+        while output.len() < max_rows.get() {
+            if let Some(row) = self.pending.next() {
+                match self.current.as_mut() {
+                    Some(group) if compare(&group.first, &row, self.keys)? == Ordering::Equal => {
+                        accumulate_row(self.expressions, &mut group.states, &row)?;
+                    }
+                    _ => {
+                        if let Some(group) = self.current.replace(Group::new(row, self.expressions)?) {
+                            output.push(group.finish(self.expressions)?);
+                        }
+                    }
                 }
+            } else if let Some(batch) = input.next_batch(max_rows)? {
+                (self.check)()?;
+                self.pending = batch.into_iter();
+            } else {
+                self.input = None;
+                if let Some(group) = self.current.take() {
+                    output.push(group.finish(self.expressions)?);
+                } else if self.keys.is_empty() {
+                    let row = self.expressions.iter().map(|expression| aggregate_value(expression, None, &[]))
+                        .collect::<Result<_, Error>>()?;
+                    output.push(row);
+                }
+                break;
             }
         }
-        let row = self.expressions.iter().zip(states)
-            .map(|(expression, state)| aggregate_value(expression, state))
-            .collect::<Result<_, Error>>()?;
-        Ok(Some(vec![row]))
+        Ok((!output.is_empty()).then_some(output))
     }
+}
+
+fn accumulate_row(expressions: &[AggregateExpr], states: &mut [Option<i128>], row: &Row) -> Result<(), Error> {
+    for (expression, state) in expressions.iter().zip(states) {
+        accumulate(expression, state, row)?;
+    }
+    Ok(())
 }
 
 fn accumulate(expression: &AggregateExpr, state: &mut Option<i128>, row: &Row) -> Result<(), Error> {
     let number = match expression {
+        AggregateExpr::GroupKey(_) => return Ok(()),
         AggregateExpr::CountAll => 1,
         AggregateExpr::Count(slot) => {
             if row.get(slot.0).ok_or(Error::InvalidRow)?.is_null() {
@@ -242,8 +287,9 @@ fn accumulate(expression: &AggregateExpr, state: &mut Option<i128>, row: &Row) -
     Ok(())
 }
 
-fn aggregate_value(expression: &AggregateExpr, state: Option<i128>) -> Result<Value, Error> {
+fn aggregate_value(expression: &AggregateExpr, state: Option<i128>, first: &[Value]) -> Result<Value, Error> {
     match expression {
+        AggregateExpr::GroupKey(slot) => first.get(slot.0).cloned().ok_or(Error::InvalidRow),
         AggregateExpr::CountAll | AggregateExpr::Count(_) => {
             let count = i64::try_from(state.unwrap_or_default()).map_err(|_| Error::IntegerDomainOutOfRange)?;
             Ok(Value::Signed(count))

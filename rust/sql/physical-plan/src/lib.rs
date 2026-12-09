@@ -71,6 +71,7 @@ pub struct SortKey {
 
 #[derive(Debug)]
 pub enum AggregateExpr {
+    GroupKey(InputSlot),
     CountAll,
     Count(InputSlot),
     Sum { slot: InputSlot, ty: scalar::DecimalType },
@@ -109,7 +110,7 @@ pub enum PhysicalNode<T, I> {
     Projection { input: Box<Self>, expressions: Projection, output: RowLayout },
     Sort { input: Box<Self>, keys: Vec<SortKey> },
     Distinct { input: Box<Self>, keys: Vec<SortKey> },
-    Aggregate { input: Box<Self>, expressions: Vec<AggregateExpr> },
+    Aggregate { input: Box<Self>, keys: Vec<SortKey>, expressions: Vec<AggregateExpr> },
     Limit { input: Box<Self>, count: u64 },
     IndexNestedLoopJoin(IndexNestedLoopJoin<T, I>),
 }
