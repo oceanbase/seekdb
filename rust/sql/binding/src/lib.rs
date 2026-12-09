@@ -1229,7 +1229,7 @@ fn qualified_name(path: &[Node], lowercase: usize, context: QueryContext<'_>) ->
     name
 }
 
-fn table_name_matches(a: &[u8], b: &[u8], context: QueryContext<'_>) -> bool {
+pub fn table_name_matches(a: &[u8], b: &[u8], context: QueryContext<'_>) -> bool {
     if context.case_sensitive_table_names {
         a == b
     } else {

@@ -44,6 +44,7 @@ impl From<scalar::Error> for LoweringError {
 pub struct Lowering<'a> {
     columns: &'a [u64],
     right_columns: &'a [u64],
+    inline_width: Option<usize>,
     parameter_types: BTreeMap<usize, SqlType>,
 }
 
@@ -56,8 +57,13 @@ impl<'a> Lowering<'a> {
         Self {
             columns,
             right_columns,
+            inline_width: None,
             parameter_types: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn inline(width: usize) -> Self {
+        Self { inline_width: Some(width), ..Self::new(&[]) }
     }
 
     pub fn parameter_types(self) -> BTreeMap<usize, SqlType> {
@@ -100,6 +106,9 @@ impl<'a> Lowering<'a> {
             BoundExpr::Literal(literal) if literal.form == LiteralForm::Decimal => {
                 decimal_literal(literal, false)?
             }
+            BoundExpr::Column(BoundColumnRef::Column(bound_statement::ColumnRef {
+                relation: RelationId(0), identity: bound_statement::ColumnIdentity::Output(bound_statement::OutputOrdinal(index)), ..
+            })) if self.inline_width.is_some_and(|width| *index < width) => PhysicalExprKind::Input(scalar::InputSlot(*index)),
             BoundExpr::Column(BoundColumnRef::Column(column)) => {
                 let (ids, offset) = match column.relation {
                     RelationId(0) => (self.columns, 0),

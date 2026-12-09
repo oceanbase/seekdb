@@ -15,7 +15,7 @@
 use catalog_metadata::{name_matches, Table};
 use executor::{ReadControl, StatementReader};
 pub use executor::QueryBatches;
-use bound_statement::{BoundQuery, RelationId, Source};
+use bound_statement::{BoundQuery, BoundRelation, RelationId, Source};
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use planner::{IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
@@ -221,6 +221,7 @@ pub fn prepare_select<C: ReadCatalog>(
     let QuerySource { node, source: sql, settings } = query;
     let query = node.as_query().ok_or(StatementError::Unsupported)?;
     let (parallel, timeout_hint_us) = native_read_options(query).ok_or(StatementError::Unsupported)?;
+    let context = settings.binding(database, parallel);
     let mut catalog = catalog().map_err(StatementError::Catalog)?;
     let mut inputs = Vec::new();
     let mut index_hints = &[][..];
@@ -240,16 +241,25 @@ pub fn prepare_select<C: ReadCatalog>(
                     }
                     inputs.push(input);
                 }
-            } else {
-                let source = source.as_named_query_table().ok_or(StatementError::Unsupported)?;
-                index_hints = source.index_hints;
-                inputs.push(resolve(&mut catalog, &source)?);
+            } else if let Some(source) = source.as_named_query_table() {
+                let with = node.with_clause();
+                let common_table = source.database.is_none() && with.definitions()
+                    .any(|cte| binding::table_name_matches(cte.name.as_text(), source.name.as_text(), context));
+                if common_table {
+                    if parallel || with.is_recursive() {
+                        return Err(StatementError::Unsupported);
+                    }
+                } else {
+                    index_hints = source.index_hints;
+                    inputs.push(resolve(&mut catalog, &source)?);
+                }
+            } else if parallel || source.as_derived_table().is_none() {
+                return Err(StatementError::Unsupported);
             }
         }
         _ => return Err(StatementError::Unsupported),
     }
 
-    let context = settings.binding(database, parallel);
     let snapshot = Snapshot::<_, C::Error>::new(inputs.iter().map(|input| {
         let table = &input.table;
         (table.database.as_slice(), table.name.as_slice(), &table.columns)
@@ -257,6 +267,17 @@ pub fn prepare_select<C: ReadCatalog>(
     let bound = binding::bind_native_read(node, sql, context, &snapshot)?
         .ok_or(StatementError::Unsupported)?;
     let mut plan = match bound.sources.single_root() {
+        Some(Source::Table(_)) if inputs.is_empty() => {
+            let (alias, name) = match bound.relations.as_slice() {
+                [BoundRelation::CommonTable { name, alias, .. }] => (alias.unwrap_or(name), *name),
+                [BoundRelation::Derived { alias, .. }] => (alias.as_ref(), alias.as_ref()),
+                _ => return Err(StatementError::Unsupported),
+            };
+            let origin = (Vec::new(), alias.to_vec(), name.to_vec());
+            make_plan(planner::plan_inline::<_, _, StatementError<C::Error>>(bound)?, |relation| {
+                (relation == Some(RelationId(0))).then_some(&origin)
+            })
+        }
         Some(Source::Table(_)) => {
             let [input] = inputs.try_into().map_err(|_| StatementError::Unsupported)?;
             plan_table(&mut catalog, input, index_hints, bound, parallel)

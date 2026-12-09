@@ -479,6 +479,28 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
 }
 
 #[test]
+fn inline_queries_read_bound_output_ordinals() {
+    let run = |sql: &[u8]| {
+        let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+            .unwrap_or_else(|_| panic!("expected SQL"));
+        let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+            .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+        let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+            .unwrap_or_else(|_| panic!("expected executable SQL: {}", String::from_utf8_lossy(sql)));
+        let mut output = Vec::new();
+        plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+            while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+                output.extend(batch);
+            }
+            Ok(())
+        }).unwrap();
+        output
+    };
+    assert_eq!(run(b"WITH c AS (SELECT 11 AS n UNION ALL SELECT 12) SELECT n + 1 FROM c WHERE n > 11"), [vec![Value::Signed(13)]]);
+    assert_eq!(run(b"SELECT d.b, d.a FROM (SELECT 7 AS a, 9 AS b) AS d"), [vec![Value::Signed(9), Value::Signed(7)]]);
+}
+
+#[test]
 fn literal_union_respects_duplicates_nulls_and_global_order() {
     let run = |sql: &[u8]| {
         let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())

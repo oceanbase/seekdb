@@ -22,7 +22,7 @@ mod optimizer;
 pub use codegen::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
 pub use optimizer::{IndexPolicy, TableIndexes, Unsupported};
 
-use bound_statement::{BoundQuery, BoundWrite};
+use bound_statement::{BoundQuery, BoundRelation, BoundWrite, RelationId, Source};
 use physical_plan::PrimaryKeySelection;
 
 pub fn plan_table<'sql, C: TableIndexes>(
@@ -47,6 +47,26 @@ pub fn plan_singleton<T, I, E: From<Unsupported> + From<LoweringError>>(
         return Err(Unsupported.into());
     }
     Ok(codegen::generate_singleton(query)?)
+}
+
+pub fn plan_inline<'sql, T, I, E: From<Unsupported> + From<LoweringError>>(
+    mut query: BoundQuery<'sql>,
+) -> Result<LoweredQuery<'sql, T, I>, E> {
+    let Some(Source::Table(RelationId(0))) = query.sources.single_root() else { return Err(Unsupported.into()) };
+    let [relation] = std::mem::take(&mut query.relations).try_into()
+        .map_err(|_| Unsupported)?;
+    let mut definitions = std::mem::take(&mut query.common_tables);
+    let child = match relation {
+        BoundRelation::Derived { query, snapshot: None, hybrid_search: false, lateral: false, .. } => *query,
+        BoundRelation::CommonTable { reference, .. } if reference.levels == 0 && reference.index < definitions.len() =>
+            definitions.swap_remove(reference.index).query,
+        _ => return Err(Unsupported.into()),
+    };
+    optimizer::check_native_query(&query)?;
+    if query.ann.is_some() || query.approximate.is_some() {
+        return Err(Unsupported.into());
+    }
+    Ok(codegen::generate_inline(query, plan_singleton::<_, _, E>(child)?)?)
 }
 
 pub fn plan_join<'sql, T, I, E: From<Unsupported> + From<LoweringError>>(

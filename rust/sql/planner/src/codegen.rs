@@ -123,6 +123,15 @@ pub(super) fn generate_singleton<T, I>(
     project_query(query, Lowering::new(&[]), None, PhysicalNode::OneRow, count)
 }
 
+pub(super) fn generate_inline<'sql, T, I>(
+    query: BoundQuery<'sql>, child: LoweredQuery<'sql, T, I>,
+) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
+    let count = limit_count(&query)?;
+    let mut plan = project_query(query, Lowering::inline(child.layout.len()), None, child.plan, count)?;
+    plan.parameter_types.extend(child.parameter_types);
+    Ok(plan)
+}
+
 fn limit_count(query: &BoundQuery<'_>) -> Result<u64, LoweringError> {
     Ok(match &query.limit {
         None => u64::MAX,
