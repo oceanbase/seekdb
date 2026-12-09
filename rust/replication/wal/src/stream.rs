@@ -227,6 +227,28 @@ pub struct Progress {
     pub integrity: bool,
 }
 
+/// Durable WAL range available for recovery, captured under the stream lock.
+#[derive(Clone, Copy, Debug)]
+pub struct RecoveryBounds {
+    pub retained_lsn: u64,
+    pub durable_end_lsn: u64,
+    pub durable_end_scn: u64,
+    pub integrity: bool,
+}
+
+/// An applied segment boundary captured before selecting a checkpoint.
+pub struct CheckpointRecycleBoundary<'a> {
+    stream: &'a Stream,
+    lsn: u64,
+}
+
+impl CheckpointRecycleBoundary<'_> {
+    /// Advance the original stream after the caller has selected its checkpoint.
+    pub fn advance(self) -> Result<u64> {
+        self.stream.set_base_lsn(self.lsn).map(|progress| progress.base_lsn)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
     Entry,
@@ -848,6 +870,11 @@ impl Stream {
             .ok_or(Error::ApplyPending)
     }
 
+    pub fn checkpoint_recycle_boundary(&self) -> Result<CheckpointRecycleBoundary<'_>> {
+        let lsn = self.applied_segment_boundary()?.curr_lsn;
+        Ok(CheckpointRecycleBoundary { stream: self, lsn })
+    }
+
     fn enqueue_append(
         &self,
         payload: Cow<'_, [u8]>,
@@ -1066,6 +1093,17 @@ impl Stream {
         drop(state);
         self.inner.wake_replay();
         Ok(result)
+    }
+
+    pub fn recovery_bounds(&self) -> Result<RecoveryBounds> {
+        let state = self.lock()?;
+        state.check_open()?;
+        Ok(RecoveryBounds {
+            retained_lsn: state.manifest.base_lsn,
+            durable_end_lsn: state.end_lsn,
+            durable_end_scn: state.end_scn,
+            integrity: state.integrity,
+        })
     }
 
     pub fn progress(&self) -> Result<Progress> {

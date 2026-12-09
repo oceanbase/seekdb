@@ -66,7 +66,7 @@ impl CheckpointStore {
         tablets: &TabletStore,
     ) -> Result<u64, Error> {
         let mut selected = self.pin_selection()?;
-        let base = stream.applied_segment_boundary().map_err(Error::Wal)?;
+        let recycle = stream.checkpoint_recycle_boundary().map_err(Error::Wal)?;
         let image = engine.checkpoint().map_err(Error::Transaction)?;
         tablets
             .prepare_checkpoint(image.replay_lsn(), image.required_publications())
@@ -88,10 +88,7 @@ impl CheckpointStore {
             .acknowledge_checkpoint(&image)
             .map_err(Error::Transaction)?;
         *selected.selected_scn = image.replay_scn();
-        stream
-            .set_base_lsn(base.curr_lsn)
-            .map(|progress| progress.base_lsn)
-            .map_err(Error::Wal)
+        recycle.advance().map_err(Error::Wal)
     }
 
     pub(super) fn reclaim_retired(

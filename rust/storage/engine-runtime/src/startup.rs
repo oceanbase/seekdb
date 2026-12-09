@@ -98,7 +98,7 @@ impl Instance {
             Ok(_) => {}
             Err(tablet_storage::Error::UnregisteredTablet(_))
                 if can_bootstrap
-                    && stream.progress().map_err(Error::Wal)?.end_lsn == 0
+                    && stream.recovery_bounds().map_err(Error::Wal)?.durable_end_lsn == 0
                     && tablets.is_empty().map_err(Error::Tablet)? =>
             {
                 tablets.register(catalog::TABLET).map_err(Error::Tablet)?;
@@ -135,18 +135,18 @@ pub(super) fn lock_instance(directory: &Path) -> io::Result<ExclusiveFile> {
 }
 
 fn validate_tablet_wal(tablets: &TabletStore, stream: &Stream) -> Result<(), Error> {
-    let wal = stream.progress().map_err(Error::Wal)?;
-    let base = stream.base_info(wal.base_lsn).map_err(Error::Wal)?;
+    let wal = stream.recovery_bounds().map_err(Error::Wal)?;
+    let base = stream.base_info(wal.retained_lsn).map_err(Error::Wal)?;
     for tablet in tablets.pin_all().map_err(Error::Tablet)? {
         let Some(root) = tablet.coverage() else {
             continue;
         };
-        if root.replay_lsn > wal.end_lsn || root.through > wal.end_scn {
+        if root.replay_lsn > wal.durable_end_lsn || root.through > wal.durable_end_scn {
             return Err(Error::TabletWalMismatch(root));
         }
         // WAL before the retained base is covered by the recovery checkpoint.
         // A retained publication position can still be checked against its SCN.
-        let matches_wal = if root.replay_lsn < wal.base_lsn {
+        let matches_wal = if root.replay_lsn < wal.retained_lsn {
             root.through <= base.prev_scn
         } else {
             stream
@@ -175,11 +175,11 @@ pub(super) fn replay(
         .map_err(|error| Error::Tablet(tablet_storage::Error::Transaction(error)))?;
     recovery.enable_history_retention();
     let start = recovery.checkpoint_lsn();
-    let tail = stream.progress().map_err(Error::Wal)?;
+    let tail = stream.recovery_bounds().map_err(Error::Wal)?;
     let mut cursor = stream.cursor(start, false);
     loop {
-        match cursor.next(tail.end_scn).map_err(Error::Wal)? {
-            Next::Entry if cursor.end_lsn() <= tail.end_lsn => {
+        match cursor.next(tail.durable_end_scn).map_err(Error::Wal)? {
+            Next::Entry if cursor.end_lsn() <= tail.durable_end_lsn => {
                 recovery
                     .apply_record_with_effects(cursor.lsn(), cursor.scn(), cursor.payload(), |pending| {
                         catalog::install_effects(tablets, &pending.effects)
@@ -193,6 +193,6 @@ pub(super) fn replay(
             _ => return Err(Error::Transaction(transaction::Error::InvalidLog)),
         }
     }
-    recovery.seal(tail.end_lsn).map_err(Error::Transaction)?;
+    recovery.seal(tail.durable_end_lsn).map_err(Error::Transaction)?;
     Ok(recovery)
 }

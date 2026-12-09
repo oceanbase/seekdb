@@ -85,18 +85,18 @@ impl Recovery {
         checkpoint: Option<&[u8]>,
         allow_import: bool,
     ) -> Result<Self> {
-        let progress = wal.progress().map_err(Error::Wal)?;
-        if !progress.integrity {
+        let bounds = wal.recovery_bounds().map_err(Error::Wal)?;
+        if !bounds.integrity {
             return Err(Error::InvalidLog);
         }
         let mut awaiting_checkpoint = None;
         let (replay_from, first_replay_scn, checkpoint_scn, state) = if let Some(image) = checkpoint {
             let (position, state) = Checkpoint::decode(image)?;
-            if position.curr_lsn < progress.base_lsn {
+            if position.curr_lsn < bounds.retained_lsn {
                 return Err(Error::InvalidCheckpoint);
             }
-            if position.curr_lsn > progress.end_lsn {
-                if !allow_import || position.prev_scn <= progress.end_scn {
+            if position.curr_lsn > bounds.durable_end_lsn {
+                if !allow_import || position.prev_scn <= bounds.durable_end_scn {
                     return Err(Error::InvalidCheckpoint);
                 }
                 awaiting_checkpoint = Some(position);
@@ -109,10 +109,10 @@ impl Recovery {
                 position.prev_scn,
                 state,
             )
-        } else if progress.base_lsn == 0 {
+        } else if bounds.retained_lsn == 0 {
             let mut cursor = wal.cursor(0, false);
             // Progress::begin_scn describes the first group's maximum SCN.
-            let first_scn = match cursor.next(progress.end_scn).map_err(Error::Wal)? {
+            let first_scn = match cursor.next(bounds.durable_end_scn).map_err(Error::Wal)? {
                 Next::Entry => Some(cursor.scn()),
                 Next::End => None,
                 Next::BlockedByReplayablePoint => return Err(Error::InvalidLog),
@@ -415,11 +415,11 @@ impl Recovery {
 
     fn verify_imported_checkpoint(&mut self) -> Result<()> {
         if let Some(expected) = self.awaiting_checkpoint {
-            let progress = self.wal.progress().map_err(Error::Wal)?;
-            if !progress.integrity {
+            let bounds = self.wal.recovery_bounds().map_err(Error::Wal)?;
+            if !bounds.integrity {
                 return Err(Error::InvalidLog);
             }
-            if progress.end_lsn < expected.curr_lsn {
+            if bounds.durable_end_lsn < expected.curr_lsn {
                 return Err(Error::ReplayIncomplete);
             }
             if self.wal.replay_boundary(expected.curr_lsn) != Ok(Some(expected)) {
@@ -439,8 +439,8 @@ impl Recovery {
             return Err(Error::PhysicalMergeRequired);
         }
         self.verify_imported_checkpoint()?;
-        let progress = self.wal.progress().map_err(Error::Wal)?;
-        if !progress.integrity {
+        let bounds = self.wal.recovery_bounds().map_err(Error::Wal)?;
+        if !bounds.integrity {
             return Err(Error::InvalidLog);
         }
         if self
@@ -450,7 +450,7 @@ impl Recovery {
         {
             return Err(Error::EffectsPending);
         }
-        if replayed_scn < self.checkpoint_scn || replayed_scn > progress.end_scn {
+        if replayed_scn < self.checkpoint_scn || replayed_scn > bounds.durable_end_scn {
             return Err(Error::ReplayIncomplete);
         }
         self.reader.snapshot_at(replayed_scn)
@@ -500,15 +500,15 @@ impl Recovery {
         if self.effect_commit.is_some() {
             return Err(Error::EffectsPending);
         }
-        let progress = self.wal.progress().map_err(Error::Wal)?;
-        if !progress.integrity {
+        let bounds = self.wal.recovery_bounds().map_err(Error::Wal)?;
+        if !bounds.integrity {
             return Err(Error::InvalidLog);
         }
-        if replayed_through != progress.end_lsn
-            || self.replay_from < progress.base_lsn
+        if replayed_through != bounds.durable_end_lsn
+            || self.replay_from < bounds.retained_lsn
             || self
                 .last_applied
-                .is_some_and(|(lsn, scn)| lsn >= replayed_through || scn > progress.end_scn)
+                .is_some_and(|(lsn, scn)| lsn >= replayed_through || scn > bounds.durable_end_scn)
         {
             return Err(Error::ReplayIncomplete);
         }
@@ -519,18 +519,18 @@ impl Recovery {
     pub fn check_promotion(&self) -> Result<()> {
         let sealed_lsn = self.sealed_lsn.ok_or(Error::ReplayIncomplete)?;
         self.wal.check_local_append_enabled().map_err(Error::Wal)?;
-        let progress = self.wal.progress().map_err(Error::Wal)?;
-        if !progress.integrity {
+        let bounds = self.wal.recovery_bounds().map_err(Error::Wal)?;
+        if !bounds.integrity {
             return Err(Error::InvalidLog);
         }
-        if sealed_lsn < progress.base_lsn || sealed_lsn > progress.end_lsn {
+        if sealed_lsn < bounds.retained_lsn || sealed_lsn > bounds.durable_end_lsn {
             return Err(Error::ReplayIncomplete);
         }
         let mut cursor = self.wal.cursor(sealed_lsn, false);
         loop {
-            match cursor.next(progress.end_scn).map_err(Error::Wal)? {
+            match cursor.next(bounds.durable_end_scn).map_err(Error::Wal)? {
                 Next::Entry
-                    if cursor.end_lsn() <= progress.end_lsn
+                    if cursor.end_lsn() <= bounds.durable_end_lsn
                         && log::is_primary_metadata(cursor.payload()) => {}
                 Next::End => return Ok(()),
                 _ => return Err(Error::ReplayIncomplete),
