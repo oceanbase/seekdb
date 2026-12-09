@@ -20,7 +20,7 @@ use std::{
 
 use tablet_storage::TabletStore;
 use transaction::{
-    BaseRow, CommitProgress, EffectKind, Engine, InsertBase, Isolation, Mutation, ScanRange,
+    BaseRow, CommitProgress, EffectCommitError, EffectKind, Engine, InsertBase, Isolation, Mutation, ScanRange,
     Snapshot, Statement, StorageEffect, TabletId, Transaction,
 };
 
@@ -834,11 +834,15 @@ impl Instance {
             .commit_with_storage(tx)
             .map_err(Error::Transaction)?
         {
-            install(&self.tablets, commit.effects())
-                .map_err(|error| Error::CommitUnknown(Box::new(error)))?;
             commit
-                .publish()
-                .map_err(|error| Error::CommitUnknown(Box::new(Error::Transaction(error))))?;
+                .install(|commit| install_effects(&self.tablets, commit.effects()))
+                .map_err(|error| {
+                    let cause = match error {
+                        EffectCommitError::Install(error) => error,
+                        EffectCommitError::Transaction(error) => Error::Transaction(error),
+                    };
+                    Error::CommitUnknown(Box::new(cause))
+                })?;
         }
         Ok(value)
     }
@@ -852,7 +856,7 @@ fn decode_tablet(payload: &[u8]) -> Result<TabletId, Error> {
     Ok(TabletId(id))
 }
 
-pub(crate) fn install<T: AsRef<[u8]>>(
+pub(crate) fn install_effects<T: AsRef<[u8]>>(
     tablets: &TabletStore,
     effects: &[StorageEffect<T>],
 ) -> Result<(), Error> {
@@ -924,7 +928,7 @@ mod tests {
             payload,
         }];
         assert!(matches!(
-            install(&instance.tablets, &effects),
+            install_effects(&instance.tablets, &effects),
             Err(Error::Tablet(tablet_storage::Error::StaleRoot))
         ));
 

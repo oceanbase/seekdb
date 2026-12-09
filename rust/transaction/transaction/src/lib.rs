@@ -44,7 +44,7 @@ pub use mvcc::{
 pub use recovery::{Recovery, ReplayEffectCommit};
 pub use txn::{
     HeldObjectLock, LockObject, ObjectLock, ObjectLockAction, ObjectLockKind, ObjectLockMode, ObjectLockOwner,
-    BaseRow, CommitProgress, DmlCounts, EffectCommit, Engine, Error, InsertBase, Isolation, LockRelease, Outcome,
+    BaseRow, CommitProgress, DmlCounts, EffectCommit, EffectCommitError, Engine, Error, InsertBase, Isolation, LockRelease, Outcome,
     ParallelLaunch, ParallelLockWait, ParallelStatement, PartitionWriteBranch, PhysicalReadLease, ReadTransaction, Reader, Result, Savepoint, SavepointScope, SchemaLockMode, SchemaResource,
     Snapshot, SnapshotId, Statement, TabletWriteBarrier, Transaction, TransactionActivity, TxId, WriteBranch, WriteReservationId, WriteTarget,
 };

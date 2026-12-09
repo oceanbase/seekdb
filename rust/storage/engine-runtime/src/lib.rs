@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 
 use file_io::ExclusiveFile;
 use tablet_storage::TabletStore;
-use transaction::{Engine, Recovery};
+use transaction::{EffectCommitError, Engine, Recovery};
 use wal::{BaseInfo, Env, Next, Stream};
 
 use checkpoint::CheckpointStore;
@@ -239,19 +239,14 @@ fn replay(tablets: &TabletStore, stream: &Stream, image: Option<&[u8]>) -> Resul
     loop {
         match cursor.next(tail.end_scn).map_err(Error::Wal)? {
             Next::Entry if cursor.end_lsn() <= tail.end_lsn => {
-                match recovery.apply_record(cursor.lsn(), cursor.scn(), cursor.payload()) {
-                    Ok(()) => {}
-                    Err(transaction::Error::EffectsPending) => {
-                        let pending = recovery
-                            .pending_effect_commit()
-                            .ok_or(Error::Transaction(transaction::Error::InvalidLog))?;
-                        catalog::install(tablets, &pending.effects)?;
-                        recovery
-                            .acknowledge_effect_commit(cursor.lsn())
-                            .map_err(Error::Transaction)?;
-                    }
-                    Err(error) => return Err(Error::Transaction(error)),
-                }
+                recovery
+                    .apply_record_with_effects(cursor.lsn(), cursor.scn(), cursor.payload(), |pending| {
+                        catalog::install_effects(tablets, &pending.effects)
+                    })
+                    .map_err(|error| match error {
+                        EffectCommitError::Install(error) => error,
+                        EffectCommitError::Transaction(error) => Error::Transaction(error),
+                    })?;
             }
             Next::End => break,
             _ => return Err(Error::Transaction(transaction::Error::InvalidLog)),

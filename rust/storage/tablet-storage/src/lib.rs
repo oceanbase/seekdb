@@ -49,7 +49,7 @@ use std::{
 };
 
 use transaction::{
-    CommitProgress, EffectCommit, Engine, FrozenTabletData, Isolation, PointChange, ScanRange,
+    CommitProgress, EffectCommit, EffectCommitError, Engine, FrozenTabletData, Isolation, PointChange, ScanRange,
     StorageEffect, TabletFreezeBoundary, TabletId, TabletPublication, VisibleVersion,
 };
 
@@ -682,10 +682,16 @@ impl TabletStore {
         let CommitProgress::Install(commit) = engine.commit_with_storage(&tx).map_err(Error::Transaction)? else {
             return Err(Error::Corrupt);
         };
-        // If installation fails, dropping the receipt fences further commits.
-        install(&commit).map_err(|error| Error::CommitUnknown(Box::new(error)))?;
-        commit.publish().map_err(|error| Error::CommitUnknown(Box::new(Error::Transaction(error))))?;
-        Ok(())
+        commit
+            .install(install)
+            .map(|_| ())
+            .map_err(|error| {
+                let cause = match error {
+                    EffectCommitError::Install(error) => error,
+                    EffectCommitError::Transaction(error) => Error::Transaction(error),
+                };
+                Error::CommitUnknown(Box::new(cause))
+            })
     }
 
     pub fn open(directory: impl AsRef<Path>) -> Result<Self, Error> {

@@ -2469,6 +2469,13 @@ pub enum CommitProgress {
     Install(EffectCommit),
 }
 
+/// Failure while processing the effects of a durable WAL record.
+#[derive(Debug)]
+pub enum EffectCommitError<E> {
+    Install(E),
+    Transaction(Error),
+}
+
 /// Durable commit awaiting installation of its storage effects.
 #[must_use]
 pub struct EffectCommit {
@@ -2531,6 +2538,16 @@ impl EffectCommit {
         &self, tablet: TabletId, lower: u64, through: u64,
     ) -> Result<crate::CommittedRows> {
         self.engine.reader.stream_effect_source_rows(self.version(), tablet, lower, through)
+    }
+
+    /// Install the physical effects before making the commit visible. An
+    /// installation error leaves the durable decision for recovery.
+    pub fn install<E>(
+        self,
+        install: impl FnOnce(&Self) -> std::result::Result<(), E>,
+    ) -> std::result::Result<u64, EffectCommitError<E>> {
+        install(&self).map_err(EffectCommitError::Install)?;
+        self.publish().map_err(EffectCommitError::Transaction)
     }
 
     /// Acknowledge that the effects are installed durably at `version()`.

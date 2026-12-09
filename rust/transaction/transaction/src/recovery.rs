@@ -19,7 +19,7 @@ use wal::{BaseInfo, Next, Stream};
 use crate::{
     log::{self, Decoded},
     txn::{Decision, Outcome, Reader, State},
-    Checkpoint, Engine, Error, FrozenTabletRow, Result, Snapshot, StorageEffect, TabletId, TxId,
+    Checkpoint, EffectCommitError, Engine, Error, FrozenTabletRow, Result, Snapshot, StorageEffect, TabletId, TxId,
 };
 
 /// Durable effects that must be installed before replay advances.
@@ -208,6 +208,29 @@ impl Recovery {
             Err(error) => self.fail_replay(error),
         }
         result
+    }
+
+    /// Apply a record and install its physical effects before advancing replay.
+    /// If installation fails, the same record can be retried.
+    pub fn apply_record_with_effects<E>(
+        &mut self,
+        lsn: u64,
+        scn: u64,
+        payload: &[u8],
+        install: impl FnOnce(&ReplayEffectCommit) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), EffectCommitError<E>> {
+        match self.apply_record(lsn, scn, payload) {
+            Ok(()) => return Ok(()),
+            Err(Error::EffectsPending) => {}
+            Err(error) => return Err(EffectCommitError::Transaction(error)),
+        }
+        let pending = self
+            .pending_effect_commit()
+            .filter(|commit| commit.lsn == lsn && commit.version == scn)
+            .ok_or(EffectCommitError::Transaction(Error::InvalidLog))?;
+        install(pending).map_err(EffectCommitError::Install)?;
+        self.acknowledge_effect_commit(lsn)
+            .map_err(EffectCommitError::Transaction)
     }
 
     fn apply_storage_prefix(&mut self, lsn: u64, scn: u64, payload: &[u8]) -> Result<()> {
