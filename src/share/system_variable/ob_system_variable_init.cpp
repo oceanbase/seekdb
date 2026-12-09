@@ -9899,15 +9899,28 @@ static struct VarsInit{
 
     [&] (){
       ObSysVars[718].default_value_ = "0" ;
-      ObSysVars[718].info_ = "Controls whether SQL can query local files with FILE_SCAN, FILE_LIST, and FILE_SCHEMA." ;
-      ObSysVars[718].name_ = "enable_file_sql" ;
+      ObSysVars[718].info_ = "Whether a statement that references an AI column must fail while that column has unfinished tasks" ;
+      ObSysVars[718].name_ = "ai_column_strict_read" ;
       ObSysVars[718].data_type_ = ObIntType ;
-      ObSysVars[718].flags_ = ObSysVarFlag::SESSION_SCOPE | ObSysVarFlag::GLOBAL_SCOPE | ObSysVarFlag::NEED_SERIALIZE | ObSysVarFlag::INFLUENCE_PLAN ;
-      ObSysVars[718].id_ = SYS_VAR_ENABLE_FILE_SQL ;
-      cur_max_var_id = MAX(cur_max_var_id, static_cast<int64_t>(SYS_VAR_ENABLE_FILE_SQL)) ;
-      ObSysVarsIdToArrayIdx[SYS_VAR_ENABLE_FILE_SQL] = 718 ;
+      ObSysVars[718].flags_ = ObSysVarFlag::SESSION_SCOPE | ObSysVarFlag::GLOBAL_SCOPE ;
+      ObSysVars[718].id_ = SYS_VAR_AI_COLUMN_STRICT_READ ;
+      cur_max_var_id = MAX(cur_max_var_id, static_cast<int64_t>(SYS_VAR_AI_COLUMN_STRICT_READ)) ;
+      ObSysVarsIdToArrayIdx[SYS_VAR_AI_COLUMN_STRICT_READ] = 718 ;
       ObSysVars[718].base_value_ = "0" ;
-    ObSysVars[718].alias_ = "OB_SV_ENABLE_FILE_SQL" ;
+    ObSysVars[718].alias_ = "OB_SV_AI_COLUMN_STRICT_READ" ;
+    }();
+
+    [&] (){
+      ObSysVars[719].default_value_ = "0" ;
+      ObSysVars[719].info_ = "Controls whether SQL can query local files with FILE_SCAN, FILE_LIST, and FILE_SCHEMA." ;
+      ObSysVars[719].name_ = "enable_file_sql" ;
+      ObSysVars[719].data_type_ = ObIntType ;
+      ObSysVars[719].flags_ = ObSysVarFlag::SESSION_SCOPE | ObSysVarFlag::GLOBAL_SCOPE | ObSysVarFlag::NEED_SERIALIZE | ObSysVarFlag::INFLUENCE_PLAN ;
+      ObSysVars[719].id_ = SYS_VAR_ENABLE_FILE_SQL ;
+      cur_max_var_id = MAX(cur_max_var_id, static_cast<int64_t>(SYS_VAR_ENABLE_FILE_SQL)) ;
+      ObSysVarsIdToArrayIdx[SYS_VAR_ENABLE_FILE_SQL] = 719 ;
+      ObSysVars[719].base_value_ = "0" ;
+    ObSysVars[719].alias_ = "OB_SV_ENABLE_FILE_SQL" ;
     }();
 
     if (cur_max_var_id >= ObSysVarMeta::OB_MAX_SYS_VAR_ID) {
@@ -9916,7 +9929,7 @@ static struct VarsInit{
   }
 }vars_init;
 
-static int64_t var_amount = 719;
+static int64_t var_amount = 720;
 
 int64_t ObSysVariables::get_all_sys_var_count(){ return ObSysVarMeta::ALL_SYS_VARS_COUNT;}
 ObSysVarClassType ObSysVariables::get_sys_var_id(int64_t i){ return ObSysVars[i].id_;}

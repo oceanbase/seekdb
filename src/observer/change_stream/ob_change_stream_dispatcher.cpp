@@ -20,6 +20,7 @@
 #include "lib/thread/ob_thread_name.h"
 #include "lib/allocator/ob_malloc.h"
 #include "lib/utility/serialization.h"
+#include "rust/config.h"
 #include "storage/memtable/ob_memtable_mutator.h"
 #include "observer/change_stream/ob_change_stream_dispatcher.h"
 #include "observer/change_stream/ob_change_stream_plugin.h"
@@ -29,12 +30,45 @@
 #include "share/ob_server_struct.h"
 #include "share/ob_debug_sync.h"
 #include "share/ob_global_stat_proxy.h"
+#include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "common/ob_tablet_id.h"
 
 namespace oceanbase
 {
 namespace share
 {
+
+// Each queued batch owns its evaluation thread until the dispatcher reaps it.
+class BatchPreparation final : public ObThreadPool
+{
+public:
+  explicit BatchPreparation(ObCSExecCtx *ctx) : ctx_(ctx) {}
+  ObCSExecCtx *ctx_;
+  int status_ = OB_SUCCESS;
+  bool ready_ = false;
+private:
+  void run1() override
+  {
+    lib::set_thread_name("CSPrepare");
+    for (int64_t i = 0; status_ == OB_SUCCESS && i < ctx_->plugin_cnt_; ++i) {
+      if (ctx_->plugins_[i] != nullptr) {
+        status_ = ctx_->plugins_[i]->prepare(*ctx_);
+      }
+    }
+    ATOMIC_STORE(&ready_, true);
+  }
+};
+
+void ObCSDispatcher::discard_preparations_()
+{
+  for (int64_t i = 0; i < preparations_.count(); ++i) {
+    BatchPreparation *job = preparations_.at(i);
+    job->wait();
+    OB_DELETE(ObCSExecCtx, "CSExecCtx", job->ctx_);
+    OB_DELETE(BatchPreparation, "CSPrepare", job);
+  }
+  preparations_.reset();
+}
 
 ObCSDispatcher::ObCSDispatcher()
   : share::ObThreadPool(1),
@@ -280,14 +314,16 @@ static int parse_redo_record(ObCSRedoRecord &redo,
 
     // 2a. Inner-table filter: skip rows with tablet_id < OB_MAX_INNER_TABLE_ID.
     //     Read row_size (int32) and advance pos without deserializing full row.
-    if (row_header.tablet_id_.id() < OB_MAX_INNER_TABLE_ID) {
+    const bool ai_history = row_header.tablet_id_.id() == OB_ALL_AI_COLUMN_HISTORY_TID;
+    const bool ai_progress = !tx_info.is_ddl_ && row_header.tablet_id_.id() == OB_ALL_AI_COLUMN_TID;
+    if (!ai_history && !ai_progress && (tx_info.is_ddl_ || row_header.tablet_id_.id() < OB_MAX_INNER_TABLE_ID)) {
       int32_t row_size = 0;
       if (OB_FAIL(common::serialization::decode_i32(buf, buf_len, pos, &row_size))) {
         LOG_WARN("parse_redo_record: decode row_size for inner-table skip", K(ret), K(pos));
         break;
       }
       pos = row_payload_start + static_cast<int64_t>(row_size);
-      if (OB_UNLIKELY(pos < 0 || pos > buf_len)) {
+      if (OB_UNLIKELY(row_size <= 0 || pos > buf_len)) {
         ret = common::OB_ERR_UNEXPECTED;
         LOG_WARN("parse_redo_record: inner-table skip overflow", K(ret), K(pos), K(buf_len), K(row_size));
         break;
@@ -326,19 +362,28 @@ static int parse_redo_record(ObCSRedoRecord &redo,
     }
 
     // 6. Build ObCSRow from parsed fields and add to the subtask.
-    //    rowkey_ / new_row_ / old_row_ are zero-copy into the redo buffer.
+    // Row images reference the redo buffer; the decoded key array belongs to mut_row.
     ObCSRow cs_row;
+    if (ai_history && mut_row.dml_flag_ != blocksstable::DF_INSERT) {
+      continue; // Physical history cleanup does not change a column definition.
+    }
+    cs_row.is_ai_definition_change_ = ai_history;
+    cs_row.is_ai_scan_progress_ = ai_progress;
     cs_row.tablet_id_      = row_header.tablet_id_;
     cs_row.commit_version_ = tx_info.commit_version_;
     cs_row.dml_flag_       = mut_row.dml_flag_;
-    if (mut_row.rowkey_.get_obj_cnt() > 0 && OB_NOT_NULL(mut_row.rowkey_.get_obj_ptr())) {
-      cs_row.heap_pk_ = mut_row.rowkey_.get_obj_ptr()[0].get_int();
+    if (OB_FAIL(mut_row.rowkey_.deep_copy(cs_row.rowkey_, exec_ctx.rowkey_allocator_))) {
+      LOG_WARN("failed to retain change stream row key", K(ret), K(cs_row.tablet_id_));
+      break;
+    }
+    if (cs_row.rowkey_.get_obj_cnt() > 0 && cs_row.rowkey_.get_obj_ptr()[0].is_integer_type()) {
+      cs_row.heap_pk_ = cs_row.rowkey_.get_obj_ptr()[0].get_int();
     }
     cs_row.new_row_        = mut_row.new_row_;
     cs_row.old_row_        = mut_row.old_row_;
     cs_row.seq_no_         = mut_row.seq_no_;
     cs_row.column_cnt_     = mut_row.get_column_cnt();
-    int64_t slice_id = (cs_row.heap_pk_ % slice_count + slice_count) % slice_count;
+    const int64_t slice_id = cs_row.rowkey_.hash() % slice_count;
     if (OB_FAIL(exec_ctx.sub_tasks_.at(slice_id).add_row(cs_row))) {
       LOG_WARN("parse_redo_record: add_row failed", K(ret));
       break;
@@ -405,6 +450,7 @@ void ObCSDispatcher::run1()
     if (dispatcher_epoch_ != ATOMIC_LOAD(&epoch_)) {
       FLOG_INFO("ObCSDispatcher: batch failure detected, entering recovery",
                K(dispatcher_epoch_), K(ATOMIC_LOAD(&epoch_)));
+      discard_preparations_();
       // Wait for all in-flight batches to finish their abort/cleanup.
       while (ATOMIC_LOAD(&active_batch_count_) > 0) {
         if (has_set_stop()) { break; }
@@ -443,6 +489,30 @@ void ObCSDispatcher::run1()
       continue;
     }
 
+    // Workers consume batches in ring order. Evaluation may finish out of order.
+    if (!preparations_.empty() && ATOMIC_LOAD(&preparations_.at(0)->ready_)) {
+      BatchPreparation *job = preparations_.at(0);
+      job->wait();
+      ObCSExecCtx *ctx = job->ctx_;
+      ret = job->status_;
+      preparations_.remove(0);
+      OB_DELETE(BatchPreparation, "CSPrepare", job);
+      if (OB_FAIL(ret)) {
+        LOG_WARN("change stream preparation failed", KR(ret), K(ctx->batch_sn_));
+        OB_DELETE(ObCSExecCtx, "CSExecCtx", ctx);
+        inc_epoch();
+      } else if (OB_FAIL(dispatch_prepared_(ctx))) {
+        inc_epoch();
+      }
+      continue;
+    }
+    if (!preparations_.empty()
+        && (dispatch_sn_ >= tx_ring_.end_sn()
+            || preparations_.count() >= config::ai_column_worker_thread_count())) {
+      ob_usleep(1000);
+      continue;
+    }
+
     // ② Normal dispatch.
     if (dispatch_sn_ >= tx_ring_.end_sn()) {
       // Idle: wait for Fetcher to push new data (or 10s timeout as fallback).
@@ -459,6 +529,7 @@ void ObCSDispatcher::run1()
       usleep(100 * 1000);  // Deliberate backoff on error.
     }
   }
+  discard_preparations_();
 }
 
 int ObCSDispatcher::do_dispatch_()
@@ -477,7 +548,6 @@ int ObCSDispatcher::do_dispatch_()
   ObChangeStreamMgr *mgr = ::oceanbase::share::server_service<::oceanbase::share::ObChangeStreamMgr>();
   int64_t executor_count = mgr->get_worker().get_executor_count();
   ObCSExecCtx *exec_ctx = nullptr;
-  bool batch_in_flight = false;  // true once any subtask is pushed to worker
 
   // ── Phase 1: create context, aggregate txs, init plugins ──
   if (executor_count <= 0) {
@@ -487,6 +557,7 @@ int ObCSDispatcher::do_dispatch_()
   } else {
     exec_ctx->create_time_ = ObTimeUtil::current_time();
     exec_ctx->batch_sn_ = dispatch_sn_;
+    exec_ctx->switchover_epoch_ = server_switchover_epoch();
     exec_ctx->epoch_ = dispatcher_epoch_;  // Use dispatcher's local epoch, not the global atomic.
     // Rationale: if a worker just inc_epoch() due to a prior batch failure,
     // ATOMIC_LOAD(&epoch_) would give the new epoch, making workers unable
@@ -556,12 +627,36 @@ int ObCSDispatcher::do_dispatch_()
     return OB_SUCCESS;
   }
 
-  LOG_INFO("CSDispatcher: batch",
-           K(exec_ctx->batch_sn_), K(exec_ctx->tx_list_.count()),
-           K(exec_ctx->row_count_), K(exec_ctx->max_commit_scn_),
-           K(exec_ctx->schema_version_), K(executor_count));
+  BatchPreparation *job = nullptr;
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(exec_ctx->init_plugins())) {
+  } else if (OB_ISNULL(job = OB_NEW(BatchPreparation, ObMemAttr("CSPrepare"), exec_ctx))) {
+    ret = OB_ALLOCATE_MEMORY_FAILED;
+  } else {
+    job->set_run_wrapper(server_runtime());
+    if (OB_FAIL(job->init())) {
+    } else if (OB_FAIL(preparations_.push_back(job))) {
+    } else if (OB_FAIL(job->start())) {
+      preparations_.pop_back();
+    }
+  }
+  if (OB_FAIL(ret)) {
+    if (job != nullptr) {
+      OB_DELETE(BatchPreparation, "CSPrepare", job);
+    }
+    if (exec_ctx != nullptr) {
+      dispatch_sn_ = exec_ctx->batch_sn_;
+      OB_DELETE(ObCSExecCtx, "CSExecCtx", exec_ctx);
+    }
+  }
+  return ret;
+}
 
-  ObMultiVersionSchemaService *schema_service = nullptr;
+int ObCSDispatcher::dispatch_prepared_(ObCSExecCtx *exec_ctx)
+{
+  int ret = OB_SUCCESS;
+  bool batch_in_flight = false;
+  ObChangeStreamMgr *mgr = server_service<ObChangeStreamMgr>();
   bool trans_started = false;
   // Bump worker timeout to 5 minutes so that ObInnerSQLConnection propagates
   // the same value to session's ob_query_timeout / ob_trx_timeout when the
@@ -569,10 +664,8 @@ int ObCSDispatcher::do_dispatch_()
   static const int64_t CS_DISPATCH_TRANS_TIMEOUT_US = 5L * 60L * 1000L * 1000L;
   const int64_t saved_worker_timeout_ts = THIS_WORKER.get_timeout_ts();
   THIS_WORKER.set_timeout_ts(ObTimeUtil::current_time() + CS_DISPATCH_TRANS_TIMEOUT_US);
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(exec_ctx->init_plugins())) {
-  } else if (OB_ISNULL(schema_service = ::oceanbase::share::server_service<::oceanbase::share::schema::ObSchemaRuntimeService>()->get_schema_service())) {
-    ret = OB_ERR_UNEXPECTED;
+  if (!server_is_write_enabled() || exec_ctx->switchover_epoch_ != server_switchover_epoch()) {
+    ret = OB_NOT_MASTER;
   } else if (OB_FAIL(exec_ctx->trans_.start(GCTX.sql_proxy_))) {
   } else {
     trans_started = true;
@@ -633,7 +726,6 @@ int ObCSDispatcher::do_dispatch_()
 
   // ── Error cleanup (Phase 1 errors, or Phase 2 with zero pushed) ──
   if (OB_FAIL(ret) && !batch_in_flight && OB_NOT_NULL(exec_ctx)) {
-    dispatch_sn_ = exec_ctx->batch_sn_;
     if (trans_started) {
       (void)exec_ctx->trans_.end(false);
     }
@@ -652,11 +744,13 @@ void ObCSExecCtx::reset()
   row_count_ = 0;
   max_commit_scn_ = 0;
   schema_version_ = 0;
+  switchover_epoch_ = 0;
   epoch_ = 0;
   batch_sn_ = 0;
   tx_list_.reset();
   sub_tasks_.reset();
   destroy_plugins();
+  rowkey_allocator_.reset();
   MEMSET(plugins_, 0, sizeof(plugins_));
   plugin_cnt_ = 0;
   process_cnt_ =0;

@@ -447,6 +447,7 @@ int ObResolver::resolve(const peg::Node &statement, ObStmt *&stmt)
         params_.resolver_scope_stmt_type_ = T_SHOW_STATUS;
         ret = stmt_resolver_func<ObShowResolver>(params_, statement, stmt);
         break;
+      case peg::NodeKind::ShowAiColumns:
       case peg::NodeKind::ShowColumns:
         params_.resolver_scope_stmt_type_ = T_SHOW_COLUMNS;
         ret = stmt_resolver_func<ObShowResolver>(params_, statement, stmt);

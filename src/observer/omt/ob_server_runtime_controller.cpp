@@ -1331,7 +1331,6 @@ int ObServer::obs_init_modules()
   }
   if (OB_SUCC(ret) && OB_FAIL(rootserver::ObDDLServiceLauncher::server_module_init(mods_ddl_service_launcher_))) { SERVER_LOG(WARN, "mods_ddl_service_launcher_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(rootserver::ObDDLScheduler::server_module_init(mods_ddl_scheduler_))) { SERVER_LOG(WARN, "mods_ddl_scheduler_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(ObAiService::server_module_init(mods_ai_service_))) { SERVER_LOG(WARN, "mods_ai_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(ObChangeStreamMgr::server_module_init(
       mods_change_stream_mgr_,
       *mods_log_service_->get_wal_env(),
@@ -1386,7 +1385,6 @@ int ObServer::obs_start_modules()
   if (OB_SUCC(ret) && OB_FAIL(ObOptStatMonitorManager::server_module_start(mods_opt_stat_monitor_manager_))) { SERVER_LOG(WARN, "mods_opt_stat_monitor_manager_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_rb_mem_mgr_))) { SERVER_LOG(WARN, "mods_rb_mem_mgr_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_plugin_vector_index_service_))) { SERVER_LOG(WARN, "mods_plugin_vector_index_service_ fail", KR(ret)); }
-  if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_ai_service_))) { SERVER_LOG(WARN, "mods_ai_service_ fail", KR(ret)); }
   if (OB_SUCC(ret) && OB_FAIL(server_module_start_default(mods_change_stream_mgr_))) { SERVER_LOG(WARN, "mods_change_stream_mgr_ fail", KR(ret)); }
   return ret;
 }
@@ -1395,7 +1393,6 @@ void ObServer::obs_stop_modules()
 {
   server_module_stop_default(mods_shared_macro_block_mgr_);
   server_module_stop_default(mods_change_stream_mgr_);
-  server_module_stop_default(mods_ai_service_);
   rootserver::ObDDLScheduler::server_module_stop(mods_ddl_scheduler_);
   server_module_stop_default(mods_plugin_vector_index_service_);
   server_module_stop_default(mods_rb_mem_mgr_);
@@ -1436,7 +1433,6 @@ void ObServer::obs_wait_modules()
 {
   server_module_wait_default(mods_shared_macro_block_mgr_);
   server_module_wait_default(mods_change_stream_mgr_);
-  server_module_wait_default(mods_ai_service_);
   rootserver::ObDDLScheduler::server_module_wait(mods_ddl_scheduler_);
   server_module_wait_default(mods_plugin_vector_index_service_);
   server_module_wait_default(mods_rb_mem_mgr_);
@@ -1479,7 +1475,7 @@ void ObServer::obs_destroy_modules()
 {
   server_module_destroy_default(mods_shared_macro_block_mgr_);
   server_module_destroy_default(mods_change_stream_mgr_);
-  server_module_destroy_default(mods_ai_service_);
+  common::ob_delete(mods_ai_service_);
   server_module_destroy_default(mods_ddl_scheduler_);
   server_module_destroy_default(mods_ddl_service_launcher_);
   server_module_destroy_default(mods_plugin_vector_index_service_);

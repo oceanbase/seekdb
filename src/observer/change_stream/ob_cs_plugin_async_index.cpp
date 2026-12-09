@@ -132,6 +132,9 @@ int ObCSAsyncIndexProcessor::process(common::ObIArray<ObCSRow> &rows)
     // Step 1 — iterate rows, look up vec_infos, build events, group by (tablet_id, index_id_table_id)
     for (int64_t i = 0; OB_SUCC(ret) && i < rows.count(); ++i) {
       const ObCSRow &row = rows.at(i);
+      if (row.is_ai_definition_change_ || row.is_ai_scan_progress_) {
+        continue;
+      }
       uint64_t data_table_id = common::OB_INVALID_ID;
       bool need_process  = false;
       if (OB_FAIL(resolve_table_id_from_tablet_id_(row.tablet_id_, data_table_id))) {
@@ -1213,7 +1216,7 @@ int ObCSPluginAsyncIndex::process(common::ObIArray<ObCSRow> &rows, ObCSExecCtx &
 // commit(): do nothing for now
 // ---------------------------------------------------------------------------
 
-int ObCSPluginAsyncIndex::commit()
+int ObCSPluginAsyncIndex::commit(common::ObMySQLTransaction & /*batch_trans*/)
 {
   int ret = common::OB_SUCCESS;
   if (!is_inited_) {

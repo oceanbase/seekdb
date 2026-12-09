@@ -15,6 +15,7 @@
  */
 
 #define USING_LOG_PREFIX SQL_RESV
+#include "share/schema/ob_schema_utils.h"
 #include "sql/resolver/cmd/ob_show_resolver.h"
 #include <inttypes.h>
 #include "sql/resolver/ob_resolver_utils.h"
@@ -336,6 +337,7 @@ int ObShowResolver::resolve(const peg::Node &statement)
       }
       break;
     }
+    case peg::NodeKind::ShowAiColumns:
     case peg::NodeKind::ShowColumns:
     case peg::NodeKind::ShowIndexes:
     case peg::NodeKind::ShowCreateTable:
@@ -346,7 +348,17 @@ int ObShowResolver::resolve(const peg::Node &statement)
       OZ(resolve_show_from_table(peg::show_object(statement),
           peg::show_has_database(statement) ? &peg::show_database(statement) : nullptr,
           statement.kind(), database, database_id, table, table_id, is_view));
-      if (statement.kind() == peg::NodeKind::ShowColumns) {
+      if (statement.kind() == peg::NodeKind::ShowAiColumns) {
+        show_resv_ctx.stmt_type_ = stmt::T_SHOW_AI_COLUMNS;
+        if (OB_SUCC(ret) && is_view) {
+          ret = OB_NOT_SUPPORTED;
+          LOG_USER_ERROR(OB_NOT_SUPPORTED, "SHOW AI COLUMNS from a view is");
+        } else if (OB_SUCC(ret)) {
+          GEN_SQL_STEP_1(ObShowSqlSet::SHOW_AI_COLUMNS);
+          GEN_SQL_STEP_2(ObShowSqlSet::SHOW_AI_COLUMNS, OB_SYS_DATABASE_NAME,
+                         OB_ALL_AI_COLUMN_TNAME, ObSchemaUtils::get_extract_schema_id(table_id));
+        }
+      } else if (statement.kind() == peg::NodeKind::ShowColumns) {
         show_resv_ctx.stmt_type_ = stmt::T_SHOW_COLUMNS;
         if (peg::show_full(statement) && peg::show_extended(statement)) {
           GEN_SQL_STEP_1(ObShowSqlSet::SHOW_EXTENDED_FULL_COLUMNS);
@@ -1123,6 +1135,14 @@ DEFINE_SHOW_CLAUSE_SET(SHOW_COLUMNS,
                         R"(SELECT "FIELD" AS "FIELD", "TYPE" AS "TYPE", "NULL" AS "NULL", "KEY" AS "KEY", "DEFAULT" AS "DEFAULT", "EXTRA" AS "EXTRA" )"
                         R"(FROM %s.%s  WHERE TABLE_ID = %" PRId64 " AND IS_HIDDEN = 0)",
                        "Field");
+DEFINE_SHOW_CLAUSE_SET(SHOW_AI_COLUMNS,
+                       NULL,
+                       "SELECT column_name AS `Column`, expr_text AS `Expression`, "
+                       "spec_version AS `Spec_Version`, "
+                       "max_retries AS `Max_Retries` "
+                       "FROM %s.%s WHERE table_id = %lu ORDER BY column_id",
+                       NULL,
+                       "Column");
 DEFINE_SHOW_CLAUSE_SET(SHOW_FULL_COLUMNS,
                        NULL,
                        "SELECT field AS `Field`, type AS `Type`, collation AS `Collation`, `NULL` AS `Null`, `KEY` AS `Key`, `DEFAULT` AS `Default`, extra AS `Extra`, `PRIVILEGES` AS `Privileges`, `COMMENT` AS `Comment` \

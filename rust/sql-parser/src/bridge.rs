@@ -466,6 +466,7 @@ pub(crate) mod ffi {
         ColumnModify,
         ColumnChange,
         ColumnRename,
+        AiColumnRetry,
         ColumnAlter,
         ColumnFirst,
         ColumnBefore,
@@ -512,6 +513,7 @@ pub(crate) mod ffi {
         SetDefault,
         ColumnComment,
         GeneratedColumn,
+        AiColumnDefinition,
         Always,
         VirtualColumn,
         StoredColumn,
@@ -541,6 +543,7 @@ pub(crate) mod ffi {
         ShowRecyclebin,
         CheckTable,
         ShowColumns,
+        ShowAiColumns,
         ShowVariables,
         ShowStatus,
         ShowParameters,
@@ -2260,6 +2263,9 @@ pub(crate) mod ffi {
         fn table_like_temporary(node: &Node) -> bool;
         fn table_like_if_not_exists(node: &Node) -> bool;
         unsafe fn column_definition<'a>(node: &'a Node) -> ColumnDefinition<'a>;
+        fn ai_column_parts(node: &Node) -> &[Node];
+        fn ai_retry_column(node: &Node) -> &Node;
+        fn ai_retry_predicate(node: &Node) -> &Node;
         fn column_generation_expression(node: &Node) -> &Node;
         fn column_position_name(node: &Node) -> &Node;
         fn column_attribute_expression(attribute: &Node) -> &Node;
@@ -2915,7 +2921,7 @@ use crate::ddl::{
     alter_partition_names, alter_table_actions, alter_table_relation, alter_table_renamed_relation,
     check_constraint_enforced, check_constraint_expression, check_constraint_has_name,
     check_constraint_name, column_attribute_expression, column_attribute_text, column_definition,
-    column_generation_expression, column_position_name, column_skip_index, column_srid,
+    ai_column_parts, ai_retry_column, ai_retry_predicate, column_generation_expression, column_position_name, column_skip_index, column_srid,
     database_if_not_exists,
     database_name, database_has_name, database_options, drop_if_exists, drop_index_name, drop_index_relation,
     drop_relations, drop_temporary, foreign_key_definition,

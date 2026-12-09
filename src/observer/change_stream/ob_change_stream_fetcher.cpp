@@ -553,7 +553,7 @@ void ObCSFetcher::publish_schema_error_(const int error_code)
 
 // Check exactly schema_version.  A guard for another version is never accepted
 // as proof for refresh/min_dep decisions.
-int ObCSFetcher::check_has_async_index_tables_(
+int ObCSFetcher::check_has_change_stream_tables_(
     const int64_t schema_version,
     bool &has_async)
 {
@@ -606,6 +606,20 @@ int ObCSFetcher::check_has_async_index_tables_(
                 has_async = true;
               }
             }
+          }
+        }
+      }
+      if (OB_SUCC(ret) && !has_async) {
+        common::ObArray<const schema::ObTableSchema *> tables;
+        if (OB_FAIL(guard.get_table_schemas_in_runtime(tables))) {
+          LOG_WARN("CSFetcher: failed to check AI column schemas", KR(ret), K(schema_version));
+        }
+        for (int64_t i = 0; OB_SUCC(ret) && !has_async && i < tables.count(); ++i) {
+          const schema::ObTableSchema *table = tables.at(i);
+          if (OB_ISNULL(table)) {
+            ret = OB_ERR_UNEXPECTED;
+          } else {
+            has_async = table->get_ai_column_schema_count() > 0;
           }
         }
       }
@@ -687,8 +701,8 @@ int ObCSFetcher::refresh_async_schema_state_(bool &iter_ready)
     // Already prepared exactly this runtime schema version.
   } else {
     bool has_async = false;
-    if (OB_FAIL(check_has_async_index_tables_(runtime_schema_version, has_async))) {
-      LOG_WARN("CSFetcher: fail to check async indexes for exact schema",
+    if (OB_FAIL(check_has_change_stream_tables_(runtime_schema_version, has_async))) {
+      LOG_WARN("CSFetcher: fail to check change stream tables for exact schema",
                KR(ret), K(runtime_schema_version));
       publish_schema_error_(ret);
     } else if (!has_async) {
@@ -701,7 +715,7 @@ int ObCSFetcher::refresh_async_schema_state_(bool &iter_ready)
       current_schema_version_ = runtime_schema_version;
       pending_ready_schema_version_ = runtime_schema_version;
       iter_ready = false;
-      LOG_INFO("CSFetcher: activating async-index consumption",
+      LOG_INFO("CSFetcher: activating change stream consumption",
                K(runtime_schema_version), K(current_schema_version_));
     } else if (iter_ready) {
       // Schema changed while remaining ACTIVE (for example partial deletion).
@@ -789,10 +803,12 @@ int ObCSFetcher::release_committed_tx(int64_t tx_id)
 // extract_ddl_schema_version_: scan DDL tx redo for __all_ddl_operation rows,
 // extract schema_version from the rowkey (single int64 column).
 // ---------------------------------------------------------------------------
-int ObCSFetcher::extract_ddl_schema_version_(ObCSTxInfo *tx, int64_t &schema_version)
+int ObCSFetcher::extract_ddl_schema_version_(ObCSTxInfo *tx, int64_t &schema_version,
+                                           bool &has_ai_definition_change)
 {
   int ret = common::OB_SUCCESS;
   schema_version = 0;
+  has_ai_definition_change = false;
   if (OB_ISNULL(tx)) {
     ret = OB_INVALID_ARGUMENT;
     return ret;
@@ -811,6 +827,9 @@ int ObCSFetcher::extract_ddl_schema_version_(ObCSTxInfo *tx, int64_t &schema_ver
         break;
       }
       const int64_t row_payload_start = pos;
+      if (row_header.tablet_id_.id() == OB_ALL_AI_COLUMN_HISTORY_TID) {
+        has_ai_definition_change = true;
+      }
       if (row_header.tablet_id_.id() == OB_ALL_DDL_OPERATION_TID) {
         memtable::ObMemtableMutatorRow mut_row;
         if (OB_FAIL(mut_row.deserialize(buf, buf_len, pos))) {
@@ -830,7 +849,7 @@ int ObCSFetcher::extract_ddl_schema_version_(ObCSTxInfo *tx, int64_t &schema_ver
           break;
         }
         pos = row_payload_start + static_cast<int64_t>(entry_len);
-        if (OB_UNLIKELY(pos < 0 || pos > buf_len)) {
+        if (OB_UNLIKELY(entry_len <= 0 || pos > buf_len)) {
           ret = common::OB_ERR_UNEXPECTED;
         }
       }
@@ -927,24 +946,31 @@ int ObCSFetcher::handle_commit_log_(
     }
   } else if (OB_NOT_NULL(tx)) {
     tx->commit_version_ = commit_version.get_val_for_gts();
+    bool dispatch = !tx->is_ddl_;
     if (tx->is_ddl_) {
-      // DDL transaction: extract schema_version from __all_ddl_operation redo, then discard.
       int64_t ddl_schema_version = 0;
-      int ddl_ret = extract_ddl_schema_version_(tx, ddl_schema_version);
+      int ddl_ret = extract_ddl_schema_version_(tx, ddl_schema_version, dispatch);
       if (OB_SUCCESS == ddl_ret && ddl_schema_version > 0) {
         current_schema_version_ = ddl_schema_version;
         LOG_INFO("CSFetcher: DDL commit, schema_version advanced",
                  K(tid), K(ddl_schema_version), K(current_schema_version_));
+      } else if (ddl_ret != OB_ENTRY_NOT_EXIST) {
+        ret = ddl_ret;
+        LOG_WARN("CSFetcher: failed to read DDL redo", KR(ret), K(tid));
       } else {
         LOG_DEBUG("CSFetcher: DDL commit, extract schema_version failed, unchanged",
                   KR(ddl_ret), K(tid), K(current_schema_version_));
       }
+    }
+    if (OB_FAIL(ret)) {
+      // Keep the transaction for the commit retry.
+    } else if (!dispatch) {
       tx_info_.erase_refactored(tid);
       tx->destroy();
       OB_DELETE(ObCSTxInfo, "CSTxInfo", tx);
       total_tx_committed_++;
     } else {
-      // DML transaction: assign current schema_version and push to Dispatcher.
+      // Dispatch DML and AI definition changes with their committed schema version.
       // tx_info_ erase is deferred to release_committed_tx() called by Dispatcher
       // after Worker finishes processing the batch.
       tx->schema_version_ = current_schema_version_;
@@ -1030,10 +1056,21 @@ void ObCSFetcher::run1()
 
   bool iter_ready = false;
   bool schema_state_initialized = false;
+  bool recover_ai_scans = true;
 
   // Main state-machine loop.
   while (!has_set_stop()) {
     ret = OB_SUCCESS;
+
+    if (!server_is_write_enabled() || !is_primary_role(server_role())) {
+      if (iter_ready) {
+        unbind_log_();
+        iter_ready = false;
+      }
+      recover_ai_scans = true;
+      ob_usleep(CS_FETCHER_INIT_RETRY_SLEEP_US);
+      continue;
+    }
 
     // Schema publish only wakes this loop.  Fetcher itself scans and publishes
     // the versioned ready/drained proof.
@@ -1055,6 +1092,7 @@ void ObCSFetcher::run1()
     // IDLE branch: wait for a schema publication, with a bounded timeout so
     // the in-memory min_dep_lsn still refreshes at least every five seconds.
     if (IDLE == running_mode_) {
+      recover_ai_scans = true;
       if (IDLE == running_mode_ && !has_set_stop()) {
         ObCSAsyncSchemaState state;
         int64_t runtime_schema_version = 0;
@@ -1092,6 +1130,23 @@ void ObCSFetcher::run1()
         usleep(CS_FETCHER_INIT_FAIL_SLEEP_US);
         continue;
       }
+    }
+
+    if (recover_ai_scans) {
+      // The iterator is positioned before this transaction. Its redo wakes any
+      // incomplete baseline even when the original ADD was reclaimed while idle.
+      ObSqlString wake;
+      int64_t affected = 0;
+      if (OB_FAIL(wake.assign_fmt("UPDATE oceanbase.%s SET scan_fence=current_scn()"
+                                  " WHERE backfilled_spec<spec_version", OB_ALL_AI_COLUMN_TNAME))) {
+      } else if (OB_FAIL(GCTX.sql_proxy_->write(wake.ptr(), affected))) {
+        LOG_WARN("failed to recover unfinished AI baselines", KR(ret));
+      }
+      if (OB_FAIL(ret)) {
+        ob_usleep(CS_FETCHER_INIT_RETRY_SLEEP_US);
+        continue;
+      }
+      recover_ai_scans = false;
     }
 
     if (OB_FAIL(next_log_())) {

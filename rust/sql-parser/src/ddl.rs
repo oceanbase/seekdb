@@ -249,6 +249,7 @@ pub(crate) struct Column {
 pub(crate) struct ColumnTail {
     pub attributes: Vec<Node>,
     pub generation: Option<GeneratedColumn>,
+    pub ai_definition: Option<Node>,
     pub position: Option<Node>,
     pub collation: Option<Node>,
 }
@@ -283,6 +284,7 @@ impl Column {
                 children.push(Node::new(Kind::Always, vec![]));
             }
         }
+        children.extend(self.tail.ai_definition);
         children.extend(self.tail.position);
         Node::new(Kind::ColumnDefinition, children)
     }
@@ -326,6 +328,11 @@ pub(crate) fn column_definition(node: &Node) -> ColumnDefinition<'_> {
         },
     }
 }
+pub(crate) fn ai_column_parts(node: &Node) -> &[Node] {
+    list(node, Kind::AiColumnDefinition)
+}
+pub(crate) fn ai_retry_column(node: &Node) -> &Node { &node.children[0] }
+pub(crate) fn ai_retry_predicate(node: &Node) -> &Node { &node.children[1] }
 pub(crate) fn column_generation_expression(node: &Node) -> &Node {
     &child(node, Kind::GeneratedColumn).unwrap().children[0]
 }
