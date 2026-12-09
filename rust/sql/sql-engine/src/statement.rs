@@ -32,6 +32,15 @@ pub struct StatementDeadline {
     pub timestamp: i64,
 }
 
+impl StatementDeadline {
+    pub fn capped_at(self, instant: Instant) -> Self {
+        let instant = self.instant.min(instant);
+        let reduction = i64::try_from(self.instant.duration_since(instant).as_micros())
+            .unwrap_or(i64::MAX);
+        Self { instant, timestamp: self.timestamp.saturating_sub(reduction) }
+    }
+}
+
 impl StatementTime {
     pub fn capture() -> Self {
         let received = Instant::now();

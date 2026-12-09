@@ -387,7 +387,7 @@ impl NativeConnection {
         }
         let host = SessionStatementHost {
             session: &self.session, transaction_timeout: self.variables.transaction_timeout(),
-            deadline: pending.deadline, closed: self.closed.as_deref(),
+            deadline: pending.deadline.capped_at(expires), closed: self.closed.as_deref(),
         };
         let warnings = RefCell::new(Diagnostics::default());
         let warn = |warning: scalar::Warning<'_>| warnings.borrow_mut().warning(warning);
@@ -418,9 +418,7 @@ impl NativeConnection {
                 self.pending_write = Some(pending);
                 StatementReply::RetryWrite
             }
-            Err(ExecutionError::Engine(QUERY_TIMEOUT))
-                if pending.lock_wait_deadline.is_some_and(|deadline| Instant::now() >= deadline) =>
-            {
+            Err(ExecutionError::Engine(QUERY_TIMEOUT)) if pending.lock_wait_deadline.is_some() => {
                 execution_error(ExecutionError::Engine(LOCK_WAIT_TIMEOUT)).into()
             }
             Err(error) => {
