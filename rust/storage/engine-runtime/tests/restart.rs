@@ -239,3 +239,71 @@ fn catalog_revision_fences_old_writers_after_replay() {
         instance.checkpoint().unwrap();
     }
 }
+
+#[test]
+fn backfill_hides_the_new_index_and_reserves_writers_until_publication() {
+    use std::sync::mpsc;
+    use std::thread;
+    use transaction::Error as TxError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let tablet = instance.create_table("events", b"schema").unwrap();
+    insert(&instance, tablet, b"k", b"v", true);
+    let pinned = instance.engine().snapshot(None).unwrap();
+    let old = instance.find_table(&pinned, "events").unwrap().unwrap();
+    let (started, in_backfill) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    thread::scope(|scope| {
+        let build = scope.spawn(|| {
+            instance.create_index("events", old.revision, b"idx", 16, move |key, value| {
+                started.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert_eq!(value, b"v");
+                Ok(Some(key.to_vec()))
+            })
+        });
+        in_backfill.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let now = instance.engine().snapshot(None).unwrap();
+        assert!(instance
+            .find_table(&now, "events")
+            .unwrap()
+            .unwrap()
+            .indexes
+            .is_empty());
+        let current = instance.tablets().pin_read(tablet, &now).unwrap();
+        assert!(current.get_many(&[b"k"]).unwrap()[0].is_some());
+        let engine = instance.engine();
+        let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&writer).unwrap();
+        let attempt = engine.write_statement_batch(
+            &writer,
+            &statement,
+            old.write_target(),
+            &[Mutation::put(b"concurrent", b"not admitted")],
+        );
+        engine.end_statement(&writer, &statement, true).unwrap();
+        engine.abort(&writer).unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(attempt, Err(TxError::Conflict));
+        build.join().unwrap().unwrap();
+    });
+    assert!(instance
+        .find_table(&pinned, "events")
+        .unwrap()
+        .unwrap()
+        .indexes
+        .is_empty());
+    let snapshot = instance.engine().snapshot(None).unwrap();
+    let current = instance.find_table(&snapshot, "events").unwrap().unwrap();
+    let index = &current.indexes[0];
+    let read = instance
+        .tablets()
+        .pin_read(index.tablet, &snapshot)
+        .unwrap();
+    assert_eq!(
+        &*read.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value,
+        b"k"
+    );
+}

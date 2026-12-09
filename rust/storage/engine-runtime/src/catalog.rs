@@ -12,27 +12,44 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, ops::Bound::Unbounded};
 
 use tablet_storage::TabletStore;
 use transaction::{
-    CommitProgress, EffectKind, Isolation, Mutation, Snapshot, StorageEffect, TabletId,
+    CommitProgress, EffectKind, Isolation, Mutation, ScanRange, Snapshot, StorageEffect, TabletId,
+    Transaction,
 };
 
 use crate::{Error, Instance};
 
 pub(crate) const TABLET: TabletId = TabletId(1);
-const TABLE_FORMAT: &[u8; 4] = b"STBL";
+const TABLE_FORMAT: &[u8; 4] = b"STB2";
 
 pub struct Table {
     pub tablet: TabletId,
     pub revision: NonZeroU64,
     pub definition: Vec<u8>,
+    pub indexes: Vec<Index>,
 }
+
+#[derive(Clone)]
+pub struct Index {
+    pub tablet: TabletId,
+    pub column: u64,
+    pub name: Vec<u8>,
+}
+
+type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error> + 'a;
 
 enum Change<'a> {
     Create(&'a [u8]),
     Drop,
+    AddIndex {
+        expected: NonZeroU64,
+        name: &'a [u8],
+        column: u64,
+        key: &'a mut IndexKey<'a>,
+    },
     Revise {
         expected: NonZeroU64,
         definition: &'a [u8],
@@ -45,6 +62,13 @@ impl Table {
         value.extend_from_slice(TABLE_FORMAT);
         value.extend_from_slice(&self.tablet.0.to_le_bytes());
         value.extend_from_slice(&self.revision.get().to_le_bytes());
+        value.extend_from_slice(&(self.indexes.len() as u32).to_le_bytes());
+        for index in &self.indexes {
+            value.extend_from_slice(&index.tablet.0.to_le_bytes());
+            value.extend_from_slice(&index.column.to_le_bytes());
+            value.extend_from_slice(&(index.name.len() as u32).to_le_bytes());
+            value.extend_from_slice(&index.name);
+        }
         value.extend_from_slice(&self.definition);
         value
     }
@@ -56,12 +80,29 @@ impl Table {
         let (id, rest) = value
             .split_first_chunk::<8>()
             .ok_or(Error::InvalidCatalog)?;
-        let (revision, definition) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+        let (revision, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+        let (count, mut rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+        let mut indexes = Vec::new();
+        for _ in 0..u32::from_le_bytes(*count) {
+            let (tablet, tail) = rest.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
+            let (column, tail) = tail.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+            let (len, tail) = tail.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+            let (name, tail) = tail
+                .split_at_checked(u32::from_le_bytes(*len) as usize)
+                .ok_or(Error::InvalidCatalog)?;
+            indexes.push(Index {
+                tablet: decode_tablet(tablet)?,
+                column: u64::from_le_bytes(*column),
+                name: name.to_vec(),
+            });
+            rest = tail;
+        }
         Ok(Self {
             tablet: decode_tablet(id)?,
             revision: NonZeroU64::new(u64::from_le_bytes(*revision))
                 .ok_or(Error::InvalidCatalog)?,
-            definition: definition.to_vec(),
+            definition: rest.to_vec(),
+            indexes,
         })
     }
 
@@ -115,6 +156,98 @@ impl Instance {
         .map(|_| ())
     }
 
+    /// Build and publish an index while the table's write admission is reserved.
+    /// Readers retain their catalog view. New writes use the new catalog revision.
+    pub fn create_index(
+        &self,
+        table: &str,
+        expected: NonZeroU64,
+        name: &[u8],
+        column: u64,
+        mut key: impl FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error>,
+    ) -> Result<(), Error> {
+        if name.is_empty() || name.len() > u32::MAX as usize {
+            return Err(Error::InvalidCatalog);
+        }
+        self.change_table(
+            table,
+            Change::AddIndex {
+                expected,
+                name,
+                column,
+                key: &mut key,
+            },
+        )
+        .map(|_| ())
+    }
+
+    fn stage_create_tablet(&self, tx: &Transaction) -> Result<TabletId, Error> {
+        let tablet = TabletId(
+            tx.id()
+                .0
+                .checked_add(TABLET.0)
+                .ok_or(Error::InvalidCatalog)?,
+        );
+        let id = tablet.0.to_le_bytes();
+        self.engine
+            .stage_storage_effect(
+                tx,
+                StorageEffect {
+                    kind: EffectKind::CreateNativeTablets,
+                    payload: &id,
+                },
+            )
+            .map_err(Error::Transaction)?;
+        Ok(tablet)
+    }
+
+    fn backfill_index(
+        &self,
+        tx: &Transaction,
+        table: TabletId,
+        index: TabletId,
+        mut project: impl FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error>,
+    ) -> Result<(), Error> {
+        // The schema effect has excluded writers. Capture the source after
+        // acquiring it so commits that won admission are included.
+        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        let source = self
+            .tablets
+            .pin_read(table, &snapshot)
+            .map_err(Error::Tablet)?;
+        let rows = source
+            .scan(ScanRange {
+                lower: Unbounded,
+                upper: Unbounded,
+                reverse: false,
+                limit: usize::MAX,
+            })
+            .map_err(Error::Tablet)?;
+        let statement = self
+            .engine
+            .begin_statement(tx)
+            .map_err(Error::Transaction)?;
+        let result: Result<(), Error> = (|| {
+            for row in rows {
+                let (primary, row) = row.map_err(Error::Tablet)?;
+                if let Some(key) = project(&primary, &row.value)? {
+                    self.engine
+                        .write_statement_batch(
+                            tx,
+                            &statement,
+                            index,
+                            &[Mutation::put(&key, &primary)],
+                        )
+                        .map_err(Error::Transaction)?;
+                }
+            }
+            Ok(())
+        })();
+        let end = self.engine.end_statement(tx, &statement, result.is_err());
+        result?;
+        end.map_err(Error::Transaction)
+    }
+
     fn change_table(&self, name: &str, change: Change<'_>) -> Result<TabletId, Error> {
         if name.is_empty() {
             return Err(Error::InvalidCatalog);
@@ -130,36 +263,27 @@ impl Instance {
             let key = name.as_bytes();
             let (next, tablet) = match (change, table.as_ref()) {
                 (Change::Create(_), Some(_)) => return Err(Error::TableExists),
-                (Change::Drop | Change::Revise { .. }, None) => return Err(Error::TableNotFound),
+                (Change::Drop | Change::Revise { .. } | Change::AddIndex { .. }, None) => {
+                    return Err(Error::TableNotFound)
+                }
                 (Change::Create(definition), None) => {
-                    let tablet = TabletId(
-                        tx.id()
-                            .0
-                            .checked_add(TABLET.0)
-                            .ok_or(Error::InvalidCatalog)?,
-                    );
-                    let id = tablet.0.to_le_bytes();
-                    self.engine
-                        .stage_storage_effect(
-                            &tx,
-                            StorageEffect {
-                                kind: EffectKind::CreateNativeTablets,
-                                payload: &id,
-                            },
-                        )
-                        .map_err(Error::Transaction)?;
+                    let tablet = self.stage_create_tablet(&tx)?;
                     (
                         Some(Table {
                             tablet,
                             revision: NonZeroU64::MIN,
                             definition: definition.to_vec(),
+                            indexes: Vec::new(),
                         }),
                         tablet,
                     )
                 }
                 (Change::Drop, Some(table)) => {
+                    let tablets: Vec<_> = std::iter::once(table.tablet)
+                        .chain(table.indexes.iter().map(|index| index.tablet))
+                        .collect();
                     self.engine
-                        .stage_tablet_removal(&tx, &[table.tablet])
+                        .stage_tablet_removal(&tx, &tablets)
                         .map_err(Error::Transaction)?;
                     (None, table.tablet)
                 }
@@ -182,6 +306,48 @@ impl Instance {
                             tablet: table.tablet,
                             revision,
                             definition: definition.to_vec(),
+                            indexes: table.indexes.clone(),
+                        }),
+                        table.tablet,
+                    )
+                }
+                (
+                    Change::AddIndex {
+                        expected,
+                        name,
+                        column,
+                        key,
+                    },
+                    Some(table),
+                ) => {
+                    if table.revision != expected {
+                        return Err(Error::Transaction(transaction::Error::StaleSchema));
+                    }
+                    if table
+                        .indexes
+                        .iter()
+                        .any(|index| index.name.eq_ignore_ascii_case(name))
+                    {
+                        return Err(Error::IndexExists);
+                    }
+                    let revision = table.revision.checked_add(1).ok_or(Error::InvalidCatalog)?;
+                    self.engine
+                        .stage_write_schema(&tx, &[table.tablet], revision)
+                        .map_err(Error::Transaction)?;
+                    let index = self.stage_create_tablet(&tx)?;
+                    self.backfill_index(&tx, table.tablet, index, key)?;
+                    let mut indexes = table.indexes.clone();
+                    indexes.push(Index {
+                        tablet: index,
+                        column,
+                        name: name.to_vec(),
+                    });
+                    (
+                        Some(Table {
+                            tablet: table.tablet,
+                            revision,
+                            definition: table.definition.clone(),
+                            indexes,
                         }),
                         table.tablet,
                     )
@@ -268,7 +434,10 @@ pub(crate) fn install<T: AsRef<[u8]>>(
                 .map_err(Error::Tablet)?,
             // The transaction engine publishes retirement at the commit version.
             EffectKind::DropTablets => {
-                decode_tablet(effect.payload.as_ref())?;
+                let ids = effect.removed_tablets().ok_or(Error::InvalidCatalog)?;
+                if ids.into_iter().any(|id| id.0 <= TABLET.0) {
+                    return Err(Error::InvalidCatalog);
+                }
             }
             EffectKind::WriteSchema => {}
             _ => return Err(Error::InvalidCatalog),
@@ -328,6 +497,7 @@ mod tests {
                         tablet,
                         revision: NonZeroU64::MIN,
                         definition: vec![],
+                        indexes: vec![],
                     }
                     .encode(),
                 )],

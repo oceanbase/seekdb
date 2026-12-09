@@ -79,6 +79,9 @@ impl QueryError {
         let (code, state, message) = match self {
             Self::Syntax => (1064, b"42000", "Invalid SQL"),
             Self::Unsupported => (1235, b"42000", "SQL statement is not supported"),
+            Self::Storage(error) if matches!(*error, engine_runtime::Error::IndexExists) => {
+                (1061, b"42000", "Duplicate key name")
+            }
             Self::Storage(error) if matches!(*error, engine_runtime::Error::TableExists) => {
                 (1050, b"42S01", "Table already exists")
             }
@@ -316,6 +319,38 @@ impl<'a> Session<'a> {
                 match self.instance.create_table(name, source) {
                     Ok(_) => Ok(()),
                     Err(engine_runtime::Error::TableExists) if table.if_not_exists => Ok(()),
+                    Err(error) => Err(QueryError::storage(error)),
+                }
+            }
+            DdlStatement::CreateIndex(index) if index.database.is_none_or(|db| db == DATABASE) => {
+                let name = std::str::from_utf8(index.table).map_err(|_| QueryError::Syntax)?;
+                self.transaction(TransactionCommand::Commit)?;
+                let snapshot = self
+                    .instance
+                    .engine()
+                    .snapshot(None)
+                    .map_err(QueryError::Transaction)?;
+                let access = Access {
+                    instance: self.instance,
+                    snapshot,
+                };
+                let table = access.table(sql_engine::TableReference {
+                    database: index.database,
+                    name: index.table,
+                })?;
+                let column = table.index_column(&index.column)?;
+                match self.instance.create_index(
+                    name,
+                    table.revision(),
+                    index.name,
+                    column,
+                    |primary, row| table.backfill_key(column, primary, row),
+                ) {
+                    Ok(()) => Ok(()),
+                    Err(engine_runtime::Error::IndexExists) if index.if_not_exists => Ok(()),
+                    Err(engine_runtime::Error::Transaction(error)) => {
+                        Err(QueryError::Transaction(error))
+                    }
                     Err(error) => Err(QueryError::storage(error)),
                 }
             }

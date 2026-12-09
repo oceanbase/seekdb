@@ -15,7 +15,7 @@
 mod catalog;
 mod maintenance;
 
-pub use catalog::Table;
+pub use catalog::{Index, Table};
 pub use maintenance::{Maintenance, MaintenanceReport};
 
 use std::fs::{self, OpenOptions};
@@ -40,6 +40,7 @@ pub enum Error {
     MissingWal,
     InvalidCatalog,
     TableExists,
+    IndexExists,
     TableNotFound,
     CommitUnknown(Box<Error>),
 }

@@ -48,6 +48,7 @@ pub(crate) struct Table {
     tablet: TabletId,
     write_target: transaction::WriteTarget,
     revision: i64,
+    indexes: Vec<engine_runtime::Index>,
     layout: RowLayout,
     columns: Vec<Column>,
 }
@@ -111,6 +112,62 @@ impl Table {
             });
         }
         Ok((RowLayout::new(typed), metadata))
+    }
+
+    pub(crate) fn revision(&self) -> std::num::NonZeroU64 {
+        self.write_target
+            .schema_version
+            .expect("catalog tables have a revision")
+    }
+
+    pub(crate) fn index_column(&self, name: &[u8]) -> Result<u64, QueryError> {
+        for (slot, column) in self.columns.iter().enumerate().skip(1) {
+            if catalog_metadata::name_matches(false, &column.name, name)
+                && matches!(
+                    self.layout.column(slot).map(|column| column.ty),
+                    Some(SqlType::Integer(IntegerType::Signed(_)))
+                )
+            {
+                return Ok(column.id);
+            }
+        }
+        Err(QueryError::Unsupported)
+    }
+
+    pub(crate) fn backfill_key(
+        &self,
+        column: u64,
+        primary: &[u8],
+        row: &[u8],
+    ) -> Result<Option<Vec<u8>>, engine_runtime::Error> {
+        let row = self
+            .decode(row)
+            .map_err(|_| engine_runtime::Error::InvalidCatalog)?;
+        self.index_key(column, primary, row.values())
+            .map_err(|_| engine_runtime::Error::InvalidCatalog)
+    }
+
+    fn index_key(
+        &self,
+        column: u64,
+        primary: &[u8],
+        row: &[Value],
+    ) -> Result<Option<Vec<u8>>, QueryError> {
+        let slot = self
+            .columns
+            .iter()
+            .position(|item| item.id == column)
+            .ok_or(QueryError::InvalidRow)?;
+        match row.get(slot) {
+            Some(Value::Null) => Ok(None),
+            Some(Value::Signed(value)) => {
+                let mut encoded = Vec::with_capacity(16);
+                encoded.extend_from_slice(&key(*value));
+                encoded.extend_from_slice(primary);
+                Ok(Some(encoded))
+            }
+            _ => Err(QueryError::InvalidRow),
+        }
     }
 
     fn metadata(&self) -> catalog_metadata::Table {
@@ -201,7 +258,7 @@ pub(crate) struct Access<'a> {
 }
 
 impl Access<'_> {
-    fn table(&self, source: TableReference<'_>) -> Result<Table, QueryError> {
+    pub(crate) fn table(&self, source: TableReference<'_>) -> Result<Table, QueryError> {
         if source.database.is_some_and(|database| database != DATABASE) {
             return Err(QueryError::Unsupported);
         }
@@ -236,6 +293,7 @@ impl Access<'_> {
             revision: i64::try_from(table.revision.get()).map_err(|_| QueryError::InvalidRow)?,
             layout,
             columns,
+            indexes: table.indexes,
         })
     }
 
@@ -266,7 +324,7 @@ impl Access<'_> {
 
 impl ReadCatalog for Access<'_> {
     type Table = Table;
-    type Index = ();
+    type Index = TabletId;
     type Error = QueryError;
 
     fn resolve(
@@ -297,18 +355,23 @@ impl ReadCatalog for Access<'_> {
     }
     fn find_index<V>(
         &mut self,
-        _: &Table,
+        table: &Table,
         _: u64,
-        _: impl Fn(&[u8]) -> bool,
-        _: impl FnMut(u64) -> Option<V>,
-    ) -> Result<Option<((), V)>, QueryError> {
-        Ok(None)
+        allowed: impl Fn(&[u8]) -> bool,
+        mut match_column: impl FnMut(u64) -> Option<V>,
+    ) -> Result<Option<(TabletId, V)>, QueryError> {
+        Ok(table
+            .indexes
+            .iter()
+            .filter(|index| allowed(&index.name))
+            .find_map(|index| match_column(index.column).map(|value| (index.tablet, value))))
     }
 }
 
 pub(crate) struct PinnedTable {
     table: Table,
     read: TabletRead,
+    indexes: Vec<(TabletId, TabletRead)>,
 }
 
 impl PinnedTable {
@@ -338,31 +401,58 @@ impl PinnedTable {
         Ok(RowCursor {
             table: &self.table,
             rows,
+            index_key: None,
         })
     }
 }
 
+static INDEX_LAYOUT: std::sync::LazyLock<RowLayout> = std::sync::LazyLock::new(|| {
+    RowLayout::new(vec![
+        ColumnDesc {
+            ty: SqlType::Integer(IntegerType::Signed(sql_types::IntegerWidth::Bits64)),
+            nullable: false,
+        };
+        2
+    ])
+});
+
 pub(crate) struct RowCursor<'a> {
     table: &'a Table,
     rows: TabletScan<'a>,
+    index_key: Option<i64>,
 }
 
 impl Cursor for RowCursor<'_> {
     type Error = QueryError;
     fn advance(&mut self) -> Result<Option<impl Row + '_>, QueryError> {
-        self.rows
-            .next()
-            .transpose()
-            .map_err(QueryError::tablet)?
-            .map(|(_, row)| self.table.decode(&row.value))
-            .transpose()
+        let Some((_, row)) = self.rows.next().transpose().map_err(QueryError::tablet)? else {
+            return Ok(None);
+        };
+        if let Some(secondary) = self.index_key {
+            let primary = u64::from_be_bytes(
+                row.value
+                    .as_ref()
+                    .try_into()
+                    .map_err(|_| QueryError::InvalidRow)?,
+            );
+            return OwnedRow::new(
+                &INDEX_LAYOUT,
+                vec![
+                    Value::Signed(secondary),
+                    Value::Signed((primary ^ (1 << 63)) as i64),
+                ],
+            )
+            .map(Some)
+            .map_err(|_| QueryError::InvalidRow);
+        }
+        self.table.decode(&row.value).map(Some)
     }
 }
 
 impl StatementReader for Access<'_> {
     type Table = Table;
     type Storage = PinnedTable;
-    type Index = ();
+    type Index = TabletId;
     type Cursor<'a>
         = RowCursor<'a>
     where
@@ -377,9 +467,22 @@ impl StatementReader for Access<'_> {
             .tablets()
             .pin_read(table.tablet, &self.snapshot)
             .map_err(QueryError::tablet)?;
+        let indexes = table
+            .indexes
+            .iter()
+            .map(|index| {
+                let read = self
+                    .instance
+                    .tablets()
+                    .pin_read(index.tablet, &self.snapshot)
+                    .map_err(QueryError::tablet)?;
+                Ok((index.tablet, read))
+            })
+            .collect::<Result<_, QueryError>>()?;
         Ok(PinnedTable {
             table: table.clone(),
             read,
+            indexes,
         })
     }
 
@@ -396,11 +499,36 @@ impl StatementReader for Access<'_> {
 
     fn lookup<'a>(
         &'a self,
-        _: &'a PinnedTable,
-        _: &'a (),
-        _: &Value,
+        table: &'a PinnedTable,
+        index: &'a TabletId,
+        value: &Value,
     ) -> Result<RowCursor<'a>, QueryError> {
-        Err(QueryError::Unsupported)
+        let Value::Signed(value) = value else {
+            return Err(QueryError::Unsupported);
+        };
+        let (_, index) = table
+            .indexes
+            .iter()
+            .find(|(id, _)| id == index)
+            .ok_or(QueryError::InvalidRow)?;
+        let mut lower = [0_u8; 16];
+        let mut upper = [u8::MAX; 16];
+        let prefix = key(*value);
+        lower[..8].copy_from_slice(&prefix);
+        upper[..8].copy_from_slice(&prefix);
+        let rows = index
+            .scan(ScanRange {
+                lower: Included(&lower),
+                upper: Included(&upper),
+                reverse: false,
+                limit: usize::MAX,
+            })
+            .map_err(QueryError::tablet)?;
+        Ok(RowCursor {
+            table: &table.table,
+            rows,
+            index_key: Some(*value),
+        })
     }
 
     fn ann(
@@ -489,6 +617,52 @@ pub(crate) struct Writer<'a> {
     pub statement: &'a transaction::Statement,
 }
 
+impl Writer<'_> {
+    fn indexes(
+        &self,
+        table: &Table,
+        primary: &[u8],
+        before: Option<&[Value]>,
+        after: Option<&[Value]>,
+    ) -> Result<(), QueryError> {
+        let engine = self.instance.engine();
+        for index in &table.indexes {
+            let old = before
+                .map(|row| table.index_key(index.column, primary, row))
+                .transpose()?
+                .flatten();
+            let new = after
+                .map(|row| table.index_key(index.column, primary, row))
+                .transpose()?
+                .flatten();
+            if old == new {
+                continue;
+            }
+            if let Some(key) = &old {
+                engine
+                    .write_statement_batch(
+                        self.tx,
+                        self.statement,
+                        index.tablet,
+                        &[Mutation::delete_row(key, Some(key), primary)],
+                    )
+                    .map_err(QueryError::Transaction)?;
+            }
+            if let Some(key) = &new {
+                engine
+                    .write_statement_batch(
+                        self.tx,
+                        self.statement,
+                        index.tablet,
+                        &[Mutation::put(key, primary)],
+                    )
+                    .map_err(QueryError::Transaction)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl StatementWriter for Writer<'_> {
     type Storage = PinnedTable;
     type Row<'row> = OwnedRow<'row>;
@@ -526,7 +700,8 @@ impl StatementWriter for Writer<'_> {
                 storage.table.write_target,
                 &[Mutation::insert(&key, &value)],
             )
-            .map_err(QueryError::tablet)
+            .map_err(QueryError::tablet)?;
+        self.indexes(&storage.table, &key, None, Some(row))
     }
 
     fn delete(&mut self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
@@ -540,7 +715,8 @@ impl StatementWriter for Writer<'_> {
                 storage.table.write_target,
                 &[Mutation::delete_row(&key, Some(&key), &old)],
             )
-            .map_err(QueryError::Transaction)
+            .map_err(QueryError::Transaction)?;
+        self.indexes(&storage.table, &key, Some(row), None)
     }
 
     fn update(
@@ -561,6 +737,7 @@ impl StatementWriter for Writer<'_> {
                 storage.table.write_target,
                 &[Mutation::update(&key, &new, &old)],
             )
-            .map_err(QueryError::Transaction)
+            .map_err(QueryError::Transaction)?;
+        self.indexes(&storage.table, &key, Some(before), Some(after))
     }
 }
