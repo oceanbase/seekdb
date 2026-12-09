@@ -19,8 +19,8 @@ use bound_statement::{
     BoundColumnRef, same_comparison_type,
 };
 use sql_types::{
-    BinaryStringType, CollationCoercibility, SqlCollation, SqlType, TextType,
-    column::{ColumnType, ScalarType},
+    BinaryStringType, CollationCoercibility, SqlCollation, SqlType, TextCollation,
+    column::{ColumnType, ScalarType, BINARY_COLLATION},
 };
 
 pub(crate) fn bind_comparison(
@@ -160,33 +160,58 @@ pub(crate) fn bind_string_parameter(expression: &mut BoundExpr, collation: u16) 
     constrain_parameter(expression, expected);
 }
 
-pub(crate) fn comparison_type(left: &BoundExpr, right: &BoundExpr) -> ComparisonType {
-    fn text(operand: &BoundExpr) -> Option<TextType> {
-        let ty = match operand.result_type() {
-            BoundExprType::Resolved { ty, .. }
-            | BoundExprType::Parameter { expected: Some(ty) } => ty,
-            _ => return None,
-        };
-        match ty {
-            SqlType::Varchar(ty) | SqlType::Char(ty) => Some(ty.text),
-            _ => None,
-        }
+pub(crate) fn merge_string_collation(
+    left: (u16, Option<u8>), right: (u16, Option<u8>),
+) -> Option<(u16, Option<u8>)> {
+    const UTF8MB4_BIN_COLLATION: u16 = TextCollation::Utf8mb4Bin.catalog_id();
+    let (left_id, left_rank) = left;
+    let (right_id, right_rank) = right;
+    if left_id == right_id {
+        return Some((left_id, left_rank.zip(right_rank).map(|(left, right)| left.min(right))));
     }
+    let binary = left_id == BINARY_COLLATION || right_id == BINARY_COLLATION;
+    if !binary && !crate::scalar::same_utf8mb4_charset(left_id, right_id) {
+        return None;
+    }
+    let (left_rank, right_rank) = (left_rank?, right_rank?);
+    match left_rank.cmp(&right_rank) {
+        std::cmp::Ordering::Less => Some(left),
+        std::cmp::Ordering::Greater => Some(right),
+        std::cmp::Ordering::Equal if left_rank == CollationCoercibility::Explicit as u8 => None,
+        std::cmp::Ordering::Equal if matches!(left_id, BINARY_COLLATION | UTF8MB4_BIN_COLLATION) => Some(left),
+        std::cmp::Ordering::Equal if matches!(right_id, BINARY_COLLATION | UTF8MB4_BIN_COLLATION) => Some(right),
+        std::cmp::Ordering::Equal => None,
+    }
+}
 
-    let (Some(left), Some(right)) = (text(left), text(right)) else {
-        return ComparisonType::Value;
+fn expression_text_collation(operand: &BoundExpr) -> Option<(u16, Option<u8>)> {
+    let ty = match operand.result_type() {
+        BoundExprType::Resolved { ty, .. }
+        | BoundExprType::Parameter { expected: Some(ty) } => ty,
+        _ => return None,
     };
-    let collation = if left.collation == right.collation || left.coercibility < right.coercibility {
-        left.collation
-    } else if right.coercibility < left.coercibility {
-        right.collation
-    } else {
-        return ComparisonType::Value;
-    };
-    match collation {
-        SqlCollation::Native(collation) => ComparisonType::Text(collation),
-        SqlCollation::Other(_) => ComparisonType::Value,
+    match ty {
+        SqlType::Varchar(ty) | SqlType::Char(ty) => match ty.text.collation {
+            SqlCollation::Native(collation) => Some((collation.catalog_id(), Some(ty.text.coercibility as u8))),
+            SqlCollation::Other(_) => None,
+        },
+        _ => None,
     }
+}
+
+pub(crate) fn common_text_collation<'a>(
+    operands: impl IntoIterator<Item = &'a BoundExpr>,
+) -> Option<sql_types::TextCollation> {
+    let mut text = operands.into_iter().filter(|operand| !crate::set::is_null_output(operand));
+    let first = expression_text_collation(text.next()?)?;
+    let (id, _) = text.try_fold(first, |current, operand| {
+        merge_string_collation(current, expression_text_collation(operand)?)
+    })?;
+    sql_types::TextCollation::from_catalog_id(id)
+}
+
+pub(crate) fn comparison_type(left: &BoundExpr, right: &BoundExpr) -> ComparisonType {
+    common_text_collation([left, right]).map_or(ComparisonType::Value, ComparisonType::Text)
 }
 
 pub(crate) fn membership_comparison_type(
@@ -235,17 +260,13 @@ fn enum_set_comparison(left: ScalarType, right: ScalarType) -> bool {
 }
 
 fn comparable_expressions(left: &BoundExpr, right: &BoundExpr) -> bool {
-    let left_explicit = left.collation_coercibility() == CollationCoercibility::Explicit;
-    let right_explicit = right.collation_coercibility() == CollationCoercibility::Explicit;
+    let compatible_text = common_text_collation([left, right]).is_some();
     let (Some(left), Some(right)) = (left.scalar_type(), right.scalar_type()) else {
         return true;
     };
     same_comparison_type(left, right)
         || enum_set_comparison(left.scalar, right.scalar)
-        || (left_explicit != right_explicit
-            && matches!(left.scalar, ScalarType::Varchar | ScalarType::Character)
-            && matches!(right.scalar, ScalarType::Varchar | ScalarType::Character)
-            && crate::scalar::same_utf8mb4_charset(left.collation, right.collation))
+        || compatible_text
         || (left.scalar.is_numeric() && right.scalar.is_numeric())
         || (left.scalar == right.scalar
             && left.collation == right.collation

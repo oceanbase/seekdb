@@ -150,14 +150,14 @@ pub(crate) fn result_type<'a>(
     let mut nullable = false;
     let mut integral = 0;
     let mut fractional = 0;
-    let explicit = crate::type_rules::explicit_collation::<()>(values.clone()).ok()?;
+    let collation = crate::type_rules::common_text_collation(values.clone());
     for value in values {
         if is_null_output(value) {
             nullable = true;
             continue;
         }
         let mut ty = value.scalar_type()?;
-        if let Some(collation) = explicit {
+        if let Some(collation) = collation {
             if ty.scalar == ScalarType::Varchar
                 && crate::scalar::same_utf8mb4_charset(ty.collation, collation.catalog_id())
             {

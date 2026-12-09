@@ -29,6 +29,7 @@ use parser::expression::{
 use parser::{BinaryOperator, LiteralKind, Node, NodeKind};
 
 use crate::aggregate::AggregateInput;
+use crate::type_rules::merge_string_collation;
 use crate::case::CaseInput;
 use crate::grouping::bind_column_reference;
 use crate::namespace::{bind_column, bind_catalog_column, bind_outer_column, bind_subquery, FulltextMatches, Namespace};
@@ -2381,6 +2382,7 @@ fn string_collation_rank(operand: &BoundExpr) -> Option<u8> {
         BoundExpr::StringEdit { function: StringEditFunction::ConvertCharset, .. } => Some(IMPLICIT),
         BoundExpr::Literal(_)
         | BoundExpr::StringEdit { function: StringEditFunction::CharacterCodes, .. } => Some(COERCIBLE),
+        BoundExpr::Concat { .. } | BoundExpr::Case(_) => Some(operand.collation_coercibility() as u8),
         _ => None,
     }
 }
@@ -2478,38 +2480,6 @@ fn concat_type(
 pub(crate) fn same_utf8mb4_charset(left: u16, right: u16) -> bool {
     let utf8mb4 = |collation| matches!(collation, UTF8MB4_GENERAL_CI | UTF8MB4_BIN_COLLATION | UTF8MB4_UNICODE_CI);
     utf8mb4(left) && utf8mb4(right)
-}
-
-fn merge_string_collation(left: (u16, Option<u8>), right: (u16, Option<u8>)) -> Option<(u16, Option<u8>)> {
-    let (left_id, left_rank) = left;
-    let (right_id, right_rank) = right;
-    if left_id == right_id {
-        return Some((left_id, left_rank.zip(right_rank).map(|(left, right)| left.min(right))));
-    }
-    // The binary charset can participate with any charset. For two text collations,
-    // only the known binary and general collations of the same charset can be compared here.
-    let binary = left_id == BINARY_COLLATION || right_id == BINARY_COLLATION;
-    let explicit = left_rank == Some(0) || right_rank == Some(0);
-    let same_charset = if explicit {
-        same_utf8mb4_charset(left_id, right_id)
-    } else {
-        matches!((left_id, right_id), (UTF8MB4_BIN_COLLATION, UTF8MB4_GENERAL_CI)
-            | (UTF8MB4_GENERAL_CI, UTF8MB4_BIN_COLLATION))
-    };
-    if !binary && !same_charset {
-        return None;
-    }
-    let (left_rank, right_rank) = (left_rank?, right_rank?);
-    if left_rank == 0 && right_rank == 0 {
-        return None;
-    }
-    if left_rank < right_rank || (left_rank == right_rank
-        && matches!(left_id, BINARY_COLLATION | UTF8MB4_BIN_COLLATION))
-    {
-        Some(left)
-    } else {
-        Some(right)
-    }
 }
 
 pub(crate) fn conditional_label_type<'a>(

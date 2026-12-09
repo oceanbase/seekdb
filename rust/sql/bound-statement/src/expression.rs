@@ -680,17 +680,23 @@ impl ConcatSyntax<&str> {
     }
 }
 
+fn result_text_coercibility<'a>(values: impl Iterator<Item = &'a BoundExpr>) -> CollationCoercibility {
+    values.filter(|value| value.scalar_type().is_some_and(|ty| {
+        matches!(ty.scalar, ScalarType::Varchar | ScalarType::Character)
+    })).map(BoundExpr::collation_coercibility)
+        .min().unwrap_or(CollationCoercibility::Implicit)
+}
+
 impl BoundExpr {
     pub fn collation_coercibility(&self) -> CollationCoercibility {
         use CollationCoercibility::{Coercible, Explicit, Implicit};
         match self {
             Self::Collate { .. } => Explicit,
             Self::Literal(_) => Coercible,
-            Self::Concat { operands, .. }
-                if operands.iter().any(|value| value.collation_coercibility() == Explicit) => Explicit,
-            Self::Case(case) if case.arms.iter().map(|arm| &arm[1])
-                .chain(std::iter::once(&case.otherwise))
-                .any(|value| value.collation_coercibility() == Explicit) => Explicit,
+            Self::Concat { operands, .. } => result_text_coercibility(operands.iter()),
+            Self::Case(case) => result_text_coercibility(
+                case.arms.iter().map(|arm| &arm[1]).chain(std::iter::once(&case.otherwise)),
+            ),
             _ => Implicit,
         }
     }
