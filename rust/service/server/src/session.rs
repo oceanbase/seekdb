@@ -101,6 +101,9 @@ impl QueryError {
             Self::Transaction(transaction::Error::Conflict) => {
                 (1205, b"HY000", "Row lock conflict")
             }
+            Self::Transaction(transaction::Error::StaleSchema) => {
+                (1412, b"HY000", "Table definition has changed")
+            }
             Self::Transaction(transaction::Error::Deadlock) => (1213, b"40001", "Deadlock"),
             error => return send_error(stream, 1, 1105, b"HY000", format!("{error:?}").as_bytes()),
         };
@@ -498,6 +501,7 @@ impl sql_engine::StatementHost for Host<'_> {
             QueryError::Transaction(
                 transaction::Error::Conflict
                     | transaction::Error::Deadlock
+                    | transaction::Error::StaleSchema
                     | transaction::Error::StaleWrite
                     | transaction::Error::RollbackRequired
             )

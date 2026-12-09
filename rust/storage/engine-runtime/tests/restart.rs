@@ -155,3 +155,87 @@ fn maintenance_preserves_a_retired_root_until_its_reader_releases_it() {
     let current = reopened.engine().snapshot(None).unwrap();
     assert!(reopened.find_table(&current, "events").unwrap().is_none());
 }
+
+#[test]
+fn catalog_revision_fences_old_writers_after_replay() {
+    use engine_runtime::Error;
+    use transaction::Error as TxError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let verify_stale = |instance: &Instance, old_target| {
+        let engine = instance.engine();
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&tx).unwrap();
+        let error = engine
+            .write_statement_batch(
+                &tx,
+                &statement,
+                old_target,
+                &[Mutation::put(b"stale", b"should not publish")],
+            )
+            .unwrap_err();
+        assert_eq!(error, TxError::StaleSchema);
+        engine.end_statement(&tx, &statement, true).unwrap();
+        engine.abort(&tx).unwrap();
+    };
+    let old_target = {
+        let instance = Instance::open(dir.path()).unwrap();
+        let engine = instance.engine();
+        instance.create_table("events", b"old layout").unwrap();
+        let old_view = engine.snapshot(None).unwrap();
+        let old = instance.find_table(&old_view, "events").unwrap().unwrap();
+
+        let active = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&active).unwrap();
+        engine
+            .write_statement_batch(
+                &active,
+                &statement,
+                old.write_target(),
+                &[Mutation::put(b"k", b"v")],
+            )
+            .unwrap();
+        engine.end_statement(&active, &statement, false).unwrap();
+        assert!(matches!(
+            instance.revise_table("events", old.revision, b"new metadata"),
+            Err(Error::Transaction(TxError::Conflict))
+        ));
+        engine.commit(&active).unwrap();
+        instance.checkpoint().unwrap();
+        instance
+            .revise_table("events", old.revision, b"new metadata")
+            .unwrap();
+        let previous = instance.find_table(&old_view, "events").unwrap().unwrap();
+        assert_eq!(previous.definition, b"old layout");
+        assert_eq!(previous.revision, old.revision);
+        assert!(matches!(
+            instance.revise_table("events", old.revision, b"lost update"),
+            Err(Error::Transaction(TxError::StaleSchema))
+        ));
+        verify_stale(&instance, previous.write_target());
+        old.write_target()
+    };
+
+    for _ in 0..2 {
+        let instance = Instance::open(dir.path()).unwrap();
+        verify_stale(&instance, old_target);
+        let engine = instance.engine();
+        let snapshot = engine.snapshot(None).unwrap();
+        let current = instance.find_table(&snapshot, "events").unwrap().unwrap();
+        assert_eq!(current.definition, b"new metadata");
+        assert!(Some(current.revision) > old_target.schema_version);
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&tx).unwrap();
+        engine
+            .write_statement_batch(
+                &tx,
+                &statement,
+                current.write_target(),
+                &[Mutation::put(b"k", b"updated")],
+            )
+            .unwrap();
+        engine.end_statement(&tx, &statement, false).unwrap();
+        engine.commit(&tx).unwrap();
+        instance.checkpoint().unwrap();
+    }
+}

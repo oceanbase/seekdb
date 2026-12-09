@@ -46,6 +46,8 @@ const BOUNDS: sql_engine::StackBounds = sql_engine::StackBounds {
 #[derive(Clone)]
 pub(crate) struct Table {
     tablet: TabletId,
+    write_target: transaction::WriteTarget,
+    revision: i64,
     layout: RowLayout,
     columns: Vec<Column>,
 }
@@ -114,7 +116,7 @@ impl Table {
     fn metadata(&self) -> catalog_metadata::Table {
         catalog_metadata::Table {
             id: self.tablet.0,
-            version: 1,
+            version: self.revision,
             has_triggers: false,
             columns: self.columns.clone(),
         }
@@ -230,6 +232,8 @@ impl Access<'_> {
         let (layout, columns) = Table::layout_for(columns.columns)?;
         Ok(Table {
             tablet: table.tablet,
+            write_target: table.write_target(),
+            revision: i64::try_from(table.revision.get()).map_err(|_| QueryError::InvalidRow)?,
             layout,
             columns,
         })
@@ -519,7 +523,7 @@ impl StatementWriter for Writer<'_> {
                 self.instance.engine(),
                 self.tx,
                 self.statement,
-                storage.table.tablet.into(),
+                storage.table.write_target,
                 &[Mutation::insert(&key, &value)],
             )
             .map_err(QueryError::tablet)
@@ -533,7 +537,7 @@ impl StatementWriter for Writer<'_> {
             .write_statement_batch(
                 self.tx,
                 self.statement,
-                storage.table.tablet,
+                storage.table.write_target,
                 &[Mutation::delete_row(&key, Some(&key), &old)],
             )
             .map_err(QueryError::Transaction)
@@ -554,7 +558,7 @@ impl StatementWriter for Writer<'_> {
             .write_statement_batch(
                 self.tx,
                 self.statement,
-                storage.table.tablet,
+                storage.table.write_target,
                 &[Mutation::update(&key, &new, &old)],
             )
             .map_err(QueryError::Transaction)
