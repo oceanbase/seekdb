@@ -3419,6 +3419,39 @@ fn standby_checkpoint_can_arrive_before_wal_but_requires_the_same_chain() {
 }
 
 #[test]
+fn recovery_rejects_a_checkpoint_inside_a_wal_record() {
+    let fixture = Fixture::new();
+    let wal = fixture.create_wal();
+    let engine = replay_wal(wal.clone(), None, &[]).unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, TEST_TABLET, &[put(KEY, b"first")]).unwrap();
+    engine.commit(&writer).unwrap();
+    let checkpoint = engine.checkpoint().unwrap();
+    let tail = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &tail, TEST_TABLET, &[put(b"tail", b"second")]).unwrap();
+    engine.commit(&tail).unwrap();
+    drop(engine);
+
+    let mut invalid = checkpoint.bytes().to_vec();
+    let inside_record = Checkpoint::inspect_position(checkpoint.bytes()).unwrap().curr_lsn - 1;
+    invalid[8..16].copy_from_slice(&inside_record.to_le_bytes());
+    let checksum_at = invalid.len() - size_of::<u64>();
+    let checksum = wal::crc64(&invalid[..checksum_at]);
+    invalid[checksum_at..].copy_from_slice(&checksum.to_le_bytes());
+    assert!(matches!(
+        Recovery::open(wal.clone(), Some(&invalid)),
+        Err(Error::InvalidCheckpoint)
+    ));
+
+    let recovered = replay_wal(wal, Some(checkpoint.bytes()), &[]).unwrap();
+    let snapshot = recovered.snapshot(None).unwrap();
+    assert_eq!(
+        recovered.read_batch(&snapshot, TEST_TABLET, &[KEY, b"tail"]),
+        Ok(vec![Some(b"first".to_vec()), Some(b"second".to_vec())])
+    );
+}
+
+#[test]
 fn sealed_recovery_rejects_unreplayed_services() {
     for payload in [
         crate::log::encode(TxId(0), 0, crate::log::Event::ReserveIds(1024)).unwrap(),

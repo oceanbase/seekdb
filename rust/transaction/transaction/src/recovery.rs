@@ -100,7 +100,7 @@ impl Recovery {
                     return Err(Error::InvalidCheckpoint);
                 }
                 awaiting_checkpoint = Some(position);
-            } else if wal.base_info(position.curr_lsn).map_err(Error::Wal)? != position {
+            } else if wal.replay_boundary(position.curr_lsn).map_err(Error::Wal)? != Some(position) {
                 return Err(Error::InvalidCheckpoint);
             }
             (
@@ -399,7 +399,7 @@ impl Recovery {
             if progress.end_lsn < expected.curr_lsn {
                 return Err(Error::ReplayIncomplete);
             }
-            if self.wal.base_info(expected.curr_lsn) != Ok(expected) {
+            if self.wal.replay_boundary(expected.curr_lsn) != Ok(Some(expected)) {
                 self.fail_replay(Error::InvalidCheckpoint);
                 return Err(Error::InvalidCheckpoint);
             }
