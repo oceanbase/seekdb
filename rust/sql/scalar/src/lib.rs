@@ -863,6 +863,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Parameter { slot: usize, expected: Option<SqlType> },
     Constant(Value),
     StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision, dates: DateRepresentation },
+    FromUnixTime { seconds: T, precision: FractionalSecondsPrecision },
     Binary(BinaryOp, T, T),
     /// A reached procedural WHEN evaluates its expression even for a NULL selector.
     CaseWhenEqual {
@@ -1011,6 +1012,9 @@ impl<T> PhysicalExprKind<T> {
             Self::Parameter { slot, expected } => PhysicalExprKind::Parameter { slot, expected },
             Self::Constant(value) => PhysicalExprKind::Constant(value),
             Self::StatementTimestamp { utc, precision, dates } => PhysicalExprKind::StatementTimestamp { utc, precision, dates },
+            Self::FromUnixTime { seconds, precision } => PhysicalExprKind::FromUnixTime {
+                seconds: map(seconds)?, precision,
+            },
             Self::Binary(op, left, right) => PhysicalExprKind::Binary(op, map(left)?, map(right)?),
             Self::CaseWhenEqual { selector, candidate, operator } => PhysicalExprKind::CaseWhenEqual {
                 selector: map(selector)?,
@@ -1192,6 +1196,7 @@ impl<T> PhysicalExprKind<T> {
             | Self::ToUtf8Text { input, .. }
             | Self::ConvertUtf8 { input, .. }
             | Self::CastDateTime { input, .. }
+            | Self::FromUnixTime { seconds: input, .. }
             | Self::CastInteger { input, .. }
             | Self::CastBit { input, .. }
             | Self::AssignTemporal { input, .. }
@@ -1412,6 +1417,25 @@ impl PhysicalExpr {
         match kind {
             PhysicalExprKind::Input(_) | PhysicalExprKind::Parameter { .. } | PhysicalExprKind::Constant(_) =>
                 Ok(self.operand(input, parameters, context)?.into_owned()),
+            PhysicalExprKind::FromUnixTime { seconds, precision } => {
+                const MICROS_PER_SECOND: i64 = 1_000_000;
+                let seconds = operand(seconds)?;
+                let micros = match seconds.as_ref() {
+                    ValueRef::Signed(seconds) => seconds.checked_mul(MICROS_PER_SECOND),
+                    ValueRef::Unsigned(seconds) => i64::try_from(seconds).ok()
+                        .and_then(|seconds| seconds.checked_mul(MICROS_PER_SECOND)),
+                    ValueRef::Decimal(seconds) => seconds.truncated_coefficient_i64(6),
+                    ValueRef::Null => None,
+                    _ => return Err(Error::TypeMismatch),
+                };
+                let Some(micros) = micros.filter(|micros| *micros >= 0) else {
+                    return Ok(Value::Null);
+                };
+                Ok(Temporal::Timestamp(Some(micros)).assign(
+                    TemporalType::DateTime(*precision), FractionalSecondsMode::Truncate,
+                    DateRepresentation::Epoch, context.temporal(), OverflowPolicy::Error,
+                )?.map_or(Value::Null, Value::Temporal))
+            }
             PhysicalExprKind::StatementTimestamp { utc, precision, dates } => {
                 let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
                 let mut temporal = context.temporal();

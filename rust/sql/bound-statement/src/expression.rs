@@ -34,6 +34,7 @@ pub enum BoundExpr {
     Literal(Box<BoundLiteral>),
     TemporalLiteral(BoundTemporalLiteral),
     StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision },
+    FromUnixTime { seconds: Box<Self>, precision: FractionalSecondsPrecision },
     DateUnit(Vec<u8>),
     UserVariable(Vec<u8>),
     Boolean(bool),
@@ -725,7 +726,8 @@ impl BoundExpr {
             | Self::ArrayLambda { operands, .. }
             | Self::MapCall { operands, .. }
             | Self::VectorCall { operands, .. } => operands.iter().any(Self::uses_parameter),
-            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. } => {
+            Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. }
+            | Self::FromUnixTime { seconds: value, .. } => {
                 value.uses_parameter()
             }
             Self::Aggregate(aggregate) => aggregate
@@ -849,6 +851,15 @@ impl BoundExpr {
             Self::StatementTimestamp { utc, precision } => return Some(ColumnType {
                 scalar: ScalarType::DateTime,
                 nullable: !utc,
+                precision: -1,
+                scale: i16::from(precision.digits()),
+                length: -1,
+                length_in_characters: false,
+                collation: BINARY_COLLATION,
+            }),
+            Self::FromUnixTime { precision, .. } => return Some(ColumnType {
+                scalar: ScalarType::DateTime,
+                nullable: true,
                 precision: -1,
                 scale: i16::from(precision.digits()),
                 length: -1,

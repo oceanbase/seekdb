@@ -343,6 +343,16 @@ impl Decimal {
         i128::try_from(rounded).unwrap_or(if self.is_negative() { i128::MIN } else { i128::MAX })
     }
 
+    /// Return the coefficient at the requested scale, discarding extra fractional digits.
+    pub fn truncated_coefficient_i64(&self, scale: u8) -> Option<i64> {
+        let coefficient = if scale >= self.scale {
+            self.coefficient_at(scale)
+        } else {
+            &self.coefficient / power(self.scale - scale)
+        };
+        i64::try_from(coefficient).ok()
+    }
+
     pub fn compare(&self, rhs: &Self) -> Ordering {
         let scale = self.scale.max(rhs.scale);
         self.coefficient_at(scale).cmp(&rhs.coefficient_at(scale))

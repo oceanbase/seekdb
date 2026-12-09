@@ -83,6 +83,9 @@ impl<'a> Lowering<'a> {
             BoundExpr::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp {
                 utc: *utc, precision: *precision, dates: scalar::DateRepresentation::Epoch,
             },
+            BoundExpr::FromUnixTime { seconds, precision } => PhysicalExprKind::FromUnixTime {
+                seconds: self.expression(seconds)?, precision: *precision,
+            },
             BoundExpr::TemporalLiteral(literal) if matches!(literal.kind, bound_statement::TemporalKind::DateTime) => {
                 let bound_statement::TemporalLiteralValue::Encoded(value) = literal.value else {
                     return Err(LoweringError::Unsupported);

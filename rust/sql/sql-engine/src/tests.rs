@@ -416,6 +416,40 @@ fn statement_timestamp_uses_the_execution_clock_and_session_offset() {
 }
 
 #[test]
+fn unix_time_conversion_uses_the_offset_at_each_input_instant() {
+    use scalar::{EvalContext, Temporal, TimestampTimeZone};
+
+    struct Transition;
+    impl TimestampTimeZone for Transition {
+        fn offset_at_utc(&self, seconds: i64) -> Result<i32, row_data::Error> {
+            Ok(if seconds < 7200 { 7200 } else { 3600 })
+        }
+
+        fn offset_at_local(&self, _: i64) -> Result<i32, row_data::Error> {
+            Err(row_data::Error::InvalidTemporal)
+        }
+    }
+
+    let parsed = parse_statement(
+        b"SELECT FROM_UNIXTIME(3600.125), FROM_UNIXTIME(7200.125), FROM_UNIXTIME(-1), FROM_UNIXTIME(NULL)",
+        StackBounds { low: 0, high: usize::MAX },
+        crate::CompileSettings::default(),
+    ).unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected an executable time conversion"));
+    let context = EvalContext { time_zone: Some(&Transition), ..EvalContext::default() };
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), context, |mut batches| {
+        let repeated = Value::Temporal(Temporal::DateTime(Some(10_800_125_000)));
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
+            repeated.clone(), repeated, Value::Null, Value::Null,
+        ]]));
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn membership_uses_three_valued_logic_for_lists() {
     let sql = b"SELECT 2 IN (1,2,NULL), 3 IN (1,2,NULL), 2 NOT IN (1,2,NULL), 3 NOT IN (1,2), NULL NOT IN (1,2), 'a' IN ('b','A')";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
