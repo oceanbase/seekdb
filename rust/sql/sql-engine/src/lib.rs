@@ -31,6 +31,7 @@ pub use statement::{parse_statement, ParsedStatement,
     SyntaxError, TableReference, TransactionCommand, VariableAssignment,
     VariableProjection, VariableValue, WriteSource};
 pub use parser::ShowWarnings;
+pub use parser::query::ExplainFormat;
 pub use write::{prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable};
 
 pub enum StatementError<E> {

@@ -19,10 +19,11 @@ use bound_statement::{BoundQuery, RelationId, Source};
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use planner::{IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
-use physical_plan::{PrimaryKeySelection, PhysicalNode, PrimaryScan, ScanAccess};
+use physical_plan::{PrimaryKeySelection, PhysicalNode, PrimaryScan, Projection, ScanAccess};
 use row_data::{ColumnDesc, RowLayout, Value};
 use sql_types::SqlType;
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
 use crate::{catalog::Snapshot, StatementError, QuerySource, TableReference};
 
@@ -104,18 +105,17 @@ impl<T, I> CompiledQuery<T, I> {
             node = input;
         }
         let PhysicalNode::Scan { table, access } = node else { return None };
-        let (access, key) = match access {
-            ScanAccess::Fulltext(search) => (&b"FULLTEXT INDEX SEARCH"[..], Some(search.index_name.as_slice())),
-            ScanAccess::Ann(search) => (&b"HNSW INDEX SEARCH"[..], Some(search.index_name.as_slice())),
-            ScanAccess::Table(PrimaryScan::Partitioned(_)) => (&b"PARALLEL TABLE SCAN"[..], None),
-            ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Point(_))) => (&b"PRIMARY KEY LOOKUP"[..], Some(b"PRIMARY".as_slice())),
-            ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Range { .. })) => (&b"PRIMARY KEY RANGE SCAN"[..], Some(b"PRIMARY".as_slice())),
-            ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => (&b"TABLE SCAN"[..], None),
-            ScanAccess::Secondary { index, .. } => (&b"SECONDARY INDEX LOOKUP"[..], Some(index_name(index))),
-        };
+        let (access, key) = scan_explanation(access, index_name);
         Some(SelectExplanation { table, access, key })
     }
 
+    pub fn explain_extended<'a>(
+        &'a self, table_name: impl Fn(&'a T) -> &'a [u8], index_name: impl Fn(&'a I) -> &'a [u8],
+    ) -> String {
+        let mut description = String::new();
+        describe_node(&mut description, &self.plan, 0, &table_name, &index_name).unwrap();
+        description
+    }
 
     pub fn execute<R>(
         &self, parameters: &[Value], reader: &R, control: ReadControl<'_>,
@@ -127,6 +127,59 @@ impl<T, I> CompiledQuery<T, I> {
     {
         executor::execute(&self.plan, &self.layout, parameters, reader, control, eval, consume)
     }
+}
+
+fn scan_explanation<'a, I>(
+    access: &'a ScanAccess<I>, index_name: impl FnOnce(&'a I) -> &'a [u8],
+) -> (&'static [u8], Option<&'a [u8]>) {
+    match access {
+        ScanAccess::Fulltext(search) => (b"FULLTEXT INDEX SEARCH", Some(&search.index_name)),
+        ScanAccess::Ann(search) => (b"HNSW INDEX SEARCH", Some(&search.index_name)),
+        ScanAccess::Table(PrimaryScan::Partitioned(_)) => (b"PARALLEL TABLE SCAN", None),
+        ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Point(_))) => (b"PRIMARY KEY LOOKUP", Some(b"PRIMARY")),
+        ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Range { .. })) => (b"PRIMARY KEY RANGE SCAN", Some(b"PRIMARY")),
+        ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => (b"TABLE SCAN", None),
+        ScanAccess::Secondary { index, .. } => (b"SECONDARY INDEX LOOKUP", Some(index_name(index))),
+    }
+}
+
+fn describe_node<'a, T, I>(
+    description: &mut String, node: &'a PhysicalNode<T, I>, indent: usize,
+    table_name: &impl Fn(&'a T) -> &'a [u8], index_name: &impl Fn(&'a I) -> &'a [u8],
+) -> std::fmt::Result {
+    let name = |bytes| String::from_utf8_lossy(bytes);
+    write!(description, "{:indent$}", "")?;
+    match node {
+        PhysicalNode::OneRow => write!(description, "One row"),
+        PhysicalNode::Scan { table, access } => {
+            let (access, key) = scan_explanation(access, index_name);
+            write!(description, "{} on {}", name(access), name(table_name(table)))?;
+            if let Some(key) = key {
+                write!(description, " using {}", name(key))?;
+            }
+            Ok(())
+        }
+        PhysicalNode::Filter { predicates, .. } => write!(description, "Filter {predicates:?}"),
+        PhysicalNode::Projection { expressions: Projection::Expressions(expressions), .. } =>
+            write!(description, "Projection {expressions:?}"),
+        PhysicalNode::Projection { expressions: Projection::Prefix, output, .. } =>
+            write!(description, "Projection (first {} columns)", output.len()),
+        PhysicalNode::Sort { keys, .. } => write!(description, "Sort {keys:?}"),
+        PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
+        PhysicalNode::Aggregate { expressions, .. } => write!(description, "Aggregate {expressions:?}"),
+        PhysicalNode::Limit { count, .. } => write!(description, "Limit {count}"),
+        PhysicalNode::IndexNestedLoopJoin(join) => {
+            writeln!(description, "Index nested loop join (outer slot {})", join.outer_slot.0)?;
+            describe_node(description, &join.outer, indent + 2, table_name, index_name)?;
+            write!(description, "\n{:width$}INDEX PROBE on {} using {}", "", name(table_name(&join.inner.table)),
+                name(index_name(&join.inner.index)), width = indent + 2)
+        }
+    }?;
+    if let Some(input) = node.unary_input() {
+        description.push('\n');
+        describe_node(description, input, indent + 2, table_name, index_name)?;
+    }
+    Ok(())
 }
 
 /// Admit the SQL clauses implemented by the native read pipeline.

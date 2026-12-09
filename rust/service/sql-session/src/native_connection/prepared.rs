@@ -66,7 +66,7 @@ impl NativeConnection {
         })?;
         let statement = parsed.classify().map_err(statement_error)?;
         let dependencies = match &statement {
-            Statement::Select { explain: false, .. } | Statement::Write(_) => Some(PlanDependencies {
+            Statement::Select { explain: None, .. } | Statement::Write(_) => Some(PlanDependencies {
                 catalog_version: read_catalog_version()?,
                 database: self.session.database_name().to_vec(),
                 settings,

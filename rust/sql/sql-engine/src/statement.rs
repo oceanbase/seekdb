@@ -99,7 +99,7 @@ pub struct WriteSource<'sql> {
 pub enum Statement<'sql> {
     Transaction(TransactionCommand),
     Session(SessionCommand<'sql>),
-    Select { query: QuerySource<'sql>, explain: bool },
+    Select { query: QuerySource<'sql>, explain: Option<parser::query::ExplainFormat> },
     Ddl { command: DdlStatement<'sql>, source: &'sql [u8] },
     Write(WriteSource<'sql>),
 }
@@ -144,9 +144,10 @@ impl ParsedStatement<'_> {
         }
         let explained = node.explained_select();
         if node.kind() == NodeKind::Select || explained.is_some() {
+            let (node, explain) = explained.map_or((node, None), |(node, format)| (node, Some(format)));
             return Ok(Statement::Select {
-                query: QuerySource { node: explained.unwrap_or(node), source: self.source, settings: self.settings },
-                explain: explained.is_some(),
+                query: QuerySource { node, source: self.source, settings: self.settings },
+                explain,
             });
         }
         if let Some(command) = ddl::prepare_ddl(node)? {

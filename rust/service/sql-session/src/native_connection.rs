@@ -195,13 +195,12 @@ impl NativeConnection {
         }
         match statement {
             Statement::Session(command) => self.session_command(command, out, mysql_port).into(),
-            Statement::Select { query, explain: true } => {
+            Statement::Select { query, explain: Some(format) } => {
                 let plan = match select::prepare(&self.session, query, false) {
-                    Ok(plan) if sink.describe(plan.columns()) => plan,
-                    Ok(_) => return statement_error(StatementError::Unsupported).into(),
+                    Ok(plan) => plan,
                     Err(error) => return statement_error(error).into(),
                 };
-                explain::explain(plan, out).map_or_else(statement_error, |_| reply(Code::Ok)).into()
+                explain::explain(&plan, format, out).map_or_else(statement_error, |_| reply(Code::Ok)).into()
             }
             Statement::Ddl { mut command, source } => {
                 let engines = match &mut command {
@@ -243,13 +242,13 @@ impl NativeConnection {
     ) -> Result<CompiledStatement, StatementError> {
         match statement {
             Statement::Transaction(command) => Ok(CompiledStatement::Transaction(command)),
-            Statement::Select { query, explain: false } => {
+            Statement::Select { query, explain: None } => {
                 select::prepare(&self.session, query, parameters).map(Arc::new).map(CompiledStatement::Query)
             }
             Statement::Write(source) => {
                 write::bind(&self.session, source, parameters).map(Arc::new).map(CompiledStatement::Write)
             }
-            Statement::Select { explain: true, .. } | Statement::Ddl { .. } | Statement::Session(_) => {
+            Statement::Select { explain: Some(_), .. } | Statement::Ddl { .. } | Statement::Session(_) => {
                 Err(StatementError::Unsupported)
             }
         }

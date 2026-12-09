@@ -62,13 +62,14 @@ pub enum PrimaryScan {
     Partitioned(Box<[RangeInclusive<i64>]>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct SortKey {
     pub slot: InputSlot,
     pub descending: bool,
     pub nulls_first: bool,
 }
 
+#[derive(Debug)]
 pub enum AggregateExpr {
     CountAll,
     Count(InputSlot),

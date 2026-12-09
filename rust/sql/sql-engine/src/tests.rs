@@ -209,7 +209,7 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     let statement = parse_statement(source, StackBounds {
         low: 0, high: usize::MAX,
     }, crate::CompileSettings::default()).unwrap_or_else(|_| panic!("failed to parse SELECT"));
-    let Statement::Select { query, explain: false } = statement.classify::<StorageError>()
+    let Statement::Select { query, explain: None } = statement.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan SELECT"));
@@ -231,7 +231,7 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
     let statement = parse_statement(source, StackBounds {
         low: 0, high: usize::MAX,
     }, crate::CompileSettings::default()).unwrap_or_else(|_| panic!("failed to parse SELECT"));
-    let Statement::Select { query, explain: false } = statement.classify::<StorageError>()
+    let Statement::Select { query, explain: None } = statement.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan signed arithmetic"));
@@ -251,7 +251,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
         let statement = parse_statement(&source, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
             .unwrap_or_else(|_| panic!("failed to parse prepared SELECT"));
         assert_eq!(statement.parameter_count().unwrap(), 2);
-        let Statement::Select { query, explain: false } = statement.classify::<StorageError>()
+        let Statement::Select { query, explain: None } = statement.classify::<StorageError>()
             .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
         prepare_select(b"test", query, true, || Ok(LocalCatalog))
             .unwrap_or_else(|_| panic!("failed to plan prepared range: {}", String::from_utf8_lossy(&source)))
@@ -349,6 +349,25 @@ fn parallel_select_retains_its_statement_timeout() {
     let plan = prepare_select(b"test", query, true, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     assert_eq!(plan.timeout_hint_us(), Some(700_000));
+}
+
+#[test]
+fn extended_explain_describes_the_physical_operators() {
+    let sql = b"EXPLAIN EXTENDED SELECT id + 1 FROM sample WHERE id = 1 AND id + 2 > 0";
+    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+        .unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, explain: Some(crate::ExplainFormat::Extended) } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected EXPLAIN")) else { panic!("expected EXPLAIN EXTENDED"); };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected executable SQL"));
+    let access = plan.explain(|_| b"the_index").unwrap();
+    assert_eq!((access.access, access.key), (b"PRIMARY KEY LOOKUP".as_slice(), Some(b"PRIMARY".as_slice())));
+    let description = plan.explain_extended(|_| b"sample", |_| b"the_index");
+    let lines = description.lines().collect::<Vec<_>>();
+    assert!(matches!(lines.as_slice(), [projection, filter, scan]
+        if projection.starts_with("Projection") && projection.contains("AddSigned")
+            && filter.starts_with("  Filter") && filter.contains("AddSigned")
+            && *scan == "    PRIMARY KEY LOOKUP on sample using PRIMARY"), "{description}");
 }
 
 #[test]

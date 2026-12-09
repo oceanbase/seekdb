@@ -23,6 +23,12 @@ use crate::AstExpr;
 #[derive(Clone, Copy)]
 pub struct Query<'a>(&'a Node);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExplainFormat {
+    Access,
+    Extended,
+}
+
 pub enum LockClause<'a> {
     Wait,
     NoWait,
@@ -186,10 +192,14 @@ impl Node {
         (self.kind == Kind::Select).then_some(Query(self))
     }
 
-    /// The SELECT in a plain EXPLAIN, without format or output modifiers.
-    pub fn explained_select(&self) -> Option<&Node> {
+    pub fn explained_select(&self) -> Option<(&Node, ExplainFormat)> {
         match (self.kind, self.children.as_slice()) {
-            (Kind::Explain, [query]) if query.kind == Kind::Select => Some(query),
+            (Kind::Explain, [query]) if query.kind == Kind::Select => Some((query, ExplainFormat::Access)),
+            (Kind::Explain, [format, query]) if query.kind == Kind::Select => match format.kind {
+                Kind::ExplainTraditional => Some((query, ExplainFormat::Access)),
+                Kind::ExplainExtended => Some((query, ExplainFormat::Extended)),
+                _ => None,
+            },
             _ => None,
         }
     }
