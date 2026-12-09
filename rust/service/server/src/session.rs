@@ -21,7 +21,7 @@ use std::{io, num::NonZeroUsize, sync::Arc};
 
 use engine_runtime::Instance;
 use sql_engine::{
-    DdlStatement, SavepointCommand, SessionCommand, StackBounds, Statement, StatementAttempt,
+    DdlStatement, SavepointCommand, SessionCommand, Statement, StatementAttempt,
     TextStatement, TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,
     VariableScope, VariableValue,
 };
@@ -166,14 +166,7 @@ impl<'a> Session<'a> {
     }
 
     pub(crate) fn query(&mut self, query: &[u8]) -> Result<Reply, QueryError> {
-        let parsed = sql_engine::parse_text(
-            query,
-            StackBounds {
-                low: 0,
-                high: usize::MAX,
-            },
-        )
-        .map_err(|_| QueryError::Syntax)?;
+        let parsed = sql_engine::parse_text(query).map_err(|_| QueryError::Syntax)?;
         match parsed {
             TextStatement::Transaction(command) => self.transaction(command).map(|()| Reply::Ok(0)),
             TextStatement::Sql(statement) => {

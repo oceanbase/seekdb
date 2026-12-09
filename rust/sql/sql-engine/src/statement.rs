@@ -59,7 +59,14 @@ pub enum Statement<'sql> {
     Write(WriteSource<'sql>),
 }
 
-pub fn parse_text(sql: &[u8], bounds: StackBounds) -> Result<TextStatement<'_>, SyntaxError> {
+pub fn parse_text(sql: &[u8]) -> Result<TextStatement<'_>, SyntaxError> {
+    parse_text_with_stack_bounds(sql, StackBounds { low: 0, high: usize::MAX })
+}
+
+pub fn parse_text_with_stack_bounds(
+    sql: &[u8],
+    bounds: StackBounds,
+) -> Result<TextStatement<'_>, SyntaxError> {
     let source = sql[..parser::normalized_sql_length(sql)].trim_ascii();
     if let Some(transaction) = transaction_command(source) {
         return Ok(TextStatement::Transaction(transaction));
@@ -136,7 +143,7 @@ impl<'sql> From<&parser::query::NamedTable<'sql>> for TableReference<'sql> {
 }
 
 pub fn parse_prepare(source: &[u8], bounds: StackBounds) -> Result<PrepareStatement<'_>, PrepareError> {
-    match parse_text(source, bounds).map_err(|_| PrepareError::Syntax)? {
+    match parse_text_with_stack_bounds(source, bounds).map_err(|_| PrepareError::Syntax)? {
         TextStatement::Transaction(command) => Ok(PrepareStatement::Transaction(command)),
         TextStatement::Sql(statement) => {
             if statement.parsed.named_parameters() {

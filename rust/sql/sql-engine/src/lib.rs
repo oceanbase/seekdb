@@ -25,7 +25,7 @@ mod transaction;
 pub use transaction::{run_retryable_statement, run_statement, StatementAttempt, StatementHost};
 pub use ddl::{CreateIndex, CreateTable, CreateTableElements, DdlStatement, InlineIndex};
 pub use select::{prepare_select, ReadCatalog, ReadTable, SelectColumn, SelectExplanation, SelectPlan};
-pub use statement::{parse_prepare, parse_text, ParsedStatement, PrepareStatement,
+pub use statement::{parse_prepare, parse_text, parse_text_with_stack_bounds, ParsedStatement, PrepareStatement,
     PrepareError, QuerySource, SessionCommand, SessionValue, StackBounds, Statement,
     SavepointCommand, SyntaxError, TableReference, TextStatement, TransactionCommand, VariableAssignment,
     VariableProjection, VariableValue, WriteSource};

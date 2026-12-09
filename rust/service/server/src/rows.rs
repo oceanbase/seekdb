@@ -38,11 +38,6 @@ use engine_runtime::Instance;
 
 pub(crate) const DATABASE: &[u8] = b"test";
 
-const BOUNDS: sql_engine::StackBounds = sql_engine::StackBounds {
-    low: 0,
-    high: usize::MAX,
-};
-
 #[derive(Clone)]
 pub(crate) struct Table {
     tablet: TabletId,
@@ -317,7 +312,7 @@ impl Access<'_> {
             .map_err(QueryError::storage)?
             .ok_or(QueryError::UnknownTable)?;
         let sql_engine::TextStatement::Sql(parsed) =
-            sql_engine::parse_text(&table.definition, BOUNDS)
+            sql_engine::parse_text(&table.definition)
                 .map_err(|_| QueryError::InvalidRow)?
         else {
             return Err(QueryError::InvalidRow);
