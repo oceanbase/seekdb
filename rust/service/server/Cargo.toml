@@ -1,0 +1,15 @@
+[package]
+name = "server"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "seekdb"
+path = "src/main.rs"
+
+[dependencies]
+engine-runtime = { workspace = true }
+mysql-wire = { workspace = true, features = ["native-password"] }
+sql-engine = { workspace = true }
+transaction = { workspace = true }

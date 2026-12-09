@@ -89,6 +89,7 @@ rpc:
 # Services (rust/service)
 in-process: file-io
 mysql-wire:
+server: engine-runtime mysql-wire sql-engine transaction
 mysql-service: compression config mysql-wire nio row-data sql-session sql-types
 seekdb-rust:
     binding
@@ -134,6 +135,7 @@ sql-session:
     executor
     fulltext
     logger
+    mysql-wire
     physical-plan
     row-data
     scalar

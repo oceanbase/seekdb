@@ -1244,6 +1244,10 @@ dependencies = [
 [[package]]
 name = "mysql-wire"
 version = "0.1.0"
+dependencies = [
+ "ring",
+ "subtle",
+]
 
 [[package]]
 name = "nio"
@@ -1946,6 +1950,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "server"
+version = "0.1.0"
+dependencies = [
+ "engine-runtime",
+ "mysql-wire",
+ "sql-engine",
+ "transaction",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2067,13 +2081,12 @@ dependencies = [
  "executor",
  "fulltext",
  "logger",
+ "mysql-wire",
  "physical-plan",
- "ring",
  "row-data",
  "scalar",
  "sql-engine",
  "sql-types",
- "subtle",
  "table-access",
  "table-scan",
  "transactions",

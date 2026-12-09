@@ -94,17 +94,7 @@ fn login(version: i64, request: &LoginRequest<'_>) -> Result<AuthenticatedAccoun
 }
 
 #[cfg(not(target_os = "emscripten"))]
-pub fn fresh_challenge() -> Option<[u8; 20]> {
-    use ring::rand::{SecureRandom, SystemRandom};
-    let mut challenge = [0; 20];
-    SystemRandom::new().fill(&mut challenge).ok()?;
-    for byte in &mut challenge {
-        if *byte == 0 {
-            *byte = 1;
-        }
-    }
-    Some(challenge)
-}
+pub use mysql_wire::native_password::fresh_challenge;
 
 pub fn open_authenticated_connection(
     connection: Box<crate::connection_id::ConnectionId>,
@@ -147,42 +137,11 @@ fn check_account(request: &LoginRequest<'_>, account: Credential<'_>) -> Result<
 }
 
 fn password_matches(response: &[u8], scramble: &[u8], verifier: &[u8]) -> Result<bool, Code> {
-    if response.is_empty() || verifier.is_empty() {
-        return Ok(response.is_empty() && verifier.is_empty());
-    }
-    verify_challenge(response, scramble, verifier)
-}
-
-#[cfg(not(target_os = "emscripten"))]
-fn verify_challenge(response: &[u8], scramble: &[u8], verifier: &[u8]) -> Result<bool, Code> {
-    use ring::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY, digest};
-    use subtle::ConstantTimeEq;
-
-    const SHA1_BYTES: usize = 20;
-    let Some(encoded) = verifier.strip_prefix(b"*").filter(|value| value.len() == 2 * SHA1_BYTES) else {
-        return Err(Code::Unsupported);
-    };
-    if response.len() != SHA1_BYTES || scramble.len() != SHA1_BYTES {
-        return Ok(false);
-    }
-    let mut second = [0; SHA1_BYTES];
-    for (byte, pair) in second.iter_mut().zip(encoded.chunks_exact(2)) {
-        let digit = |digit: u8| (digit as char).to_digit(16).ok_or(Code::LoginDenied);
-        *byte = (digit(pair[0])? * 16 + digit(pair[1])?) as u8;
-    }
-    let mut challenge = Context::new(&SHA1_FOR_LEGACY_USE_ONLY);
-    challenge.update(scramble);
-    challenge.update(&second);
-    let mut first = [0; SHA1_BYTES];
-    for ((byte, response), mask) in first.iter_mut().zip(response).zip(challenge.finish().as_ref()) {
-        *byte = response ^ mask;
-    }
-    Ok(bool::from(digest(&SHA1_FOR_LEGACY_USE_ONLY, &first).as_ref().ct_eq(&second)))
-}
-
-#[cfg(target_os = "emscripten")]
-fn verify_challenge(_: &[u8], _: &[u8], _: &[u8]) -> Result<bool, Code> {
-    Err(Code::Unsupported)
+    use mysql_wire::native_password::{self, PasswordError};
+    native_password::password_matches(response, scramble, verifier).map_err(|error| match error {
+        PasswordError::Unsupported => Code::Unsupported,
+        PasswordError::MalformedVerifier => Code::LoginDenied,
+    })
 }
 
 fn transport_satisfies(request: &LoginRequest<'_>, account: &Credential<'_>) -> bool {

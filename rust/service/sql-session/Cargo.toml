@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+mysql-wire = { workspace = true, features = ["native-password"] }
 sql-engine = { workspace = true, features = ["cxx"] }
 fulltext = { workspace = true }
 transactions = { workspace = true }
@@ -19,7 +20,3 @@ logger = { workspace = true }
 scalar = { workspace = true }
 sql-types = { workspace = true }
 table-access = { workspace = true }
-
-[target.'cfg(not(target_os = "emscripten"))'.dependencies]
-ring = "0.17"
-subtle = "2.6"

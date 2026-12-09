@@ -2,7 +2,7 @@
 # (OceanBase-lite) C++ server. In-tree path dependencies are members automatically.
 [workspace]
 resolver = "2"
-members = ["rust/storage/engine-runtime", "rust/service/seekdb-rust", "rust/sql/pl-runtime", "rust/sql/scalar", "rust/shared/sql-decimal", "rust/shared/sql-types", "bazel/prost-codegen"]
+members = ["rust/service/server", "rust/storage/engine-runtime", "rust/service/seekdb-rust", "rust/sql/pl-runtime", "rust/sql/scalar", "rust/shared/sql-decimal", "rust/shared/sql-types", "bazel/prost-codegen"]
 
 [workspace.dependencies]
 binding = { path = "rust/sql/binding" }
@@ -12,6 +12,7 @@ catalog-metadata = { path = "rust/catalog/catalog-metadata" }
 compression = { path = "rust/libraries/compression" }
 config = { path = "rust/runtime/config" }
 crypto = { path = "rust/libraries/crypto" }
+engine-runtime = { path = "rust/storage/engine-runtime" }
 executor = { path = "rust/sql/executor" }
 file-io = { path = "rust/storage/file-io" }
 fulltext = { path = "rust/retrieval/fulltext" }

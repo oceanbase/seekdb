@@ -3,3 +3,10 @@ name = "mysql-wire"
 version = "0.1.0"
 edition = "2021"
 publish = false
+
+[features]
+native-password = ["dep:ring", "dep:subtle"]
+
+[target.'cfg(not(target_os = "emscripten"))'.dependencies]
+ring = { version = "0.17", optional = true }
+subtle = { version = "2.6", optional = true }
