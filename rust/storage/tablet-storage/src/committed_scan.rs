@@ -38,7 +38,7 @@ impl CommittedScan {
         if !self.resume.is_empty() {
             range.start = Bound::Excluded(self.resume.clone());
         }
-        let mut cursor = physical.disk_rows(range, false)?;
+        let mut cursor = physical.disk_rows(range, false);
         while *remaining > 0 && Instant::now() < deadline {
             *remaining -= 1;
             let Some(row) = cursor.next().transpose()? else {

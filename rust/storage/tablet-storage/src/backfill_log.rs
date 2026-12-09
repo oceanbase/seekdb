@@ -23,7 +23,7 @@ use transaction::{
     TabletPublication,
 };
 
-use crate::{Backfill, Error, TabletStore, point_range};
+use crate::{Backfill, Error, TabletStore};
 
 const HEADER_SIZE: usize = 32;
 const MAX_BYTES: usize = 3 * 1024 * 1024;
@@ -332,11 +332,9 @@ impl BackfillWriter {
         if first <= &self.largest_staged_key {
             // One writer owns the attempt, so another batch cannot be staged
             // between these checks and its WAL commit.
-            let snapshot = self.store.store.snapshot()?;
+            let physical = self.store.pin(self.attempt.tablet)?;
             for key in self.rows.keys().take_while(|key| *key <= &self.largest_staged_key) {
-                if snapshot.scan(point_range(self.attempt.tablet, key, self.attempt.base_version.get()))?
-                    .next_key().transpose()?.is_some()
-                {
+                if physical.read_version_at(key, self.attempt.base_version.get())?.is_some() {
                     return Err(duplicate_key());
                 }
             }
@@ -433,7 +431,7 @@ pub(crate) fn decode_rows(mut payload: &[u8]) -> Result<Vec<(&[u8], &[u8])>, Err
 fn valid_lengths(key: &[u8], value: &[u8]) -> bool {
     // Tablet prefix, separator, and version take 19 bytes. Zero bytes in
     // the logical key take two bytes in the physical key.
-    key.len() <= kv::MAX_KEY_SIZE - 19
-        && key.len() + key.iter().filter(|&&byte| byte == 0).count() <= kv::MAX_KEY_SIZE - 19
-        && value.len() < kv::MAX_VALUE_SIZE
+    key.len() <= crate::MAX_ENCODED_KEY_BYTES - 19
+        && key.len() + key.iter().filter(|&&byte| byte == 0).count() <= crate::MAX_ENCODED_KEY_BYTES - 19
+        && value.len() <= crate::MAX_ROW_BYTES
 }

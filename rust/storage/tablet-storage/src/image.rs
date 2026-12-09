@@ -162,7 +162,7 @@ fn read_row(reader: &mut impl Read) -> Result<Option<PhysicalRow>, Error> {
     let version = read_u64(reader)?;
     let key_len = u32::from_be_bytes(read_bytes(reader)?) as usize;
     let value_len = u32::from_be_bytes(read_bytes(reader)?) as usize;
-    if key_len > kv::MAX_KEY_SIZE || value_len >= kv::MAX_VALUE_SIZE {
+    if key_len > crate::MAX_ENCODED_KEY_BYTES || value_len > crate::MAX_ROW_BYTES {
         return Err(Error::InvalidExport);
     }
     let mut key = vec![0; key_len];

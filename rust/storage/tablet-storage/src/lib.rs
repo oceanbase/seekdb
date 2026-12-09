@@ -96,10 +96,11 @@ impl From<sstable_manifest::Error> for Error {
 }
 
 /// Largest logical row that leaves room for its physical record tag.
-pub const MAX_ROW_BYTES: usize = kv::MAX_VALUE_SIZE - 1;
+pub const MAX_ROW_BYTES: usize = 16 * 1024 * 1024 - 1;
+const MAX_ENCODED_KEY_BYTES: usize = 2 * 1024 * 1024;
 
 // A wide encoded key can appear in both the row and its macroblock index.
-const TABLE_BLOCK_BYTES: u64 = (2 * kv::MAX_KEY_SIZE + 2 * storage_io::HEADER_PAGE_SIZE) as u64;
+const TABLE_BLOCK_BYTES: u64 = (2 * MAX_ENCODED_KEY_BYTES + 2 * storage_io::HEADER_PAGE_SIZE) as u64;
 
 pub struct TabletStore {
     store: kv::Store,
@@ -340,7 +341,7 @@ impl TabletRead {
             .map_err(Error::Transaction)?
             .is_some();
         let bounds = self.physical.key_range(range.lower, range.upper);
-        let disk = self.physical.disk_rows(bounds, range.reverse)?;
+        let disk = self.physical.disk_rows(bounds, range.reverse);
         Ok(TabletScan {
             read: self,
             window,
@@ -430,26 +431,18 @@ impl TabletRead {
         if !(0.0 < percent && percent <= 100.0) {
             return Err(Error::InvalidExport);
         }
-        let mut leaves: Box<dyn Iterator<Item = Result<Vec<u8>, Error>> + '_> =
-            if window.through <= window.after {
-                Box::new(std::iter::empty())
-            } else {
-                let bounds = self.physical.key_range(lower, upper);
-                let keep = move |key: &[u8]| {
-                    key_version(key).map_or(true, |version| window.contains(version))
-                };
-                if self.physical.tables.is_empty() {
-                    Box::new(self.physical.snapshot.leaf_starts_where(bounds, keep)?.map(|key| key.map_err(Error::from)))
-                } else {
-                    let estimate = self.physical.native_estimate(&bounds, keep)?;
-                    let start = bounds.start.as_ref().map(Vec::as_slice);
-                    let end = bounds.end.as_ref().map(Vec::as_slice);
-                    let keys = estimate.split_keys.into_iter().filter(|key| {
-                        std::ops::RangeBounds::<[u8]>::contains(&(start, end), key.as_slice())
-                    }).collect::<Vec<_>>();
-                    Box::new(keys.into_iter().map(Ok))
-                }
-            };
+        let mut starts = Vec::new();
+        if window.through > window.after {
+            let bounds = self.physical.key_range(lower, upper);
+            let keep = |key: &[u8]| key_version(key).map_or(true, |version| window.contains(version));
+            starts = self.physical.native_estimate(&bounds, keep)?.split_keys;
+            let lower = bounds.start.as_ref().map(Vec::as_slice);
+            let upper = bounds.end.as_ref().map(Vec::as_slice);
+            starts.retain(|key| {
+                std::ops::RangeBounds::<[u8]>::contains(&(lower, upper), key.as_slice())
+            });
+        }
+        let mut leaves = starts.into_iter();
         let mut range_lower = Some(lower.map(<[u8]>::to_vec));
         let range_upper = upper.map(<[u8]>::to_vec);
         let mut previous = None;
@@ -461,7 +454,7 @@ impl TabletRead {
                     let Some(encoded) = leaves.next() else {
                         break range_upper.clone();
                     };
-                    let key = match encoded.and_then(|encoded| decode_key(&encoded)) {
+                    let key = match decode_key(&encoded) {
                         Ok((key, _)) => key,
                         Err(error) => return Some(Err(error)),
                     };
@@ -1046,7 +1039,7 @@ impl PhysicalTablet {
         if upper == 0 {
             return Ok(None);
         }
-        self.disk_rows(point_range(self.tablet, key, upper), false)?.next().transpose()
+        self.disk_rows(point_range(self.tablet, key, upper), false).next().transpose()
     }
 
     fn has_row_at(&self, key: &[u8], version: u64) -> Result<bool, Error> {
@@ -1082,7 +1075,7 @@ impl PhysicalTablet {
         upper: Bound<&[u8]>,
         through: u64,
     ) -> Result<impl Iterator<Item = Result<PhysicalRow, Error>> + '_, Error> {
-        Ok(self.disk_rows(self.key_range(lower, upper), false)?.filter(move |row| {
+        Ok(self.disk_rows(self.key_range(lower, upper), false).filter(move |row| {
             row.as_ref().map_or(true, |row| row.version <= through)
         }))
     }
@@ -1254,17 +1247,6 @@ fn decode_key(key: &[u8]) -> Result<(Vec<u8>, u64), Error> {
             .map_err(|_| Error::Corrupt)?,
     );
     Ok((key, version))
-}
-
-fn decode_row(record: kv::Result<kv::Record>) -> Result<PhysicalRow, Error> {
-    let (encoded, value) = record?;
-    let (key, version) = decode_key(&encoded)?;
-    let data = match value.split_first() {
-        Some((0, payload)) => FrozenTabletData::Value(Arc::from(payload)),
-        Some((1, payload)) => FrozenTabletData::Delete(Arc::from(payload)),
-        _ => return Err(Error::Corrupt),
-    };
-    Ok(PhysicalRow { key, version, data })
 }
 
 #[cfg(test)]

@@ -620,6 +620,13 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
     store
         .publish(tablet, &[], &[table], |txn| txn.put(&manifest_key, &root))
         .unwrap();
+    let expected = [reference];
+    let stale_group = [(tablet, expected.as_slice(), &[][..]), (TabletId(813), expected.as_slice(), &[][..])];
+    assert!(matches!(
+        store.publish_group(stale_group, |_| panic!("a stale group changed metadata")),
+        Err(sstable_manifest::Error::Stale)
+    ));
+    assert_eq!(store.snapshot().unwrap().tables(tablet).unwrap()[0].reference(), reference);
     assert!(matches!(
         store.publish(tablet, &[], &[], |_| panic!(
             "stale writer changed metadata"
@@ -843,7 +850,7 @@ fn check_interrupted_restore(directory: &Path) {
         Err(Error::Corrupt),
     ];
     assert!(matches!(store.restore_tablet(point, interrupted), Err(Error::Corrupt)));
-    assert!(!store.is_empty().unwrap(), "a staged batch was durable");
+    assert!(store.is_empty().unwrap(), "the failed image must publish no metadata");
     assert!(matches!(store.pin(tablet), Err(Error::UnregisteredTablet(id)) if id == tablet));
     drop(store);
 
@@ -857,6 +864,8 @@ fn check_interrupted_restore(directory: &Path) {
     drop(store);
 
     let store = TabletStore::open(directory).unwrap();
+    assert!(store.store.snapshot().unwrap()
+        .scan(kv::Range::prefix(&prefix(1, tablet))).unwrap().next_key().is_none());
     let physical = store.pin(tablet).unwrap();
     assert_eq!(physical.restore_point(), point);
     assert_eq!(physical.versions().unwrap().count(), 3);
@@ -1072,6 +1081,11 @@ fn check_backfill_wal(directory: &Path) {
     ]).unwrap();
     let version = commit(batch.clone());
     primary.apply_backfill_record(&batch.payload, version).unwrap();
+    let pinned = primary.pin(tablet).unwrap();
+    assert_eq!(pinned.tables.len(), 1, "replay must reuse the staged SSTable");
+    assert!(pinned.snapshot.scan(kv::Range::prefix(&prefix(1, tablet)))
+        .unwrap().next_key().is_none());
+    drop(pinned);
     let stale = initial.rows_effect([(b"abandoned".as_slice(), b"old".as_slice())]).unwrap();
     primary.apply_backfill_record(&stale.payload, version).unwrap();
     let write = |rows: &[Mutation<'_>]| {

@@ -152,37 +152,50 @@ impl Store {
         tables: &[Arc<sstable::Sstable>],
         update_metadata: impl FnOnce(&mut kv::Transaction<'_>) -> kv::Result<()>,
     ) -> Result<()> {
+        self.publish_group([(tablet, expected, tables)], update_metadata)
+    }
+
+    pub(crate) fn publish_group<'a>(
+        &self,
+        replacements: impl IntoIterator<
+            Item = (TabletId, &'a [BlockObjectRef], &'a [Arc<sstable::Sstable>]),
+        >,
+        update_metadata: impl FnOnce(&mut kv::Transaction<'_>) -> kv::Result<()>,
+    ) -> Result<()> {
         let mut state = self.state.lock().map_err(|_| Error::Fenced)?;
         if state.fenced {
             return Err(Error::Fenced);
         }
-        if tablet.0 == 0 {
-            return Err(Error::Corrupt);
-        }
-        let mut replacement = Vec::new();
-        let mut ids = HashSet::new();
+        let mut tablets = HashSet::new();
         let mut candidates = (*state.tables).clone();
-        for table in tables {
-            let reference = table.reference();
-            if table.tablet() != tablet
-                || !table.belongs_to(&self.data)
-                || !ids.insert(identity(reference))
-            {
+        let mut txn = self.metadata.begin()?;
+        for (tablet, expected, tables) in replacements {
+            if tablet.0 == 0 || !tablets.insert(tablet.0) {
                 return Err(Error::Corrupt);
             }
-            replacement.extend_from_slice(&reference.encode());
-            candidates.insert(identity(reference), Arc::clone(table));
-        }
-        let key = prefix(MANIFEST_KEY, tablet);
-        let mut txn = self.metadata.begin()?;
-        let old = txn.get(&key)?;
-        if decode(old.as_deref())?.as_slice() != expected {
-            return Err(Error::Stale);
-        }
-        if replacement.is_empty() {
-            txn.delete(&key)?;
-        } else {
-            txn.put(&key, &replacement)?;
+            let mut replacement = Vec::new();
+            let mut ids = HashSet::new();
+            for table in tables {
+                let reference = table.reference();
+                if table.tablet() != tablet
+                    || !table.belongs_to(&self.data)
+                    || !ids.insert(identity(reference))
+                {
+                    return Err(Error::Corrupt);
+                }
+                replacement.extend_from_slice(&reference.encode());
+                candidates.insert(identity(reference), Arc::clone(table));
+            }
+            let key = prefix(MANIFEST_KEY, tablet);
+            let old = txn.get(&key)?;
+            if decode(old.as_deref())?.as_slice() != expected {
+                return Err(Error::Stale);
+            }
+            if replacement.is_empty() {
+                txn.delete(&key)?;
+            } else {
+                txn.put(&key, &replacement)?;
+            }
         }
         update_metadata(&mut txn)?;
         state.tables = Arc::new(candidates);
