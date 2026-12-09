@@ -31,7 +31,7 @@ const MAX_REQUEST: usize = 32 * 1024 * 1024;
 const MAX_LOGIN: usize = 1024 * 1024;
 
 pub(crate) fn serve(
-    mut stream: TcpStream,
+    stream: &mut TcpStream,
     instance: &Instance,
     id: u32,
     verifier: &[u8],
@@ -50,7 +50,7 @@ pub(crate) fn serve(
         session.status(),
     ))?;
     let mut request = Vec::new();
-    let sequence = read_message(&mut stream, 1, MAX_LOGIN, &mut request)?;
+    let sequence = read_message(stream, 1, MAX_LOGIN, &mut request)?;
     let authenticated = login::parse_login(&request, CAPABILITIES).is_some_and(|login| {
         field(&request, login.user) == Some(b"root")
             && field(&request, login.auth).is_some_and(|response| {
@@ -58,28 +58,31 @@ pub(crate) fn serve(
             })
     });
     if !authenticated {
-        return send_error(&mut stream, sequence, 1045, b"28000", b"Access denied");
+        return send_error(stream, sequence, 1045, b"28000", b"Access denied");
     }
-    send_ok(&mut stream, sequence, session.status())?;
+    send_ok(stream, sequence, session.status())?;
 
     loop {
-        let sequence = match read_message(&mut stream, 0, MAX_REQUEST, &mut request) {
+        let sequence = match read_message(stream, 0, MAX_REQUEST, &mut request) {
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             result => result?,
         };
+        if crate::shutdown::requested() {
+            return Ok(());
+        }
         match request.split_first() {
             Some((&1, [])) => return Ok(()),
-            Some((&14, [])) => send_ok(&mut stream, sequence, session.status())?,
+            Some((&14, [])) => send_ok(stream, sequence, session.status())?,
             Some((&3, query)) => match session.query(query) {
                 Ok(Reply::Ok(affected)) => {
-                    send_affected(&mut stream, sequence, session.status(), affected)?
+                    send_affected(stream, sequence, session.status(), affected)?
                 }
                 Ok(Reply::Rows(columns, rows)) => {
-                    send_rows(&mut stream, sequence, session.status(), columns, rows)?
+                    send_rows(stream, sequence, session.status(), columns, rows)?
                 }
-                Err(error) => error.send(&mut stream, sequence)?,
+                Err(error) => error.send(stream, sequence)?,
             },
-            _ => send_error(&mut stream, sequence, 1047, b"08S01", b"Unknown command")?,
+            _ => send_error(stream, sequence, 1047, b"08S01", b"Unknown command")?,
         }
         if request.capacity() > MAX_LOGIN {
             request = Vec::new();

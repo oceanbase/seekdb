@@ -2,7 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 import os
 import re
@@ -26,7 +26,7 @@ def wait_for_log(process, log, pattern):
 
 
 @contextmanager
-def server(binary, directory, password, log):
+def server(binary, directory, password, log, stop=signal.SIGKILL):
     with log.open("w") as stderr:
         process = subprocess.Popen(
             [binary, directory, "127.0.0.1:0"], stderr=stderr,
@@ -37,9 +37,15 @@ def server(binary, directory, password, log):
             yield process, int(match[1])
         finally:
             if process.poll() is None:
+                process.send_signal(stop)
+            try:
+                status = process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
                 process.kill()
-            status = process.wait(timeout=10)
-            if status != -signal.SIGKILL:
+                process.wait()
+                raise
+            expected = 0 if stop == signal.SIGTERM else -stop
+            if status != expected:
                 raise AssertionError(f"server exited with {status}: {log.read_text()}")
 
 
@@ -114,6 +120,13 @@ def run(binary, work):
             assert cursor.fetchall() == ((payload,),)
             cursor.execute("INSERT INTO events VALUES (3, 30)")
 
+    with ExitStack() as sessions:
+        with server(binary, standby, password, log, stop=signal.SIGTERM) as (_, port):
+            client = sessions.enter_context(closing(connect(port, password)))
+            with client.cursor() as cursor:
+                cursor.execute("START TRANSACTION")
+                cursor.execute("INSERT INTO events VALUES (4, 40)")
+
     with server(binary, standby, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
@@ -126,7 +139,7 @@ def main():
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
         run(options.binary.resolve(strict=True), Path(directory))
-    print("Native MySQL savepoints, concurrent writes, WAL recycling, and switchover passed")
+    print("Native MySQL savepoints, concurrent writes, WAL recycling, switchover, and shutdown passed")
 
 
 if __name__ == "__main__":

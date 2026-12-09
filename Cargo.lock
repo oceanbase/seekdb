@@ -1958,6 +1958,7 @@ dependencies = [
  "engine-runtime",
  "executor",
  "fulltext",
+ "libc",
  "mysql-wire",
  "physical-plan",
  "row-data",

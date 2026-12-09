@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 engine-runtime = { workspace = true }
+libc = "0.2"
 mysql-wire = { workspace = true, features = ["native-password"] }
 sql-engine = { workspace = true }
 transaction = { workspace = true }

@@ -24,5 +24,6 @@ rust_binary(
         "//rust/storage/engine-runtime:engine_runtime_native",
         "//rust/storage/tablet-storage:tablet_storage_native",
         "//rust/transaction/transaction:transaction_native",
+        "@rust_crates//:libc",
     ],
 )
