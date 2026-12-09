@@ -55,27 +55,35 @@ This page records an earlier layout and replay of the native SELECT pipeline. In
 | rust/tmp-file | `rust/storage/tmp-file` | `tmp-file` | file-io |
 | extracted | `rust/transaction/transactions` | `transactions` | — |
 
-## Production calls and data
+## Native statement flow
 
-All paths in the following table start at `rust/`. Files under `src/` are Rust modules within the named crate. For example, `SELECT k FROM persistent_boundary WHERE id=5` takes the following route over the MySQL protocol.
+| Owner | Input and output |
+|---|---|
+| `mysql-service` | Decode COM_QUERY, COM_STMT_PREPARE, and COM_STMT_EXECUTE. Cache wire parameter types by statement ID, convert SQL metadata and values, and frame MySQL responses. |
+| `sql-session` | Parse and classify the request through `sql-engine`. Compile ordinary and prepared reads and writes through the same dispatch. Register prepared plans by statement ID and supply an authorized catalog and a live statement snapshot. |
+| `binding` and `bound-statement` | Resolve syntax and produce `BoundExpr`, `BoundPredicate`, and statement descriptions. Supply result names and source columns. Distinguish catalog IDs from output ordinals. |
+| `planner` | Rewrite bound predicates, choose access paths, and lower expressions to `PhysicalExpr` with physical input slots. Emit a physical plan and the metadata needed to compile a statement. |
+| `sql-engine` | Own the plan, parameter types, and result schema in `CompiledQuery`. Own the write operation, target, and parameter types in `CompiledWrite`. Run each statement under a savepoint. |
+| `executor` | Instantiate physical operators on the live snapshot. Pull typed result batches or apply typed writes through the snapshot and write adapters. |
+| `mysql-service` | Pull each batch on demand, encode it, then flush before requesting more rows. |
 
-| Caller | Callee module | Input → output |
-|---|---|---|
-| `service/sql-nio/src/native_dispatch.rs::dispatch` | `service/session/src/native_connection.rs::native_query`, then `execute_sql` | COM_QUERY payload and authenticated connection → SQL bytes and session SQL mode |
-| `NativeConnection::execute_sql` | `sql/parser/src/parser.rs::parse` | bytes, mode and stack bounds → `Result<Parsed, ParseFailure>` containing the syntax root or diagnostic |
-| `service/session/src/statement_adapter/select.rs::prepare` | `sql::prepare_select` | syntax, session database and an authorized catalog adapter → a SELECT plan and type information |
-| `sql/src/select.rs::prepare_select` | binder, optimizer, then codegen | bound expressions and relations → access strategy → executable physical plan |
-| `SelectPlan::execute` or `execute_encoded` | `sql/executor/src/execute.rs::execute` | physical plan and statement reader → typed batches or batches formatted by a caller-provided encoder |
-| Cursor, filter and project operators | `sql/expr` and `shared/row-data` | typed scalar program over a borrowed `Row` → predicate truth and projected values |
-| Point, scan, index join and partition operators | `service/session/src/native_transaction/reader.rs` and `storage.rs` | `StatementReader` requests → statement/cursor handles, `table_scan::ScanRequest`, borrowed rows |
-| Session statement adapter | `transaction/transactions`, `catalog/table-access`, storage engine CXX | savepoint and read snapshot → primary-key/secondary-index/partition storage operations |
-| `Plan::execute` → `native_dispatch::reply_to_query` | `service/sql-nio/src/native_dispatch.rs` | `NativeTextResult` metadata and encoded rows → MySQL response |
+A query plan owns one root. Filters, projections, sort, distinct, aggregation, and limits each own their input. An index nested loop join owns an outer plan and a correlated index probe. EXPLAIN follows the plan to the selected scan and uses that scan's access path and index metadata.
 
-The logical-plan crate owns the recursive expression and predicate types in `expression.rs`. The query and relation graph live in `lib.rs`. It reuses parser enums for operator and function descriptors. The native binder leaves singleton membership, constant-range normalization and conjunction splitting for optimizer. The shared predicate rule functions also serve existing non-native binder clients, which retain their historical normalization. The session adapters authorize tables, resolve index names and attach wire metadata. Codegen resolves column IDs to slots, builds the scalar program and instantiates the physical plan description. The executor creates and pulls its operators against that description. Storage converts shared values to write cells and transactions own savepoints and rollback.
+The executor owns cursors, sort and aggregate buffers, and parallel workers for one execution. It can evaluate adjacent filters and projections directly against a borrowed row. A second projection reads the first projection's output, as when the executor discards hidden ORDER BY columns after sorting.
 
-The `sql` crate owns native SELECT and mutation planning, prepared-point plan construction, and admission of supported DDL shapes. The `sql::run_statement` entry opens and finishes the statement savepoint for native reads, writes and prepared point reads. It commits or rolls back transactions opened for a single autocommit statement. Session retains the active transaction, explicit transaction commands, prepared statement registry, and storage and catalog publication adapters. Session supplies an authorized catalog and a statement reader. The MySQL service supplies text value encoding and writes packets. Internal callers can use `SelectPlan::execute` to receive typed values. Binder depends on logical-plan. Optimizer depends on logical-plan and row-data. Codegen depends on optimizer, logical-plan, expr and physical-plan. Executor depends on physical-plan, expr and row-data. Neither a slot number nor a physical operator is needed to choose the index nested loop.
+`CompiledQuery::execute` gives the caller `QueryBatches`. The caller reads the layout and pulls batches with `next_batch` while the statement is live. Returning from the callback closes the stream, releases cursors, and joins partition workers. The execution receives its deadline and connection cancellation signal through `ReadControl`. MySQL pulls the same typed rows as internal callers and owns the wire fields and encoders.
 
-DDL, writes and prepared command handling have their own session paths. The WAL polling worker that depends on engine handles still lives under `storage/storage-io/src/bridge/standby_log_poll.rs`. Their behavior is outside this SELECT replay.
+## Storage and predicate evaluation
+
+The statement adapter supplies separate read capabilities for base scans, secondary index lookup, partitioned scans, ANN, and fulltext. A serial table scan resolves its primary key selection against the execution's parameters. Parallel scans use the disjoint primary key ranges in the plan. Storage opens the cursors on the statement snapshot.
+
+Primary bounds and secondary index keys restrict candidate rows. SQL rechecks their predicates and index join conditions after fetching base rows. The fulltext operator evaluates the supported natural-language MATCH predicate from snapshot posting streams and fetches the matching documents. The planner consumes that MATCH predicate when it chooses the fulltext path. ANN uses the selected index for approximate ordering and fetches candidate rows on the same snapshot.
+
+## Statement and transaction lifetime
+
+The session owns the active transaction and the registry of prepared plans. Text and prepared commands run through the same compiled query, write, or transaction dispatch. A write retry carries the original compiled write, parameters, and deadline. Statement rollback finishes before the retry. The session closes implicit autocommit transactions after statement completion. Explicit transactions remain governed by the existing commit and rollback paths.
+
+The design follows DataFusion's child operators and schema-bearing pull streams, DuckDB's batch boundary, and PostgreSQL's separation of plans from execution state and cached plans. [DataFusion ExecutionPlan](https://docs.rs/datafusion/latest/datafusion/physical_plan/trait.ExecutionPlan.html) · [DuckDB execution format](https://duckdb.org/docs/current/internals/vector) · [PostgreSQL PlanState](https://github.com/postgres/postgres/blob/master/src/include/nodes/execnodes.h) · [PostgreSQL plan cache](https://github.com/postgres/postgres/blob/master/src/backend/utils/cache/plancache.c)
 
 ## Parser and binding ownership
 
