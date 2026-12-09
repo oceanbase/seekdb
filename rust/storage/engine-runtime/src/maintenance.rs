@@ -55,7 +55,7 @@ impl Maintenance {
         // commits on other tablets keep the flush path busy.
         instance
             .tablets()
-            .compact_next_tablet_history(instance.engine())
+            .compact_next_tablet_history(instance.engine().reader())
             .map_err(Error::Tablet)?;
         Ok(report)
     }

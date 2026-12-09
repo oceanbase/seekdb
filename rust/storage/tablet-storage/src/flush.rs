@@ -73,7 +73,7 @@ impl TabletStore {
                 None => self.resume_resident_eviction(engine, tablet, deadline)?,
             };
             if Instant::now() < deadline {
-                self.compact_history(engine, tablet)?;
+                self.compact_history(engine.reader(), tablet)?;
             }
             if through < minimum {
                 Err(Error::CutoffPending)

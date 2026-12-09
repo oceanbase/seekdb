@@ -920,13 +920,13 @@ fn check_history_compaction(directory: &Path) {
     store.flush(&engine, tablet).unwrap().unwrap();
     engine.advance_history_floor(latest).unwrap();
     let old = store.pin_read(tablet, &held).unwrap();
-    assert_eq!(store.compact_history(&engine, tablet).unwrap(), 0);
+    assert_eq!(store.compact_history(engine.reader(), tablet).unwrap(), 0);
     assert_eq!(old.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value.as_ref(), b"one");
     drop(old);
     drop(held);
 
     let pinned = store.pin(tablet).unwrap();
-    assert_eq!(store.compact_history(&engine, tablet).unwrap(), 3);
+    assert_eq!(store.compact_history(engine.reader(), tablet).unwrap(), 3);
     assert_eq!(pinned.get(b"k", first).unwrap().unwrap().data.payload(), b"one");
     assert!(matches!(store.pin(tablet).unwrap().get(b"k", first),
         Err(Error::Transaction(transaction::Error::SnapshotExpired))));
@@ -934,7 +934,7 @@ fn check_history_compaction(directory: &Path) {
     drop(store);
 
     let store = TabletStore::open(&data).unwrap();
-    assert_eq!(store.compact_history(&engine, tablet).unwrap(), 0);
+    assert_eq!(store.compact_history(engine.reader(), tablet).unwrap(), 0);
     let physical = store.pin(tablet).unwrap();
     assert_eq!(physical.versions().unwrap().count(), 2);
     assert!(matches!(physical.get(b"dead", latest).unwrap().unwrap().data, FrozenTabletData::Delete(_)));
@@ -947,8 +947,8 @@ fn check_history_compaction(directory: &Path) {
     store.flush(&engine, adjacent).unwrap().unwrap();
     engine.advance_history_floor(idle_version).unwrap();
     let busy = store.lock_publisher(tablet).unwrap();
-    assert_eq!(store.compact_next_tablet_history(&engine).unwrap(), 0);
-    assert_eq!(store.compact_next_tablet_history(&engine).unwrap(), 1);
+    assert_eq!(store.compact_next_tablet_history(engine.reader()).unwrap(), 0);
+    assert_eq!(store.compact_next_tablet_history(engine.reader()).unwrap(), 1);
     assert_eq!(store.pin(adjacent).unwrap().versions().unwrap().count(), 1);
     drop(busy);
     assert!(!store.remove_retired_tablet(tablet, NonZeroUsize::MIN).unwrap());
@@ -981,7 +981,7 @@ fn check_history_compaction(directory: &Path) {
     ]);
     store.flush(&engine, major).unwrap().unwrap();
     engine.advance_history_floor(latest).unwrap();
-    assert_eq!(store.compact_history(&engine, major).unwrap(), 1);
+    assert_eq!(store.compact_history(engine.reader(), major).unwrap(), 1);
     drop(store);
 
     let store = TabletStore::open(&data).unwrap();

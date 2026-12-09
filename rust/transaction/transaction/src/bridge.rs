@@ -1687,7 +1687,7 @@ impl EngineHandle {
     }
 
     fn retained_row_bytes(&self) -> usize {
-        self.0.as_ref().map_or(0, |engine| engine.retained_row_bytes())
+        self.0.as_ref().map_or(0, |engine| engine.reader().retained_row_bytes())
     }
 
     fn unpublished_tablet_bytes(&self, tablet: u64, published_through: u64, limit: usize, sample: bool, idle: &mut bool) -> usize {
@@ -1816,7 +1816,7 @@ impl EngineHandle {
     }
 
     fn oldest_readable_version(&self) -> u64 {
-        self.with_engine(|engine| engine.oldest_readable_version()).unwrap_or(0)
+        self.with_engine(|engine| engine.reader().oldest_readable_version()).unwrap_or(0)
     }
 
     fn open_row_change_cursor(
@@ -2309,7 +2309,7 @@ impl EngineHandle {
     }
 
     fn pending_row_outcome(&self, id: u64, sequence: u64) -> TransactionResult {
-        transaction_result(self.with_engine(|engine| engine.pending_row_outcome(TxId(id), sequence)).map(Some))
+        transaction_result(self.with_engine(|engine| engine.reader().pending_row_outcome(TxId(id), sequence)).map(Some))
     }
 
     pub fn native(&self) -> Result<&Engine> {

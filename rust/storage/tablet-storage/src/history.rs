@@ -12,7 +12,7 @@
 
 use std::{num::NonZeroUsize, ops::Bound, sync::TryLockError};
 
-use transaction::{Engine, TabletId};
+use transaction::{Reader, TabletId};
 
 use crate::{Error, TabletStore, metadata::Key};
 
@@ -26,7 +26,7 @@ pub(crate) fn read_floor(snapshot: &kv::Snapshot, tablet: TabletId) -> Result<u6
 impl TabletStore {
     /// Try one registered tablet per maintenance tick without waiting for its publisher.
     /// Compaction rewrites the whole tablet before selecting replacement roots.
-    pub fn compact_next_tablet_history(&self, engine: &Engine) -> Result<usize, Error> {
+    pub fn compact_next_tablet_history(&self, reader: &Reader) -> Result<usize, Error> {
         let Some(tablet) = self.next_history_tablet()? else {
             return Ok(0);
         };
@@ -35,7 +35,7 @@ impl TabletStore {
             Err(TryLockError::WouldBlock) => return Ok(0),
             Err(TryLockError::Poisoned(_)) => return Err(kv::Error::Poisoned.into()),
         };
-        match self.compact_history_locked(engine, tablet) {
+        match self.compact_history_locked(reader, tablet) {
             // Tablet GC may have completed between root selection and locking.
             Err(Error::UnregisteredTablet(_)) => Ok(0),
             result => result,
@@ -123,21 +123,21 @@ impl TabletStore {
 
     /// Rewrite one whole tablet while preserving the current snapshot anchors.
     /// Select the replacement roots and history floor atomically.
-    pub fn compact_history(&self, engine: &Engine, tablet: TabletId) -> Result<usize, Error> {
+    pub fn compact_history(&self, reader: &Reader, tablet: TabletId) -> Result<usize, Error> {
         let _guard = self.lock_publisher(tablet)?;
-        self.compact_history_locked(engine, tablet)
+        self.compact_history_locked(reader, tablet)
     }
 
     fn compact_history_locked(
         &self,
-        engine: &Engine,
+        reader: &Reader,
         tablet: TabletId,
     ) -> Result<usize, Error> {
         let physical = self.pin(tablet)?;
         if physical.coverage.is_none() {
             return Ok(0);
         }
-        let floor = engine.oldest_readable_version().map_err(Error::Transaction)?
+        let floor = reader.oldest_readable_version().map_err(Error::Transaction)?
             .min(physical.published_through())
             .max(physical.history_floor);
         if floor <= physical.history_floor && physical.tables.len() < 4 {

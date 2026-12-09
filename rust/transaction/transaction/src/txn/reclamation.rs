@@ -179,7 +179,7 @@ impl Engine {
         if installed.through == boundary.position.prev_scn {
             let mut pending = boundary.pending.lock().unwrap();
             if !pending.is_empty() {
-                let mut state = self.state.write().unwrap();
+                let mut state = self.reader.state.write().unwrap();
                 state.running()?;
                 let publication = state
                     .live
@@ -217,13 +217,13 @@ impl Engine {
     /// Nominate installed tablets once their previously protected interval is readable from disk.
     /// The storage owner reopens the current root before authorizing any removal.
     pub fn tablets_for_eviction(&self) -> Vec<TabletId> {
-        let state = self.state.read().unwrap();
+        let state = self.reader.state.read().unwrap();
         if state.live.deferred_evictions.is_empty() || state.live.fenced {
             return Vec::new();
         }
-        let floor = self.snapshots.oldest().unwrap_or(u64::MAX);
+        let floor = self.reader.snapshots.oldest().unwrap_or(u64::MAX);
         state.live.deferred_evictions.iter().filter_map(|(&id, work)| {
-            (work.ready_after <= floor && !self.physical_read_pins.shard(id).read().unwrap().blocks(work.installed) && !state.rows.tablet_images_are_borrowed(id)).then_some(id)
+            (work.ready_after <= floor && !self.reader.physical_read_pins.shard(id).read().unwrap().blocks(work.installed) && !state.rows.tablet_images_are_borrowed(id)).then_some(id)
         }).collect()
     }
 
@@ -236,7 +236,7 @@ impl Engine {
         let position = match self.wal.applied_tail() {
             Err(wal::Error::ApplyPending) => certified.or_else(|| {
                 // A retry must confirm the exact root certified by the earlier publication.
-                let state = self.state.read().unwrap();
+                let state = self.reader.state.read().unwrap();
                 state.live.deferred_evictions.get(&installed.tablet)
                     .filter(|work| work.installed == installed).map(|work| work.position)
             }).ok_or(Error::Wal(wal::Error::ApplyPending))?,
@@ -254,15 +254,15 @@ impl Engine {
         let index;
         let mut tablet_rows;
         let (mut result, more) = {
-            let mut state = self.state.write().unwrap();
+            let mut state = self.reader.state.write().unwrap();
             state.running()?;
             if state.retired_tablets.contains_key(&installed.tablet) {
                 state.live.pending_publications.remove(&installed.tablet);
                 return Ok((0, false));
             }
             let target = state.latest_version.min(installed.through);
-            let through = target.min(self.snapshots.oldest().unwrap_or(u64::MAX));
-            let mut pins = self.physical_read_pins.shard(installed.tablet).write().unwrap();
+            let through = target.min(self.reader.snapshots.oldest().unwrap_or(u64::MAX));
+            let mut pins = self.reader.physical_read_pins.shard(installed.tablet).write().unwrap();
             state.require_physical_coverage(installed.tablet, Some(installed))?;
             if pins.blocks(installed) || state.rows.tablet_images_are_borrowed(installed.tablet) {
                 state.defer_eviction(installed, position, through);
@@ -337,7 +337,7 @@ impl Engine {
         drop(tablet_rows);
         drop(index);
         if empty {
-            self.state.write().unwrap().rows.forget_empty_tablet(installed.tablet);
+            self.reader.state.write().unwrap().rows.forget_empty_tablet(installed.tablet);
         }
         Ok((result.removed_versions(), more))
     }
@@ -347,7 +347,7 @@ impl Engine {
         boundary: &crate::TabletFreezeBoundary,
         installed: TabletPublication,
     ) -> Result<()> {
-        self.check_owner(&boundary.owner)?;
+        self.reader.check_owner(&boundary.owner)?;
         let position = boundary.position;
         let installs_export =
             installed.through == position.prev_scn && installed.replay_lsn == position.curr_lsn;

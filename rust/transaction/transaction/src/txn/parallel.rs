@@ -533,7 +533,7 @@ impl Engine {
     ) -> Result<()> {
         let _operation = self.lock_write_operation(tx, Some(scope))?;
         let mut part = {
-            let state = self.state.read().unwrap();
+            let state = self.reader.state.read().unwrap();
             state.running()?;
             let entry = &state.transactions[&tx.id];
             if entry.outcome() != Outcome::Active {
@@ -544,7 +544,7 @@ impl Engine {
         for ranges in point.redo.chunks(log::MAX_BRANCH_UNDO_RANGES) {
             part = part.checked_add(1).ok_or(Error::Exhausted)?;
             let apply = self.append(log::encode(tx.id, part, Event::BranchUndo(ranges))?)?;
-            let mut state = self.state.write().unwrap();
+            let mut state = self.reader.state.write().unwrap();
             let entry = state.transactions.get_mut(&tx.id).unwrap();
             for range in ranges {
                 entry.undo(range.after, range.through);
@@ -554,7 +554,7 @@ impl Engine {
             self.check_append(apply.mark_applied())?;
         }
         if !point.redo.is_empty() || !point.locks.is_empty() {
-            let mut state = self.state.write().unwrap();
+            let mut state = self.reader.state.write().unwrap();
             state.release_branch_row_locks(tx.id, &point.locks);
             state.live.lock_waits.notify_release(tx.id);
         }
@@ -566,12 +566,12 @@ impl Engine {
         tx: &Transaction,
         statement: &Statement,
     ) -> Result<ParallelStatement> {
-        self.check_owner(&tx.owner)?;
+        self.reader.check_owner(&tx.owner)?;
         if tx.read_only {
             return Err(Error::ReadOnly);
         }
         let mut operation = self.lock_active_operation(tx)?;
-        let state = self.state.read().unwrap();
+        let state = self.reader.state.read().unwrap();
         self.validate_statement(&state, tx.id, statement)?;
         let entry = &state.transactions[&tx.id];
         if entry.view_clock() != statement.boundary.index

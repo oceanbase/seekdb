@@ -95,7 +95,7 @@ fn put<'a>(key: &'a [u8], value: &'a [u8]) -> Mutation<'a> {
 
 fn read(engine: &Engine, snapshot: &crate::Snapshot) -> Option<Vec<u8>> {
     engine
-        .read_batch(snapshot, TEST_TABLET, &[KEY])
+        .reader().read_batch(snapshot, TEST_TABLET, &[KEY])
         .unwrap()
         .pop()
         .unwrap()
@@ -155,7 +155,7 @@ fn parallel_update_and_delete_use_one_statement_and_recover_in_one_decision() {
         launch.finish();
 
         let read_keys = |snapshot: &crate::Snapshot| {
-            engine.read_batch(snapshot, TEST_TABLET, &[b"a", b"b"]).unwrap()
+            engine.reader().read_batch(snapshot, TEST_TABLET, &[b"a", b"b"]).unwrap()
         };
         let before = vec![Some(b"before".to_vec()), Some(b"keep".to_vec())];
         assert_eq!(read_keys(&input), before);
@@ -169,7 +169,7 @@ fn parallel_update_and_delete_use_one_statement_and_recover_in_one_decision() {
     drop(engine);
     let recovered = fixture.reopen();
     let view = recovered.snapshot(None).unwrap();
-    assert_eq!(recovered.read_batch(&view, TEST_TABLET, &[b"a", b"b"]).unwrap(),
+    assert_eq!(recovered.reader().read_batch(&view, TEST_TABLET, &[b"a", b"b"]).unwrap(),
                vec![Some(b"after".to_vec()), None]);
 }
 
@@ -212,7 +212,7 @@ fn parallel_writers_share_rollback_and_commit_authority() {
         });
     });
     launch.finish();
-    let values = |snapshot| engine.read_batch(snapshot, TEST_TABLET, &[KEY, b"a"]).unwrap();
+    let values = |snapshot| engine.reader().read_batch(snapshot, TEST_TABLET, &[KEY, b"a"]).unwrap();
     assert_eq!(values(&pinned_input), vec![Some(b"prior".to_vec()), None]);
     assert_eq!(values(&engine.snapshot(None).unwrap()), vec![None, None]);
     scope.finish(true).unwrap();
@@ -252,10 +252,10 @@ fn parallel_writers_share_rollback_and_commit_authority() {
     let reopened = fixture.reopen();
     let view = reopened.snapshot(None).unwrap();
     assert_eq!(
-        reopened.read_batch(&view, TEST_TABLET, &[KEY, b"a", b"late"]).unwrap(),
+        reopened.reader().read_batch(&view, TEST_TABLET, &[KEY, b"a", b"late"]).unwrap(),
         vec![Some(b"prior".to_vec()), Some(b"done".to_vec()), None]
     );
-    assert_eq!(reopened.read_batch(&view, TabletId(2), &[b"b"]).unwrap(), vec![None]);
+    assert_eq!(reopened.reader().read_batch(&view, TabletId(2), &[b"b"]).unwrap(), vec![None]);
 }
 
 #[test]
@@ -288,8 +288,8 @@ fn partition_savepoint_replays_only_the_writers_interleaved_changes() {
     );
     let left_view = left.current_snapshot().unwrap();
     let right_view = right.current_snapshot().unwrap();
-    assert_eq!(engine.read_batch(&left_view, other, &[b"r"]).unwrap(), vec![None]);
-    assert_eq!(engine.read_batch(&right_view, TEST_TABLET, &[b"l1"]).unwrap(), vec![None]);
+    assert_eq!(engine.reader().read_batch(&left_view, other, &[b"r"]).unwrap(), vec![None]);
+    assert_eq!(engine.reader().read_batch(&right_view, TEST_TABLET, &[b"l1"]).unwrap(), vec![None]);
 
     let contender = engine.begin(Isolation::ReadCommitted, false).unwrap();
     let contender_stmt = engine.begin_statement(&contender).unwrap();
@@ -299,11 +299,11 @@ fn partition_savepoint_replays_only_the_writers_interleaved_changes() {
     );
     left.finish_savepoint(true).unwrap();
     assert_eq!(
-        engine.read_batch(&left_view, TEST_TABLET, &[b"l1"]),
+        engine.reader().read_batch(&left_view, TEST_TABLET, &[b"l1"]),
         Err(Error::InvalidSnapshot)
     );
     assert_eq!(
-        engine.read_batch(&right_view, other, &[b"r"]).unwrap(),
+        engine.reader().read_batch(&right_view, other, &[b"r"]).unwrap(),
         vec![Some(b"keep".to_vec())]
     );
     engine.lock_statement_batch(&contender, &contender_stmt, TEST_TABLET, &[b"left-lock"]).unwrap();
@@ -334,10 +334,10 @@ fn partition_savepoint_replays_only_the_writers_interleaved_changes() {
     let reopened = fixture.reopen();
     let view = reopened.snapshot(None).unwrap();
     assert_eq!(
-        reopened.read_batch(&view, TEST_TABLET, &[b"l1", b"l2"]).unwrap(),
+        reopened.reader().read_batch(&view, TEST_TABLET, &[b"l1", b"l2"]).unwrap(),
         vec![Some(b"replacement".to_vec()), None]
     );
-    assert_eq!(reopened.read_batch(&view, other, &[b"r"]).unwrap(), vec![Some(b"keep".to_vec())]);
+    assert_eq!(reopened.reader().read_batch(&view, other, &[b"r"]).unwrap(), vec![Some(b"keep".to_vec())]);
 }
 
 #[test]
@@ -396,7 +396,7 @@ fn joining_writers_keeps_the_outer_statement_rollback_boundary() {
     let nested = engine.begin_statement(&tx).unwrap();
     let view = engine.statement_snapshot(&nested).unwrap();
     assert_eq!(
-        engine.read_batch(&view, TEST_TABLET, &[b"worker"]).unwrap(),
+        engine.reader().read_batch(&view, TEST_TABLET, &[b"worker"]).unwrap(),
         vec![Some(b"row".to_vec())]
     );
     engine
@@ -411,7 +411,7 @@ fn joining_writers_keeps_the_outer_statement_rollback_boundary() {
     let reopened = fixture.reopen();
     let view = reopened.snapshot(None).unwrap();
     assert_eq!(
-        reopened.read_batch(&view, TEST_TABLET, &[KEY, b"worker", b"nested"]).unwrap(),
+        reopened.reader().read_batch(&view, TEST_TABLET, &[KEY, b"worker", b"nested"]).unwrap(),
         vec![Some(b"prior".to_vec()), None, None]
     );
 }
@@ -615,7 +615,7 @@ fn native_delta_stays_sparse_across_wal_and_checkpoint_recovery() {
             base_sequence: 0,
             version: VisibleVersion::Committed { version },
         })]);
-        assert_eq!(engine.read_batch(&snapshot, TEST_TABLET, &[KEY]), Ok(vec![Some(updated.clone())]));
+        assert_eq!(engine.reader().read_batch(&snapshot, TEST_TABLET, &[KEY]), Ok(vec![Some(updated.clone())]));
         let range = || ScanRange { lower: Included(KEY), upper: Unbounded, reverse: false, limit: 1 };
         assert_eq!(lease.scan_changes(range()).unwrap()[0].value.as_deref(), Some(updated.as_slice()));
         let mut frozen = engine.freeze_tablet(TEST_TABLET, 0).unwrap();
@@ -665,7 +665,7 @@ fn native_delta_stays_sparse_across_wal_and_checkpoint_recovery() {
 
         engine.set_memory_budget(0);
         let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let previous_bytes = engine.retained_row_bytes();
+        let previous_bytes = engine.reader().retained_row_bytes();
         fixture_write(&engine, &writer, TEST_TABLET, &[Mutation::patch_columns(KEY, &delta, &before)]).unwrap();
         let savepoint = engine.savepoint(&writer).unwrap();
         let discarded = columns(&[(18, b"discarded")]);
@@ -696,7 +696,7 @@ fn native_delta_stays_sparse_across_wal_and_checkpoint_recovery() {
         ]).unwrap();
         assert!(engine.freeze_tablet_with_pending(PHYSICAL_BASE_TABLET, 0).unwrap().rows.next().is_none());
         let version = engine.commit(&writer).unwrap();
-        assert!(engine.retained_row_bytes() - previous_bytes < original.len());
+        assert!(engine.reader().retained_row_bytes() - previous_bytes < original.len());
         assert_eq!(read(&engine, &old), Some(original.clone()));
         check(&engine, version);
         (version, engine.checkpoint().unwrap())
@@ -1400,7 +1400,7 @@ fn named_savepoints_move_release_and_undo_survives_replay() {
     engine.rollback_to_named(&writer, b"retry").unwrap();
     assert_eq!(read(&engine, &earlier_view), Some(b"keep".to_vec()));
     assert_eq!(
-        engine.read_batch(&later_view, TEST_TABLET, &[KEY]),
+        engine.reader().read_batch(&later_view, TEST_TABLET, &[KEY]),
         Err(Error::InvalidSnapshot)
     );
     engine
@@ -1417,7 +1417,7 @@ fn named_savepoints_move_release_and_undo_survives_replay() {
     let idle_view = engine.snapshot(Some(&writer)).unwrap();
     engine.rollback_to_named(&writer, b"idle").unwrap();
     assert_eq!(
-        engine.read_batch(&idle_view, TEST_TABLET, &[KEY]),
+        engine.reader().read_batch(&idle_view, TEST_TABLET, &[KEY]),
         Err(Error::InvalidSnapshot)
     );
     let fresh_view = engine.snapshot(Some(&writer)).unwrap();
@@ -1474,12 +1474,12 @@ fn statement_snapshot_and_rollback_share_one_transaction_boundary() {
     let view = engine.snapshot(Some(&writer)).unwrap();
     assert_eq!(
         engine
-            .read_batch(&view, TEST_TABLET, &[KEY, b"extra"])
+            .reader().read_batch(&view, TEST_TABLET, &[KEY, b"extra"])
             .unwrap(),
         vec![Some(b"prior".to_vec()), None]
     );
     assert_eq!(
-        engine.read_batch(&view, index, &[b"new"]).unwrap(),
+        engine.reader().read_batch(&view, index, &[b"new"]).unwrap(),
         vec![None]
     );
     assert_eq!(
@@ -1492,7 +1492,7 @@ fn statement_snapshot_and_rollback_share_one_transaction_boundary() {
     fixture_write(&engine, &writer, TEST_TABLET, &[put(KEY, b"final")]).unwrap();
     engine.end_statement(&writer, &successful, false).unwrap();
     assert_eq!(
-        engine.read_batch(&statement_view, TEST_TABLET, &[KEY]),
+        engine.reader().read_batch(&statement_view, TEST_TABLET, &[KEY]),
         Err(Error::InvalidStatement)
     );
     engine.commit(&writer).unwrap();
@@ -1563,7 +1563,7 @@ fn refreshing_own_statement_writes_keeps_the_commit_cutoff_across_nested_undo() 
     assert_eq!(speculative.version(), original.version());
     assert_eq!(
         engine
-            .read_batch(&speculative, TEST_TABLET, &[KEY, b"later"])
+            .reader().read_batch(&speculative, TEST_TABLET, &[KEY, b"later"])
             .unwrap(),
         vec![Some(b"probe".to_vec()), None]
     );
@@ -1571,13 +1571,13 @@ fn refreshing_own_statement_writes_keeps_the_commit_cutoff_across_nested_undo() 
 
     engine.rollback_to(&writer, &retry).unwrap();
     assert_eq!(
-        engine.read_batch(&speculative, TEST_TABLET, &[KEY]),
+        engine.reader().read_batch(&speculative, TEST_TABLET, &[KEY]),
         Err(Error::InvalidSnapshot)
     );
     let lookup = engine.statement_current_snapshot(&writer, &statement).unwrap();
     assert_eq!(lookup.version(), original.version());
     assert_eq!(
-        engine.read_batch(&lookup, TEST_TABLET, &[KEY, b"later"]).unwrap(),
+        engine.reader().read_batch(&lookup, TEST_TABLET, &[KEY, b"later"]).unwrap(),
         vec![None, None]
     );
 
@@ -1601,7 +1601,7 @@ fn refreshing_own_statement_writes_keeps_the_commit_cutoff_across_nested_undo() 
     let view = recovered.snapshot(None).unwrap();
     assert_eq!(
         recovered
-            .read_batch(&view, TEST_TABLET, &[KEY, b"later"])
+            .reader().read_batch(&view, TEST_TABLET, &[KEY, b"later"])
             .unwrap(),
         vec![Some(b"final".to_vec()), Some(b"committed".to_vec())]
     );
@@ -1700,7 +1700,7 @@ fn statement_write_conflicts_with_commits_after_a_read_committed_snapshot() {
     let view = engine.snapshot(Some(&writer)).unwrap();
     assert_eq!(
         engine
-            .read_batch(&view, TEST_TABLET, &[KEY, b"prefix"])
+            .reader().read_batch(&view, TEST_TABLET, &[KEY, b"prefix"])
             .unwrap(),
         vec![Some(b"later".to_vec()), None]
     );
@@ -1821,7 +1821,7 @@ fn one_transaction_writes_two_tablets_and_scans_at_a_statement_snapshot() {
     engine.rollback_to(&writer, &point).unwrap();
     engine.commit(&writer).unwrap();
     assert_eq!(
-        engine.read_batch(&older, index, &[b"b"]).unwrap(),
+        engine.reader().read_batch(&older, index, &[b"b"]).unwrap(),
         vec![None]
     );
     drop(engine);
@@ -1829,11 +1829,11 @@ fn one_transaction_writes_two_tablets_and_scans_at_a_statement_snapshot() {
     let engine = fixture.reopen();
     let snapshot = engine.snapshot(None).unwrap();
     assert_eq!(
-        engine.read_batch(&snapshot, table, &[b"b"]).unwrap(),
+        engine.reader().read_batch(&snapshot, table, &[b"b"]).unwrap(),
         vec![Some(b"row-b".to_vec())]
     );
     assert_eq!(
-        engine.read_batch(&snapshot, index, &[b"b"]).unwrap(),
+        engine.reader().read_batch(&snapshot, index, &[b"b"]).unwrap(),
         vec![Some(b"index-b".to_vec())]
     );
     assert!(snapshot
@@ -2094,7 +2094,7 @@ fn disjoint_keys_in_one_tablet_can_finish_while_one_version_chain_is_locked() {
     engine.abort(&blocked).unwrap();
     engine.commit(&first).unwrap();
     let view = engine.snapshot(None).unwrap();
-    assert_eq!(engine.read_batch(&view, TEST_TABLET, &[b"a", b"b"]).unwrap(),
+    assert_eq!(engine.reader().read_batch(&view, TEST_TABLET, &[b"a", b"b"]).unwrap(),
                [Some(b"1".to_vec()), Some(b"2".to_vec())]);
 }
 
@@ -2111,7 +2111,7 @@ fn waiting_for_one_tablet_index_allows_another_tablet_to_commit() {
     let other = engine.begin(Isolation::ReadCommitted, false).unwrap();
     fixture_insert(&engine, &other, TabletId(TEST_TABLET.0 + 1), &[put(b"c", b"3")]).unwrap();
 
-    let index = engine.state.write().unwrap().rows.reclaim_index(TEST_TABLET).unwrap();
+    let index = engine.reader().state.write().unwrap().rows.reclaim_index(TEST_TABLET).unwrap();
     let owners = Arc::strong_count(&index);
     let timeout = Duration::from_secs(5);
     let (published, done) = mpsc::channel();
@@ -2189,7 +2189,7 @@ fn unique_insert_checks_conflicts_without_staging_a_partial_batch() {
     );
     let own = engine.snapshot(Some(&second)).unwrap();
     assert_eq!(
-        engine.read_batch(&own, tablet, &[b"a", b"b"]).unwrap(),
+        engine.reader().read_batch(&own, tablet, &[b"a", b"b"]).unwrap(),
         vec![None, Some(b"owner".to_vec())]
     );
     assert_eq!(
@@ -2219,7 +2219,7 @@ fn deferred_reads_pin_the_first_observed_version() {
     let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
     fixture_write(&engine, &writer, TEST_TABLET, &[put(KEY, b"first")]).unwrap();
     let first = engine.commit(&writer).unwrap();
-    assert_eq!(engine.oldest_readable_version().unwrap(), first);
+    assert_eq!(engine.reader().oldest_readable_version().unwrap(), first);
 
     let view = engine.snapshot(Some(&tx)).unwrap();
     assert_eq!(view.version(), first);
@@ -2231,7 +2231,7 @@ fn deferred_reads_pin_the_first_observed_version() {
     fixture_write(&engine, &writer, TEST_TABLET, &[put(KEY, b"second")]).unwrap();
     let second = engine.commit(&writer).unwrap();
     assert!(second > first);
-    assert_eq!(engine.oldest_readable_version().unwrap(), first);
+    assert_eq!(engine.reader().oldest_readable_version().unwrap(), first);
     engine.rollback_to_named(&tx, b"before_read").unwrap();
     assert_eq!(engine.snapshot(Some(&tx)).unwrap().version(), first);
     reader.refresh(&engine.snapshot(None).unwrap()).unwrap();
@@ -2239,7 +2239,7 @@ fn deferred_reads_pin_the_first_observed_version() {
 
     engine.abort(&tx).unwrap();
     drop(reader);
-    assert_eq!(engine.oldest_readable_version().unwrap(), second);
+    assert_eq!(engine.reader().oldest_readable_version().unwrap(), second);
 }
 
 #[test]
@@ -2325,7 +2325,7 @@ fn failed_batch_leaves_no_versions_and_undo_releases_keys() {
     let rival_view = engine.snapshot(Some(&rival)).unwrap();
     assert_eq!(
         engine
-            .read_batch(&rival_view, TEST_TABLET, &[b"free", KEY])
+            .reader().read_batch(&rival_view, TEST_TABLET, &[b"free", KEY])
             .unwrap(),
         vec![None, None]
     );
@@ -2471,7 +2471,7 @@ fn tombstones_preserve_storage_rowkeys_across_recovery() {
         let snapshot = engine.snapshot(None).unwrap();
         assert_eq!(
             engine
-                .read_batch(&snapshot, TEST_TABLET, &[ordered, b"suffix"])
+                .reader().read_batch(&snapshot, TEST_TABLET, &[ordered, b"suffix"])
                 .unwrap(),
             [None, None]
         );
@@ -2838,19 +2838,19 @@ fn published_pending_images_release_memory_and_keep_conflict_and_recovery_state(
     let position = frozen.applied_position();
     let coverage = TabletPublication { tablet: TEST_TABLET, from_exclusive: 0,
         through: position.prev_scn, replay_lsn: position.curr_lsn };
-    let before = engine.retained_row_bytes();
+    let before = engine.reader().retained_row_bytes();
     let budget = NonZeroUsize::new(1).unwrap();
     let prior = engine.snapshot(None).unwrap().pin_physical(TEST_TABLET, None).unwrap();
     assert_eq!(engine.evict_published_tablet_rows(&frozen.boundary, coverage, budget), Ok((0, false)));
-    assert_eq!(engine.retained_row_bytes(), before);
+    assert_eq!(engine.reader().retained_row_bytes(), before);
     assert_eq!(engine.freeze_tablet_with_pending(TEST_TABLET, coverage.through).unwrap().rows.len(), 0);
     drop(prior);
     drop(frozen);
     assert_eq!(engine.evict_installed_tablet_rows(coverage, budget), Ok((1, false)));
-    assert_eq!(engine.retained_row_bytes(), before - value.len());
+    assert_eq!(engine.reader().retained_row_bytes(), before - value.len());
 
     let snapshot = engine.snapshot(Some(&writer)).unwrap();
-    assert_eq!(engine.read_batch(&snapshot, TEST_TABLET, &[KEY]), Err(Error::PhysicalMergeRequired));
+    assert_eq!(engine.reader().read_batch(&snapshot, TEST_TABLET, &[KEY]), Err(Error::PhysicalMergeRequired));
     let read = snapshot.pin_physical(TEST_TABLET, Some(coverage)).unwrap();
     assert_eq!(read.read_changes(&[KEY]), Ok(vec![None]));
     assert_eq!(read.resolve_pending_row(transaction, 1), Ok(Some(VisibleVersion::OwnWrite)));
@@ -2937,7 +2937,7 @@ fn checkpoint_replays_wal_suffix_across_tablets_and_savepoint_rollback() {
     let spanning_version = engine.commit(&spanning).unwrap();
     assert_eq!(
         engine
-            .read_batch(&old_snapshot, table, &[KEY, b"z"])
+            .reader().read_batch(&old_snapshot, table, &[KEY, b"z"])
             .unwrap(),
         [Some(b"seed".to_vec()), Some(b"old".to_vec())]
     );
@@ -2964,7 +2964,7 @@ fn checkpoint_replays_wal_suffix_across_tablets_and_savepoint_rollback() {
     );
     assert_eq!(
         engine
-            .read_batch(&reopened, table, &[KEY, b"z", b"u", b"a"])
+            .reader().read_batch(&reopened, table, &[KEY, b"z", b"u", b"a"])
             .unwrap(),
         [
             Some(b"across cutoff".to_vec()),
@@ -2974,7 +2974,7 @@ fn checkpoint_replays_wal_suffix_across_tablets_and_savepoint_rollback() {
         ]
     );
     assert_eq!(
-        engine.read_batch(&reopened, other, &[b"x"]).unwrap(),
+        engine.reader().read_batch(&reopened, other, &[b"x"]).unwrap(),
         [Some(b"after cutoff".to_vec())]
     );
 }
@@ -3000,19 +3000,19 @@ fn retained_row_bytes_follow_staging_and_reclamation() {
     let engine = replay_wal(fixture.create_wal(), None, &[]).unwrap();
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
     fixture_write(&engine, &tx, TEST_TABLET, &writes[..1]).unwrap();
-    assert_eq!(engine.retained_row_bytes(), first);
+    assert_eq!(engine.reader().retained_row_bytes(), first);
     engine.commit(&tx).unwrap();
     let aborted = engine.begin(Isolation::ReadCommitted, false).unwrap();
     fixture_write(&engine, &aborted, TEST_TABLET, &writes[1..]).unwrap();
     engine.abort(&aborted).unwrap();
-    assert!(engine.retained_row_bytes() > first);
+    assert!(engine.reader().retained_row_bytes() > first);
     let image = engine.checkpoint().unwrap();
-    assert_eq!(engine.retained_row_bytes(), first);
+    assert_eq!(engine.reader().retained_row_bytes(), first);
     drop(engine);
 
     let wal = Stream::open(fixture.0.to_str().unwrap());
     let restored = replay_wal(wal, Some(image.bytes()), &[]).unwrap();
-    assert_eq!(restored.retained_row_bytes(), first);
+    assert_eq!(restored.reader().retained_row_bytes(), first);
 }
 
 #[test]
@@ -3101,10 +3101,10 @@ fn checkpoints_reclaim_rolled_back_rows_while_preserving_visibility() {
     assert_eq!(engine.outcome(aborted.id()), Ok(Some(Outcome::Aborted)));
     fixture_write(&engine, &writer, other, &[put(KEY, b"replacement")]).unwrap();
     engine.commit(&writer).unwrap();
-    assert_eq!(engine.read_batch(&snapshot, other, &[KEY]).unwrap(), [None]);
+    assert_eq!(engine.reader().read_batch(&snapshot, other, &[KEY]).unwrap(), [None]);
     let latest = engine.snapshot(None).unwrap();
     assert_eq!(
-        engine.read_batch(&latest, other, &[KEY]).unwrap(),
+        engine.reader().read_batch(&latest, other, &[KEY]).unwrap(),
         [Some(b"replacement".to_vec())]
     );
 }
@@ -3151,11 +3151,11 @@ fn checkpoint_covers_a_long_transaction_and_reopens_after_wal_recycling() {
     fixture_write(&engine, &writer, index, &[put(KEY, b"after freeze")]).unwrap();
     let version = engine.commit(&writer).unwrap();
     assert_eq!(
-        engine.read_batch(&older, table, &[KEY]).unwrap(),
+        engine.reader().read_batch(&older, table, &[KEY]).unwrap(),
         vec![Some(b"original".to_vec())]
     );
     assert_eq!(
-        engine.read_batch(&older, index, &[KEY]).unwrap(),
+        engine.reader().read_batch(&older, index, &[KEY]).unwrap(),
         vec![None]
     );
     drop(engine);
@@ -3180,11 +3180,11 @@ fn checkpoint_covers_a_long_transaction_and_reopens_after_wal_recycling() {
         Ok(Some(Outcome::Committed { version }))
     );
     assert_eq!(
-        engine.read_batch(&snapshot, table, &[KEY, &[0]]).unwrap(),
+        engine.reader().read_batch(&snapshot, table, &[KEY, &[0]]).unwrap(),
         vec![Some(b"original".to_vec()), Some(large)]
     );
     assert_eq!(
-        engine.read_batch(&snapshot, index, &[KEY]).unwrap(),
+        engine.reader().read_batch(&snapshot, index, &[KEY]).unwrap(),
         vec![Some(b"after freeze".to_vec())]
     );
 }
@@ -3318,9 +3318,9 @@ fn imported_transactions_remain_undecided_until_primary_recovery() {
         new_primary.outcome(redo_only.id()),
         Ok(Some(Outcome::Aborted))
     );
-    assert_eq!(new_primary.oldest_readable_version(), Ok(version));
+    assert_eq!(new_primary.reader().oldest_readable_version(), Ok(version));
     assert_eq!(
-        new_primary.read_batch(&replica_snapshot, TEST_TABLET, &[b"committed", b"later", b"redo_only"]),
+        new_primary.reader().read_batch(&replica_snapshot, TEST_TABLET, &[b"committed", b"later", b"redo_only"]),
         Ok(vec![Some(b"first".to_vec()), None, None])
     );
     let snapshot = new_primary.snapshot(None).unwrap();
@@ -3332,7 +3332,7 @@ fn imported_transactions_remain_undecided_until_primary_recovery() {
 
     assert_eq!(
         new_primary
-            .read_batch(
+            .reader().read_batch(
                 &snapshot,
                 TEST_TABLET,
                 &[b"committed", b"later", b"redo_only"]
@@ -3446,7 +3446,7 @@ fn recovery_rejects_a_checkpoint_inside_a_wal_record() {
     let recovered = replay_wal(wal, Some(checkpoint.bytes()), &[]).unwrap();
     let snapshot = recovered.snapshot(None).unwrap();
     assert_eq!(
-        recovered.read_batch(&snapshot, TEST_TABLET, &[KEY, b"tail"]),
+        recovered.reader().read_batch(&snapshot, TEST_TABLET, &[KEY, b"tail"]),
         Ok(vec![Some(b"first".to_vec()), Some(b"second".to_vec())])
     );
 }
@@ -3582,7 +3582,7 @@ fn process_crash_aborts_redo_only_and_preserves_durable_commit() {
         let engine = fixture.reopen();
         let snapshot = engine.snapshot(None).unwrap();
         let rows = engine
-            .read_batch(&snapshot, TEST_TABLET, &[KEY, b"part"])
+            .reader().read_batch(&snapshot, TEST_TABLET, &[KEY, b"part"])
             .unwrap();
         let physical = snapshot.pin_physical(TEST_TABLET, None).unwrap();
         if stage == "redo" {
@@ -3607,7 +3607,7 @@ fn process_crash_aborts_redo_only_and_preserves_durable_commit() {
         let reopened = fixture.reopen();
         assert_eq!(
             reopened
-                .read_batch(
+                .reader().read_batch(
                     &reopened.snapshot(None).unwrap(),
                     TEST_TABLET,
                     &[KEY, b"part"]
@@ -3680,7 +3680,7 @@ fn admission_closes_before_durable_transactions_are_drained() {
         engine.retire();
         assert!(matches!(engine.snapshot(None), Err(Error::Fenced)));
         assert_eq!(
-            engine.read_batch(&snapshot, TEST_TABLET, &[KEY]),
+            engine.reader().read_batch(&snapshot, TEST_TABLET, &[KEY]),
             Err(Error::Fenced)
         );
     });
@@ -3858,7 +3858,7 @@ fn a_later_durable_commit_cannot_publish_across_a_gap() {
         assert_eq!(engine.outcome(second.id()), Ok(Some(Outcome::Active)));
         assert_eq!(
             engine
-                .read_batch(&old, TEST_TABLET, &[b"first", b"second"])
+                .reader().read_batch(&old, TEST_TABLET, &[b"first", b"second"])
                 .unwrap(),
             vec![None, None]
         );
@@ -3890,14 +3890,14 @@ fn a_later_durable_commit_cannot_publish_across_a_gap() {
         engine.abort(&rejected).unwrap();
         assert_eq!(
             engine
-                .read_batch(&old, TEST_TABLET, &[b"first", b"second"])
+                .reader().read_batch(&old, TEST_TABLET, &[b"first", b"second"])
                 .unwrap(),
             vec![None, None]
         );
         let new = engine.snapshot(None).unwrap();
         assert_eq!(
             engine
-                .read_batch(&new, TEST_TABLET, &[b"first", b"second"])
+                .reader().read_batch(&new, TEST_TABLET, &[b"first", b"second"])
                 .unwrap(),
             vec![Some(b"a".to_vec()), Some(b"b".to_vec())]
         );
@@ -3933,7 +3933,7 @@ fn rollback_invalidates_only_the_writers_issued_snapshots() {
     assert_eq!(read(&engine, &write_view), Some(b"provisional".to_vec()));
     engine.rollback_to(&writer, &point).unwrap();
     assert_eq!(
-        engine.read_batch(&write_view, TEST_TABLET, &[KEY]),
+        engine.reader().read_batch(&write_view, TEST_TABLET, &[KEY]),
         Err(Error::InvalidSnapshot)
     );
     assert_eq!(read(&engine, &reader), None);
@@ -3941,7 +3941,7 @@ fn rollback_invalidates_only_the_writers_issued_snapshots() {
     assert_eq!(read(&engine, &after_undo), None);
     engine.abort(&writer).unwrap();
     assert_eq!(
-        engine.read_batch(&after_undo, TEST_TABLET, &[KEY]),
+        engine.reader().read_batch(&after_undo, TEST_TABLET, &[KEY]),
         Err(Error::InvalidSnapshot)
     );
 }
@@ -4157,7 +4157,7 @@ fn older_waiter_can_resolve_a_cycle_without_aborting_itself() {
     let recovered = replay_wal(wal, None, &[]).unwrap();
     assert_eq!(recovered.outcome(younger.id()), Ok(Some(Outcome::Aborted)));
     assert_eq!(
-        recovered.read_batch(&recovered.snapshot(None).unwrap(), TEST_TABLET, &[b"older", b"younger"]),
+        recovered.reader().read_batch(&recovered.snapshot(None).unwrap(), TEST_TABLET, &[b"older", b"younger"]),
         Ok(vec![Some(b"original".to_vec()), Some(b"replacement".to_vec())])
     );
 }
@@ -4197,7 +4197,7 @@ fn deadlock_aborts_the_transaction_that_closes_a_cycle_and_recovers() {
     let recovered = replay_wal(wal, None, &[]).unwrap();
     assert_eq!(recovered.outcome(victim), Ok(Some(Outcome::Aborted)));
     assert_eq!(
-        recovered.read_batch(&recovered.snapshot(None).unwrap(), TEST_TABLET, &[b"a", b"b", b"c"]).unwrap(),
+        recovered.reader().read_batch(&recovered.snapshot(None).unwrap(), TEST_TABLET, &[b"a", b"b", b"c"]).unwrap(),
         vec![None, Some(b"uncommitted".to_vec()), Some(b"survived".to_vec())]
     );
 }
@@ -4428,7 +4428,7 @@ fn row_lock_rollback_keeps_only_reservations_before_its_boundary() {
     );
     let view = engine.snapshot(Some(&owner)).unwrap();
     assert_eq!(
-        engine.read_batch(&view, TEST_TABLET, &[b"row"]).unwrap(),
+        engine.reader().read_batch(&view, TEST_TABLET, &[b"row"]).unwrap(),
         vec![None]
     );
     engine.abort(&owner).unwrap();
@@ -4451,31 +4451,31 @@ fn admitted_reads_pin_the_physical_retention_floor() {
     let repeatable = engine.begin(Isolation::RepeatableRead, true).unwrap();
     assert_eq!(engine.snapshot(Some(&repeatable)).unwrap().version(), initial);
     let next = publish(b"next");
-    assert_eq!(engine.oldest_readable_version(), Ok(initial));
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(initial));
 
     let view = engine.snapshot(Some(&repeatable)).unwrap();
     engine.abort(&repeatable).unwrap();
     let standalone = engine.snapshot(None).unwrap();
     let retained = standalone.clone();
     let last = publish(b"last");
-    assert_eq!(engine.oldest_readable_version(), Ok(initial));
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(initial));
     drop(view);
-    assert_eq!(engine.oldest_readable_version(), Ok(next));
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(next));
     drop(standalone);
-    assert_eq!(engine.oldest_readable_version(), Ok(next));
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(next));
     drop(retained);
-    assert_eq!(engine.oldest_readable_version(), Ok(last));
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(last));
 
     let read_committed = engine.begin(Isolation::ReadCommitted, false).unwrap();
     let statement = engine.begin_statement(&read_committed).unwrap();
     let final_version = publish(b"final");
-    assert_eq!(engine.oldest_readable_version(), Ok(last));
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(last));
     engine.end_statement(&read_committed, &statement, false).unwrap();
     drop(statement);
-    assert_eq!(engine.oldest_readable_version(), Ok(final_version));
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(final_version));
     engine.abort(&read_committed).unwrap();
     drop(engine);
-    assert_eq!(fixture.reopen().oldest_readable_version(), Ok(final_version));
+    assert_eq!(fixture.reopen().reader().oldest_readable_version(), Ok(final_version));
 }
 
 #[test]
@@ -5021,7 +5021,7 @@ fn effect_commit_holds_back_visibility_and_later_commits_until_publication() {
     let before = engine.snapshot(None).unwrap();
     assert_eq!(
         engine
-            .read_batch(&before, TEST_TABLET, &[KEY, b"later"])
+            .reader().read_batch(&before, TEST_TABLET, &[KEY, b"later"])
             .unwrap(),
         [None, None]
     );
@@ -5032,14 +5032,14 @@ fn effect_commit_holds_back_visibility_and_later_commits_until_publication() {
     assert!(later_version > version);
     assert_eq!(
         engine
-            .read_batch(&before, TEST_TABLET, &[KEY, b"later"])
+            .reader().read_batch(&before, TEST_TABLET, &[KEY, b"later"])
             .unwrap(),
         [None, None]
     );
     let now = engine.snapshot(None).unwrap();
     assert_eq!(
         engine
-            .read_batch(&now, TEST_TABLET, &[KEY, b"later"])
+            .reader().read_batch(&now, TEST_TABLET, &[KEY, b"later"])
             .unwrap(),
         [Some(b"schema".to_vec()), Some(b"row".to_vec())]
     );
@@ -5313,7 +5313,7 @@ fn tablet_write_exclusion_is_atomic_and_preserves_catalog_only_changes() {
     let recovered = replay_wal(wal, None, &[]).unwrap();
     let view = recovered.snapshot(None).unwrap();
     assert_eq!(
-        recovered.read_batch(&view, second, &[KEY]).unwrap(),
+        recovered.reader().read_batch(&view, second, &[KEY]).unwrap(),
         vec![Some(b"retained".to_vec())]
     );
 }
@@ -5386,7 +5386,7 @@ fn checkpoint_reclaims_retired_tablet_rows_only_after_snapshot_release() {
     assert!(engine.outcome(writer_id).unwrap().is_some());
     assert_eq!(
         engine
-            .read_batch(&old, TEST_TABLET, &[&keys[0], &keys[4096]])
+            .reader().read_batch(&old, TEST_TABLET, &[&keys[0], &keys[4096]])
             .unwrap(),
         [Some(b"old".to_vec()), Some(b"old".to_vec())]
     );
@@ -5438,7 +5438,7 @@ fn single_statement_retry_releases_its_snapshot_but_keeps_its_identity_and_wait(
     engine.end_statement(&tx, &first, true).unwrap();
     engine.refresh_retry_snapshot(&tx).unwrap();
     assert!(!watch.is_ready());
-    assert!(engine.read_batch(&first_view, TEST_TABLET, &[KEY]).is_err());
+    assert!(engine.reader().read_batch(&first_view, TEST_TABLET, &[KEY]).is_err());
 
     engine.commit(&holder).unwrap();
     assert!(watch.is_ready());
@@ -5446,7 +5446,7 @@ fn single_statement_retry_releases_its_snapshot_but_keeps_its_identity_and_wait(
     assert_eq!(tx.id(), tx_id);
     let retry_view = engine.statement_snapshot(&retry).unwrap();
     assert_eq!(
-        engine.read_batch(&retry_view, TEST_TABLET, &[KEY, b"blocked"]).unwrap(),
+        engine.reader().read_batch(&retry_view, TEST_TABLET, &[KEY, b"blocked"]).unwrap(),
         [Some(b"original".to_vec()), Some(b"new".to_vec())]
     );
     engine.write_statement_batch(&tx, &retry, TEST_TABLET, &[put(KEY, b"kept")]).unwrap();
@@ -5599,7 +5599,7 @@ fn durable_snapshot_holds_survive_replay_checkpoint_and_tablet_retirement() {
     engine.end_statement(&tx, &stmt, true).unwrap();
     fixture_write(&engine, &tx, TEST_TABLET, &[put(KEY, b"after")]).unwrap();
     commit(&engine, &tx);
-    assert_eq!(engine.oldest_readable_version(), Ok(version));
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(version));
 
     let snapshot = engine.open_held_snapshot(id).unwrap().unwrap();
     assert_eq!(snapshot.version(), version);
@@ -5634,10 +5634,10 @@ fn durable_snapshot_holds_survive_replay_checkpoint_and_tablet_retirement() {
     engine.stage_release_snapshot(&tx, id).unwrap();
     commit(&engine, &tx);
     assert!(engine.open_held_snapshot(id).unwrap().is_none());
-    assert_eq!(engine.oldest_readable_version(), Ok(version));
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(version));
     assert_eq!(read(&engine, &snapshot), Some(b"held".to_vec()));
     drop(snapshot);
-    assert!(engine.oldest_readable_version().unwrap() > version);
+    assert!(engine.reader().oldest_readable_version().unwrap() > version);
 
     drop(engine);
     let engine = replay_wal(wal, Some(image.bytes()), &[]).unwrap();

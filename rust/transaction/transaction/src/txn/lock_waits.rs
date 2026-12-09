@@ -208,7 +208,7 @@ impl Engine {
         mode: SchemaLockMode,
         timeout: Duration,
     ) -> Result<()> {
-        self.check_owner(&tx.owner)?;
+        self.reader.check_owner(&tx.owner)?;
         if tx.read_only {
             return Err(Error::ReadOnly);
         }
@@ -217,7 +217,7 @@ impl Engine {
         let result = loop {
             let attempt = (|| {
                 let _operation = self.lock_active_operation(tx)?;
-                let mut state = self.state.write().unwrap();
+                let mut state = self.reader.state.write().unwrap();
                 state.running()?;
                 if state.transactions[&tx.id].outcome() != Outcome::Active {
                     return Err(Error::Finished);
@@ -248,7 +248,7 @@ impl Engine {
             }
         };
         if registered {
-            self.state.write().unwrap().live.lock_waits.schema_lock_waiters.remove(&tx.id);
+            self.reader.state.write().unwrap().live.lock_waits.schema_lock_waiters.remove(&tx.id);
         }
         result
     }
@@ -257,9 +257,9 @@ impl Engine {
     /// The dependency ends with the child's decision. Only a transaction with an
     /// actual lock wait can become a deadlock victim through this relationship.
     pub fn register_suspended_parent(&self, child: &Transaction, parent: TxId) -> Result<()> {
-        self.check_owner(&child.owner)?;
+        self.reader.check_owner(&child.owner)?;
         let _operation = self.lock_active_operation(child)?;
-        let mut state = self.state.write().unwrap();
+        let mut state = self.reader.state.write().unwrap();
         state.running()?;
         if parent >= child.id
             || state.transactions.get(&parent).is_none_or(|entry| entry.outcome() != Outcome::Active)
@@ -280,10 +280,10 @@ impl Engine {
         tx: &Transaction,
         find_blocker: impl Fn(&State) -> Result<Option<TxId>>,
     ) -> Result<Option<LockRelease>> {
-        self.check_owner(&tx.owner)?;
+        self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
         loop {
-            let mut state = self.state.write().unwrap();
+            let mut state = self.reader.state.write().unwrap();
             if state.suspended_child(tx.id).is_some() {
                 return Err(Error::Conflict);
             }
@@ -332,7 +332,7 @@ impl Engine {
         priority: u8,
         timeout: Duration,
     ) -> Result<()> {
-        self.check_owner(&tx.owner)?;
+        self.reader.check_owner(&tx.owner)?;
         if tx.read_only {
             return Err(Error::ReadOnly);
         }
@@ -350,7 +350,7 @@ impl Engine {
         let result = loop {
             let attempt = (|| {
                 let _operation = self.lock_active_operation(tx)?;
-                let mut state = self.state.write().unwrap();
+                let mut state = self.reader.state.write().unwrap();
                 state.running()?;
                 if ticket.is_some() && started.elapsed() >= timeout {
                     return Err(Error::Conflict);
@@ -396,7 +396,7 @@ impl Engine {
             }
         };
         if let Some(ticket) = ticket {
-            let mut state = self.state.write().unwrap();
+            let mut state = self.reader.state.write().unwrap();
             state.live.lock_waits.object_lock_waiters.remove(&ticket);
             state.live.lock_waits.notify_object_lock_waiters();
         }

@@ -245,7 +245,7 @@ fn cross_tablet_redo_stays_private_until_savepoint_rollback_and_replays_in_order
     let progress = wal.progress().unwrap();
     assert_eq!(progress.end_lsn, start);
     let own = engine.snapshot(Some(&tx)).unwrap();
-    assert_eq!(engine.read_batch(&own, other, &[b"c"]).unwrap(), [Some(b"value".to_vec())]);
+    assert_eq!(engine.reader().read_batch(&own, other, &[b"c"]).unwrap(), [Some(b"value".to_vec())]);
     let checkpoint = engine.checkpoint().unwrap();
     assert_eq!(checkpoint.replay_lsn(), progress.end_lsn);
 
@@ -259,8 +259,8 @@ fn cross_tablet_redo_stays_private_until_savepoint_rollback_and_replays_in_order
 
     let restored = replay_wal(Stream::open(dir.0.to_str().unwrap()), Some(checkpoint.bytes()), &[]).unwrap();
     let read = restored.snapshot(None).unwrap();
-    assert_eq!(restored.read_batch(&read, tablet, &[b"a", b"b"]).unwrap(), [Some(b"value".to_vec()), Some(b"value".to_vec())]);
-    assert_eq!(restored.read_batch(&read, other, &[b"c", b"d"]).unwrap(), [Some(b"value".to_vec()), None]);
+    assert_eq!(restored.reader().read_batch(&read, tablet, &[b"a", b"b"]).unwrap(), [Some(b"value".to_vec()), Some(b"value".to_vec())]);
+    assert_eq!(restored.reader().read_batch(&read, other, &[b"c", b"d"]).unwrap(), [Some(b"value".to_vec()), None]);
 }
 
 #[test]
@@ -290,7 +290,7 @@ fn cross_tablet_redo_keeps_order_when_the_batch_spills() {
     let view = engine.snapshot(None).unwrap();
     for n in 0..count {
         let tablet = TabletId(9 + (n % 2) as u64);
-        assert_eq!(engine.read_batch(&view, tablet, &[&(n as u32).to_be_bytes()]).unwrap(),
+        assert_eq!(engine.reader().read_batch(&view, tablet, &[&(n as u32).to_be_bytes()]).unwrap(),
             [Some(b"value".to_vec())]);
     }
     let mut stream = ChangeStream::open(wal, ChangeCheckpoint::default()).unwrap();
@@ -330,7 +330,7 @@ fn small_writers_share_redo_budget_until_their_decision() {
     }
     let snapshot = engine.snapshot(None).unwrap();
     for key in 0..8 {
-        assert_eq!(engine.read_batch(&snapshot, tablet, &[&[key]]).unwrap(), [Some(b"value".to_vec())]);
+        assert_eq!(engine.reader().read_batch(&snapshot, tablet, &[&[key]]).unwrap(), [Some(b"value".to_vec())]);
     }
 }
 
@@ -472,7 +472,7 @@ fn expired_transaction_cannot_publish_rows_or_keep_row_locks() {
     drop(engine);
     let engine = replay_wal(Stream::open(dir.0.to_str().unwrap()), None, &[]).unwrap();
     let snapshot = engine.snapshot(None).unwrap();
-    let rows = engine.read_batch(&snapshot, tablet, &[b"row", b"committed"]).unwrap();
+    let rows = engine.reader().read_batch(&snapshot, tablet, &[b"row", b"committed"]).unwrap();
     assert_eq!(rows[0], Some(b"replacement".to_vec()));
     assert_eq!(rows[1], Some(b"kept".to_vec()));
     assert!(engine.open_held_snapshot(held).unwrap().is_none());
@@ -563,7 +563,7 @@ fn durable_write_reservation_excludes_writes_until_the_owner_releases_it() {
     let engine = Arc::new(replay_wal(Stream::open(dir.0.to_str().unwrap()), Some(&image), &[]).unwrap());
 
     let reader = engine.snapshot(None).unwrap();
-    assert_eq!(engine.read_batch(&reader, source, &[b"row"]), Ok(vec![Some(b"value".to_vec())]));
+    assert_eq!(engine.reader().read_batch(&reader, source, &[b"row"]), Ok(vec![Some(b"value".to_vec())]));
     let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
     assert_eq!(fixture_insert(&engine, &writer, source, &[Mutation::insert(b"new", b"value")]), Err(Error::Conflict));
     let statement = engine.begin_statement(&writer).unwrap();
@@ -613,8 +613,8 @@ fn freeze_pressure_counts_unpublished_durable_rows() {
     assert_eq!(engine.unpublished_tablet_bytes(tablet, first, usize::MAX), 0);
     engine.commit(&writer).unwrap();
     assert_eq!(engine.unpublished_tablet_bytes(tablet, first, usize::MAX), bytes);
-    assert!(engine.retained_row_bytes() > bytes);
-    assert!(engine.read_batch(&old_reader, tablet, &[b"a", b"b"]).unwrap().iter().all(Option::is_none));
+    assert!(engine.reader().retained_row_bytes() > bytes);
+    assert!(engine.reader().read_batch(&old_reader, tablet, &[b"a", b"b"]).unwrap().iter().all(Option::is_none));
 }
 
 #[test]
@@ -625,7 +625,7 @@ fn freeze_pressure_charges_the_resident_key_and_chain() {
     fixture_insert(&engine, &writer, tablet, &[Mutation::insert(b"a", b"one")]).unwrap();
     let committed = engine.commit(&writer).unwrap();
 
-    let resident = engine.retained_row_bytes();
+    let resident = engine.reader().retained_row_bytes();
     assert_eq!(engine.unpublished_tablet_bytes(tablet, 0, usize::MAX), resident);
     assert_eq!(engine.unpublished_tablet_bytes(tablet, committed, usize::MAX), 0);
 }
@@ -679,13 +679,13 @@ fn evict_published_rows_and_recover_with_the_physical_base() {
 
 
     assert_eq!(engine.evict_published_tablet_rows(&export.boundary, coverage, budget), Ok((1, true)));
-    assert!(engine.retained_row_bytes() > 0);
+    assert!(engine.reader().retained_row_bytes() > 0);
     assert_eq!(engine.evict_published_tablet_rows(&export.boundary, coverage, budget), Ok((1, false)));
-    assert_eq!(engine.retained_row_bytes(), 0);
+    assert_eq!(engine.reader().retained_row_bytes(), 0);
     assert_eq!(engine.evict_installed_tablet_rows(coverage, budget), Ok((0, false)));
-    assert_eq!(engine.oldest_readable_version(), Ok(0));
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(0));
 
-    assert_eq!(engine.read_batch(&snapshot, tablet, &[b"a"]), Err(Error::PhysicalMergeRequired));
+    assert_eq!(engine.reader().read_batch(&snapshot, tablet, &[b"a"]), Err(Error::PhysicalMergeRequired));
     assert!(matches!(snapshot.pin_physical(tablet, Some(stale)), Err(Error::PhysicalMergeRequired)));
     assert_eq!(current_physical.read_changes(&[b"a", b"b"]), Ok(vec![None, None]));
 
@@ -827,7 +827,7 @@ fn physical_eviction_retains_the_write_conflict_for_an_older_statement() {
     let future = TabletPublication { replay_lsn: u64::MAX, ..installed };
     assert_eq!(engine.evict_installed_tablet_rows(future, NonZeroUsize::MAX), Err(Error::InvalidVersion));
     assert_eq!(engine.evict_installed_tablet_rows(installed, NonZeroUsize::MAX), Ok((1, false)));
-    assert_eq!(engine.retained_row_bytes(), 0);
+    assert_eq!(engine.reader().retained_row_bytes(), 0);
 }
 
 #[test]
@@ -872,7 +872,7 @@ fn evicting_published_rows_validates_the_export() {
 
     let old_lease = old_view.pin_physical(tablet, None).unwrap();
     assert_eq!(engine.evict_published_tablet_rows(boundary, installed, budget), Ok((0, false)));
-    assert_eq!(engine.read_batch(&old_view, tablet, &[b"row"]), Ok(vec![Some(b"old".to_vec())]));
+    assert_eq!(engine.reader().read_batch(&old_view, tablet, &[b"row"]), Ok(vec![Some(b"old".to_vec())]));
     drop((old_lease, old_view));
 
     let continuation = engine.freeze_tablet(tablet, installed.through).unwrap();
@@ -917,7 +917,7 @@ fn native_checkpoint_reclaims_only_unreferenced_outcomes() {
     assert_eq!(restored.outcome(retained_id), Ok(Some(Outcome::Aborted)));
     assert_eq!(restored.outcome(writer_id), Ok(Some(Outcome::Committed { version })));
     let view = restored.snapshot(None).unwrap();
-    assert_eq!(restored.read_batch(&view, tablet, &[b"row"]), Ok(vec![Some(b"value".to_vec())]));
+    assert_eq!(restored.reader().read_batch(&view, tablet, &[b"row"]), Ok(vec![Some(b"value".to_vec())]));
 }
 
 #[test]
@@ -963,7 +963,7 @@ fn rust_caller_writes_reads_and_recovers() {
 
     let read_row = |engine: &Engine, snapshot: &Snapshot| {
         engine
-            .read_batch(snapshot, tablet, &[key, b"discard"])
+            .reader().read_batch(snapshot, tablet, &[key, b"discard"])
             .unwrap()
     };
     let old_values = vec![Some(b"before".to_vec()), None];
@@ -1225,7 +1225,7 @@ fn rust_caller_checks_committed_base_before_inserting() {
     let snapshot = recovered.snapshot(None).unwrap();
     assert_eq!(
         recovered
-            .read_batch(&snapshot, tablet, &[other_key, key, rejected_key])
+            .reader().read_batch(&snapshot, tablet, &[other_key, key, rejected_key])
             .unwrap(),
         vec![
             Some(b"second row".to_vec()),
@@ -1268,7 +1268,7 @@ fn rust_statement_rolls_back_all_tablets_on_duplicate() {
     );
     let own = engine.snapshot(Some(&writer)).unwrap();
     assert_eq!(
-        engine.read_batch(&own, table, &[b"id"]).unwrap(),
+        engine.reader().read_batch(&own, table, &[b"id"]).unwrap(),
         vec![None]
     );
 
@@ -1288,7 +1288,7 @@ fn rust_statement_rolls_back_all_tablets_on_duplicate() {
     engine.commit(&writer).unwrap();
     for (tablet, key) in [(table, b"id".as_slice()), (index, b"unique".as_slice())] {
         assert_eq!(
-            engine.read_batch(&before, tablet, &[key]).unwrap(),
+            engine.reader().read_batch(&before, tablet, &[key]).unwrap(),
             vec![None]
         );
     }
@@ -1296,11 +1296,11 @@ fn rust_statement_rolls_back_all_tablets_on_duplicate() {
     let recovered = replay_wal(Stream::open(dir.0.to_str().unwrap()), None, &[]).unwrap();
     let after = recovered.snapshot(None).unwrap();
     assert_eq!(
-        recovered.read_batch(&after, table, &[b"id"]).unwrap(),
+        recovered.reader().read_batch(&after, table, &[b"id"]).unwrap(),
         vec![Some(b"record".to_vec())]
     );
     assert_eq!(
-        recovered.read_batch(&after, index, &[b"unique"]).unwrap(),
+        recovered.reader().read_batch(&after, index, &[b"unique"]).unwrap(),
         vec![Some(b"id".to_vec())]
     );
 }
@@ -1349,7 +1349,7 @@ fn rust_outcome_reclamation_preserves_rows_live_handles_and_recovery() {
     assert_eq!(engine.outcome(aborted_id), Ok(None));
     assert_eq!(engine.outcome(active_id), Ok(Some(Outcome::Active)));
     assert_eq!(
-        engine.read_batch(&stale, tablet, &[b"keep"]),
+        engine.reader().read_batch(&stale, tablet, &[b"keep"]),
         Err(Error::InvalidSnapshot)
     );
 
@@ -1361,7 +1361,7 @@ fn rust_outcome_reclamation_preserves_rows_live_handles_and_recovery() {
         }))
     );
     assert_eq!(
-        engine.read_batch(&read, tablet, &[b"keep", b"aborted"]),
+        engine.reader().read_batch(&read, tablet, &[b"keep", b"aborted"]),
         Ok(vec![Some(b"value".to_vec()), None])
     );
 
@@ -1376,7 +1376,7 @@ fn rust_outcome_reclamation_preserves_rows_live_handles_and_recovery() {
     reopened.checkpoint().unwrap();
     assert_eq!(reopened.outcome(visible_id), Ok(Some(Outcome::Committed { version: visible_version })));
     assert_eq!(
-        reopened.read_batch(&reopened.snapshot(None).unwrap(), tablet, &[b"keep"]),
+        reopened.reader().read_batch(&reopened.snapshot(None).unwrap(), tablet, &[b"keep"]),
         Ok(vec![Some(b"value".to_vec())])
     );
     let next = reopened.begin(Isolation::ReadCommitted, false).unwrap();
@@ -1389,7 +1389,7 @@ fn rust_outcome_reclamation_preserves_rows_live_handles_and_recovery() {
     from_wal.checkpoint().unwrap();
     assert_eq!(from_wal.outcome(visible_id), Ok(Some(Outcome::Committed { version: visible_version })));
     assert_eq!(
-        from_wal.read_batch(&from_wal.snapshot(None).unwrap(), tablet, &[b"keep"]),
+        from_wal.reader().read_batch(&from_wal.snapshot(None).unwrap(), tablet, &[b"keep"]),
         Ok(vec![Some(b"value".to_vec())])
     );
 }
@@ -1446,7 +1446,7 @@ fn rust_savepoint_and_statement_rollback_discard_staged_tablet_effects() {
     let snapshot = engine.snapshot(None).unwrap();
     assert_eq!(
         engine
-            .read_batch(&snapshot, tablet, &[b"rolled-back", b"published"])
+            .reader().read_batch(&snapshot, tablet, &[b"rolled-back", b"published"])
             .unwrap(),
         vec![None, Some(b"catalog".to_vec())],
     );
@@ -1493,7 +1493,7 @@ fn restart_aborts_catalog_writes_with_only_staged_tablet_effects() {
     assert_eq!(reopened.outcome(tx.id()).unwrap(), Some(Outcome::Aborted));
     let snapshot = reopened.snapshot(None).unwrap();
     assert_eq!(
-        reopened.read_batch(&snapshot, tablet, &[b"catalog"]).unwrap(),
+        reopened.reader().read_batch(&snapshot, tablet, &[b"catalog"]).unwrap(),
         vec![None],
     );
 }
@@ -1533,13 +1533,13 @@ fn tablet_removal_serializes_with_writes_and_survives_replay_and_checkpoint() {
     );
     let removed_at = receipt.publish().unwrap();
     assert_eq!(
-        engine.read_batch(&old, tablet, &[b"key"]).unwrap(),
+        engine.reader().read_batch(&old, tablet, &[b"key"]).unwrap(),
         vec![Some(b"before".to_vec())],
     );
-    assert_eq!(engine.oldest_readable_version(), Ok(inserted_at));
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(inserted_at));
     let current = engine.snapshot(None).unwrap();
     assert_eq!(
-        engine.read_batch(&current, tablet, &[b"key"]).unwrap(),
+        engine.reader().read_batch(&current, tablet, &[b"key"]).unwrap(),
         vec![None]
     );
     let following = engine.begin(Isolation::ReadCommitted, false).unwrap();
@@ -1577,7 +1577,7 @@ fn tablet_removal_serializes_with_writes_and_survives_replay_and_checkpoint() {
     );
     let snapshot = engine.snapshot(None).unwrap();
     assert_eq!(
-        engine.read_batch(&snapshot, tablet, &[b"key"]).unwrap(),
+        engine.reader().read_batch(&snapshot, tablet, &[b"key"]).unwrap(),
         vec![None]
     );
 }
@@ -1721,7 +1721,7 @@ fn change_stream_reopens_after_an_acknowledged_commit_with_an_older_writer() {
     let engine = replay_wal(wal.clone(), None, &[]).unwrap();
     let mut resumed = ChangeStream::open(wal, stored).unwrap();
     assert_eq!(
-        engine.read_batch(&engine.snapshot(None).unwrap(), destination, &[b"first"]).unwrap(),
+        engine.reader().read_batch(&engine.snapshot(None).unwrap(), destination, &[b"first"]).unwrap(),
         vec![Some(b"first".to_vec())],
     );
 

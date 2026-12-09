@@ -1085,7 +1085,7 @@ impl StoreHandle {
             if budget == 0 {
                 return Err(ffi::Status::error(&Error::InvalidExport));
             }
-            store.compact_next_tablet_history(engine)
+            store.compact_next_tablet_history(engine.reader())
                 .map_err(|error| ffi::Status::error(&error))
         })();
         result.map_or_else(|status| status, |_| ffi::Status::ok())
