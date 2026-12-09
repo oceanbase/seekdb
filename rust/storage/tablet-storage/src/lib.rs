@@ -276,11 +276,11 @@ impl TabletRead {
 
     /// Merge the pinned tablet's committed keys and paged MVCC changes.
     /// The limit counts visible rows, excluding tombstones.
-    pub fn scan<'a>(&'a self, range: ScanRange<'a>) -> Result<TabletScan<'a>, Error> {
+    pub fn scan<'a>(&'a self, range: ScanRange<'_>) -> Result<TabletScan<'a>, Error> {
         self.scan_in_scope(range, ScanScope::All)
     }
 
-    pub fn scan_in_scope<'a>(&'a self, range: ScanRange<'a>, scope: ScanScope) -> Result<TabletScan<'a>, Error> {
+    pub fn scan_in_scope<'a>(&'a self, range: ScanRange<'_>, scope: ScanScope) -> Result<TabletScan<'a>, Error> {
         self.scan_in_window(range, self.scan_window(scope)?)
     }
 
@@ -301,7 +301,7 @@ impl TabletRead {
         Ok(window)
     }
 
-    fn scan_in_window<'a>(&'a self, range: ScanRange<'a>, window: ScanWindow) -> Result<TabletScan<'a>, Error> {
+    fn scan_in_window<'a>(&'a self, range: ScanRange<'_>, window: ScanWindow) -> Result<TabletScan<'a>, Error> {
         let live = self
             .overlay
             .read_live_changes(&[])
@@ -317,7 +317,10 @@ impl TabletRead {
             read: self,
             window,
             disk,
-            range,
+            lower: range.lower.map(<[u8]>::to_vec),
+            upper: range.upper.map(<[u8]>::to_vec),
+            reverse: range.reverse,
+            limit: range.limit,
             disk_key: None,
             previous_disk_key: None,
             disk_done: window.through <= window.after,
@@ -457,7 +460,10 @@ pub struct TabletScan<'a> {
     read: &'a TabletRead,
     window: ScanWindow,
     disk: kv::Cursor<'a>,
-    range: ScanRange<'a>,
+    lower: Bound<Vec<u8>>,
+    upper: Bound<Vec<u8>>,
+    reverse: bool,
+    limit: usize,
     disk_key: Option<Vec<u8>>,
     previous_disk_key: Option<Vec<u8>>,
     disk_done: bool,
@@ -492,7 +498,9 @@ impl TabletScan<'_> {
         }
         let mut range = ScanRange {
             limit: PAGE_ROWS,
-            ..self.range
+            lower: self.lower.as_ref().map(Vec::as_slice),
+            upper: self.upper.as_ref().map(Vec::as_slice),
+            reverse: self.reverse,
         };
         if let Some(key) = self.resume.as_deref() {
             if range.reverse {
@@ -522,7 +530,7 @@ impl TabletScan<'_> {
             let order = match (self.disk_key.as_ref(), self.overlay.peek()) {
                 (Some(disk), Some((memory, _))) => {
                     let order = disk.cmp(memory);
-                    if self.range.reverse {
+                    if self.reverse {
                         order.reverse()
                     } else {
                         order
@@ -558,7 +566,7 @@ impl TabletScan<'_> {
     }
 
     fn next_row(&mut self) -> Result<Option<(Vec<u8>, VisibleRow)>, Error> {
-        while self.returned < self.range.limit {
+        while self.returned < self.limit {
             let Some((key, change)) = self.next_change()? else {
                 return Ok(None);
             };
