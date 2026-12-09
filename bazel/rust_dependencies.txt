@@ -88,7 +88,8 @@ rpc:
 
 # Services (rust/service)
 in-process: file-io
-mysql-service: compression config nio row-data sql-session sql-types
+mysql-wire:
+mysql-service: compression config mysql-wire nio row-data sql-session sql-types
 seekdb-rust:
     binding
     compression

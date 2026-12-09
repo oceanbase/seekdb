@@ -19,7 +19,7 @@ use crate::capability::{
 };
 use crate::codec::read_lenenc;
 
-pub(crate) const MAX_LOGIN_BODY_LEN: usize = 1024 * 1024;
+pub const MAX_LOGIN_BODY_LEN: usize = 1024 * 1024;
 
 const MAX_CONNECT_ATTRS_LEN: usize = 64 * 1024;
 

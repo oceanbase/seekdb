@@ -1220,6 +1220,7 @@ dependencies = [
  "config",
  "cxx",
  "libc",
+ "mysql-wire",
  "nio",
  "row-data",
  "rustls",
@@ -1229,6 +1230,10 @@ dependencies = [
  "sql-types",
  "x509-parser",
 ]
+
+[[package]]
+name = "mysql-wire"
+version = "0.1.0"
 
 [[package]]
 name = "nio"

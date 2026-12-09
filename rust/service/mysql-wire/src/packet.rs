@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub(crate) const HEADER_SIZE: usize = 4;
+pub const HEADER_SIZE: usize = 4;
 
-pub(crate) const MAX_PAYLOAD: usize = 0xff_ffff;
+pub const MAX_PAYLOAD: usize = 0xff_ffff;
 
-pub(crate) const MAX_LOGICAL_PAYLOAD: usize = 1024 * 1024 * 1024;
+pub const MAX_LOGICAL_PAYLOAD: usize = 1024 * 1024 * 1024;
 
 pub enum AssembleStep {
     NeedMore,
@@ -35,7 +35,7 @@ pub fn write_header(out: &mut Vec<u8>, len: usize, seq: u8) {
     out.push(seq);
 }
 
-pub(crate) fn assemble_command_limited_with_scratch(
+pub fn assemble_command_limited_with_scratch(
     buf: &[u8],
     at: usize,
     max_payload: usize,

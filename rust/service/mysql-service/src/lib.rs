@@ -45,15 +45,13 @@ mod memory_transport;
 compile_error!("select exactly one of native-network or memory-transport");
 use slab::Slab;
 
+use mysql_wire::{capability, codec, handshake, login, packet};
+
 mod bridge;
-mod capability;
 mod cert;
-mod codec;
 mod command;
 mod compress;
 mod conn;
-mod handshake;
-mod login;
 mod native_dispatch;
 mod result_encoder;
 pub use native_dispatch::CHARSET_UTF8MB4_GENERAL_CI;
@@ -64,7 +62,6 @@ pub use native_listener::{reload_native_listener, start_native_listener, stop_na
 #[cfg(all(unix, feature = "native-network"))]
 pub use native_listener::native_socket_path;
 mod native_workers;
-mod packet;
 #[cfg(all(target_os = "linux", feature = "native-network"))]
 pub mod platform_process;
 mod platform_stack;

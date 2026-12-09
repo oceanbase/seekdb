@@ -27,6 +27,7 @@ logger = { path = "rust/runtime/logger" }
 math = { path = "rust/libraries/math" }
 micro-block = { path = "rust/storage/micro-block" }
 mvt = { path = "rust/libraries/mvt" }
+mysql-wire = { path = "rust/service/mysql-wire" }
 mysql-service = { path = "rust/service/mysql-service", default-features = false }
 nio = { path = "rust/runtime/nio", default-features = false }
 number-parser = { path = "rust/libraries/number-parser" }

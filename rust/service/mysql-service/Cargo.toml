@@ -24,6 +24,7 @@ native-network = ["nio/native-network"]
 memory-transport = ["nio/memory-transport"]
 
 [dependencies]
+mysql-wire = { workspace = true }
 cxx = "1"
 compression = { workspace = true }
 config = { workspace = true }

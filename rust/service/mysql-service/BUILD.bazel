@@ -41,6 +41,7 @@ rust_library(
         "//rust/libraries/compression",
         "//rust/runtime/config",
         "//rust/runtime/nio",
+        "//rust/service/mysql-wire:mysql_wire",
         "//rust/service/sql-session:sql_session",
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-types:sql_types",
