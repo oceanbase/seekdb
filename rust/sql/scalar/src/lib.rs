@@ -945,6 +945,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         target: TextType,
     },
     ConvertUtf8 { input: T, target: TextType },
+    CastDateTime { input: T, precision: FractionalSecondsPrecision },
     CastInteger {
         input: T,
         target: IntegerType,
@@ -1096,6 +1097,7 @@ impl<T> PhysicalExprKind<T> {
             Self::ToBinary(value) => PhysicalExprKind::ToBinary(map(value)?),
             Self::ToUtf8Text { input, target } => PhysicalExprKind::ToUtf8Text { input: map(input)?, target },
             Self::ConvertUtf8 { input, target } => PhysicalExprKind::ConvertUtf8 { input: map(input)?, target },
+            Self::CastDateTime { input, precision } => PhysicalExprKind::CastDateTime { input: map(input)?, precision },
             Self::CastInteger { input, target, overflow } => PhysicalExprKind::CastInteger {
                 input: map(input)?,
                 target,
@@ -1189,6 +1191,7 @@ impl<T> PhysicalExprKind<T> {
             | Self::AssignBinary { input, .. }
             | Self::ToUtf8Text { input, .. }
             | Self::ConvertUtf8 { input, .. }
+            | Self::CastDateTime { input, .. }
             | Self::CastInteger { input, .. }
             | Self::CastBit { input, .. }
             | Self::AssignTemporal { input, .. }
@@ -1735,6 +1738,30 @@ impl PhysicalExpr {
                 target,
                 overflow,
             } => cast_integer(*target, &child(input)?, *overflow),
+            PhysicalExprKind::CastDateTime { input, precision } => {
+                let input = operand(input)?;
+                let target = TemporalType::DateTime(*precision);
+                let temporal = match input.as_ref() {
+                    ValueRef::Temporal(value) => Some(value),
+                    ValueRef::Binary(bytes) | ValueRef::Text(bytes, _) => {
+                        if matches!(bytes, b"0000-00-00" | b"0000-00-00 00:00:00") {
+                            Some(Temporal::DateTime(None))
+                        } else {
+                            Temporal::parse_canonical_literal(bytes, target, DateRepresentation::Epoch, FractionalSecondsMode::Round)
+                                .or_else(|| Temporal::parse_canonical_literal(
+                                    bytes, TemporalType::Date, DateRepresentation::Epoch, FractionalSecondsMode::Round,
+                                ))
+                        }
+                    }
+                    ValueRef::Null => None,
+                    _ => return Err(Error::TypeMismatch),
+                };
+                if let Some(temporal) = temporal {
+                    return Ok(temporal.assign(target, FractionalSecondsMode::Round, DateRepresentation::Epoch,
+                        context.temporal(), OverflowPolicy::Error)?.map_or(Value::Null, Value::Temporal));
+                }
+                Ok(Value::Null)
+            }
             PhysicalExprKind::CastBit { input, target, overflow } => cast_bit(*target, &child(input)?, *overflow),
             PhysicalExprKind::AssignTemporal { input, target, mode, dates, overflow } => match child(input)? {
                 Value::Null => Ok(Value::Null),

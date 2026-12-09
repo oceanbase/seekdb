@@ -83,6 +83,17 @@ impl<'a> Lowering<'a> {
             BoundExpr::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp {
                 utc: *utc, precision: *precision, dates: scalar::DateRepresentation::Epoch,
             },
+            BoundExpr::TemporalLiteral(literal) if matches!(literal.kind, bound_statement::TemporalKind::DateTime) => {
+                let bound_statement::TemporalLiteralValue::Encoded(value) = literal.value else {
+                    return Err(LoweringError::Unsupported);
+                };
+                PhysicalExprKind::Constant(Value::Temporal(scalar::Temporal::DateTime(Some(value))))
+            }
+            BoundExpr::Cast { value, target: sql_types::cast::CastTarget::Temporal { kind: sql_types::cast::TemporalCastKind::DateTime, scale }, .. } => {
+                let precision = scalar::FractionalSecondsPrecision::new(u64::try_from(*scale).map_err(|_| LoweringError::Unsupported)?)
+                    .ok_or(LoweringError::Unsupported)?;
+                PhysicalExprKind::CastDateTime { input: self.expression(value)?, precision }
+            }
             BoundExpr::Parameter(BoundParameter::Prepare { index, expected }) =>
                 PhysicalExprKind::Parameter { slot: *index, expected: *expected },
             BoundExpr::Parameter(BoundParameter::Value { index, .. }) =>

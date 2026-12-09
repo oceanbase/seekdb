@@ -134,6 +134,7 @@ impl CompileSettings {
         context.cast_default_collation = context.connection_collation;
         context.utf8_connection = self.connection_collation.is_some();
         context.binary_client = self.client_charset == CharacterSet::Binary;
+        context.temporal_converter = Some(&crate::temporal::NativeTemporalLiterals);
         context
     }
 }

@@ -495,6 +495,29 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
 }
 
 #[test]
+fn datetime_cast_and_timestamp_literal_keep_typed_calendar_values() {
+    use scalar::Temporal;
+
+    let sql = b"SELECT CAST('2026-12-09 13:45:51.123999' AS DATETIME(3)), \
+        TIMESTAMP '2026-12-09 13:45:51.123', CAST('2026-12-09' AS DATETIME), \
+        CAST('0000-00-00 00:00:00' AS DATETIME), CAST('2026-02-30' AS DATETIME), CAST(NULL AS DATETIME)";
+    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+        .unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected executable SQL"));
+    let datetime = |value| Value::Temporal(Temporal::DateTime(value));
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![
+            datetime(Some(1_796_823_951_124_000)), datetime(Some(1_796_823_951_123_000)),
+            datetime(Some(1_796_774_400_000_000)), datetime(None), Value::Null, Value::Null,
+        ]]);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn explicit_charset_conversion_reports_each_invalid_value() {
     let sql = b"SELECT CONVERT(X'C3A9' USING utf8mb4), CONVERT(X'41F090' USING utf8mb4), CONVERT(X'FF' USING utf8mb4), NULL DIV 0";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
