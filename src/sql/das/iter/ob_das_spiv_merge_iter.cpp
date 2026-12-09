@@ -631,7 +631,6 @@ int ObDASSPIVMergeIter::inner_init(ObDASIterParam &param)
   } else {
     ObDASSPIVMergeIterParam spiv_merge_param = static_cast<ObDASSPIVMergeIterParam &>(param);
 
-    tx_desc_ = spiv_merge_param.tx_desc_;
     snapshot_ = spiv_merge_param.snapshot_;
 
     rowkey_docid_iter_ = spiv_merge_param.rowkey_docid_iter_;
@@ -781,7 +780,6 @@ int ObDASSPIVMergeIter::create_dim_iters()
           dim_docid_value_tablet_id_,
           spiv_scan_ctdef_,
           spiv_scan_rtdef_,
-          tx_desc_,
           snapshot_,
           *inv_scan_params_[i],
           false))) {
@@ -806,7 +804,6 @@ int ObDASSPIVMergeIter::create_dim_iters()
         } else if (OB_FAIL(ObDasVecScanUtils::init_scan_param(dim_docid_value_tablet_id_,
                        block_max_scan_ctdef_,
                        block_max_scan_rtdef_,
-                       tx_desc_,
                        snapshot_,
                        *block_max_scan_params_[i],
                        false))) {
@@ -991,7 +988,6 @@ int ObDASSPIVMergeIter::inner_release()
   aux_data_iter_ = nullptr;
   rowkey_docid_iter_ = nullptr;
 
-  tx_desc_ = nullptr;
   snapshot_ = nullptr;
   vec_aux_ctdef_ = nullptr;
   vec_aux_rtdef_ = nullptr;
@@ -1534,7 +1530,6 @@ int ObDASSPIVMergeIter::do_aux_data_table_scan()
     if (OB_FAIL(ObDasVecScanUtils::init_vec_aux_scan_param(aux_data_tablet_id_,
                                                            aux_data_ctdef,
                                                            aux_data_rtdef,
-                                                           tx_desc_,
                                                            snapshot_,
                                                            aux_data_scan_param_,
                                                            true/*is_get*/))) {
@@ -1562,7 +1557,6 @@ int ObDASSPIVMergeIter::do_rowkey_docid_table_scan()
     if (OB_FAIL(ObDasVecScanUtils::init_scan_param(rowkey_docid_tablet_id_,
                                                    rowkey_docid_ctdef,
                                                    rowkey_docid_rtdef,
-                                                   tx_desc_,
                                                    snapshot_,
                                                    rowkey_docid_scan_param_))) {
     } else if (OB_FALSE_IT(rowkey_docid_iter_->set_scan_param(rowkey_docid_scan_param_))) {

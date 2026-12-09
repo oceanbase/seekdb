@@ -62,6 +62,7 @@ public:
   share::SCN clog_checkpoint_scn_;
   storage::ObTabletMdsUserDataType create_type_;
   share::SCN mds_checkpoint_scn_;
+  bool rebuild_rows_;
 };
 
 }  // namespace obcall

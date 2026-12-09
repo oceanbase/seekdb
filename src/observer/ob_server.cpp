@@ -76,8 +76,7 @@ namespace oceanbase { namespace observer { common::ObILobReadService * ObServer:
 #include "observer/omt/ob_server_runtime.h"
 #include "sql/engine/px/p2p_datahub/ob_p2p_dh_mgr.h"
 #include "sql/engine/cmd/ob_load_data_utils.h"
-#include "storage/tx_table/ob_tx_data_cache.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "storage/ls/ob_ts_mgr.h"
 #include "storage/ob_file_system_router.h"
 #include "sql/engine/px/ob_px_target_monitor.h"
 #include "storage/blocksstable/ob_storage_object_handle.h"
@@ -270,17 +269,7 @@ data_plane::ObIRangeService *ObServer::range_service()
   return mods_access_service_;
 }
 
-data_plane::ObIWriteContextService *ObServer::write_context_service()
-{
-  return mods_access_service_;
-}
-
 common::ObITabletScan *ObServer::tablet_scan_service()
-{
-  return mods_access_service_;
-}
-
-data_plane::ObIDmlService *ObServer::dml_service()
 {
   return mods_access_service_;
 }
@@ -385,11 +374,19 @@ int ObServer::wait_until_refreshed(
       abs_timeout_us);
 }
 
-int ObServer::get_min_dep_lsn(wal::LSN &min_dep_lsn)
+int ObServer::wait_for_native_index_writes(
+    const common::ObTabletID &tablet, const int64_t schema_version, const int64_t abs_timeout_us)
 {
   return OB_ISNULL(mods_change_stream_mgr_)
       ? common::OB_NOT_INIT
-      : mods_change_stream_mgr_->get_min_dep_lsn(min_dep_lsn);
+      : mods_change_stream_mgr_->get_fetcher().wait_for_native_index_writes(tablet, schema_version, abs_timeout_us);
+}
+
+int ObServer::get_wal_recycle_limit(wal::LSN &min_dep_lsn)
+{
+  return OB_ISNULL(mods_change_stream_mgr_)
+      ? common::OB_NOT_INIT
+      : mods_change_stream_mgr_->get_wal_recycle_limit(min_dep_lsn);
 }
 } // namespace observer
 } // namespace oceanbase
@@ -421,6 +418,7 @@ namespace observer
 
 void ObServer::reset_current_wait()
 {
+  memtable::ObLockWaitMgr::reset_pending_native_wait();
   if (OB_NOT_NULL(mods_lock_wait_mgr_)) {
     rpc::ObLockWaitNode *node = mods_lock_wait_mgr_->get_thread_node();
     if (OB_NOT_NULL(node)) {
@@ -731,9 +729,7 @@ int ObServer::initialize_storage_services(share::ObServerRole::Role role, bool n
       LOG_ERROR("init storage failed", KR(ret));
     }
     if (OB_SUCC(ret)) {
-    if (OB_FAIL(init_tx_data_cache())) {
-      LOG_ERROR("init tx data cache failed", KR(ret));
-    } else if (OB_FAIL(startup_accel_handler_.init())) {
+    if (OB_FAIL(startup_accel_handler_.init())) {
       LOG_ERROR("init server startup task handler failed", KR(ret));
     } else if (OB_FAIL(STORAGE_META_SERVICE.init(server_runtime_controller_, local_store_, *block_file_))) {
       LOG_ERROR("init server storage meta handler failed", KR(ret));
@@ -745,11 +741,9 @@ int ObServer::initialize_storage_services(share::ObServerRole::Role role, bool n
       LOG_ERROR("init timer monitor failed", KR(ret));
     } else if (OB_FAIL(ObDDLRedoLock::get_instance().init())) {
       LOG_WARN("init ddl redo lock failed", K(ret));
-    } else {
-      // All process-owned services are now bound into the server runtime.
     }
-  }
-  }
+    }
+    }
 
   return ret;
 }
@@ -832,9 +826,6 @@ void ObServer::destroy(bool manage_logger)
     OB_STORE_CACHE.destroy();
     FLOG_INFO("store cache destroyed");
 
-    FLOG_INFO("begin to destroy tx data kv cache");
-    OB_TX_DATA_KV_CACHE.destroy();
-    FLOG_INFO("tx data kv cache destroyed");
 
     FLOG_INFO("begin to release I/O service");
     const int io_error = io_service_->shutdown_service();
@@ -1707,14 +1698,6 @@ int ObServer::init_storage()
   return ret;
 }
 
-int ObServer::init_tx_data_cache()
-{
-  int ret = OB_SUCCESS;
-  if (OB_FAIL(OB_TX_DATA_KV_CACHE.init("tx_data_kv_cache"))) {
-  }
-  return ret;
-}
-
 int ObServer::init_bandwidth_throttle()
 {
   int ret = OB_SUCCESS;
@@ -2299,6 +2282,11 @@ int32_t EngineRuntime::wait_for_replay() noexcept
   auto &engine = state_->engine;
   if (OB_FAIL(engine.standby_module_->wait_replay_ready([&engine]() { return engine.stop_; }))) {
     LOG_WARN("standby startup replay did not become ready", KR(ret));
+  } else if (engine.stop_) {
+    ret = OB_CANCELED;
+  } else if (state_->empty_storage && share::server_is_recovery_mode()
+             && OB_FAIL(STORAGE_META_SERVICE.commit_bootstrap())) {
+    LOG_WARN("failed to commit standby bootstrap storage metadata", KR(ret));
   } else {
     state_->phase = State::Phase::ReplayCaughtUp;
   }

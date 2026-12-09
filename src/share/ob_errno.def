@@ -1742,6 +1742,8 @@ DEFINE_ERROR_DEP(OB_TMP_FILE_EXCEED_DISK_QUOTA, -9135, -1, "HY000", "tmp file ex
 DEFINE_ERROR_DEP(OB_ERR_DUPLICATE_INDEX, -9137, ER_DUP_INDEX, "HY000", "Duplicate index \'%s\' defined on the table \'%s.%s\'");
 DEFINE_ERROR(OB_RESOURCE_RELEASED, -9141, -1, "HY000", "the resource has been released");
 DEFINE_ERROR_DEP(OB_DAG_TASK_IS_SUSPENDED, -9143, -1, "HY000", "dag task is pending, need to wait for resources");
+DEFINE_ERROR_EXT(OB_SNAPSHOT_NOT_YET_READABLE, -9144, -1, "HY000", "Requested snapshot is not yet readable", "Requested snapshot SCN %" PRId64 " is beyond the maximum readable SCN %" PRIu64);
+DEFINE_ERROR(OB_SNAPSHOT_EXPIRED, -9145, -1, "HY000", "Requested snapshot has expired");
 // 余留位置，在该行之前继续添加storage错误码
 
 DEFINE_ERROR_EXT(OB_FUNCTION_NOT_DEFINED, -9203, ER_FUNCTION_NOT_DEFINED, "HY000", "Function not defined", "Function %.*s is not defined");

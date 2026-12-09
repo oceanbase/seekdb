@@ -1,0 +1,30 @@
+CREATE TABLE tx_global_build (id INT PRIMARY KEY, v INT NOT NULL, p INT NOT NULL) PARTITION BY HASH(id) PARTITIONS 4;
+INSERT INTO tx_global_build VALUES (1,10,2),(2,10,2),(3,30,3);
+CREATE INDEX global_p ON tx_global_build(p) GLOBAL PARTITION BY HASH(p) PARTITIONS 4;
+SELECT id,p FROM tx_global_build FORCE INDEX(global_p) WHERE p=2 ORDER BY id;
+id	p
+1	2
+2	2
+SELECT id,v FROM tx_global_build FORCE INDEX(PRIMARY) ORDER BY id;
+id	v
+1	10
+2	10
+3	30
+UPDATE tx_global_build SET v=21 WHERE id=2;
+CREATE UNIQUE INDEX global_v ON tx_global_build(v) GLOBAL PARTITION BY HASH(v) PARTITIONS 4;
+SELECT id,v FROM tx_global_build FORCE INDEX(global_v) ORDER BY id;
+id	v
+1	10
+2	21
+3	30
+UPDATE tx_global_build SET v=32,p=4 WHERE id=2;
+SELECT id,v FROM tx_global_build FORCE INDEX(global_v) WHERE v=32;
+id	v
+2	32
+SELECT id,p FROM tx_global_build FORCE INDEX(global_p) WHERE p=4;
+id	p
+2	4
+SELECT id,p FROM tx_global_build FORCE INDEX(global_p) WHERE p=4;
+id	p
+2	4
+DROP TABLE tx_global_build;

@@ -78,9 +78,18 @@ int ObDASScanIter::inner_release()
   return ret;
 }
 
+int ObDASScanIter::count_tablet_rows(int64_t &rows)
+{
+  return tsc_service_ == nullptr || scan_param_ == nullptr
+      ? OB_NOT_INIT : tsc_service_->count_tablet_rows(*scan_param_, rows);
+}
+
 int ObDASScanIter::do_table_scan()
 {
   int ret = OB_SUCCESS;
+  if (scan_param_ != nullptr) {
+    scan_param_->lob_read_scope_ = eval_ctx_ == nullptr ? 0 : eval_ctx_->exec_ctx_.lob_read_scope(scan_param_->snapshot_);
+  }
   if (OB_ISNULL(scan_param_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_UNLIKELY(nullptr != result_)) {
@@ -109,6 +118,9 @@ int ObDASScanIter::reuse_result_for_rescan()
 int ObDASScanIter::rescan()
 {
   int ret = OB_SUCCESS;
+  if (scan_param_ != nullptr) {
+    scan_param_->lob_read_scope_ = eval_ctx_ == nullptr ? 0 : eval_ctx_->exec_ctx_.lob_read_scope(scan_param_->snapshot_);
+  }
   if (OB_ISNULL(scan_param_)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(tsc_service_->table_rescan(*scan_param_, result_))) {
@@ -292,6 +304,11 @@ int ObDASScanIter::add_datum_lookup_key(ObEvalCtx &eval_ctx,
 
 namespace query
 {
+
+int das_scan_count_tablet_rows(sql::ObDASScanIter *iterator, int64_t &rows)
+{
+  return iterator == nullptr ? common::OB_INVALID_ARGUMENT : iterator->count_tablet_rows(rows);
+}
 
 int das_scan_next_row(sql::ObDASScanIter *iterator)
 {

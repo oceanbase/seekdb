@@ -53,6 +53,10 @@ public:
              const share::SCN &ref_scn,
              LSN &lsn,
              share::SCN &scn);
+  int clone_stream(std::optional<::rust::Box<wal_rs::Stream>> &stream) const;
+  int set_local_append_enabled(bool enabled);
+  int wait_fenced_local_append(uint64_t timeout_us) const;
+  int get_apply_progress(share::SCN &end_scn, bool &has_pending) const;
   int append_imported_groups(const ImportedGroups &groups);
 
   // iter->next returns the value written by the append call, and will not carry the header information added by WAL in the returned buf

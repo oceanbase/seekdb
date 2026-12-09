@@ -1,0 +1,14 @@
+CREATE TABLE tx_float_keys (id FLOAT(5,2) PRIMARY KEY, v FLOAT(5,2), UNIQUE KEY ix_v(v));
+INSERT INTO tx_float_keys VALUES (-2.25,3.50),(-0.00,1.25),(2.50,-2.50);
+INSERT IGNORE INTO tx_float_keys VALUES (0.00,4.00),(7.00,1.25);
+SELECT id,v FROM tx_float_keys FORCE INDEX(PRIMARY) WHERE id BETWEEN -2.25 AND 2.50 ORDER BY id;
+SELECT id,v FROM tx_float_keys FORCE INDEX(ix_v) WHERE v BETWEEN -2.50 AND 3.50 ORDER BY v;
+--disable_query_log
+let $base = query_get_value(SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='tx_float_keys', tablet_id, 1);
+let $index = query_get_value(SELECT i.tablet_id FROM oceanbase.__all_table i JOIN oceanbase.__all_table t ON i.data_table_id=t.table_id WHERE t.table_name='tx_float_keys', tablet_id, 1);
+eval ALTER SYSTEM MINOR FREEZE TABLET_ID=$base;
+eval ALTER SYSTEM MINOR FREEZE TABLET_ID=$index;
+--enable_query_log
+SELECT id,v FROM tx_float_keys FORCE INDEX(PRIMARY) WHERE id BETWEEN -2.25 AND 2.50 ORDER BY id;
+SELECT id,v FROM tx_float_keys FORCE INDEX(ix_v) WHERE v BETWEEN -2.50 AND 3.50 ORDER BY v;
+DROP TABLE tx_float_keys;

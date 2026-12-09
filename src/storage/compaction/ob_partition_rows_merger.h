@@ -28,7 +28,6 @@ namespace oceanbase
 
 namespace storage
 {
-struct ObTransNodeDMLStat;
 }
 
 namespace compaction
@@ -225,9 +224,6 @@ public:
     : ObPartitionMergeHelper(read_info, allocator)
   {}
   virtual ~ObPartitionMinorMergeHelper() { reset(); }
-  int collect_tnode_dml_stat(
-      const ObMergeType &merge_type,
-      storage::ObTransNodeDMLStat &tnode_stat) const;
 protected:
   ObPartitionMergeIter *alloc_merge_iter(const ObMergeParameter &merge_param, const ObITable *table) override;
 };

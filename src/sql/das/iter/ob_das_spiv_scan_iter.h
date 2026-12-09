@@ -33,7 +33,6 @@ struct ObDASSPIVScanIterParam : public ObDASIterParam
 public:
   ObDASSPIVScanIterParam()
     : ObDASIterParam(ObDASIterType::DAS_ITER_SPIV_SCAN),
-      tx_desc_(nullptr),
       snapshot_(nullptr),
       scan_iter_(nullptr),
       scan_ctdef_(nullptr),
@@ -43,13 +42,12 @@ public:
 
   virtual bool is_valid() const override
   {
-    return nullptr != tx_desc_ &&
+    return snapshot_ != nullptr && snapshot_->local_read_view() != nullptr &&
            nullptr != snapshot_ && 
            nullptr != scan_iter_ && 
            dim_docid_value_tablet_id_.is_valid();    
   }
 
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
 
   ObDASScanIter *scan_iter_;
@@ -65,7 +63,6 @@ public:
     ObDASSPIVScanIter()
     : ObDASIter(ObDASIterType::DAS_ITER_SPIV_SCAN),
       mem_context_(nullptr),
-      tx_desc_(nullptr),
       snapshot_(nullptr),
       scan_iter_(nullptr),
       scan_ctdef_(nullptr),
@@ -94,7 +91,6 @@ protected:
 
 private:
   lib::MemoryContext mem_context_;
-  transaction::ObTxDesc *tx_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
 
   ObDASScanIter *scan_iter_;

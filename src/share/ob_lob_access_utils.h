@@ -44,6 +44,7 @@ struct ObLobReadOptions
   ObILobReadService *read_service_;
   int64_t timeout_ts_;
   ObILobAccessContext *access_context_;
+  bool reuse_reader_ = true;
 };
 
 // Notice: cannot support obobj funcs/compare (in lib dir)

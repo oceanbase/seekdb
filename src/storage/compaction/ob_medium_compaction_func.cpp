@@ -116,6 +116,11 @@ int ObMediumCompactionScheduleFunc::find_valid_freeze_info(
     } else if (OB_FAIL(last_major->get_frozen_schema_version(last_sstable_schema_version))) {
     } else {
       schedule_snapshot = last_major->get_snapshot_version();
+      const auto &create_scn = tablet.get_tablet_meta().create_scn_;
+      if (create_scn.is_valid_and_not_min()) {
+        // A fork may inherit a major SSTable from before the Tablet existed.
+        schedule_snapshot = MAX(schedule_snapshot, create_scn.get_val_for_tx() - 1);
+      }
     }
   }
 

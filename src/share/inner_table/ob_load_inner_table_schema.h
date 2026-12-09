@@ -22,14 +22,10 @@
 #include "lib/container/ob_se_array.h"
 #include "share/ob_core_table_cells.h"
 
-namespace oceanbase::table_access { struct WriteField; }
+namespace oceanbase::table_access { class EngineStatement; struct WriteField; }
 
 namespace oceanbase
 {
-namespace transaction
-{
-class ObTxDesc;
-}
 namespace share
 {
 struct DdlOperationBootstrapRow
@@ -123,7 +119,7 @@ int insert_generated_catalog_rows(const common::ObIArray<schema::ObTableSchema> 
     const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement,
     const table_access::WriteField *supplemental);
 
-int insert_bootstrap_catalog_rows(transaction::ObTxDesc &tx, int64_t deadline,
+int insert_bootstrap_catalog_rows(table_access::EngineStatement &statement,
     const common::ObIArray<schema::ObTableSchema> &catalog,
     const schema::ObTableSchema &schema, const common::ObArrayWrap<BootstrapCatalogRow> &rows,
     const common::ObIArray<int64_t> &indexes, int64_t rows_per_statement);

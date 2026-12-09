@@ -1,0 +1,17 @@
+[package]
+name = "tablet-storage"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+cxx-bridge = ["dep:cxx", "dep:file-io", "transaction/cxx-bridge"]
+
+[dependencies]
+cxx = { version = "1", optional = true }
+file-io = { workspace = true, features = ["cxx"], optional = true }
+kv = { workspace = true }
+transaction = { workspace = true }
+
+[dev-dependencies]
+wal = { workspace = true }

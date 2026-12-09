@@ -1,0 +1,134 @@
+CREATE TABLE tx_select_src (id INT PRIMARY KEY, v INT NOT NULL);
+CREATE TABLE tx_select_dst (id INT PRIMARY KEY, v INT NOT NULL, UNIQUE KEY u_v(v));
+INSERT INTO tx_select_src VALUES (1,10),(2,20),(3,30);
+INSERT INTO tx_select_dst SELECT id,v FROM tx_select_src WHERE id=1;
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+BEGIN;
+SELECT v FROM tx_select_src WHERE id=3;
+v
+30
+UPDATE tx_select_src SET v=42 WHERE id=2;
+SAVEPOINT before_copy;
+UPDATE tx_select_src SET v=40 WHERE id=3;
+INSERT INTO tx_select_dst SELECT id,v FROM tx_select_src WHERE id>1;
+SELECT id,v FROM tx_select_dst ORDER BY id;
+id	v
+1	10
+2	42
+3	30
+ROLLBACK TO SAVEPOINT before_copy;
+COMMIT;
+SELECT id,v FROM tx_select_dst ORDER BY id;
+id	v
+1	10
+INSERT INTO tx_select_dst SELECT id,v FROM tx_select_src WHERE id>1;
+SELECT id,v FROM tx_select_dst ORDER BY id;
+id	v
+1	10
+2	42
+3	40
+INSERT INTO tx_select_src SELECT id+10,v+100 FROM tx_select_src WHERE id<30;
+SELECT id,v FROM tx_select_src ORDER BY id;
+id	v
+1	10
+2	42
+3	40
+11	110
+12	142
+13	140
+INSERT INTO tx_select_dst SELECT id,v FROM tx_select_src WHERE id<10 ON DUPLICATE KEY UPDATE v=VALUES(v)+1000;
+INSERT IGNORE INTO tx_select_dst SELECT id,v FROM tx_select_src;
+REPLACE INTO tx_select_dst SELECT id,v+500 FROM tx_select_src WHERE id=2;
+SELECT id,v FROM tx_select_dst ORDER BY id;
+id	v
+1	1010
+2	542
+3	1040
+11	110
+12	142
+13	140
+CREATE TABLE tx_select_partitioned (id INT PRIMARY KEY, v INT NOT NULL) PARTITION BY HASH(id) PARTITIONS 4;
+CREATE UNIQUE INDEX u_v ON tx_select_partitioned(v) GLOBAL PARTITION BY HASH(v) PARTITIONS 4;
+INSERT INTO tx_select_partitioned VALUES (99,40);
+SELECT id,v FROM tx_select_partitioned FORCE INDEX(PRIMARY) ORDER BY id;
+id	v
+99	40
+SELECT id,v FROM tx_select_partitioned FORCE INDEX(u_v) ORDER BY id;
+id	v
+99	40
+INSERT INTO tx_select_partitioned SELECT id,v FROM tx_select_src WHERE id<>3;
+SELECT id,v FROM tx_select_partitioned FORCE INDEX(u_v) ORDER BY id;
+id	v
+1	10
+2	42
+11	110
+12	142
+13	140
+99	40
+CREATE TABLE tx_parallel_copy (id INT PRIMARY KEY, v INT NOT NULL);
+INSERT /*+ PARALLEL(2) DISABLE_PARALLEL_DML */ INTO tx_parallel_copy SELECT id,v FROM tx_select_partitioned WHERE id<>99;
+SELECT id,v FROM tx_parallel_copy ORDER BY id;
+id	v
+1	10
+2	42
+11	110
+12	142
+13	140
+CREATE TABLE tx_upsert_partitioned (id INT PRIMARY KEY, v INT NOT NULL) PARTITION BY HASH(id) PARTITIONS 4;
+CREATE INDEX i_v ON tx_upsert_partitioned(v) GLOBAL PARTITION BY HASH(v) PARTITIONS 4;
+INSERT INTO tx_upsert_partitioned VALUES (1,10),(2,42);
+INSERT INTO tx_upsert_partitioned SELECT id,v FROM tx_select_src WHERE id IN (1,3) ORDER BY id ON DUPLICATE KEY UPDATE id=VALUES(id)+3,v=VALUES(v)+100;
+SELECT id,v FROM tx_upsert_partitioned FORCE INDEX(PRIMARY) ORDER BY id;
+id	v
+2	42
+3	40
+4	110
+SELECT id,v FROM tx_upsert_partitioned FORCE INDEX(i_v) ORDER BY id;
+id	v
+2	42
+3	40
+4	110
+DROP TABLE tx_upsert_partitioned;
+CREATE TABLE tx_typed_source (id BIGINT NOT NULL AUTO_INCREMENT, aid CHAR(2) NOT NULL, v DECIMAL(12,0)) PARTITION BY KEY(aid) PARTITIONS 2;
+CREATE TABLE tx_typed_target (aid CHAR(2) PRIMARY KEY, v DECIMAL(12,0) NOT NULL) PARTITION BY KEY(aid) PARTITIONS 2;
+INSERT INTO tx_typed_source(aid,v) VALUES('1',1000),('1',-100),('1',-100),('2',50);
+INSERT INTO tx_typed_target SELECT aid,v FROM tx_typed_source ON DUPLICATE KEY UPDATE tx_typed_target.v=tx_typed_target.v+tx_typed_source.v;
+SELECT aid,v FROM tx_typed_target ORDER BY aid;
+aid	v
+1	800
+2	50
+DELETE FROM tx_typed_target;
+SELECT COUNT(*) FROM tx_typed_target;
+COUNT(*)
+0
+DROP TABLE tx_typed_source, tx_typed_target;
+CREATE TABLE tx_ignore_upsert (id INT PRIMARY KEY, u INT UNIQUE, v INT);
+INSERT INTO tx_ignore_upsert VALUES (1,10,100),(2,20,200),(3,30,300);
+CREATE TABLE tx_ignore_source (id INT PRIMARY KEY, u INT, v INT);
+INSERT INTO tx_ignore_source VALUES (1,10,101),(3,30,301),(4,40,400);
+INSERT IGNORE INTO tx_ignore_upsert SELECT id,u,v FROM tx_ignore_source ORDER BY id ON DUPLICATE KEY UPDATE u=IF(tx_ignore_upsert.id=1,20,31),v=VALUES(v);
+SELECT @@warning_count;
+@@warning_count
+0
+SELECT id,u,v FROM tx_ignore_upsert ORDER BY id;
+id	u	v
+1	10	100
+2	20	200
+3	31	301
+4	40	400
+SELECT id,u,v FROM tx_ignore_upsert FORCE INDEX(u) ORDER BY id;
+id	u	v
+1	10	100
+2	20	200
+3	31	301
+4	40	400
+INSERT IGNORE INTO tx_ignore_upsert VALUES (2,20,202),(3,31,302),(5,50,500) ON DUPLICATE KEY UPDATE id=IF(id=2,1,6),v=VALUES(v);
+SELECT id,u,v FROM tx_ignore_upsert FORCE INDEX(u) ORDER BY id;
+id	u	v
+1	10	100
+2	20	200
+4	40	400
+5	50	500
+6	31	302
+DROP TABLE tx_ignore_upsert, tx_ignore_source;
+DROP TABLE tx_select_src, tx_select_dst, tx_select_partitioned, tx_parallel_copy;

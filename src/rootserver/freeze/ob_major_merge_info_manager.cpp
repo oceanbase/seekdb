@@ -20,9 +20,14 @@
 #include "rootserver/freeze/ob_major_merge_info_manager.h"
 #include "rust/table_access.h"
 
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/ob_global_stat_proxy.h"
 #include "rootserver/ob_ddl_service.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "share/ob_share_util.h"
+#include "storage/ls/ob_ls.h"
+#include "storage/tablelock/ob_lock_inner_connection_util.h"
+#include "storage/ls/ob_ts_mgr.h"
+#include "storage/tx_storage/ob_ls_service.h"
 #include "share/ob_structured_event_logger.h"
 
 namespace oceanbase
@@ -86,25 +91,27 @@ int ObMajorMergeInfoManager::set_freeze_info(const ObMajorFreezeReason freeze_re
   SCN new_frozen_scn;
   ObRecursiveMutexGuard guard(lock_);
 
-  const int64_t fake_schema_version = 1000;
   SCN remote_snapshot_gc_scn;
   ObFreezeInfo freeze_info;
 
   if (OB_FAIL(try_reload())) {
   } else {
     ObFreezeInfoProxy freeze_info_proxy{};
-    // freeze get_schema_version need interactive with ddl trans but don't use gen_new_schema_version so no need check_in_rs
-    // freeze disable check_newest_schema so not to use schema_guard
-    ObDDLSQLTransaction trans(GCTX.schema_service_, false/*need_end_signal*/, false/*stash*/, false/*check_in_rs*/, false/*check_newest_schema*/);
-
-    // In 'ddl_sql_transaction.start()', it implements the semantics of 'lock_all_ddl_operation'.
-    if (OB_FAIL(trans.start(GCTX.sql_proxy_, fake_schema_version))) {
+    ObMySQLTransaction trans;
+    ObTimeoutCtx ctx;
+    // Keep schema changes serialized while choosing and publishing the freeze SCN.
+    if (OB_FAIL(trans.start(GCTX.sql_proxy_))) {
+    } else if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(ctx, config::rpc_timeout()))) {
+    } else if (OB_FAIL(transaction::tablelock::ObInnerConnectionLockUtil::lock_schema(
+        trans.get_connection(), transaction::tablelock::EXCLUSIVE, ctx.get_timeout()))) {
     } else if (OB_FAIL(ObGlobalStatProxy::select_snapshot_gc_scn_for_update(
               trans, remote_snapshot_gc_scn))) {
     } else {
       int64_t schema_version_in_frozen_ts = 0;
       // 2. generate new frozen_scn
       if (OB_FAIL(generate_frozen_scn(remote_snapshot_gc_scn, new_frozen_scn))) {
+      } else if (OB_FAIL(data_plane::seal_local_freeze_boundary(
+                     new_frozen_scn.get_val_for_tx(), ctx.get_abs_timeout()))) {
       } else if (OB_FAIL(read_ddl_log_version(schema_version_in_frozen_ts, &new_frozen_scn))) {
       } else {
         freeze_info.frozen_scn_ = new_frozen_scn;
@@ -354,7 +361,18 @@ int ObMajorMergeInfoManager::broadcast_freeze_info()
   ObFreezeInfo freeze_info;
   if (OB_FAIL(inner_get_min_freeze_info(freeze_info))) {
   } else if (freeze_info.is_valid()) {
-    if (OB_FAIL(global_merge_mgr_.set_global_freeze_info(freeze_info.frozen_scn_))) {
+    ObTimeoutCtx timeout;
+    storage::ObLS *ls = nullptr;
+    auto *service = share::server_service<storage::ObLSService>();
+    if (OB_ISNULL(service)) {
+      ret = OB_NOT_INIT;
+    } else if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::rpc_timeout()))) {
+    } else if (OB_FAIL(service->get_ls(ls))) {
+    } else if (OB_ISNULL(ls)) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(ls->prepare_data_for_major_freeze(freeze_info.frozen_scn_, timeout.get_abs_timeout()))) {
+    }
+    if (OB_SUCC(ret) && OB_FAIL(global_merge_mgr_.set_global_freeze_info(freeze_info.frozen_scn_))) {
     }
   }
   return ret;

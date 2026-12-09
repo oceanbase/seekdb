@@ -33,6 +33,7 @@ namespace query
 {
 
 int das_scan_next_row(sql::ObDASScanIter *iterator);
+int das_scan_count_tablet_rows(sql::ObDASScanIter *iterator, int64_t &rows);
 int das_scan_next_rows(
     sql::ObDASScanIter *iterator, int64_t &count, int64_t capacity);
 int das_scan_reuse(sql::ObDASScanIter *iterator);

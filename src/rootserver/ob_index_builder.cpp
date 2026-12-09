@@ -16,6 +16,8 @@
 
 #define USING_LOG_PREFIX RS
 #include "sql/resolver/ob_resolver_utils.h"
+#include "storage/tablelock/ob_table_lock_owner_id.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "rust/config.h"
 #include "share/schema/legacy_ddl.h"
 #include "ob_index_builder.h"
@@ -27,7 +29,6 @@
 #include "sql/ddl_schema_utils.h"
 #include "ob_local_management_service.h"
 #include "storage/ddl/ob_ddl_lock.h"
-#include "storage/tablelock/ob_table_lock_service.h"
 #include "rootserver/ddl_task/ob_sys_ddl_util.h" // for ObSysDDLSchedulerUtil
 #include "rootserver/ob_create_index_on_empty_table_helper.h"
 
@@ -128,6 +129,8 @@ int ObIndexBuilder::drop_index_on_failed(const ObDropIndexArg &arg, obcall::ObDr
   const ObTableSchema *data_table_schema = NULL;
   ObSchemaGetterGuard schema_guard;
   bool is_db_in_recyclebin = false;
+  const bool retire_in_catalog = arg.is_inner_ && !arg.is_hidden_
+      && (arg.is_parent_task_dropping_fts_index_ || arg.is_parent_task_dropping_multivalue_index_);
   if (OB_FALSE_IT(schema_guard.set_session_id(arg.session_id_))) {
   } else if (!ddl_service_.is_inited()) {
     ret = OB_INNER_STAT_ERROR;
@@ -179,6 +182,45 @@ int ObIndexBuilder::drop_index_on_failed(const ObDropIndexArg &arg, obcall::ObDr
         LOG_INFO("target indexes to be drop is empty", K(ret));
       } else if (OB_FAIL(schema_guard.get_schema_version(refreshed_schema_version))) {
       } else if (OB_FAIL(trans.start(&ddl_service_.get_sql_proxy(), refreshed_schema_version))) {
+      } else if (retire_in_catalog) {
+        const uint64_t data_table_id = data_table_schema->get_table_id();
+        ObArray<ObDDLTaskRecord> records;
+        bool found_parent = false;
+        bool has_child = false;
+        if (OB_FAIL(ObDDLTaskRecordOperator::get_ddl_task_record_by_table_id(
+            data_table_id, ddl_service_.get_sql_proxy(), allocator, records))) {
+        }
+        for (int64_t i = 0; OB_SUCC(ret) && i < records.count(); ++i) {
+          const auto &record = records.at(i);
+          if (record.task_id_ == arg.task_id_) {
+            const auto parent_type = arg.is_parent_task_dropping_multivalue_index_
+                ? DDL_CREATE_MULTIVALUE_INDEX : DDL_CREATE_FTS_INDEX;
+            found_parent = record.ddl_type_ == parent_type && record.task_status_ == ObDDLTaskStatus::FAIL;
+          } else if (record.parent_task_id_ == arg.task_id_) {
+            has_child = true;
+          }
+        }
+        int64_t status = 0;
+        int64_t execution_id = 0;
+        int64_t ret_code = 0;
+        int64_t snapshot_version = 0;
+        SMART_VAR(ObTableSchema, new_data_schema) {
+          if (OB_FAIL(ret)) {
+          } else if (!found_parent || arg.task_id_ <= 0) {
+            ret = OB_STATE_NOT_MATCH;
+          } else if (has_child) {
+            ret = OB_EAGAIN;
+          } else if (OB_FAIL(ObDDLTaskRecordOperator::select_for_update(
+              trans, arg.task_id_, status, execution_id, ret_code, snapshot_version))) {
+          } else if (status != ObDDLTaskStatus::FAIL) {
+            ret = OB_STATE_NOT_MATCH;
+          } else if (OB_FAIL(new_data_schema.assign(*data_table_schema))) {
+          } else if (OB_FAIL(ddl_service_.retire_document_index_tables(
+              new_index_schemas, new_data_schema, schema_guard, ddl_operator, trans))) {
+          } else {
+            res.task_id_ = -1;
+          }
+        }
       } else {
         bool has_exist = false;
         const ObTableSchema &new_index_schema = new_index_schemas.at(new_index_schemas.count() - 1);
@@ -208,11 +250,65 @@ int ObIndexBuilder::drop_index_on_failed(const ObDropIndexArg &arg, obcall::ObDr
     if (OB_SUCC(ret)) {
       int tmp_ret = OB_SUCCESS;
       if (OB_FAIL(ddl_service_.publish_schema())) {
-      } else if (OB_TMP_FAIL(ObSysDDLSchedulerUtil::schedule_ddl_task(task_record))) {
+      } else if (!retire_in_catalog && OB_TMP_FAIL(ObSysDDLSchedulerUtil::schedule_ddl_task(task_record))) {
       }
     }
   }
   LOG_INFO("finish drop index on failed", K(ret), K(arg));
+  return ret;
+}
+
+ObIndexBuilder::DropIndexMode ObIndexBuilder::choose_drop_index_mode(
+    const ObTableSchema &table, const ObTableSchema &index, const ObDropIndexArg &arg)
+{
+  const DropIndexMode fallback = arg.is_add_to_scheduler_ ? DropIndexMode::SCHEDULED
+                                                          : DropIndexMode::DIRECT_TABLE_DROP;
+  if (arg.is_inner_ || arg.only_set_status_
+      || arg.task_id_ != 0 || !table.is_user_table() || table.is_offline_ddl_table()
+      || !index.can_read_index()) {
+    return fallback;
+  } else if (is_multivalue_index_aux(index.get_index_type())) {
+    return DropIndexMode::CATALOG_DOCUMENT_INDEX;
+  } else if (is_ordinary_local_storage_index(index.get_index_type())
+             || index.is_global_normal_index_table() || index.is_global_unique_index_table()) {
+    return DropIndexMode::CATALOG_INDEX;
+  } else {
+    // Full-text DROP and RENAME coordinate through the FTS scheduler task.
+    return fallback;
+  }
+}
+
+int ObIndexBuilder::prepare_index_retirement(const ObDropIndexArg &arg,
+    const ObTableSchema &table, ObTableSchema &index,
+    ObSchemaGetterGuard &schema_guard, ObMySQLTransaction &trans)
+{
+  int ret = OB_SUCCESS;
+  bool has_conflict_ddl = false;
+  bool supports_foreign_key = false;
+  const auto &foreign_keys = table.get_foreign_key_infos();
+  for (int64_t i = 0; !supports_foreign_key && i < foreign_keys.count(); ++i) {
+    supports_foreign_key = foreign_keys.at(i).ref_cst_id_ == index.get_table_id();
+  }
+  ObDDLOperator ddl_operator(ddl_service_.get_schema_service(), ddl_service_.get_sql_proxy());
+  ObSEArray<ObTableSchema, 1> renamed;
+  if (choose_drop_index_mode(table, index, arg) != DropIndexMode::CATALOG_INDEX) {
+    ret = OB_EAGAIN;
+  } else if (OB_FAIL(ObDDLTaskRecordOperator::check_has_long_running_ddl(
+      trans, table.get_table_id(), ObCheckExistedDDLMode::DOUBLE_TABLE_RUNNING_DDL, has_conflict_ddl))) {
+  } else if (has_conflict_ddl || supports_foreign_key) {
+    ret = OB_EAGAIN;
+  } else if (OB_FAIL(ObDDLLock::lock_for_add_drop_index_in_trans(table, index, trans))) {
+  } else if (OB_FAIL(ddl_service_.rename_dropping_index_name(
+      index, false, arg, schema_guard, ddl_operator, trans, renamed))) {
+  } else if (renamed.count() != 1 || renamed.at(0).get_table_id() != index.get_table_id()) {
+    ret = OB_ERR_UNEXPECTED;
+  } else if (OB_FAIL(index.assign(renamed.at(0)))) {
+  } else if (OB_FAIL(ddl_operator.update_index_status(
+      table.get_table_id(), index.get_table_id(), INDEX_STATUS_UNUSABLE,
+      index.get_in_offline_ddl_white_list(), trans, nullptr))) {
+  } else {
+    index.set_index_status(INDEX_STATUS_UNUSABLE);
+  }
   return ret;
 }
 
@@ -290,6 +386,8 @@ int ObIndexBuilder::drop_index(const ObDropIndexArg &const_arg, obcall::ObDropIn
       }
     }
     bool schedule_drop = false;
+    const auto drop_mode = index_table_schema == nullptr ? DropIndexMode::DIRECT_TABLE_DROP
+        : choose_drop_index_mode(*table_schema, *index_table_schema, arg);
     const common::ObIArray<ObForeignKeyInfo> &foreign_key_infos = table_schema->get_foreign_key_infos();
     if (OB_FAIL(ret)) {
     } else if (OB_ISNULL(index_table_schema)) {
@@ -302,7 +400,32 @@ int ObIndexBuilder::drop_index(const ObDropIndexArg &const_arg, obcall::ObDropIn
       LOG_USER_ERROR(OB_NOT_SUPPORTED, "dropping index with a name reserved by the heap table is");
     } else if (OB_FAIL(ddl_service_.check_index_drop_admission(
         *index_table_schema, foreign_key_infos, arg, allocator, schedule_drop))) {
-    } else if (schedule_drop) {
+    } else if (drop_mode == DropIndexMode::CATALOG_DOCUMENT_INDEX) {
+      ObDDLSQLTransaction trans(&ddl_service_.get_schema_service());
+      ObDDLOperator ddl_operator(ddl_service_.get_schema_service(), ddl_service_.get_sql_proxy());
+      int64_t schema_version = 0;
+      SMART_VAR(ObTableSchema, new_data_schema) {
+        if (OB_FAIL(new_data_schema.assign(*table_schema))) {
+        } else if (OB_FAIL(schema_guard.get_schema_version(schema_version))) {
+        } else if (OB_FAIL(trans.start(&ddl_service_.get_sql_proxy(), schema_version))) {
+        } else if (OB_FAIL(ObDDLLock::lock_for_add_drop_index_in_trans(
+            *table_schema, *index_table_schema, trans))) {
+        } else if (OB_FAIL(ddl_service_.retire_document_index(
+            *index_table_schema, new_data_schema, schema_guard, ddl_operator, trans,
+            arg.ddl_stmt_str_.empty() ? nullptr : &arg.ddl_stmt_str_))) {
+        }
+      }
+      if (trans.is_started()) {
+        const int end_ret = trans.end(OB_SUCC(ret));
+        ret = OB_SUCC(ret) ? end_ret : ret;
+      }
+      if (OB_FAIL(ret)) {
+      } else if (OB_FAIL(ddl_service_.publish_schema())) {
+      } else {
+        res.index_table_id_ = index_table_schema->get_table_id();
+        res.task_id_ = 0;
+      }
+    } else if (schedule_drop && drop_mode == DropIndexMode::SCHEDULED) {
       ObDDLOperator ddl_operator(ddl_service_.get_schema_service(), ddl_service_.get_sql_proxy());
       ObDDLSQLTransaction trans(&ddl_service_.get_schema_service());
       int64_t refreshed_schema_version = 0;
@@ -460,7 +583,8 @@ int ObIndexBuilder::drop_index(const ObDropIndexArg &const_arg, obcall::ObDropIn
       table_item.database_name_ = arg.database_name_;
       table_item.table_name_ = index_table_schema->get_table_name();
       table_item.is_hidden_ = index_table_schema->is_user_hidden_table();
-      table_item.table_id_ = arg.index_table_id_;
+      const bool retire_in_catalog = drop_mode == DropIndexMode::CATALOG_INDEX;
+      table_item.table_id_ = retire_in_catalog ? index_table_schema->get_table_id() : arg.index_table_id_;
       obcall::ObDDLRes ddl_res;
       obcall::ObDropTableArg drop_table_arg;
       
@@ -471,12 +595,16 @@ int ObIndexBuilder::drop_index(const ObDropIndexArg &const_arg, obcall::ObDropIn
       drop_table_arg.force_drop_ = arg.is_in_recyclebin_;
       drop_table_arg.task_id_ = arg.task_id_;
       if (OB_FAIL(drop_table_arg.tables_.push_back(table_item))) {
-      } else if (OB_FAIL(ddl_service_.drop_table(drop_table_arg, ddl_res))) {
+      } else if (OB_FAIL(retire_in_catalog ? ddl_service_.retire_index(drop_table_arg, arg, ddl_res)
+                                          : ddl_service_.drop_table(drop_table_arg, ddl_res))) {
         if (OB_TABLE_NOT_EXIST == ret) {
           ret = OB_ERR_CANT_DROP_FIELD_OR_KEY;
           LOG_USER_ERROR(OB_ERR_CANT_DROP_FIELD_OR_KEY, arg.index_name_.length(), arg.index_name_.ptr());
         } else {
         }
+      } else if (retire_in_catalog) {
+        res.index_table_id_ = index_table_schema->get_table_id();
+        res.task_id_ = 0;
       }
     }
   }
@@ -606,7 +734,10 @@ int ObIndexBuilder::submit_build_index_task(
     const int64_t new_fetched_snapshot)
 {
   int ret = OB_SUCCESS;
-  ObTableLockOwnerID owner_id;
+  if (OB_UNLIKELY(nullptr == data_schema || nullptr == index_schema || data_format_version <= 0)) {
+    return OB_INVALID_ARGUMENT;
+  }
+  transaction::tablelock::ObTableLockOwnerID owner_id;
   ObCreateDDLTaskParam param(get_create_index_type(data_format_version, *index_schema),
                              data_schema,
                              index_schema,
@@ -620,9 +751,12 @@ int ObIndexBuilder::submit_build_index_task(
   const bool is_fts_or_multivalue = share::schema::is_fts_or_multivalue_index(create_index_arg.index_type_);
   const bool is_vec_rowkey_vid_aux = share::schema::is_vec_rowkey_vid_type(create_index_arg.index_type_);
   param.ddl_need_retry_at_executor_ = (is_fts_or_multivalue || is_vec_rowkey_vid_aux) && !create_index_arg.is_offline_rebuild_;
-  if (OB_UNLIKELY(nullptr == data_schema || nullptr == index_schema || data_format_version <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if ((index_schema->is_rowkey_doc_id() || index_schema->is_vec_rowkey_vid_type()) && new_fetched_snapshot <= 0) {
+  const auto type = index_schema->get_index_type();
+  const bool native_document_index = (create_index_arg.index_type_ == INDEX_TYPE_FTS_INDEX_LOCAL || is_multivalue_index_aux(create_index_arg.index_type_))
+      && !create_index_arg.is_offline_rebuild_
+      && (type == INDEX_TYPE_ROWKEY_DOC_ID_LOCAL || type == create_index_arg.index_type_);
+  if (((index_schema->is_rowkey_doc_id() && !native_document_index) || index_schema->is_vec_rowkey_vid_type())
+      && new_fetched_snapshot <= 0) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     bool is_create_fts_index = share::schema::is_fts_index(create_index_arg.index_type_);
@@ -641,8 +775,76 @@ int ObIndexBuilder::submit_build_index_task(
     } else if (share::schema::is_vec_spiv_index(create_index_arg.index_type_)) {
       param.type_ = ObDDLType::DDL_CREATE_VEC_SPIV_INDEX;
     }
-    if (OB_FAIL(ObSysDDLSchedulerUtil::create_ddl_task(param, trans, task_record))) {
-    } else if (OB_FAIL(owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE,
+    const bool native_index = is_index_support_empty_table_opt(type);
+    const bool native_spatial_index = index_schema->is_spatial_index() && !create_index_arg.is_offline_rebuild_
+        && (param.type_ == DDL_CREATE_INDEX || param.type_ == DDL_CREATE_PARTITIONED_LOCAL_INDEX);
+    if (native_index) {
+      const auto requested_type = create_index_arg.index_type_;
+      const bool same_index = requested_type == type
+          || (requested_type == INDEX_TYPE_NORMAL_GLOBAL && type == INDEX_TYPE_NORMAL_GLOBAL_LOCAL_STORAGE)
+          || (requested_type == INDEX_TYPE_UNIQUE_GLOBAL && type == INDEX_TYPE_UNIQUE_GLOBAL_LOCAL_STORAGE);
+      const bool rebuild_after_partition_change =
+          create_index_arg.index_action_type_ == ObIndexArg::REBUILD_INDEX
+          && index_schema->is_global_index_table()
+          && del_data_tablet_ids != nullptr && !del_data_tablet_ids->empty();
+      const bool has_partition_changes =
+          (inc_data_tablet_ids != nullptr && !inc_data_tablet_ids->empty())
+          || (del_data_tablet_ids != nullptr && !del_data_tablet_ids->empty());
+      if ((param.type_ != DDL_CREATE_INDEX && param.type_ != DDL_CREATE_PARTITIONED_LOCAL_INDEX)
+          || !data_schema->is_user_table()
+          || data_schema->is_offline_ddl_table()
+          || !same_index
+          || create_index_arg.is_offline_rebuild_
+          || create_index_arg.is_rebuild_index_
+          || (!rebuild_after_partition_change
+              && (create_index_arg.index_action_type_ == ObIndexArg::REBUILD_INDEX || has_partition_changes))
+          || new_fetched_snapshot != 0) {
+        ret = OB_NOT_SUPPORTED;
+      }
+      for (int64_t i = 0; OB_SUCC(ret) && i < create_index_arg.index_columns_.count(); ++i) {
+        const auto &key = create_index_arg.index_columns_.at(i);
+        if (key.order_type_ != ObOrderType::ASC) {
+          ret = OB_NOT_SUPPORTED;
+        }
+      }
+      // The DDL SQL computes generated columns, including index expressions
+      // and prefixes. Validate the resolved index rowkeys consumed by storage.
+      const auto &rowkey = index_schema->get_rowkey_info();
+      for (int64_t i = 0; OB_SUCC(ret) && i < rowkey.get_size(); ++i) {
+        const auto *column = rowkey.get_column(i);
+        if (column == nullptr || column->order_ != ObOrderType::ASC
+            || !data_plane::supports_local_transaction_key_type(column->type_)) {
+          ret = OB_NOT_SUPPORTED;
+        }
+      }
+      bool has_table_rewrite = false;
+      if (OB_FAIL(ret)) {
+      } else if (OB_FAIL(ObDDLTaskRecordOperator::check_has_long_running_ddl(trans, data_schema->get_table_id(),
+          ObCheckExistedDDLMode::DOUBLE_TABLE_RUNNING_DDL, has_table_rewrite))) {
+      } else if (has_table_rewrite) {
+        ret = OB_EAGAIN;
+        LOG_WARN("table has a rewrite task", K(ret), "table_id", data_schema->get_table_id());
+      }
+    }
+    if (native_document_index && OB_SUCC(ret)) {
+      bool has_table_rewrite = false;
+      if (OB_FAIL(ObDDLTaskRecordOperator::check_has_long_running_ddl(trans, data_schema->get_table_id(),
+          ObCheckExistedDDLMode::DOUBLE_TABLE_RUNNING_DDL, has_table_rewrite))) {
+      } else if (has_table_rewrite) {
+        ret = OB_EAGAIN;
+      }
+    }
+    if (OB_FAIL(ret)) {
+    } else if (OB_FAIL(ObSysDDLSchedulerUtil::create_ddl_task(param, trans, task_record))) {
+    } else if (native_document_index || native_index || native_spatial_index) {
+      // Check the object's transaction lock before handing off to the catalog task.
+      if (!data_schema->is_user_hidden_table()
+          && OB_FAIL(ObDDLLock::lock_for_add_drop_index_in_trans(*data_schema, *index_schema, trans))) {
+      } else if (native_document_index || native_spatial_index) {
+        ret = ObDDLTaskRecordOperator::stage_index_build_snapshot(
+            trans, *data_schema, index_schema->get_schema_version(), task_record.task_id_);
+      }
+    } else if (OB_FAIL(owner_id.convert_from_value(transaction::tablelock::ObLockOwnerType::DEFAULT_OWNER_TYPE,
                                                    task_record.task_id_))) {
     } else if (OB_FAIL(ObDDLLock::lock_for_add_drop_index(
         *data_schema, inc_data_tablet_ids, del_data_tablet_ids, *index_schema, owner_id, trans))) {
@@ -840,7 +1042,7 @@ int ObIndexBuilder::submit_rebuild_index_task(
   if (OB_ISNULL(index_schema)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    ObTableLockOwnerID owner_id;
+    transaction::tablelock::ObTableLockOwnerID owner_id;
     const int64_t old_index_table_id = OB_INVALID_ID;
     const int64_t new_index_table_id = OB_INVALID_ID;
     const bool is_global_vector_index = false;
@@ -856,7 +1058,7 @@ int ObIndexBuilder::submit_rebuild_index_task(
     if (OB_UNLIKELY(nullptr == data_schema || nullptr == index_schema || data_format_version <= 0)) {
       ret = OB_INVALID_ARGUMENT;
     } else if (OB_FAIL(ObSysDDLSchedulerUtil::create_ddl_task(param, trans, task_record))) {
-    } else if (OB_FAIL(owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE,
+    } else if (OB_FAIL(owner_id.convert_from_value(transaction::tablelock::ObLockOwnerType::DEFAULT_OWNER_TYPE,
                                                   task_record.task_id_))) {
     } else if (OB_FAIL(ObDDLLock::lock_for_rebuild_index(*data_schema,
                                                         old_index_table_id,
@@ -1092,7 +1294,7 @@ int ObIndexBuilder::submit_drop_index_task(ObMySQLTransaction &trans,
     } else if (!is_drop_with_docid_index && !is_drop_dense_vec_index) {
       // this isn't drop fts and isn't vec index task.
       const int64_t parent_task_id = arg.task_id_;
-      ObTableLockOwnerID owner_id;
+      transaction::tablelock::ObTableLockOwnerID owner_id;
       ObCreateDDLTaskParam param(ObDDLType::DDL_DROP_INDEX,
                                  &index_schema,
                                  nullptr,
@@ -1110,7 +1312,7 @@ int ObIndexBuilder::submit_drop_index_task(ObMySQLTransaction &trans,
         }
       } else if (data_schema.is_user_hidden_table()) {
         // not lock hidden data table
-      } else if (OB_FAIL(owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE,
+      } else if (OB_FAIL(owner_id.convert_from_value(transaction::tablelock::ObLockOwnerType::DEFAULT_OWNER_TYPE,
                                                      task_record.task_id_))) {
       } else if (OB_FAIL(ObDDLLock::lock_for_add_drop_index(data_schema, inc_data_tablet_ids,
               del_data_tablet_ids, index_schema, owner_id, trans))) {
@@ -1119,7 +1321,7 @@ int ObIndexBuilder::submit_drop_index_task(ObMySQLTransaction &trans,
       const bool is_drop_vec_spiv_task = (!arg.is_inner_ && index_schema.is_vec_spiv_index_aux()) || arg.is_parent_task_dropping_spiv_index_;
       const bool is_drop_fts_task = (!arg.is_inner_ && index_schema.is_fts_index_aux()) || arg.is_parent_task_dropping_fts_index_;
       const bool is_drop_multivalue_task = (!arg.is_inner_ && index_schema.is_multivalue_index_aux()) || arg.is_parent_task_dropping_multivalue_index_;
-      ObTableLockOwnerID owner_id;
+      transaction::tablelock::ObTableLockOwnerID owner_id;
       ObDDLType ddl_type = DDL_INVALID;
       if (is_drop_fts_task) {
         ddl_type = ObDDLType::DDL_DROP_FTS_INDEX;
@@ -1145,7 +1347,7 @@ int ObIndexBuilder::submit_drop_index_task(ObMySQLTransaction &trans,
       if (OB_FAIL(ObSysDDLSchedulerUtil::create_ddl_task(param, trans, task_record))) {
       } else if (data_schema.is_user_hidden_table()) {
         // not lock hidden data table
-      } else if (OB_FAIL(owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE,
+      } else if (OB_FAIL(owner_id.convert_from_value(transaction::tablelock::ObLockOwnerType::DEFAULT_OWNER_TYPE,
                                                      task_record.task_id_))) {
       } else if (OB_FAIL(ObDDLLock::lock_for_add_drop_index(data_schema,
                                                             inc_data_tablet_ids,
@@ -1267,6 +1469,8 @@ int ObIndexBuilder::do_create_local_index(
       }
       bool rowkey_doc_exist = false;
       bool is_generate_rowkey_doc = false;
+      const bool native_rowkey_doc = (create_index_arg.index_type_ == INDEX_TYPE_FTS_INDEX_LOCAL || is_multivalue_index_aux(create_index_arg.index_type_))
+          && !create_index_arg.is_offline_rebuild_;
       bool is_generate_rowkey_vid = false;
       int64_t new_fetched_snapshot = 0;
 
@@ -1332,7 +1536,7 @@ int ObIndexBuilder::do_create_local_index(
           OB_FAIL(ObVecIndexBuilderUtil::generate_vec_index_name(&allocator, my_arg.index_type_, my_arg.index_name_, my_arg.index_name_))) {
       } else if (OB_FAIL(ObIndexBuilderUtil::adjust_expr_index_args(
              my_arg, new_table_schema, allocator, gen_columns))) {
-      } else if ((is_generate_rowkey_doc || is_generate_rowkey_vid) &&
+      } else if (((is_generate_rowkey_doc && !native_rowkey_doc) || is_generate_rowkey_vid) &&
                  OB_FAIL(ObDDLLock::lock_table_in_trans(new_table_schema, transaction::tablelock::EXCLUSIVE, trans))) {
       } else if (OB_FAIL(generate_schema(my_arg, new_table_schema,
                      global_index_without_column_info,
@@ -1360,7 +1564,7 @@ int ObIndexBuilder::do_create_local_index(
         }
       }
 
-      if (OB_SUCC(ret) && (is_generate_rowkey_doc || is_generate_rowkey_vid)) {
+      if (OB_SUCC(ret) && ((is_generate_rowkey_doc && !native_rowkey_doc) || is_generate_rowkey_vid)) {
         if (OB_FAIL(ObDDLTaskUtil::write_defensive_and_obtain_snapshot(trans,
                                                                    new_table_schema,
                                                                    index_schema,

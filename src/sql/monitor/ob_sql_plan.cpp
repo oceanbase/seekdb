@@ -19,7 +19,6 @@
 
 #include <cinttypes>
 
-#include "data_plane/transaction/ob_i_transaction_service.h"
 #include "query/session/ob_inner_sql_connection_access.h"
 #include "sql/engine/ob_physical_plan.h"
 #include "sql/session/ob_inner_sql_connection.h"
@@ -288,7 +287,6 @@ int ObSqlPlan::inner_store_sql_plan_for_explain(ObExecContext *ctx,
   sqlclient::ObISQLConnection *conn = NULL;
   sqlclient::ObISQLConnectionGuard conn_guard;
   ObSQLSessionInfo::StmtSavedValue *saved_session = NULL;
-  transaction::ObTxDesc *save_tx_desc = NULL;
   int64_t save_nested_count = 0;
   int64_t affected_rows = 0;
   bool need_restore_session = false;
@@ -305,7 +303,6 @@ int ObSqlPlan::inner_store_sql_plan_for_explain(ObExecContext *ctx,
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(prepare_and_store_session(session,
                                                saved_session,
-                                               save_tx_desc,
                                                save_nested_count,
                                                need_restore_session))) {
   }
@@ -436,7 +433,6 @@ int ObSqlPlan::inner_store_sql_plan_for_explain(ObExecContext *ctx,
   if (OB_NOT_NULL(session) && need_restore_session) {
     int end_ret = restore_session(session,
                                   saved_session,
-                                  save_tx_desc,
                                   save_nested_count);
     if (OB_SUCCESS != end_ret) {
       LOG_ERROR("failed to restore session", K(end_ret), K(ret));
@@ -2154,14 +2150,12 @@ int ObSqlPlan::plan_text_to_strings(PlanText &plan_text,
 
 int ObSqlPlan::prepare_and_store_session(ObSQLSessionInfo *session,
                                         ObSQLSessionInfo::StmtSavedValue *&session_value,
-                                        transaction::ObTxDesc *&tx_desc,
                                         int64_t &nested_count,
                                         bool &need_restore)
 {
   int ret = OB_SUCCESS;
   void *ptr = NULL;
   session_value = NULL;
-  tx_desc = NULL;
   nested_count = 0;
   need_restore = false;
   if (OB_ISNULL(session)) {
@@ -2178,8 +2172,6 @@ int ObSqlPlan::prepare_and_store_session(ObSQLSessionInfo *session,
       session->set_nested_count(-1);
       //write plan to plan table
       session->set_autocommit(true);
-      tx_desc = session->get_tx_desc();
-      session->get_tx_desc() = NULL;
       need_restore = true;
     }
   }
@@ -2188,7 +2180,6 @@ int ObSqlPlan::prepare_and_store_session(ObSQLSessionInfo *session,
 
 int ObSqlPlan::restore_session(ObSQLSessionInfo *session,
                               ObSQLSessionInfo::StmtSavedValue *&session_value,
-                              transaction::ObTxDesc *tx_desc,
                               int64_t nested_count)
 {
   int ret = OB_SUCCESS;
@@ -2196,22 +2187,11 @@ int ObSqlPlan::restore_session(ObSQLSessionInfo *session,
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(session->restore_session(*session_value))) {
   } else {
-    transaction::ObTxDesc *new_tx_desc = session->get_tx_desc();
     session->set_nested_count(nested_count);
-    session->get_tx_desc() = tx_desc;
     session_value->reset();
     allocator_.free(session_value);
     session_value = 0;
-    // release curr
-    if (OB_NOT_NULL(new_tx_desc)) {
-      auto txs = data_plane::query_transaction_service();
-      if (OB_ISNULL(txs)) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_ERROR("can not acquire server TransService", KR(ret));
-        data_plane::dump_tx_desc_trace(new_tx_desc);
-      } else if (OB_FAIL(txs->release_tx(*new_tx_desc))) {
-      }
-    }
+
   }
   return ret;
 }

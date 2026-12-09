@@ -43,6 +43,9 @@ pub enum Error {
     NoSpace,
     NoMemory,
     Closed,
+    LocalAppendDisabled,
+    Timeout,
+    ApplyPending,
 }
 
 impl fmt::Display for Error {
@@ -191,7 +194,7 @@ const fn make_crc_tables() -> [[u64; 256]; 8] {
     tables
 }
 
-const CRC_TABLES: [[u64; 256]; 8] = make_crc_tables();
+static CRC_TABLES: [[u64; 256]; 8] = make_crc_tables();
 
 fn get_u16(bytes: &[u8], offset: usize) -> Result<u16> {
     let value = bytes.get(offset..offset + 2).ok_or(Error::Corrupt)?;
@@ -231,15 +234,21 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
 
 pub fn encode_entry(payload: &[u8], scn: u64, padding: bool) -> Result<Vec<u8>> {
     let mut bytes = zeroed_bytes(ENTRY_HEADER_SIZE + payload.len())?;
-    put_u16(&mut bytes, 0, ENTRY_MAGIC);
-    put_u16(&mut bytes, 2, ENTRY_VERSION);
-    put_u32(&mut bytes, 4, ENTRY_HEADER_SIZE as u32);
-    put_u32(&mut bytes, 8, payload.len() as u32);
-    put_u32(&mut bytes, 12, if padding { PADDING_FLAG } else { 0 });
-    put_u64(&mut bytes, 16, scn);
-    put_u64(&mut bytes, 24, crc64(payload));
-    bytes[ENTRY_HEADER_SIZE..].copy_from_slice(payload);
+    write_entry(&mut bytes, payload, scn, padding);
     Ok(bytes)
+}
+
+fn write_entry(bytes: &mut [u8], payload: &[u8], scn: u64, padding: bool) -> u64 {
+    let checksum = crc64(payload);
+    put_u16(bytes, 0, ENTRY_MAGIC);
+    put_u16(bytes, 2, ENTRY_VERSION);
+    put_u32(bytes, 4, ENTRY_HEADER_SIZE as u32);
+    put_u32(bytes, 8, payload.len() as u32);
+    put_u32(bytes, 12, if padding { PADDING_FLAG } else { 0 });
+    put_u64(bytes, 16, scn);
+    put_u64(bytes, 24, checksum);
+    bytes[ENTRY_HEADER_SIZE..].copy_from_slice(payload);
+    checksum
 }
 
 pub fn decode_entry_header(bytes: &[u8]) -> Result<EntryHeader> {
@@ -311,23 +320,63 @@ pub fn encode_group(
     let entries = group_entries(payload, 0)?;
     validate_entries(&entries, max_scn, padding)?;
     let data_checksum = fold_entry_checksums(&entries);
-    let accumulated_checksum =
-        crc64_with_seed(previous_accumulated_checksum, &data_checksum.to_le_bytes());
+    let header = GroupHeader {
+        data_len: payload.len() as u32,
+        committed_end_lsn,
+        max_scn,
+        log_id,
+        data_checksum,
+        accumulated_checksum: crc64_with_seed(previous_accumulated_checksum, &data_checksum.to_le_bytes()),
+        padding,
+    };
     let mut bytes = zeroed_bytes(GROUP_HEADER_SIZE + payload.len())?;
-    put_u16(&mut bytes, 0, GROUP_MAGIC);
-    put_u16(&mut bytes, 2, GROUP_VERSION);
-    put_u32(&mut bytes, 4, GROUP_HEADER_SIZE as u32);
-    put_u32(&mut bytes, 8, payload.len() as u32);
-    put_u32(&mut bytes, 12, if padding { PADDING_FLAG } else { 0 });
-    put_u64(&mut bytes, 16, committed_end_lsn);
-    put_u64(&mut bytes, 24, max_scn);
-    put_i64(&mut bytes, 32, log_id);
-    put_u64(&mut bytes, 40, data_checksum);
-    put_u64(&mut bytes, 48, accumulated_checksum);
-    let header_checksum = crc64(&bytes[..56]);
-    put_u64(&mut bytes, 56, header_checksum);
+    write_group_header(&mut bytes, &header);
     bytes[GROUP_HEADER_SIZE..].copy_from_slice(payload);
     Ok(bytes)
+}
+
+/// Frame a freshly submitted entry directly in its final group buffer.
+pub(crate) fn encode_local_group(
+    payload: &[u8],
+    group_lsn: u64,
+    scn: u64,
+    log_id: i64,
+    previous_accumulated_checksum: u64,
+) -> Result<(Vec<u8>, GroupHeader)> {
+    let entry_len = ENTRY_HEADER_SIZE + payload.len();
+    let group_len = GROUP_HEADER_SIZE + entry_len;
+    if block_offset(group_lsn) + group_len as u64 > BLOCK_SIZE {
+        return Err(Error::Invalid);
+    }
+    let mut bytes = zeroed_bytes(group_len)?;
+    let entry_checksum = write_entry(&mut bytes[GROUP_HEADER_SIZE..], payload, scn, false);
+    let data_checksum = crc64(&entry_checksum.to_le_bytes());
+    let header = GroupHeader {
+        data_len: entry_len as u32,
+        committed_end_lsn: group_lsn,
+        max_scn: scn,
+        log_id,
+        data_checksum,
+        accumulated_checksum: crc64_with_seed(previous_accumulated_checksum, &data_checksum.to_le_bytes()),
+        padding: false,
+    };
+    write_group_header(&mut bytes, &header);
+    Ok((bytes, header))
+}
+
+fn write_group_header(bytes: &mut [u8], header: &GroupHeader) {
+    put_u16(bytes, 0, GROUP_MAGIC);
+    put_u16(bytes, 2, GROUP_VERSION);
+    put_u32(bytes, 4, GROUP_HEADER_SIZE as u32);
+    put_u32(bytes, 8, header.data_len);
+    put_u32(bytes, 12, if header.padding { PADDING_FLAG } else { 0 });
+    put_u64(bytes, 16, header.committed_end_lsn);
+    put_u64(bytes, 24, header.max_scn);
+    put_i64(bytes, 32, header.log_id);
+    put_u64(bytes, 40, header.data_checksum);
+    put_u64(bytes, 48, header.accumulated_checksum);
+    let header_checksum = crc64(&bytes[..56]);
+    put_u64(bytes, 56, header_checksum);
 }
 
 fn fold_entry_checksums(entries: &[EntryMeta]) -> u64 {
@@ -494,6 +543,21 @@ mod tests {
         let mut damaged = group;
         damaged[GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE] ^= 1;
         assert_eq!(validate_group(&damaged, 0), Err(Error::Corrupt));
+    }
+
+    #[test]
+    fn local_group_matches_the_general_encoder() {
+        let payload = vec![0xae; MAX_LOG_BODY_SIZE];
+        for data in [b"a".as_slice(), b"transaction", payload.as_slice()] {
+            let group_len = GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE + data.len();
+            let lsn = BLOCK_SIZE - group_len as u64;
+            let entry = encode_entry(data, 51, false).unwrap();
+            let expected = encode_group(&entry, lsn, 51, 27, 1234, false).unwrap();
+            let (encoded, header) = encode_local_group(data, lsn, 51, 27, 1234).unwrap();
+            assert_eq!(encoded, expected);
+            assert_eq!(validate_group(&encoded, lsn), Ok(header));
+            assert_eq!(encode_local_group(data, lsn + 1, 51, 27, 1234), Err(Error::Invalid));
+        }
     }
 
     #[test]

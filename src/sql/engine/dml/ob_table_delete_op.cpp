@@ -160,11 +160,10 @@ OB_INLINE int ObTableDeleteOp::resolve_tablet_access(const ObDelCtDef &del_ctdef
   int ret = OB_SUCCESS;
   if (MY_SPEC.use_dist_das_) {
     if (del_ctdef.multi_ctdef_ != nullptr) {
-      ObExpr *calc_part_id_expr = del_ctdef.multi_ctdef_->calc_part_id_expr_;
+      const auto &route = del_ctdef.multi_ctdef_->old_row_route_;
       DASRuntimeTableAccess &table_access = *del_rtdef.das_rtdef_.table_access_;
-      ObObjectID partition_id = OB_INVALID_ID;
       ObTabletID tablet_id;
-      if (OB_FAIL(ObExprCalcPartitionBase::calc_part_and_tablet_id(calc_part_id_expr, eval_ctx_, partition_id, tablet_id))) {
+      if (OB_FAIL(ObDMLService::eval_old_row_tablet(route, eval_ctx_, tablet_id))) {
       } else if (OB_FAIL(DAS_CTX(ctx_).ensure_tablet_access(table_access, tablet_id, tablet_access))) {
       }
     }

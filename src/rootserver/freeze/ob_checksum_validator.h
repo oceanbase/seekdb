@@ -17,6 +17,7 @@
 #ifndef OCEANBASE_ROOTSERVER_FREEZE_OB_CHECKSUM_VALIDATOR_H_
 #define OCEANBASE_ROOTSERVER_FREEZE_OB_CHECKSUM_VALIDATOR_H_
 
+#include <memory>
 #include "share/ob_tablet_checksum_operator.h"
 #include "share/ob_freeze_info_proxy.h"
 #include "share/ob_merge_info.h"
@@ -27,6 +28,7 @@
 
 namespace oceanbase
 {
+namespace storage { struct NativeIndexVerification; }
 namespace rootserver
 {
 class ObGlobalMergeManager;
@@ -103,14 +105,15 @@ private:
   int get_tablet_ids(const share::schema::ObSimpleTableSchemaV2 &simple_schema);
   int get_local_ckm(const bool include_larger_than = false);
   /* Local Tablet Checksum Section */
-  int validate_local_tablet_checksum();
+  int validate_local_tablet_checksum(bool &native_checked);
   // check table compaction info according to tablet_status_map
   int update_table_compaction_info_by_tablet();
   int get_local_tablet_checksum_and_validate(const bool include_larger_than);
 
   /* Index Checksum Section */
-  int validate_index_checksum();
-  int handle_index_table(const share::schema::ObSimpleTableSchemaV2 &index_simple_schema);
+  int validate_index_checksum(bool native_checked);
+  int handle_index_table(const share::schema::ObSimpleTableSchemaV2 &index_simple_schema, bool native_checked);
+  int verify_native_index(const share::schema::ObSimpleTableSchemaV2 &index, bool &applicable);
   int verify_table_index(
     const share::schema::ObSimpleTableSchemaV2 &index_simple_schema,
     compaction::ObTableCompactionInfo &data_compaction_info,
@@ -150,6 +153,8 @@ private:
   ObArray<common::ObTabletID> cur_tablet_ids_;
   share::ObLocalTabletChecksumArray local_ckm_items_;
   compaction::ObTableCkmItems last_table_ckm_items_; // only cached last data table with index
+  std::shared_ptr<storage::NativeIndexVerification> native_verification_;
+  uint64_t native_verification_index_id_ = OB_INVALID_ID;
 };
 
 } // end namespace rootserver

@@ -120,6 +120,8 @@ int ObTableUpdateOp::check_need_exec_single_row()
     for (int64_t i = 0; OB_SUCC(ret) && i < MY_SPEC.upd_ctdefs_.count() && !execute_single_row_; ++i) {
       const ObTableUpdateSpec::UpdCtDefArray &ctdefs = MY_SPEC.upd_ctdefs_.at(i);
       const ObUpdCtDef &upd_ctdef = *ctdefs.at(0);
+      // A row and its local index updates share one duplicate-check savepoint.
+      execute_single_row_ = upd_ctdef.dupd_ctdef_.is_ignore_;
       for (int64_t j = 0;
           OB_SUCC(ret) && !execute_single_row_ && j < upd_ctdef.get_trigger_ctdef().tg_args_.count();
           ++j) {
@@ -246,10 +248,12 @@ OB_INLINE int ObTableUpdateOp::resolve_tablet_access(const ObUpdCtDef &upd_ctdef
     ObTabletID old_tablet_id;
     ObTabletID new_tablet_id;
     if (upd_ctdef.multi_ctdef_ != nullptr) {
-      ObExpr *calc_part_id_old = upd_ctdef.multi_ctdef_->calc_part_id_old_;
+      const auto &old_route = upd_ctdef.multi_ctdef_->old_row_route_;
       ObExpr *calc_part_id_new = upd_ctdef.multi_ctdef_->calc_part_id_new_;
-      if (calc_part_id_old != nullptr) {
-        if (OB_FAIL(calc_multi_tablet_id(upd_ctdef, *calc_part_id_old, old_tablet_id))) {
+      if (old_route.expression_ != nullptr) {
+        if (OB_FAIL(ObDMLService::eval_old_row_tablet(old_route, eval_ctx_, old_tablet_id))) {
+        } else if (old_route.expression_ == calc_part_id_new && old_route.from_scan_) {
+          new_tablet_id = old_tablet_id;
         } else if (OB_FAIL(calc_multi_tablet_id(upd_ctdef, *calc_part_id_new, new_tablet_id, true))) {
         }
       }

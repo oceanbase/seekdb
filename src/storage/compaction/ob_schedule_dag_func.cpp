@@ -22,6 +22,7 @@
 #include "storage/ddl/ob_ddl_merge_task.h"
 #include "storage/ddl/ob_tablet_fork_task.h"
 #include "storage/compaction/ob_batch_freeze_tablets_dag.h"
+#include "storage/meta_store/storage_meta_service.h"
 
 namespace oceanbase
 {
@@ -42,15 +43,6 @@ namespace compaction
   } else {                                                                     \
     LOG_DEBUG("success to schedule tablet merge dag", K(ret), K(param));       \
   }
-
-int ObScheduleDagFunc::schedule_tx_table_merge_dag(
-    ObTabletMergeDagParam &param,
-    const bool is_emergency)
-{
-  int ret = OB_SUCCESS;
-  CREATE_DAG(ObTxTableMergeDag);
-  return ret;
-}
 
 int ObScheduleDagFunc::schedule_tablet_merge_dag(
     ObTabletMergeDagParam &param,
@@ -81,7 +73,13 @@ int ObScheduleDagFunc::schedule_tablet_fork_dag(
     const bool is_emergency)
 {
   int ret = OB_SUCCESS;
-  CREATE_DAG(ObTabletForkDag);
+  const storage::tablet_storage_rs::StoreHandle *native_store = nullptr;
+  if (STORAGE_META_SERVICE.may_have_native_tablets()
+      && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(param.dest_tablet_id_, native_store))
+      && ret != OB_TABLET_NOT_EXIST) {
+  } else if (native_store == nullptr) {
+    CREATE_DAG(ObTabletForkDag);
+  }
   return ret;
 }
 

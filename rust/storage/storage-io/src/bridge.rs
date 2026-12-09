@@ -149,7 +149,6 @@ pub mod ffi {
 
     enum MemstoreFreezeKind {
         Major,
-        TransactionData,
         MultiDataSource,
     }
 

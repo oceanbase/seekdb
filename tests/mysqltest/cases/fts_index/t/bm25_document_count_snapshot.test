@@ -1,0 +1,33 @@
+CREATE TABLE bm25_count_snapshot (id INT PRIMARY KEY, doc VARCHAR(100), FULLTEXT INDEX ft(doc));
+INSERT INTO bm25_count_snapshot VALUES (1,'amber forest'),(2,'pine forest'),(3,'green forest');
+
+connect (reader,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+connection reader;
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+START TRANSACTION;
+SELECT id, ROUND(MATCH(doc) AGAINST ('amber'),4) AS score FROM bm25_count_snapshot WHERE MATCH(doc) AGAINST ('amber');
+
+connection default;
+INSERT INTO bm25_count_snapshot VALUES (4,'pine forest');
+SELECT id, ROUND(MATCH(doc) AGAINST ('amber'),4) AS score FROM bm25_count_snapshot WHERE MATCH(doc) AGAINST ('amber');
+ALTER SYSTEM MINOR FREEZE;
+SELECT id, ROUND(MATCH(doc) AGAINST ('amber'),4) AS score FROM bm25_count_snapshot WHERE MATCH(doc) AGAINST ('amber');
+
+START TRANSACTION;
+INSERT INTO bm25_count_snapshot VALUES (5,'green forest');
+SELECT id, ROUND(MATCH(doc) AGAINST ('amber'),4) AS score FROM bm25_count_snapshot WHERE MATCH(doc) AGAINST ('amber');
+SAVEPOINT inserted;
+DELETE FROM bm25_count_snapshot WHERE id IN (2,3);
+SELECT id, ROUND(MATCH(doc) AGAINST ('amber'),4) AS score FROM bm25_count_snapshot WHERE MATCH(doc) AGAINST ('amber');
+ROLLBACK TO SAVEPOINT inserted;
+SELECT id, ROUND(MATCH(doc) AGAINST ('amber'),4) AS score FROM bm25_count_snapshot WHERE MATCH(doc) AGAINST ('amber');
+ROLLBACK;
+SELECT id, ROUND(MATCH(doc) AGAINST ('amber'),4) AS score FROM bm25_count_snapshot WHERE MATCH(doc) AGAINST ('amber');
+
+connection reader;
+SELECT id, ROUND(MATCH(doc) AGAINST ('amber'),4) AS score FROM bm25_count_snapshot WHERE MATCH(doc) AGAINST ('amber');
+COMMIT;
+SELECT id, ROUND(MATCH(doc) AGAINST ('amber'),4) AS score FROM bm25_count_snapshot WHERE MATCH(doc) AGAINST ('amber');
+disconnect reader;
+connection default;
+DROP TABLE bm25_count_snapshot;

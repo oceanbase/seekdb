@@ -284,11 +284,16 @@ int ObHNSWDeserializeCallback::operator()(char*& data, const int64_t data_size, 
         if (OB_FAIL(row_iter->get_next_row(row))) {
         } else if (OB_ISNULL(row) || row->get_column_count() < 2) {
           ret = OB_ERR_UNEXPECTED;
+        } else if (row->storage_datums_[1].is_null() || row->storage_datums_[1].is_nop()) {
+          ret = OB_INVALID_DATA;
         } else {
           key_datum = row->storage_datums_[0];
           data_datum = row->storage_datums_[1];
-          LOG_INFO("[vec index debug] show key and data for vsag deserialize", K(key_datum), K(data_datum));
-          if (OB_ISNULL(str_iter = OB_NEWx(ObTextStringIter, allocator, ObLongTextType, CS_TYPE_BINARY, data_datum.get_string(), true))) {
+          const ObString bytes = data_datum.get_string();
+          const common::ObLobLocatorV2 locator(bytes, true);
+          if (bytes.length() < sizeof(common::ObLobCommon) || !locator.has_inrow_data()) {
+            ret = OB_INVALID_DATA;
+          } else if (OB_ISNULL(str_iter = OB_NEWx(ObTextStringIter, allocator, ObLongTextType, CS_TYPE_BINARY, bytes, true))) {
             ret = OB_ALLOCATE_MEMORY_FAILED;
           } else if (OB_FAIL(str_iter->init(0, param.lob_read_options_, allocator))) {
           } else if (index_type_ == VIAT_MAX) {
@@ -344,47 +349,6 @@ int ObHNSWDeserializeCallback::operator()(char*& data, const int64_t data_size, 
       } else {
         ret = OB_ITER_END;
       }
-    }
-  }
-  return ret;
-}
-
-int ObHNSWSerializeCallback::operator()(const char *data, const int64_t data_size, share::ObOStreamBuf::CbParam &cb_param)
-{
-  int ret = OB_SUCCESS;
-  ObLobLocatorV2 src_lob(const_cast<char*>(data), data_size, false); // data from vsag must has no header
-  ObHNSWSerializeCallback::CbParam &param = static_cast<ObHNSWSerializeCallback::CbParam&>(cb_param);
-  ObVecIdxSnapshotDataWriteCtx *vctx = reinterpret_cast<ObVecIdxSnapshotDataWriteCtx*>(param.vctx_);
-  ObLobManager *lob_mngr = ::oceanbase::share::server_service<::oceanbase::storage::ObLobManager>();
-  ObLobAccessParam lob_param;
-  lob_param.set_tmp_allocator(param.tmp_allocator_);
-  lob_param.allocator_ = param.allocator_;
-  lob_param.tablet_id_ = vctx->get_data_tablet_id();
-  lob_param.lob_meta_tablet_id_ = vctx->get_lob_meta_tablet_id();
-  lob_param.lob_piece_tablet_id_ = vctx->get_lob_piece_tablet_id();
-  lob_param.inrow_threshold_ = param.lob_inrow_threshold_;
-  // Data supplementation stays within the current runtime.
-  lob_param.coll_type_ = CS_TYPE_BINARY;
-  lob_param.offset_ = 0;
-  lob_param.scan_backward_ = false;
-  lob_param.is_total_quantity_log_ = true;
-  lob_param.sql_mode_ = SMO_DEFAULT;
-  lob_param.timeout_ = param.timeout_;
-  lob_param.lob_common_ = nullptr;
-  ret = lob_param.snapshot_.assign(*reinterpret_cast<transaction::ObTxReadSnapshot*>(param.snapshot_));
-  if (OB_FAIL(ret)) {
-  } else {
-    lob_param.tx_desc_ = reinterpret_cast<transaction::ObTxDesc*>(param.tx_desc_);
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_ISNULL(lob_mngr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(lob_mngr->append(lob_param, src_lob))) {
-  } else {
-    LOG_INFO("[vec index debug] success write one data into lob tablet", K(src_lob),
-              K(lob_param.lob_meta_tablet_id_), KPC(lob_param.tx_desc_));
-    ObString dest_str(lob_param.handle_size_, (char*)lob_param.lob_common_);
-    if (OB_FAIL(vctx->get_vals().push_back(dest_str))) {
     }
   }
   return ret;

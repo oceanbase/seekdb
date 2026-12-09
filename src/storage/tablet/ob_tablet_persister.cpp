@@ -81,6 +81,7 @@ void ObTabletTransformArg::reset()
   tablet_meta_.reset();
   table_store_addr_.reset();
   storage_schema_addr_.reset();
+  inline_storage_schema_.reset();
   tablet_macro_info_addr_.reset();
   ddl_kvs_ = nullptr;
   ddl_kv_count_ = 0;
@@ -269,15 +270,77 @@ void ObTabletPersister::print_time_stats(
 int ObTabletPersister::persist_and_transform_tablet(
     const ObTabletPersisterParam &param,
     const ObTablet &old_tablet,
-    ObTabletHandle &new_handle)
+    ObTabletHandle &new_handle,
+    const bool native_metadata)
 {
   int ret = OB_SUCCESS;
+  ObTabletMemberWrapper<ObTabletTableStore> store;
+  const bool local = !old_tablet.is_empty_shell()
+      && (native_metadata || old_tablet.get_tablet_addr().is_local());
   if (OB_UNLIKELY(new_handle.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
+  } else if (local && OB_FAIL(old_tablet.fetch_table_store(store))) {
+  } else if (local && !old_tablet.get_tablet_meta().has_next_tablet_
+      && store.get_member()->get_table_count() == 0
+      && store.get_member()->get_meta_major_sstables().empty()
+      && store.get_member()->get_ddl_sstables().empty()
+      && store.get_member()->get_mds_sstables().empty()) {
+    ObTabletPersister persister(param, DEFAULT_CTX_ID);
+    ret = persister.transform_native_descriptor(old_tablet, new_handle);
   } else if (OB_FAIL(inner_persist_and_transform_tablet(param, old_tablet, new_handle))) {
   }
   return ret;
 }
+int ObTabletPersister::prepare_local_descriptor(ObTablet &tablet)
+{
+  // The catalog address is assigned when the descriptor is published.
+  int ret = tablet.tablet_addr_.set_local_addr(tablet.get_tablet_id().id(), 1, 0);
+  if (OB_SUCC(ret)) {
+    ret = tablet.hold_macro_blocks();
+  }
+  return ret;
+}
+
+int ObTabletPersister::transform_native_descriptor(const ObTablet &tablet, ObTabletHandle &new_handle)
+{
+  int ret = OB_SUCCESS;
+  ObTabletTransformArg arg;
+  const int64_t size = tablet.get_try_cache_size()
+      + (tablet.has_inline_storage_schema() ? 0 : sizeof(ObTabletTableStore));
+  const auto type = size <= ObStorageMetaMemMgr::NORMAL_TABLET_POOL_SIZE
+      ? ObTabletPoolType::TP_NORMAL : ObTabletPoolType::TP_LARGE;
+  const ObTabletMapKey key(tablet.get_tablet_id());
+  if (OB_FAIL(convert_tablet_to_mem_arg(tablet, arg))) {
+  } else if (!arg.inline_storage_schema_) {
+    ObStorageSchema *schema = nullptr;
+    if (OB_FAIL(tablet.load_storage_schema(allocator_, schema))) {
+    } else {
+      auto bytes = std::make_shared<std::string>(schema->get_serialize_size(), '\0');
+      int64_t pos = 0;
+      if (OB_FAIL(schema->serialize(bytes->data(), bytes->size(), pos))) {
+      } else if (OB_UNLIKELY(pos != bytes->size())) {
+        ret = OB_ERR_UNEXPECTED;
+      } else {
+        arg.inline_storage_schema_ = std::move(bytes);
+      }
+    }
+    ObTabletObjLoadHelper::free(allocator_, schema);
+  }
+
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(arg.table_store_addr_.set_mem_addr(0, sizeof(ObTabletTableStore)))) {
+  } else if (OB_FAIL(arg.storage_schema_addr_.set_mem_addr(0, arg.inline_storage_schema_->size()))) {
+  } else if (FALSE_IT(arg.tablet_macro_info_addr_.set_none_addr())) {
+  } else if (FALSE_IT(arg.tablet_macro_info_ptr_ = nullptr)) {
+  } else if (OB_FAIL(acquire_tablet(type, key, false, new_handle))) {
+  } else if (OB_FAIL(transform(arg, new_handle.get_buf(), new_handle.get_buf_len()))) {
+  } else {
+    new_handle.get_obj()->set_space_usage_(ObTabletSpaceUsage());
+    ret = prepare_local_descriptor(*new_handle.get_obj());
+  }
+  return ret;
+}
+
 int ObTabletPersister::inner_persist_and_transform_tablet(
     const ObTabletPersisterParam &param,
     const ObTablet &old_tablet,
@@ -334,6 +397,11 @@ int ObTabletPersister::inner_persist_and_transform_tablet(
     ret = OB_NOT_SUPPORTED;
   } else if (OB_UNLIKELY(!old_tablet.holds_macro_blocks())) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (old_tablet.get_tablet_addr().is_local()) {
+    if (OB_FAIL(persister.modify_and_fill_tablet(old_tablet, modifier, new_tablet))) {
+    } else {
+      ret = prepare_local_descriptor(*new_tablet.get_obj());
+    }
   } else if (OB_FAIL(persister.multi_stats_.acquire_stats("persist_and_transform_only_tablet_meta", time_stats))) {
   } else if (OB_FAIL(old_tablet.load_macro_info(persister.allocator_, macro_info, in_memory))) {
   } else if (FALSE_IT(time_stats->click("load_macro_info"))) {
@@ -441,6 +509,7 @@ int ObTabletPersister::convert_tablet_to_mem_arg(
     arg.rowkey_read_info_ptr_ = tablet.rowkey_read_info_;
     arg.table_store_addr_ = tablet.table_store_addr_.addr_;
     arg.storage_schema_addr_ = tablet.storage_schema_addr_.addr_;
+    arg.inline_storage_schema_ = tablet.inline_storage_schema_;
     arg.ddl_kvs_ = tablet.ddl_kvs_;
     arg.ddl_kv_count_ = tablet.ddl_kv_count_;
     MEMCPY(arg.memtables_, tablet.memtables_, sizeof(ObIMemtable*) * MAX_MEMSTORE_CNT);
@@ -730,6 +799,7 @@ int ObTabletPersister::convert_arg_to_tablet(const ObTabletTransformArg &arg, Ob
   } else {
     tablet.table_store_addr_.addr_ = arg.table_store_addr_;
     tablet.storage_schema_addr_.addr_ = arg.storage_schema_addr_;
+    tablet.inline_storage_schema_ = arg.inline_storage_schema_;
     tablet.macro_info_addr_.addr_ = arg.tablet_macro_info_addr_;
   }
   return ret;
@@ -786,7 +856,7 @@ int ObTabletPersister::transform(const ObTabletTransformArg &arg, char *buf, con
     ObTabletTableStore *table_store = nullptr;
     if (OB_SUCC(ret)) {
       time_stats->click("before_load_table_store");
-      if (arg.table_store_addr_.is_none()) {
+      if (arg.table_store_addr_.is_none() || arg.inline_storage_schema_) {
         void *ptr = nullptr;
         if (OB_ISNULL(ptr = allocator.alloc(sizeof(ObTabletTableStore)))) {
           ret = OB_ALLOCATE_MEMORY_FAILED;
@@ -823,7 +893,8 @@ int ObTabletPersister::transform(const ObTabletTransformArg &arg, char *buf, con
             start_pos += table_store_size;
           }
         }
-      } else {
+      } else if (arg.inline_storage_schema_) {
+        ret = OB_BUF_NOT_ENOUGH;
       }
     }
 

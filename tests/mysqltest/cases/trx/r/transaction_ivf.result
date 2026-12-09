@@ -1,0 +1,23 @@
+CREATE TABLE tx_ivf (id INT PRIMARY KEY, v VECTOR(4) NOT NULL, VECTOR INDEX ivf (v) WITH (distance=l2,type=ivf_flat,lib=ob,nlist=2)) ORGANIZATION HEAP;
+INSERT INTO tx_ivf VALUES (1,'[1,0,0,0]'), (2,'[0,4,0,0]'), (3,'[0,0,9,0]');
+START TRANSACTION;
+UPDATE tx_ivf SET v='[10,0,0,0]' WHERE id=1;
+SELECT id FROM tx_ivf ORDER BY l2_distance(v,'[1,0,0,0]') APPROXIMATE LIMIT 1;
+id
+2
+SELECT id FROM tx_ivf ORDER BY l2_distance(v,'[1,0,0,0]') APPROXIMATE LIMIT 1;
+id
+1
+ROLLBACK;
+SELECT id FROM tx_ivf ORDER BY l2_distance(v,'[1,0,0,0]') APPROXIMATE LIMIT 1;
+id
+1
+UPDATE tx_ivf SET v='[10,0,0,0]' WHERE id=1;
+SELECT id FROM tx_ivf ORDER BY l2_distance(v,'[1,0,0,0]') APPROXIMATE LIMIT 1;
+id
+2
+DELETE FROM tx_ivf WHERE id=2;
+SELECT id FROM tx_ivf ORDER BY l2_distance(v,'[1,0,0,0]') APPROXIMATE LIMIT 1;
+id
+1
+DROP TABLE tx_ivf;

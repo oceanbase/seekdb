@@ -55,7 +55,7 @@ update t1 set c5 = c6 order by c1;
 delete from t1 where c1 = 2;
 delete from t1 where c1 <= 5;
 
-select distinct c3 from t1;
+select distinct c3 from t1 order by c3;
 
 drop table t1, t2;
 
@@ -103,7 +103,7 @@ update t1 set c5 = c6 order by c1;
 delete from t1 where c1 = 2;
 delete from t1 where c1 <= 5;
 
-select distinct c3 from t1;
+select distinct c3 from t1 order by c3;
 
 drop table t1, t2;
 
@@ -161,7 +161,7 @@ update t1 set c5 = c6 order by c1;
 delete from t1 where c1 = 2;
 delete from t1 where c1 <= 5;
 
-select distinct c3 from t1;
+select distinct c3 from t1 order by c3;
 
 drop table t1, t2;
 
@@ -218,7 +218,7 @@ update t1 set c5 = c6 order by c1;
 delete from t1 where c1 = 2;
 delete from t1 where c1 <= 5;
 
-select distinct c3 from t1;
+select distinct c3 from t1 order by c3;
 
 drop table t1, t2;
 

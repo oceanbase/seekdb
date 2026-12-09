@@ -24,7 +24,7 @@
 #include "share/cache/ob_vtable_event_recycle_buffer.h"
 #include "common/ob_tablet_id.h"
 #include "storage/multi_data_source/runtime_utility/common_define.h"
-#include "storage/tx/ob_tx_seq.h"
+#include "data_plane/transaction/ob_tx_seq.h"
 
 namespace oceanbase
 {

@@ -60,6 +60,18 @@ public:
   int create_index(const obcall::ObCreateIndexArg &arg,
                    obcall::ObAlterTableRes &res);
   int drop_index(const obcall::ObDropIndexArg &const_arg, obcall::ObDropIndexRes &res);
+  enum class DropIndexMode {
+    SCHEDULED,
+    DIRECT_TABLE_DROP,
+    CATALOG_INDEX,
+    CATALOG_DOCUMENT_INDEX,
+  };
+  static DropIndexMode choose_drop_index_mode(const share::schema::ObTableSchema &table,
+                                              const share::schema::ObTableSchema &index,
+                                              const obcall::ObDropIndexArg &arg);
+  int prepare_index_retirement(const obcall::ObDropIndexArg &arg,
+      const share::schema::ObTableSchema &table, share::schema::ObTableSchema &index,
+      share::schema::ObSchemaGetterGuard &schema_guard, common::ObMySQLTransaction &trans);
   // Check and update local index status.
   // if not all index table updated return OB_EAGAIN.
   int do_create_index(

@@ -47,8 +47,10 @@ sql-types = { path = "rust/shared/sql-types" }
 standby-rpc = { path = "rust/replication/standby-rpc" }
 storage-io = { path = "rust/storage/storage-io" }
 table-access = { path = "rust/catalog/table-access" }
+tablet-storage = { path = "rust/storage/tablet-storage" }
 table-scan = { path = "rust/storage/table-scan" }
 tmp-file = { path = "rust/storage/tmp-file" }
+transaction = { path = "rust/transaction/transaction" }
 transactions = { path = "rust/transaction/transactions" }
 uuid-generator = { path = "rust/libraries/uuid-generator" }
 vector-engine = { path = "rust/retrieval/vector-engine" }

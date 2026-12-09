@@ -55,7 +55,6 @@ private:
                                         const blocksstable::ObSSTableMergeRes &res,
                                         ObTabletCreateSSTableParam &param);
 
-  static int record_start_tx_scn_for_tx_data(const ObBasicTabletMergeCtx &ctx, ObTabletCreateSSTableParam &param);
 private:
   bool is_inited_;
   ObSSTableMergeHistory merge_history_;

@@ -1,0 +1,52 @@
+CREATE TABLE populated_index_build (id INT PRIMARY KEY, v INT);
+INSERT INTO populated_index_build VALUES (1,10),(2,10),(3,30);
+ALTER TABLE populated_index_build ADD INDEX ordinary_v(v);
+SELECT id,v FROM populated_index_build FORCE INDEX(ordinary_v) WHERE v=10 ORDER BY id;
+
+--disable_query_log
+--disable_result_log
+--error 1062
+CREATE UNIQUE INDEX unique_v ON populated_index_build(v);
+--enable_result_log
+--enable_query_log
+SELECT id,v FROM populated_index_build ORDER BY id;
+UPDATE populated_index_build SET v=20 WHERE id=2;
+CREATE UNIQUE INDEX unique_v ON populated_index_build(v);
+SELECT id,v FROM populated_index_build FORCE INDEX(unique_v) WHERE v=20;
+
+--disable_query_log
+--disable_result_log
+--error 1062
+INSERT INTO populated_index_build VALUES (4,20);
+--enable_result_log
+--enable_query_log
+SELECT id,v FROM populated_index_build ORDER BY id;
+DROP TABLE populated_index_build;
+
+CREATE TABLE populated_prefix_build (id INT PRIMARY KEY, label VARCHAR(40), v INT);
+INSERT INTO populated_prefix_build VALUES (1,'shared-one',10),(2,'shared-two',20);
+CREATE INDEX prefix_label ON populated_prefix_build(label(6));
+SELECT id,v FROM populated_prefix_build FORCE INDEX(prefix_label) WHERE label='shared-two';
+START TRANSACTION;
+REPLACE INTO populated_prefix_build VALUES (2,'shared-new',21);
+SELECT id,v FROM populated_prefix_build FORCE INDEX(prefix_label) WHERE label='shared-new';
+ROLLBACK;
+SELECT id,v FROM populated_prefix_build FORCE INDEX(prefix_label) WHERE label='shared-two';
+DROP TABLE populated_prefix_build;
+
+CREATE TABLE populated_expression_build (id INT PRIMARY KEY, v INT, doubled INT AS (v*2));
+INSERT INTO populated_expression_build (id,v) VALUES (1,10),(2,20);
+CREATE INDEX next_value ON populated_expression_build ((v+1));
+CREATE INDEX doubled_value ON populated_expression_build (doubled);
+SELECT id FROM populated_expression_build FORCE INDEX(next_value) WHERE v+1=21;
+SELECT id FROM populated_expression_build FORCE INDEX(doubled_value) WHERE doubled=20;
+UPDATE populated_expression_build SET v=30 WHERE id=1;
+SELECT id FROM populated_expression_build FORCE INDEX(next_value) WHERE v+1=31;
+SELECT id FROM populated_expression_build FORCE INDEX(doubled_value) WHERE doubled=60;
+DROP TABLE populated_expression_build;
+
+CREATE TABLE populated_string_build (id INT PRIMARY KEY, label STRING);
+INSERT INTO populated_string_build VALUES (1,NULL),(2,'abc');
+CREATE INDEX label_index ON populated_string_build (label);
+SELECT id,HEX(label) AS bytes FROM populated_string_build FORCE INDEX(label_index) ORDER BY id;
+DROP TABLE populated_string_build;

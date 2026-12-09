@@ -402,7 +402,7 @@ fn publish_startup_catalog(
             return status;
         }
     }
-    if facts.needs_bootstrap {
+    if facts.needs_bootstrap && !facts.standby {
         return catalog.commit_bootstrap_metadata();
     }
     0

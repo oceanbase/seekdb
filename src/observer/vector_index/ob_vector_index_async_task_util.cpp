@@ -27,12 +27,15 @@
 #include "observer/vector_index/ob_hybrid_vector_refresh_task.h"
 #include "storage/access/ob_table_scan_iterator.h"
 #include "storage/allocator/ob_shared_memory_allocator_mgr.h"
+#include "storage/ob_common_id_utils.h"
 #include "storage/tx_storage/ob_access_service.h"
 #include "storage/ob_value_row_iterator.h"
 #include "storage/ddl/ob_direct_load_struct.h"
 #include "storage/ob_table_dml_param.h"
 #include "data_plane/scheduler/ob_sys_task_stat.h"
 #include "data_plane/vector/ob_i_vector_index_runtime.h"
+#include "data_plane/transaction/ob_tx_control.h"
+#include "storage/lob/ob_lob_manager.h"
 #include "share/ob_common_id.h"
 #include "storage/ls/ob_ls.h"
 #include "storage/tx_storage/ob_ls_service.h"
@@ -902,7 +905,8 @@ bool ObVecIndexAsyncTask::check_task_satisfied_memory_limited(ObPluginVectorInde
   return allowed;
 }
 
-int ObVecIndexAsyncTask::process_data_for_index(ObPluginVectorIndexAdaptor &adaptor)
+int ObVecIndexAsyncTask::process_data_for_index(
+    ObPluginVectorIndexAdaptor &adaptor, const transaction::ObTxReadSnapshot *snapshot)
 {
   int ret = OB_SUCCESS;
   int64_t dim = 0;
@@ -951,7 +955,7 @@ int ObVecIndexAsyncTask::process_data_for_index(ObPluginVectorIndexAdaptor &adap
                                   allocator_,
                                   vid_id_scan_param,
                                   vid_table_param,
-                                  vid_id_iter))) {
+                                  vid_id_iter, nullptr, false, false, nullptr, snapshot))) {
     } else if (OB_FAIL(ObPluginVectorIndexUtils::read_local_tablet(&adaptor,
                                         ctx_->task_status_.target_scn_,
                                         data_table_type,
@@ -961,7 +965,7 @@ int ObVecIndexAsyncTask::process_data_for_index(ObPluginVectorIndexAdaptor &adap
                                         data_table_param,
                                         data_iter,
                                         nullptr,
-                                        is_hybrid_index))) {
+                                        is_hybrid_index, false, nullptr, snapshot))) {
     } else if (OB_FAIL(ObPluginVectorIndexUtils::get_extra_column_count(adaptor, extra_column_count))) {
     } else if (extra_column_count > 0) {
       char *buf = nullptr;
@@ -1139,23 +1143,26 @@ int ObVecIndexAsyncTask::process_data_for_index(ObPluginVectorIndexAdaptor &adap
 int ObVecIndexAsyncTask::optimize_vector_index(ObPluginVectorIndexAdaptor &adaptor)
 {
   int ret = OB_SUCCESS;
-  transaction::ObTxDesc *tx_desc = nullptr;
-  oceanbase::transaction::ObTxReadSnapshot snapshot;
-  bool trans_start = false;
-  oceanbase::transaction::ObTransService *txs = ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>();
-  const uint64_t timeout_us = ObTimeUtility::current_time() + ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
-  if (OB_FAIL(ObInsertLobColumnHelper::start_trans(false/*is_for_read*/, timeout_us, tx_desc))) {
-  } else if (FALSE_IT(trans_start = true)) {
-  } else if (OB_ISNULL(tx_desc) || OB_ISNULL(txs)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(txs->get_read_snapshot(*tx_desc, transaction::ObTxIsolationLevel::RC, timeout_us, snapshot))) {
-  } else if (FALSE_IT(ctx_->task_status_.target_scn_ = snapshot.version())) {
-  } else if (OB_FAIL(process_data_for_index(adaptor))) {
+  transaction::ObTxReadSnapshot snapshot;
+  const int64_t timeout_us = ObTimeUtility::current_time() + ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
+  std::unique_ptr<data_plane::ILocalTransaction> local_tx;
+  data_plane::ILocalWritableTransaction *writable = nullptr;
+  data_plane::ILocalStatementWriter *writer = nullptr;
+  transaction::ObTxParam param;
+  param.access_mode_ = transaction::ObTxAccessMode::RW;
+  param.isolation_ = transaction::ObTxIsolationLevel::RC;
+  param.timeout_us_ = ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
+  if (OB_FAIL(data_plane::begin_local_transaction(param, false, timeout_us, 0, local_tx))) {
+  } else if (!local_tx) {
+    ret = OB_NOT_MASTER;
+  } else if (OB_ISNULL(writable = local_tx->writable())) {
+    ret = OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
+  } else if (OB_FAIL(writable->begin_write_statement(snapshot, writer))) {
   }
-
-  // refresh snapshot table data.
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(refresh_snapshot_index_data(adaptor, tx_desc, snapshot))) {
+  } else if (FALSE_IT(ctx_->task_status_.target_scn_ = snapshot.version())) {
+  } else if (OB_FAIL(process_data_for_index(adaptor, &snapshot))) {
+  } else if (OB_FAIL(refresh_snapshot_index_data(adaptor, snapshot, timeout_us, *writer))) {
   } else if (OB_FAIL(adaptor.renew_single_snap_index(adaptor.get_snap_index_type() == VIAT_HNSW_BQ))) {
   } else if (OB_FAIL(adaptor.init_vbitmap_scn_after_snapshot_build(snapshot.version()))) {
   }
@@ -1166,9 +1173,14 @@ int ObVecIndexAsyncTask::optimize_vector_index(ObPluginVectorIndexAdaptor &adapt
   RWLock::WLockGuard query_lock_guard(old_adapter_->get_query_lock()); // lock for query before end trans
   RWLock::WLockGuard lock_guard(vec_idx_mgr_->get_adapter_map_lock());
   int tmp_ret = OB_SUCCESS;
-  if (trans_start && OB_SUCCESS != (tmp_ret = ObInsertLobColumnHelper::end_trans(tx_desc, OB_SUCCESS != ret, timeout_us))) {
-    ret = tmp_ret;
-    LOG_WARN("fail to end trans", K(ret));
+  if (local_tx) {
+    if (OB_SUCC(ret)) {
+      ret = writable->finish_write_statement(false);
+    }
+    tmp_ret = local_tx->finish(ret != OB_SUCCESS);
+    if (OB_SUCC(ret)) {
+      ret = tmp_ret;
+    }
   }
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(vec_idx_mgr_->replace_old_adapter(&adaptor))) {
@@ -1177,39 +1189,104 @@ int ObVecIndexAsyncTask::optimize_vector_index(ObPluginVectorIndexAdaptor &adapt
   return ret;
 }
 
-int ObVecIndexAsyncTask::refresh_snapshot_index_data(ObPluginVectorIndexAdaptor &adaptor, transaction::ObTxDesc *tx_desc, transaction::ObTxReadSnapshot &snapshot)
+int write_vector_tablet_rows(
+    data_plane::ILocalStatementWriter &tx,
+    const data_plane::LocalWriteMode mode,
+    const ObTabletID &tablet,
+    const ObTableSchema &schema,
+    const ObIArray<uint64_t> &column_ids,
+    const transaction::ObTxReadSnapshot &snapshot,
+    const int64_t deadline,
+    blocksstable::ObDatumRowIterator &input,
+    const ObIArray<uint64_t> *updated_column_ids)
 {
   int ret = OB_SUCCESS;
-  ObVecIdxSnapshotDataWriteCtx ctx;
-  ctx.data_tablet_id_ = adaptor.get_data_tablet_id();
-
- // get lob tablet id
-  HEAP_VARS_3((ObLS *, ls, nullptr), (ObTabletHandle, data_tablet_handle), (ObTabletBindingMdsUserData, ddl_data))
-  {
-    ObLSService *ls_service = nullptr;
-    if (OB_ISNULL(ls_service = ::oceanbase::share::server_service<::oceanbase::storage::ObLSService>())) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ls_service->get_ls(ls))) {
-    } else if (OB_FAIL(ls->get_tablet(ctx.data_tablet_id_, data_tablet_handle))) {
-    } else if (OB_FAIL(data_tablet_handle.get_obj()->get_ddl_data(ddl_data))) {
-    } else {
-      ctx.lob_meta_tablet_id_ = ddl_data.lob_meta_tablet_id_;
-      ctx.lob_piece_tablet_id_ = ddl_data.lob_piece_tablet_id_;
+  ObSEArray<ObColDesc, 8> stored_columns;
+  ObSEArray<ObColDesc, 8> columns;
+  ObSEArray<int64_t, 8> projection;
+  const auto key_count = schema.get_rowkey_column_num();
+  if (OB_FAIL(schema.get_store_column_ids(stored_columns))) {
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < stored_columns.count(); ++i) {
+    const auto &column = stored_columns.at(i);
+    int64_t from = 0;
+    while (from < column_ids.count() && column_ids.at(from) != column.col_id_) {
+      ++from;
+    }
+    if (from < column_ids.count()) {
+      if (OB_FAIL(columns.push_back(column))) {
+      } else if (OB_FAIL(projection.push_back(from))) {
+      }
+    } else if (i < key_count || mode != data_plane::LocalWriteMode::DELETE) {
+      ret = OB_INVALID_ARGUMENT;
     }
   }
 
+  constexpr int64_t BATCH_ROWS = 32;
+  ObArenaAllocator arena(ObMemAttr("VecTxRows"));
+  blocksstable::ObDatumRow rows[BATCH_ROWS];
+  blocksstable::ObDatumRow old_rows[BATCH_ROWS];
+  const bool update = mode == data_plane::LocalWriteMode::UPDATE;
+  auto write_schema = data_plane::LocalWriteSchema::from(schema);
+  write_schema.updated_column_ids = updated_column_ids;
+  const auto project = [&](const blocksstable::ObDatumRow *source, blocksstable::ObDatumRow &row) {
+    int ret = OB_SUCCESS;
+    if (OB_ISNULL(source) || source->get_column_count() != column_ids.count()) {
+      ret = OB_INVALID_DATA;
+    } else if (!row.is_valid() && OB_FAIL(row.init(arena, columns.count()))) {
+    } else {
+      for (int64_t i = 0; i < projection.count(); ++i) {
+        const auto &datum = source->storage_datums_[projection.at(i)];
+        if (datum.is_nop() && i >= key_count && mode == data_plane::LocalWriteMode::INSERT) {
+          row.storage_datums_[i].set_null();
+        } else {
+          row.storage_datums_[i] = datum;
+        }
+      }
+    }
+    return ret;
+  };
+  int64_t count = 0;
+  bool have_input = true;
+  while (OB_SUCC(ret) && have_input) {
+    blocksstable::ObDatumRow *source = nullptr;
+    if (OB_FAIL(input.get_next_row(source))) {
+      if (ret == OB_ITER_END) {
+        ret = OB_SUCCESS;
+        have_input = false;
+      }
+    } else {
+      if (update) {
+        if (OB_FAIL(project(source, old_rows[count]))) {
+        } else if (OB_FAIL(input.get_next_row(source)) && ret == OB_ITER_END) {
+          ret = OB_INVALID_DATA;
+        }
+      }
+      if (OB_SUCC(ret) && OB_SUCCESS == (ret = project(source, rows[count]))) {
+        ++count;
+      }
+    }
+    if (OB_SUCC(ret) && count > 0 && (count == BATCH_ROWS || !have_input)) {
+      ret = tx.write_rows(mode, tablet, write_schema, snapshot, deadline,
+                          columns, key_count, rows, count, update ? old_rows : nullptr);
+      count = 0;
+    }
+  }
+  return ret;
+}
+
+int ObVecIndexAsyncTask::refresh_snapshot_index_data(
+    ObPluginVectorIndexAdaptor &adaptor, const transaction::ObTxReadSnapshot &snapshot,
+    const int64_t timeout_us, data_plane::ILocalStatementWriter &local_tx)
+{
+  int ret = OB_SUCCESS;
   ObSchemaGetterGuard schema_guard;
   const ObTableSchema *data_table_schema;
   const ObTableSchema *snapshot_table_schema;
   int64_t lob_inrow_threshold;
   ObAccessService *oas = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
-  share::schema::ObTableDMLParam table_dml_param(allocator_);
-  share::schema::ObTableDMLParam table_delete_dml_param(allocator_);
-  ObDMLBaseParam dml_param;
   ObSEArray<uint64_t, 4> all_column_ids;
   ObSEArray<uint64_t, 4> dml_column_ids;
-  ObSEArray<uint64_t, 4> delete_column_ids;
-  storage::ObStoreCtxGuard store_ctx_guard;
   storage::ObValueRowIterator row_iter;
   storage::ObValueRowIterator delete_row_iter;
   common::ObNewRowIterator *snap_data_iter = nullptr;
@@ -1219,11 +1296,7 @@ int ObVecIndexAsyncTask::refresh_snapshot_index_data(ObPluginVectorIndexAdaptor 
   int64_t vector_col_idx = -1;
   int64_t pk_increment_col_idx = -1;
   ObSEArray<int64_t, 4> extra_column_idxs;
-  int64_t key_col_id = -1;
   const int64_t snapshot_column_count = 4;
-  common::ObCollationType cs_type = CS_TYPE_INVALID;
-  const uint64_t timeout_us = ObTimeUtility::current_time() + ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
-  int64_t timeout = ObTimeUtility::fast_current_time() + ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
   int64_t loop_cnt = 0;
   if OB_FAIL(ret) {
   } else {
@@ -1241,7 +1314,8 @@ int ObVecIndexAsyncTask::refresh_snapshot_index_data(ObPluginVectorIndexAdaptor 
                                             allocator_,
                                             snap_scan_param,
                                             snap_table_param,
-                                            snap_data_iter))) {
+                                            snap_data_iter, nullptr, false, false, nullptr,
+                                            &snapshot))) {
       } else if (OB_FAIL(snapshot_table_schema->get_all_column_ids(all_column_ids))) {
       } else {
         for (uint64_t i = 0; i < all_column_ids.count() && OB_SUCC(ret); i++) {
@@ -1265,10 +1339,8 @@ int ObVecIndexAsyncTask::refresh_snapshot_index_data(ObPluginVectorIndexAdaptor 
             vector_col_idx = i;
           } else if (column_schema->is_vec_hnsw_key_column()) {
             vector_key_col_idx = i;
-            key_col_id = all_column_ids.at(i);
           } else if (column_schema->is_vec_hnsw_data_column()) {
             vector_data_col_idx = i;
-            cs_type = column_schema->get_collation_type();
           } else { // set extra column id
             if (OB_FAIL(extra_column_idxs.push_back(i))) {
             }
@@ -1290,126 +1362,88 @@ int ObVecIndexAsyncTask::refresh_snapshot_index_data(ObPluginVectorIndexAdaptor 
           }
         }
       }
-      if (OB_FAIL(ret)) {
-      } else if (OB_FAIL(table_dml_param.convert(snapshot_table_schema, snapshot_table_schema->get_schema_version(), dml_column_ids))) {
-      } else if (OB_FAIL(schema_guard.get_schema_version(dml_param.runtime_schema_version_))) {
-      } else if (OB_FAIL(delete_column_ids.push_back(key_col_id))) {
-      } else if (OB_FAIL(table_delete_dml_param.convert(snapshot_table_schema, snapshot_table_schema->get_schema_version(), dml_column_ids))) {
-      }
-
       // insert data to snapshot index table.
       ObTableScanIterator *table_scan_iter = static_cast<ObTableScanIterator *>(snap_data_iter);
       if (OB_FAIL(ret)) {
-      } else if (OB_ISNULL(tx_desc) || OB_ISNULL(oas)) {
+      } else if (OB_ISNULL(oas)) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(get_old_snapshot_data(adaptor, tx_desc, snapshot_column_count, cs_type, vector_key_col_idx,
+      } else if (OB_FAIL(get_old_snapshot_data(snapshot_column_count, vector_key_col_idx,
           vector_data_col_idx, vector_vid_col_idx, vector_col_idx, extra_column_idxs, table_scan_iter, delete_row_iter))) {
       } else if (OB_ISNULL(adaptor.get_snap_data_()) || !adaptor.get_snap_data_()->is_inited()) {  // adaptor created by vector index async task, there won't be access from other threads.
         LOG_INFO("data table is empty, won't create snapshot index");
       } else {
-        ObHNSWSerializeCallback callback;
-        ObOStreamBuf::Callback cb = callback;
-        ObHNSWSerializeCallback::CbParam param;
-        param.vctx_ = &ctx;
-        param.allocator_ = &allocator_;
-        param.tmp_allocator_ = &allocator_;
-        param.lob_inrow_threshold_ = lob_inrow_threshold;
-        param.timeout_ = timeout;
-        param.snapshot_ = &snapshot;
-        param.tx_desc_ = tx_desc;
-        ObVectorIndexAlgorithmType index_type = VIAT_MAX;
-
-        if (OB_FAIL(adaptor.set_snapshot_key_prefix(adaptor.get_snap_tablet_id().id(), ctx_->task_status_.target_scn_.get_val_for_inner_table_field(), OB_VEC_IDX_SNAPSHOT_KEY_LENGTH))) {
-          LOG_WARN("failed to set snapshot key prefix", K(ret), K(adaptor.get_snap_tablet_id().id()), K(ctx_->task_status_.target_scn_.get_val_for_inner_table_field()));
+        if (OB_FAIL(row_iter.init())) {
+        } else if (OB_FAIL(adaptor.set_snapshot_key_prefix(adaptor.get_snap_tablet_id().id(),
+                       snapshot.version().get_val_for_inner_table_field(), OB_VEC_IDX_SNAPSHOT_KEY_LENGTH))) {
         } else if (OB_FAIL(adaptor.check_snap_hnswsq_index())) {
-        } else if (OB_FAIL(adaptor.serialize(&allocator_, param, cb))) {
-        } else if (OB_FAIL(row_iter.init())) {
-        } else if (OB_FALSE_IT(index_type = adaptor.get_snap_index_type())) {
-        } else if (index_type >= VIAT_MAX) {
-          ret = OB_ERR_UNEXPECTED;
         } else {
-          HEAP_VAR(blocksstable::ObDatumRow, datum_row) {
-            const int64_t new_snapshot_column_cnt = snapshot_column_count + extra_column_idxs.count();
-            if (OB_FAIL(datum_row.init(new_snapshot_column_cnt))) {
-            }
-            for (int64_t row_id = 0; row_id < ctx.vals_.count() && OB_SUCC(ret); row_id++) {
-              int64_t key_pos = 0;
-              char *key_str = nullptr;
-              key_str = static_cast<char*>(allocator_.alloc(OB_VEC_IDX_SNAPSHOT_KEY_LENGTH));
-              if (OB_ISNULL(key_str)) {
-                ret = OB_ALLOCATE_MEMORY_FAILED;
-              } else if (index_type == VIAT_HNSW && OB_FAIL(databuff_printf(key_str, OB_VEC_IDX_SNAPSHOT_KEY_LENGTH, key_pos, "%" PRIu64 "_%" PRIu64 "_hnsw_data_part%05" PRId64 "", adaptor.get_snap_tablet_id().id(), ctx_->task_status_.target_scn_.get_val_for_inner_table_field(), row_id))) {
-              } else if (index_type == VIAT_HGRAPH &&
-                OB_FAIL(databuff_printf(key_str, OB_VEC_IDX_SNAPSHOT_KEY_LENGTH, key_pos, "%" PRIu64 "_%" PRIu64 "_hgraph_data_part%05" PRId64 "", adaptor.get_snap_tablet_id().id(), ctx_->task_status_.target_scn_.get_val_for_inner_table_field(), row_id))) {
-              } else if (index_type == VIAT_HNSW_SQ && OB_FAIL(databuff_printf(key_str, OB_VEC_IDX_SNAPSHOT_KEY_LENGTH, key_pos, "%" PRIu64 "_%" PRIu64 "_hnsw_sq_data_part%05" PRId64 "", adaptor.get_snap_tablet_id().id(), ctx_->task_status_.target_scn_.get_val_for_inner_table_field(), row_id))) {
-              } else if (index_type == VIAT_HNSW_BQ && OB_FAIL(databuff_printf(key_str, OB_VEC_IDX_SNAPSHOT_KEY_LENGTH, key_pos, "%" PRIu64 "_%" PRIu64 "_hnsw_bq_data_part%05" PRId64 "", adaptor.get_snap_tablet_id().id(), ctx_->task_status_.target_scn_.get_val_for_inner_table_field(), row_id))) {
-              } else if (index_type == VIAT_IPIVF && OB_FAIL(databuff_printf(key_str, OB_VEC_IDX_SNAPSHOT_KEY_LENGTH, key_pos, "%" PRIu64 "_%" PRIu64 "_ipivf_data_part%05" PRId64 "", adaptor.get_snap_tablet_id().id(), ctx_->task_status_.target_scn_.get_val_for_inner_table_field(), row_id))) {
-              } else if (OB_ISNULL(key_str)) {
-                ret = OB_ERR_UNEXPECTED;
-              } else {
-                datum_row.storage_datums_[vector_key_col_idx].set_string(key_str, key_pos);
-                datum_row.storage_datums_[vector_data_col_idx].set_string(ctx.vals_.at(row_id));
-                datum_row.storage_datums_[vector_data_col_idx].set_has_lob_header();
-                datum_row.storage_datums_[vector_vid_col_idx].set_null();
-                datum_row.storage_datums_[vector_col_idx].set_nop();
-                // set extra column default value
-                if (extra_column_idxs.count() > 0) {
-                  for (int64_t i = 0; OB_SUCC(ret) && i < extra_column_idxs.count(); i++) {
-                    if (extra_column_idxs.at(i) == vector_key_col_idx ||
-                        extra_column_idxs.at(i) == vector_data_col_idx ||
-                        extra_column_idxs.at(i) == vector_vid_col_idx ||
-                        extra_column_idxs.at(i) == vector_col_idx) {
-                      ret = OB_ERR_UNEXPECTED;
-                      LOG_WARN("unexpected extra column idx", K(i), K(extra_column_idxs.at(i)),
-                        K(vector_key_col_idx), K(vector_data_col_idx), K(vector_vid_col_idx), K(vector_col_idx));
-                    } else {
-                      datum_row.storage_datums_[extra_column_idxs.at(i)].set_null();
-                    }
-                  }
-                }
-                if (OB_FAIL(ret)) {
-                } else if (OB_FAIL(row_iter.add_row(datum_row))) {
-                }
-                datum_row.reuse();
+          ObOStreamBuf::CbParam param;
+          ObArenaAllocator chunk_allocator(ObMemAttr("VecTxLob"));
+          int64_t part = 0;
+          int64_t buffered = 0;
+          const auto type = adaptor.get_snap_index_type();
+          const char *algorithm = nullptr;
+          switch (type) {
+            case VIAT_HNSW: algorithm = "hnsw"; break;
+            case VIAT_HGRAPH: algorithm = "hgraph"; break;
+            case VIAT_HNSW_SQ: algorithm = "hnsw_sq"; break;
+            case VIAT_HNSW_BQ: algorithm = "hnsw_bq"; break;
+            case VIAT_IPIVF: algorithm = "ipivf"; break;
+            default: break;
+          }
+          auto flush = [&]() {
+            const int status = write_vector_tablet_rows(local_tx, data_plane::LocalWriteMode::INSERT,
+                adaptor.get_snap_tablet_id(), *snapshot_table_schema, dml_column_ids,
+                snapshot, timeout_us, row_iter);
+            buffered = 0;
+            row_iter.reset();
+            return status == OB_SUCCESS ? row_iter.init() : status;
+          };
+          ObOStreamBuf::Callback cb = [&](const char *data, int64_t length, ObOStreamBuf::CbParam &) {
+            int ret = OB_SUCCESS;
+            char key[OB_VEC_IDX_SNAPSHOT_KEY_LENGTH];
+            int64_t key_length = 0;
+            ObString bytes(length, data);
+            ObString lob;
+            blocksstable::ObDatumRow row;
+            chunk_allocator.reuse();
+            if (OB_FAIL(databuff_printf(key, sizeof(key), key_length, "%" PRIu64 "_%" PRIu64 "_%s_data_part%020" PRId64,
+                                        adaptor.get_snap_tablet_id().id(),
+                                        snapshot.version().get_val_for_inner_table_field(), algorithm, part++))) {
+            } else if (OB_FAIL(ObLobManager::fill_lob_header(chunk_allocator, bytes, lob))) {
+            } else if (OB_FAIL(row.init(chunk_allocator, dml_column_ids.count()))) {
+            } else {
+              for (int64_t i = 0; i < dml_column_ids.count(); ++i) {
+                row.storage_datums_[i].set_null();
               }
-              CHECK_TASK_CANCELLED_IN_PROCESS(ret, loop_cnt, ctx_);
-            } // end for
+              row.storage_datums_[vector_key_col_idx].set_string(key, key_length);
+              row.storage_datums_[vector_data_col_idx].set_string(lob);
+              row.storage_datums_[vector_data_col_idx].set_has_lob_header();
+              if (OB_FAIL(row_iter.add_row(row))) {
+              } else if (++buffered == 32) {
+                ret = flush();
+              }
+            }
+            CHECK_TASK_CANCELLED_IN_PROCESS(ret, loop_cnt, ctx_);
+            return ret;
+          };
+          const int64_t capacity = MIN(MAX(lob_inrow_threshold, OB_DEFAULT_LOB_INROW_THRESHOLD),
+                                       OB_MAX_LOB_INROW_THRESHOLD_FOR_VEC_ASYNC_INDEX) - sizeof(ObLobCommon);
+          if (algorithm == nullptr) {
+            ret = OB_ERR_UNEXPECTED;
+          } else if (OB_FAIL(adaptor.serialize(&allocator_, param, cb, capacity))) {
+          } else if (buffered != 0) {
+            ret = flush();
           }
         }
       }
     } // heap var.
   }
 
-  if (OB_FAIL(ret)) {
-  } else {
-    dml_param.sql_mode_ = SMO_DEFAULT;
-    dml_param.write_flag_.reset();
-    dml_param.write_flag_.set_is_insert_up();
-    dml_param.table_param_ = &table_dml_param;
-    dml_param.timeout_ = timeout_us;
-    dml_param.snapshot_.assign(snapshot);
-    dml_param.branch_id_ = 0;
-    dml_param.store_ctx_guard_ = &store_ctx_guard;
-    dml_param.schema_version_ = snapshot_table_schema->get_schema_version();
-    dml_param.dml_allocator_ = &allocator_;
-    if (OB_ISNULL(adaptor.get_snap_data_()) || !adaptor.get_snap_data_()->is_inited()) {  // adaptor created by vector index async task, there won't be access from other threads.
-      LOG_INFO("data table is empty, won't create snapshot index");
-    } else if (OB_FAIL(oas->get_write_store_ctx_guard(timeout_us, *tx_desc, snapshot, 0, dml_param.write_flag_, store_ctx_guard))) {
-    } else {
-      int64_t affected_rows = 0;
-      if (OB_FAIL(oas->insert_rows(adaptor.get_snap_tablet_id(), *tx_desc, dml_param, dml_column_ids, &row_iter, affected_rows))) {
-      }
-      store_ctx_guard.reset();
-    }
-  }
-  row_iter.reset();
-
-  //delete old data from snapshot index table.
-  dml_param.table_param_ = &table_delete_dml_param;
-  int64_t affected_rows = 0;
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(oas->get_write_store_ctx_guard(timeout_us, *tx_desc, snapshot, 0, dml_param.write_flag_, store_ctx_guard))){
-  } else if (OB_FAIL(oas->delete_rows(adaptor.get_snap_tablet_id(), *tx_desc, dml_param, dml_column_ids, &delete_row_iter, affected_rows))) {
+  if (OB_SUCC(ret)) {
+    ret = write_vector_tablet_rows(local_tx, data_plane::LocalWriteMode::DELETE,
+        adaptor.get_snap_tablet_id(), *snapshot_table_schema, dml_column_ids, snapshot,
+        timeout_us, delete_row_iter);
   }
   delete_row_iter.reset();
   if (OB_NOT_NULL(oas)) {
@@ -1424,16 +1458,13 @@ int ObVecIndexAsyncTask::refresh_snapshot_index_data(ObPluginVectorIndexAdaptor 
 
   // delete 3, 4 index table data.
   if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(delete_incr_table_data(adaptor, dml_param, tx_desc))) {
+  } else if (OB_FAIL(delete_incr_table_data(adaptor, snapshot, timeout_us, local_tx))) {
   }
   return ret;
 }
 
 int ObVecIndexAsyncTask::get_old_snapshot_data(
-    ObPluginVectorIndexAdaptor &adaptor,
-    transaction::ObTxDesc *tx_desc,
     const int64_t snapshot_column_count,
-    common::ObCollationType cs_type,
     int64_t vector_key_col_idx,
     int64_t vector_data_col_idx,
     int64_t vector_vid_col_idx,
@@ -1443,12 +1474,8 @@ int ObVecIndexAsyncTask::get_old_snapshot_data(
     storage::ObValueRowIterator &delete_row_iter)
 {
   int ret = OB_SUCCESS;
-  ObLobManager *lob_mngr = ::oceanbase::share::server_service<::oceanbase::storage::ObLobManager>();
   int64_t loop_cnt = 0;
-  const uint64_t timeout_us = ObTimeUtility::current_time() + ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
-  if (OB_ISNULL(lob_mngr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(table_scan_iter)) {
+  if (OB_ISNULL(table_scan_iter)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(delete_row_iter.init())) {
   }
@@ -1467,18 +1494,8 @@ int ObVecIndexAsyncTask::get_old_snapshot_data(
       } else {
         ObString data = datum_row->storage_datums_[1].get_string();
         ObLobLocatorV2 lob(data, data.length() > 0);
-        if (lob.has_inrow_data()) {
-          // delete inrow lob no need to use the lob manager
-        } else {
-          // 4.0 text tc compatiable
-          ObLobAccessParam lob_param;
-          lob_param.tx_desc_ = tx_desc;
-          lob_param.tablet_id_ = adaptor.get_data_tablet_id(); // data tablet id
-          if (!lob.is_valid()) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (OB_FAIL(lob_mngr->build_lob_param(lob_param, allocator_, cs_type, 0, UINT64_MAX, timeout_us, lob))) {
-          } else if (OB_FAIL(lob_mngr->erase(lob_param))) {
-          }
+        if (!lob.has_inrow_data()) {
+          ret = OB_INVALID_DATA;
         }
         if (OB_SUCC(ret)) {
           d_row.storage_datums_[vector_key_col_idx].set_string(datum_row->storage_datums_[0].get_string());
@@ -1516,23 +1533,20 @@ int ObVecIndexAsyncTask::get_old_snapshot_data(
 }
 
 int ObVecIndexAsyncTask::delete_tablet_data(
-    ObPluginVectorIndexAdaptor &adaptor,
-    ObTabletID& tablet_id,
-    ObDMLBaseParam &dml_param,
-    transaction::ObTxDesc *tx_desc,
+    const ObTabletID &tablet_id,
+    const transaction::ObTxReadSnapshot &snapshot,
+    const int64_t timeout_us,
     ObTableScanIterator *table_scan_iter,
     ObSEArray<uint64_t, 4> &dml_column_ids,
+    const ObTableSchema &table_schema,
+    data_plane::ILocalStatementWriter &local_tx,
     bool check_null_chunk)
 {
   int ret = OB_SUCCESS;
   int64_t loop_cnt = 0;
   bool delete_unfinish = true;
-  int64_t delta_table_affected_rows = 0;
   storage::ObValueRowIterator row_iter;
-  ObAccessService *oas = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
-  if (OB_ISNULL(tx_desc) || OB_ISNULL(oas)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_ISNULL(table_scan_iter)) {
+  if (OB_ISNULL(table_scan_iter)) {
     ret = OB_ERR_UNEXPECTED;
   }
   while (OB_SUCC(ret) && delete_unfinish) {
@@ -1565,11 +1579,10 @@ int ObVecIndexAsyncTask::delete_tablet_data(
     if (OB_FAIL(ret)) {
     } else if (cur_row_count == 0) {
       delete_unfinish = false;
-    } else if (OB_FAIL(oas->delete_rows(tablet_id, *tx_desc, dml_param, dml_column_ids, &row_iter, delta_table_affected_rows))) {
-    } else if (delta_table_affected_rows != cur_row_count) {
-      LOG_WARN("delete rows count unexpected", K(cur_row_count), K(delta_table_affected_rows));
+    } else {
+      ret = write_vector_tablet_rows(local_tx, data_plane::LocalWriteMode::DELETE,
+          tablet_id, table_schema, dml_column_ids, snapshot, timeout_us, row_iter);
     }
-    delta_table_affected_rows = 0;
     row_iter.reset();
   }
   if (ret == OB_ITER_END) {
@@ -1578,7 +1591,9 @@ int ObVecIndexAsyncTask::delete_tablet_data(
   return ret;
 }
 
-int ObVecIndexAsyncTask::delete_incr_table_data(ObPluginVectorIndexAdaptor &adaptor, ObDMLBaseParam &dml_param, transaction::ObTxDesc *tx_desc)
+int ObVecIndexAsyncTask::delete_incr_table_data(
+    ObPluginVectorIndexAdaptor &adaptor, const transaction::ObTxReadSnapshot &snapshot,
+    const int64_t timeout_us, data_plane::ILocalStatementWriter &local_tx)
 {
   int ret = OB_SUCCESS;
   // You can consider using inner SQL to delete data.
@@ -1588,22 +1603,15 @@ int ObVecIndexAsyncTask::delete_incr_table_data(ObPluginVectorIndexAdaptor &adap
   schema::ObTableParam index_table_param(allocator_);
   common::ObNewRowIterator *delta_table_iter = nullptr;
   common::ObNewRowIterator *index_table_iter = nullptr;
-  storage::ObValueRowIterator delta_row_iter;
-  storage::ObValueRowIterator index_row_iter;
   ObSEArray<uint64_t, 4> delta_dml_column_ids;
   ObSEArray<uint64_t, 4> index_dml_column_ids;
   ObAccessService *oas = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
-  int64_t loop_cnt = 0;
   const ObTableSchema *delta_table_schema;
   const ObTableSchema *index_table_schema;
-  share::schema::ObTableDMLParam table_dml_param(allocator_);
-  share::schema::ObTableDMLParam bitmap_table_dml_param(allocator_);
   ObSchemaGetterGuard schema_guard;
-  int64_t delta_table_affected_rows = 0;
-  int64_t index_table_affected_rows = 0;
   SMART_VARS_2((storage::ObTableScanParam, delta_scan_param),
                (storage::ObTableScanParam, index_scan_param)) {
-    if (OB_ISNULL(tx_desc) || OB_ISNULL(oas)) {
+    if (OB_ISNULL(oas)) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(schema_guard))) {
     } else if (OB_FAIL(schema_guard.get_table_schema( adaptor.get_inc_table_id(), delta_table_schema))) {
@@ -1621,7 +1629,7 @@ int ObVecIndexAsyncTask::delete_incr_table_data(ObPluginVectorIndexAdaptor &adap
                                   delta_table_param,
                                   delta_table_iter,
                                   &delta_dml_column_ids,
-                                  true))) {
+                                  true, false, nullptr, &snapshot))) {
     } else if (OB_FAIL(ObPluginVectorIndexUtils::read_local_tablet(&adaptor,
                                         ctx_->task_status_.target_scn_,
                                         INDEX_TYPE_VEC_INDEX_ID_LOCAL,
@@ -1631,20 +1639,18 @@ int ObVecIndexAsyncTask::delete_incr_table_data(ObPluginVectorIndexAdaptor &adap
                                         index_table_param,
                                         index_table_iter,
                                         &index_dml_column_ids,
-                                        true))) {
+                                        true, false, nullptr, &snapshot))) {
     } else {
       ObTableScanIterator *delta_scan_iter = static_cast<ObTableScanIterator *>(delta_table_iter);
       ObTableScanIterator *index_scan_iter = static_cast<ObTableScanIterator *>(index_table_iter);
       if (OB_ISNULL(delta_scan_iter) || OB_ISNULL(index_scan_iter)) {
         ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(table_dml_param.convert(delta_table_schema, delta_table_schema->get_schema_version(), delta_dml_column_ids))) {
-      } else if (FALSE_IT(dml_param.schema_version_ = delta_table_schema->get_schema_version())) {
-      } else if (FALSE_IT(dml_param.table_param_ = &table_dml_param)) {
-      } else if (OB_FAIL(delete_tablet_data(adaptor, adaptor.get_inc_tablet_id(), dml_param, tx_desc, delta_scan_iter, delta_dml_column_ids, adaptor.is_hybrid_index()))) {
-      } else if (OB_FAIL(bitmap_table_dml_param.convert(index_table_schema, index_table_schema->get_schema_version(), index_dml_column_ids))) {
-      } else if (FALSE_IT(dml_param.schema_version_ = index_table_schema->get_schema_version())) {
-      } else if (FALSE_IT(dml_param.table_param_ = &bitmap_table_dml_param)) {
-      } else if (OB_FAIL(delete_tablet_data(adaptor, adaptor.get_vbitmap_tablet_id(), dml_param, tx_desc, index_scan_iter, index_dml_column_ids ))) {
+      } else if (OB_FAIL(delete_tablet_data(adaptor.get_inc_tablet_id(), snapshot, timeout_us,
+                                           delta_scan_iter, delta_dml_column_ids,
+                                           *delta_table_schema, local_tx, adaptor.is_hybrid_index()))) {
+      } else if (OB_FAIL(delete_tablet_data(adaptor.get_vbitmap_tablet_id(), snapshot, timeout_us,
+                                           index_scan_iter, index_dml_column_ids,
+                                           *index_table_schema, local_tx))) {
       }
     }
   }

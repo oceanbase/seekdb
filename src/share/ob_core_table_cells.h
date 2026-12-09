@@ -38,9 +38,9 @@ class ObTableSchema;
 
 namespace oceanbase::table_access { class EngineStatement; }
 
-namespace oceanbase::transaction
+namespace oceanbase::data_plane
 {
-class ObTxDesc;
+class ILocalTransaction;
 }
 
 namespace oceanbase::share
@@ -132,14 +132,14 @@ int write_core_table_cells(const char *table, int64_t row_id, const common::ObAr
 
 // The callback borrows the active transaction for its duration.
 // Borrow one statement without completing the caller's surrounding transaction.
-int with_catalog_statement(transaction::ObTxDesc &tx, int64_t deadline,
+int with_catalog_statement(data_plane::ILocalTransaction &tx, int64_t deadline,
     const std::function<int(table_access::EngineStatement &)> &work);
-int with_catalog_write_transaction(const std::function<int(transaction::ObTxDesc &, int64_t)> &write);
+int with_catalog_write_transaction(const std::function<int(data_plane::ILocalTransaction &, int64_t)> &write);
 
 int parse_snapshot_gc_scn(const common::ObString &value, SCN &scn);
 
 // Publish the normal version without an independent commit.
-int publish_runtime_schema_version(transaction::ObTxDesc &tx, int64_t deadline, int64_t version);
+int publish_runtime_schema_version(data_plane::ILocalTransaction &tx, int64_t deadline, int64_t version);
 
 // Read one logical global row, with all requested versions from one snapshot.
 int read_global_schema_versions(common::ObArrayWrap<CoreTableCell> &cells);

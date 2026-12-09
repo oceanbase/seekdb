@@ -1101,10 +1101,9 @@ int ObSPIService::recreate_implicit_savapoint_if_need(sql::ObExecContext &ctx, i
     ObSQLSessionInfo *session_info = ctx.get_my_session();
     if (!session_info->is_in_transaction()) { // Transaction has ended, clear implicit savepoint marker
       OX (session_info->clear_pl_implicit_savepoint());
-    } else if (!data_plane::tx_desc_contains_savepoint(
-                   session_info->get_tx_desc(), PL_IMPLICIT_SAVEPOINT)) {
-      // PL internal rollback to savepoint statement rolled back to the outer checkpoint, overwriting PL's implicit checkpoint, at this point a new checkpoint needs to be rebuilt
-      OZ (ObSqlTransControl::create_savepoint(ctx, PL_IMPLICIT_SAVEPOINT));
+    } else {
+      OZ (ObSqlTransControl::create_savepoint(ctx, PL_IMPLICIT_SAVEPOINT,
+                                            false /* user_create */, false /* replace */));
     }
   }
   result = OB_SUCCESS == result ? ret : result;
@@ -2755,10 +2754,6 @@ int ObSPIService::spi_check_timeout(sql::ObExecContext &exec_ctx)
   if (OB_SUCC(ret)) {
     ObSQLSessionInfo *session_info = exec_ctx.get_my_session();
     if (OB_FAIL(session_info->check_session_status())) {
-    } else if (session_info->is_in_transaction()
-               && !data_plane::tx_desc_is_ended(session_info->get_tx_desc())
-               && data_plane::tx_desc_is_timed_out(session_info->get_tx_desc())) {
-      ret = OB_TRANS_TIMEOUT;
     } else if (THIS_WORKER.is_timeout()) {
       ret = OB_TIMEOUT;
     }
@@ -4800,33 +4795,16 @@ int ObSPIService::collect_bound_sql_dependencies(
 
 int ObSPIService::setup_cursor_snapshot_verify_(ObPLCursorInfo *cursor, ObSPIResultSet *spi_result)
 {
-  int ret = OB_SUCCESS;
   ObExecContext &exec_ctx = spi_result->get_result_set()->get_exec_context();
-  transaction::ObTxReadSnapshot &snapshot = exec_ctx.get_das_ctx().get_snapshot();
-  transaction::ObTxDesc *tx = exec_ctx.get_my_session()->get_tx_desc();
-  bool need_register_snapshot = false;
-  if (!snapshot.is_valid()) {
-    need_register_snapshot = false;
-  } else if (cursor->is_for_update()) {
-    if (!tx || !data_plane::tx_desc_id(tx).is_valid() || !snapshot.tx_id().is_valid()) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("for update cursor opened but not trans id invalid", K(ret),
-                "tx", data_plane::ObTxDescLogView(tx), K(snapshot));
-    }
-    need_register_snapshot = true;
-  } else if (cursor->is_streaming() && tx
-      && data_plane::tx_desc_is_in_tx(tx)) {
-    need_register_snapshot = true;
+  const auto &das_ctx = exec_ctx.get_das_ctx();
+  const auto &snapshot = das_ctx.get_snapshot();
+  if (cursor->is_for_update() && snapshot.is_valid()
+      && (snapshot.local_read_view() == nullptr || das_ctx.get_local_transaction() == nullptr)) {
+    return OB_STATE_NOT_MATCH;
   }
-  if (OB_FAIL(ret)) {
-  } else if (need_register_snapshot) {
-    OZ (cursor->set_and_register_snapshot(snapshot));
-  } else {
-    cursor->set_snapshot(snapshot);
-  }
-  LOG_TRACE("cursor setup snapshot", K(cursor->is_for_update()), K(cursor->is_streaming()),
-            K(snapshot), KPC(cursor), K(need_register_snapshot));
-  return ret;
+  // The Rust view retains its snapshot for a streaming cursor. A materialized
+  // cursor can still fetch its captured rows after a savepoint rollback.
+  return cursor->set_snapshot(snapshot);
 }
 
 ObPLSubPLSqlTimeGuard::ObPLSubPLSqlTimeGuard(pl::ObPLExecCtx *ctx) : 

@@ -1,0 +1,37 @@
+CREATE TABLE tx_serial_first (id INT PRIMARY KEY, v INT);
+INSERT INTO tx_serial_first VALUES (1,10),(2,20);
+
+connect (observer,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,TEST,$OBMYSQL_PORT);
+connection observer;
+SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+START TRANSACTION;
+
+connection default;
+UPDATE tx_serial_first SET v=11 WHERE id=1;
+
+connection observer;
+SELECT v FROM tx_serial_first WHERE id=1;
+
+connection default;
+UPDATE tx_serial_first SET v=12 WHERE id=1;
+
+connection observer;
+--error 6235
+UPDATE tx_serial_first SET v=13 WHERE id=1;
+SELECT v FROM tx_serial_first WHERE id=1;
+UPDATE tx_serial_first SET v=21 WHERE id=2;
+COMMIT;
+
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+START TRANSACTION READ ONLY;
+
+connection default;
+UPDATE tx_serial_first SET v=22 WHERE id=2;
+
+connection observer;
+SELECT v FROM tx_serial_first WHERE id=2;
+COMMIT;
+disconnect observer;
+
+connection default;
+DROP TABLE tx_serial_first;

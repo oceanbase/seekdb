@@ -647,7 +647,7 @@ public:
     inc_recursion_depth_ = false;
     max_recursion_depth_ = 0;
     reset_autocommit_ = false;
-    has_stash_savepoint_ = false;
+    savepoint_scope_owner_ = 0;
     has_implicit_savepoint_ = false;
     is_top_stack_ = false;
     exception_handler_illegal_ = false;
@@ -779,7 +779,7 @@ private:
   runtime::Runtime *native_runtime_ = nullptr;
   bool inc_recursion_depth_;
   bool reset_autocommit_;
-  bool has_stash_savepoint_;
+  int64_t savepoint_scope_owner_;
   bool has_implicit_savepoint_;
   bool is_top_stack_;
   bool exception_handler_illegal_;

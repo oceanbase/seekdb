@@ -499,7 +499,8 @@ int ObDDLChecksumOperator::check_column_checksum(
     const bool is_unique_index_checking,
     const ObIArray<int64_t> &ignore_col_ids,
     bool &is_equal,
-    common::ObMySQLProxy &sql_proxy)
+    common::ObMySQLProxy &sql_proxy,
+    const bool require_row_count)
 {
   int ret = OB_SUCCESS;
   hash::ObHashMap<int64_t, int64_t> data_table_column_checksums;
@@ -515,10 +516,21 @@ int ObDDLChecksumOperator::check_column_checksum(
   } else if (OB_FAIL(get_table_column_checksum(execution_id, index_table_id,
     ddl_task_id, is_unique_index_checking, index_table_column_checksums, sql_proxy))) {
   } else {
+    if (require_row_count) {
+      int64_t data_rows = 0;
+      int64_t index_rows = 0;
+      if (OB_FAIL(data_table_column_checksums.get_refactored(ObDDLChecksumItem::ROW_COUNT_COLUMN_ID, data_rows))) {
+      } else if (OB_FAIL(index_table_column_checksums.get_refactored(ObDDLChecksumItem::ROW_COUNT_COLUMN_ID, index_rows))) {
+      } else if (data_rows != index_rows) {
+        ret = OB_CHECKSUM_ERROR;
+        LOG_WARN("index validation row count mismatch", K(ret), K(ddl_task_id),
+            K(data_table_id), K(index_table_id), K(data_rows), K(index_rows));
+      }
+    }
     for (hash::ObHashMap<int64_t, int64_t>::const_iterator iter = index_table_column_checksums.begin();
       OB_SUCC(ret) && iter != index_table_column_checksums.end(); ++iter) {
-      bool skip_check = has_exist_in_array(ignore_col_ids, iter->first);
-      if (skip_check) {
+      if (iter->first == ObDDLChecksumItem::ROW_COUNT_COLUMN_ID
+          || has_exist_in_array(ignore_col_ids, iter->first)) {
         continue;
       }
       int64_t data_table_column_checksum = 0;

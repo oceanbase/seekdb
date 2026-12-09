@@ -1,0 +1,36 @@
+CREATE TABLE tx_auto_increment (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  v INT NOT NULL,
+  UNIQUE KEY v_key (v)
+) AUTO_INCREMENT=7;
+
+INSERT INTO tx_auto_increment(v) VALUES (10),(20);
+SELECT LAST_INSERT_ID();
+INSERT INTO tx_auto_increment VALUES (50,30);
+
+START TRANSACTION;
+SAVEPOINT before_insert;
+INSERT INTO tx_auto_increment(v) VALUES (40);
+SELECT LAST_INSERT_ID();
+ROLLBACK TO SAVEPOINT before_insert;
+INSERT INTO tx_auto_increment(v) VALUES (60);
+SELECT LAST_INSERT_ID();
+COMMIT;
+
+SELECT id,v FROM tx_auto_increment ORDER BY id;
+connect (writer,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,TEST,$OBMYSQL_PORT);
+connection writer;
+START TRANSACTION;
+UPDATE tx_auto_increment SET v=31 WHERE id=50;
+
+connection default;
+ALTER TABLE tx_auto_increment SET auto_increment_cache_size = 32;
+SELECT v FROM tx_auto_increment WHERE id=50;
+
+connection writer;
+COMMIT;
+disconnect writer;
+
+connection default;
+SELECT v FROM tx_auto_increment WHERE id=50;
+DROP TABLE tx_auto_increment;

@@ -1671,7 +1671,8 @@ int ObDDLScheduler::create_build_index_task(
   int64_t task_id = 0;
 
   share::ObDDLTaskStatus task_status =
-    (index_schema->is_rowkey_doc_id() || index_schema->is_vec_rowkey_vid_type()) && !create_index_arg->is_offline_rebuild_ ?
+    snapshot_version > 0 && (index_schema->is_rowkey_doc_id() || index_schema->is_vec_rowkey_vid_type())
+        && !create_index_arg->is_offline_rebuild_ ?
     share::ObDDLTaskStatus::REDEFINITION : share::ObDDLTaskStatus::PREPARE;
 
   SMART_VAR(ObIndexBuildTask, index_task) {
@@ -3078,10 +3079,6 @@ int ObDDLScheduler::on_sstable_complement_job_reply(
           case ObDDLType::DDL_ADD_COLUMN_OFFLINE:
           case ObDDLType::DDL_COLUMN_REDEFINITION:
             if (OB_FAIL(static_cast<ObColumnRedefinitionTask *>(&task)->update_complete_sstable_job_status(tablet_id, snapshot_version, execution_id, ret_code, addition_info))) {
-            }
-            break;
-          case ObDDLType::DDL_DROP_VEC_INDEX:
-           if (OB_FAIL(static_cast<ObDropVecIndexTask *>(&task)->update_drop_lob_meta_row_job_status(tablet_id, snapshot_version, execution_id, ret_code, addition_info))) {
             }
             break;
           default:

@@ -22,7 +22,7 @@
 #include "sql/ob_sql_utils.h"
 #include "share/inner_table/ob_inner_table_schema_constants.h"
 #include "data_plane/ddl/ob_ddl_coordinator.h"
-#include "data_plane/transaction/ob_i_transaction_service.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "data_plane/vector/ob_i_vector_index_runtime.h"
 #include "data_plane/vector/ob_vector_index_schema.h"
 #include "query/engine/ob_exec_context_access.h"
@@ -77,20 +77,14 @@ int ObVectorIndexRefresher::refresh() {
   return ret;
 }
 
-int ObVectorIndexRefresher::get_current_scn(share::SCN &current_scn) {
+int ObVectorIndexRefresher::get_current_scn() {
   int ret = OB_SUCCESS;
-  const int64_t DEFAULT_TIMEOUT = config::internal_sql_execute_timeout();
-  data_plane::ObITransactionService *txs =
-      data_plane::query_transaction_service();
-  if (OB_ISNULL(txs)) {
-    ret = OB_ERR_SYS;
+  ObTimeoutCtx timeout;
+  if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout, config::internal_sql_execute_timeout()))) {
+  } else if (OB_FAIL(data_plane::open_local_read(nullptr, timeout.get_abs_timeout(),
+                                                 refresh_ctx_->snapshot_))) {
   } else {
-    ObTimeoutCtx timeout_ctx;
-    if (OB_FAIL(ObShareUtil::set_default_timeout_ctx(timeout_ctx,
-                                                     DEFAULT_TIMEOUT))) {
-    } else if (OB_FAIL(txs->get_read_snapshot_version(
-                   timeout_ctx.get_abs_timeout(), current_scn))) {
-    }
+    refresh_ctx_->scn_ = refresh_ctx_->snapshot_.version();
   }
   return ret;
 }
@@ -262,8 +256,7 @@ int ObVectorIndexRefresher::do_refresh() {
     ret = OB_ERR_SYS;
   } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(
                  schema_guard))) {
-  } else if (OB_FAIL(
-                 ObVectorIndexRefresher::get_current_scn(refresh_ctx_->scn_))) {
+  } else if (OB_FAIL(get_current_scn())) {
   } else {
     DEBUG_SYNC(BEFORE_DBMS_VECTOR_REFRESH);
   }
@@ -468,7 +461,7 @@ int ObVectorIndexRefresher::do_rebuild() {
   } else if (OB_ISNULL(GCTX.schema_service_)) {
     ret = OB_ERR_SYS;
   } else if (OB_FAIL(GCTX.schema_service_->get_runtime_schema_guard(schema_guard))) {
-  } else if (OB_FAIL(ObVectorIndexRefresher::get_current_scn(refresh_ctx_->scn_))) {
+  } else if (OB_FAIL(get_current_scn())) {
   }
   // 1. get base_table row count ( if need )
   // 2. get domain_table row count (if need )

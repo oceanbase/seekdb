@@ -43,10 +43,10 @@ int ObMdsTableMgr::init(ObLS *ls)
   if (IS_INIT) {
     ret = OB_INIT_TWICE;
     MDS_LOG(WARN, "init mds table mgr twice", KR(ret), KPC(this));
-  } else if (OB_ISNULL(ls) || OB_ISNULL(ls->get_tx_svr())) {
+  } else if (OB_ISNULL(ls)) {
     ret = OB_ERR_UNEXPECTED;
     MDS_LOG(ERROR, "invalid ls when init mds table mgr", KR(ret), KPC(ls), KPC(this));
-  } else if (OB_FAIL(ls->get_tx_svr()->register_common_checkpoint(checkpoint::MDS_TABLE_TYPE, this))) {
+  } else if (OB_FAIL(ls->get_checkpoint_units().register_common_checkpoint(checkpoint::MDS_TABLE_TYPE, this))) {
   } else if (OB_FAIL(mds_table_map_.init("MdsTableMgr"))) {
   } else {
     ls_ = ls;

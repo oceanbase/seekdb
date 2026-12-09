@@ -1,0 +1,32 @@
+CREATE TABLE tx_spatial (id INT PRIMARY KEY, p POINT NOT NULL SRID 0, SPATIAL INDEX location_idx(p));
+INSERT INTO tx_spatial VALUES (1, ST_GeomFromText('POINT(0 0)'));
+SET @origin = ST_GeomFromText('POINT(0 0)');
+SET @moved = ST_GeomFromText('POINT(1 1)');
+SET @origin = ST_GeomFromText('POINT(0 0)');
+SET @moved = ST_GeomFromText('POINT(1 1)');
+START TRANSACTION;
+UPDATE tx_spatial SET p = @moved WHERE id = 1;
+SELECT id FROM tx_spatial FORCE INDEX(location_idx) WHERE ST_Intersects(p, @origin);
+id
+SELECT id FROM tx_spatial FORCE INDEX(location_idx) WHERE ST_Intersects(p, @moved);
+id
+1
+SELECT id FROM tx_spatial FORCE INDEX(location_idx) WHERE ST_Intersects(p, @origin);
+id
+1
+SELECT id FROM tx_spatial FORCE INDEX(location_idx) WHERE ST_Intersects(p, @moved);
+id
+ROLLBACK;
+SELECT id FROM tx_spatial FORCE INDEX(location_idx) WHERE ST_Intersects(p, @origin);
+id
+1
+UPDATE tx_spatial SET p = @moved WHERE id = 1;
+SELECT id FROM tx_spatial FORCE INDEX(location_idx) WHERE ST_Intersects(p, @origin);
+id
+SELECT id FROM tx_spatial FORCE INDEX(location_idx) WHERE ST_Intersects(p, @moved);
+id
+1
+DELETE FROM tx_spatial WHERE id = 1;
+SELECT id FROM tx_spatial FORCE INDEX(location_idx) WHERE ST_Intersects(p, @moved);
+id
+DROP TABLE tx_spatial;

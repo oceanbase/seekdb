@@ -16,6 +16,8 @@
 
 #include "rust/config.h"
 #include "ob_multiple_get_merge.h"
+#include "data_plane/transaction/ob_tx_read_snapshot.h"
+#include "storage/tablet/ob_tablet.h"
 
 namespace oceanbase
 {
@@ -36,17 +38,33 @@ ObMultipleGetMerge::~ObMultipleGetMerge()
   reset();
 }
 
-int ObMultipleGetMerge::open(const common::ObIArray<ObDatumRowkey> &rowkeys)
+int ObMultipleGetMerge::open(const common::ObIArray<ObDatumRowkey> &rowkeys,
+                                const data_plane::ILocalReadView *view,
+                                const bool share_committed_resolution_with_forks)
 {
+  local_changes_.clear();
   int ret = OB_SUCCESS;
 
   if (OB_UNLIKELY(rowkeys.count() <= 0)) {
     ret = OB_INVALID_ARGUMENT;
     STORAGE_LOG(WARN, "Invalid argument to do multi get", K(ret), K(rowkeys));
-  } else if (OB_FAIL(ObMultipleMerge::open())) {
+  } else if (OB_FAIL(ObMultipleMerge::open(view))) {
   } else {
+    if (share_committed_resolution_with_forks && access_ctx_->pending_row_read_) {
+      const auto *forks = get_table_param_->tablet_iter_.get_fork_infos();
+      for (int64_t i = 0; OB_SUCC(ret) && forks != nullptr && i < forks->count(); ++i) {
+        ObTableAccessContext *fork_ctx = nullptr;
+        if (OB_FAIL(get_access_ctx(forks->at(i).get_fork_src_tablet_id(), fork_ctx))) {
+        } else {
+          // Each fork context still filters versions at its own older cutoff.
+          // Using the already admitted resolver avoids reentering LS replay.
+          fork_ctx->pending_row_read_ = access_ctx_->pending_row_read_;
+        }
+      }
+    }
     rowkeys_ = &rowkeys;
-    if (OB_FAIL(construct_iters())) {
+    if (OB_FAIL(ret)) {
+    } else if (OB_FAIL(construct_iters())) {
     } else {
       get_row_range_idx_ = 0;
     }
@@ -55,8 +73,14 @@ int ObMultipleGetMerge::open(const common::ObIArray<ObDatumRowkey> &rowkeys)
   return ret;
 }
 
+void ObMultipleGetMerge::set_local_point_changes(std::vector<data_plane::LocalPointChange> &&changes)
+{
+  local_changes_ = std::move(changes);
+}
+
 void ObMultipleGetMerge::reset()
 {
+  local_changes_ = std::vector<data_plane::LocalPointChange>{};
   ObMultipleMerge::reset();
   rowkeys_ = NULL;
   cow_rowkeys_.reset();
@@ -65,12 +89,14 @@ void ObMultipleGetMerge::reset()
 
 void ObMultipleGetMerge::reuse()
 {
+  local_changes_.clear();
   ObMultipleMerge::reuse();
   get_row_range_idx_ = 0;
 }
 
 void ObMultipleGetMerge::reclaim()
 {
+  local_changes_ = std::vector<data_plane::LocalPointChange>{};
   ObMultipleMerge::reclaim();
   rowkeys_ = NULL;
   cow_rowkeys_.reuse();
@@ -173,10 +199,14 @@ int ObMultipleGetMerge::inner_get_next_row(ObDatumRow &row)
   const ObDatumRow *tmp_row = NULL;
   bool final_result = false;
 
-  if (OB_UNLIKELY(0 == iters_.count())) {
+  if (OB_UNLIKELY(0 == iters_.count()) && local_changes_.empty()) {
     ret = OB_ITER_END;
   } else {
     while (OB_SUCC(ret)) {
+      if (!local_changes_.empty() && get_row_range_idx_ == rowkeys_->count()) {
+        ret = OB_ITER_END;
+        break;
+      }
       final_result = false;
       ObDatumRow &fuse_row = row;
       nop_pos_.reset();
@@ -205,6 +235,26 @@ int ObMultipleGetMerge::inner_get_next_row(ObDatumRow &row)
             if (OB_FAIL(ObRowFuse::fuse_row(*tmp_row, fuse_row, nop_pos_, final_result))) {
             } else {
             }
+          }
+        }
+      }
+      if (!local_changes_.empty() && (OB_ITER_END == ret || (OB_SUCC(ret) && reach_end))) {
+        // Each physical multi-get provides one row or placeholder per key.
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_SUCC(ret) && !local_changes_.empty()) {
+        const size_t index = range_idx_delta_ + get_row_range_idx_;
+        if (index >= local_changes_.size()) {
+          ret = OB_ERR_UNEXPECTED;
+        } else {
+          const auto &change = local_changes_[index];
+          bool use_local = false;
+          if (OB_FAIL(select_local_change(change.found, change.own_write, change.version,
+                                          &rowkeys_->at(get_row_range_idx_), use_local,
+                                          change.is_delta, change.base_version, change.base_sequence))) {
+          } else if (use_local) {
+            ret = apply_local_change(change.deleted, change.own_write, change.version,
+                {reinterpret_cast<const char *>(change.value.data()), change.value.size()}, false, fuse_row,
+                change.is_delta);
           }
         }
       }
@@ -240,6 +290,66 @@ int ObMultipleGetMerge::inner_get_next_row(ObDatumRow &row)
     }
   }
   return ret;
+}
+
+int PinnedSSTableReader::open(const ObTabletHandle &tablet,
+                             ObLS &ls,
+                             const uint64_t table_id,
+                             const ObITableReadInfo &projection,
+                             const ObIArray<ObDatumRowkey> &keys,
+                             const transaction::ObTxReadSnapshot &snapshot,
+                             const int64_t deadline_us)
+{
+  int ret = OB_SUCCESS;
+  const auto &version = snapshot.version();
+  const auto *object = tablet.get_obj();
+  if (merge_.is_inited()) {
+    ret = OB_INIT_TWICE;
+  } else if (object == nullptr || !snapshot.is_valid()
+      || !version.is_valid_and_not_min() || version.is_max() || snapshot.has_write_state()
+      || !projection.is_valid() || keys.empty() || deadline_us < 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(tables_.tablet_iter_.set_tablet_handle(tablet))) {
+  } else if (OB_FAIL(tables_.tablet_iter_.refresh_read_tables_from_tablet(
+                version.get_val_for_tx(), false /* allow_no_ready_read */, false /* major_sstable_only */))) {
+  } else {
+    const auto tablet_id = object->get_tablet_id();
+    tables_.pin_tables_ = true;
+    store_ctx_.ls_ = &ls;
+    store_ctx_.tablet_id_ = tablet_id;
+    ObQueryFlag flags;
+    flags.set_not_use_row_cache();
+    flags.set_not_use_fuse_row_cache();
+    const ObVersionRange versions(0, version.get_val_for_tx());
+    for (int64_t i = 0; OB_SUCC(ret) && i < projection.get_request_count(); ++i) {
+      ret = projector_.push_back(static_cast<int32_t>(i));
+    }
+    if (OB_FAIL(ret)) {
+    } else if (OB_FAIL(store_ctx_.init_committed_sstable_read(version, deadline_us))) {
+    } else if (OB_FAIL(access_ctx_.init(flags, store_ctx_, allocator_, allocator_, versions,
+                                       true /* keep disk LOB locators */))) {
+    } else if (OB_FAIL(access_param_.init_merge_param(table_id, tablet_id, projection))) {
+    } else {
+      access_param_.iter_param_.rowkey_read_info_ = &object->get_rowkey_read_info();
+      access_param_.iter_param_.out_cols_project_ = &projector_;
+      if (OB_FAIL(merge_.init(access_param_, access_ctx_, tables_))) {
+      } else if (merge_.has_pending_rows() && snapshot.local_read_view() == nullptr) {
+        ret = OB_INVALID_ARGUMENT;
+      } else {
+        merge_.disable_fill_default();
+        merge_.disable_fill_virtual_column();
+        merge_.disable_padding();
+        merge_.set_iter_del_row(true);
+        ret = merge_.open(keys, snapshot.local_read_view(), true /* committed resolution */);
+      }
+    }
+  }
+  return ret;
+}
+
+int PinnedSSTableReader::get_next_row(ObDatumRow *&row)
+{
+  return merge_.get_next_row(row);
 }
 
 }

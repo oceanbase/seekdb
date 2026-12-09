@@ -21,13 +21,11 @@
 
 #include "lib/time/ob_clock_generator.h"
 #include "storage/allocator/ob_memstore_allocator.h"
-#include "storage/allocator/ob_tx_data_allocator.h"
 #include "storage/allocator/ob_mds_allocator.h"
 #include "lib/container/ob_tuple.h"  // ObTuple, previously hidden behind the trans_define include chain, make the dependency explicit
 #include "lib/time/ob_clock_generator.h"
 #include "lib/container/ob_tuple.h"
 #include "storage/allocator/ob_memstore_allocator.h"
-#include "storage/allocator/ob_tx_data_allocator.h"
 #include "storage/allocator/ob_mds_allocator.h"
 
 

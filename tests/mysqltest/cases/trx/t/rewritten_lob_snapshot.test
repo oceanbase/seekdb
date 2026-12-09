@@ -1,0 +1,12 @@
+CREATE TABLE tx_lob_rewrite(id INT PRIMARY KEY, a LONGBLOB, b LONGTEXT);
+INSERT INTO tx_lob_rewrite VALUES (1,REPEAT('a',20000),REPEAT('b',40000)),(2,'','');
+ALTER TABLE tx_lob_rewrite MODIFY b MEDIUMTEXT;
+SELECT id,LENGTH(a) AS a_len,LENGTH(b) AS b_len,CRC32(a) AS a_crc,CRC32(b) AS b_crc
+  FROM tx_lob_rewrite ORDER BY id;
+
+START TRANSACTION;
+UPDATE tx_lob_rewrite SET b=CONCAT(b,'c') WHERE id=1;
+SELECT LENGTH(b) AS b_len FROM tx_lob_rewrite WHERE id=1;
+ROLLBACK;
+SELECT LENGTH(b) AS b_len FROM tx_lob_rewrite WHERE id=1;
+DROP TABLE tx_lob_rewrite;

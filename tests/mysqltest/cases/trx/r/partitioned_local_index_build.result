@@ -1,0 +1,38 @@
+CREATE TABLE tx_local_build (id INT NOT NULL, p INT NOT NULL, v INT NOT NULL, PRIMARY KEY(id,p)) PARTITION BY HASH(p) PARTITIONS 4;
+INSERT INTO tx_local_build VALUES (1,0,10),(2,0,10),(3,1,10);
+CREATE INDEX local_v ON tx_local_build(v) LOCAL;
+SELECT id,p,v FROM tx_local_build FORCE INDEX(local_v) WHERE v=10 ORDER BY id;
+id	p	v
+1	0	10
+2	0	10
+3	1	10
+SELECT id,p,v FROM tx_local_build FORCE INDEX(PRIMARY) ORDER BY id;
+id	p	v
+1	0	10
+2	0	10
+3	1	10
+UPDATE tx_local_build SET v=21 WHERE id=2 AND p=0;
+ALTER TABLE tx_local_build ADD UNIQUE INDEX local_unique(v,p) LOCAL;
+SELECT id,p,v FROM tx_local_build FORCE INDEX(local_unique) ORDER BY id;
+id	p	v
+1	0	10
+2	0	21
+3	1	10
+BEGIN;
+SAVEPOINT old_values;
+UPDATE tx_local_build SET v=32 WHERE id=2 AND p=0;
+DELETE FROM tx_local_build WHERE id=3 AND p=1;
+SELECT id,p,v FROM tx_local_build FORCE INDEX(local_unique) ORDER BY id;
+id	p	v
+1	0	10
+2	0	32
+ROLLBACK TO SAVEPOINT old_values;
+INSERT INTO tx_local_build VALUES (4,2,10);
+COMMIT;
+SELECT id,p,v FROM tx_local_build FORCE INDEX(local_unique) ORDER BY id;
+id	p	v
+1	0	10
+2	0	21
+3	1	10
+4	2	10
+DROP TABLE tx_local_build;

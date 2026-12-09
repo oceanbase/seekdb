@@ -41,7 +41,6 @@ namespace sqlclient
 namespace transaction
 {
 class ObTransID;
-class ObTxDesc;
 struct ObTxParam;
 
 namespace tablelock
@@ -83,8 +82,6 @@ public:
 private:
   int open_inner_conn_();
   int close_inner_conn_();
-  static void register_for_deadlock_(sql::ObSQLSessionInfo &session_info,
-                                     const transaction::ObTransID &parent_tx_id);
 private:
   friend class ObLockExecutor;
   bool reset_autocommit_;

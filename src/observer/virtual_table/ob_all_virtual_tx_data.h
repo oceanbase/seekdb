@@ -17,17 +17,15 @@
 #ifndef OB_ALL_VIRTUAL_TX_DATA_H_
 #define OB_ALL_VIRTUAL_TX_DATA_H_
 
-#include "data_plane/transaction/ob_virtual_tx_data.h"
+#include "share/transaction/ob_tx_id.h"
 #include "observer/virtual_table/ob_virtual_table_scanner_iterator.h"
 
 namespace oceanbase
 {
 
-namespace storage
+namespace transaction::transaction_rs
 {
-
-class ObTxDataGuard;
-
+struct TransactionResult;
 }
 
 namespace observer
@@ -63,14 +61,11 @@ public:
 private:
   int get_primary_key_();
   int handle_key_range_(ObNewRange &key_range);
-  int generate_virtual_tx_data_row_(data_plane::ObVirtualTxDataRow &tx_data_row);
-  int fill_in_row_(const data_plane::ObVirtualTxDataRow &row_data,
+  int fill_in_row_(const transaction::transaction_rs::TransactionResult &outcome,
                    common::ObNewRow *&row);
 
 private:
   transaction::ObTransID tx_id_;
-
-  data_plane::ObVirtualTxDataRow tx_data_row_;
 
 private:
   DISALLOW_COPY_AND_ASSIGN(ObAllVirtualTxData);

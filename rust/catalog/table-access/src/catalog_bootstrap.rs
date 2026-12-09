@@ -21,7 +21,7 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use crate::bridge::ffi::{
-    check_bootstrap_catalog_batch, prepare_next_transaction_id, write_core_history_cells,
+    check_bootstrap_catalog_batch, write_core_history_cells,
     BootstrapRowGroup, BootstrapVariableRow, BuiltinColumnDefaults, BuiltinDefinition,
     BuiltinObjectKind, BuiltinValue, CatalogBootstrap, CellKind, CoreHistoryCell, NullableBytes,
     RuntimeCatalogStorage, RuntimeVariableInputs,
@@ -70,7 +70,6 @@ fn initialize(
     }
 
     let variables = system_variables::initial_rows(variables)?;
-    wait_for_transaction_id(timeout_us)?;
     checked(storage.as_mut().create_core_tablets())?;
     checked(storage.as_mut().enter_catalog_bootstrap())?;
     crate::catalog::seed_bootstrap_global_catalog(initial_version)?;
@@ -377,7 +376,7 @@ pub(crate) fn seed_runtime_in(
 
     let administrator_revision = next_runtime_revision(storage)?;
     identity::seed_administrator(statement, administrator_revision)?;
-    checked(storage.seed_freeze())?;
+    checked(storage.seed_freeze(statement.engine.as_mut()))?;
     defaults::seed_spatial_reference(statement)?;
     crate::catalog::seed_initial_id_counters(statement)?;
     checked(storage.seed_merge())?;
@@ -391,27 +390,6 @@ fn next_runtime_revision(storage: &RuntimeCatalogStorage) -> Result<i64> {
     let mut revision = 0;
     checked(storage.next_revision(&mut revision))?;
     Ok(revision)
-}
-
-fn wait_for_transaction_id(timeout_us: i64) -> Result<()> {
-    const RETRY_INTERVAL: Duration = Duration::from_millis(1);
-    const TIMEOUT: i32 = -4012;
-    let timeout = u64::try_from(timeout_us)
-        .map(Duration::from_micros)
-        .map_err(|_| Error::InvalidArgument)?;
-    let started = Instant::now();
-    loop {
-        let mut ready = false;
-        checked(prepare_next_transaction_id(&mut ready))?;
-        if ready {
-            return Ok(());
-        }
-        let remaining = timeout.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            return Err(Error::Engine(TIMEOUT));
-        }
-        std::thread::sleep(remaining.min(RETRY_INTERVAL));
-    }
 }
 
 #[cfg(test)]

@@ -765,8 +765,7 @@ int ObVariableSetExecutor::process_session_autocommit_hook(ObExecContext &exec_c
   if (OB_ISNULL(my_session)) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    auto tx_desc = my_session->get_tx_desc();
-    bool in_trans = data_plane::tx_desc_in_tx_or_has_extra_state(tx_desc);
+    const bool in_trans = my_session->has_local_transaction();
     if (OB_FAIL(my_session->get_autocommit(orig_ac))) {
     } else if (OB_FAIL(val.get_int(autocommit))) {
     } else if (0 != autocommit && 1 != autocommit) {

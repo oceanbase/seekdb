@@ -22,7 +22,7 @@
 #include "rust/table_access.h"
 #include "storage/tablelock/ob_table_lock_live_detector.h"
 #include "storage/tablelock/ob_table_lock_service.h"
-#include "storage/tx/ob_trans_define_v4.h"
+#include "data_plane/transaction/ob_tx_control.h"
 
 namespace oceanbase
 {
@@ -755,37 +755,39 @@ int32_t EngineStatement::lock_runtime_ddl(int64_t timeout_us) noexcept
   using namespace transaction;
   using namespace transaction::tablelock;
 
-  auto *service = share::server_service<ObTableLockService>();
-  if (service == nullptr) {
-    return OB_NOT_INIT;
+  auto *writable = descriptor().writable();
+  if (writable == nullptr) {
+    return OB_NOT_SUPPORTED;
   }
   const int64_t remaining = deadline_micros() - ObTimeUtility::current_time();
   if (remaining <= 0) {
     return OB_TIMEOUT;
   }
-  ObTxDesc &tx = descriptor();
-  ObTxParam params;
-  params.timeout_us_ = remaining;
-  params.lock_timeout_us_ = tx.get_tx_lock_timeout();
-  params.access_mode_ = tx.get_tx_access_mode();
-  params.isolation_ = tx.get_isolation_level();
+  return writable->lock_schema(ObLockOBJType::OBJ_TYPE_RUNTIME, 1, true, MIN(timeout_us, remaining));
+}
 
-  ObLockID runtime;
-  int ret = runtime.set(ObLockOBJType::OBJ_TYPE_RUNTIME, 1);
-  if (ret != OB_SUCCESS) {
-    return ret;
+int32_t EngineStatement::lock_index_base(uint64_t table_id) noexcept
+{
+  using namespace common;
+  using namespace transaction::tablelock;
+  auto *writable = descriptor().writable();
+  if (writable == nullptr) {
+    return OB_NOT_SUPPORTED;
   }
+  const int64_t remaining = deadline_micros() - ObTimeUtility::current_time();
+  if (remaining <= 0) {
+    return OB_TIMEOUT;
+  }
+  ObLockID id;
   ObLockObjsRequest request;
-  ret = request.objs_.push_back(runtime);
-  if (ret != OB_SUCCESS) {
-    return ret;
-  }
-  request.lock_mode_ = EXCLUSIVE;
-  request.op_type_ = IN_TRANS_COMMON_LOCK;
-  request.timeout_us_ = timeout_us < remaining ? timeout_us : remaining;
-  ret = service->lock(tx, params, request);
-  if (ret == OB_SUCCESS) {
-    mark_storage_written();
+  int ret = id.set(ObLockOBJType::OBJ_TYPE_TABLE, table_id);
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(request.objs_.push_back(id))) {
+  } else {
+    request.lock_mode_ = EXCLUSIVE;
+    request.op_type_ = IN_TRANS_COMMON_LOCK;
+    request.timeout_us_ = remaining;
+    ret = writable->lock_objects(request.objs_, request, OB_INVALID_ID);
   }
   return ret;
 }
@@ -804,49 +806,34 @@ int32_t EngineStatement::unlock_catalog_object(const ObjectLockOwner &owner, con
   if (!lock_owner.is_valid()) {
     return OB_INVALID_ARGUMENT;
   }
-  auto *service = share::server_service<ObTableLockService>();
-  if (service == nullptr) {
-    return OB_NOT_INIT;
+  auto *writable = descriptor().writable();
+  if (writable == nullptr) {
+    return OB_NOT_SUPPORTED;
   }
-  ObTxDesc &tx = descriptor();
-  ObTxParam params;
-  params.timeout_us_ = deadline_micros() - ObTimeUtility::current_time();
-  if (params.timeout_us_ <= 0) {
+  if (deadline_micros() <= ObTimeUtility::current_time()) {
     return OB_TIMEOUT;
   }
-  params.lock_timeout_us_ = tx.get_tx_lock_timeout();
-  params.access_mode_ = tx.get_tx_access_mode();
-  params.isolation_ = tx.get_isolation_level();
-
-  const auto unlock = [&](ObUnLockRequest &request) {
-    request.owner_id_ = lock_owner;
-    request.lock_mode_ = static_cast<ObTableLockMode>(key.mode);
-    request.op_type_ = OUT_TRANS_UNLOCK;
-    const int ret = service->unlock(tx, params, request);
-    if (ret == OB_SUCCESS) {
-      mark_storage_written();
-    }
-    return ret;
-  };
-
+  ObLockOBJType kind;
   if (key.task == LOCK_TABLE) {
-    ObUnLockTableRequest request;
-    request.table_id_ = key.id;
-    return unlock(request);
-  }
-  if (key.task != LOCK_OBJECT
-      || (key.kind != static_cast<int64_t>(ObLockOBJType::OBJ_TYPE_DBMS_LOCK)
-          && !(key.kind == static_cast<int64_t>(ObLockOBJType::OBJ_TYPE_MYSQL_LOCK_FUNC)
-               && key.mode == EXCLUSIVE))) {
+    kind = ObLockOBJType::OBJ_TYPE_TABLE;
+  } else if (key.task == LOCK_OBJECT
+      && (key.kind == static_cast<int64_t>(ObLockOBJType::OBJ_TYPE_DBMS_LOCK)
+          || (key.kind == static_cast<int64_t>(ObLockOBJType::OBJ_TYPE_MYSQL_LOCK_FUNC)
+              && key.mode == EXCLUSIVE))) {
+    kind = static_cast<ObLockOBJType>(key.kind);
+  } else {
     return OB_INVALID_ARGUMENT;
   }
   ObLockID lock_id;
   ObUnLockObjsRequest request;
-  int ret = lock_id.set(static_cast<ObLockOBJType>(key.kind), key.id);
+  int ret = lock_id.set(kind, key.id);
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(request.objs_.push_back(lock_id))) {
   } else {
-    ret = unlock(request);
+    request.owner_id_ = lock_owner;
+    request.lock_mode_ = static_cast<ObTableLockMode>(key.mode);
+    request.op_type_ = OUT_TRANS_UNLOCK;
+    ret = writable->lock_objects(request.objs_, request, OB_INVALID_ID);
   }
   return ret;
 }

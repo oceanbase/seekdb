@@ -45,6 +45,18 @@ MODULES = {
         "headers": ["include/charset.h"],
     },
     "fulltext": {"package": "//rust/retrieval/fulltext", "bridge": "src/bridge.rs"},
+    "transaction": {
+        "package": "//rust/transaction/transaction",
+        "bridge": "src/bridge.rs",
+        "headers": ["include/commit_notification.h"],
+        "deps": [":wal_headers"],
+    },
+    "tablet-storage": {
+        "package": "//rust/storage/tablet-storage",
+        "bridge": "src/bridge.rs",
+        "headers": ["include/index_range_reader.h", "include/tablet_image_stream.h"],
+        "deps": [":transaction_headers"],
+    },
     "fulltext-ranking": {
         "package": "//rust/retrieval/fulltext",
         "bridge": "src/rank_bridge.rs",

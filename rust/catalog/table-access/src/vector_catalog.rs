@@ -323,11 +323,16 @@ pub(crate) fn refresh_consumer(
     if !asynchronous {
         *iter_ready = false;
         checked(storage.drain_idle(version))?;
-    } else if state.idle {
-        *iter_ready = false;
-        storage.activate(version);
-    } else if *iter_ready {
-        storage.publish_active(version);
+    } else {
+        checked(storage.as_mut().prepare_active(version)).inspect_err(|error| {
+            storage.as_mut().publish_error(error.code());
+        })?;
+        if state.idle {
+            *iter_ready = false;
+            storage.activate(version);
+        } else if *iter_ready {
+            storage.publish_active(version);
+        }
     }
     Ok(())
 }

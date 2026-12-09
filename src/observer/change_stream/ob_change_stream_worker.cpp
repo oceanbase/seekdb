@@ -178,7 +178,7 @@ int ObCSExecutor::process_sub_task(ObCSExecSubTask *sub_task)
 //   1. If epoch mismatch (global abort already signaled) → rollback → cleanup.
 //   2. Serial commit spin (with epoch check each iteration).
 //   3. If task_fail_ > 0 → rollback + inc_epoch → cleanup.
-//   4. Plugin commit → persist applied_scn → trans.end(true).
+//   4. Plugin commit → commit destination rows and cursor.
 //      On failure: rollback + inc_epoch → cleanup.
 //      On success: release_batch (pop ring + advance next_commit_sn) → cleanup.
 //   5. Cleanup: dec_active_batch_count, OB_DELETE(ctx) (dtor calls destroy_plugins).
@@ -229,7 +229,7 @@ void ObCSExecutor::do_finish_batch_(ObCSExecCtx *ctx, ObCSDispatcher &dispatcher
       LOG_WARN("batch processing failed, triggered global abort",
                K(ctx->batch_sn_), K(executor_id_), K(ctx->schema_version_));
     } else {
-      // ── Success path: plugin commit + persist applied scn + trans commit. ──
+      // The destination commits the index writes and applied SCN together.
       for (int64_t i = 0; OB_SUCC(ret) && i < ctx->plugin_cnt_; ++i) {
         ObCSPlugin *plugin = ctx->plugins_[i];
         if (OB_NOT_NULL(plugin) && OB_FAIL(plugin->commit())) {
@@ -250,16 +250,6 @@ void ObCSExecutor::do_finish_batch_(ObCSExecCtx *ctx, ObCSDispatcher &dispatcher
         LOG_ERROR("trans commit failed, triggered global abort",
                  KR(ret), K(ctx->batch_sn_));
         dispatcher.inc_epoch();
-      } else {
-        ObChangeStreamMgr *mgr = share::server_service<ObChangeStreamMgr>();
-        if (OB_NOT_NULL(mgr)) {
-          (void)mgr->update_refresh_scn(ctx->max_commit_scn_);
-        }
-        if (OB_FAIL(dispatcher.update_applied_scn(ctx->max_commit_scn_))) {
-          LOG_WARN("update applied_scn after batch commit failed",
-                   KR(ret), K(ctx->batch_sn_), K(ctx->max_commit_scn_));
-          ret = OB_SUCCESS;
-        }
       }
 
       if (OB_SUCC(ret)) {
@@ -271,6 +261,7 @@ void ObCSExecutor::do_finish_batch_(ObCSExecCtx *ctx, ObCSDispatcher &dispatcher
           first_tx_commit = ctx->tx_list_.at(0)->commit_version_/1000;
           last_tx_in_dispatch = ctx->tx_list_.at(ctx->tx_list_.count() -1)->in_dispatch_time_;
         }
+        (void)dispatcher.update_applied_scn(ctx->max_commit_scn_);
         dispatcher.release_batch(ctx);
         FLOG_INFO("CSWorker: batch finish",
                  K(ctx->batch_sn_), K(ctx->row_count_), K(ctx->process_cnt_), K(ctx->tx_list_.count()),

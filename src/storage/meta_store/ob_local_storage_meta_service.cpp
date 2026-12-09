@@ -60,7 +60,7 @@ int ObLocalStorageMetaService::read_from_disk(
     int64_t &buf_len)
 {
   if (addr.is_local()) {
-    return STORAGE_META_SERVICE.read_empty_shell(addr, allocator, buf, buf_len);
+    return STORAGE_META_SERVICE.read_local_tablet(addr, allocator, buf, buf_len);
   }
   int ret = OB_SUCCESS;
   ObObjectReadHandle read_handle;

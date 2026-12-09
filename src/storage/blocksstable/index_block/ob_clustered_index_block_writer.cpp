@@ -483,9 +483,7 @@ int ObClusteredIndexBlockWriter::make_clustered_index_micro_block_with_reuse(
     ObIndexBlockRowDesc clustered_row_desc;
     clustered_row_desc.set_merge_type(data_store_desc_->get_merge_type());
     if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(index_block_row_scanner.get_next(index_info,
-                                                        false /* is_multi_check */,
-                                                        false /* is_sorted_multi_get */))) {
+    } else if (OB_FAIL(index_block_row_scanner.get_next(index_info))) {
       if (OB_ITER_END == ret) {
         ret = OB_SUCCESS;
         break;

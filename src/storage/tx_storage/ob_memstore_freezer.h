@@ -32,7 +32,6 @@ namespace oceanbase
 namespace storage
 {
 class ObMemstoreFreezer;
-class ObTxDataFreezeGuard;
 
 class ObMemstoreFreezerStat
 {
@@ -103,7 +102,6 @@ public:
 // this is used for global freeze, all the freeze task should call the function of this unit.
 class ObMemstoreFreezer
 {
-friend ObTxDataFreezeGuard;
 struct PeriodicalUpdateValueCache {
   PeriodicalUpdateValueCache() : value_(false), update_ts_(0) {}
   void reset()
@@ -268,7 +266,6 @@ private:
                            const int64_t try_frozen_version);
   int retry_failed_major_freeze_(bool &triggered);
   int get_global_frozen_scn_(int64_t &frozen_version);
-  int post_tx_data_freeze_request_();
   int post_mds_table_freeze_request_();
   int get_memory_usage_(ObMemstoreFreezeCtx &ctx);
   int get_memory_stat_(ObMemstoreStatistic &stat);
@@ -280,18 +277,7 @@ private:
   int do_major_freeze_(const int64_t try_frozen_scn);
   void log_frozen_memstore_info_if_need_(const ObMemstoreFreezeCtx &ctx);
   int check_and_freeze_normal_data_(ObMemstoreFreezeCtx &ctx);
-  int check_and_freeze_tx_data_();
   int check_and_freeze_mds_table_();
-
-  int get_tx_data_info_for_freeze_(int64_t &tx_data_frozen_mem_used,
-                                   int64_t &tx_data_active_mem_used,
-                                   bool &need_re_freeze,
-                                   bool for_statistic_print = false);
-
-  int get_ls_tx_data_memory_info_(ObLS *ls,
-                                  int64_t &ls_tx_data_frozen_mem_used,
-                                  int64_t &ls_tx_data_active_mem_used,
-                                  bool for_statistic_print = false);
 
 private:
   class TimerTask : public common::ObTimerTask
@@ -305,7 +291,6 @@ private:
   };
 private:
   bool is_inited_;
-  bool is_freezing_tx_data_;
   ObMemstoreInfo memstore_info_;                  // store the mem limit, memstore limit and etc.
 ObAddr self_;
   ObRetryMajorInfo retry_major_info_;
@@ -319,44 +304,6 @@ ObAddr self_;
   ObMemstoreFreezerStatHistory freezer_history_;
   PeriodicalUpdateValueCache throttle_is_skipping_cache_;
   PeriodicalUpdateValueCache memstore_remain_memory_is_exhausting_cache_;
-};
-
-class ObTxDataFreezeGuard
-{
-public:
-  ObTxDataFreezeGuard() : can_freeze_(false), memstore_freezer_(nullptr) {}
-  ~ObTxDataFreezeGuard() { reset(); }
-
-  int init(ObMemstoreFreezer *memstore_freezer)
-  {
-    int ret = OB_SUCCESS;
-    reset();
-    if (OB_ISNULL(memstore_freezer)) {
-      ret = OB_INVALID_ARGUMENT;
-      STORAGE_LOG(WARN, "invalid tx data table", KR(ret));
-    } else {
-      can_freeze_ = (false == ATOMIC_CAS(&(memstore_freezer->is_freezing_tx_data_), false, true));
-      if (can_freeze_) {
-        memstore_freezer_ = memstore_freezer;
-      }
-    }
-    return ret;
-  }
-
-  void reset()
-  {
-    can_freeze_ = false;
-    if (OB_NOT_NULL(memstore_freezer_)) {
-      ATOMIC_STORE(&(memstore_freezer_->is_freezing_tx_data_), false);
-      memstore_freezer_ = nullptr;
-    }
-  }
-
-  bool can_freeze() { return can_freeze_; }
-
-private:
-  bool can_freeze_;
-  ObMemstoreFreezer *memstore_freezer_;
 };
 
 }  // namespace storage

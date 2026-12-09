@@ -147,11 +147,6 @@ private:
     const int64_t timeout_us,
     const bool is_lock,
     ObMySQLTransaction &trans);
-  static int get_unlock_alone_tablet_request_arg(const transaction::tablelock::ObTableLockMode lock_mode,
-    const transaction::tablelock::ObTableLockOwnerID lock_owner,
-    const int64_t timeout_us,
-    const ObIArray<ObTabletID> &tablet_ids,
-    transaction::tablelock::ObUnLockAloneTabletRequest &unlock_arg);
   static int lock_table_and_global_indexes_for_fork(
       share::schema::ObSchemaGetterGuard &schema_guard,
       const share::schema::ObTableSchema &table_schema,

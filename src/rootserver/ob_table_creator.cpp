@@ -18,8 +18,7 @@
 #include "rootserver/ob_table_creator.h"
 #include "rootserver/ob_tablet_catalog.h"
 #include "query/session/ob_inner_sql_connection_access.h"
-#include "storage/tx/ob_trans_service.h"
-#include "share/rc/ob_server_runtime.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "rust/table_access.h"
 
 namespace oceanbase
@@ -79,17 +78,17 @@ int ObTableCreator::execute()
   return ret;
 }
 
-int ObTableCreator::execute_system(transaction::ObTxDesc &tx)
+int ObTableCreator::execute_system(data_plane::ILocalTransaction &tx)
 {
   int ret = OB_SUCCESS;
-  auto *service = share::server_service<transaction::ObTransService>();
+  auto *writable = tx.writable();
   if (nullptr != trans_ || !tablet_infos_.empty()) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_ISNULL(service)) {
+  } else if (OB_ISNULL(writable)) {
     ret = OB_NOT_INIT;
   } else {
     ret = tablet_creator_.execute([&](transaction::ObTxDataSourceType type, const char *data, int64_t size) {
-      return service->register_mds_into_tx(tx, type, data, size);
+      return writable->stage_ddl_effect(type, data, size);
     });
   }
   return ret;
@@ -98,8 +97,8 @@ int ObTableCreator::execute_system(transaction::ObTxDesc &tx)
 int ObTableCreator::execute_native(table_access::EngineStatement &statement, int64_t schema_version)
 {
   int ret = OB_SUCCESS;
-  auto *service = share::server_service<transaction::ObTransService>();
-  if (trans_ != nullptr || service == nullptr) {
+  auto *writable = statement.descriptor().writable();
+  if (trans_ != nullptr || writable == nullptr) {
     return OB_INVALID_ARGUMENT;
   }
   common::ObSEArray<table_access::TabletMapping, 4> mappings;
@@ -108,15 +107,10 @@ int ObTableCreator::execute_native(table_access::EngineStatement &statement, int
     ret = mappings.push_back({item.get_tablet_id().id(), item.get_table_id()});
   }
   const rust::Slice<const table_access::TabletMapping> rows(mappings.get_data(), mappings.count());
-  statement.mark_storage_written();
   if (OB_FAIL(ret)) {
   } else if (!mappings.empty() && OB_FAIL(table_access::append_tablet_mapping_history(statement, schema_version, rows))) {
   } else if (OB_FAIL(tablet_creator_.execute([&](transaction::ObTxDataSourceType type, const char *data, int64_t size) {
-        transaction::ObRegisterMdsFlag flag;
-        // The same transaction can write index rows after creating the tablet.
-        // Replay must receive the tablet definition before any of those row records.
-        flag.need_flush_redo_instantly_ = type == transaction::ObTxDataSourceType::CREATE_TABLET_NEW_MDS;
-        return service->register_mds_into_tx(statement.descriptor(), type, data, size, flag);
+        return writable->stage_ddl_effect(type, data, size);
       }))) {
   } else if (!mappings.empty()) {
     ret = table_access::upsert_tablet_mappings(statement, rows);
@@ -152,26 +146,6 @@ int ObTableCreator::add_create_tablets_of_local_aux_tables_arg(
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(add_create_tablets_of_tables_arg_(
           schemas, data_table_schema, data_format_version, need_create_empty_majors))) {
-  }
-  return ret;
-}
-
-int ObTableCreator::add_create_bind_tablets_of_hidden_table_arg(
-                    const share::schema::ObTableSchema &orig_table_schema,
-                    const share::schema::ObTableSchema &hidden_table_schema,
-                    const uint64_t data_format_version)
-{
-  int ret = OB_SUCCESS;
-  ObSEArray<const ObTableSchema *, 1> schemas;
-  ObSEArray<bool, 1> need_create_empty_majors;
-  if (OB_UNLIKELY(!orig_table_schema.has_tablet()
-      || orig_table_schema.is_index_table()
-      || hidden_table_schema.is_index_table()
-      || !hidden_table_schema.is_user_hidden_table())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(schemas.push_back(&hidden_table_schema)) || OB_FAIL(need_create_empty_majors.push_back(false))) {
-  } else if (OB_FAIL(add_create_tablets_of_tables_arg_(
-          schemas, &orig_table_schema, data_format_version, need_create_empty_majors))) {
   }
   return ret;
 }

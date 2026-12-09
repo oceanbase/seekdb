@@ -1,0 +1,61 @@
+CREATE TABLE tx_major_rows (id INT PRIMARY KEY, v INT NOT NULL) PARTITION BY HASH(id) PARTITIONS 4;
+INSERT INTO tx_major_rows VALUES (1,10),(2,20),(3,30);
+CREATE UNIQUE INDEX u_v ON tx_major_rows(v) GLOBAL PARTITION BY HASH(v) PARTITIONS 4;
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+START TRANSACTION READ ONLY;
+SELECT id,v FROM tx_major_rows FORCE INDEX(u_v) ORDER BY id;
+id	v
+1	10
+2	20
+3	30
+UPDATE tx_major_rows SET v=21 WHERE id=2;
+DELETE FROM tx_major_rows WHERE id=3;
+INSERT INTO tx_major_rows VALUES (4,40);
+CREATE TABLE tx_major_truncate (a INT,b INT,v INT,PRIMARY KEY(a,b))
+PARTITION BY RANGE(b) (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN(100), PARTITION p2 VALUES LESS THAN(MAXVALUE));
+CREATE INDEX ix ON tx_major_truncate(b) GLOBAL;
+INSERT INTO tx_major_truncate VALUES (1,1,20),(11,11,40),(111,111,60);
+ALTER TABLE tx_major_truncate TRUNCATE PARTITION p0;
+ALTER TABLE tx_major_truncate TRUNCATE PARTITION p2;
+SELECT a,b,v FROM tx_major_truncate FORCE INDEX(ix) ORDER BY b;
+a	b	v
+11	11	40
+CREATE TABLE tx_major_empty (id INT,b INT,PRIMARY KEY(id,b))
+PARTITION BY RANGE(b) (PARTITION p0 VALUES LESS THAN(10), PARTITION p1 VALUES LESS THAN(MAXVALUE));
+CREATE INDEX empty_ix ON tx_major_empty(b) GLOBAL;
+INSERT INTO tx_major_empty VALUES (1,1);
+ALTER TABLE tx_major_empty TRUNCATE PARTITION p0;
+completed
+1
+SELECT id,v FROM tx_major_rows FORCE INDEX(PRIMARY) ORDER BY id;
+id	v
+1	10
+2	21
+4	40
+SELECT id,v FROM tx_major_rows FORCE INDEX(u_v) ORDER BY id;
+id	v
+1	10
+2	21
+4	40
+SELECT a,b,v FROM tx_major_truncate FORCE INDEX(PRIMARY) ORDER BY b;
+a	b	v
+11	11	40
+SELECT a,b,v FROM tx_major_truncate FORCE INDEX(ix) ORDER BY b;
+a	b	v
+11	11	40
+SELECT id,v FROM tx_major_rows FORCE INDEX(u_v) ORDER BY id;
+id	v
+1	10
+2	20
+3	30
+COMMIT;
+SELECT COUNT(*) AS remaining FROM tx_major_empty FORCE INDEX(empty_ix);
+remaining
+0
+INSERT INTO tx_major_empty VALUES (1,1);
+SELECT COUNT(*) AS reinserted FROM tx_major_empty FORCE INDEX(empty_ix);
+reinserted
+1
+DROP TABLE tx_major_rows;
+DROP TABLE tx_major_truncate;
+DROP TABLE tx_major_empty;

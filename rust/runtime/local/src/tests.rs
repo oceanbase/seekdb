@@ -513,3 +513,102 @@ fn bridge_open_exposes_directory_failure_before_failed_store_is_dropped() {
     assert_eq!(opened.directory_summary().count, 0);
     assert!(opened.open_error().is_empty());
 }
+
+#[test]
+fn checkpoint_staging_keeps_previous_head_visible() {
+    use crate::checkpoint::{self, Publication};
+
+    let directory = Directory::new();
+    let store = kv::Store::open(&directory.0).unwrap();
+    let schema = Schema {
+        namespace_id: 11,
+        kinds: vec![I, I, LocalKind::Blob],
+        nullable: vec![],
+        primary: vec![0],
+        indexes: vec![],
+    };
+    let read = || {
+        let mut image = Vec::new();
+        checkpoint::read(&store, &schema, |chunk| image.extend_from_slice(chunk)).unwrap();
+        image
+    };
+
+    assert!(matches!(
+        checkpoint::publish(&store, &schema, 1, b"old", false, || assert!(read().is_empty())).unwrap(),
+        Publication::Published { cleanup: Ok(()) }
+    ));
+    let new = vec![0xab; 9 * 1024 * 1024 + 17];
+    assert!(matches!(
+        checkpoint::publish(&store, &schema, 2, &new, false, || assert_eq!(read(), b"old")).unwrap(),
+        Publication::Published { cleanup: Ok(()) }
+    ));
+    assert_eq!(read(), new);
+    assert!(matches!(
+        checkpoint::publish(&store, &schema, 1, b"stale", true, || unreachable!()).unwrap(),
+        Publication::Superseded
+    ));
+    assert!(matches!(
+        checkpoint::publish(&store, &schema, 2, &new, true, || unreachable!()).unwrap(),
+        Publication::Published { cleanup: Ok(()) }
+    ));
+    assert!(matches!(
+        checkpoint::publish(&store, &schema, 2, b"replacement", true, || assert_eq!(read(), new)).unwrap(),
+        Publication::Published { cleanup: Ok(()) }
+    ));
+    assert_eq!(read(), b"replacement");
+    drop(store);
+
+    let reopened = kv::Store::open(&directory.0).unwrap();
+    let mut image = Vec::new();
+    checkpoint::read(&reopened, &schema, |chunk| image.extend_from_slice(chunk)).unwrap();
+    assert_eq!(image, b"replacement");
+}
+
+#[test]
+fn tablet_roots_recover_from_one_snapshot_during_replacement_and_removal() {
+    use crate::tablet_root::{self, Kind, Owner};
+
+    let directory = Directory::new();
+    let store = kv::Store::open(&directory.0).unwrap();
+    let schema = Schema {
+        namespace_id: 8,
+        kinds: vec![I, I, LocalKind::Blob],
+        nullable: vec![],
+        primary: vec![0],
+        indexes: vec![],
+    };
+    assert!(matches!(
+        tablet_root::publish(&store, &schema, 1, Kind::Descriptor, Some(Owner::Legacy), b"descriptor"),
+        Err(crate::records::Error::Invalid)
+    ));
+    tablet_root::publish(&store, &schema, 1, Kind::Descriptor, Some(Owner::Rust), b"descriptor").unwrap();
+    tablet_root::publish(&store, &schema, 2, Kind::EmptyShell, None, b"empty shell").unwrap();
+
+    let mut recovered = Vec::new();
+    tablet_root::visit(&store, &schema, |root| {
+        if root.id == 1 {
+            tablet_root::publish(&store, &schema, 1, Kind::EmptyShell, None, b"new shell").unwrap();
+            tablet_root::remove(&store, &schema, 2).unwrap();
+        }
+        recovered.push((root.id, root.kind, root.owner, root.bytes));
+        true
+    }).unwrap();
+    assert_eq!(recovered, [
+        (1, Kind::Descriptor, Owner::Rust, b"descriptor".to_vec()),
+        (2, Kind::EmptyShell, Owner::Legacy, b"empty shell".to_vec()),
+    ]);
+    drop(store);
+
+    let reopened = kv::Store::open(&directory.0).unwrap();
+    tablet_root::publish(&reopened, &schema, 1, Kind::Block, Some(Owner::Rust), b"block address").unwrap();
+    assert!(matches!(
+        tablet_root::publish(&reopened, &schema, 1, Kind::Block, Some(Owner::Legacy), b"wrong owner"),
+        Err(crate::records::Error::Duplicate)
+    ));
+    let root = tablet_root::get(&reopened, &schema, 1).unwrap().unwrap();
+    assert_eq!(root.kind, Kind::EmptyShell);
+    assert_eq!(root.owner, Owner::Rust);
+    assert_eq!(root.bytes, b"new shell");
+    assert!(tablet_root::get(&reopened, &schema, 2).unwrap().is_none());
+    tablet_root::remove(&reopened, &schema, 2).unwrap();
+}

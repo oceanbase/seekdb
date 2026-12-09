@@ -21,6 +21,10 @@
 
 namespace oceanbase
 {
+namespace common
+{
+class ObTabletID;
+}
 namespace wal
 {
 struct LSN;
@@ -34,7 +38,9 @@ public:
   virtual ~ObIChangeStreamService() = default;
   virtual int wait_until_refreshed(
       int64_t abs_timeout_us) = 0;
-  virtual int get_min_dep_lsn(wal::LSN &min_dep_lsn) = 0;
+  virtual int wait_for_native_index_writes(
+      const common::ObTabletID &tablet, int64_t schema_version, int64_t abs_timeout_us) = 0;
+  virtual int get_wal_recycle_limit(wal::LSN &min_dep_lsn) = 0;
 };
 
 } // namespace query

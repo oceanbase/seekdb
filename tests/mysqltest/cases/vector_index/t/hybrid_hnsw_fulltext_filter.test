@@ -1,0 +1,48 @@
+alter system set vector_memory_limit = 0;
+alter system set default_table_organization = 'heap';
+alter system set _enable_index_merge=false;
+sleep 3;
+
+--disable_warnings
+drop table if exists doc_table;
+--enable_warnings
+create table doc_table(c1 int, vector vector(3), query varchar(255), content varchar(255), vector index idx1(vector) with (distance=l2, type=hnsw, lib=vsag), fulltext idx2(query), fulltext idx3(content)) ORGANIZATION HEAP;
+
+insert into doc_table values(1, '[1,2,3]', "hello world", "oceanbase Elasticsearch database"),
+                            (2, '[1,2,1]', "hello world, what is your name", "oceanbase mysql database"),
+                            (3, '[1,1,1]', "hello world, how are you", "oceanbase mariadb database"),
+                            (4, '[1,3,1]', "real world, where are you from", "postgres mariadb database"),
+(5, '[1,3,2]', "real world, how old are you", "redis mariadb database"),
+(6, '[2,1,1]', "hello world, where are you from", "starrocks oceanbase database");
+set @query_str_knn = '{
+  "query": {
+    "bool" : {
+      "must" : [
+        {"query_string": {
+          "fields": ["query", "content"],
+          "query": "hello what oceanbase mysql"}
+        }
+      ],
+      "filter" : [
+        {"range": {"c1": {"gte" : 2}}}
+      ]
+    }
+  },
+  "knn" : {
+    "field": "vector",
+    "k": 5,
+    "num_candidates": 10,
+    "query_vector": [1,2,3],
+    "boost": 0.7,
+    "filter" : [
+      {"query_string": {
+        "fields": ["query^0.3", "content^0.5"],
+        "query": "hello^0.4 what^0.2 oceanbase^0.3 mysql^0.3"}
+      }
+    ]
+  },
+  "_source" : ["query", "content", "c1", "vector", "_keyword_score", "_semantic_score"]
+}';
+call dbms_index_manager.refresh();
+select c1, _semantic_score is not null as has_vector_score from hybrid_search('doc_table', @query_str_knn) order by c1;
+drop table doc_table;

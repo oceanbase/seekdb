@@ -109,8 +109,7 @@ int ObTableSqlService::exec_delete(
 int ObTableSqlService::exec_dml(common::ObISQLClient &sql_client,
     const char *table_name,
     const ObDMLSqlSplicer &dml,
-    const int64_t target_affected_row_count,
-    const bool insert_ignore)
+    const int64_t target_affected_row_count)
 {
   int ret = OB_SUCCESS;
   ObSqlString sql;
@@ -124,8 +123,7 @@ int ObTableSqlService::exec_dml(common::ObISQLClient &sql_client,
     
     ObDMLExecHelper exec(sql_client);
     int64_t affected_rows = 0;
-    if (OB_FAIL(exec.exec_batch_insert(table_name, dml, affected_rows,
-            insert_ignore ? "INSERT IGNORE" : "INSERT"))) {
+    if (OB_FAIL(exec.exec_batch_insert(table_name, dml, affected_rows))) {
     } else if (target_affected_row_count >= 0 && affected_rows != target_affected_row_count) {
       ret = OB_ERR_UNEXPECTED;
     }
@@ -2116,8 +2114,18 @@ int ObTableSqlService::batch_create_table(ObIArray<ObTableSchema> &tables,
       time_guard.click("add_foreign_key");
       if (OB_FAIL(ret)) {
       } else if (sync_schema_version_for_last_table && table_need_sync_schema_version(last_table)) {
-        if (OB_FAIL(update_data_table_schema_version(sql_client,
-            last_table.get_data_table_id(), last_table.get_in_offline_ddl_white_list()))) {
+        const uint64_t data_table_id = last_table.get_data_table_id();
+        int64_t new_schema_version = OB_INVALID_VERSION;
+        if (OB_FAIL(schema_service_.gen_new_schema_version(OB_INVALID_VERSION, new_schema_version))) {
+        } else if (OB_FAIL(update_data_table_schema_version(sql_client,
+            data_table_id, last_table.get_in_offline_ddl_white_list(), new_schema_version))) {
+        } else {
+          for (int64_t i = 0; i < tables.count(); ++i) {
+            if (tables.at(i).get_table_id() == data_table_id) {
+              tables.at(i).set_schema_version(new_schema_version);
+              break;
+            }
+          }
         }
         time_guard.click("update_data_table_schema_version");
       }
@@ -2979,8 +2987,7 @@ int ObTableSqlService::batch_add_sequence_for_create_table(
       }
     }
     time_guard.click("generate_dml");
-    if (FAILEDx(exec_dml(sql_client, OB_ALL_AUTO_INCREMENT_TNAME, dml,
-            -1/*affected_rows -1 means not check*/, true/*insert_ignore*/))) {
+    if (FAILEDx(exec_dml(sql_client, OB_ALL_AUTO_INCREMENT_TNAME, dml))) {
     }
     time_guard.click("exec_sql");
   }
@@ -2995,11 +3002,13 @@ int ObTableSqlService::add_sequence(ObISQLClient &sql_client,
 {
   int ret = OB_SUCCESS;
   ObDMLSqlSplicer dml;
-  ObDMLExecHelper exec(sql_client);
+  ObSqlString sql;
+  int64_t affected_rows = 0;
+  // Preserve the existing counter if ALTER re-enables AUTO_INCREMENT.
   if (OB_FAIL(add_sequence_dml(dml, table_id, column_id, auto_increment, truncate_version))) {
-  } else if (OB_FAIL(dml.finish_row())) {
-  } else if (OB_FAIL(exec_dml(sql_client, OB_ALL_AUTO_INCREMENT_TNAME, dml,
-          -1/*target_affected_row_count*/, true/*insert_ignore*/))) {
+  } else if (OB_FAIL(dml.splice_insert_sql(OB_ALL_AUTO_INCREMENT_TNAME, sql))) {
+  } else if (OB_FAIL(sql.append(" ON DUPLICATE KEY UPDATE sequence_value = sequence_value"))) {
+  } else if (OB_FAIL(sql_client.write(sql.ptr(), affected_rows))) {
   }
   return ret;
 }

@@ -18,6 +18,7 @@
 #define PRINT_TS(x) (ObPrintTableStore(x))
 
 #include "ob_tablet_table_store.h"
+#include "rust/tablet_storage.h"
 #include <inttypes.h>
 #include "share/rc/ob_server_runtime.h"
 #include "storage/ddl/ob_tablet_ddl_kv.h"
@@ -174,6 +175,21 @@ int ObTabletTableStore::init(
   return ret;
 }
 
+namespace tablet_rs = oceanbase::storage::tablet_storage_rs;
+
+static bool minor_supplies_transaction_coverage(const ObSSTable &minor, const ObSSTable *base)
+{
+  const auto covered = minor.get_transaction_coverage_through();
+  if (covered == 0) {
+    return false;
+  }
+  const bool major = base != nullptr && base->is_major_sstable();
+  return tablet_rs::minor_extends_major(
+      minor.get_key().get_tablet_id().id(), covered, major,
+      major ? base->get_key().get_tablet_id().id() : 0,
+      major ? base->get_transaction_coverage_through() : 0);
+}
+
 int ObTabletTableStore::init(
     ObArenaAllocator &allocator,
     const ObTablet &tablet,
@@ -181,7 +197,6 @@ int ObTabletTableStore::init(
     const ObTabletTableStore &old_store)
 {
   int ret = OB_SUCCESS;
-  int64_t inc_base_snapshot_version = -1;
   const ObTabletLocalStatus &local_status = tablet.get_tablet_meta().local_status_;
   const ObSSTable *new_sstable = param.sstable_;
 
@@ -191,8 +206,9 @@ int ObTabletTableStore::init(
     ret = OB_INVALID_ARGUMENT;
   } else if (OB_UNLIKELY(nullptr != new_sstable && !new_sstable->is_sstable())) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(build_major_tables(allocator, param, old_store, inc_base_snapshot_version))) {
-  } else if (OB_FAIL(build_minor_tables(allocator, param, old_store.minor_tables_, inc_base_snapshot_version, local_status))) {
+  } else if (OB_FAIL(build_major_tables(allocator, param, old_store))) {
+  } else if (OB_FAIL(build_minor_tables(allocator, param, old_store.minor_tables_,
+      tablet, local_status))) {
     if (OB_UNLIKELY(OB_NO_NEED_MERGE != ret)) {
     }
   } else if (OB_FAIL(build_ddl_sstables(allocator, tablet, new_sstable, param.ddl_info_.slice_sstables_, param.ddl_info_.keep_old_ddl_sstable_, old_store))) {
@@ -508,14 +524,32 @@ int ObTabletTableStore::calculate_read_tables(
   
   if (OB_FAIL(ret)) {
   } else if (OB_NOT_NULL(base_table)) {
-    // TODO@wenqu: better abstract to calculate read tables in ddl path
-    SCN last_scn = base_table->is_major_sstable() || base_table->is_ddl_type_sstable() ? SCN::max_scn() : base_table->get_end_scn();
-    for (int64_t i = 0; OB_SUCC(ret) && i < minor_tables_.count(); ++i) {
-      if (((base_table->is_major_sstable() || base_table->is_ddl_type_sstable()) && minor_tables_[i]->get_upper_trans_version() >= base_table->get_data_version())
-          || minor_tables_[i]->get_end_scn() >= last_scn) {
-        if (OB_FAIL(iterator.add_tables(minor_tables_, i, minor_tables_.count() - i))) {
+    if (!minor_tables_.empty()) {
+      const bool major = base_table->is_major_sstable();
+      const bool compares_versions = major || base_table->is_ddl_type_sstable();
+      const SCN last_scn = compares_versions ? SCN::max_scn() : base_table->get_end_scn();
+      const auto &meta = tablet.get_tablet_meta();
+      const tablet_rs::MinorReadBase base{
+          meta.tablet_id_.id(),
+          major ? tablet.get_major_data_version(*base_table) : base_table->get_data_version(),
+          last_scn.is_valid(), last_scn.get_val_for_logservice(), compares_versions, major,
+          base_table->get_key().get_tablet_id().id(), base_table->get_transaction_coverage_through(),
+          meta.has_readable_transaction_row_coverage() ? meta.transaction_row_coverage_.through_version_ : 0};
+      ObSEArray<tablet_rs::MinorTable, 8> minors;
+      for (int64_t i = 0; OB_SUCC(ret) && i < minor_tables_.count(); ++i) {
+        const auto &minor = *minor_tables_[i];
+        const auto end = minor.get_end_scn();
+        if (OB_FAIL(minors.push_back({
+            minor.get_key().get_tablet_id().id(), minor.get_upper_trans_version(),
+            minor.get_transaction_coverage_through(), end.is_valid(), end.get_val_for_logservice(),
+            minor.contain_uncommitted_row()}))) {
         }
-        break;
+      }
+      if (OB_SUCC(ret)) {
+        const size_t count = static_cast<size_t>(minors.count());
+        const size_t first = tablet_rs::first_read_minor(base, {&minors.at(0), count});
+        if (first < count && OB_FAIL(iterator.add_tables(minor_tables_, first, count - first))) {
+        }
       }
     }
 
@@ -843,6 +877,7 @@ int ObTabletTableStore::get_mini_minor_sstables(ObTableStoreIterator &iter) cons
 }
 
 int ObTabletTableStore::get_recycle_version(
+    const ObTablet &tablet,
     const int64_t multi_version_start,
     int64_t &recycle_version) const
 {
@@ -853,14 +888,11 @@ int ObTabletTableStore::get_recycle_version(
   } else if (OB_FAIL(major_tables_.get_all_tables(major_tables))) {
   } else if (OB_FAIL(ObTableStoreUtil::sort_major_tables(major_tables))) {
   } else {
-    for (int64_t i = major_tables.count() - 1; OB_SUCC(ret) && i >= 0; --i) {
-      if (major_tables.at(i)->get_snapshot_version() <= multi_version_start) {
-        recycle_version = major_tables.at(i)->get_snapshot_version();
+    for (int64_t i = major_tables.count() - 1; i >= 0; --i) {
+      if (i == 0 || major_tables.at(i)->get_snapshot_version() <= multi_version_start) {
+        recycle_version = tablet.get_major_data_version(*static_cast<const ObSSTable *>(major_tables.at(i)));
         break;
       }
-    }
-    if (0 == recycle_version && major_tables.count() > 0) {
-      recycle_version = major_tables.at(0)->get_snapshot_version();
     }
   }
   return ret;
@@ -869,21 +901,18 @@ int ObTabletTableStore::get_recycle_version(
 int ObTabletTableStore::build_major_tables(
     ObArenaAllocator &allocator,
     const ObUpdateTableStoreParam &param,
-    const ObTabletTableStore &old_store,
-    int64_t &inc_base_snapshot_version)
+    const ObTabletTableStore &old_store)
 {
   int ret = OB_SUCCESS;
   ObITable *new_table = static_cast<ObITable *>(const_cast<ObSSTable *>(param.sstable_));
   ObSEArray<ObITable *, OB_DEFAULT_SE_ARRAY_COUNT> major_tables;
-  inc_base_snapshot_version = -1;
 
   if (nullptr != new_table && ObITable::is_major_sstable(new_table->get_table_type()) && OB_FAIL(major_tables.push_back(new_table))) {
   } else if (OB_FAIL(inner_build_major_tables_(allocator,
                                                old_store,
                                                major_tables,
                                                param.multi_version_start_,
-                                               param.allow_duplicate_sstable_,
-                                               inc_base_snapshot_version))) {
+                                               param.allow_duplicate_sstable_))) {
   }
   return ret;
 }
@@ -934,11 +963,9 @@ int ObTabletTableStore::inner_build_major_tables_(
     const ObTabletTableStore &old_store,
     const ObIArray<ObITable *> &tables_array,
     const int64_t multi_version_start,
-    const bool allow_duplicate_sstable,
-    int64_t &inc_base_snapshot_version)
+    const bool allow_duplicate_sstable)
 {
   int ret = OB_SUCCESS;
-  inc_base_snapshot_version = -1;
   ObSEArray<ObITable *, MAX_SSTABLE_CNT_IN_STORAGE> major_tables;
 
   if (OB_UNLIKELY(!old_store.major_tables_.is_valid())) {
@@ -953,14 +980,9 @@ int ObTabletTableStore::inner_build_major_tables_(
     for (int64_t i = major_tables.count() - 1; OB_SUCC(ret) && i >= 0; --i) {
       if (major_tables.at(i)->get_snapshot_version() <= multi_version_start) {
         start_pos = i;
-        inc_base_snapshot_version = major_tables.at(i)->get_snapshot_version();
         break;
       }
     }
-    if (-1 == inc_base_snapshot_version && major_tables.count() > 0) {
-      inc_base_snapshot_version = major_tables.at(0)->get_snapshot_version();
-    }
-
     if (major_tables.empty()) {
       LOG_INFO("major tables is empty", K(major_tables));
     } else if (OB_FAIL(major_tables_.init(allocator, major_tables, start_pos))) {
@@ -973,10 +995,12 @@ int ObTabletTableStore::build_minor_tables(
     common::ObArenaAllocator &allocator,
     const ObUpdateTableStoreParam &param,
     const ObSSTableArray &old_minor_tables,
-    const int64_t inc_base_snapshot_version,
+    const ObTablet &tablet,
     const ObTabletLocalStatus &local_status)
 {
   int ret = OB_SUCCESS;
+  const ObSSTable *base = major_tables_.empty() ? nullptr : major_tables_.at(0);
+  const int64_t inc_base_snapshot_version = base == nullptr ? -1 : tablet.get_major_data_version(*base);
   ObITable *new_table = const_cast<ObITable *>(static_cast<const ObITable *>(param.sstable_)); //table can be null
 
   if (OB_UNLIKELY((nullptr != new_table && new_table->is_minor_sstable())
@@ -1022,7 +1046,8 @@ int ObTabletTableStore::build_minor_tables(
     */
     for (int64_t i = 0; OB_SUCC(ret) && i < sstables.count(); ++i) {
       int64_t upper_trans_version = has_valid_update ? new_upper_trans->at(i) : sstables.at(i)->get_upper_trans_version();
-      if (upper_trans_version > inc_base_snapshot_version) {
+      const auto &minor = *static_cast<const ObSSTable *>(sstables.at(i));
+      if (upper_trans_version > inc_base_snapshot_version || minor_supplies_transaction_coverage(minor, base)) {
         inc_pos = i;
         break;
       }
@@ -1659,6 +1684,7 @@ int ObTabletTableStore::check_minor_tables_(T &minor_tables) const
 }
 
 int ObTabletTableStore::need_remove_old_table(
+    const ObTablet &tablet,
     const int64_t multi_version_start,
     bool &need_remove) const
 {
@@ -1670,7 +1696,8 @@ int ObTabletTableStore::need_remove_old_table(
     // do nothing
   } else if (multi_version_start <= 0) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (minor_tables_.count() > 0 && minor_tables_[0]->get_upper_trans_version() <= major_tables_[0]->get_snapshot_version()) {
+  } else if (minor_tables_.count() > 0 && minor_tables_[0]->get_upper_trans_version() <= tablet.get_major_data_version(*major_tables_.at(0))
+      && !minor_supplies_transaction_coverage(*minor_tables_[0], major_tables_.at(0))) {
     // at least one minor sstable is coverd by major sstable
     // don't need to care about kept_multi_version_start here
     // becase major_tables_[0]::snapshot_version must <= kept_multi_version_start
@@ -1759,7 +1786,6 @@ int ObTabletTableStore::build_fork_new_table_store_(
 {
   int ret = OB_SUCCESS;
   ObSEArray<ObITable *, OB_DEFAULT_SE_ARRAY_COUNT> batch_tables;
-  int64_t inc_base_snapshot_version = -1;
   
   if (OB_FAIL(param.tables_handle_.get_tables(batch_tables))) {
   } else if (OB_FAIL(inner_build_major_tables_(
@@ -1767,8 +1793,7 @@ int ObTabletTableStore::build_fork_new_table_store_(
       old_store,
       batch_tables,
       param.tablet_fork_param_.multi_version_start_,
-      false/*allow_duplicate_sstable*/,
-      inc_base_snapshot_version))) {
+      false/*allow_duplicate_sstable*/))) {
   } else if (OB_FAIL(build_fork_minor_tables_(allocator, tablet, param, old_store, batch_tables))) {
   } else if (OB_FAIL(build_memtable_array(tablet))) {
   } else if (OB_FAIL(pull_ddl_memtables(allocator, tablet))) {

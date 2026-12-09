@@ -19,6 +19,10 @@
 #include "ob_checksum_validator.h"
 #include "rootserver/freeze/ob_major_merge_progress_checker.h"
 #include "storage/compaction/ob_medium_compaction_func.h"
+#include "storage/meta_mem/ob_storage_meta_mem_mgr.h"
+#include "storage/meta_store/storage_meta_service.h"
+#include "storage/tablet/ob_tablet.h"
+#include "storage/tablet/transaction_row_coverage.h"
 #include "share/ob_structured_event_logger.h"
 
 namespace oceanbase
@@ -66,6 +70,7 @@ int ObChecksumValidator::deal_with_special_table_at_last(bool &finish_validate)
 {
   int ret = OB_SUCCESS;
   finish_validate = false;
+  const storage::tablet_storage_rs::StoreHandle *native_store = nullptr;
   ObSchemaGetterGuard schema_guard(ObSchemaMgrItem::MOD_RS_MAJOR_CHECK);
   cur_tablet_ids_.reuse();
   if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(
@@ -81,8 +86,13 @@ int ObChecksumValidator::deal_with_special_table_at_last(bool &finish_validate)
   } else if (OB_FAIL(simple_schema_->get_tablet_ids(cur_tablet_ids_))) {
   } else if (OB_UNLIKELY(cur_tablet_ids_.empty())) {
     ret = OB_ERR_UNEXPECTED;
+  } else if (STORAGE_META_SERVICE.may_have_native_tablets()
+      && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(cur_tablet_ids_.at(0), native_store, false))) {
   }
   if (OB_FAIL(ret)) {
+  } else if (native_store != nullptr) {
+    ret = update_table_compaction_info_by_tablet();
+    finish_validate = OB_SUCC(ret) && table_compaction_info_.is_compacted();
   } else if (OB_FAIL(get_local_tablet_checksum_and_validate(true /*include_larger_than*/))) {
     if (OB_ITEM_NOT_MATCH == ret) {
       (void) uncompact_info_.add_skip_verify_table(table_id_);
@@ -147,6 +157,8 @@ void ObChecksumValidator::clear_cached_info()
   finish_tablet_ids_.reuse();
   local_ckm_items_.reset();
   last_table_ckm_items_.clear();
+  native_verification_.reset();
+  native_verification_index_id_ = OB_INVALID_ID;
 }
 
 int ObChecksumValidator::get_tablet_ids(
@@ -183,8 +195,6 @@ int ObChecksumValidator::validate_checksum(
   } else if (table_compaction_info_.is_verified()
     || table_compaction_info_.can_skip_verifying()) {
     // do nothing
-  } else if (tablet_status_map_.empty()) {
-    table_compaction_info_.set_uncompacted();
   } else if (OB_FAIL(schema_guard_->get_simple_table_schema( table_id_, simple_schema_))) {
   } else if (OB_UNLIKELY(nullptr == simple_schema_ // table deleted
     || !simple_schema_->has_tablet())) {
@@ -200,8 +210,9 @@ int ObChecksumValidator::validate_checksum(
   } else if (OB_UNLIKELY(cur_tablet_ids_.empty())) {
     ret = OB_ERR_UNEXPECTED;
   } else {
-    if (OB_FAIL(validate_local_tablet_checksum())) {
-    } else if (OB_FAIL(validate_index_checksum())) {
+    bool native_checked = false;
+    if (OB_FAIL(validate_local_tablet_checksum(native_checked))) {
+    } else if (OB_FAIL(validate_index_checksum(native_checked))) {
     } else if (OB_FAIL(finish_checksum_validation())) {
     }
     if (OB_FAIL(ret)) {
@@ -231,17 +242,20 @@ int ObChecksumValidator::validate_checksum(
   return ret;
 }
 
-int ObChecksumValidator::validate_local_tablet_checksum()
+int ObChecksumValidator::validate_local_tablet_checksum(bool &native_checked)
 {
   int ret = OB_SUCCESS;
+  native_checked = false;
   if (table_compaction_info_.is_uncompacted()) {
     if (OB_UNLIKELY(nullptr == simple_schema_ || !simple_schema_->has_tablet())) {
       ret = OB_ERR_UNEXPECTED;
     } else {
       if (OB_FAIL(update_table_compaction_info_by_tablet())) {
       } else if (table_compaction_info_.is_compacted()) {
-        // Verify the local checksum after the tablet finishes compaction.
-        if (OB_FAIL(get_local_tablet_checksum_and_validate(false /*include_larger_than*/))) {
+        if (need_validate_index_ckm_ && simple_schema_->is_index_table()
+            && OB_FAIL(verify_native_index(*simple_schema_, native_checked))) {
+          table_compaction_info_.set_uncompacted();
+        } else if (!native_checked && OB_FAIL(get_local_tablet_checksum_and_validate(false /*include_larger_than*/))) {
           if (OB_ITEM_NOT_MATCH == ret) {
             ret = OB_SUCCESS;
             table_compaction_info_.set_can_skip_verifying();
@@ -264,7 +278,57 @@ int ObChecksumValidator::update_table_compaction_info_by_tablet()
   for ( ; OB_SUCC(ret) && (idx < end_idx); ++idx) {
     const ObTabletID &tablet_id = cur_tablet_ids_.at(idx);
     ObTabletCompactionStatusEnum tablet_status = ObTabletCompactionStatusEnum::INITIAL;
-    if (OB_FAIL(tablet_status_map_.get_refactored(tablet_id, tablet_status))) {
+    const storage::tablet_storage_rs::StoreHandle *native_store = nullptr;
+    if (!tablet_id.is_ls_inner_tablet() && STORAGE_META_SERVICE.may_have_native_tablets()
+        && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(tablet_id, native_store, false))) {
+      if (OB_TABLET_NOT_EXIST == ret) {
+        ret = OB_SUCCESS;
+      }
+    }
+    if (OB_FAIL(ret)) {
+    } else if (native_store != nullptr) {
+      auto *tablets = server_service<storage::ObStorageMetaMemMgr>();
+      storage::ObTabletHandle tablet;
+      storage::TransactionRowCoverage coverage;
+      if (OB_ISNULL(tablets)) {
+        ret = OB_NOT_INIT;
+      } else if (OB_FAIL(tablets->get_tablet(storage::WashTabletPriority::WTP_LOW,
+                     storage::ObTabletMapKey(tablet_id), tablet))) {
+        if (ret == OB_TABLET_NOT_EXIST) {
+          ret = OB_EAGAIN;
+        }
+      } else if (tablet.get_obj()->get_tablet_meta().create_scn_ > get_compaction_scn()) {
+        continue;
+      } else if (OB_FAIL(STORAGE_META_SERVICE.get_native_row_coverage(*native_store, tablet_id, coverage))) {
+        if (ret == OB_TABLET_NOT_EXIST) {
+          // GC can retire the tablet between the catalog and the root reads.
+          ret = STORAGE_META_SERVICE.get_native_row_store(tablet_id, native_store, false);
+          if (ret == OB_TABLET_NOT_EXIST) {
+            ret = OB_EAGAIN;
+          } else if (OB_SUCC(ret)) {
+            ret = OB_CHECKSUM_ERROR;
+          }
+        }
+      } else if (coverage.through_version_ < static_cast<uint64_t>(get_compaction_scn_val())) {
+        table_compaction_info_.set_uncompacted();
+        (void) uncompact_info_.add_tablet(tablet_id);
+        break;
+      } else if (simple_schema_->is_fts_index_aux()) {
+        const auto cutoff = static_cast<uint64_t>(get_compaction_scn_val());
+        uint64_t stat_version = 0;
+        double sum = 0;
+        if (OB_FAIL(STORAGE_META_SERVICE.get_native_major_sum(
+            *native_store, tablet_id, cutoff, 0, stat_version, sum))) {
+          if (ret == OB_TABLET_NOT_EXIST) {
+            ret = OB_EAGAIN;
+          }
+        } else if (stat_version != cutoff) {
+          table_compaction_info_.set_uncompacted();
+          (void) uncompact_info_.add_tablet(tablet_id);
+          break;
+        }
+      }
+    } else if (OB_FAIL(tablet_status_map_.get_refactored(tablet_id, tablet_status))) {
       // if tablet not finish compaction, it won't be added into this map
       if (OB_HASH_NOT_EXIST == ret) {
         ret = OB_SUCCESS;
@@ -358,7 +422,7 @@ int ObChecksumValidator::push_finish_tablet_ids_with_update(
 
 ///////////////////////////////////////////////////////////////////////////////
 /* Data Table - Index Table Checksum Validator Section */
-int ObChecksumValidator::validate_index_checksum() {
+int ObChecksumValidator::validate_index_checksum(const bool native_checked) {
   int ret = OB_SUCCESS;
   if (stop_) {
     ret = OB_CANCELED;
@@ -369,7 +433,8 @@ int ObChecksumValidator::validate_index_checksum() {
   } else if (simple_schema_->is_index_table()) { // for index table, do not check status
     bool should_handle_index_table = true;
     // only for case : check special index table first
-    if (should_handle_index_table && !table_compaction_info_.finish_idx_verified() && OB_FAIL(handle_index_table(*simple_schema_))) {
+    if (should_handle_index_table && !table_compaction_info_.finish_idx_verified()
+        && OB_FAIL(handle_index_table(*simple_schema_, native_checked))) {
     }
   } else if (table_compaction_info_.need_check_fts_) {
     LOG_INFO("check fts for data table", KR(ret), K_(table_compaction_info));
@@ -382,7 +447,7 @@ int ObChecksumValidator::validate_index_checksum() {
 }
 
 int ObChecksumValidator::handle_index_table(
-  const share::schema::ObSimpleTableSchemaV2 &index_simple_schema)
+  const share::schema::ObSimpleTableSchemaV2 &index_simple_schema, const bool native_checked)
 {
   int ret = OB_SUCCESS;
   const uint64_t index_table_id = index_simple_schema.get_table_id();
@@ -397,6 +462,8 @@ int ObChecksumValidator::handle_index_table(
     // its report_scn. the storage layer may schedule major compaction and
     // increase compaction_scn of this index's tablets later.
     index_compaction_info.set_can_skip_verifying();
+  } else if (native_checked) {
+    index_compaction_info.set_index_ckm_verified();
   } else if (data_compaction_info.is_index_ckm_verified() || data_compaction_info.is_verified()) {
     // if a data table finished verification, then create index on this data table.
     // we should skip verification for this index table, cuz the data table may already
@@ -450,6 +517,50 @@ int ObChecksumValidator::handle_index_table(
             data_compaction_info.table_id_, data_compaction_info,
             true /*overwrite*/))) {
     }
+  }
+  return ret;
+}
+
+int ObChecksumValidator::verify_native_index(const ObSimpleTableSchemaV2 &index, bool &applicable)
+{
+  int ret = OB_SUCCESS;
+  applicable = false;
+  const ObTableSchema *data = nullptr;
+  const ObTableSchema *physical_index = nullptr;
+  if (native_verification_ != nullptr && native_verification_index_id_ != index.get_table_id()) {
+    const ObSimpleTableSchemaV2 *pending_index = nullptr;
+    const ObSimpleTableSchemaV2 *pending_data = nullptr;
+    if (OB_FAIL(schema_guard_->get_simple_table_schema(native_verification_index_id_, pending_index))) {
+      return ret;
+    }
+    if (pending_index != nullptr && pending_index->can_read_index()
+        && pending_index->get_schema_version() <= freeze_info_.schema_version_) {
+      if (OB_FAIL(schema_guard_->get_simple_table_schema(pending_index->get_data_table_id(), pending_data))) {
+        return ret;
+      }
+      if (pending_data != nullptr && pending_data->get_schema_version() <= freeze_info_.schema_version_) {
+        return OB_EAGAIN;
+      }
+    }
+    native_verification_.reset();
+    native_verification_index_id_ = OB_INVALID_ID;
+  }
+  if (!STORAGE_META_SERVICE.may_have_native_tablets()
+      || index.should_not_validate_data_index_ckm()
+      || !(is_index_support_empty_table_opt(index.get_index_type())
+           || index.get_index_type() == INDEX_TYPE_HEAP_ORGANIZED_TABLE_PRIMARY)) {
+  } else if (OB_FAIL(schema_guard_->get_table_schema(index.get_data_table_id(), data))) {
+  } else if (OB_FAIL(schema_guard_->get_table_schema(index.get_table_id(), physical_index))) {
+  } else if (data == nullptr || physical_index == nullptr) {
+    ret = OB_EAGAIN;
+  } else if (data->get_schema_version() <= freeze_info_.schema_version_
+      && physical_index->get_schema_version() <= freeze_info_.schema_version_) {
+    ret = STORAGE_META_SERVICE.verify_native_index(*data, *physical_index, get_compaction_scn_val(),
+                                                   native_verification_, applicable);
+    native_verification_index_id_ = native_verification_ == nullptr ? OB_INVALID_ID : index.get_table_id();
+  } else if (native_verification_index_id_ == index.get_table_id()) {
+    native_verification_.reset();
+    native_verification_index_id_ = OB_INVALID_ID;
   }
   return ret;
 }

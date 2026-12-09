@@ -1,0 +1,32 @@
+CREATE TABLE replace_udf_target(id INT PRIMARY KEY, val INT, CONSTRAINT valid_value CHECK (val < 4));
+CREATE TABLE replace_udf_source(id INT PRIMARY KEY);
+CREATE TABLE replace_udf_effect(n INT);
+INSERT INTO replace_udf_target VALUES (1,0);
+INSERT INTO replace_udf_source VALUES (1),(2);
+
+delimiter //;
+CREATE FUNCTION replace_udf_write() RETURNS INT DETERMINISTIC
+BEGIN
+  INSERT INTO replace_udf_effect VALUES (1);
+  RETURN 1;
+END//
+delimiter ;//
+
+REPLACE INTO replace_udf_target VALUES (replace_udf_write(),2);
+SELECT id,val FROM replace_udf_target ORDER BY id;
+SELECT COUNT(*) AS effects FROM replace_udf_effect;
+REPLACE INTO replace_udf_target SELECT replace_udf_write(),3 FROM replace_udf_source;
+SELECT id,val FROM replace_udf_target ORDER BY id;
+SELECT COUNT(*) AS effects FROM replace_udf_effect;
+
+--disable_query_log
+--disable_result_log
+--error 3819
+REPLACE INTO replace_udf_target VALUES (replace_udf_write(),5);
+--enable_result_log
+--enable_query_log
+REPLACE INTO replace_udf_target SELECT replace_udf_write(),1 FROM replace_udf_source WHERE id=3;
+SELECT id,val FROM replace_udf_target ORDER BY id;
+SELECT COUNT(*) AS effects FROM replace_udf_effect;
+DROP FUNCTION replace_udf_write;
+DROP TABLE replace_udf_target,replace_udf_source,replace_udf_effect;

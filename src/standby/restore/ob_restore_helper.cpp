@@ -22,7 +22,11 @@
 #include "standby/standby_rpc.h"
 #include "storage/blocksstable/ob_datum_row.h"
 #include "storage/tablet/ob_tablet.h"
+#include "storage/meta_store/storage_meta_service.h"
+#include "rust/tablet_storage.h"
 #include "common/ob_version_def.h"
+#include <algorithm>
+#include <cstring>
 
 using namespace oceanbase::rpc;
 
@@ -32,6 +36,43 @@ namespace oceanbase
 {
 namespace restore
 {
+namespace
+{
+class TabletImageReceiver final : public storage::tablet_storage_rs::ITabletImageReader
+{
+public:
+  explicit TabletImageReceiver(rpc::Reader &reader) : reader_(reader) {}
+
+  int64_t read_image_bytes(rust::Slice<uint8_t> output) override
+  {
+    using standby::LSViewEntryType;
+    if (offset_ == message_.buf().size()) {
+      if (!reader_.read(message_)) {
+        return -1;
+      }
+      if (message_.entry_type() == static_cast<int32_t>(LSViewEntryType::RUST_TABLET_END)) {
+        return message_.buf().empty() ? 0 : -1;
+      }
+      if (message_.entry_type() != static_cast<int32_t>(LSViewEntryType::RUST_TABLET_IMAGE)
+          || message_.buf().empty() || message_.buf().size() > standby::TABLET_IMAGE_FRAME_BYTES) {
+        return -1;
+      }
+      offset_ = 0;
+    }
+    const auto payload = message_.buf();
+    const size_t length = std::min(output.size(), payload.size() - offset_);
+    std::memcpy(output.data(), payload.data() + offset_, length);
+    offset_ += length;
+    return length;
+  }
+
+private:
+  rpc::Reader &reader_;
+  rpc::Message message_;
+  size_t offset_ = 0;
+};
+}
+
 static const int64_t RPC_TIMEOUT_US = 60L * 1000L * 1000L; // 60 seconds
 static const int64_t MACRO_RANGE_MAX_MACRO_COUNT = 128;
 
@@ -229,7 +270,8 @@ int ObStandbyRestoreHelper::get_ls_view_rpc_timeout_(int64_t &rpc_timeout_us)
 
 int ObStandbyRestoreHelper::fetch_ls_meta(
     storage::ObLSMeta &ls_meta,
-    share::SCN &physical_checkpoint_scn)
+    share::SCN &physical_checkpoint_scn,
+    std::vector<uint8_t> &transaction_checkpoint)
 {
   int ret = OB_SUCCESS;
   int64_t rpc_timeout_us = 0;
@@ -251,16 +293,17 @@ int ObStandbyRestoreHelper::fetch_ls_meta(
       LOG_WARN("failed to get ls view rpc timeout", K(ret), K_(src));
     } else if (OB_FAIL(oceanbase::standby::StandbyRpcClient::init_ls_view_stream(
                           src_, rpc_timeout_us, config_->rpc_tls_enabled_, task_id_, ls_meta,
-                          physical_checkpoint_scn, *ls_view_ctx))) {
+                          physical_checkpoint_scn, transaction_checkpoint, *ls_view_ctx))) {
       LOG_WARN("failed to init ls view stream", K(ret), K_(src), K(rpc_timeout_us));
     }
   }
   return ret;
 }
 
-int ObStandbyRestoreHelper::fetch_next_tablet_info(obcall::ObCopyTabletInfo &tablet_info)
+int ObStandbyRestoreHelper::fetch_next_tablet_info(obcall::ObCopyTabletInfo &tablet_info, bool &native_storage)
 {
   int ret = OB_SUCCESS;
+  native_storage = false;
   tablet_info.reset();
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
@@ -293,9 +336,19 @@ int ObStandbyRestoreHelper::fetch_next_tablet_info(obcall::ObCopyTabletInfo &tab
       } else if (static_cast<int32_t>(standby::LSViewEntryType::VIEW_END) == response.entry_type()) {
         ls_view_ctx->tablet_list_finished_ = true;
         ret = OB_ITER_END;
-      } else if (static_cast<int32_t>(standby::LSViewEntryType::TABLET_INFO) == response.entry_type()) {
+      } else if (static_cast<int32_t>(standby::LSViewEntryType::TABLET_INFO) == response.entry_type()
+                 || static_cast<int32_t>(standby::LSViewEntryType::RUST_TABLET_INFO) == response.entry_type()) {
+        native_storage = static_cast<int32_t>(standby::LSViewEntryType::RUST_TABLET_INFO) == response.entry_type();
         if (OB_FAIL(rpc::deserialize_message(response, tablet_info))) {
           LOG_WARN("failed to deserialize ObCopyTabletInfo", K(ret));
+        } else if (native_storage) {
+          if (!tablet_info.is_valid() || tablet_info.param_.is_empty_shell()
+              || tablet_info.status_ != ObCopyTabletStatus::TABLET_EXIST) {
+            ret = OB_INVALID_DATA;
+          } else {
+            TabletImageReceiver receiver(*ls_view_ctx->ls_view_reader_);
+            ret = STORAGE_META_SERVICE.import_native_tablet(tablet_info.tablet_id_, receiver);
+          }
         }
       } else {
         ret = OB_ERR_UNEXPECTED;

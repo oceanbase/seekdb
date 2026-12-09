@@ -46,7 +46,7 @@ int ObLobDataReader::init(const ObTableIterParam &iter_param, storage::ObTableAc
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_ISNULL(context.store_ctx_)) {
     ret = OB_ERR_UNEXPECTED;
-  } else if (!context.store_ctx_->mvcc_acc_ctx_.snapshot_.is_valid()) {
+  } else if (!context.store_ctx_->get_snapshot().is_valid()) {
     ret = OB_ERR_UNEXPECTED;
   } else {
     access_ctx_ = &context;
@@ -84,7 +84,7 @@ int ObLobDataReader::read_lob_data_impl(blocksstable::ObStorageDatum &datum, ObC
       ret = OB_ERR_UNEXPECTED;
     } else {
       ObLobAccessParam param;
-      param.snapshot_.core_ = access_ctx_->store_ctx_->mvcc_acc_ctx_.snapshot_;
+      param.snapshot_.core_ = access_ctx_->store_ctx_->get_snapshot();
       param.snapshot_.valid_ = true;
       param.snapshot_.source_ = transaction::ObTxReadSnapshot::SRC::LS;
       param.sql_mode_ = access_ctx_->sql_mode_;

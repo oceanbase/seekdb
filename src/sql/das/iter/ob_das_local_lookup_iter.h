@@ -31,10 +31,8 @@ struct ObDASLocalLookupIterParam : public ObDASLookupIterParam
 public:
   ObDASLocalLookupIterParam()
     : ObDASLookupIterParam(false /*local lookup*/),
-      trans_desc_(nullptr),
       snapshot_(nullptr)
   {}
-  transaction::ObTxDesc *trans_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
   virtual bool is_valid() const override
   {
@@ -53,7 +51,6 @@ public:
       trans_info_array_(),
       lookup_param_(),
       lookup_tablet_id_(),
-      trans_desc_(nullptr),
       snapshot_(nullptr),
       is_first_lookup_(true)
   {}
@@ -82,7 +79,6 @@ protected:
    // Local lookup das task could rescan multiple times during execution.
   storage::ObTableScanParam lookup_param_;
   ObTabletID lookup_tablet_id_;
-  transaction::ObTxDesc *trans_desc_;
   transaction::ObTxReadSnapshot *snapshot_;
   bool is_first_lookup_;
 };

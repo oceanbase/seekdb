@@ -22,6 +22,7 @@
 #include <inttypes.h>
 #include <utility>
 #include "ob_partition_exchange.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "share/schema/ob_table_sql_service.h"
 #include "rootserver/ob_tablet_catalog.h"
 #include "share/tablet/ob_tablet_info.h"
@@ -1671,6 +1672,8 @@ int ObPartitionExchange::build_single_table_rw_defensive_(const ObIArray<common:
     const int64_t abs_timeout_us = THIS_WORKER.is_timeout_ts_valid() ? THIS_WORKER.get_timeout_ts()
                                                                      : ObTimeUtility::current_time() + config::rpc_timeout();
     if (OB_FAIL(ObTabletBindingMdsHelper::modify_tablet_binding_for_rw_defensive(tablet_ids, schema_version, abs_timeout_us, trans))) {
+    } else if (OB_FAIL(ObTabletBindingMdsHelper::modify_tablet_binding_for_write_defensive(
+                   tablet_ids, schema_version, abs_timeout_us, trans))) {
     }
   }
   return ret;

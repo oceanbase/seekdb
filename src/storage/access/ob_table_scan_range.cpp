@@ -311,7 +311,10 @@ int ObTableScanRange::init(ObTableScanParam &scan_param)
     STORAGE_LOG(WARN, "Invalid scan param", K(ret), K(scan_param));
   } else {
     allocator_ = scan_param.scan_allocator_;
-    status_ = scan_param.is_get_ ? GET : SCAN;
+    // Sampling uses the range reader even when every SQL range is a point.
+    const bool is_get = scan_param.is_get_
+        && (scan_param.sample_info_.is_no_sample() || scan_param.datum_lookup_keys_ != nullptr);
+    status_ = is_get ? GET : SCAN;
     enable_new_false_range_ = scan_param.enable_new_false_range_;
     const auto &read_info = scan_param.table_param_->get_read_info();
     const ObStorageDatumUtils *datum_utils = &read_info.get_datum_utils();
@@ -323,7 +326,7 @@ int ObTableScanRange::init(ObTableScanParam &scan_param)
       }
     } else if (nullptr != scan_param.datum_scan_range_) {
       ret = init_datum_range(*scan_param.datum_scan_range_, scan_param.index_id_, read_info);
-    } else if (scan_param.is_get_) {
+    } else if (is_get) {
       if (OB_FAIL(init_rowkeys(scan_param.key_ranges_, scan_param.scan_flag_, datum_utils))) {
       }
     } else if (OB_FAIL(init_ranges(scan_param.key_ranges_, scan_param.scan_flag_, datum_utils))) {

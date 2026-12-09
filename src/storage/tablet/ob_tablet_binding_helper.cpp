@@ -16,7 +16,9 @@
 
 #define USING_LOG_PREFIX STORAGE
 
+#include "storage/multi_data_source/ob_transaction_data_source.h"
 #include "ob_tablet_binding_helper.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "query/session/ob_inner_sql_connection_access.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/tablet/ob_tablet_binding_replay_executor.h"
@@ -534,10 +536,11 @@ int ObTabletBindingMdsHelper::read_committed_bindings_(
 
 int ObTabletBindingMdsHelper::modify_tablet_binding_for_create(const obcall::ObBatchCreateTabletArg &arg,
     const int64_t abs_timeout_us,
-    const RegisterBinding &register_binding)
+    const RegisterBinding &register_binding,
+    const bool existing_lob_only)
 {
   int ret = OB_SUCCESS;
-  if (OB_SUCC(ret)) {
+  if (!existing_lob_only) {
     ObArray<ObTabletID> batch_tablet_ids;
     ObArray<ObBindHiddenTabletToOrigTabletOp> batch_ops;
     for (int64_t i = 0; OB_SUCC(ret) && i < arg.tablets_.count(); i++) {
@@ -570,8 +573,11 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_for_create(const obcall::ObB
     for (int64_t i = 0; OB_SUCC(ret) && i < arg.tablets_.count(); i++) {
       const ObCreateTabletInfo &info = arg.tablets_[i];
       const bool is_last = i == arg.tablets_.count() - 1;
+      // Rust installs the binding for a new owner with its Tablet root.
+      // An existing owner needs a separate binding effect in this transaction.
       bool has_lob = false;
-      if (OB_FAIL(ObTabletBindingHelper::has_lob_tablets(arg, info, has_lob))) {
+      if (existing_lob_only && has_exist_in_array(info.tablet_ids_, info.data_tablet_id_)) {
+      } else if (OB_FAIL(ObTabletBindingHelper::has_lob_tablets(arg, info, has_lob))) {
       } else if (has_lob) {
         ObBindLobTabletToDataTabletOp op(arg, info);
         if (OB_FAIL(batch_tablet_ids.push_back(info.data_tablet_id_))) {
@@ -595,6 +601,40 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_for_create(const obcall::ObB
   return ret;
 }
 
+int ObTabletBindingMdsHelper::bind_hidden_tablets(
+    const ObIArray<ObTabletID> &orig_tablet_ids,
+    const ObIArray<ObTabletID> &hidden_tablet_ids,
+    const int64_t abs_timeout_us,
+    ObMySQLTransaction &trans)
+{
+  int ret = OB_SUCCESS;
+  if (orig_tablet_ids.empty() || orig_tablet_ids.count() != hidden_tablet_ids.count()) {
+    ret = OB_INVALID_ARGUMENT;
+  }
+  const auto register_binding = [&](const char *data, int64_t size) {
+    auto *conn = trans.get_connection();
+    return nullptr == conn ? OB_ERR_UNEXPECTED
+        : query::ObInnerSQLConnectionAccess::register_multi_data_source(
+              conn, ObTxDataSourceType::TABLET_BINDING, data, size);
+  };
+  ObSEArray<ObTabletID, ObTabletBindingMdsArg::BATCH_TABLET_CNT> batch;
+  for (int64_t i = 0; OB_SUCC(ret) && i < orig_tablet_ids.count(); ++i) {
+    if (OB_FAIL(batch.push_back(orig_tablet_ids.at(i)))) {
+    } else if (i + 1 == orig_tablet_ids.count() || batch.count() == ObTabletBindingMdsArg::BATCH_TABLET_CNT) {
+      const int64_t first = i + 1 - batch.count();
+      auto bind = [&](const int64_t offset, ObTabletBindingMdsUserData &data) {
+        data.hidden_tablet_id_ = hidden_tablet_ids.at(first + offset);
+        return OB_SUCCESS;
+      };
+      if (OB_FAIL(modify_tablet_binding_batch_(batch, abs_timeout_us, bind, register_binding))) {
+      } else {
+        batch.reuse();
+      }
+    }
+  }
+  return ret;
+}
+
 // redefined_schema_version is not OB_INVALID_VERSION iff for ddl succ
 int ObTabletBindingMdsHelper::modify_tablet_binding_for_unbind(
     const ObIArray<ObTabletID> &orig_tablet_ids,
@@ -613,6 +653,9 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_for_unbind(
   if (OB_SUCC(ret) && OB_INVALID_VERSION != redefined_schema_version) {
     ObSetRwDefensiveOp op(redefined_schema_version);
     if (OB_FAIL(modify_tablet_binding_(hidden_tablet_ids, abs_timeout_us, op, trans))) {
+    } else if (OB_FAIL(modify_tablet_binding_for_write_defensive(
+                   orig_tablet_ids, redefined_schema_version, abs_timeout_us, trans))) {
+      // Reject writes planned against the old table after the task releases its reservation.
     }
   }
   return ret;
@@ -638,10 +681,15 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_for_write_defensive(const Ob
     ObMySQLTransaction &trans)
 {
   int ret = OB_SUCCESS;
-  ObSetWriteDefensiveOp op(schema_version);
   if (OB_UNLIKELY(OB_INVALID_VERSION == schema_version)) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(modify_tablet_binding_(tablet_ids, abs_timeout_us, op, trans))) {
+  } else if (tablet_ids.empty()) {
+  } else {
+    ret = query::ObInnerSQLConnectionAccess::stage_write_schema(
+        trans.get_connection(), tablet_ids, schema_version);
+    if (OB_TRY_LOCK_ROW_CONFLICT == ret) {
+      ret = OB_EAGAIN;
+    }
   }
   return ret;
 }
@@ -727,6 +775,42 @@ int ObTabletBindingMdsHelper::register_mds_(
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else if (OB_FAIL(arg.serialize(buf, size, pos))) {
   } else if (OB_FAIL(register_binding(buf, pos))) {
+  }
+  return ret;
+}
+
+int ObTabletBindingMdsHelper::decode_binding_effect(
+    const char *buf, const int64_t len, ObTabletBindingMdsArg &arg)
+{
+  int ret = OB_SUCCESS;
+  int64_t pos = 0;
+  if (buf == nullptr || len <= 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(arg.deserialize(buf, len, pos))) {
+  } else if (pos != len || !arg.is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  }
+  for (int64_t i = 0; OB_SUCC(ret) && i < arg.tablet_ids_.count(); ++i) {
+    const auto &tablet = arg.tablet_ids_.at(i);
+    const auto &data = arg.binding_datas_.at(i);
+    if (!tablet.is_valid() || tablet.is_ls_inner_tablet() || !data.is_valid()) {
+      ret = OB_INVALID_ARGUMENT;
+    }
+  }
+  return ret;
+}
+
+int ObTabletBindingMdsHelper::install_binding_effect(
+    const char *buf, const int64_t len, const share::SCN &scn)
+{
+  ObTabletBindingMdsArg arg;
+  int ret = decode_binding_effect(buf, len, arg);
+  for (int64_t i = 0; OB_SUCC(ret) && i < arg.tablet_ids_.count(); ++i) {
+    mds::MdsCtx context{mds::MdsWriter(mds::WriterType::DDL_COMPLETE, scn.get_val_for_tx())};
+    ObTabletBindingReplayExecutor executor;
+    if (OB_FAIL(executor.init(context, arg.binding_datas_.at(i), scn, true))) {
+    } else if (OB_FAIL(executor.execute(scn, arg.tablet_ids_.at(i)))) {
+    }
   }
   return ret;
 }

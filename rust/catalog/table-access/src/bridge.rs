@@ -924,6 +924,7 @@ pub(crate) mod ffi {
         fn current_state(self: &ChangeStreamCatalog, state: &mut ChangeStreamCatalogState) -> i32;
         fn publish_error(self: Pin<&mut ChangeStreamCatalog>, status: i32);
         fn drain_idle(self: Pin<&mut ChangeStreamCatalog>, version: i64) -> i32;
+        fn prepare_active(self: Pin<&mut ChangeStreamCatalog>, version: i64) -> i32;
         fn activate(self: Pin<&mut ChangeStreamCatalog>, version: i64);
         fn publish_active(self: Pin<&mut ChangeStreamCatalog>, version: i64);
         type JournalReplayStorage;
@@ -1009,16 +1010,13 @@ pub(crate) mod ffi {
         fn refresh_system_catalog_once(self: Pin<&mut CatalogBootstrap>) -> i32;
         type RuntimeCatalogStorage;
         fn next_revision(self: &RuntimeCatalogStorage, version: &mut i64) -> i32;
-        fn seed_freeze(self: &RuntimeCatalogStorage) -> i32;
+        fn seed_freeze(self: &RuntimeCatalogStorage, statement: Pin<&mut EngineStatement>) -> i32;
         fn seed_merge(self: &RuntimeCatalogStorage) -> i32;
         type IndexProbe;
         unsafe fn read_index_cell<'a>(
             self: &'a IndexProbe, position: i64, slot: i64, result: &mut PhysicalIndexCell<'a>,
         ) -> i32;
-        fn prepare_next_transaction_id(ready: &mut bool) -> i32;
         type TransactionSlot;
-        #[namespace = "oceanbase::transaction"]
-        type ObTxDesc = transactions::ObTxDesc;
         fn install_transaction(
             slot: Pin<&mut TransactionSlot>,
             owner: Box<WriteTransaction>,
@@ -1026,7 +1024,7 @@ pub(crate) mod ffi {
         fn first_mapped_tablet_id() -> u64;
         type EngineStatement;
         fn erase_catalog_prefix(self: Pin<&mut EngineStatement>, layouts: &[CatalogLayout], prefix: i64) -> i32;
-        fn register_catalog_change(self: Pin<&mut EngineStatement>) -> i32;
+        fn register_catalog_change(self: Pin<&mut EngineStatement>, version: i64) -> i32;
         type CatalogRowBatch;
         fn insert_catalog_rows(
             self: Pin<&mut EngineStatement>,
@@ -1043,8 +1041,8 @@ pub(crate) mod ffi {
         type StatementHandle = transactions::StatementHandle;
         fn storage_statement(handle: Pin<&mut StatementHandle>) -> Pin<&mut EngineStatement>;
         fn deadline_micros(self: &EngineStatement) -> i64;
-        fn create_savepoint(self: Pin<&mut EngineStatement>, savepoint: &mut i64) -> i32;
-        fn rollback_to_savepoint(self: Pin<&mut EngineStatement>, savepoint: i64) -> i32;
+        fn create_savepoint(self: Pin<&mut EngineStatement>) -> i32;
+        fn finish_savepoint(self: Pin<&mut EngineStatement>, rollback: bool) -> i32;
         fn renew_snapshot_for_retry(self: Pin<&mut EngineStatement>, renewed: &mut bool) -> i32;
         fn lock_unique_cell(
             self: Pin<&mut EngineStatement>,
@@ -1179,7 +1177,7 @@ pub(crate) mod ffi {
         fn lookup_table(self: &mut TabletMappings, tablet: u64, table: &mut u64) -> i32;
         type WriteTransaction;
         fn start_write_transaction(slot: Pin<&mut TransactionSlot>, deadline: i64) -> i32;
-        fn plugin_descriptor(self: &WriteTransaction) -> *mut ObTxDesc;
+        fn plugin_statement(self: &mut WriteTransaction, code: &mut i32) -> *mut EngineStatement;
         fn publish_batch_progress(self: &mut WriteTransaction, commit_version: i64) -> i32;
         fn finish_write_transaction(owner: Box<WriteTransaction>, commit: bool) -> i32;
         type RowVisitor<'a>;
@@ -1413,10 +1411,14 @@ pub(crate) mod ffi {
             changed: &mut bool,
         ) -> i32;
         fn record_bootstrap_completion(version: i64, data_version: i64, index_version: i64) -> i32;
+        fn promote_ddl_epoch(version: &mut i64) -> i32;
         fn publish_bootstrap_versions(core: i64, system: i64) -> i32;
         fn load_change_stream_progress(value: &mut u64) -> i32;
+        fn load_change_stream_replay_position(
+            lsn: &mut i64, end_lsn: &mut i64, version: &mut i64, applied: &mut u64,
+        ) -> i32;
+        fn store_change_stream_replay_position(lsn: i64, end_lsn: i64, version: i64, seed_scn: i64) -> i32;
         fn load_change_stream_min_lsn(value: &mut i64) -> i32;
-        fn persist_minimum_lsn(target: i64, affected: &mut i64) -> i32;
         fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32;
         fn advance_integer_cell(
             engine: Pin<&mut EngineStatement>,
@@ -1973,10 +1975,20 @@ fn start_write_transaction(slot: Pin<&mut ffi::TransactionSlot>, deadline: i64) 
 }
 
 impl WriteTransaction {
-    // The dispatcher publishes the descriptor once, then joins all plugin
-    // workers before it borrows another statement or consumes the owner.
-    fn plugin_descriptor(&self) -> *mut ffi::ObTxDesc {
-        self.0.descriptor()
+    // The worker group joins before the owner refreshes or closes the statement.
+    fn plugin_statement(&mut self, code: &mut i32) -> *mut ffi::EngineStatement {
+        match self.0.current_statement() {
+            Ok(statement) => {
+                *code = 0;
+                // Keep the statement at its pinned address in the C++ owner.
+                let statement: &mut ffi::EngineStatement = unsafe { std::pin::Pin::into_inner_unchecked(ffi::storage_statement(statement)) };
+                statement
+            }
+            Err(error) => {
+                *code = error.code();
+                std::ptr::null_mut()
+            }
+        }
     }
 
     fn publish_batch_progress(&mut self, commit_version: i64) -> i32 {
@@ -2832,6 +2844,10 @@ fn apply_catalog_replay_keys(storage: Pin<&mut ffi::CatalogDeltaStorage>) -> i32
     crate::catalog_replay::apply_keys(storage).err().map_or(0, Error::code)
 }
 
+fn promote_ddl_epoch(version: &mut i64) -> i32 {
+    publish(crate::catalog::promote_ddl_epoch(), version)
+}
+
 fn publish_bootstrap_versions(core: i64, system: i64) -> i32 {
     crate::catalog::publish_bootstrap_versions(core, system)
         .err()
@@ -2842,13 +2858,24 @@ fn load_change_stream_progress(value: &mut u64) -> i32 {
     publish(crate::read_transaction(crate::applied_scn), value)
 }
 
-fn load_change_stream_min_lsn(value: &mut i64) -> i32 {
-    publish(crate::read_transaction(crate::minimum_dependent_lsn), value)
+fn load_change_stream_replay_position(lsn: &mut i64, end_lsn: &mut i64, version: &mut i64, applied: &mut u64) -> i32 {
+    match crate::read_transaction(crate::watermark::replay_position) {
+        Ok(position) => {
+            (*lsn, *end_lsn, *version, *applied) = position;
+            0
+        }
+        Err(error) => error.code(),
+    }
 }
 
-fn persist_minimum_lsn(target: i64, affected: &mut i64) -> i32 {
-    *affected = 0;
-    publish(crate::watermark::persist_minimum_lsn(target), affected)
+fn store_change_stream_replay_position(lsn: i64, end_lsn: i64, version: i64, seed_scn: i64) -> i32 {
+    crate::watermark::store_replay_position(lsn, end_lsn, version, (seed_scn >= 0).then_some(seed_scn))
+        .err()
+        .map_or(0, Error::code)
+}
+
+fn load_change_stream_min_lsn(value: &mut i64) -> i32 {
+    publish(crate::read_transaction(crate::minimum_dependent_lsn), value)
 }
 
 fn decode_watermark(bytes: &[u8], result: &mut u64) -> i32 {

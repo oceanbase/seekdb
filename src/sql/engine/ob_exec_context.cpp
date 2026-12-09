@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 #include "data_plane/lob/ob_lob_access_context.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include <inttypes.h>
 #include "query/engine/ob_exec_context_access.h"
 #include "query/session/ob_session_access.h"
@@ -1061,12 +1062,34 @@ int ObExecContext::get_package_guard(pl::ObPLPackageGuard *&package_guard)
 
 DEFINE_SERIALIZE(ObExecContext)
 {
+  return serialize_context_(buf, buf_len, pos, false);
+}
+
+int ObExecContext::serialize_for_local_px(char *buf, int64_t buf_len, int64_t &pos) const
+{
+  return serialize_context_(buf, buf_len, pos, true);
+}
+
+int ObExecContext::serialize_context_(char *buf, int64_t buf_len, int64_t &pos, bool local_px) const
+{
   int ret = OB_SUCCESS;
   uint64_t ser_version = get_ser_version();
+  const bool has_local_view = das_ctx_.get_snapshot().local_read_view() != nullptr;
+  const auto *plan = phy_plan_ctx_ == nullptr ? nullptr : phy_plan_ctx_->get_phy_plan();
+  const auto *transaction = das_ctx_.get_local_transaction();
+  const bool supports_px_write = transaction != nullptr && transaction->has_parallel_statement();
+  const bool supports_px = local_px && has_local_view && plan != nullptr
+      && (!plan->is_use_pdml() || supports_px_write);
 
   if (!is_valid()) {
     ret = OB_ERR_UNEXPECTED;
+  } else if ((das_ctx_.get_local_write() != nullptr && !supports_px)
+      || (my_session_->has_local_transaction() && !has_local_view)
+      || (has_local_view && !local_px)) {
+    ret = OB_NOT_SUPPORTED;
   } else {
+    // Local PX workers inherit the read view outside the serialized context.
+    // The scheduler transfers write participation separately to each local SQC.
     phy_plan_ctx_->set_expr_op_size(ori_expr_op_size_ > 0 ? ori_expr_op_size_ : expr_op_size_);
     OB_UNIS_ENCODE(phy_op_size_);
     OB_UNIS_ENCODE(*phy_plan_ctx_);
@@ -1288,6 +1311,11 @@ int ObExecContext::get_subschema_id_by_type_string(const ObString &type_string, 
   return ret;
 }
 
+uint64_t ObExecContext::lob_read_scope(const transaction::ObTxReadSnapshot &snapshot) const
+{
+  return data_plane::lob_read_scope(lob_access_ctx_, snapshot);
+}
+
 int ObExecContext::get_lob_access_ctx(common::ObILobAccessContext *&lob_access_ctx)
 {
   int ret = OB_SUCCESS;
@@ -1399,6 +1427,7 @@ void ObExecContextAccess::configure_obj_cast(
   if (OB_NOT_NULL(ctx.get_my_session())) {
     ctx.get_my_session()->configure_obj_cast(
         params, ctx.get_srs_provider(), ctx.get_lob_read_service());
+    params.lob_access_context_ = ctx.existing_lob_access_ctx();
   }
 }
 

@@ -20,7 +20,7 @@
 #include "lib/oblog/ob_log.h"
 #include "share/rc/ob_server_runtime.h"
 #include "storage/ls/ob_ls.h"
-#include "storage/tx/ob_timestamp_access.h"
+#include "storage/ls/ob_timestamp_access.h"
 #include "storage/tx_storage/ob_ls_service.h"
 
 namespace oceanbase

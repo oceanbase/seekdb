@@ -1,0 +1,36 @@
+CREATE TABLE tx_function_scope (id INT PRIMARY KEY);
+INSERT INTO tx_function_scope VALUES (1),(2);
+
+delimiter //;
+CREATE PROCEDURE tx_use_value(v INT)
+BEGIN
+  SELECT v AS value;
+END//
+CREATE FUNCTION tx_read_value() RETURNS INT
+RETURN (SELECT MAX(id) FROM tx_function_scope)//
+CREATE FUNCTION tx_write_value() RETURNS INT
+BEGIN
+  INSERT INTO tx_function_scope VALUES (99);
+  RETURN 99;
+END//
+delimiter ;//
+
+CALL tx_use_value(tx_read_value());
+SET @scope_value = tx_read_value();
+SELECT @scope_value;
+--error 1235
+SET @scope_value = tx_write_value();
+SELECT id FROM tx_function_scope ORDER BY id;
+
+START TRANSACTION;
+INSERT INTO tx_function_scope VALUES (3);
+CALL tx_use_value(tx_read_value());
+--error 1235
+SET @scope_value = tx_write_value();
+COMMIT;
+SELECT id FROM tx_function_scope ORDER BY id;
+
+DROP FUNCTION tx_write_value;
+DROP FUNCTION tx_read_value;
+DROP PROCEDURE tx_use_value;
+DROP TABLE tx_function_scope;

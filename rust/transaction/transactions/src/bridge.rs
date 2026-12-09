@@ -21,8 +21,8 @@ pub(crate) mod ffi {
 
         type EngineTransaction;
         type StatementHandle;
-        #[namespace = "oceanbase::transaction"]
-        type ObTxDesc;
+        #[namespace = "oceanbase::data_plane"]
+        type ILocalTransaction;
 
         fn begin_transaction(
             read_only: bool,
@@ -39,7 +39,7 @@ pub(crate) mod ffi {
         fn start_savepoint_statement(self: Pin<&mut EngineTransaction>) -> i32;
         fn finish_savepoint_statement(self: Pin<&mut EngineTransaction>, succeeded: bool) -> i32;
         fn finish(self: Pin<&mut EngineTransaction>, commit: bool) -> i32;
-        fn descriptor(self: &EngineTransaction) -> *mut ObTxDesc;
+        fn descriptor(self: &EngineTransaction) -> *mut ILocalTransaction;
     }
     extern "Rust" {
         type SnapshotPin;

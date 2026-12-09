@@ -17,9 +17,9 @@
 #include <cstdint>
 #include <memory>
 
-namespace oceanbase::transaction
+namespace oceanbase::data_plane
 {
-class ObTxDesc;
+class ILocalTransaction;
 }
 
 namespace oceanbase::table_access
@@ -35,7 +35,7 @@ public:
   int32_t refresh_statement() noexcept;
   int32_t start_savepoint_statement() noexcept;
   int32_t finish_savepoint_statement(bool succeeded) noexcept;
-  transaction::ObTxDesc *descriptor() const noexcept;
+  data_plane::ILocalTransaction *descriptor() const noexcept;
   int32_t finish(bool commit) noexcept;
 
 private:

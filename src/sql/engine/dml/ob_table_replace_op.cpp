@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "data_plane/transaction/ob_tx_control.h"
 #include "sql/resolver/ddl/ob_fts_index_builder_util.h"
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/dml/ob_table_replace_op.h"
@@ -161,7 +162,9 @@ OB_INLINE int ObTableReplaceOp::inner_open_with_das()
   expr_frame_info = nullptr != MY_SPEC.expr_frame_info_
                                ? MY_SPEC.expr_frame_info_
                                : &MY_SPEC.plan_->get_expr_frame_info();
-  if (ctx_.get_das_ctx().get_use_snapshot_opt()) {
+  if (ctx_.get_das_ctx().get_local_write() != nullptr) {
+    snapshot_state_ = USE_STMT_SNAPSHOT_STATE;
+  } else if (ctx_.get_das_ctx().get_use_snapshot_opt()) {
     snapshot_state_ = MY_SPEC.has_global_unique_index_ == true ?
         USE_STMT_SNAPSHOT_STATE : USE_RESPONSE_SNAPSHOT_STATE;
     if (snapshot_state_ == USE_RESPONSE_SNAPSHOT_STATE) {
@@ -310,11 +313,13 @@ int ObTableReplaceOp::eval_replace_input()
   return ret;
 }
 
-OB_INLINE int ObTableReplaceOp::load_all_replace_row(bool &is_iter_end,
-                                                    transaction::ObTxSEQ &savepoint_no)
+OB_INLINE int ObTableReplaceOp::load_all_replace_row(data_plane::ILocalStatementWriter &writer,
+                                                        bool &is_iter_end,
+                                                        bool &trial_started)
 {
   int ret = OB_SUCCESS;
   is_iter_end = false;
+  const bool evaluate_input_before_trial = MY_SPEC.plan_->contain_pl_udf_or_trigger();
   bool reach_mem_limit = false;
   ObInsCtDef *primary_ins_ctdef = NULL;
   int64_t row_cnt = 0;
@@ -330,14 +335,16 @@ OB_INLINE int ObTableReplaceOp::load_all_replace_row(bool &is_iter_end,
     if (OB_FAIL(get_next_row_from_child())) {
       if (OB_ITER_END != ret) {
       }
-    } else if (MY_SPEC.plan_->contain_pl_udf_or_trigger() && OB_FAIL(eval_replace_input())) {
-    // Trial inserts buffer DAS tasks until loading finishes.
-    // Advance past every input UDF's writes, including later rows in this batch.
-    // Writing triggers already force single-row execution, so their effects
-    // remain after the savepoint and are undone before the conflict retry.
-    } else if ((row_cnt == 0 || MY_SPEC.plan_->contain_pl_udf_or_trigger()) &&
-               OB_FAIL(ObSqlTransControl::create_anonymous_savepoint(ctx_, savepoint_no))) {
-    } else if (OB_FAIL(insert_row_to_das(is_skipped))) {
+    } else if (evaluate_input_before_trial && OB_FAIL(eval_replace_input())) {
+    } else {
+      if (!trial_started && OB_SUCC(ret = writer.begin_statement_savepoint())) {
+        trial_started = true;
+      }
+      if (OB_SUCC(ret)) {
+        ret = insert_row_to_das(is_skipped);
+      }
+    }
+    if (OB_FAIL(ret)) {
     } else if (get_all_saved_exprs().empty()) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(!is_skipped && replace_row_store_.add_row(get_all_saved_exprs(), &eval_ctx_))) {
@@ -345,7 +352,7 @@ OB_INLINE int ObTableReplaceOp::load_all_replace_row(bool &is_iter_end,
       row_cnt++;
       plan_ctx->record_last_insert_id_cur_stmt();
       if (replace_row_store_.get_mem_used() >= default_row_store_mem_limit ||
-          execute_single_row_) {
+          execute_single_row_ || evaluate_input_before_trial) {
         reach_mem_limit = true;
         LOG_TRACE("replace into rows used memory over limit", K(ret), K(row_cnt),
                       K(default_row_store_mem_limit), K(replace_row_store_.get_mem_used()), K(execute_single_row_));
@@ -527,11 +534,7 @@ int ObTableReplaceOp::post_all_try_insert_das_task(ObDMLRtCtx &dml_rtctx)
   NG_TRACE_TIMES(2, replace_try_insert);
   if (dml_rtctx.das_ref_.has_task()) {
     if (snapshot_state_ == USE_STMT_SNAPSHOT_STATE) {
-      ObSQLSessionInfo *my_session = GET_MY_SESSION(ctx_);
-      ObPhysicalPlanCtx *plan_ctx = GET_PHY_PLAN_CTX(ctx_);
-      if (OB_FAIL(ObSqlTransControl::get_read_snapshot(my_session,
-                                                       plan_ctx,
-                                                       ctx_.get_das_ctx().get_snapshot()))) {
+      if (OB_FAIL(ObSqlTransControl::get_read_snapshot(ctx_, ctx_.get_das_ctx().get_snapshot()))) {
       } else {
         LOG_TRACE("get read snapshot", K(ctx_.get_das_ctx().get_snapshot()));
       }
@@ -564,39 +567,38 @@ int ObTableReplaceOp::post_all_dml_das_task(ObDMLRtCtx &dml_rtctx)
   return ret;
 }
 
-int ObTableReplaceOp::rollback_savepoint(const transaction::ObTxSEQ &savepoint_no)
-{
-  int ret = OB_SUCCESS;
-  NG_TRACE_TIMES(2, replace_start_rollback);
-  if (OB_FAIL(ObSqlTransControl::rollback_savepoint(ctx_, savepoint_no))) {
-  }
-  return ret;
-}
-
 int ObTableReplaceOp::do_replace_into()
 {
   int ret = OB_SUCCESS;
   bool is_iter_end = false;
   while (OB_SUCC(ret) && !is_iter_end) {
-    transaction::ObTxSEQ savepoint_no;
+    auto *local = ctx_.get_das_ctx().get_local_write();
     int64_t start_time = 0;
     int64_t end_time = 0;
     // must set conflict_row fetch flag
     add_need_conflict_result_flag();
-    if (OB_FAIL(load_all_replace_row(is_iter_end, savepoint_no))) {
+    bool trial_started = false;
+    if (OB_ISNULL(local)) {
+      ret = OB_STATE_NOT_MATCH;
+    } else if (OB_FAIL(load_all_replace_row(*local, is_iter_end, trial_started))) {
     } else if (OB_FAIL(post_all_try_insert_das_task(dml_rtctx_))) {
     } else if (!check_is_duplicated() && OB_FAIL(ObDMLService::handle_after_row_processing(this, &dml_modify_rows_))) {
     } else if (!check_is_duplicated()) {
     }
-    if (OB_FAIL(ret) || !check_is_duplicated()) {
+    const bool duplicated = OB_SUCC(ret) && check_is_duplicated();
+    if (OB_FAIL(ret) || !duplicated) {
     } else if (OB_FAIL(fetch_conflict_rowkey(replace_row_store_.get_row_cnt()))) {
     } else if (OB_FAIL(reset_das_env())) {
-    } else if (OB_FAIL(rollback_savepoint(savepoint_no))) {
+    } else if (OB_FAIL(local->finish_statement_savepoint(true))) {
+    } else if (OB_FAIL(local->refresh_statement_read(ctx_.get_das_ctx().get_snapshot()))) {
     } else if (OB_FAIL(conflict_checker_.do_lookup_and_build_base_map(replace_row_store_.get_row_cnt()))) {
     } else if (OB_FAIL(replace_conflict_row_cache())) {
     } else if (OB_FAIL(prepare_final_replace_task())) {
     } else if (OB_FAIL(post_all_dml_das_task(replace_rtctx_))) {
     } else if (OB_FAIL(ObDMLService::handle_after_row_processing(this, &dml_modify_rows_))) {
+    }
+    if (OB_SUCC(ret) && trial_started && !duplicated) {
+      ret = local->finish_statement_savepoint(false);
     }
     if (OB_SUCC(ret) && !is_iter_end) {
       // Only need to do reuse if there is a next batch, if there is no next batch, memory will be released in close and destroy
@@ -792,11 +794,10 @@ int ObTableReplaceOp::resolve_delete_tablet_access(const ObDelCtDef &del_ctdef,
   int ret = OB_SUCCESS;
   if (MY_SPEC.use_dist_das_) {
     if (del_ctdef.multi_ctdef_ != nullptr) {
-      ObExpr *calc_part_id_expr = del_ctdef.multi_ctdef_->calc_part_id_expr_;
-      ObObjectID partition_id = OB_INVALID_ID;
+      const auto &route = del_ctdef.multi_ctdef_->old_row_route_;
       ObTabletID tablet_id;
       DASRuntimeTableAccess &table_access = *del_rtdef.das_rtdef_.table_access_;
-      if (OB_FAIL(ObExprCalcPartitionBase::calc_part_and_tablet_id(calc_part_id_expr, eval_ctx_, partition_id, tablet_id))) {
+      if (OB_FAIL(ObDMLService::eval_old_row_tablet(route, eval_ctx_, tablet_id))) {
       } else if (OB_FAIL(DAS_CTX(ctx_).ensure_tablet_access(table_access, tablet_id, tablet_access))) {
       }
     }

@@ -21,7 +21,7 @@
 #include <inttypes.h>
 #include "ob_basic_session_info.h"
 #include "share/config/ob_config_helper.h"
-#include "data_plane/transaction/ob_i_transaction_service.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "lib/utility/ob_smart_call.h"
 #include "sql/monitor/show_trace/ob_show_trace.h"
 #include "share/rc/ob_server_runtime.h"
@@ -72,8 +72,6 @@ ObBasicSessionInfo::ObBasicSessionInfo()
       global_vars_version_(0),
       last_ddl_schema_version_(0),
       sys_var_base_version_(OB_INVALID_VERSION),
-      tx_desc_(NULL),
-      tx_result_(),
       reserved_read_snapshot_version_(),
       cached_runtime_config_version_(0),
       block_allocator_(SMALL_BLOCK_SIZE, common::OB_MALLOC_NORMAL_BLOCK_SIZE - 32,
@@ -167,8 +165,7 @@ ObBasicSessionInfo::~ObBasicSessionInfo()
 
 bool ObBasicSessionInfo::is_server_status_in_transaction() const
 {
-  bool in_txn = data_plane::tx_desc_in_tx_for_free_route(tx_desc_);
-  return in_txn;
+  return has_local_transaction();
 }
 
 //for test
@@ -239,18 +236,42 @@ int ObBasicSessionInfo::init(uint32_t sessid,
   return ret;
 }
 
+bool ObBasicSessionInfo::has_local_transaction() const
+{
+  LockGuard guard(thread_data_mutex_);
+  return local_tx_ != nullptr;
+}
+
+const char *ObBasicSessionInfo::local_transaction_state_name() const
+{
+  LockGuard guard(thread_data_mutex_);
+  return local_tx_ ? local_tx_->state_name() : nullptr;
+}
+
+bool ObBasicSessionInfo::has_explicit_start_trans() const
+{
+  LockGuard guard(thread_data_mutex_);
+  return local_tx_ && local_tx_->is_explicit();
+}
+
+bool ObBasicSessionInfo::is_in_transaction() const
+{
+  return has_local_transaction();
+}
+
+ObTransID ObBasicSessionInfo::get_tx_id() const
+{
+  LockGuard guard(thread_data_mutex_);
+  return local_tx_ ? ObTransID(local_tx_->id()) : ObTransID();
+}
+
 void ObBasicSessionInfo::destroy()
 {
+  local_tx_.reset();
   if (magic_num_ != 0x13572468) {
     LOG_ERROR_RET(OB_ERROR, "ObBasicSessionInfo may be double free!!!", K(magic_num_));
   }
-  if (OB_NOT_NULL(tx_desc_)) {
-    LOG_ERROR_RET(
-        OB_ERR_UNEXPECTED, "tx_desc != NULL", KPC(this),
-        "tx_desc", data_plane::ObTxDescLogView(tx_desc_));
-  }
-  tx_desc_ = NULL;
-  tx_result_.reset();
+  task_cleanup_incomplete_ = false;
   cached_runtime_config_version_ = 0;
   magic_num_ = 0x86427531;
   if (thread_data_.cur_query_ != nullptr) {
@@ -270,18 +291,12 @@ void ObBasicSessionInfo::destroy()
 
 void ObBasicSessionInfo::clean_status()
 {
+  {
+    LockGuard guard(thread_data_mutex_);
+    local_tx_.reset();
+  }
   trans_flags_.reset();
   sql_scope_flags_.reset();
-  if (OB_NOT_NULL(tx_desc_)) {
-    LockGuard lock_guard(thread_data_mutex_);
-    data_plane::ObITransactionService *txs =
-        data_plane::query_transaction_service();
-    if (OB_SUCCESS == share::check_server_runtime_ready()
-        && OB_NOT_NULL(txs)) {
-      txs->release_tx(*tx_desc_);
-    }
-    tx_desc_ = NULL;
-  }
   cached_runtime_config_version_ = 0;
   set_valid(true);
   thread_data_.cur_query_start_time_ = 0;
@@ -329,20 +344,8 @@ int ObBasicSessionInfo::reset_sys_vars()
 void ObBasicSessionInfo::reset(bool skip_sys_var)
 {
   set_valid(false);
+  local_tx_.reset();
 
-  if (OB_NOT_NULL(tx_desc_)) {
-    const int runtime_ret = share::check_server_runtime_ready();
-    data_plane::ObITransactionService *txs =
-        data_plane::query_transaction_service();
-    if (OB_SUCCESS == runtime_ret && OB_NOT_NULL(txs)) {
-      txs->release_tx(*tx_desc_);
-    } else {
-      LOG_WARN_RET(runtime_ret, "server runtime is unavailable, force release tx",
-                   KP(tx_desc_), "tx_id", data_plane::tx_desc_id(tx_desc_));
-      data_plane::force_release_tx_when_tenant_gone(*tx_desc_);
-    }
-    tx_desc_ = NULL;
-  }
   cached_runtime_config_version_ = 0;
   is_deserialized_ = false;
   CHAR_CARRAY_INIT(runtime_);
@@ -356,7 +359,7 @@ void ObBasicSessionInfo::reset(bool skip_sys_var)
   global_vars_version_ = 0;
   last_ddl_schema_version_ = 0;
 
-  tx_result_.reset();
+  task_cleanup_incomplete_ = false;
   total_stmt_tables_.reset();
   cur_stmt_tables_.reset();
   // reset() of user_var_val_map_ and debug_sync_actions_ will keep some memory
@@ -3111,8 +3114,7 @@ int64_t ObBasicSessionInfo::to_string(char *buf, const int64_t buf_len) const
        N_USER, get_user_at_host(),
        "consistency_level", consistency_level_,
        "session_state", thread_data_.state_,
-       "autocommit", ac,
-       "tx", OB_P(tx_desc_));
+       "autocommit", ac);
   J_OBJ_END();
   return pos;
 }
@@ -3247,17 +3249,6 @@ OB_DEF_SERIALIZE_SIZE(ObBasicSessionInfo::SysVarsCacheData)
 OB_DEF_SERIALIZE(ObBasicSessionInfo)
 {
   int ret = OB_SUCCESS;
-  bool has_tx_desc = tx_desc_ != NULL;
-  OB_UNIS_ENCODE(has_tx_desc);
-  if (has_tx_desc) {
-    if (OB_FAIL(data_plane::tx_desc_serialize(
-            tx_desc_, buf, buf_len, pos))) {
-    } else {
-      LOG_TRACE(
-          "serialize txDesc",
-          "tx_desc", data_plane::ObTxDescLogView(tx_desc_));
-    }
-  }
   LST_DO_CODE(OB_UNIS_ENCODE,
               consistency_level_,
               user_id_,
@@ -3371,21 +3362,6 @@ OB_DEF_DESERIALIZE(ObBasicSessionInfo)
 {
   int ret = OB_SUCCESS;
   is_deserialized_ = true;
-  bool has_tx_desc = 0;
-  if (OB_FAIL(serialization::decode(buf, data_len, pos, has_tx_desc))) {
-  } else if (has_tx_desc) {
-    data_plane::ObITransactionService *txs =
-        data_plane::query_transaction_service();
-    if (OB_ISNULL(txs)) {
-      ret = OB_NOT_INIT;
-    } else if (OB_FAIL(txs->acquire_tx(buf, data_len, pos, tx_desc_))) {
-    } else {
-      LOG_TRACE("deserialize txDesc from session",
-                "tx_desc", data_plane::ObTxDescLogView(tx_desc_));
-    }
-  } else {
-    tx_desc_ = NULL;
-  }
   LST_DO_CODE(OB_UNIS_DECODE,
               consistency_level_,
               user_id_,
@@ -3658,11 +3634,6 @@ OB_DEF_SERIALIZE_SIZE(ObBasicSessionInfo)
 {
   int64_t len = 0;
   int ret = OB_SUCCESS;
-  char has_tx_desc = tx_desc_ != NULL ? 1 : 0;
-  OB_UNIS_ADD_LEN(has_tx_desc);
-  if (has_tx_desc) {
-    len += data_plane::tx_desc_serialize_size(tx_desc_);
-  }
   LST_DO_CODE(OB_UNIS_ADD_LEN,
               consistency_level_,
               user_id_,
@@ -4054,9 +4025,11 @@ int ObBasicSessionInfo::check_tx_read_only_privilege(const ObSqlTraits &sql_trai
 {
   int ret = OB_SUCCESS;
   set_need_recheck_txn_readonly(false);
-  bool read_only = data_plane::tx_desc_is_in_tx(tx_desc_)
-      ? data_plane::tx_desc_is_read_only(tx_desc_)
-      : get_tx_read_only();
+  bool read_only = false;
+  {
+    LockGuard guard(thread_data_mutex_);
+    read_only = local_tx_ ? local_tx_->is_read_only() : get_tx_read_only();
+  }
   if (!sql_traits.is_readonly_stmt_
       && sql_traits.stmt_type_ != stmt::T_CALL_PROCEDURE
       && sql_traits.stmt_type_ != stmt::T_ANONYMOUS_BLOCK
@@ -4260,24 +4233,6 @@ int ObBasicSessionInfo::is_timeout(bool &is_timeout)
   return ret;
 }
 
-// is_trx_commit_timeout - check txn committing reach either commit stmt's timeout or txn's timeout
-//
-// @callback: the callback supplied when call commit, it is canceled and return via this argument
-// @retcode: timeout type, either OB_TRANS_STMT_TIMEOUT or OB_TRANS_TIMEOUT
-int ObBasicSessionInfo::is_trx_commit_timeout(transaction::ObITxCallback *&callback, int &retcode)
-{
-  int ret = OB_SUCCESS;
-  if (is_in_transaction()) {
-    const data_plane::ObTxCommitTimeoutState timeout_state =
-        data_plane::cancel_timed_out_tx_commit(tx_desc_, callback);
-    if (data_plane::ObTxCommitTimeoutState::TRANSACTION == timeout_state) {
-      retcode = OB_TRANS_TIMEOUT;
-    } else if (data_plane::ObTxCommitTimeoutState::STATEMENT == timeout_state) {
-      retcode = OB_TRANS_STMT_TIMEOUT;
-    }
-  }
-  return ret;
-}
 // Check statement interval timeout within the transaction
 int ObBasicSessionInfo::is_trx_idle_timeout(bool &timeout)
 {
@@ -4290,7 +4245,6 @@ int ObBasicSessionInfo::is_trx_idle_timeout(bool &timeout)
     int64_t ob_trx_idle_timeout = sys_vars_cache_.get_ob_trx_idle_timeout() > 0
       ? sys_vars_cache_.get_ob_trx_idle_timeout() : 120 * 1000 * 1000;
     if (is_in_transaction() &&
-        !data_plane::tx_desc_is_committing(tx_desc_) &&
         curr_trans_last_stmt_end_time_ > 0 &&
         curr_trans_last_stmt_end_time_ + ob_trx_idle_timeout < cur_time) {
       LOG_WARN("ob_trx_idle_timeout happen", K_(sessid), K_(curr_trans_last_stmt_end_time), K(ob_trx_idle_timeout));
@@ -4473,8 +4427,8 @@ int ObBasicSessionInfo::stmt_save_session(StmtSavedValue &saved_value, bool skip
 {
   int ret = OB_SUCCESS;
   OZ (base_save_session(saved_value, skip_cur_stmt_tables));
-  OZ (saved_value.tx_result_.assign(tx_result_));
-  OX (tx_result_.reset());
+  OX (saved_value.task_cleanup_incomplete_ = task_cleanup_incomplete_);
+  OX (task_cleanup_incomplete_ = false);
   OX (saved_value.cur_query_start_time_ = thread_data_.cur_query_start_time_);
   OX (thread_data_.cur_query_start_time_ = 0);
   OX (saved_value.stmt_type_ = stmt_type_);
@@ -4516,10 +4470,7 @@ int ObBasicSessionInfo::stmt_restore_session(StmtSavedValue &saved_value)
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
   thread_data_.cur_query_start_time_ = saved_value.cur_query_start_time_;
-  if (OB_TMP_FAIL(tx_result_.merge_result(saved_value.tx_result_))) {
-    LOG_ERROR("failed to merge trans result", K(tmp_ret));
-    ret = COVER_SUCC(tmp_ret);
-  }
+  task_cleanup_incomplete_ |= saved_value.task_cleanup_incomplete_;
   if (OB_TMP_FAIL(base_restore_session(saved_value))) {
     LOG_ERROR("failed to restore base session", K(tmp_ret));
     ret = COVER_SUCC(tmp_ret);       
@@ -4541,18 +4492,33 @@ int ObBasicSessionInfo::end_nested_session(StmtSavedValue &saved_value)
   return ret;
 }
 
+ObBasicSessionInfo::TransSavedValue::TransSavedValue()
+{
+  reset();
+}
+
+ObBasicSessionInfo::TransSavedValue::~TransSavedValue() = default;
+
+void ObBasicSessionInfo::TransSavedValue::reset()
+{
+  BaseSavedValue::reset();
+  local_tx_.reset();
+  trans_flags_.reset();
+  task_cleanup_incomplete_ = false;
+  nested_count_ = -1;
+}
+
 int ObBasicSessionInfo::trans_save_session(TransSavedValue &saved_value)
 {
   int ret = OB_SUCCESS;
   LockGuard lock_guard(thread_data_mutex_);
+  OX (saved_value.task_cleanup_incomplete_ = task_cleanup_incomplete_);
   OZ (base_save_session(saved_value, false));
   /*
    * save transaction context
    */
-  OX (saved_value.tx_desc_ = tx_desc_);
-  OX (tx_desc_ = NULL);
-  OZ (saved_value.tx_result_.assign(tx_result_));
-  OX (tx_result_.reset());
+  OX (saved_value.local_tx_ = std::move(local_tx_));
+  OX (task_cleanup_incomplete_ = false);
   OX (saved_value.trans_flags_ = trans_flags_);
   OX (trans_flags_.reset());
   OX (saved_value.nested_count_ = nested_count_);
@@ -4570,18 +4536,8 @@ int ObBasicSessionInfo::trans_restore_session(TransSavedValue &saved_value)
   /*
    * restore means switch to saved transaction context, drop current one.
    */
-  if (OB_TMP_FAIL(tx_result_.assign(saved_value.tx_result_))) {
-    LOG_WARN("failed to assign trans result", K(tmp_ret));
-    ret = COVER_SUCC(tmp_ret);
-  }
-  if (OB_NOT_NULL(tx_desc_)) {
-    data_plane::ObITransactionService *txs =
-        data_plane::query_transaction_service();
-    if (OB_NOT_NULL(txs)) {
-      txs->release_tx(*tx_desc_);
-    }
-  }
-  tx_desc_ = saved_value.tx_desc_;
+  task_cleanup_incomplete_ = saved_value.task_cleanup_incomplete_;
+  local_tx_ = std::move(saved_value.local_tx_);
   if (OB_TMP_FAIL(base_restore_session(saved_value))) {
     LOG_ERROR("failed to restore base session", K(tmp_ret));
     ret = COVER_SUCC(tmp_ret);
@@ -4947,21 +4903,6 @@ int ObExecEnv::store(ObBasicSessionInfo &session)
   }
   return ret;
 }
-bool ObBasicSessionInfo::has_active_autocommit_trans(transaction::ObTransID & trans_id)
-{
-  bool ac = false;
-  bool ret = false;
-  get_autocommit(ac);
-  if (ac
-      && tx_desc_
-      && !data_plane::tx_desc_is_explicit(tx_desc_)
-      && data_plane::tx_desc_in_tx_or_has_extra_state(tx_desc_)) {
-    trans_id = data_plane::tx_desc_id(tx_desc_);
-    ret =  true;
-  }
-  return ret;
-}
-
 int8_t ObBasicSessionInfo::get_min_const_integer_precision() const
 {
   return inf_pc_configs_.min_const_integer_precision_;

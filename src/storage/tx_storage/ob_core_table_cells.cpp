@@ -30,24 +30,18 @@
 #include "share/ob_freeze_info_proxy.h"
 #include "share/ob_snapshot_table_proxy.h"
 #include "data_plane/access/ob_dml_table_plan.h"
-#include "data_plane/memtable/ob_write_flag.h"
 #include "data_plane/access/ob_table_param.h"
 #include "data_plane/access/ob_table_scan_access.h"
 #include "data_plane/access/ob_table_scan_param.h"
 #include "data_plane/access/ob_tablet_scan.h"
 #include "data_plane/blocksstable/ob_datum_row.h"
 #include "data_plane/blocksstable/ob_datum_row_iterator.h"
-#include "data_plane/ob_i_dml_service.h"
-#include "data_plane/ob_i_write_context_service.h"
-#include "data_plane/transaction/ob_i_transaction_service.h"
 #include "data_plane/transaction/ob_tx_control.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
 #include "data_plane/transaction/ob_tx_read_snapshot.h"
 #include "rust/config.h"
 #include "rust/table_access.h"
 #include "rust/transactions.h"
-#include "storage/tx/ob_id_service.h"
-#include "storage/tx/ob_trans_service.h"
+#include "storage/multi_data_source/ob_transaction_data_source.h"
 #include "share/inner_table/ob_inner_table_schema.h"
 #include "share/inner_table/ob_load_inner_table_schema.h"
 #include "share/ob_i_lob_read_service.h"
@@ -87,7 +81,7 @@ namespace
 // transaction, snapshot and statement savepoint.
 struct CoreTableStatement
 {
-  transaction::ObTxDesc &tx;
+  ILocalStatementWriter *writer;
   const transaction::ObTxReadSnapshot &snapshot;
   int64_t deadline;
 };
@@ -102,46 +96,26 @@ public:
   int erase(blocksstable::ObDatumRow &row);
   int update(blocksstable::ObDatumRow &before, blocksstable::ObDatumRow &after,
       const common::ObIArray<uint64_t> &updated_columns);
-  int put(blocksstable::ObDatumRow &row);
   int lock(blocksstable::ObDatumRow &key);
 
 private:
   const CoreTableStatement statement_;
   const share::schema::ObTableSchema &schema_;
   const common::ObIArray<uint64_t> &columns_;
-  common::ObIAllocator &arena_;
-  ObIDmlService *dml_;
   ObDmlTablePlan plan_;
-  ObWriteContext context_;
-  concurrent_control::ObWriteFlag flags_;
-  ObDmlExecution execution_;
+
+  int write(LocalWriteMode mode, ObDmlFlag flag, ObDatumRow &row,
+      const ObDatumRow *before = nullptr, const ObIArray<uint64_t> *changed = nullptr);
 };
 
 CoreTableRowWriter::CoreTableRowWriter(CoreTableStatement statement,
-    const share::schema::ObTableSchema &schema, const ObIArray<uint64_t> &columns, ObIAllocator &arena, bool updating)
-    : statement_(statement), schema_(schema), columns_(columns), arena_(arena), dml_(nullptr), plan_(arena, updating)
+    const ObTableSchema &schema, const ObIArray<uint64_t> &columns, ObIAllocator &arena, bool updating)
+    : statement_(statement), schema_(schema), columns_(columns), plan_(arena, updating)
 {}
 
 int CoreTableRowWriter::prepare(int64_t runtime_schema_version)
 {
-  int ret = OB_SUCCESS;
-  auto *dml = share::server_service<ObIDmlService>();
-  auto *writer = share::server_service<ObIWriteContextService>();
-  ObDmlWriteSpec spec;
-  spec.timeout_ = statement_.deadline;
-  spec.schema_version_ = schema_.get_schema_version();
-  if (dml_ != nullptr) {
-    ret = OB_INIT_TWICE;
-  } else if (dml == nullptr || writer == nullptr) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(plan_.build(&schema_, runtime_schema_version, columns_))) {
-  } else if (OB_FAIL(writer->acquire_write_context(statement_.deadline, statement_.tx,
-      statement_.snapshot, 0, flags_, context_))) {
-  } else if (OB_FAIL(dml->prepare_execution(spec, plan_, statement_.snapshot, arena_, context_, flags_, execution_))) {
-  } else {
-    dml_ = dml;
-  }
-  return ret;
+  return plan_.build(&schema_, runtime_schema_version, columns_);
 }
 
 int single_row_result(int ret, int64_t affected)
@@ -149,65 +123,43 @@ int single_row_result(int ret, int64_t affected)
   return ret == OB_SUCCESS && affected != 1 ? OB_ERR_UNEXPECTED : ret;
 }
 
+int CoreTableRowWriter::write(LocalWriteMode mode, ObDmlFlag flag, ObDatumRow &row,
+    const ObDatumRow *before, const ObIArray<uint64_t> *changed)
+{
+  if (statement_.writer == nullptr) {
+    return OB_NOT_SUPPORTED;
+  }
+  row.row_flag_.set_flag(flag);
+  auto schema = LocalWriteSchema::from(plan_.get_data_table());
+  schema.updated_column_ids = changed;
+  int64_t affected = 0;
+  const bool insert = mode == LocalWriteMode::INSERT;
+  const bool lock = mode == LocalWriteMode::LOCK;
+  const int ret = statement_.writer->write_rows(mode, schema_.get_tablet_id(), schema,
+      statement_.snapshot, statement_.deadline, plan_.get_col_descs(), schema_.get_rowkey_column_num(),
+      &row, 1, before, lock ? statement_.deadline : -1, nullptr,
+      insert ? &affected : nullptr, !insert && !lock ? &affected : nullptr);
+  return lock ? ret : single_row_result(ret, affected);
+}
+
 int CoreTableRowWriter::insert(ObDatumRow &row)
 {
-  if (dml_ == nullptr) {
-    return OB_NOT_INIT;
-  }
-  row.row_flag_.set_flag(ObDmlFlag::DF_INSERT);
-  ObSingleDatumRowIteratorWrapper rows(&row);
-  int64_t affected = 0;
-  const int ret = dml_->insert_rows(schema_.get_tablet_id(), statement_.tx, execution_, columns_, &rows, affected);
-  return single_row_result(ret, affected);
+  return write(LocalWriteMode::INSERT, ObDmlFlag::DF_INSERT, row);
 }
 
 int CoreTableRowWriter::erase(ObDatumRow &row)
 {
-  if (dml_ == nullptr) {
-    return OB_NOT_INIT;
-  }
-  row.row_flag_.set_flag(ObDmlFlag::DF_DELETE);
-  ObSingleDatumRowIteratorWrapper rows(&row);
-  int64_t affected = 0;
-  return dml_->delete_rows(schema_.get_tablet_id(), statement_.tx, execution_, columns_, &rows, affected);
-}
-
-int CoreTableRowWriter::put(ObDatumRow &row)
-{
-  if (dml_ == nullptr) {
-    return OB_NOT_INIT;
-  }
-  row.row_flag_.set_flag(ObDmlFlag::DF_UPDATE);
-  ObSingleDatumRowIteratorWrapper rows(&row);
-  int64_t affected = 0;
-  const int ret = dml_->put_rows(schema_.get_tablet_id(), statement_.tx, execution_, columns_, &rows, affected);
-  return single_row_result(ret, affected);
+  return write(LocalWriteMode::DELETE, ObDmlFlag::DF_DELETE, row);
 }
 
 int CoreTableRowWriter::update(ObDatumRow &before, ObDatumRow &after, const ObIArray<uint64_t> &updated_columns)
 {
-  if (dml_ == nullptr) {
-    return OB_NOT_INIT;
-  }
-  after.row_flag_.set_flag(ObDmlFlag::DF_UPDATE);
-  DatumRowUpdatePair rows(before, after);
-  int64_t affected = 0;
-  const int ret = dml_->update_rows(
-      schema_.get_tablet_id(), statement_.tx, execution_, columns_, updated_columns, &rows, affected);
-  return single_row_result(ret, affected);
+  return write(LocalWriteMode::UPDATE, ObDmlFlag::DF_UPDATE, after, &before, &updated_columns);
 }
 
 int CoreTableRowWriter::lock(ObDatumRow &key)
 {
-  if (dml_ == nullptr) {
-    return OB_NOT_INIT;
-  }
-  key.row_flag_.set_flag(ObDmlFlag::DF_LOCK);
-  ObSingleDatumRowIteratorWrapper keys(&key);
-  int64_t affected = 0;
-  const int ret = dml_->lock_rows(schema_.get_tablet_id(), statement_.tx, execution_,
-      statement_.deadline, ObRowLockMode::WRITE, &keys, affected);
-  return single_row_result(ret, affected);
+  return write(LocalWriteMode::LOCK, ObDmlFlag::DF_LOCK, key);
 }
 
 enum Field { TABLE_NAME, ROW_ID, COLUMN_NAME, CELL_VALUE, CREATED, MODIFIED, FIELD_COUNT };
@@ -221,132 +173,61 @@ struct StoredCoreCell
   bool null_value = false;
 };
 
-class PhysicalCoreTransaction
+int start_catalog_transaction(bool read_only, int64_t &deadline, uint32_t connection_id,
+    std::unique_ptr<ILocalTransaction> &tx)
 {
-public:
-  PhysicalCoreTransaction() = default;
-  PhysicalCoreTransaction(const PhysicalCoreTransaction &) = delete;
-  ~PhysicalCoreTransaction()
-  {
-    if (tx_ != nullptr) {
-      finish(false);
-    }
-  }
-
-  int start(bool read_only, int64_t deadline = 0)
-  {
-    int ret = OB_SUCCESS;
-    service_ = query_transaction_service();
-    if (read_only) {
-      options_.access_mode_ = transaction::ObTxAccessMode::RD_ONLY;
-    }
-    if (service_ == nullptr) {
-      ret = OB_NOT_INIT;
-    } else if (deadline <= 0 && OB_FAIL(ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), deadline_))) {
-    } else {
-      if (deadline > 0) {
-        deadline_ = deadline;
-      }
-      options_.timeout_us_ = deadline_ - ObTimeUtility::current_time();
-      if (options_.timeout_us_ <= 0) {
-        ret = OB_TIMEOUT;
-      } else {
-        ret = acquire_and_start(0);
-      }
-    }
+  int ret = OB_SUCCESS;
+  if (deadline <= 0 && OB_FAIL(ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), deadline))) {
     return ret;
   }
-
-  int start_for_connection(uint32_t connection_id, int64_t timeout_us)
-  {
-    service_ = query_transaction_service();
-    if (service_ == nullptr) {
-      return OB_NOT_INIT;
-    }
-    const int64_t now = ObTimeUtility::current_time();
-    if (timeout_us <= 0 || timeout_us > std::numeric_limits<int64_t>::max() - now) {
-      return OB_INVALID_ARGUMENT;
-    }
-    deadline_ = now + timeout_us;
-    options_.timeout_us_ = timeout_us;
-    return acquire_and_start(connection_id);
-  }
-
-  int read_snapshot(transaction::ObTxReadSnapshot &snapshot)
-  {
-    prepare_tx_for_statement(*tx_);
-    return service_->get_read_snapshot(*tx_, transaction::ObTxIsolationLevel::RC, deadline_, snapshot);
-  }
-
-  int create_savepoint(transaction::ObTxSEQ &savepoint)
-  {
-    return service_->create_implicit_savepoint(*tx_, options_, savepoint, true);
-  }
-
-  int rollback_to_savepoint(const transaction::ObTxSEQ &savepoint)
-  {
-    return service_->rollback_to_implicit_savepoint(*tx_, savepoint, deadline_, true);
-  }
-
-  int finish(bool commit)
-  {
-    int ret = OB_SUCCESS;
-    if (started_) {
-      ret = commit ? service_->commit_tx(*tx_, deadline_) : service_->rollback_tx(*tx_, deadline_);
-      if (ret != OB_SUCCESS) {
-        LOG_WARN("finish core table transaction failed", KR(ret), K(commit));
-      }
-      started_ = false;
-    }
-    if (tx_ != nullptr) {
-      const int released = service_->release_tx(*tx_);
-      tx_ = nullptr;
-      if (released != OB_SUCCESS) {
-        LOG_WARN("release core table transaction failed", KR(released), KR(ret));
-        if (ret == OB_SUCCESS) {
-          ret = released;
-        }
-      }
-    }
-    return ret;
-  }
-
-  transaction::ObTxDesc &tx() { return *tx_; }
-  int64_t deadline() const { return deadline_; }
-
-private:
-  int acquire_and_start(uint32_t connection_id)
-  {
-    int ret = service_->acquire_tx(tx_, connection_id);
-    if (OB_SUCC(ret)) {
-      ret = service_->start_tx(*tx_, options_);
-      started_ = OB_SUCC(ret);
-    }
-    return ret;
-  }
-
-  ObITransactionService *service_ = nullptr;
-  transaction::ObTxDesc *tx_ = nullptr;
-  transaction::ObTxParam options_;
-  int64_t deadline_ = 0;
-  bool started_ = false;
-};
+  transaction::ObTxParam options;
+  options.timeout_us_ = deadline - ObTimeUtility::current_time();
+  options.isolation_ = transaction::ObTxIsolationLevel::RC;
+  options.access_mode_ = read_only ? transaction::ObTxAccessMode::RD_ONLY : transaction::ObTxAccessMode::RW;
+  return options.timeout_us_ <= 0
+      ? OB_TIMEOUT
+      : begin_local_transaction(options, false, deadline, connection_id, tx);
+}
 
 template <typename Work>
-int with_core_transaction(bool read_only, Work work)
+int with_native_catalog_write(Work work)
 {
-  // The core helpers can take multiple snapshots within their transaction.
-  const auto snapshot_pin = table_access::reserve_storage_snapshot();
-  PhysicalCoreTransaction tx;
-  int ret = tx.start(read_only);
-  if (ret == OB_SUCCESS) {
-    ret = work(tx.tx(), tx.deadline());
-    const int finish = tx.finish(ret == OB_SUCCESS && !read_only);
-    if (ret == OB_SUCCESS) {
-      ret = finish;
+  int64_t deadline = 0;
+  std::unique_ptr<ILocalTransaction> tx;
+  int ret = start_catalog_transaction(false, deadline, 0, tx);
+  if (OB_FAIL(ret)) {
+    return ret;
+  }
+  auto *writable = tx->writable();
+  transaction::ObTxReadSnapshot snapshot;
+  ILocalStatementWriter *writer = nullptr;
+  if (writable == nullptr) {
+    ret = OB_NOT_MASTER;
+  } else if (OB_FAIL(writable->begin_write_statement(snapshot, writer))) {
+  } else {
+    ret = work(*writer, snapshot, deadline);
+    const int ended = writable->finish_write_statement(ret != OB_SUCCESS);
+    if (OB_SUCC(ret)) {
+      ret = ended;
     }
   }
-  return ret;
+  const int finished = tx->finish(ret != OB_SUCCESS);
+  return OB_SUCC(ret) ? finished : ret;
+}
+
+int write_native_catalog_row(ILocalStatementWriter &writer,
+    const transaction::ObTxReadSnapshot &snapshot, int64_t deadline,
+    const ObTableSchema &schema, const ObDmlTablePlan &plan,
+    ObDatumRow &row, const ObDatumRow *before = nullptr)
+{
+  row.row_flag_.set_flag(before == nullptr ? ObDmlFlag::DF_INSERT : ObDmlFlag::DF_UPDATE);
+  int64_t written = 0;
+  const auto mode = before == nullptr ? LocalWriteMode::INSERT : LocalWriteMode::UPDATE;
+  const int ret = writer.write_rows(mode, schema.get_tablet_id(),
+      LocalWriteSchema::from(plan.get_data_table()), snapshot, deadline,
+      plan.get_col_descs(), schema.get_rowkey_column_num(), &row, 1, before, -1,
+      nullptr, before == nullptr ? &written : nullptr, before == nullptr ? nullptr : &written);
+  return single_row_result(ret, written);
 }
 
 ObString decimal_cell(int64_t value, char (&buffer)[32])
@@ -357,7 +238,7 @@ ObString decimal_cell(int64_t value, char (&buffer)[32])
 
 enum class CatalogScanOrder { Forward, Reverse, Last };
 
-int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
+int visit_catalog_rows(const ObTableSchema &schema,
     int64_t physical_schema_version, int64_t runtime_schema_version,
     const ObNewRange &range, const ObIArray<uint64_t> &columns,
     const transaction::ObTxReadSnapshot &snapshot, ObIAllocator &arena, int64_t deadline,
@@ -383,8 +264,8 @@ int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
   scan.scan_allocator_ = &arena;
   scan.table_param_ = &table_param;
   scan.reserved_cell_count_ = columns.count();
-  scan.tx_id_ = tx_desc_id(&tx);
-  scan.tx_seq_base_ = tx_desc_seq_base(&tx);
+  scan.tx_id_ = snapshot.tx_id();
+  scan.tx_seq_base_ = snapshot.tx_seq().cast_to_int();
   ObNewRowIterator *iterator = nullptr;
   if (OB_ISNULL(service)) {
     ret = OB_NOT_INIT;
@@ -416,7 +297,7 @@ int visit_catalog_rows(transaction::ObTxDesc &tx, const ObTableSchema &schema,
   return ret;
 }
 
-int visit_core_cells(const ObString &table, int64_t row_id, transaction::ObTxDesc &tx,
+int visit_core_cells(const ObString &table, int64_t row_id,
     const ObTableSchema &schema, const transaction::ObTxReadSnapshot &snapshot,
     const ObIArray<uint64_t> &columns, ObIAllocator &arena, int64_t deadline,
     const std::function<int(const ObStorageDatum *)> &consume, const ObString *point_column = nullptr)
@@ -445,16 +326,17 @@ int visit_core_cells(const ObString &table, int64_t row_id, transaction::ObTxDes
   range.end_key_.assign(end, 3);
   range.border_flag_.set_inclusive_start();
   range.border_flag_.set_inclusive_end();
-  return visit_catalog_rows(tx, schema, schema.get_schema_version(), OB_CORE_SCHEMA_VERSION,
+  return visit_catalog_rows(schema, schema.get_schema_version(), OB_CORE_SCHEMA_VERSION,
       range, columns, snapshot, arena, deadline, consume);
 }
 
 int load_core_table_cells(const char *table, int64_t &row_id, const ObArrayWrap<CoreTableCell> &cells,
-    ObIArray<StoredCoreCell> &stored, transaction::ObTxDesc &tx, const ObTableSchema &schema,
+    ObIArray<StoredCoreCell> &stored, const ObTableSchema &schema,
     const transaction::ObTxReadSnapshot &snapshot, const ObIArray<uint64_t> &columns,
-    ObIAllocator &arena, int64_t deadline, bool schema_versions = false)
+    ObIAllocator &arena, int64_t deadline, bool schema_versions = false,
+    const std::function<int(int64_t, const ObStorageDatum *)> &save_before = {})
 {
-  return visit_core_cells(table, row_id, tx, schema, snapshot, columns, arena, deadline,
+  return visit_core_cells(table, row_id, schema, snapshot, columns, arena, deadline,
       [&](const ObStorageDatum *data) {
     int ret = OB_SUCCESS;
     const int64_t id = data[ROW_ID].get_int();
@@ -492,6 +374,9 @@ int load_core_table_cells(const char *table, int64_t &row_id, const ObArrayWrap<
             entry.null_created = data[CREATED].is_null();
             if (!entry.null_created) {
               entry.created = data[CREATED].get_int();
+            }
+            if (save_before) {
+              ret = save_before(i, data);
             }
           }
           break;
@@ -560,7 +445,8 @@ int get_write_layout(const ObTableSchema &schema, const ObIArray<uint64_t> &proj
 
 enum class CoreCellWrite { Seed, Replace, PublishBaseline };
 
-int store_core_cells(transaction::ObTxDesc &tx, int64_t deadline, const char *table,
+int store_core_cells(ILocalStatementWriter &writer, const transaction::ObTxReadSnapshot &snapshot,
+    int64_t deadline, const char *table,
     int64_t row_id, const ObArrayWrap<CoreTableCell> &cells, CoreCellWrite mode)
 {
   int ret = OB_SUCCESS;
@@ -582,22 +468,27 @@ int store_core_cells(transaction::ObTxDesc &tx, int64_t deadline, const char *ta
       return ret;
     }
   }
-  transaction::ObTxReadSnapshot snapshot;
-  CoreTableRowWriter writer({tx, snapshot, deadline}, schema, columns, arena);
-  auto *transactions = query_transaction_service();
+  ObArrayWrap<ObDatumRow> before_rows;
+  ObDmlTablePlan plan(arena);
+  ObDatumRow row;
   int64_t id = row_id;
-  prepare_tx_for_statement(tx);
-  if (OB_ISNULL(transactions)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
-  } else if (OB_FAIL(load_core_table_cells(table, id, cells, stored, tx, schema, snapshot, projection, arena, deadline))) {
-  } else if (OB_FAIL(writer.prepare(OB_CORE_SCHEMA_VERSION))) {
+  const auto save_before = [&](int64_t index, const ObStorageDatum *data) {
+    auto &before = before_rows.at(index);
+    int result = before.init(arena, columns.count());
+    for (int64_t field = 0; result == OB_SUCCESS && field < FIELD_COUNT; ++field) {
+      result = before.storage_datums_[slot[field]].deep_copy(data[field], arena);
+    }
+    return result;
+  };
+  if (cells.count() == 0) {
+    return OB_SUCCESS;
+  } else if (OB_FAIL(before_rows.allocate_array(arena, cells.count()))) {
+  } else if (OB_FAIL(load_core_table_cells(table, id, cells, stored, schema, snapshot, projection,
+                   arena, deadline, false, save_before))) {
+  } else if (OB_FAIL(plan.build(&schema, OB_CORE_SCHEMA_VERSION, columns))) {
+  } else if (OB_FAIL(row.init(arena, columns.count()))) {
   } else {
     const int64_t now = ObTimeUtility::current_time();
-    ObDatumRow row;
-    if (OB_FAIL(row.init(arena, columns.count()))) {
-      return ret;
-    }
     if (id == 0) {
       id = 1;
     }
@@ -628,21 +519,25 @@ int store_core_cells(transaction::ObTxDesc &tx, int64_t deadline, const char *ta
           data[slot[CREATED]].set_int(old.present ? old.created : now);
         }
         data[slot[MODIFIED]].set_int(now);
-        ret = old.present ? writer.put(row) : writer.insert(row);
+        ret = write_native_catalog_row(writer, snapshot, deadline, schema, plan, row,
+            old.present ? &before_rows.at(i) : nullptr);
       }
     }
   }
+  before_rows.release_array();
   return ret;
 }
 
 int store_core_cells(const char *table, int64_t row_id, const ObArrayWrap<CoreTableCell> &cells, CoreCellWrite mode)
 {
-  return with_core_transaction(false, [&](transaction::ObTxDesc &tx, int64_t deadline) {
-    return store_core_cells(tx, deadline, table, row_id, cells, mode);
+  return with_native_catalog_write([&](ILocalStatementWriter &writer,
+      const transaction::ObTxReadSnapshot &snapshot, int64_t deadline) {
+    return store_core_cells(writer, snapshot, deadline, table, row_id, cells, mode);
   });
 }
 template <typename Fill>
-int write_bootstrap_rows(transaction::ObTxDesc &tx, int64_t deadline,
+int write_bootstrap_rows(ILocalStatementWriter &writer,
+    const transaction::ObTxReadSnapshot &snapshot, int64_t deadline,
     const ObTableSchema &schema, const ObIArray<uint64_t> &columns,
     int64_t row_count, const ObIArray<int64_t> &indexes, int64_t rows_per_statement, Fill fill)
 {
@@ -652,15 +547,9 @@ int write_bootstrap_rows(transaction::ObTxDesc &tx, int64_t deadline,
 
   int ret = OB_SUCCESS;
   ObArenaAllocator arena("CatalogBoot");
-  transaction::ObTxReadSnapshot snapshot;
-  CoreTableRowWriter writer({tx, snapshot, deadline}, schema, columns, arena);
+  ObDmlTablePlan plan(arena);
   ObDatumRow row;
-  auto *transactions = query_transaction_service();
-  prepare_tx_for_statement(tx);
-  if (OB_ISNULL(transactions)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
-  } else if (OB_FAIL(writer.prepare(OB_CORE_SCHEMA_VERSION))) {
+  if (OB_FAIL(plan.build(&schema, OB_CORE_SCHEMA_VERSION, columns))) {
   } else if (OB_FAIL(row.init(arena, columns.count()))) {
   } else {
     int64_t now = 0;
@@ -674,7 +563,8 @@ int write_bootstrap_rows(transaction::ObTxDesc &tx, int64_t deadline,
         now = ObTimeUtility::current_time();
       }
       if (OB_FAIL(fill(index, now, row.storage_datums_))) {
-      } else if (OB_FAIL(writer.insert(row))) {
+      } else {
+        ret = write_native_catalog_row(writer, snapshot, deadline, schema, plan, row);
       }
     }
   }
@@ -698,8 +588,10 @@ int insert_bootstrap_rows(const ObTableSchema &schema, const char *const (&names
   } else if (OB_FAIL(get_projection(schema, names, Count, projection))) {
   } else if (OB_FAIL(get_write_layout(schema, projection, columns, slot))) {
   } else {
-    ret = with_core_transaction(false, [&](transaction::ObTxDesc &tx, int64_t deadline) {
-      return write_bootstrap_rows(tx, deadline, schema, columns, rows.count(), indexes, rows_per_statement,
+    ret = with_native_catalog_write([&](ILocalStatementWriter &writer,
+        const transaction::ObTxReadSnapshot &snapshot, int64_t deadline) {
+      return write_bootstrap_rows(writer, snapshot, deadline, schema, columns, rows.count(), indexes,
+          rows_per_statement,
           [&](int64_t index, int64_t now, ObStorageDatum *data) {
         fill(rows.at(index), now, slot, data);
         return OB_SUCCESS;
@@ -968,13 +860,11 @@ int insert_generated_catalog_rows(const ObIArray<ObTableSchema> &catalog, const 
   return submit_catalog_rows(nullptr, {catalog, schema, rows, indexes, rows_per_statement, supplemental});
 }
 
-int insert_bootstrap_catalog_rows(transaction::ObTxDesc &tx, int64_t deadline,
+int insert_bootstrap_catalog_rows(table_access::EngineStatement &statement,
     const ObIArray<ObTableSchema> &catalog, const ObTableSchema &schema,
     const ObArrayWrap<BootstrapCatalogRow> &rows, const ObIArray<int64_t> &indexes, int64_t rows_per_statement)
 {
-  return with_catalog_statement(tx, deadline, [&](table_access::EngineStatement &statement) {
-    return submit_catalog_rows(&statement, {catalog, schema, rows, indexes, rows_per_statement});
-  });
+  return submit_catalog_rows(&statement, {catalog, schema, rows, indexes, rows_per_statement});
 }
 
 namespace
@@ -984,28 +874,24 @@ int scan_committed_catalog_rows(const ObTableSchema &schema, int64_t runtime_sch
     const std::function<int(const ObStorageDatum *)> &consume, const SCN *as_of = nullptr,
     bool last_key_only = false, const bool *done = nullptr)
 {
-  return with_core_transaction(true, [&](transaction::ObTxDesc &tx, int64_t deadline) {
-    int ret = OB_SUCCESS;
-    auto *transactions = query_transaction_service();
+  int64_t deadline = 0;
+  int ret = ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), deadline);
+  transaction::ObTxReadSnapshot snapshot;
+  if (OB_FAIL(ret)) {
+  } else if (as_of == nullptr) {
+    ret = open_local_read(nullptr, deadline, snapshot);
+  } else if (!as_of->is_valid()) {
+    ret = OB_INVALID_ARGUMENT;
+  } else {
+    ret = open_retained_local_snapshot(as_of->get_val_for_tx(), deadline, snapshot);
+  }
+  if (OB_SUCC(ret)) {
     ObArenaAllocator arena("CatalogScan");
-    transaction::ObTxReadSnapshot snapshot;
-    prepare_tx_for_statement(tx);
-    if (OB_ISNULL(transactions)) {
-      ret = OB_NOT_INIT;
-    } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC,
-                   deadline, snapshot))) {
-    } else if (as_of != nullptr && (!as_of->is_valid() || *as_of > snapshot.version())) {
-      ret = OB_INVALID_ARGUMENT;
-    } else {
-      if (as_of != nullptr) {
-        snapshot.specify_snapshot_scn(*as_of);
-      }
-      ret = visit_catalog_rows(tx, schema, OB_CORE_SCHEMA_VERSION, runtime_schema_version,
-          range, columns, snapshot, arena, deadline, consume,
-          last_key_only ? CatalogScanOrder::Last : CatalogScanOrder::Forward, done);
-    }
-    return ret;
-  });
+    ret = visit_catalog_rows(schema, OB_CORE_SCHEMA_VERSION, runtime_schema_version,
+        range, columns, snapshot, arena, deadline, consume,
+        last_key_only ? CatalogScanOrder::Last : CatalogScanOrder::Forward, done);
+  }
+  return ret;
 }
 } // namespace
 
@@ -1356,17 +1242,8 @@ int find_ddl_table_change(int64_t after, int64_t through, int64_t snapshot_times
   return ret;
 }
 
-int read_core_table_snapshot(const std::function<int(const CoreTableScan &)> &read)
-{
-  return with_core_transaction(true, [&](transaction::ObTxDesc &tx, int64_t deadline) {
-    return with_catalog_statement(tx, deadline, [&](table_access::EngineStatement &statement) {
-      return read_core_table_snapshot(statement, read);
-    });
-  });
-}
-
-int read_core_table_snapshot(const table_access::EngineStatement &statement,
-    const std::function<int(const CoreTableScan &)> &read)
+static int read_core_table_snapshot(const transaction::ObTxReadSnapshot &snapshot,
+    int64_t deadline, const std::function<int(const CoreTableScan &)> &read)
 {
   int ret = OB_SUCCESS;
   ObArenaAllocator arena("CoreHistory");
@@ -1382,8 +1259,8 @@ int read_core_table_snapshot(const table_access::EngineStatement &statement,
       auto emit = [&]() {
         return cells.empty() ? OB_SUCCESS : visit(CoreTableRow(row_id, cells));
       };
-      int status = visit_core_cells(table, 0, statement.descriptor(), schema, statement.snapshot(),
-          projection, arena, statement.deadline_micros(), [&](const ObStorageDatum *data) {
+      int status = visit_core_cells(table, 0, schema, snapshot,
+          projection, arena, deadline, [&](const ObStorageDatum *data) {
         int ret = OB_SUCCESS;
         const int64_t id = data[ROW_ID].get_int();
         if (id < 0 || id < row_id) {
@@ -1419,6 +1296,25 @@ int read_core_table_snapshot(const table_access::EngineStatement &statement,
   return ret;
 }
 
+int read_core_table_snapshot(const std::function<int(const CoreTableScan &)> &read)
+{
+  int64_t deadline = 0;
+  int ret = ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), deadline);
+  transaction::ObTxReadSnapshot snapshot;
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(open_local_read(nullptr, deadline, snapshot))) {
+  } else {
+    ret = read_core_table_snapshot(snapshot, deadline, read);
+  }
+  return ret;
+}
+
+int read_core_table_snapshot(const table_access::EngineStatement &statement,
+    const std::function<int(const CoreTableScan &)> &read)
+{
+  return read_core_table_snapshot(statement.snapshot(), statement.deadline_micros(), read);
+}
+
 int seed_core_table_cells(const char *table, const ObArrayWrap<CoreTableCell> &cells)
 {
   return store_core_cells(table, 0, cells, CoreCellWrite::Seed);
@@ -1429,9 +1325,19 @@ int write_core_table_cells(const char *table, int64_t row_id, const ObArrayWrap<
   return row_id <= 0 ? OB_INVALID_ARGUMENT : store_core_cells(table, row_id, cells, CoreCellWrite::Replace);
 }
 
-int with_catalog_write_transaction(const std::function<int(transaction::ObTxDesc &, int64_t)> &write)
+int with_catalog_write_transaction(const std::function<int(data_plane::ILocalTransaction &, int64_t)> &write)
 {
-  return with_core_transaction(false, write);
+  int64_t deadline = 0;
+  std::unique_ptr<ILocalTransaction> tx;
+  int ret = start_catalog_transaction(false, deadline, 0, tx);
+  if (OB_SUCC(ret)) {
+    ret = write(*tx, deadline);
+    const int ended = tx->finish(ret != OB_SUCCESS);
+    if (OB_SUCC(ret)) {
+      ret = ended;
+    }
+  }
+  return ret;
 }
 
 int parse_snapshot_gc_scn(const ObString &value, SCN &scn)
@@ -1442,35 +1348,29 @@ int parse_snapshot_gc_scn(const ObString &value, SCN &scn)
   return ret == OB_SUCCESS ? scn.convert_for_inner_table_field(raw) : ret;
 }
 
-static int read_catalog_snapshot(transaction::ObTxDesc &tx, int64_t deadline, transaction::ObTxReadSnapshot &snapshot)
-{
-  auto *transactions = query_transaction_service();
-  if (transactions == nullptr) {
-    return OB_NOT_INIT;
-  }
-  prepare_tx_for_statement(tx);
-  return transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot);
-}
-
-int with_catalog_statement(transaction::ObTxDesc &tx, int64_t deadline,
+int with_catalog_statement(ILocalTransaction &tx, int64_t deadline,
     const std::function<int(table_access::EngineStatement &)> &work)
 {
-  auto snapshot_pin = table_access::reserve_storage_snapshot();
+  auto *writable = tx.writable();
+  if (writable == nullptr) {
+    return OB_NOT_SUPPORTED;
+  }
   transaction::ObTxReadSnapshot snapshot;
-  int ret = read_catalog_snapshot(tx, deadline, snapshot);
-  if (ret == OB_SUCCESS) {
-    if (snapshot.version().is_valid() && !snapshot.version().is_min() && !snapshot.version().is_max()) {
-      snapshot_pin->set_snapshot(snapshot.version().get_val_for_tx());
-    }
-    bool touched_storage = false;
-    table_access::EngineStatement statement(
-        tx, snapshot, deadline, touched_storage, table_access::EngineStatement::Snapshot::ReadCommitted);
+  ILocalStatementWriter *writer = nullptr;
+  int ret = writable->begin_write_statement(snapshot, writer);
+  if (OB_SUCC(ret)) {
+    table_access::EngineStatement statement(tx, writer, snapshot, deadline,
+        table_access::EngineStatement::Snapshot::ReadCommitted);
     ret = work(statement);
+    const int ended = writable->finish_write_statement(ret != OB_SUCCESS);
+    if (OB_SUCC(ret)) {
+      ret = ended;
+    }
   }
   return ret;
 }
 
-int publish_runtime_schema_version(transaction::ObTxDesc &tx, int64_t deadline, int64_t version)
+int publish_runtime_schema_version(data_plane::ILocalTransaction &tx, int64_t deadline, int64_t version)
 {
   if (version <= 0) {
     return OB_INVALID_ARGUMENT;
@@ -1483,45 +1383,45 @@ int publish_runtime_schema_version(transaction::ObTxDesc &tx, int64_t deadline, 
 static int read_catalog_cells(const char *table, int64_t row_id, ObArrayWrap<CoreTableCell> &cells,
     bool schema_versions)
 {
-  return with_core_transaction(true, [&](transaction::ObTxDesc &tx, int64_t deadline) {
-    int ret = OB_SUCCESS;
-    ObArenaAllocator arena("CoreTableCells");
-    ObTableSchema schema(&arena);
-    ObSEArray<uint64_t, FIELD_COUNT> projection;
-    ObSEArray<StoredCoreCell, 9> stored;
-    transaction::ObTxReadSnapshot snapshot;
-    for (int64_t i = 0; i < cells.count(); ++i) {
-      if (OB_FAIL(stored.push_back(StoredCoreCell()))) {
-        return ret;
-      }
-    }
-    prepare_tx_for_statement(tx);
-    auto *transactions = query_transaction_service();
-    if ((!schema_versions && row_id <= 0) || OB_ISNULL(transactions)) {
-      ret = OB_INVALID_ARGUMENT;
-    } else if (OB_FAIL(get_core_projection(schema, projection))) {
-    } else if (OB_FAIL(transactions->get_read_snapshot(tx, transaction::ObTxIsolationLevel::RC, deadline, snapshot))) {
-    } else if (OB_FAIL(load_core_table_cells(table, row_id, cells, stored, tx, schema,
-                   snapshot, projection, arena, deadline, schema_versions))) {
-    } else if (schema_versions && row_id == 0) {
-      ret = OB_EMPTY_RESULT;
-    } else {
-      int64_t present = 0;
-      for (const auto &entry : stored) {
-        present += entry.present && !entry.null_value;
-      }
-      if (!schema_versions && present == 0) {
-        ret = OB_ENTRY_NOT_EXIST;
-      } else if (present != cells.count()) {
-        ret = schema_versions ? OB_ERR_NULL_VALUE : OB_INVALID_DATA;
-      } else {
-        for (int64_t i = 0; i < cells.count(); ++i) {
-          cells.at(i).value = stored.at(i).value;
-        }
-      }
-    }
+  int64_t deadline = 0;
+  int ret = ObShareUtil::get_abs_timeout(config::internal_sql_execute_timeout(), deadline);
+  if (OB_FAIL(ret)) {
     return ret;
-  });
+  }
+  ObArenaAllocator arena("CoreTableCells");
+  ObTableSchema schema(&arena);
+  ObSEArray<uint64_t, FIELD_COUNT> projection;
+  ObSEArray<StoredCoreCell, 9> stored;
+  transaction::ObTxReadSnapshot snapshot;
+  for (int64_t i = 0; i < cells.count(); ++i) {
+    if (OB_FAIL(stored.push_back(StoredCoreCell()))) {
+      return ret;
+    }
+  }
+  if (!schema_versions && row_id <= 0) {
+    ret = OB_INVALID_ARGUMENT;
+  } else if (OB_FAIL(get_core_projection(schema, projection))) {
+  } else if (OB_FAIL(open_local_read(nullptr, deadline, snapshot))) {
+  } else if (OB_FAIL(load_core_table_cells(table, row_id, cells, stored, schema,
+                 snapshot, projection, arena, deadline, schema_versions))) {
+  } else if (schema_versions && row_id == 0) {
+    ret = OB_EMPTY_RESULT;
+  } else {
+    int64_t present = 0;
+    for (const auto &entry : stored) {
+      present += entry.present && !entry.null_value;
+    }
+    if (!schema_versions && present == 0) {
+      ret = OB_ENTRY_NOT_EXIST;
+    } else if (present != cells.count()) {
+      ret = schema_versions ? OB_ERR_NULL_VALUE : OB_INVALID_DATA;
+    } else {
+      for (int64_t i = 0; i < cells.count(); ++i) {
+        cells.at(i).value = stored.at(i).value;
+      }
+    }
+  }
+  return ret;
 }
 
 int read_core_table_cells(const char *table, int64_t row_id, ObArrayWrap<CoreTableCell> &cells)
@@ -1615,40 +1515,20 @@ int32_t write_core_history_cells(rust::Slice<const CoreHistoryCell> cells, int64
 
 struct EngineTransaction::State
 {
-  PhysicalCoreTransaction owner;
+  std::unique_ptr<ILocalTransaction> tx;
+  int64_t deadline = 0;
   transaction::ObTxReadSnapshot snapshot;
-  transaction::ObTxSEQ savepoint;
-  bool touched_storage = false;
-  std::optional<rust::Box<SnapshotPin>> snapshot_pin;
   std::optional<EngineStatement> statement;
 };
 
 EngineTransaction::EngineTransaction(std::unique_ptr<State> state) : state_(std::move(state)) {}
 EngineTransaction::~EngineTransaction() = default;
 
-int32_t prepare_next_transaction_id(bool &ready) noexcept
-{
-  int ret = OB_SUCCESS;
-  ready = false;
-  transaction::ObIDService *service = nullptr;
-  if (OB_FAIL(transaction::ObIDService::get_id_service(
-      transaction::ObIDService::TransIDService, service))) {
-  } else if (OB_ISNULL(service)) {
-    ret = OB_NOT_INIT;
-  } else {
-    ret = service->prepare_next_number(0);
-    ready = OB_SUCCESS == ret;
-    if (OB_EAGAIN == ret) {
-      ret = OB_SUCCESS;
-    }
-  }
-  return ret;
-}
-
 std::unique_ptr<EngineTransaction> begin_transaction(bool read_only, int64_t deadline, int32_t &code) noexcept
 {
   auto state = std::make_unique<EngineTransaction::State>();
-  code = state->owner.start(read_only, deadline);
+  state->deadline = deadline;
+  code = start_catalog_transaction(read_only, state->deadline, 0, state->tx);
   if (code != OB_SUCCESS) {
     return nullptr;
   }
@@ -1670,7 +1550,13 @@ std::unique_ptr<EngineTransaction> begin_connected_transaction(
     code = OB_ALLOCATE_MEMORY_FAILED;
     return nullptr;
   }
-  code = tx->state_->owner.start_for_connection(connection_id, timeout_us);
+  const int64_t now = ObTimeUtility::current_time();
+  if (timeout_us <= 0 || timeout_us > std::numeric_limits<int64_t>::max() - now) {
+    code = OB_INVALID_ARGUMENT;
+    return nullptr;
+  }
+  tx->state_->deadline = now + timeout_us;
+  code = start_catalog_transaction(false, tx->state_->deadline, connection_id, tx->state_->tx);
   return code == OB_SUCCESS ? std::move(tx) : nullptr;
 }
 
@@ -1679,48 +1565,38 @@ EngineStatement &EngineTransaction::statement() noexcept { return *state_->state
 int32_t EngineTransaction::refresh_statement() noexcept
 {
   auto &state = *state_;
-  state.statement.reset();
-  state.snapshot_pin.emplace(reserve_storage_snapshot());
-  state.snapshot.reset();
-  state.touched_storage = false;
-  auto &owner = state.owner;
-  const int ret = owner.read_snapshot(state.snapshot);
-  if (ret == OB_SUCCESS) {
-    const auto &version = state.snapshot.version();
-    if (version.is_valid() && !version.is_min() && !version.is_max()) {
-      (*state.snapshot_pin)->set_snapshot(version.get_val_for_tx());
-    }
-    state.statement.emplace(owner.tx(), state.snapshot, owner.deadline(), state.touched_storage);
-  } else {
-    state.snapshot_pin.reset();
+  int ret = finish_savepoint_statement(true);
+  ILocalStatementWriter *writer = nullptr;
+  if (OB_SUCC(ret)) {
+    auto *writable = state.tx->writable();
+    ret = writable == nullptr
+        ? open_local_read(state.tx.get(), state.deadline, state.snapshot)
+        : writable->begin_write_statement(state.snapshot, writer);
+  }
+  if (OB_SUCC(ret)) {
+    state.statement.emplace(*state.tx, writer, state.snapshot, state.deadline);
   }
   return ret;
 }
 
 int32_t EngineTransaction::start_savepoint_statement() noexcept
 {
-  auto &state = *state_;
-  int ret = refresh_statement();
-  if (OB_SUCC(ret)) {
-    ret = state.snapshot.is_valid() ? state.owner.create_savepoint(state.savepoint) : OB_ERR_UNEXPECTED;
-  }
-  if (OB_FAIL(ret)) {
-    state.statement.reset();
-    state.snapshot_pin.reset();
-  }
-  return ret;
+  return refresh_statement();
 }
 
 int32_t EngineTransaction::finish_savepoint_statement(bool succeeded) noexcept
 {
   auto &state = *state_;
-  const int ret = !succeeded && state.touched_storage ? state.owner.rollback_to_savepoint(state.savepoint) : OB_SUCCESS;
+  if (!state.statement) {
+    return OB_SUCCESS;
+  }
   state.statement.reset();
-  state.snapshot_pin.reset();
-  return ret;
+  state.snapshot.reset();
+  auto *writable = state.tx->writable();
+  return writable == nullptr ? OB_SUCCESS : writable->finish_write_statement(!succeeded);
 }
 
-transaction::ObTxDesc *EngineTransaction::descriptor() const noexcept { return &state_->owner.tx(); }
+data_plane::ILocalTransaction *EngineTransaction::descriptor() const noexcept { return state_->tx.get(); }
 
 int32_t install_transaction(TransactionSlot &slot, rust::Box<WriteTransaction> owner) noexcept
 {
@@ -1733,9 +1609,9 @@ int32_t install_transaction(TransactionSlot &slot, rust::Box<WriteTransaction> o
 
 int32_t EngineTransaction::finish(bool commit) noexcept
 {
-  state_->statement.reset();
-  state_->snapshot_pin.reset();
-  return state_->owner.finish(commit);
+  const int ended = finish_savepoint_statement(commit);
+  const int finished = state_->tx->finish(!commit || ended != OB_SUCCESS);
+  return ended == OB_SUCCESS ? finished : ended;
 }
 
 namespace
@@ -1756,46 +1632,30 @@ uint64_t first_mapped_tablet_id() noexcept
   return ObTabletID::MIN_USER_TABLET_ID;
 }
 
-int32_t EngineStatement::create_savepoint(int64_t &savepoint) noexcept
+int32_t EngineStatement::create_savepoint() noexcept
 {
-  auto *service = query_transaction_service();
-  transaction::ObTxSEQ sequence;
-  const int ret = service == nullptr ? OB_NOT_INIT : service->create_in_txn_implicit_savepoint(tx_, sequence);
-  if (ret == OB_SUCCESS) {
-    savepoint = sequence.cast_to_int();
-  }
-  return ret;
+  return writer_ == nullptr ? OB_NOT_SUPPORTED : writer_->begin_statement_savepoint();
 }
 
-int32_t EngineStatement::rollback_to_savepoint(int64_t savepoint) noexcept
+int32_t EngineStatement::finish_savepoint(bool rollback) noexcept
 {
-  if (!touched_storage_) {
-    return OB_SUCCESS;
-  }
-  auto *service = query_transaction_service();
-  return service == nullptr ? OB_NOT_INIT : service->rollback_to_implicit_savepoint(
-      tx_, transaction::ObTxSEQ::cast_from_int(savepoint), deadline_, true);
+  return writer_ == nullptr ? OB_NOT_SUPPORTED : writer_->finish_statement_savepoint(rollback);
 }
 
 int32_t EngineStatement::renew_snapshot_for_retry(bool &renewed) noexcept
 {
   renewed = false;
-  if (scope_ == Snapshot::Fixed || (deadline_ > 0 && deadline_ < ObTimeUtility::current_time())) {
+  if (writer_ == nullptr || scope_ == Snapshot::Fixed || deadline_ <= ObTimeUtility::current_time()) {
     return OB_SUCCESS;
   }
-  snapshot_.reset();
-  const int ret = read_catalog_snapshot(tx_, deadline_, snapshot_);
-  if (ret == OB_SUCCESS) {
-    touched_storage_ = false;
-    renewed = true;
-  }
+  const int ret = writer_->renew_read_committed_snapshot(snapshot_);
+  renewed = ret == OB_SUCCESS;
   return ret;
 }
 
 int32_t EngineStatement::insert_catalog_rows(const CatalogRowBatch &batch, rust::Slice<const WriteProjection> targets) noexcept
 {
-  touched_storage_ = true;
-  return write_projected_batch({tx_, snapshot_, deadline_}, batch, targets);
+  return write_projected_batch({writer_, snapshot_, deadline_}, batch, targets);
 }
 
 int32_t EngineStatement::insert_catalog_fields(rust::Slice<const CatalogLayout> layouts,
@@ -1907,7 +1767,7 @@ int32_t EngineStatement::erase_catalog_prefix(rust::Slice<const CatalogLayout> l
   }
   for (int64_t i = 0; i < schemas.count(); ++i) {
     const auto &schema = schemas.at(i);
-    auto &projection = projections[i].emplace(CoreTableStatement{tx_, snapshot_, deadline_}, schema, arena);
+    auto &projection = projections[i].emplace(CoreTableStatement{writer_, snapshot_, deadline_}, schema, arena);
     ObSEArray<ObColDesc, 16> descriptors;
     if (OB_FAIL(schema.get_column_ids(descriptors))) {
       return ret;
@@ -1924,7 +1784,7 @@ int32_t EngineStatement::erase_catalog_prefix(rust::Slice<const CatalogLayout> l
   }
 
   const auto &columns = projections[0]->columns;
-  return visit_catalog_rows(tx_, source, OB_CORE_SCHEMA_VERSION, OB_CORE_SCHEMA_VERSION,
+  return visit_catalog_rows(source, OB_CORE_SCHEMA_VERSION, OB_CORE_SCHEMA_VERSION,
       range, columns, snapshot_, arena, deadline_, [&](const ObStorageDatum *row) {
     for (int64_t i = schemas.count() - 1; i >= 0; --i) {
       auto &projection = *projections[i];
@@ -1939,7 +1799,6 @@ int32_t EngineStatement::erase_catalog_prefix(rust::Slice<const CatalogLayout> l
         }
         projection.row.storage_datums_[j] = row[source_slot];
       }
-      touched_storage_ = true;
       const int code = projection.writer.erase(projection.row);
       if (code != OB_SUCCESS) {
         return code;
@@ -1949,14 +1808,17 @@ int32_t EngineStatement::erase_catalog_prefix(rust::Slice<const CatalogLayout> l
   });
 }
 
-int32_t EngineStatement::register_catalog_change() noexcept
+int32_t EngineStatement::register_catalog_change(int64_t version) noexcept
 {
-  auto *transactions = share::server_service<transaction::ObTransService>();
-  const char signal = '\0';
-  const int ret = transactions == nullptr ? OB_NOT_INIT : transactions->register_mds_into_tx(
-      tx_, transaction::ObTxDataSourceType::DDL_TRANS, &signal, sizeof(signal));
-  if (ret == OB_SUCCESS) {
-    touched_storage_ = true;
+  auto *writable = tx_.writable();
+  if (writable == nullptr || version <= 0) {
+    return OB_INVALID_ARGUMENT;
+  }
+  char signal[sizeof(version)];
+  int64_t position = 0;
+  int ret = serialization::encode_i64(signal, sizeof(signal), position, version);
+  if (OB_SUCC(ret)) {
+    ret = writable->stage_ddl_effect(transaction::ObTxDataSourceType::DDL_TRANS, signal, position);
   }
   return ret;
 }
@@ -2023,7 +1885,7 @@ int32_t EngineStatement::write_tuple(uint64_t table_id, int64_t version,
   ObSEArray<ObColDesc, 16> descriptors;
   ObSEArray<uint64_t, 16> columns;
   ObDatumRow row;
-  CoreTableRowWriter writer({tx_, snapshot_, deadline_}, schema, columns, arena);
+  CoreTableRowWriter writer({writer_, snapshot_, deadline_}, schema, columns, arena);
   int ret = read_table_definition(table_id, schema);
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(schema.get_column_ids(descriptors))) {
@@ -2054,7 +1916,6 @@ int32_t EngineStatement::write_tuple(uint64_t table_id, int64_t version,
       ret = writer.prepare(OB_CORE_SCHEMA_VERSION);
     }
     if (OB_SUCC(ret)) {
-      touched_storage_ = true;
       ret = operation == TupleWrite::Insert ? writer.insert(row) : writer.erase(row);
     }
   }
@@ -2074,7 +1935,7 @@ int32_t EngineStatement::update_tuple(uint64_t table_id, int64_t version, rust::
   ObSEArray<uint64_t, 8> changed_columns;
   ObDatumRow old_row;
   ObDatumRow new_row;
-  CoreTableRowWriter writer({tx_, snapshot_, deadline_}, schema, columns, arena, true);
+  CoreTableRowWriter writer({writer_, snapshot_, deadline_}, schema, columns, arena, true);
   int ret = read_table_definition(table_id, schema);
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(schema.get_column_ids(descriptors))) {
@@ -2118,7 +1979,6 @@ int32_t EngineStatement::update_tuple(uint64_t table_id, int64_t version, rust::
       ret = writer.prepare(OB_CORE_SCHEMA_VERSION);
     }
     if (OB_SUCC(ret)) {
-      touched_storage_ = true;
       ret = writer.update(old_row, new_row, changed_columns);
     }
   }
@@ -2132,7 +1992,7 @@ int32_t EngineStatement::lock_integer_keys(uint64_t table_id, int64_t schema_ver
   ObTableSchema schema(&arena);
   ObSEArray<uint64_t, 4> columns;
   ObDatumRow key;
-  CoreTableRowWriter writer({tx_, snapshot_, deadline_}, schema, columns, arena);
+  CoreTableRowWriter writer({writer_, snapshot_, deadline_}, schema, columns, arena);
   int ret = read_table_definition(table_id, schema);
   if (OB_SUCC(ret)) {
     schema.set_schema_version(schema_version);
@@ -2153,7 +2013,6 @@ int32_t EngineStatement::lock_integer_keys(uint64_t table_id, int64_t schema_ver
           for (size_t i = 0; i < width; ++i) {
             key.storage_datums_[i].set_int(keys[offset + i]);
           }
-          touched_storage_ = true;
           ret = writer.lock(key);
         }
       }
@@ -2240,7 +2099,7 @@ int32_t visit_rows(const EngineStatement &statement, uint64_t table_id,
   if (OB_SUCC(ret)) {
     bool done = false;
     ObArenaAllocator payloads("CatalogPayload");
-    ret = visit_catalog_rows(statement.descriptor(), schema, OB_CORE_SCHEMA_VERSION, OB_CORE_SCHEMA_VERSION,
+    ret = visit_catalog_rows(schema, OB_CORE_SCHEMA_VERSION, OB_CORE_SCHEMA_VERSION,
         range, columns, statement.snapshot(), arena, statement.deadline_micros(), [&](const ObStorageDatum *row) {
       payloads.reuse();
       for (int64_t i = 0; i < cells.count(); ++i) {
@@ -2290,15 +2149,14 @@ int32_t visit_rows(const EngineStatement &statement, uint64_t table_id,
 
 struct EngineCell::State
 {
-  State(transaction::ObTxDesc &tx, const transaction::ObTxReadSnapshot &snapshot, int64_t deadline, bool &touched)
-      : writer({tx, snapshot, deadline}, schema, columns, arena), touched_storage(touched) {}
+  State(ILocalStatementWriter *statement_writer, const transaction::ObTxReadSnapshot &snapshot, int64_t deadline)
+      : writer({statement_writer, snapshot, deadline}, schema, columns, arena, true) {}
   ObArenaAllocator arena{"CoreCellLock"};
   ObTableSchema schema{&arena};
   ObSEArray<uint64_t, FIELD_COUNT> columns;
   int64_t slots[FIELD_COUNT]{};
   ObDatumRow row;
   CoreTableRowWriter writer;
-  bool &touched_storage;
   bool present = false;
 };
 
@@ -2334,7 +2192,7 @@ std::unique_ptr<EngineCell> EngineStatement::open_cell(rust::Str table, int64_t 
   }
   const ObString table_name(static_cast<int32_t>(table.size()), table.data());
   const ObString column_name(static_cast<int32_t>(column.size()), column.data());
-  auto state = std::make_unique<EngineCell::State>(tx_, snapshot_, deadline_, touched_storage_);
+  auto state = std::make_unique<EngineCell::State>(writer_, snapshot_, deadline_);
   ObSEArray<uint64_t, FIELD_COUNT> projection;
   auto &s = *state;
   const bool lock_unique = lookup == Lookup::LockUnique;
@@ -2343,7 +2201,7 @@ std::unique_ptr<EngineCell> EngineStatement::open_cell(rust::Str table, int64_t 
   } else if (OB_FAIL(s.row.init(s.arena, FIELD_COUNT))) {
   } else {
     const auto collation = s.schema.get_column_schema(projection.at(COLUMN_NAME))->get_collation_type();
-    ret = visit_core_cells(table_name, row_id, tx_, s.schema, snapshot_, projection, s.arena, deadline_,
+    ret = visit_core_cells(table_name, row_id, s.schema, snapshot_, projection, s.arena, deadline_,
         [&](const ObStorageDatum *fields) {
       const ObString name = fields[COLUMN_NAME].get_string();
       const bool matches = lock_unique
@@ -2421,7 +2279,6 @@ int32_t EngineCell::lock_for_update() noexcept
   for (int i = 0; i < 3; ++i) {
     key.storage_datums_[i] = s.row.storage_datums_[i];
   }
-  s.touched_storage = true;
   return s.writer.lock(key);
 }
 
@@ -2431,15 +2288,38 @@ int32_t EngineCell::replace_bytes(rust::Slice<const uint8_t> value) noexcept
     return OB_INVALID_ARGUMENT;
   }
   auto &s = *state_;
-  s.row.storage_datums_[s.slots[CELL_VALUE]].set_string(
-      ObString(static_cast<int32_t>(value.size()), reinterpret_cast<const char *>(value.data())));
-  const int64_t now = ObTimeUtility::current_time();
-  s.row.storage_datums_[s.slots[MODIFIED]].set_int(now);
-  s.touched_storage = true;
-  if (s.present) {
-    return s.writer.put(s.row);
+  ObDatumRow after;
+  ObString bytes;
+  const ObString input(static_cast<int32_t>(value.size()),
+      value.empty() ? "" : reinterpret_cast<const char *>(value.data()));
+  int ret = after.init(s.arena, FIELD_COUNT);
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(ob_write_string(s.arena, input, bytes))) {
+  } else {
+    for (int i = 0; i < FIELD_COUNT; ++i) {
+      after.storage_datums_[i] = s.row.storage_datums_[i];
+    }
+    after.storage_datums_[s.slots[CELL_VALUE]].set_string(bytes);
+    const int64_t now = ObTimeUtility::current_time();
+    after.storage_datums_[s.slots[MODIFIED]].set_int(now);
+    if (s.present) {
+      ObSEArray<uint64_t, 2> changed;
+      if (OB_FAIL(changed.push_back(s.columns.at(s.slots[CELL_VALUE])))) {
+      } else if (OB_FAIL(changed.push_back(s.columns.at(s.slots[MODIFIED])))) {
+      } else {
+        ret = s.writer.update(s.row, after, changed);
+      }
+    } else {
+      after.storage_datums_[s.slots[CREATED]].set_int(now);
+      ret = s.writer.insert(after);
+    }
+    if (OB_SUCC(ret)) {
+      for (int i = 0; i < FIELD_COUNT; ++i) {
+        s.row.storage_datums_[i] = after.storage_datums_[i];
+      }
+      s.present = true;
+    }
   }
-  s.row.storage_datums_[s.slots[CREATED]].set_int(now);
-  return s.writer.insert(s.row);
+  return ret;
 }
 } // namespace oceanbase::table_access

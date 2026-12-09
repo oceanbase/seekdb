@@ -18,19 +18,17 @@
 
 #include "rust/config.h"
 #include "ob_ls_tablet_service.h"
-#include "storage/tx/ob_ts_mgr.h"
+#include "storage/ls/ob_ts_mgr.h"
+#include "storage/ls/transaction_row_batch.h"
 #include "share/rc/ob_server_runtime.h"
 #include "share/schema/ob_schema_runtime_service.h"
 #include "storage/blocksstable/ob_datum_row_store.h"
 #include "storage/blocksstable/ob_datum_row_utils.h"
-#include "storage/ob_dml_running_ctx.h"
 #include "storage/ob_table_dml_param.h"
 #include "storage/ob_partition_range_spliter.h"
-#include "storage/ob_query_iterator_factory.h"
 #include "storage/ob_value_row_iterator.h"
+#include "storage/access/ob_multiple_scan_merge.h"
 #include "storage/access/ob_table_scan_iterator.h"
-#include "storage/access/ob_rows_info.h"
-#include "storage/access/ob_rows_info.h"
 #include "storage/access/ob_table_estimator.h"
 #include "storage/access/ob_index_sstable_estimator.h"
 #include "storage/blocksstable/ob_sstable.h"
@@ -40,6 +38,7 @@
 #include "storage/tablet/ob_tablet_service_clog_replay_executor.h"
 #include "storage/tablet/ob_tablet_mds_table_mini_merger.h"
 #include "storage/ddl/ob_tablet_ddl_kv.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "data_plane/report/ob_tablet_report.h"
 #include "query/vector/ob_vector_index_util.h"
 #include "share/vector/ob_vector_index_mode.h"
@@ -47,6 +46,10 @@
 #include "storage/meta_mem/ob_tablet_pointer.h"
 #include "storage/truncate_info/ob_truncate_partition_filter.h"
 #include "storage/meta_store/storage_meta_service.h"
+#include "share/ob_debug_sync.h"
+
+#include <algorithm>
+#include <vector>
 
 using namespace oceanbase::share;
 using namespace oceanbase::common;
@@ -61,11 +64,29 @@ using namespace mds;
 
 ERRSIM_POINT_DEF(EN_CREATE_EMPTY_SHELL_TABLET_ERROR);
 
+namespace
+{
+class CatalogChangeGuard final
+{
+public:
+  explicit CatalogChangeGuard(std::atomic<uint64_t> &revision) : revision_(revision)
+  {
+    revision_.fetch_add(1, std::memory_order_acq_rel);
+  }
+  ~CatalogChangeGuard()
+  {
+    revision_.fetch_add(GENERATION - 1, std::memory_order_acq_rel);
+  }
+  CatalogChangeGuard(const CatalogChangeGuard &) = delete;
+  CatalogChangeGuard &operator=(const CatalogChangeGuard &) = delete;
+private:
+  static constexpr uint64_t GENERATION = uint64_t{1} << 32;
+  std::atomic<uint64_t> &revision_;
+};
+} // namespace
+
 ObLSTabletService::ObLSTabletService()
   : ls_(nullptr),
-    tx_data_memtable_mgr_(),
-    tx_ctx_memtable_mgr_(),
-    lock_memtable_mgr_(),
     mds_table_mgr_(),
     tablet_id_set_(),
     bucket_lock_(),
@@ -107,9 +128,6 @@ void ObLSTabletService::destroy()
 {
   delete_all_tablets();
   tablet_id_set_.destroy();
-  tx_data_memtable_mgr_.destroy();
-  tx_ctx_memtable_mgr_.destroy();
-  lock_memtable_mgr_.destroy();
   mds_table_mgr_.destroy();
   bucket_lock_.destroy();
   ls_= nullptr;
@@ -258,8 +276,10 @@ int ObLSTabletService::remove_tablet(const ObTabletHandle& tablet_handle)
     const ObTabletMapKey key(tablet_id);
     ObTabletHandle cur_tablet_handle;
     ObBucketHashWLockGuard lock_guard(bucket_lock_, tablet_id.hash());
+    CatalogChangeGuard catalog_guard(catalog_revision_);
 
-    if (OB_FAIL(ObTabletCreateDeleteHelper::get_tablet(key, cur_tablet_handle))) {
+    if (OB_FAIL(DEBUG_SYNC(BEFORE_TABLET_CATALOG_PUBLISH))) {
+    } else if (OB_FAIL(ObTabletCreateDeleteHelper::get_tablet(key, cur_tablet_handle))) {
       if (OB_TABLET_NOT_EXIST == ret) {
         ret = OB_SUCCESS;
         LOG_INFO("tablet does not exist, maybe already deleted", K(ret), K(key));
@@ -295,6 +315,7 @@ int ObLSTabletService::remove_tablet(const ObTabletID &tablet_id)
     ObTabletHandle tablet_handle;
     ObMetaDiskAddr tablet_addr;
     ObBucketHashWLockGuard lock_guard(bucket_lock_, tablet_id.hash());
+    CatalogChangeGuard catalog_guard(catalog_revision_);
     if (OB_FAIL(ObTabletCreateDeleteHelper::get_tablet(key, tablet_handle))) {
       if (OB_TABLET_NOT_EXIST == ret) {
         ret = OB_SUCCESS;
@@ -331,6 +352,7 @@ int ObLSTabletService::do_remove_tablet(const common::ObTabletID &tablet_id)
 int ObLSTabletService::inner_remove_tablet(const ObTabletID &tablet_id)
 {
   int ret = OB_SUCCESS;
+  CatalogChangeGuard catalog_guard(catalog_revision_);
   const ObTabletMapKey key(tablet_id);
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
 
@@ -461,6 +483,7 @@ int ObLSTabletService::refresh_tablet_addr(
     ObTabletHandle &tablet_handle)
 {
   int ret = OB_SUCCESS;
+  CatalogChangeGuard catalog_guard(catalog_revision_);
   const ObTabletMapKey key(tablet_id);
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
 
@@ -526,7 +549,8 @@ int ObLSTabletService::update_tablet_table_store(
       } else if (FALSE_IT(tmp_tablet = tmp_tablet_hdl.get_obj())) {
       } else if (OB_FAIL(tmp_tablet->init_for_defragment(allocator, tables, *old_tablet))) {
       } else if (FALSE_IT(time_guard.click("InitTablet"))) {
-      } else if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(param, *tmp_tablet, new_tablet_hdl))) {
+      } else if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(param, *tmp_tablet, new_tablet_hdl,
+                   old_tablet_handle.get_obj()->get_tablet_addr().is_local()))) {
       } else if (FALSE_IT(disk_addr = new_tablet_hdl.get_obj()->tablet_addr_)) {
       } else if (OB_FAIL(safe_update_cas_tablet(key, disk_addr, old_tablet_handle, new_tablet_hdl, time_guard))) {
       } else {
@@ -570,6 +594,9 @@ int ObLSTabletService::update_tablet_table_store(
     ObBucketHashWLockGuard lock_guard(bucket_lock_, tablet_id.hash());
     time_guard.click("Lock");
     if (OB_FAIL(direct_get_tablet(tablet_id, old_tablet_hdl))) {
+    } else if (nullptr != param.expected_tablet_
+        && (param.expected_tablet_ != old_tablet_hdl.get_obj() || old_tablet_hdl.get_obj()->is_empty_shell())) {
+      ret = OB_EAGAIN;
     } else if (old_tablet_hdl.get_obj()->is_empty_shell()) {
       handle = old_tablet_hdl;
       LOG_INFO("old tablet is empty shell tablet, should skip this operation", K(ret), "old_tablet", old_tablet_hdl.get_obj());
@@ -583,7 +610,8 @@ int ObLSTabletService::update_tablet_table_store(
           && OB_FAIL(tmp_tablet->init_with_mds_sstable(
               allocator, *old_tablet, param.get_clog_checkpoint_scn(), param))) {
       } else if (FALSE_IT(time_guard.click("InitNew"))) {
-      } else if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(persist_param, *tmp_tablet, new_tablet_hdl))) {
+      } else if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(persist_param, *tmp_tablet, new_tablet_hdl,
+                   old_tablet_hdl.get_obj()->get_tablet_addr().is_local()))) {
       } else if (FALSE_IT(disk_addr = new_tablet_hdl.get_obj()->tablet_addr_)) {
       } else if (OB_FAIL(safe_update_cas_tablet(key, disk_addr, old_tablet_hdl, new_tablet_hdl, time_guard))) {
       } else {
@@ -603,6 +631,7 @@ int ObLSTabletService::update_tablet_to_empty_shell(const common::ObTabletID &ta
   ObTabletHandle new_tablet_handle;
   ObTabletHandle tmp_tablet_handle;
   ObTabletHandle old_tablet_handle;
+  const tablet_storage_rs::StoreHandle *native_store = nullptr;
   ObTimeGuard time_guard("UpdateTabletToEmptyShell", 3_s);
   ObBucketHashWLockGuard lock_guard(bucket_lock_, tablet_id.hash());
 
@@ -614,6 +643,13 @@ int ObLSTabletService::update_tablet_to_empty_shell(const common::ObTabletID &ta
   } else if (OB_FAIL(direct_get_tablet(tablet_id, old_tablet_handle))) {
   } else if (old_tablet_handle.get_obj()->is_empty_shell()) {
     LOG_INFO("old tablet is empty shell tablet, should skip this operation", K(ret), "old_tablet", old_tablet_handle.get_obj());
+  } else if (STORAGE_META_SERVICE.may_have_native_tablets() && !tablet_id.is_ls_inner_tablet()
+      && old_tablet_handle.get_obj()->get_tablet_addr().is_disked()
+      && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(tablet_id, native_store))) {
+  } else if ((native_store != nullptr
+              || old_tablet_handle.get_obj()->get_tablet_meta().transaction_row_coverage_.is_valid())
+             && !ls_->checkpoint_allows_tablet_release_(tablet_id)) {
+    ret = OB_EAGAIN;
   } else if (FALSE_IT(time_guard.click("GetOld"))) {
   } else if (OB_FAIL(ObTabletCreateDeleteHelper::acquire_tmp_tablet(key, allocator, tmp_tablet_handle))) {
   } else {
@@ -629,6 +665,7 @@ int ObLSTabletService::update_tablet_to_empty_shell(const common::ObTabletID &ta
     } else if (OB_FAIL(ObTabletPersister::transform_empty_shell(param, *tmp_tablet, new_tablet_handle))) {
     } else if (FALSE_IT(time_guard.click("Transform"))) {
     } else {
+      CatalogChangeGuard catalog_guard(catalog_revision_);
       if (OB_FAIL(safe_update_cas_empty_shell(key, old_tablet_handle, new_tablet_handle, time_guard))) {
       }
     }
@@ -677,7 +714,8 @@ int ObLSTabletService::update_medium_compaction_info(
     } else if (FALSE_IT(tmp_tablet = tmp_tablet_hdl.get_obj())) {
     } else if (OB_FAIL(tmp_tablet->init_with_update_medium_info(allocator, *old_tablet, true/*clear_wait_check_flag*/))) {
     } else if (FALSE_IT(time_guard.click("InitNew"))) {
-    } else if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(param, *tmp_tablet, new_tablet_hdl))) {
+    } else if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(param, *tmp_tablet, new_tablet_hdl,
+                   old_tablet_handle.get_obj()->get_tablet_addr().is_local()))) {
     } else if (FALSE_IT(disk_addr = new_tablet_hdl.get_obj()->tablet_addr_)) {
     } else if (OB_FAIL(safe_update_cas_tablet(key, disk_addr, old_tablet_handle, new_tablet_hdl, time_guard))) {
     } else {
@@ -748,7 +786,8 @@ int ObLSTabletService::build_new_tablet_from_mds_table(
           ObCompactionTableStoreParam(ctx.get_merge_type(), mds_sstable->get_end_scn()/*clog_checkpoint_scn*/, false/*need_report*/, false/*has_truncate_info*/)))) {
         } else if (OB_FAIL(tmp_tablet->init_with_mds_sstable(allocator, *old_tablet, flush_scn, mds_param))) {
         } else if (FALSE_IT(time_guard.click("InitTablet"))) {
-        } else if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(param, *tmp_tablet, new_tablet_handle))) {
+        } else if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(param, *tmp_tablet, new_tablet_handle,
+                   old_tablet_hdl.get_obj()->get_tablet_addr().is_local()))) {
         } else if (FALSE_IT(time_guard.click("Persist"))) {
         } else if (FALSE_IT(disk_addr = new_tablet_handle.get_obj()->tablet_addr_)) {
         } else if (OB_FAIL(safe_update_cas_tablet(key, disk_addr, old_tablet_hdl, new_tablet_handle, time_guard))) {
@@ -954,7 +993,8 @@ int ObLSTabletService::update_tablet_snapshot_version(
     } else if (FALSE_IT(tmp_tablet = tmp_tablet_hdl.get_obj())) {
     } else if (OB_FAIL(tmp_tablet->init_with_updated_members(allocator, *old_tablet, snapshot_version))) {
     } else if (FALSE_IT(time_guard.click("InitNew"))) {
-    } else if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(param, *tmp_tablet, new_tablet_hdl))) {
+    } else if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(param, *tmp_tablet, new_tablet_hdl,
+                   old_tablet_handle.get_obj()->get_tablet_addr().is_local()))) {
     } else if (FALSE_IT(disk_addr = new_tablet_hdl.get_obj()->tablet_addr_)) {
     } else if (OB_FAIL(safe_update_cas_tablet(key, disk_addr, old_tablet_handle, new_tablet_hdl, time_guard))) {
     }
@@ -1143,23 +1183,12 @@ int ObLSTabletService::inner_table_scan(
   // upper layer will handle it, so here for_update_ is always false
   int ret = OB_SUCCESS;
   ObStoreCtx &store_ctx = iter.get_ctx_guard().get_store_ctx();
-  int64_t data_max_schema_version = 0;
-  bool is_bounded_staleness_read = (NULL == param.trans_desc_)
-                                   ? false
-                                   : param.snapshot_.is_weak_read();
   if (OB_UNLIKELY(!tablet_handle.is_valid()) || OB_UNLIKELY(!param.is_valid())) {
     ret = OB_INVALID_ARGUMENT;
-  } else if (is_bounded_staleness_read
-      && OB_FAIL(tablet_handle.get_obj()->get_max_schema_version(data_max_schema_version))) {
-  } else if (is_bounded_staleness_read
-      && OB_FAIL(tablet_handle.get_obj()->check_schema_version_for_bounded_staleness_read(
-          param.schema_version_, data_max_schema_version, param.index_id_))) {
-    //check schema_version with ref_table_id, because schema_version of scan_param is from ref table
-    //need to get store ctx of PG, cur_key_ saves the real partition
   } else if (param.fb_snapshot_.is_min()) {
     ret = OB_SNAPSHOT_DISCARDED;
   } else {
-    const int64_t snapshot_version = store_ctx.mvcc_acc_ctx_.get_snapshot_version().get_val_for_tx();
+    const int64_t snapshot_version = store_ctx.get_snapshot_version().get_val_for_tx();
     const int64_t current_time = ObClockGenerator::getClock();
     const int64_t timeout = param.timeout_ - current_time;
     if (OB_UNLIKELY(timeout <= 0)) {
@@ -1220,13 +1249,14 @@ int ObLSTabletService::create_tablet(
 
   ObUpdateTabletPointerParam param;
   ObBucketHashWLockGuard lock_guard(bucket_lock_, key.tablet_id_.hash());
+  CatalogChangeGuard catalog_guard(catalog_revision_);
   if (OB_FAIL(ObTabletCreateDeleteHelper::create_msd_tablet(key, tablet_handle))) {
   } else if (OB_ISNULL(tablet = tablet_handle.get_obj())
       || OB_ISNULL(allocator = tablet_handle.get_allocator())) {
     ret = OB_ERR_UNEXPECTED;
     LOG_ERROR("new tablet is null", K(ret), KP(tablet), KP(allocator), K(tablet_handle));
   } else if (OB_FAIL(tablet->init_for_first_time_creation(*allocator, tablet_id, data_tablet_id,
-      create_scn, snapshot_version, create_tablet_schema, need_create_empty_major_sstable, clog_checkpoint_scn, mds_checkpoint_scn,
+      create_scn, snapshot_version, create_tablet_schema, need_create_empty_major_sstable, clog_checkpoint_scn, create_scn,
       micro_index_clustered, freezer, fork_info))) {
   } else if (OB_FAIL(tablet->get_updating_tablet_pointer_param(param))) {
   } else if (OB_FAIL(t3m->compare_and_swap_tablet(key, tablet_handle, tablet_handle, param))) {
@@ -1248,7 +1278,8 @@ int ObLSTabletService::create_tablet(
 
 int ObLSTabletService::replace_tablet_for_physical_restore(
     const ObTabletMeta &tablet_meta,
-    const ObStorageSchema &storage_schema)
+    const ObStorageSchema &storage_schema,
+    bool native_storage)
 {
   int ret = OB_SUCCESS;
   const ObTabletID tablet_id = tablet_meta.tablet_id_;
@@ -1272,6 +1303,8 @@ int ObLSTabletService::replace_tablet_for_physical_restore(
     const ObTabletPersisterParam persist_param(tablet_id);
     if (OB_FAIL(has_tablet(tablet_id, tablet_exists))) {
       LOG_WARN("failed to check restore tablet existence", K(ret), K(tablet_id));
+    } else if (tablet_exists && native_storage) {
+      ret = OB_STATE_NOT_MATCH;
     } else if (tablet_exists && OB_FAIL(direct_get_tablet(tablet_id, old_tablet_handle))) {
       LOG_WARN("failed to get existing restore tablet", K(ret), K(tablet_id));
     } else if (OB_FAIL(ObTabletCreateDeleteHelper::create_tmp_tablet(
@@ -1281,14 +1314,14 @@ int ObLSTabletService::replace_tablet_for_physical_restore(
                    allocator, tablet_meta, storage_schema))) {
       LOG_WARN("failed to init temporary restore tablet", K(ret), K(tablet_id));
     } else if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(
-                   persist_param, *tmp_tablet_handle.get_obj(), new_tablet_handle))) {
+                   persist_param, *tmp_tablet_handle.get_obj(), new_tablet_handle, native_storage))) {
       LOG_WARN("failed to persist restore tablet", K(ret), K(tablet_id));
     } else if (FALSE_IT(disk_addr = new_tablet_handle.get_obj()->get_tablet_addr())) {
     } else if (tablet_exists && OB_FAIL(safe_update_cas_tablet(
                    key, disk_addr, old_tablet_handle, new_tablet_handle, time_guard))) {
       LOG_WARN("failed to replace restore tablet", K(ret), K(tablet_id), K(disk_addr));
     } else if (!tablet_exists && OB_FAIL(safe_create_cas_tablet(
-                   tablet_id, disk_addr, new_tablet_handle, time_guard))) {
+                   tablet_id, disk_addr, new_tablet_handle, time_guard, native_storage))) {
       LOG_WARN("failed to install restore tablet", K(ret), K(tablet_id), K(disk_addr));
     } else {
       LOG_INFO("installed tablet for physical restore", K(tablet_id), K(tablet_exists));
@@ -1297,49 +1330,181 @@ int ObLSTabletService::replace_tablet_for_physical_restore(
   return ret;
 }
 
-int ObLSTabletService::create_inner_tablet(
-    const common::ObTabletID &tablet_id,
-    const common::ObTabletID &data_tablet_id,
+int ObLSTabletService::install_tablet_removal(const ObTabletID &tablet_id, const SCN &scn)
+{
+  if (!is_inited_) {
+    return OB_NOT_INIT;
+  }
+  if (!tablet_id.is_valid() || tablet_id.is_ls_inner_tablet() || !scn.is_valid_and_not_min()) {
+    return OB_INVALID_ARGUMENT;
+  }
+
+  const ObTabletMapKey key(tablet_id);
+  ObTimeGuard time_guard("InstallTabletRemoval", 1_s);
+  ObBucketHashWLockGuard lock_guard(bucket_lock_, tablet_id.hash());
+  ObTabletHandle old_handle;
+  int ret = direct_get_tablet(tablet_id, old_handle);
+  if (ret == OB_TABLET_NOT_EXIST && scn <= ls_->get_tablet_change_checkpoint_scn()) {
+    return OB_SUCCESS;
+  }
+  if (ret != OB_SUCCESS) {
+    return ret;
+  }
+  const auto &tablet = *old_handle.get_obj();
+  const auto &meta = tablet.get_tablet_meta();
+  const auto &status = meta.last_persisted_committed_tablet_status_;
+  if (status.delete_commit_scn_ == scn && status.tablet_status_.is_deleted_for_gc()) {
+    return OB_SUCCESS;
+  }
+  if (!tablet.get_tablet_addr().is_disked() || status.tablet_status_ != ObTabletStatus::NORMAL
+      || !status.create_commit_scn_.is_valid_and_not_min() || status.create_commit_scn_ >= scn
+      || meta.mds_checkpoint_scn_ >= scn) {
+    return OB_STATE_NOT_MATCH;
+  }
+
+  class SetDeleted final : public ObITabletMetaModifier
+  {
+  public:
+    explicit SetDeleted(const SCN &version) : version_(version) {}
+    int modify_tablet_meta(ObTabletMeta &meta) override
+    {
+      auto &status = meta.last_persisted_committed_tablet_status_;
+      status.tablet_status_ = ObTabletStatus::DELETED;
+      status.data_type_ = ObTabletMdsUserDataType::REMOVE_TABLET;
+      status.delete_commit_scn_ = version_;
+      status.delete_commit_version_ = version_.get_val_for_tx();
+      return OB_SUCCESS;
+    }
+  private:
+    const SCN version_;
+  } modifier(scn);
+  ObTabletHandle installed;
+  if (OB_FAIL(ObTabletPersister::persist_and_transform_only_tablet_meta(
+      ObTabletPersisterParam(tablet_id), tablet, modifier, installed))) {
+  } else if (OB_FAIL(safe_update_cas_tablet(
+      key, installed.get_obj()->get_tablet_addr(), old_handle, installed, time_guard))) {
+  } else {
+    ls_->get_tablet_empty_shell_handler()->set_empty_shell_trigger(true);
+  }
+  return ret;
+}
+
+int ObLSTabletService::install_committed_tablet(
+    const ObTabletID &tablet_id,
+    const ObTabletID &data_tablet_id,
+    const LobTabletBinding &binding,
     const share::SCN &create_scn,
     const int64_t snapshot_version,
     const ObCreateTabletSchema &create_tablet_schema,
-    ObTabletHandle &tablet_handle)
+    const bool need_create_empty_major_sstable,
+    const share::SCN &clog_checkpoint_scn,
+    const bool micro_index_clustered,
+    const share::ObForkTabletInfo &fork_info, const bool native_storage, const bool rebuild_rows)
+{
+  if (!is_inited_) {
+    return OB_NOT_INIT;
+  }
+  if (!tablet_id.is_valid() || tablet_id.is_ls_inner_tablet()
+      || !data_tablet_id.is_valid() || data_tablet_id.is_ls_inner_tablet()
+      || !create_scn.is_valid_and_not_min()) {
+    return OB_INVALID_ARGUMENT;
+  }
+  return persist_new_tablet(tablet_id, data_tablet_id, binding, create_scn, snapshot_version, create_tablet_schema,
+                            need_create_empty_major_sstable, clog_checkpoint_scn, micro_index_clustered,
+                            fork_info, native_storage, rebuild_rows);
+}
+
+int ObLSTabletService::persist_new_tablet(
+    const ObTabletID &tablet_id,
+    const ObTabletID &data_tablet_id,
+    const LobTabletBinding &binding,
+    const share::SCN &create_scn,
+    const int64_t snapshot_version,
+    const ObCreateTabletSchema &create_tablet_schema,
+    const bool need_create_empty_major_sstable,
+    const share::SCN &clog_checkpoint_scn,
+    const bool micro_index_clustered,
+    const share::ObForkTabletInfo &fork_info, const bool native_storage, const bool rebuild_rows)
 {
   int ret = OB_SUCCESS;
-  
-  common::ObArenaAllocator allocator(common::ObMemAttr("LSCreateTab"));
-  ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
-  const ObTabletMapKey key(tablet_id);
-  ObTablet *tmp_tablet = nullptr;
-  ObFreezer *freezer = ls_->get_freezer();
-  ObTabletHandle tmp_tablet_hdl;
-  ObMetaDiskAddr disk_addr;
-  const ObTabletPersisterParam param(tablet_id);
-  ObTimeGuard time_guard("ObLSTabletService::create_inner_tablet", 10_ms);
-  const share::SCN clog_checkpoint_scn = ObTabletMeta::INIT_CLOG_CHECKPOINT_SCN;
-  const share::SCN mds_checkpoint_scn = ObTabletMeta::INIT_CLOG_CHECKPOINT_SCN;
-
+  if (native_storage && fork_info.is_valid() && !fork_info.is_complete()) {
+    return OB_NOT_SUPPORTED;
+  }
   ObBucketHashWLockGuard lock_guard(bucket_lock_, tablet_id.hash());
-  if (OB_FAIL(ObTabletCreateDeleteHelper::create_tmp_tablet(key, allocator, *ls_, tmp_tablet_hdl))) {
-  } else if (OB_ISNULL(tmp_tablet = tmp_tablet_hdl.get_obj())) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_ERROR("new tablet is null", K(ret), KPC(tmp_tablet), K(tmp_tablet_hdl));
-  } else if (FALSE_IT(time_guard.click("CreateTablet"))) {
-  } else if (OB_FAIL(tmp_tablet->init_for_first_time_creation(allocator, tablet_id, data_tablet_id,
-      create_scn, snapshot_version, create_tablet_schema, true/*need_create_empty_major_sstable*/, clog_checkpoint_scn, mds_checkpoint_scn,
-      false/*micro_index_clustered*/, freezer))) {
-  } else if (FALSE_IT(time_guard.click("InitTablet"))) {
-  } else if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(param, *tmp_tablet, tablet_handle))) {
-  } else if (FALSE_IT(time_guard.click("Persist"))) {
-  } else if (FALSE_IT(disk_addr = tablet_handle.get_obj()->get_tablet_addr())) {
-  } else if (OB_FAIL(safe_create_cas_tablet(tablet_id, disk_addr, tablet_handle, time_guard))) {
+  bool exists = false;
+  if (OB_FAIL(has_tablet(tablet_id, exists))) {
+    return ret;
+  }
+  if (exists) {
+    ObTabletHandle existing;
+    if (OB_FAIL(direct_get_tablet(tablet_id, existing))) {
+    } else {
+      const auto &tablet = *existing.get_obj();
+      const auto &meta = tablet.get_tablet_meta();
+      const auto &status = meta.last_persisted_committed_tablet_status_;
+      // The Tablet root can already record deletion while the WAL still retains creation.
+      const bool retired = tablet.is_empty_shell() && status.tablet_status_.is_deleted_for_gc()
+          && status.delete_commit_scn_.is_valid_and_not_min() && status.delete_commit_scn_ > create_scn
+          && meta.mds_checkpoint_scn_ >= status.delete_commit_scn_;
+      const auto &existing_fork = meta.fork_info_;
+      const bool same_fork = !fork_info.is_valid() ? !existing_fork.is_valid()
+          : existing_fork.is_valid()
+              && existing_fork.get_fork_src_tablet_id() == fork_info.get_fork_src_tablet_id()
+              && existing_fork.get_fork_snapshot_version() == fork_info.get_fork_snapshot_version();
+      // Creation is persisted in the Tablet root. A fork starts its MDS
+      // stream at the minimum SCN even when that root already exists.
+      if ((!tablet.get_tablet_addr().is_disked() && !retired) || (!retired && !same_fork)
+          || meta.create_scn_ != create_scn || status.create_commit_scn_ != create_scn
+          || meta.data_tablet_id_ != data_tablet_id || !(meta.initial_lob_binding_ == binding)) {
+        ret = OB_STATE_NOT_MATCH;
+        LOG_WARN("durable tablet does not match its create record", K(ret), K(tablet_id),
+                 K(data_tablet_id), K(create_scn), K(meta), K(retired));
+      } else if (native_storage || STORAGE_META_SERVICE.may_have_native_tablets()) {
+        const tablet_storage_rs::StoreHandle *store = nullptr;
+        if (OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(tablet_id, store))) {
+        } else if (native_storage != (store != nullptr)) {
+          ret = OB_STATE_NOT_MATCH;
+        }
+      }
+    }
+    return ret;
   }
 
-  if (OB_SUCC(ret)) {
-    LOG_INFO("create ls inner tablet success", K(ret), K(key), K(disk_addr));
+  ObArenaAllocator allocator(ObMemAttr("PersistTablet"));
+  const ObTabletMapKey key(tablet_id);
+  ObTabletHandle tmp_tablet_hdl;
+  ObTabletHandle tablet_handle;
+  const ObTabletPersisterParam param(tablet_id);
+  ObTimeGuard time_guard("ObLSTabletService::persist_new_tablet", 10_ms);
+  if (OB_FAIL(ObTabletCreateDeleteHelper::create_tmp_tablet(key, allocator, *ls_, tmp_tablet_hdl))) {
+  } else if (OB_FAIL(tmp_tablet_hdl.get_obj()->init_for_first_time_creation(
+      allocator, tablet_id, data_tablet_id, create_scn, snapshot_version, create_tablet_schema,
+      need_create_empty_major_sstable, clog_checkpoint_scn, create_scn,
+      micro_index_clustered, ls_->get_freezer(), fork_info))) {
   } else {
+    auto *tablet = tmp_tablet_hdl.get_obj();
+    tablet->tablet_meta_.initial_lob_binding_ = binding;
+    auto &status = tablet->tablet_meta_.last_persisted_committed_tablet_status_;
+    status.tablet_status_ = ObTabletStatus::NORMAL;
+    status.data_type_ = ObTabletMdsUserDataType::CREATE_TABLET;
+    status.create_commit_scn_ = create_scn;
+    status.create_commit_version_ = create_scn.get_val_for_tx();
+    if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(param, *tablet, tablet_handle, native_storage))) {
+    } else if (OB_FAIL(safe_create_cas_tablet(
+        tablet_id, tablet_handle.get_obj()->get_tablet_addr(), tablet_handle, time_guard, native_storage,
+        native_storage && !fork_info.is_valid()
+            && ((create_tablet_schema.is_user_data_table() && create_tablet_schema.is_user_hidden_table())
+                || (rebuild_rows && create_tablet_schema.is_aux_lob_meta_table())
+                || (create_tablet_schema.is_index_table() && !create_tablet_schema.can_read_index()))))) {
+    } else {
+      report_tablet_to_rs(tablet_id);
+    }
+  }
+
+  if (OB_FAIL(ret)) {
     int tmp_ret = OB_SUCCESS;
     if (OB_TMP_FAIL(rollback_remove_tablet_without_lock(tablet_id))) {
+      LOG_ERROR("failed to remove partial Tablet installation", K(tmp_ret), K(tablet_id));
     }
   }
   return ret;
@@ -1363,6 +1528,7 @@ int ObLSTabletService::rollback_remove_tablet(const common::ObTabletID &tablet_i
 int ObLSTabletService::rollback_remove_tablet_without_lock(const common::ObTabletID &tablet_id)
 {
   int ret = OB_SUCCESS;
+  CatalogChangeGuard catalog_guard(catalog_revision_);
   ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
   const ObTabletMapKey key(tablet_id);
 
@@ -1379,63 +1545,6 @@ int ObLSTabletService::rollback_remove_tablet_without_lock(const common::ObTable
     while (OB_FAIL(t3m->del_tablet(key))) {
       if (REACH_TIME_INTERVAL(10_s)) {
         LOG_ERROR("failed to delete tablet from t3m", K(ret), K(tablet_id));
-      }
-    }
-  }
-
-  return ret;
-}
-
-int ObLSTabletService::create_memtable(const common::ObTabletID &tablet_id, CreateMemtableArg &arg,
-    const transaction::ObTransID *tablet_creator)
-{
-  int ret = OB_SUCCESS;
-  ObStorageMetaMemMgr *t3m = ::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>();
-  ObTabletHandle old_tablet_handle;
-  const ObTabletMapKey key(tablet_id);
-  ObTabletHandle new_tablet_handle;
-
-  ObTimeGuard time_guard("ObLSTabletService::create_memtable", 10_ms);
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!tablet_id.is_valid() || arg.schema_version_ < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    // we need bucket lock here to protect multi version tablet creation
-    // during tablet creating new memtable and put it into table store.
-    ObBucketHashWLockGuard lock_guard(bucket_lock_, tablet_id.hash());
-    time_guard.click("Lock");
-    if (OB_FAIL(direct_get_tablet(tablet_id, old_tablet_handle))) {
-    } else if (old_tablet_handle.get_obj()->is_empty_shell()) {
-      LOG_INFO("old tablet is empty shell tablet, should skip this operation", K(ret), "old_tablet", old_tablet_handle.get_obj());
-    } else {
-      time_guard.click("get tablet");
-      ObTabletCreateDeleteMdsUserData user_data;
-      ObUpdateTabletPointerParam param;
-      mds::MdsWriter writer;
-      mds::TwoPhaseCommitState trans_stat;
-      share::SCN trans_version;
-      ObTablet &old_tablet = *(old_tablet_handle.get_obj());
-      bool is_committed = false;
-      // Do not create a new memtable while tablet status is being changed.
-      if (arg.for_replay_) {
-      } else if (OB_FAIL(old_tablet.ObITabletMdsInterface::get_latest_tablet_status(user_data, writer, trans_stat, trans_version))) {
-      } else if (FALSE_IT(is_committed = mds::TwoPhaseCommitState::ON_COMMIT == trans_stat)) {
-      } else if (tablet_creator != nullptr && trans_stat < mds::TwoPhaseCommitState::ON_COMMIT
-          && user_data.create_commit_version_ < 0 && user_data.tablet_status_.is_writable_for_dml()
-          && writer == mds::MdsWriter(*tablet_creator)) {
-        // Backfill can initialize a tablet owned by the same creation transaction.
-      } else if (!is_committed || !user_data.tablet_status_.is_writable_for_dml()) {
-        ret = OB_EAGAIN;
-        if (REACH_TIME_INTERVAL(10000)) {
-        }
-      }
-      if (FAILEDx(old_tablet.create_memtable(arg))) {
-        if (OB_MINOR_FREEZE_NOT_ALLOW != ret) {
-        }
-      } else if (FALSE_IT(time_guard.click("create memtable"))) {
-      } else if (OB_FAIL(old_tablet.get_updating_tablet_pointer_param(param, false /*update tablet attr*/))) {
-      } else if (OB_FAIL(t3m->compare_and_swap_tablet(key, old_tablet_handle, old_tablet_handle, param))) {
       }
     }
   }
@@ -1655,860 +1764,6 @@ int ObLSTabletService::replay_set_ddl_complete(
   return ret;
 }
 
-int ObLSTabletService::insert_rows(
-    ObTabletHandle &tablet_handle,
-    ObStoreCtx &ctx,
-    const ObDMLBaseParam &dml_param,
-    const common::ObIArray<uint64_t> &column_ids,
-    blocksstable::ObDatumRowIterator *row_iter,
-    int64_t &affected_rows)
-{
-  int ret = OB_SUCCESS;
-
-  NG_TRACE(S_insert_rows_begin);
-  int64_t afct_num = 0;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!ctx.is_valid())
-      || !ctx.is_write()
-      || OB_UNLIKELY(!dml_param.is_valid())
-      || OB_UNLIKELY(column_ids.count() <= 0)
-      || OB_ISNULL(row_iter)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    HEAP_VAR(ObDMLRunningCtx, run_ctx, ctx,
-                            dml_param,
-                            ctx.mvcc_acc_ctx_.mem_ctx_->get_query_allocator(),
-                            ObDmlFlag::DF_INSERT) {
-    int64_t row_count = 0;
-    ObDatumRow *rows = nullptr;
-    if (OB_FAIL(prepare_dml_running_ctx(&column_ids, nullptr, tablet_handle, run_ctx))) {
-    } else {
-      tablet_handle.reset();
-      ObTabletHandle tmp_handle;
-      HEAP_VAR(ObRowsInfo, rows_info) {
-        ObRelativeTable &relative_table = run_ctx.relative_table_;
-        const ObColDescIArray &col_descs = *(run_ctx.col_descs_);
-        blocksstable::ObDatumRowIterator *unused_dup_row_iter = nullptr;
-        while (OB_SUCC(ret) && OB_SUCC(get_next_rows(row_iter, rows, row_count))) {
-          // need to be called just after get_next_row to ensure that previous row's LOB memoroy is valid if get_next_row accesses it
-          dml_param.lob_allocator_.reuse();
-          // Let ObStorageTableGuard refresh retired memtable, should not hold origin tablet handle
-          // outside the while loop.
-          if (tmp_handle.get_obj() != relative_table.tablet_iter_.get_tablet_handle().get_obj()) {
-            tmp_handle = run_ctx.relative_table_.tablet_iter_.get_tablet_handle();
-            rows_info.reset();
-            if (OB_FAIL(rows_info.init(
-                col_descs, relative_table, ctx, tmp_handle.get_obj()->get_rowkey_read_info()))) {
-            }
-          }
-          if (OB_FAIL(ret)) {
-          } else if (row_count <= 0) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            for (int64_t i = 0; i < row_count; i++) {
-              rows[i].row_flag_.set_flag(ObDmlFlag::DF_INSERT);
-            }
-          }
-          if (OB_FAIL(ret)) {
-          } else if (OB_FAIL(rows_info.assign_rows(row_count, rows))) {
-          } else if (OB_FAIL(insert_rows_to_tablet(tmp_handle, run_ctx, rows_info))) {
-          } else {
-            afct_num += row_count;
-          }
-        } // end of while
-      } else {
-      }
-    }
-
-    if (OB_ITER_END == ret) {
-      ret = OB_SUCCESS;
-    }
-    if (OB_SUCC(ret) && !run_ctx.lob_dml_ctx_.is_all_task_done()) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("lob data may not be insert", K(ret), K(run_ctx.lob_dml_ctx_));
-    }
-
-      }
-}
-
-  if (OB_SUCC(ret)) {
-    affected_rows = afct_num;
-  }
-  NG_TRACE(S_insert_rows_end);
-
-  return ret;
-}
-
-int ObLSTabletService::get_storage_row(
-    const ObDatumRow &sql_row,
-    const ObIArray<uint64_t> &column_ids,
-    const ObColDescIArray &column_descs,
-    ObRowGetter &row_getter,
-    ObRelativeTable &data_table,
-    ObStoreCtx &store_ctx,
-    const ObDMLBaseParam &dml_param,
-    ObDatumRow *&out_row,
-    bool use_fuse_row_cache)
-{
-  int ret = OB_SUCCESS;
-  ObDatumRowkey datum_rowkey;
-  ObDatumRowkeyHelper rowkey_helper;
-  if (OB_FAIL(rowkey_helper.prepare_datum_rowkey(sql_row, data_table.get_rowkey_column_num(), column_descs, datum_rowkey))) {
-  } else if (OB_FAIL(init_row_getter(row_getter, store_ctx, dml_param, column_ids, data_table, false/*is_multi_get*/, true))) {
-  } else if (OB_FAIL(row_getter.open(datum_rowkey, use_fuse_row_cache))) {
-  } else if (OB_FAIL(row_getter.get_next_row(out_row))) {
-    if (OB_ITER_END != ret) {
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::mock_duplicated_rows_(blocksstable::ObDatumRowIterator *&duplicated_rows)
-{
-  int ret = OB_SUCCESS;
-  ObValueRowIterator *dup_iter = NULL;
-
-  if (OB_ISNULL(dup_iter = ObQueryIteratorFactory::get_insert_dup_iter())) {
-    ret = OB_ALLOCATE_MEMORY_FAILED;
-  } else {
-    duplicated_rows = dup_iter;
-    if (OB_FAIL(dup_iter->init())) {
-      ObQueryIteratorFactory::free_insert_dup_iter(duplicated_rows);
-      duplicated_rows = nullptr;
-    }
-  }
-
-  return ret;
-}
-
-int ObLSTabletService::insert_rows_with_fetch_dup(
-    ObTabletHandle &tablet_handle,
-    ObStoreCtx &ctx,
-    const ObDMLBaseParam &dml_param,
-    const common::ObIArray<uint64_t> &column_ids,
-    const common::ObIArray<uint64_t> &duplicated_column_ids,
-    blocksstable::ObDatumRowIterator *row_iter,
-    const ObInsertFlag flag,
-    int64_t &affected_rows,
-    blocksstable::ObDatumRowIterator *&duplicated_rows)
-{
-  int ret = OB_SUCCESS;
-  int64_t afct_num = 0;
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!ctx.is_valid()
-             || !ctx.is_write()
-             || !dml_param.is_valid()
-             || column_ids.count() <= 0
-             || duplicated_column_ids.count() <= 0
-             || nullptr == row_iter)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    HEAP_VAR(ObDMLRunningCtx, run_ctx, ctx,
-                            dml_param,
-                            ctx.mvcc_acc_ctx_.mem_ctx_->get_query_allocator(),
-                            ObDmlFlag::DF_INSERT) {
-    int64_t row_count = 0;
-    ObDatumRow *rows = nullptr;
-    if (OB_FAIL(prepare_dml_running_ctx(&column_ids, nullptr, tablet_handle, run_ctx))) {
-    } else {
-      tablet_handle.reset();
-      ObTabletHandle tmp_handle;
-      HEAP_VAR(ObRowsInfo, rows_info) {
-        int64_t dup_row_count = 0;
-        bool has_ignore_dup_error = false;
-        ObRelativeTable &relative_table = run_ctx.relative_table_;
-        const ObColDescIArray &col_descs = *(run_ctx.col_descs_);
-        while (OB_SUCC(ret) && OB_SUCC(get_next_rows(row_iter, rows, row_count))) {
-          // need to be called just after get_next_row to ensure that previous row's LOB memoroy is valid if get_next_row accesses it
-          dml_param.lob_allocator_.reuse();
-          // Let ObStorageTableGuard refresh retired memtable, should not hold origin tablet handle
-          // outside the while loop.
-          if (tmp_handle.get_obj() != relative_table.tablet_iter_.get_tablet_handle().get_obj()) {
-            tmp_handle = relative_table.tablet_iter_.get_tablet_handle();
-            rows_info.reset();
-            if (OB_FAIL(rows_info.init(col_descs,
-                                       relative_table,
-                                       ctx,
-                                       tmp_handle.get_obj()->get_rowkey_read_info()))) {
-            }
-          }
-          if (OB_FAIL(ret)) {
-          } else if (row_count <= 0) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            for (int64_t i = 0; i < row_count; i++) {
-              rows[i].row_flag_.set_flag(ObDmlFlag::DF_INSERT);
-            }
-            if (OB_FAIL(rows_info.assign_rows(row_count, rows))) {
-            } else if (OB_FAIL(rows_info.set_need_find_all_duplicate_rows(true, /*need_find_all_duplicate_key*/
-                                                                          &duplicated_column_ids,
-                                                                          &duplicated_rows))) {
-            } else if (OB_FAIL(insert_rows_to_tablet(tmp_handle, run_ctx, rows_info))) {
-              // the dup error is ignored here, so need clean up lob tasks that were successfully created but not executed
-              run_ctx.lob_dml_ctx_.reuse();
-              if (OB_ERR_PRIMARY_KEY_DUPLICATE == ret) {
-                for (int64_t i = 0; i < row_count; i++) {
-                  if (rows_info.is_row_duplicate(i)) {
-                    dup_row_count++;
-                  }
-                }
-                has_ignore_dup_error = true;
-                ret = OB_SUCCESS; // ignore this error to continue to find all duplicate rows
-              } else if (OB_TRY_LOCK_ROW_CONFLICT != ret) {
-              }
-            } else {
-              afct_num += row_count;
-            }
-          }
-        } // end of while
-
-        if (OB_ITER_END == ret) {
-          if (has_ignore_dup_error) {
-            ret = OB_ERR_PRIMARY_KEY_DUPLICATE; // recover the duplicate key error
-            if (nullptr == duplicated_rows) {
-              // For primary key conflicts caused by concurrent insertions within
-              // a statement, we need to return the corresponding duplicated_rows.
-              // However, under circumstances where an exception may unexpectedly
-              // prevent us from reading the conflicting rows within statements,
-              // at such times, it becomes necessary for us to mock the rows.
-              int tmp_ret = OB_SUCCESS;
-              if (OB_TMP_FAIL(mock_duplicated_rows_(duplicated_rows))) {
-                LOG_WARN("failed to mock duplicated rows", K(tmp_ret));
-                ret = tmp_ret;
-              }
-            }
-          } else {
-            ret = OB_SUCCESS;
-          }
-        }
-
-        if (OB_SUCC(ret) && !run_ctx.lob_dml_ctx_.is_all_task_done()) {
-          ret = OB_ERR_UNEXPECTED;
-          LOG_ERROR("lob data may not be insert", K(ret), K(run_ctx.lob_dml_ctx_));
-        }
-      } else {
-      }
-    }
-  }
-  } // end HEAP_VAR(run_ctx)
-
-  if (OB_SUCC(ret)) {
-    affected_rows = afct_num;
-  }
-  return ret;
-}
-
-static inline
-bool is_lob_update(ObDMLRunningCtx &run_ctx, const ObIArray<int64_t> &update_idx)
-{
-  bool bool_ret = false;
-  if (run_ctx.relative_table_.is_storage_index_table() &&
-      run_ctx.relative_table_.is_index_local_storage() &&
-      run_ctx.relative_table_.is_vector_index()) {
-    // bool_ret = false
-  } else {
-    for (int64_t i = 0; i < update_idx.count() && !bool_ret; ++i) {
-      int64_t idx = update_idx.at(i);
-      if (run_ctx.col_descs_->at(idx).col_type_.is_lob_storage()) {
-        bool_ret = true;
-      }
-    }
-  }
-  return bool_ret;
-}
-
-int ObLSTabletService::update_rows(
-    ObTabletHandle &tablet_handle,
-    ObStoreCtx &ctx,
-    const ObDMLBaseParam &dml_param,
-    const ObIArray<uint64_t> &column_ids,
-    const ObIArray< uint64_t> &updated_column_ids,
-    blocksstable::ObDatumRowIterator *row_iter,
-    int64_t &affected_rows)
-{
-  int ret = OB_SUCCESS;
-  NG_TRACE(S_update_rows_begin);
-  const ObTabletID &data_tablet_id = ctx.tablet_id_;
-  int64_t afct_num = 0;
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!ctx.is_valid()
-             || !ctx.is_write()
-             || !dml_param.is_valid()
-             || column_ids.count() <= 0
-             || updated_column_ids.count() <= 0
-             || nullptr == row_iter)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    HEAP_VAR(ObDMLRunningCtx, run_ctx, ctx,
-                            dml_param,
-                            ctx.mvcc_acc_ctx_.mem_ctx_->get_query_allocator(),
-                            ObDmlFlag::DF_UPDATE,
-                            true /* is_need_check_old_row_ */) {
-    ObIAllocator &work_allocator = run_ctx.allocator_;
-    bool rowkey_change = false;
-    UpdateIndexArray update_idx;
-    ObDatumRowStore row_store;
-    bool lob_update = false;
-    ObRelativeTable &relative_table = run_ctx.relative_table_;
-
-    if (OB_FAIL(prepare_dml_running_ctx(&column_ids, &updated_column_ids, tablet_handle, run_ctx))) {
-    } else if (FALSE_IT(tablet_handle.reset())) {
-    } else if (OB_UNLIKELY(!relative_table.is_valid())) {
-      ret = OB_ERR_SYS;
-      LOG_ERROR("data table is not prepared", K(ret));
-    } else if (OB_FAIL(construct_update_idx(relative_table.get_rowkey_column_num(),
-        dml_param.table_param_->get_update_col_map(), updated_column_ids, update_idx))) {
-    } else if (OB_FAIL(check_rowkey_change(updated_column_ids, relative_table, rowkey_change))) {
-    } else {
-      int64_t cur_time = 0;
-      lob_update = is_lob_update(run_ctx, update_idx);
-      ObDatumRow *old_rows = nullptr;
-      ObDatumRow *new_rows = nullptr;
-      ObDatumRow *tmp_rows = nullptr;
-      int64_t old_rows_count = 0;
-      int64_t new_rows_count = 0;
-      ObTabletHandle tmp_handle;
-      ObRowsInfo *rows_infos = nullptr;
-      int64_t max_tmp_row_cnt = 0;
-      /**
-      * When _ob_immediate_row_conflict_check is true, indicates MySQL compatibility mode requiring:
-      * - Row-by-row UPDATE execution
-      * - Immediate conflict row checking
-      *
-      * Normally conflict row checking not needed for non-unique indexes, it is required in these special cases:
-      * 1. Partitioned table PK updates causing row movement:
-      *    - DAS layer splits into DELETE+INSERT
-      *    - Global indexes may use UPDATE directly
-      *    - Different execution paths may cause inconsistent conflict handling
-      *    between main table and index table
-      *
-      * 2. PDML (Parallel DML) PK updates:
-      *    - Different threads updating different rows
-      *    - Update order mismatch between main table and index table
-      *    - May lead to inconsistent conflict resolution
-      *
-      * For these cases, non-unique indexes MUST still perform conflict checking
-      * (through duplicate key error reporting) to prevent data inconsistency, but this checking
-      * can keep using batch interfaces without row-by-row updates.
-      */
-      const bool use_row_by_row_update = ctx.mvcc_acc_ctx_.write_flag_.is_immediate_row_check() &&
-        rowkey_change && (!relative_table.is_storage_index_table() || relative_table.is_unique_index());
-      // The batch interface keeps delayed-new-row handling disabled for performance.
-      const bool delay_new = false;
-      const ObColDescIArray &col_descs = *(run_ctx.col_descs_);
-
-      while (OB_SUCC(ret)
-          && OB_SUCC(row_iter->get_next_rows(old_rows, old_rows_count))
-          && OB_SUCC(row_iter->get_next_rows(new_rows, new_rows_count))) {
-        // need to be called just after get_next_row to ensure that previous row's LOB memoroy is valid if get_next_row accesses it
-        dml_param.lob_allocator_.reuse();
-        // Let ObStorageTableGuard refresh retired memtable, should not hold origin tablet handle
-        // outside the while loop.
-        if (tmp_handle.get_obj() != run_ctx.relative_table_.tablet_iter_.get_tablet_handle().get_obj()) {
-          tmp_handle = run_ctx.relative_table_.tablet_iter_.get_tablet_handle();
-          if (nullptr != rows_infos) {
-            rows_infos[0].reset();
-            rows_infos[1].reset();
-            if (OB_FAIL(rows_infos[0].init(col_descs, relative_table, ctx,
-                tmp_handle.get_obj()->get_rowkey_read_info()))) {
-            } else if (OB_FAIL(rows_infos[1].init(col_descs, relative_table, ctx,
-                tmp_handle.get_obj()->get_rowkey_read_info()))) {
-            }
-          }
-        }
-        cur_time = ObClockGenerator::getClock();
-        if (OB_UNLIKELY(cur_time > dml_param.timeout_)) {
-          ret = OB_TIMEOUT;
-        } else if (OB_UNLIKELY(old_rows_count != new_rows_count)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (1 == new_rows_count) {
-          old_rows[0].row_flag_.set_flag(ObDmlFlag::DF_UPDATE);
-          new_rows[0].row_flag_.set_flag(ObDmlFlag::DF_UPDATE);
-        } else if (nullptr == rows_infos) { // is first batch
-          if (OB_ISNULL(rows_infos = static_cast<ObRowsInfo*>(work_allocator.alloc(2 * sizeof(ObRowsInfo) )))) {
-            ret = OB_ALLOCATE_MEMORY_FAILED;
-          } else {
-            new (rows_infos) ObRowsInfo[2];
-            if (OB_FAIL(rows_infos[0].init(
-                col_descs, relative_table, ctx, tmp_handle.get_obj()->get_rowkey_read_info()))) {
-            } else if (OB_FAIL(rows_infos[1].init(
-                col_descs, relative_table, ctx, tmp_handle.get_obj()->get_rowkey_read_info()))) {
-            }
-          }
-        }
-
-        if (OB_SUCC(ret) && nullptr != rows_infos && 1 != new_rows_count) {
-          for (int64_t i = 0; i < new_rows_count; i++) {
-            old_rows[i].row_flag_.set_flag(ObDmlFlag::DF_UPDATE);
-            new_rows[i].row_flag_.set_flag(ObDmlFlag::DF_UPDATE);
-          }
-          if (OB_FAIL(rows_infos[0].assign_rows(old_rows_count, old_rows))) {
-          } else if (OB_FAIL(rows_infos[1].assign_rows(new_rows_count, new_rows))) {
-          }
-          // the tmp_tbl_rows is used to delete the old row if the rowkey change
-          if (OB_SUCC(ret) && rowkey_change && (tmp_rows == nullptr || new_rows_count > max_tmp_row_cnt)) {
-            max_tmp_row_cnt = new_rows_count;
-            if (tmp_rows != nullptr) {
-              work_allocator.free(tmp_rows);
-              tmp_rows = nullptr;
-            }
-            if (OB_ISNULL(tmp_rows = static_cast<ObDatumRow*>(work_allocator.alloc(new_rows_count * sizeof(ObDatumRow))))) {
-              ret = OB_ALLOCATE_MEMORY_FAILED;
-            } else {
-              new (tmp_rows) ObDatumRow[new_rows_count];
-            }
-          }
-        }
-
-        if (OB_SUCC(ret)) {
-          if (1 == new_rows_count) {
-            if (OB_FAIL(update_row_to_tablet(tmp_handle,
-                                             run_ctx,
-                                             rowkey_change,
-                                             update_idx,
-                                             delay_new,
-                                             lob_update,
-                                             old_rows[0],
-                                             new_rows[0],
-                                             row_store))) {
-            }
-          } else {
-            if (use_row_by_row_update) {
-              for (int64_t i = 0; OB_SUCC(ret) && i < new_rows_count; i++) {
-                if (OB_FAIL(update_row_to_tablet(tmp_handle,
-                                                 run_ctx,
-                                                 rowkey_change,
-                                                 update_idx,
-                                                 delay_new,
-                                                 lob_update,
-                                                 old_rows[i],
-                                                 new_rows[i],
-                                                 row_store))) {
-                }
-              }
-            } else {
-              if (OB_FAIL(update_rows_to_tablet(tmp_handle,
-                                                run_ctx,
-                                                rowkey_change,
-                                                update_idx,
-                                                delay_new,
-                                                lob_update,
-                                                tmp_rows,
-                                                rows_infos[0],
-                                                rows_infos[1],
-                                                row_store))) {
-              }
-            }
-          }
-          if (OB_SUCC(ret)) {
-            afct_num += new_rows_count;
-          }
-        }
-      } // end of while
-
-      if (OB_ITER_END == ret) {
-        ret = OB_SUCCESS;
-      }
-      if (OB_SUCC(ret) && !run_ctx.lob_dml_ctx_.is_all_task_done()) {
-        ret = OB_ERR_UNEXPECTED;
-        LOG_ERROR("lob data may not be insert", K(ret), K(run_ctx.lob_dml_ctx_));
-      }
-      if (OB_SUCC(ret) && row_store.get_row_count() > 0) {
-        ObDatumRow &old_row_for_delay = old_rows[0];
-        ObDatumRow &new_row_for_delay = new_rows[0];
-        if (OB_FAIL(delay_process_new_rows(run_ctx,
-                                           update_idx,
-                                           rowkey_change,
-                                           old_row_for_delay,
-                                           new_row_for_delay,
-                                           row_store))) {
-        }
-      }
-      if (nullptr != rows_infos) {
-        rows_infos[0].~ObRowsInfo();
-        rows_infos[1].~ObRowsInfo();
-        work_allocator.free(rows_infos);
-      }
-      if (nullptr != tmp_rows) {
-        work_allocator.free(tmp_rows);
-      }
-    }
-
-    if (OB_SUCC(ret)) {
-      affected_rows = afct_num;
-    }
-      }
-}
-  NG_TRACE(S_update_rows_end);
-  return ret;
-}
-
-// Process rows stored for delayed new-row handling.
-int ObLSTabletService::delay_process_new_rows(
-    ObDMLRunningCtx &run_ctx,
-    const common::ObIArray<int64_t> &update_idx,
-    const bool rowkey_change,
-    ObDatumRow &old_row,
-    ObDatumRow &new_row,
-    ObDatumRowStore &row_store)
-{
-  int ret = OB_SUCCESS;
-  ObTabletHandle tmp_handle;
-  ObDatumRowStore::Iterator row_iter = row_store.begin();
-  while (OB_SUCC(ret) && OB_SUCC(row_iter.get_next_row(new_row))) {
-    // Let ObStorageTableGuard refresh retired memtable, should not hold origin tablet handle
-    // outside the while loop.
-    if (tmp_handle.get_obj() != run_ctx.relative_table_.tablet_iter_.get_tablet_handle().get_obj()) {
-      tmp_handle = run_ctx.relative_table_.tablet_iter_.get_tablet_handle();
-    }
-    if (OB_FAIL(row_iter.get_next_row(old_row))) {
-    } else if (OB_FAIL(process_lob_before_update(tmp_handle,
-                                                 run_ctx,
-                                                 update_idx,
-                                                 rowkey_change,
-                                                 1,
-                                                 &old_row,
-                                                 &new_row))) {
-    } else if (OB_FAIL(process_new_row(tmp_handle,
-                                       run_ctx,
-                                       update_idx,
-                                       rowkey_change,
-                                       old_row,
-                                       new_row))) {
-    } else if (OB_FAIL(process_lob_after_update(tmp_handle,
-                                                run_ctx,
-                                                update_idx,
-                                                rowkey_change,
-                                                1,
-                                                &old_row,
-                                                &new_row))) {
-    }
-  }
-  if (OB_ITER_END == ret) {
-    ret = OB_SUCCESS;
-  }
-  return ret;
-}
-
-int ObLSTabletService::put_rows(
-    ObTabletHandle &tablet_handle,
-    ObStoreCtx &ctx,
-    const ObDMLBaseParam &dml_param,
-    const ObIArray<uint64_t> &column_ids,
-    ObDatumRowIterator *row_iter,
-    int64_t &affected_rows)
-{
-  int ret = OB_SUCCESS;
-  NG_TRACE(S_update_rows_begin);
-  const ObTabletID &data_tablet_id = ctx.tablet_id_;
-  int64_t afct_num = 0;
-  ObTimeGuard timeguard(__func__, 3_s);
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!ctx.is_valid())
-      || OB_UNLIKELY(!ctx.is_write())
-      || OB_UNLIKELY(!dml_param.is_valid())
-      || OB_UNLIKELY(column_ids.count() <= 0)
-      || OB_ISNULL(row_iter)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    HEAP_VAR(ObDMLRunningCtx, run_ctx, ctx,
-                            dml_param,
-                            ctx.mvcc_acc_ctx_.mem_ctx_->get_query_allocator(),
-                            ObDmlFlag::DF_UPDATE) {
-    ObDatumRow *rows = nullptr;
-    int64_t row_count = 0;
-    const ObRelativeTable &data_table = run_ctx.relative_table_;
-
-    if (OB_FAIL(prepare_dml_running_ctx(&column_ids, nullptr, tablet_handle, run_ctx))) {
-    } else {
-      ObTabletHandle tmp_handle;
-      HEAP_VAR(ObRowsInfo, rows_info) {
-      const ObRelativeTable &data_table = run_ctx.relative_table_;
-      const ObColDescIArray &col_descs = *(run_ctx.col_descs_);
-        while (OB_SUCC(ret) && OB_SUCC(get_next_rows(row_iter, rows, row_count))) {
-          ObStoreRow reserved_row;
-          // Let ObStorageTableGuard refresh retired memtable, should not hold origin tablet handle
-          // outside the while loop.
-          if (tmp_handle.get_obj() != run_ctx.relative_table_.tablet_iter_.get_tablet_handle().get_obj()) {
-            tmp_handle = run_ctx.relative_table_.tablet_iter_.get_tablet_handle();
-            rows_info.reset();
-            if (OB_FAIL(rows_info.init(
-                col_descs, data_table, ctx, tmp_handle.get_obj()->get_rowkey_read_info()))) {
-            }
-          }
-          if (OB_FAIL(ret)) {
-            // do nothing
-          } else if (row_count <= 0) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            for (int64_t i = 0; i < row_count; i++) {
-              rows[i].row_flag_.set_flag(ObDmlFlag::DF_UPDATE);
-            }
-            if (OB_FAIL(rows_info.assign_rows(row_count, rows))) {
-            }
-          }
-
-          if (OB_FAIL(ret)) {
-          } else if (OB_FAIL(put_rows_to_tablet(tmp_handle, run_ctx, rows_info, afct_num))) {
-          }
-        }  // end of while
-
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-        }
-      } else {
-      }
-    }
-
-    if (OB_ITER_END == ret) {
-      ret = OB_SUCCESS;
-    }
-    if (OB_SUCC(ret) && !run_ctx.lob_dml_ctx_.is_all_task_done()) {
-      ret = OB_ERR_UNEXPECTED;
-      LOG_ERROR("lob data may not be insert", K(ret), K(run_ctx.lob_dml_ctx_));
-    }
-      }
-}
-
-  if (OB_SUCC(ret)) {
-    affected_rows = afct_num;
-  }
-  NG_TRACE(S_update_row_end);
-
-  return ret;
-}
-
-int ObLSTabletService::delete_rows(
-    ObTabletHandle &tablet_handle,
-    ObStoreCtx &ctx,
-    const ObDMLBaseParam &dml_param,
-    const ObIArray<uint64_t> &column_ids,
-    blocksstable::ObDatumRowIterator *row_iter,
-    int64_t &affected_rows)
-{
-  int ret = OB_SUCCESS;
-  NG_TRACE(S_delete_rows_begin);
-  const ObTabletID &data_tablet_id = ctx.tablet_id_;
-  int64_t afct_num = 0;
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_ISNULL(row_iter) || !ctx.is_valid() || !ctx.is_write()
-             || column_ids.count() <= 0 || OB_ISNULL(row_iter)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    HEAP_VAR(ObDMLRunningCtx, run_ctx, ctx,
-                            dml_param,
-                            ctx.mvcc_acc_ctx_.mem_ctx_->get_query_allocator(),
-                            ObDmlFlag::DF_DELETE,
-                            true /* is_need_check_old_row_ */) {
-    int64_t row_count = 0;
-    ObDatumRow *rows = nullptr;
-    ObDatumRow *tmp_rows = nullptr;
-    char *tmp_rows_buf = nullptr;
-    int64_t max_tmp_row_cnt = 0;
-
-    if (OB_FAIL(prepare_dml_running_ctx(&column_ids, nullptr, tablet_handle, run_ctx))) {
-    } else {
-      tablet_handle.reset();
-      HEAP_VAR(ObRowsInfo, rows_info) {
-        ObRelativeTable &relative_table = run_ctx.relative_table_;
-        const ObColDescIArray &col_descs = *(run_ctx.col_descs_);
-         ObIAllocator &work_allocator = run_ctx.allocator_;
-        int64_t cur_time = 0;
-        ObTabletHandle tmp_handle;
-
-        while (OB_SUCC(ret) && OB_SUCC(get_next_rows(row_iter, rows, row_count))) {
-          // need to be called just after get_next_row to ensure that previous row's LOB memoroy is valid if get_next_row accesses it
-          dml_param.lob_allocator_.reuse();
-          // Let ObStorageTableGuard refresh retired memtable, should not hold origin tablet handle
-          // outside the while loop.
-          if (tmp_handle.get_obj() != relative_table.tablet_iter_.get_tablet_handle().get_obj()) {
-            tmp_handle = relative_table.tablet_iter_.get_tablet_handle();
-            rows_info.reset();
-            if (OB_FAIL(rows_info.init(
-                col_descs, relative_table, ctx, tmp_handle.get_obj()->get_rowkey_read_info()))) {
-            }
-          }
-          cur_time = ObClockGenerator::getClock();
-          if (OB_FAIL(ret)) {
-          } else if (cur_time > run_ctx.dml_param_.timeout_) {
-            ret = OB_TIMEOUT;
-          } else if (row_count <= 0) {
-            ret = OB_ERR_UNEXPECTED;
-          } else if (row_count == 1) {
-            tmp_rows = &run_ctx.datum_row_;
-          } else if (tmp_rows_buf == nullptr || row_count > max_tmp_row_cnt) {
-            max_tmp_row_cnt = row_count;
-            if (tmp_rows_buf != nullptr) {
-              work_allocator.free(tmp_rows_buf);
-              tmp_rows_buf = nullptr;
-            }
-            if (OB_ISNULL(tmp_rows_buf = static_cast<char*>(work_allocator.alloc(sizeof(ObDatumRow) * row_count)))) {
-              ret = OB_ALLOCATE_MEMORY_FAILED;
-            } else {
-              tmp_rows = new (tmp_rows_buf) ObDatumRow[row_count];
-            }
-          } else {
-            tmp_rows = reinterpret_cast<ObDatumRow*>(tmp_rows_buf);
-          }
-
-          if (OB_SUCC(ret)) {
-            for (int64_t i = 0; i < row_count; i++) {
-              rows[i].row_flag_.set_flag(ObDmlFlag::DF_DELETE);
-            }
-            if (OB_FAIL(rows_info.assign_rows(row_count, rows))) {
-            } else if (OB_FAIL(delete_rows_in_tablet(tmp_handle, run_ctx, tmp_rows, rows_info))) {
-            } else {
-              afct_num += row_count;
-            }
-          }
-        } // end of while
-
-        if (OB_ITER_END == ret) {
-          ret = OB_SUCCESS;
-        }
-        if (tmp_rows_buf != nullptr) {
-          work_allocator.free(tmp_rows_buf);
-        }
-      }
-    }
-    if (OB_SUCC(ret)) {
-      affected_rows = afct_num;
-    }
-      }
-}
-  NG_TRACE(S_delete_rows_end);
-  return ret;
-}
-
-int ObLSTabletService::lock_rows(
-    ObTabletHandle &tablet_handle,
-    ObStoreCtx &ctx,
-    const ObDMLBaseParam &dml_param,
-    const ObLockFlag lock_flag,
-    const bool is_sfu,
-    blocksstable::ObDatumRowIterator *row_iter,
-    int64_t &affected_rows)
-{
-  UNUSEDx(lock_flag, is_sfu);
-  NG_TRACE(S_lock_rows_begin);
-  int ret = OB_SUCCESS;
-  const ObTabletID &data_tablet_id = ctx.tablet_id_;
-  ObTimeGuard timeguard(__func__, 3_s);
-  int64_t afct_num = 0;
-  ObColDescArray col_desc;
-  common::ObSEArray<uint64_t, 1> column_ids;
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!ctx.is_valid()
-             || !ctx.is_write()
-             || !dml_param.is_valid()
-             || OB_ISNULL(row_iter))) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    timeguard.click("Get");
-    HEAP_VAR(ObDMLRunningCtx, run_ctx, ctx,
-                            dml_param,
-                            ctx.mvcc_acc_ctx_.mem_ctx_->get_query_allocator(),
-                            ObDmlFlag::DF_LOCK) {
-    ObDatumRow *row = nullptr;
-    if (OB_FAIL(prepare_dml_running_ctx(nullptr, nullptr, tablet_handle, run_ctx))) {
-    } else if (FALSE_IT(tablet_handle.reset())) {
-    } else if (FALSE_IT(timeguard.click("Prepare"))) {
-    } else if (OB_FAIL(run_ctx.relative_table_.get_rowkey_column_ids(col_desc))) {
-    } else if (OB_FAIL(run_ctx.relative_table_.get_rowkey_column_ids(column_ids))) {
-    } else {
-      timeguard.click("GetIds");
-      run_ctx.column_ids_ = &column_ids;
-      run_ctx.col_descs_ = &col_desc;
-      ObTabletHandle tmp_handle;
-      int64_t error_row_idx = 0;
-      while (OB_SUCCESS == ret && OB_SUCC(row_iter->get_next_row(row))) {
-        // Let ObStorageTableGuard refresh retired memtable, should not hold origin tablet handle
-        // outside the while loop.
-        if (tmp_handle.get_obj() != run_ctx.relative_table_.tablet_iter_.get_tablet_handle().get_obj()) {
-          tmp_handle = run_ctx.relative_table_.tablet_iter_.get_tablet_handle();
-        }
-        ObRelativeTable &relative_table = run_ctx.relative_table_;
-        const ObStorageDatumUtils &datum_utils = dml_param.table_param_->get_data_table().get_read_info().get_datum_utils();
-        if (ObTimeUtility::current_time() > dml_param.timeout_) {
-          ret = OB_TIMEOUT;
-          int64_t cur_time = ObClockGenerator::getClock();
-        } else if ((config::_enable_defensive_check() > 0)
-            && OB_FAIL(check_old_row_legitimacy_wrap(datum_utils.get_cmp_funcs(), tmp_handle, run_ctx, 1, row, error_row_idx))) {
-        } else if ((config::_enable_defensive_check() > 0)
-            && OB_FAIL(check_datum_row_nullable_value(col_desc, relative_table, *row))) {
-        } else if (FALSE_IT(timeguard.click("Check"))) {
-        } else if (OB_FAIL(lock_row_wrap(tmp_handle, run_ctx.relative_table_, ctx, col_desc, *row))) {
-          if (OB_TRY_LOCK_ROW_CONFLICT != ret) {
-          }
-        } else {
-          ++afct_num;
-        }
-        timeguard.click("Lock");
-      }
-      if (OB_ITER_END == ret) {
-        ret = OB_SUCCESS;
-        affected_rows = afct_num;
-      }
-    }
-      }
-}
-  NG_TRACE(S_lock_rows_end);
-  return ret;
-}
-
-int ObLSTabletService::lock_row(
-    ObTabletHandle &tablet_handle,
-    ObStoreCtx &ctx,
-    const ObDMLBaseParam &dml_param,
-    blocksstable::ObDatumRow &row,
-    const ObLockFlag lock_flag,
-    const bool is_sfu)
-{
-  UNUSEDx(lock_flag, is_sfu);
-  int ret = OB_SUCCESS;
-  const ObTabletID &data_tablet_id = ctx.tablet_id_;
-  ObTimeGuard timeguard(__func__, 3_s);
-  int64_t afct_num = 0;
-  ObColDescArray col_desc;
-
-  if (IS_NOT_INIT) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!ctx.is_valid() || !dml_param.is_valid() || !row.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    HEAP_VAR(ObDMLRunningCtx, run_ctx, ctx,
-                            dml_param,
-                            ctx.mvcc_acc_ctx_.mem_ctx_->get_query_allocator(),
-                            ObDmlFlag::DF_LOCK) {
-    if (OB_FAIL(prepare_dml_running_ctx(nullptr, nullptr, tablet_handle, run_ctx))) {
-    } else if (OB_FAIL(run_ctx.relative_table_.get_rowkey_column_ids(col_desc))) {
-    } else {
-      if (ObTimeUtility::current_time() > dml_param.timeout_) {
-        ret = OB_TIMEOUT;
-        int64_t cur_time = ObClockGenerator::getClock();
-      } else if (OB_FAIL(lock_row_wrap(tablet_handle, run_ctx.relative_table_, ctx, col_desc, row))) {
-        if (OB_TRY_LOCK_ROW_CONFLICT != ret) {
-        }
-      } else {
-        ++afct_num;
-      }
-    }
-      }
-}
-
-  return ret;
-}
-
 int ObLSTabletService::build_tablet_with_batch_tables(
     const ObTabletID &tablet_id,
   const ObBatchUpdateTableStoreParam &param)
@@ -2546,7 +1801,8 @@ int ObLSTabletService::build_tablet_with_batch_tables(
       } else if (FALSE_IT(tmp_tablet = tmp_tablet_handle.get_obj())) {
       } else if (OB_FAIL(tmp_tablet->init_for_sstable_replace(allocator, param, *old_tablet))) {
       } else if (FALSE_IT(time_guard.click("InitTablet"))) {
-      } else if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(persist_param, *tmp_tablet, new_tablet_handle))) {
+      } else if (OB_FAIL(ObTabletPersister::persist_and_transform_tablet(persist_param, *tmp_tablet, new_tablet_handle,
+                   old_tablet_handle.get_obj()->get_tablet_addr().is_local()))) {
       } else if (FALSE_IT(time_guard.click("Persist"))) {
       } else if (FALSE_IT(disk_addr = new_tablet_handle.get_obj()->tablet_addr_)) {
       } else if (OB_FAIL(safe_update_cas_tablet(key, disk_addr, old_tablet_handle, new_tablet_handle, time_guard))) {
@@ -2568,7 +1824,10 @@ int ObLSTabletService::safe_update_cas_tablet(
   int ret = OB_SUCCESS;
   ObUpdateTabletPointerParam param;
   if (OB_FAIL(new_handle.get_obj()->get_updating_tablet_pointer_param(param))) {
-  } else if (OB_FAIL(STORAGE_META_SERVICE.update_tablet(*new_handle.get_obj(), addr))) {
+  } else if (addr.is_local()
+      ? OB_FAIL(STORAGE_META_SERVICE.update_native_tablet(*new_handle.get_obj(), param.tablet_addr_))
+      : OB_FAIL(STORAGE_META_SERVICE.update_tablet(*new_handle.get_obj(), addr))) {
+  } else if (FALSE_IT(new_handle.get_obj()->set_tablet_addr(param.tablet_addr_))) {
   } else if (FALSE_IT(time_guard.click("PersistMeta"))) {
   } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>()->compare_and_swap_tablet(key, old_handle, new_handle, param))) {
     LOG_ERROR("failed to compare and swap tablet", K(ret), K(key), K(addr), K(param));
@@ -2595,6 +1854,7 @@ int ObLSTabletService::safe_update_cas_empty_shell(
   } else if (FALSE_IT(tablet->tablet_addr_ = addr)) {
   } else if (FALSE_IT(param.tablet_addr_ = addr)) {
   } else if (FALSE_IT(time_guard.click("PersistMeta"))) {
+  } else if (OB_FAIL(DEBUG_SYNC(BEFORE_TABLET_CATALOG_PUBLISH))) {
   } else if (OB_FAIL(::oceanbase::share::server_service<::oceanbase::storage::ObStorageMetaMemMgr>()->compare_and_swap_tablet(key, old_handle, new_handle, param))) {
     LOG_ERROR("failed to compare and swap tablet", K(ret), K(key), K(old_handle), K(new_handle), K(param));
     ob_usleep(1_s);
@@ -2609,13 +1869,18 @@ int ObLSTabletService::safe_create_cas_tablet(
     const ObTabletID &tablet_id,
     const ObMetaDiskAddr &addr,
     ObTabletHandle &tablet_handle,
-    ObTimeGuard &time_guard)
+    ObTimeGuard &time_guard, const bool native_storage, const bool pending_backfill)
 {
   int ret = OB_SUCCESS;
+  CatalogChangeGuard catalog_guard(catalog_revision_);
   ObUpdateTabletPointerParam param;
   if (OB_FAIL(tablet_handle.get_obj()->get_updating_tablet_pointer_param(param))) {
-  } else if (OB_FAIL(STORAGE_META_SERVICE.update_tablet(*tablet_handle.get_obj(), addr))) {
+  } else if (OB_FAIL(native_storage ? STORAGE_META_SERVICE.create_native_tablet(
+                                        *tablet_handle.get_obj(), param.tablet_addr_, pending_backfill)
+                                    : STORAGE_META_SERVICE.update_tablet(*tablet_handle.get_obj(), addr))) {
+  } else if (FALSE_IT(tablet_handle.get_obj()->set_tablet_addr(param.tablet_addr_))) {
   } else if (FALSE_IT(time_guard.click("PersistMeta"))) {
+  } else if (OB_FAIL(DEBUG_SYNC(BEFORE_TABLET_CATALOG_PUBLISH))) {
   } else if (OB_FAIL(refresh_tablet_addr(tablet_id, param, tablet_handle))) {
     LOG_ERROR("failed to refresh tablet addr", K(ret), K(tablet_id), K(param), K(lbt()));
     ob_usleep(1_s);
@@ -2625,1641 +1890,6 @@ int ObLSTabletService::safe_create_cas_tablet(
   }
   return ret;
 }
-
-int ObLSTabletService::check_old_row_legitimacy(
-    const ObStoreCmpFuncs &cmp_funcs,
-    ObTabletHandle &data_tablet_handle,
-    ObRelativeTable &data_table,
-    ObStoreCtx &store_ctx,
-    const ObDMLBaseParam &dml_param,
-    const ObIArray<uint64_t> *column_ids_ptr,
-    const ObColDescIArray *col_descs_ptr,
-    const bool is_need_check_old_row,
-    const bool is_udf,
-    const blocksstable::ObDmlFlag &dml_flag,
-    const blocksstable::ObDatumRow &old_row)
-{
-  int ret = OB_SUCCESS;
-  // EN_9 may inject OB_ERR_DEFENSIVE_CHECK for the matching session id.
-  const int inject_err = OB_E(EventTable::EN_9, store_ctx.mvcc_acc_ctx_.tx_desc_->get_session_id()) OB_SUCCESS;
-  if (OB_ERR_DEFENSIVE_CHECK == inject_err) {
-    ret = OB_ERR_DEFENSIVE_CHECK;
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_UNLIKELY(data_table.get_rowkey_column_num() > old_row.count_) || OB_ISNULL(column_ids_ptr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (is_need_check_old_row) {
-    ObArenaAllocator scan_allocator((common::ObMemAttr(ObModIds::OB_TABLE_SCAN_ITER)));
-    ObRowGetter storage_row_getter(scan_allocator, *data_tablet_handle.get_obj());
-    ObDatumRow *storage_old_row = nullptr;
-    const ObIArray<uint64_t> &column_ids = *column_ids_ptr;
-    const ObColDescIArray &column_descs =  *col_descs_ptr;
-    uint64_t err_col_id = OB_INVALID_ID;
-    if (OB_FAIL(get_storage_row(old_row, column_ids, column_descs, storage_row_getter,
-                                data_table, store_ctx, dml_param, storage_old_row, true))) {
-      if (OB_ITER_END == ret) {
-        ret = OB_ERR_DEFENSIVE_CHECK;
-        FLOG_WARN("old row in storage is not exists", K(ret), K(old_row));
-      } else {
-      }
-    } else if (OB_ISNULL(storage_old_row)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (storage_old_row->count_ != old_row.count_) {
-      ret = OB_ERR_DEFENSIVE_CHECK;
-      FLOG_WARN("storage old row is not matched with sql old row", K(ret));
-    } else {
-      for (int64_t i = 0; OB_SUCC(ret) && i < old_row.count_; ++i) {
-        const ObStorageDatum &storage_val = storage_old_row->storage_datums_[i];
-        const ObStorageDatum &sql_val = old_row.storage_datums_[i];
-        const ObObjMeta &sql_meta = column_descs.at(i).col_type_;
-        int cmp_ret = 0;
-        if (sql_meta.is_lob_storage()) {
-          // skip all text and lob
-        } else if (OB_UNLIKELY(storage_val.is_nop_value())) {
-          bool is_nop = false;
-          if (OB_FAIL(data_table.is_nop_default_value(column_ids.at(i), is_nop))) {
-          } else if (!is_nop) {
-            err_col_id = column_ids.at(i);
-            ret = OB_ERR_DEFENSIVE_CHECK;
-            err_col_id = column_ids.at(i);
-            FLOG_WARN("storage_val is not equal with sql_val, maybe catch a bug", K(ret),
-                 K(i), K(column_ids.at(i)), K(storage_val), K(sql_val));
-          }
-        } else if (sql_val.is_nop_value()) {
-          //this column is nop val, means that this column does not be touched by DML
-          //just ignore it
-        } else if (OB_FAIL(cmp_funcs.at(i).compare(storage_val, sql_val, cmp_ret)) || 0 != cmp_ret) {
-          ret = OB_ERR_DEFENSIVE_CHECK;
-          err_col_id = column_ids.at(i);
-          FLOG_WARN("storage_val is not equal with sql_val, maybe catch a bug", K(ret),
-                  K(storage_val), K(sql_val), K(column_ids.at(i)), K(cmp_ret));
-        }
-      }
-    }
-
-    if (OB_ERR_DEFENSIVE_CHECK == ret && dml_param.is_batch_stmt_) {
-      // When performing batch deletion, the index table deletion may occur before the main table deletion, so all tables may encounter error 4377 during batch deletion, which could be due to duplicate deletions.
-      ret = OB_BATCHED_MULTI_STMT_ROLLBACK;
-    }
-    if (OB_ERR_DEFENSIVE_CHECK == ret) {
-      int tmp_ret = OB_SUCCESS;
-      bool is_virtual_gen_col = false;
-      if (is_udf) {
-        ret = OB_ERR_INDEX_KEY_NOT_FOUND;
-      } else if (data_table.is_index_table() && OB_TMP_FAIL(check_is_gencol_check_failed(data_table, err_col_id, is_virtual_gen_col))) {
-        //don't change ret if gencol check failed
-        LOG_WARN("check is functional index failed", K(ret), K(tmp_ret), K(data_table));
-      } else if (is_virtual_gen_col) {
-        ret = OB_ERR_GENCOL_LEGIT_CHECK_FAILED;
-      }
-      if (OB_ERR_DEFENSIVE_CHECK == ret) {
-        ObString func_name = ObString::make_string("check_old_row_legitimacy");
-        LOG_USER_ERROR(OB_ERR_DEFENSIVE_CHECK, func_name.length(), func_name.ptr());
-        LOG_ERROR_RET(OB_ERR_DEFENSIVE_CHECK,
-                      "Fatal Error!!! Catch a defensive error!",
-                      K(ret),
-                      "column_id", column_ids,
-                      KPC(storage_old_row),
-                      "sql_old_row", old_row,
-                      K(dml_param),
-                      K(dml_flag),
-                      K(store_ctx),
-                      "relative_table", data_table);
-        LOG_DBA_ERROR_V2(OB_STORAGE_DEFENSIVE_CHECK_FAIL,
-                         OB_ERR_DEFENSIVE_CHECK,
-                         "Fatal Error!!! Catch a defensive error!");
-        LOG_ERROR("Dump data table info", K(ret), K(data_table));
-        store_ctx.force_print_trace_log();
-      }
-    }
-  }
-
-  return ret;
-}
-
-int ObLSTabletService::check_is_gencol_check_failed(const ObRelativeTable &data_table, uint64_t error_col_id, bool &is_virtual_gen_col)
-{
-  int ret = OB_SUCCESS;
-  is_virtual_gen_col = false;
-  if (data_table.is_index_table()) {
-    const ObColumnParam *param = nullptr;
-    
-    uint64_t index_table_id = data_table.get_table_id();
-    const ObTableSchema *index_table_schema = NULL;
-    const ObTableSchema *data_table_schema = NULL;
-    ObMultiVersionSchemaService *schema_service = ::oceanbase::share::server_service<::oceanbase::share::schema::ObSchemaRuntimeService>()->get_schema_service();
-    ObSchemaGetterGuard schema_guard;
-    if (OB_ISNULL(schema_service)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(schema_service->get_runtime_schema_guard(schema_guard))) {
-    } else if (OB_FAIL(schema_guard.get_table_schema( index_table_id, index_table_schema))) {
-    } else if (OB_ISNULL(index_table_schema)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(schema_guard.get_table_schema( index_table_schema->get_data_table_id(), data_table_schema))) {
-    } else if (OB_ISNULL(data_table_schema)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_INVALID_ID != error_col_id) {
-      //check specified column
-      const ObColumnSchemaV2 *column = NULL;
-      if (is_shadow_column(error_col_id)) {
-        //shadow column does not exists in basic table, do nothing
-      } else if (OB_ISNULL(column = data_table_schema->get_column_schema(error_col_id))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (column->is_virtual_generated_column()) {
-        is_virtual_gen_col = true;
-      }
-    } else {
-      //check all columns
-      for (ObTableSchema::const_column_iterator iter = index_table_schema->column_begin();
-          OB_SUCC(ret) && iter != index_table_schema->column_end() && !is_virtual_gen_col; iter++) {
-        const ObColumnSchemaV2 *column = *iter;
-        //the column id in the data table is the same with that in the index table
-        if (OB_ISNULL(column)) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (is_shadow_column(column->get_column_id())) {
-          //shadow column does not exists in basic table, do nothing
-        } else if (OB_ISNULL(column = data_table_schema->get_column_schema(column->get_column_id()))) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (column->is_virtual_generated_column()) {
-          is_virtual_gen_col = true;
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::check_new_row_legitimacy(
-    ObDMLRunningCtx &run_ctx,
-    const int64_t row_count,
-    const ObDatumRow *datum_rows)
-{
-  int ret = OB_SUCCESS;
-  ObRelativeTable &data_table = run_ctx.relative_table_;
-  int64_t data_table_cnt = data_table.get_column_count();
-  if (OB_ISNULL(run_ctx.column_ids_)) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < row_count; i++) {
-    if (OB_FAIL(check_datum_row_nullable_value(*run_ctx.col_descs_, data_table, datum_rows[i]))) {
-    } else if (OB_FAIL(check_datum_row_shadow_pk(*run_ctx.column_ids_, data_table, datum_rows[i],
-        run_ctx.dml_param_.table_param_->get_data_table().get_read_info().get_datum_utils()))) {
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::insert_rows_to_tablet(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    ObRowsInfo &rows_info)
-{
-  int ret = OB_SUCCESS;
-  ObStoreCtx &ctx = run_ctx.store_ctx_;
-  const ObDMLBaseParam &dml_param = run_ctx.dml_param_;
-  ObRelativeTable &data_table = run_ctx.relative_table_;
-  const int64_t row_count = rows_info.get_rowkey_cnt();
-  if (OB_FAIL(ret)) {
-  } else if (ObClockGenerator::getClock() > dml_param.timeout_) {
-    ret = OB_TIMEOUT;
-    int64_t cur_time = ObClockGenerator::getClock();
-  } else if (OB_FAIL(insert_vector_index_rows(tablet_handle, run_ctx, rows_info.rows_, row_count))) {
-  } else if (OB_FAIL(process_lob_before_insert(tablet_handle, run_ctx, rows_info.rows_, row_count))) {
-  } else if (OB_FAIL(insert_tablet_rows(tablet_handle, run_ctx, rows_info))) {
-  } else if (OB_FAIL(process_lob_after_insert(tablet_handle, run_ctx, rows_info.rows_, row_count))) {
-  }
-  return ret;
-}
-
-int ObLSTabletService::insert_tablet_rows(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    ObRowsInfo &rows_info)
-{
-  int ret = OB_SUCCESS;
-  ObRelativeTable &table = run_ctx.relative_table_;
-  const int64_t row_count = rows_info.get_rowkey_cnt();
-  const bool check_exists = !table.is_storage_index_table() || table.is_unique_index() ||
-      run_ctx.store_ctx_.mvcc_acc_ctx_.write_flag_.is_update_pk_dop();
-
-  // 1. Defensive checking of new rows.
-  if ((config::_enable_defensive_check() > 0)) {
-    if (OB_FAIL(check_new_row_legitimacy(run_ctx, row_count, rows_info.rows_))) {
-    }
-  }
-  // 2. Insert rows with uniqueness constraint and write conflict checking.
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(insert_rows_wrap(tablet_handle,
-                                 table,
-                                 run_ctx.store_ctx_,
-                                 run_ctx.dml_param_,
-                                 check_exists,
-                                 *run_ctx.col_descs_,
-                                 rows_info))) {
-      if (OB_ERR_PRIMARY_KEY_DUPLICATE == ret) {
-        blocksstable::ObDatumRowkey &duplicate_rowkey = rows_info.get_conflict_rowkey();
-        if (table.is_fts_index()) {
-          ret = OB_ERR_UNEXPECTED;
-          LOG_ERROR("unexpected error, duplicated row", K(ret), K(table));
-        }
-      } else if (OB_TRY_LOCK_ROW_CONFLICT != ret) {
-        LOG_WARN("Failed to insert rows to tablet", K(ret), K(rows_info));
-      }
-    }
-  }
-  // 3. Log user error message if rowkey is duplicate.
-  if (OB_ERR_PRIMARY_KEY_DUPLICATE == ret && !run_ctx.dml_param_.is_ignore_ && !rows_info.need_find_all_duplicate_key()) {
-    int tmp_ret = OB_SUCCESS;
-    char rowkey_buffer[OB_TMP_BUF_SIZE_256];
-    ObString index_name = "PRIMARY";
-    if (OB_TMP_FAIL(extract_rowkey(table, rows_info.get_conflict_rowkey(),
-            rowkey_buffer, OB_TMP_BUF_SIZE_256, run_ctx.dml_param_.tz_info_))) {
-    }
-    if (table.is_index_table()) {
-      if (OB_TMP_FAIL(table.get_index_name(index_name))) {
-      }
-    }
-    LOG_USER_ERROR(OB_ERR_PRIMARY_KEY_DUPLICATE, rowkey_buffer, index_name.length(), index_name.ptr());
-  }
-  return ret;
-}
-
-int ObLSTabletService::put_rows_to_tablet(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    ObRowsInfo &rows_info,
-    int64_t &afct_num)
-{
-  int ret = OB_SUCCESS;
-  ObStoreCtx &ctx = run_ctx.store_ctx_;
-  const ObDMLBaseParam &dml_param = run_ctx.dml_param_;
-  ObRelativeTable &data_table = run_ctx.relative_table_;
-  const int64_t row_count = rows_info.get_rowkey_cnt();
-
-  for (int64_t i = 0; i < run_ctx.col_descs_->count() && OB_SUCC(ret); ++i) {
-    const ObColDesc &column = run_ctx.col_descs_->at(i);
-    if (column.col_type_.is_lob_storage()) {
-      ret = OB_NOT_SUPPORTED;
-      LOG_USER_ERROR(OB_NOT_SUPPORTED, "Lob column uses put_rows interface");
-    }
-  }
-  if (OB_FAIL(ret)) {
-  } else if (ObClockGenerator::getClock() > dml_param.timeout_) {
-    ret = OB_TIMEOUT;
-    int64_t cur_time = ObClockGenerator::getClock();
-  } else if (OB_FAIL(put_tablet_rows(tablet_handle, run_ctx, rows_info))) {
-  } else {
-    afct_num = afct_num + row_count;
-  }
-  return ret;
-}
-
-int ObLSTabletService::put_tablet_rows(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    ObRowsInfo &rows_info)
-{
-  int ret = OB_SUCCESS;
-  ObRelativeTable &table = run_ctx.relative_table_;
-  const int64_t row_count = rows_info.get_rowkey_cnt();
-  // 1. Defensive checking of new rows.
-  if ((config::_enable_defensive_check() > 0)) {
-    if (OB_FAIL(check_new_row_legitimacy(run_ctx, row_count, rows_info.rows_))) {
-    }
-  }
-  // 2. Insert rows with write conflict checking.
-  // Check write conflict in memtable + sstable.
-  if (OB_SUCC(ret)) {
-    if (OB_FAIL(insert_rows_wrap(tablet_handle,
-                                 table,
-                                 run_ctx.store_ctx_,
-                                 run_ctx.dml_param_,
-                                 false /* check_exists */,
-                                 *run_ctx.col_descs_,
-                                 rows_info))) {
-      if (OB_TRY_LOCK_ROW_CONFLICT != ret) {
-        LOG_WARN("Failed to insert rows to tablet", K(ret), K(rows_info));
-      }
-    }
-  }
-  return ret;
-}
-
-OB_INLINE int ObLSTabletService::check_rowkey_length(const ObDMLRunningCtx &run_ctx, const blocksstable::ObDatumRow &datum_row)
-{
-  int ret = OB_SUCCESS;
-  int64_t rowkey_length = 0;
-  const int64_t rowkey_column_num = run_ctx.relative_table_.get_rowkey_column_num();
-  if (run_ctx.has_lob_rowkey_) {
-    for (int64_t i = 0; i < rowkey_column_num; ++i) {
-      rowkey_length += datum_row.storage_datums_[i].len_;
-    }
-    if (rowkey_length > OB_MAX_VARCHAR_LENGTH_KEY) {
-      ret = OB_ERR_TOO_LONG_KEY_LENGTH;
-      LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_VARCHAR_LENGTH_KEY);
-      STORAGE_LOG(WARN, "rowkey is too long", K(ret), K(rowkey_length), K(rowkey_column_num), K(datum_row));
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::process_lob_before_insert(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    blocksstable::ObDatumRow &datum_row,
-    const int16_t row_idx)
-{
-  int ret = OB_SUCCESS;
-  int64_t col_cnt = run_ctx.col_descs_->count();
-  ObLobManager *lob_mngr = ::oceanbase::share::server_service<::oceanbase::storage::ObLobManager>();
-  const ObTableSchemaParam &table_param = run_ctx.dml_param_.table_param_->get_data_table();
-  if (OB_ISNULL(lob_mngr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (datum_row.count_ != col_cnt) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (table_param.is_vector_index_snapshot()) {
-    // dml insert to 5 table skip insert lob locator;
-  } else {
-    const int64_t cur_time = ObClockGenerator::getClock();
-    const int64_t relative_timeout = run_ctx.dml_param_.timeout_ - cur_time;
-    if (OB_UNLIKELY(relative_timeout <= 0)) {
-      ret = OB_TIMEOUT;
-    }
-
-    for (int64_t i = 0; OB_SUCC(ret) && i < col_cnt; ++i) {
-      const ObColDesc &column = run_ctx.col_descs_->at(i);
-      ObStorageDatum &datum = datum_row.storage_datums_[i];
-      if (datum.is_null() || datum.is_nop_value()) {
-        // do nothing
-      } else if (column.col_type_.is_lob_storage()) {
-        if (OB_FAIL(ObLobTabletDmlHelper::process_lob_column_before_insert(tablet_handle, run_ctx, datum_row, row_idx, i, datum))) {
-        }
-      }
-    }
-    if (OB_SUCC(ret) && OB_FAIL(check_rowkey_length(run_ctx, datum_row))) {
-    }
-  }
-  return ret;
-}
-
-int update_lob_meta_table_seq_no(ObDMLRunningCtx &run_ctx, int64_t row_count)
-{
-  int ret = OB_SUCCESS;
-  const ObDMLBaseParam &dml_param = run_ctx.dml_param_;
-  const ObTableDMLParam *table_param = dml_param.table_param_;
-  if (OB_ISNULL(table_param)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (! table_param->get_data_table().is_lob_meta_table()) {
-    // skip if not lob meta table
-  } else if (row_count != 1) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (! dml_param.spec_seq_no_.is_valid()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (! run_ctx.store_ctx_.mvcc_acc_ctx_.tx_scn_.is_valid()
-      || run_ctx.store_ctx_.mvcc_acc_ctx_.tx_scn_ > dml_param.spec_seq_no_) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("seq_no unexpected", K(run_ctx.store_ctx_.mvcc_acc_ctx_.tx_scn_), K(dml_param.spec_seq_no_));
-  } else {
-    run_ctx.store_ctx_.mvcc_acc_ctx_.tx_scn_ = dml_param.spec_seq_no_;
-  }
-  return ret;
-}
-
-int ObLSTabletService::process_lob_before_insert(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    blocksstable::ObDatumRow *rows,
-    int64_t row_count)
-{
-  int ret = OB_SUCCESS;
-  // DEBUG_SYNC(DELAY_INDEX_WRITE);
-  ObLobManager *lob_mngr = ::oceanbase::share::server_service<::oceanbase::storage::ObLobManager>();
-  if (OB_ISNULL(lob_mngr)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(update_lob_meta_table_seq_no(run_ctx, row_count))) {
-  } else {
-    int64_t col_cnt = run_ctx.col_descs_->count();
-    for (int64_t k = 0; OB_SUCC(ret) && k < row_count; k++) {
-      if (OB_FAIL(process_lob_before_insert(tablet_handle, run_ctx, rows[k], k))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::insert_vector_index_rows(
-      ObTabletHandle &data_tablet,
-      ObDMLRunningCtx &run_ctx,
-      blocksstable::ObDatumRow *rows,
-      int64_t row_count)
-{
-  int ret = OB_SUCCESS;
-  const ObTableSchemaParam &table_param = run_ctx.dml_param_.table_param_->get_data_table();
-  if (table_param.is_vector_delta_buffer()) {
-    ObString vec_idx_param = run_ctx.dml_param_.table_param_->get_data_table().get_vec_index_param();
-    int64_t vec_dim = run_ctx.dml_param_.table_param_->get_data_table().get_vec_dim();
-    const uint64_t vec_id_col_id = run_ctx.dml_param_.table_param_->get_data_table().get_vec_id_col_id();
-    const uint64_t vec_vector_col_id = run_ctx.dml_param_.table_param_->get_data_table().get_vec_vector_col_id();
-    const uint64_t vec_type_col_id = vec_vector_col_id - 1;
-    // get vector col idx
-    int64_t vec_id_idx = OB_INVALID_INDEX;
-    int64_t type_idx = OB_INVALID_INDEX;
-    int64_t vector_idx = OB_INVALID_INDEX;
-    int64_t extra_info_actual_size = 0;
-    // get extra info col idx
-    // delta_buffer table columns def is: <vid, type, vector, extra_infos>
-    ObIVectorIndexRuntime *vec_index_service = ::oceanbase::share::server_service<::oceanbase::storage::ObIVectorIndexRuntime>();
-    ObPluginVectorIndexAdapterGuard adaptor_guard;
-    if (OB_FAIL(vec_index_service->acquire_adapter_guard(run_ctx.relative_table_.get_tablet_id(),
-                                                        ObIndexType::INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL,
-                                                        adaptor_guard,
-                                                        &vec_idx_param,
-                                                        vec_dim))) {
-    } else if (OB_FAIL(adaptor_guard.get_adatper()->get_extra_info_actual_size(extra_info_actual_size))) {
-    }
-    ObArray<share::ObExtraIdxType> extra_info_id_types;
-    for (int64_t i = 0; OB_SUCC(ret) && i < run_ctx.dml_param_.table_param_->get_col_descs().count(); i++) {
-      uint64_t col_id = run_ctx.dml_param_.table_param_->get_col_descs().at(i).col_id_;
-      if (col_id == vec_id_col_id) {
-        vec_id_idx = i;
-      } else if (col_id == vec_type_col_id) {
-        type_idx = i;
-      } else if (col_id == vec_vector_col_id) {
-        vector_idx = i;
-      } else if (extra_info_actual_size > 0){
-        // has extra_info
-        ObExtraIdxType extra_idx_type;
-        extra_idx_type.idx_ = i;
-        extra_idx_type.type_= run_ctx.dml_param_.table_param_->get_col_descs().at(i).col_type_;
-        if (OB_FAIL(extra_info_id_types.push_back(extra_idx_type))) {
-        }
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (OB_UNLIKELY(vec_id_idx == OB_INVALID_INDEX || type_idx == OB_INVALID_INDEX || vector_idx == OB_INVALID_INDEX)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      if (OB_FAIL(adaptor_guard.get_adatper()->insert_rows(rows, vec_id_idx, type_idx, vector_idx, extra_info_id_types, row_count))) {
-      } else {
-        for (int64_t k = 0; OB_SUCC(ret) && k < row_count; k++) {
-          // process for each row or call batch
-          // set vector null for not to storage
-          rows[k].storage_datums_[vector_idx].set_null();
-        }
-        adaptor_guard.get_adatper()->update_can_skip(NOT_SKIP);
-      }
-    }
-  } else if (table_param.is_hybrid_vector_index_log()) {
-    const blocksstable::ObDmlFlag dml_flag = run_ctx.dml_flag_;
-    ObString vec_idx_param = run_ctx.dml_param_.table_param_->get_data_table().get_vec_index_param();
-    int64_t vec_dim = run_ctx.dml_param_.table_param_->get_data_table().get_vec_dim();
-    ObPluginVectorIndexAdapterGuard adaptor_guard;
-    ObIVectorIndexRuntime *vec_index_service = ::oceanbase::share::server_service<::oceanbase::storage::ObIVectorIndexRuntime>();
-    if (OB_FAIL(vec_index_service->acquire_adapter_guard(run_ctx.relative_table_.get_tablet_id(),
-                                                        ObIndexType::INDEX_TYPE_HYBRID_INDEX_LOG_LOCAL,
-                                                        adaptor_guard,
-                                                        &vec_idx_param,
-                                                        vec_dim))) {
-    } else {
-      if (dml_flag == ObDmlFlag::DF_DELETE) {
-        const uint64_t vec_id_col_id = run_ctx.dml_param_.table_param_->get_data_table().get_vec_id_col_id();
-        const uint64_t vec_vector_col_id = run_ctx.dml_param_.table_param_->get_data_table().get_vec_vector_col_id();
-        // get vector col idx
-        int64_t vec_id_idx = OB_INVALID_INDEX;
-        int64_t vector_idx = OB_INVALID_INDEX;
-        for (int64_t i = 0; OB_SUCC(ret) && i < run_ctx.dml_param_.table_param_->get_col_descs().count(); i++) {
-          uint64_t col_id = run_ctx.dml_param_.table_param_->get_col_descs().at(i).col_id_;
-          if (col_id == vec_id_col_id) {
-            vec_id_idx = i;
-          } else if (col_id == vec_vector_col_id) {
-            vector_idx = i;
-          }
-        }
-        if (vec_id_idx == OB_INVALID_INDEX || vector_idx == OB_INVALID_INDEX) {
-          ret = OB_ERR_UNEXPECTED;
-        } else if (OB_FAIL(adaptor_guard.get_adatper()->handle_insert_incr_table_rows(rows, vec_id_idx, vector_idx, row_count))) {
-        }
-      }
-      if (OB_SUCC(ret)) {
-        adaptor_guard.get_adatper()->update_can_skip(NOT_SKIP);
-      }
-    }
-  } else if (table_param.is_hybrid_vector_index_embedded()) {
-    ObString vec_idx_param = run_ctx.dml_param_.table_param_->get_data_table().get_vec_index_param();
-    int64_t vec_dim = run_ctx.dml_param_.table_param_->get_data_table().get_vec_dim();
-    const uint64_t vec_id_col_id = run_ctx.dml_param_.table_param_->get_data_table().get_vec_id_col_id();
-    const uint64_t vec_vector_col_id = run_ctx.dml_param_.table_param_->get_data_table().get_embedded_vec_col_id();
-    // get vector col idx
-    int64_t vec_id_idx = OB_INVALID_INDEX;
-    int64_t embedded_vec_idx = OB_INVALID_INDEX;
-    int64_t extra_info_actual_size = 0;
-    for (int64_t i = 0; OB_SUCC(ret) && i < run_ctx.dml_param_.table_param_->get_col_descs().count(); i++) {
-      uint64_t col_id = run_ctx.dml_param_.table_param_->get_col_descs().at(i).col_id_;
-      if (col_id == vec_id_col_id) {
-        vec_id_idx = i;
-      } else if (col_id == vec_vector_col_id) {
-        embedded_vec_idx = i;
-      }
-    }
-    if (vec_id_idx == OB_INVALID_INDEX || embedded_vec_idx == OB_INVALID_INDEX) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      // get extra info col idx
-      // hybrid vec embedded table columns def is: <vid, embedded_vector>
-      ObIVectorIndexRuntime *vec_index_service = ::oceanbase::share::server_service<::oceanbase::storage::ObIVectorIndexRuntime>();
-      ObPluginVectorIndexAdapterGuard adaptor_guard;
-      if (OB_FAIL(vec_index_service->acquire_adapter_guard(run_ctx.relative_table_.get_tablet_id(),
-                                                          ObIndexType::INDEX_TYPE_HYBRID_INDEX_EMBEDDED_LOCAL,
-                                                          adaptor_guard,
-                                                          &vec_idx_param,
-                                                          vec_dim))) {
-      } else {
-        if (OB_FAIL(adaptor_guard.get_adatper()->get_extra_info_actual_size(extra_info_actual_size))) {
-        } else {
-          ObArray<share::ObExtraIdxType> extra_info_id_types;
-          if (extra_info_actual_size > 0) {
-            for (int64_t i = 0; OB_SUCC(ret) && i < run_ctx.dml_param_.table_param_->get_col_descs().count(); i++) {
-              uint64_t col_id = run_ctx.dml_param_.table_param_->get_col_descs().at(i).col_id_;
-              if (col_id != vec_id_col_id && col_id != vec_vector_col_id) {
-                // has extra_info
-                ObExtraIdxType extra_idx_type;
-                extra_idx_type.idx_ = i;
-                extra_idx_type.type_= run_ctx.dml_param_.table_param_->get_col_descs().at(i).col_type_;
-                if (OB_FAIL(extra_info_id_types.push_back(extra_idx_type))) {
-                }
-              }
-            }
-          }
-          if (OB_SUCC(ret)) {
-            if (OB_FAIL(adaptor_guard.get_adatper()->handle_insert_embedded_table_rows(rows, vec_id_idx, embedded_vec_idx, extra_info_id_types, row_count))) {
-            }
-          }
-        }
-      }
-    }
-  } else if (table_param.is_ivf_vector_index()) { // check outrow
-    ObLobManager *lob_mngr = ::oceanbase::share::server_service<::oceanbase::storage::ObLobManager>();
-    for (int64_t k = 0; OB_SUCC(ret) && k < row_count; k++) {
-      blocksstable::ObDatumRow &datum_row = rows[k];
-      int64_t col_cnt = run_ctx.col_descs_->count();
-      for (int64_t i = 0; OB_SUCC(ret) && i < col_cnt; ++i) {
-        const ObColDesc &column = run_ctx.col_descs_->at(i);
-        ObStorageDatum &datum = datum_row.storage_datums_[i];
-        if (datum.is_null() || datum.is_nop_value()) {
-          // do nothing
-        } else if (column.col_type_.is_lob_storage()) {
-          ObString raw_data = datum.get_string();
-          bool has_lob_header = datum.has_lob_header() && raw_data.length() > 0;
-          ObLobLocatorV2 src_data_locator(raw_data, has_lob_header);
-          int64_t new_byte_len = 0;
-          if (OB_FAIL(src_data_locator.get_lob_data_byte_len(new_byte_len))) {
-          } else if (new_byte_len > table_param.get_lob_inrow_threshold()) {
-            ret = OB_ERR_UNEXPECTED;
-          }
-        }
-      }
-    }
-  } else if (OB_UNLIKELY(run_ctx.dml_param_.table_param_->get_data_table().is_vector_index_id())) {
-    ObIVectorIndexRuntime *vec_index_service = ::oceanbase::share::server_service<::oceanbase::storage::ObIVectorIndexRuntime>();
-    ObPluginVectorIndexAdapterGuard adaptor_guard;
-    ObString vec_idx_param = run_ctx.dml_param_.table_param_->get_data_table().get_vec_index_param();
-    const int64_t vec_dim = run_ctx.dml_param_.table_param_->get_data_table().get_vec_dim();
-    int tmp_ret = vec_index_service->acquire_adapter_guard(run_ctx.relative_table_.get_tablet_id(),
-                                                           ObIndexType::INDEX_TYPE_VEC_INDEX_ID_LOCAL,
-                                                           adaptor_guard,
-                                                           &vec_idx_param,
-                                                           vec_dim);
-    if (OB_SUCCESS == tmp_ret) {
-      const bool is_async_index =
-          share::is_vector_index_sync_mode_async(vec_idx_param);
-      if (!is_async_index) {
-        adaptor_guard.get_adatper()->update_index_id_dml_scn(run_ctx.store_ctx_.mvcc_acc_ctx_.snapshot_.version_);
-        adaptor_guard.get_adatper()->update_can_skip(NOT_SKIP);
-      }
-    } else {
-      LOG_WARN("acquire_adapter_guard for index_id table failed, skip adapter update",
-               K(tmp_ret), K(run_ctx.relative_table_.get_tablet_id()));
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::extract_rowkey(
-    const ObRelativeTable &table,
-    const blocksstable::ObDatumRowkey &rowkey,
-    char *buffer,
-    const int64_t buffer_len,
-    const ObTimeZoneInfo *tz_info)
-{
-  int ret = OB_SUCCESS;
-  common::ObSEArray<share::schema::ObColDesc, common::OB_MAX_ROWKEY_COLUMN_NUMBER> rowkey_cols;
-  ObStoreRowkey store_rowkey;
-  ObDatumRowkeyHelper rowkey_helper;
-  if (OB_FAIL(table.get_rowkey_column_ids(rowkey_cols))) {
-  } else if (OB_FAIL(rowkey_helper.convert_store_rowkey(rowkey, rowkey_cols, store_rowkey))) {
-  } else {
-    ret = extract_rowkey(table, store_rowkey, buffer, buffer_len, tz_info);
-  }
-  return ret;
-}
-
-int ObLSTabletService::extract_rowkey(
-    const ObRelativeTable &table,
-    const common::ObStoreRowkey &rowkey,
-    char *buffer,
-    const int64_t buffer_len,
-    const ObTimeZoneInfo *tz_info)
-{
-  int ret = OB_SUCCESS;
-
-  if (!table.is_valid() || !rowkey.is_valid() || OB_ISNULL(buffer) || buffer_len <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const int64_t rowkey_size = table.get_rowkey_column_num();
-    int64_t pos = 0;
-    int64_t valid_rowkey_size = 0;
-    uint64_t column_id = OB_INVALID_ID;
-
-    for (int64_t i = 0; OB_SUCC(ret) && i < rowkey_size; i++) {
-      if (OB_FAIL(table.get_rowkey_col_id_by_idx(i, column_id))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (!is_shadow_column(column_id)) {
-        valid_rowkey_size ++;
-      }
-    }
-    for (int64_t i = 0; OB_SUCC(ret) && i < valid_rowkey_size; ++i) {
-      const ObObj &obj  = rowkey.get_obj_ptr()[i];
-      if (OB_FAIL(obj.print_plain_str_literal(buffer, buffer_len - 1, pos, tz_info))) {
-      } else if (i < valid_rowkey_size - 1) {
-        if (OB_FAIL(databuff_printf(buffer,  buffer_len - 1, pos, "-"))) {
-        }
-      }
-    }
-    if (buffer != nullptr) {
-      buffer[pos++] = '\0';
-    }
-  }
-
-  return ret;
-}
-
-int ObLSTabletService::get_next_rows(
-    blocksstable::ObDatumRowIterator *row_iter,
-    blocksstable::ObDatumRow *&rows,
-    int64_t &row_count)
-{
-  return row_iter->get_next_rows(rows, row_count);
-}
-
-int ObLSTabletService::construct_update_idx(
-    const int64_t schema_rowkey_cnt,
-    const share::schema::ColumnMap *col_map,
-    const common::ObIArray<uint64_t> &upd_col_ids,
-    UpdateIndexArray &update_idx)
-{
-  int ret = OB_SUCCESS;
-  int err = OB_SUCCESS;
-
-  if (OB_ISNULL(col_map) || upd_col_ids.count() <= 0 || update_idx.count() > 0 || schema_rowkey_cnt <= 0) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < upd_col_ids.count(); ++i) {
-      int32_t idx = -1;
-      const uint64_t &col_id = upd_col_ids.at(i);
-      if (OB_SUCCESS != (err = col_map->get(col_id, idx)) || idx < 0) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (idx < schema_rowkey_cnt) {
-        // update_idx should not contain rowkey
-      } else if (OB_FAIL(update_idx.push_back(idx))) {
-      }
-    }
-    if (OB_SUCC(ret) && update_idx.count() > 1) {
-      lib::ob_sort(update_idx.begin(), update_idx.end());
-    }
-  }
-
-  return ret;
-}
-
-int ObLSTabletService::check_rowkey_change(
-    const ObIArray<uint64_t> &update_ids,
-    const ObRelativeTable &relative_table,
-    bool &rowkey_change)
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_UNLIKELY(update_ids.count() <= 0 || !relative_table.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const int64_t count = update_ids.count();
-    bool is_rowkey = false;
-    rowkey_change = false;
-    for (int64_t i = 0; OB_SUCC(ret) && i < count && !rowkey_change; ++i) {
-      if (OB_FAIL(relative_table.is_rowkey_column_id(update_ids.at(i), is_rowkey))) {
-      } else {
-        rowkey_change = is_rowkey;
-      }
-    }
-
-    if (OB_FAIL(ret)) {
-      // do nothing
-    } else if (relative_table.is_unique_index() && !rowkey_change) {
-      uint64_t cid = OB_INVALID_ID;
-      bool innullable = true;
-      for (int64_t j = 0; OB_SUCC(ret) && j < relative_table.get_rowkey_column_num() && !rowkey_change; ++j) {
-        if (OB_FAIL(relative_table.get_rowkey_col_id_by_idx(j, cid))) {
-        } else if (is_shadow_column(cid)) {
-          if (innullable) {
-            break; // other_change
-          } else {
-            cid -= OB_MIN_SHADOW_COLUMN_ID;
-            for (int64_t k = 0; OB_SUCC(ret) && k < count; ++k) {
-              if (cid == update_ids.at(k)) {
-                rowkey_change = true;
-                break;
-              }
-            }
-          }
-        } else {
-          bool is_nullable = false;
-          if (OB_FAIL(relative_table.is_column_nullable_for_write(cid, is_nullable))) {
-          } else if (is_nullable) {
-            innullable = false;
-          }
-        }
-      }
-    }
-
-  }
-
-  return ret;
-}
-
-int ObLSTabletService::process_lob_before_update(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    const ObIArray<int64_t> &update_idx,
-    const bool rowkey_change,
-    const int64_t row_count,
-    blocksstable::ObDatumRow *old_rows,
-    blocksstable::ObDatumRow *new_rows)
-{
-  int ret = OB_SUCCESS;
-  const int64_t col_cnt = run_ctx.col_descs_->count();
-  const ObTableSchemaParam &table_param = run_ctx.dml_param_.table_param_->get_data_table();
-
-  if (table_param.is_vector_index_snapshot()) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(update_lob_meta_table_seq_no(run_ctx, 1/*row_count*/))) {
-  } else {
-    const int64_t cur_time = ObClockGenerator::getClock();
-    const int64_t relative_timeout = run_ctx.dml_param_.timeout_ - cur_time;
-    if (OB_UNLIKELY(relative_timeout <= 0)) {
-      ret = OB_TIMEOUT;
-    }
-
-    for (int64_t i = 0; OB_SUCC(ret) && i < col_cnt; ++i) {
-      const ObColDesc &column = run_ctx.col_descs_->at(i);
-      if (column.col_type_.is_lob_storage()) {
-        bool is_col_update = false;
-        const bool is_rowkey_col = i < run_ctx.relative_table_.get_rowkey_column_num();
-        for (int64_t j = 0; !is_rowkey_col && !is_col_update && j < update_idx.count(); ++j) {
-          if (update_idx.at(j) == i) {
-            is_col_update = true;
-          }
-        }
-
-        for (int64_t row_idx = 0; OB_SUCC(ret) && row_idx < row_count; row_idx++) {
-          ObStorageDatum &old_datum = old_rows[row_idx].storage_datums_[i];
-          ObStorageDatum &new_datum = new_rows[row_idx].storage_datums_[i];
-          if (is_rowkey_col || is_col_update) {
-            // get new lob locator
-            ObString new_lob_str = (new_datum.is_null() || new_datum.is_nop_value())
-                                   ? ObString(0, nullptr) : new_datum.get_string();
-            // for not strict sql mode, will insert empty string without lob header
-            bool has_lob_header = new_datum.has_lob_header() && new_lob_str.length() > 0;
-            ObLobLocatorV2 new_lob(new_lob_str, has_lob_header);
-            if (OB_FAIL(ret)) {
-            } else if (new_datum.is_null() ||
-                       new_datum.is_nop_value() ||
-                       new_lob.is_full_temp_lob() ||
-                       new_lob.is_persist_lob() ||
-                       (new_lob.is_lob_disk_locator() && new_lob.has_inrow_data())) {
-              if (OB_FAIL(ObLobTabletDmlHelper::process_lob_column_before_update(
-                  run_ctx, old_rows[row_idx], new_rows[row_idx], rowkey_change, row_idx, i, old_datum, new_datum))) {
-              }
-            } else if (new_lob.is_delta_temp_lob()) {
-              if (OB_FAIL(ObLobTabletDmlHelper::process_delta_lob(run_ctx, old_rows[row_idx], i, old_datum, new_lob, new_datum))) {
-              }
-            } else {
-              ret = OB_ERR_UNEXPECTED;
-            }
-          } else {
-            if (old_datum.is_null()) {
-              new_datum.set_null();
-            } else if (old_datum.is_nop_value()) {
-              new_datum.set_nop();
-            } else if (new_datum.is_nop_value() || new_datum.is_null()) {
-              // do nothing
-            } else {
-              ObString val_str = old_datum.get_string();
-              ObLobCommon *lob_common = reinterpret_cast<ObLobCommon*>(val_str.ptr());
-              if (!lob_common->in_row_ && rowkey_change) {
-                if (val_str.length() < ObLobManager::LOB_WITH_OUTROW_CTX_SIZE) {
-                  ret = OB_ERR_UNEXPECTED;
-                } else if (OB_FAIL(ObLobTabletDmlHelper::process_lob_column_before_update(
-                      run_ctx, old_rows[row_idx], new_rows[row_idx], rowkey_change, row_idx, i, old_datum, new_datum))) {
-                }
-              } else {
-                new_datum.reuse();
-                new_datum.set_string(val_str.ptr(), val_str.length());
-                if (old_datum.has_lob_header()) {
-                  new_datum.set_has_lob_header();
-                }
-              }
-            }
-          }
-        } // end of for row
-      }
-    } // end of for column
-    for (int64_t row_idx = 0; OB_SUCC(ret) && row_idx < row_count; row_idx++) {
-      if (OB_FAIL(check_rowkey_length(run_ctx, new_rows[row_idx]))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::update_rows_to_tablet(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    const bool rowkey_change,
-    const ObIArray<int64_t> &update_idx,
-    const bool delay_new,
-    const bool lob_update,
-    ObDatumRow *tmp_rows,
-    ObRowsInfo &old_rows_info,
-    ObRowsInfo &new_rows_info,
-    ObDatumRowStore &row_store)
-{
-  int ret = OB_SUCCESS;
-  const ObDMLBaseParam &dml_param = run_ctx.dml_param_;
-  const ObColDescIArray &col_descs = *run_ctx.col_descs_;
-  const int64_t row_count = new_rows_info.get_rowkey_cnt();
-
-  if (OB_UNLIKELY(!old_rows_info.is_valid() || !new_rows_info.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(process_old_rows(tablet_handle,
-                                      run_ctx,
-                                      rowkey_change,
-                                      lob_update,
-                                      tmp_rows,
-                                      old_rows_info))) {
-    if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
-    }
-  } else if (OB_FAIL(insert_vector_index_rows(tablet_handle, run_ctx, new_rows_info.rows_, row_count))) {
-  } else if (delay_new) {
-    if (OB_FAIL(cache_rows_to_row_store(row_count,
-                                        old_rows_info.rows_,
-                                        new_rows_info.rows_,
-                                        row_store))) {
-    }
-  } else if (OB_FAIL(process_lob_before_update(tablet_handle,
-                                               run_ctx,
-                                               update_idx,
-                                               rowkey_change,
-                                               row_count,
-                                               old_rows_info.rows_,
-                                               new_rows_info.rows_))) {
-  } else if (OB_FAIL(process_new_rows(tablet_handle,
-                                      run_ctx,
-                                      update_idx,
-                                      rowkey_change,
-                                      old_rows_info,
-                                      new_rows_info))) {
-    if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
-    }
-  } else if (OB_FAIL(process_lob_after_update(tablet_handle,
-                                              run_ctx,
-                                              update_idx,
-                                              rowkey_change,
-                                              row_count,
-                                              old_rows_info.rows_,
-                                              new_rows_info.rows_))) {
-  }
-  return ret;
-}
-
-int ObLSTabletService::cache_rows_to_row_store(const int64_t row_count,
-                                               ObDatumRow *old_rows,
-                                               ObDatumRow *new_rows,
-                                               ObDatumRowStore &row_store)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < row_count; i++) {
-    if (OB_FAIL(row_store.add_row(new_rows[i]))) {
-    } else if (OB_FAIL(row_store.add_row(old_rows[i]))) {
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::update_row_to_tablet(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    const bool rowkey_change,
-    const ObIArray<int64_t> &update_idx,
-    const bool delay_new,
-    const bool lob_update,
-    ObDatumRow &old_datum_row,
-    ObDatumRow &new_datum_row,
-    ObDatumRowStore &row_store)
-{
-  int ret = OB_SUCCESS;
-  const ObDMLBaseParam &dml_param = run_ctx.dml_param_;
-  const ObColDescIArray &col_descs = *run_ctx.col_descs_;
-
-  if (OB_UNLIKELY(col_descs.count() != old_datum_row.count_ || col_descs.count() != new_datum_row.count_)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(process_old_row(tablet_handle,
-                                     run_ctx,
-                                     rowkey_change,
-                                     lob_update,
-                                     old_datum_row))) {
-    if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
-    }
-  } else if (OB_FAIL(insert_vector_index_rows(tablet_handle, run_ctx, &new_datum_row, 1))) {
-  } else if (delay_new) {
-    if (OB_FAIL(cache_rows_to_row_store(1, &old_datum_row, &new_datum_row, row_store))) {
-    }
-  } else if (OB_FAIL(process_lob_before_update(tablet_handle,
-                                               run_ctx,
-                                               update_idx,
-                                               rowkey_change,
-                                               1,
-                                               &old_datum_row,
-                                               &new_datum_row))) {
-  } else if (OB_FAIL(process_new_row(tablet_handle,
-                                     run_ctx,
-                                     update_idx,
-                                     rowkey_change,
-                                     old_datum_row,
-                                     new_datum_row))) {
-    if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
-    }
-  } else if (OB_FAIL(process_lob_after_update(tablet_handle,
-                                              run_ctx,
-                                              update_idx,
-                                              rowkey_change,
-                                              1,
-                                              &old_datum_row,
-                                              &new_datum_row))) {
-  }
-
-  return ret;
-}
-
-int ObLSTabletService::process_old_rows(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    const bool rowkey_change,
-    const bool lob_update,
-    ObDatumRow *tmp_rows,
-    ObRowsInfo &old_rows_info)
-{
-  int ret = OB_SUCCESS;
-  ObStoreCtx &store_ctx = run_ctx.store_ctx_;
-  ObRelativeTable &relative_table = run_ctx.relative_table_;
-  bool is_delete_total_quantity_log = run_ctx.dml_param_.is_total_quantity_log_;
-  int64_t error_row_idx = 0;
-  ObDatumRow *old_rows = old_rows_info.rows_;
-  const int64_t row_count = old_rows_info.get_rowkey_cnt();
-
-  if (OB_UNLIKELY(!relative_table.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(!store_ctx.is_valid()
-      || nullptr == run_ctx.col_descs_
-      || run_ctx.col_descs_->count() <= 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(check_old_row_legitimacy_wrap(run_ctx.cmp_funcs_,
-      tablet_handle, run_ctx, row_count, old_rows, error_row_idx))) {
-    if (OB_ERR_DEFENSIVE_CHECK == ret) {
-      dump_diag_info_for_old_row_loss(run_ctx, old_rows[error_row_idx]);
-    }
-    LOG_WARN("check old row legitimacy failed", K(error_row_idx), K(old_rows[error_row_idx]));
-  } else if (OB_FAIL(process_old_rows_lob_col(tablet_handle, run_ctx, row_count, old_rows))){
-  } else {
-    ObColDescIArray &col_descs = const_cast<ObColDescIArray&>(*run_ctx.col_descs_);
-    const uint64_t &table_id = relative_table.get_table_id();
-    if (OB_UNLIKELY(run_ctx.dml_param_.prelock_)) {
-      bool locked = false;
-      for (int64_t i = 0; OB_SUCC(ret) && i < row_count; i++) {
-        const ObDatumRowkey &datum_rowkey = old_rows_info.get_rowkey(i);
-        if (OB_FAIL(check_row_locked_by_myself_wrap(
-            tablet_handle, relative_table, store_ctx, datum_rowkey, locked))) {
-        } else if (!locked) {
-          ret = OB_ERR_ROW_NOT_LOCKED;
-        }
-      }
-    }
-
-    if (OB_FAIL(ret)) {
-    } else if (rowkey_change) {
-      if (OB_ISNULL(tmp_rows)) { // tmp_rows must be not null if rowkey changed
-        ret = OB_INVALID_ARGUMENT;
-      }
-      for (int64_t i = 0; OB_SUCC(ret) && i < row_count; i++) {
-        old_rows[i].row_flag_.set_flag(ObDmlFlag::DF_DELETE);
-        if (OB_FAIL(tmp_rows[i].shallow_copy(old_rows[i]))) {
-        } else {
-          tmp_rows[i].row_flag_.set_flag(ObDmlFlag::DF_UPDATE);
-        }
-      }
-      if (OB_SUCC(ret)) {
-        ObSEArray<int64_t, 8> update_idx;
-        if (OB_FAIL(update_rows_wrap(tablet_handle,
-                                     relative_table,
-                                     run_ctx.store_ctx_,
-                                     col_descs,
-                                     update_idx,
-                                     tmp_rows,
-                                     old_rows_info))) {
-          if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
-          }
-        }
-      }
-    } else if (lob_update) {
-      // need to lock main table rows that don't need to be deleted
-      for (int64_t i = 0; OB_SUCC(ret) && i < row_count; i++) {
-        const ObDatumRowkey &datum_rowkey = old_rows_info.get_rowkey(i);
-        if (OB_FAIL(lock_row_wrap(tablet_handle, relative_table, store_ctx, datum_rowkey))) {
-          if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
-          }
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::process_old_row(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    const bool rowkey_change,
-    const bool lob_update,
-    ObDatumRow &datum_row)
-{
-  int ret = OB_SUCCESS;
-  ObStoreCtx &store_ctx = run_ctx.store_ctx_;
-  ObRelativeTable &relative_table = run_ctx.relative_table_;
-  int64_t error_row_idx = 0;
-  bool is_delete_total_quantity_log = run_ctx.dml_param_.is_total_quantity_log_;
-  if (OB_UNLIKELY(!relative_table.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(!store_ctx.is_valid()
-      || nullptr == run_ctx.col_descs_
-      || run_ctx.col_descs_->count() <= 0
-      || !datum_row.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(check_old_row_legitimacy_wrap(run_ctx.cmp_funcs_, tablet_handle, run_ctx, 1, &datum_row, error_row_idx))) {
-    if (OB_ERR_DEFENSIVE_CHECK == ret) {
-      dump_diag_info_for_old_row_loss(run_ctx, datum_row);
-    }
-  } else if (OB_FAIL(process_old_row_lob_col(tablet_handle, run_ctx, datum_row))){
-  } else {
-    ObColDescIArray &col_descs = const_cast<ObColDescIArray&>(*run_ctx.col_descs_);
-    const uint64_t &table_id = relative_table.get_table_id();
-    int64_t rowkey_size = relative_table.get_rowkey_column_num();
-    ObDatumRowkey datum_rowkey;
-    ObDatumRowkeyHelper rowkey_helper(run_ctx.allocator_);
-    if (OB_UNLIKELY(run_ctx.dml_param_.prelock_)) {
-      bool locked = false;
-      if (OB_FAIL(rowkey_helper.prepare_datum_rowkey(datum_row, rowkey_size, col_descs, datum_rowkey))) {
-      } else if (OB_FAIL(check_row_locked_by_myself_wrap(tablet_handle, relative_table, store_ctx, datum_rowkey, locked))) {
-      } else if (!locked) {
-        ret = OB_ERR_ROW_NOT_LOCKED;
-      }
-    }
-    if (OB_FAIL(ret)) {
-    } else if (rowkey_change) {
-      ObDatumRow del_row;
-      ObDatumRow new_row;
-
-      ObSEArray<int64_t, 8> update_idx;
-      if (OB_FAIL(del_row.shallow_copy(datum_row))) {
-      } else if (FALSE_IT(del_row.row_flag_.set_flag(ObDmlFlag::DF_UPDATE))) {
-      } else if (OB_FAIL(new_row.shallow_copy(datum_row))) {
-      } else if (FALSE_IT(new_row.row_flag_.set_flag(ObDmlFlag::DF_DELETE))) {
-      } else if (OB_FAIL(update_row_wrap(tablet_handle,
-                                         relative_table,
-                                         run_ctx.store_ctx_,
-                                         col_descs,
-                                         update_idx,
-                                         del_row,
-                                         new_row))) {
-        if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
-        }
-      }
-    } else if (lob_update) {
-      // need to lock main table rows that don't need to be deleted
-      if (OB_FAIL(rowkey_helper.prepare_datum_rowkey(datum_row, rowkey_size, col_descs, datum_rowkey))) {
-      } else if (OB_FAIL(lock_row_wrap(tablet_handle, relative_table, store_ctx, datum_rowkey))) {
-        if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-int ObLSTabletService::process_new_rows(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    const common::ObIArray<int64_t> &update_idx,
-    const bool rowkey_change,
-    ObRowsInfo &old_rows_info,
-    ObRowsInfo &new_rows_info)
-{
-  int ret = OB_SUCCESS;
-  const int64_t row_count = new_rows_info.get_rowkey_cnt();
-
-  if (OB_UNLIKELY(update_idx.count() < 0)) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if ((config::_enable_defensive_check() > 0)
-      && OB_FAIL(check_new_row_legitimacy(run_ctx, row_count, new_rows_info.rows_))) {
-  } else {
-    const ObColDescIArray &col_descs = *run_ctx.col_descs_;
-    ObRelativeTable &relative_table = run_ctx.relative_table_;
-    bool is_update_total_quantity_log = run_ctx.dml_param_.is_total_quantity_log_;
-    const common::ObTimeZoneInfo *tz_info = run_ctx.dml_param_.tz_info_;
-    const int64_t row_count = new_rows_info.get_rowkey_cnt();
-
-    if (!rowkey_change) {
-      if (!is_update_total_quantity_log) {
-        // For minimal mode, set pk columns of old_row to nop value, because
-        // they are already stored in new_row.
-        const int64_t rowkey_col_cnt = relative_table.get_rowkey_column_num();
-        for (int64_t i = 0; i < row_count; i++) {
-          for (int64_t j = 0; j < rowkey_col_cnt; ++j) {
-            (old_rows_info.rows_[i].storage_datums_[j]).set_nop();
-          }
-        }
-      }
-      if (OB_FAIL(update_rows_wrap(tablet_handle,
-                                   relative_table,
-                                   run_ctx.store_ctx_,
-                                   col_descs,
-                                   update_idx,
-                                   old_rows_info.rows_,
-                                   new_rows_info))) {
-        if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
-        }
-      }
-    } else {
-      for (int64_t i = 0; i < row_count; i++) {
-        new_rows_info.rows_[i].row_flag_.set_flag(ObDmlFlag::DF_INSERT);
-      }
-      const bool check_exist = !relative_table.is_storage_index_table() || relative_table.is_unique_index() ||
-                               run_ctx.store_ctx_.mvcc_acc_ctx_.write_flag_.is_update_pk_dop() ||
-                               run_ctx.store_ctx_.mvcc_acc_ctx_.write_flag_.is_immediate_row_check();
-
-      if (OB_FAIL(insert_rows_wrap(tablet_handle,
-                                   relative_table,
-                                   run_ctx.store_ctx_,
-                                   run_ctx.dml_param_,
-                                   check_exist,
-                                   col_descs,
-                                   new_rows_info))) {
-        if (OB_ERR_PRIMARY_KEY_DUPLICATE == ret) {
-          int tmp_ret = OB_SUCCESS;
-          char rowkey_buffer[OB_TMP_BUF_SIZE_256];
-          ObString index_name = "PRIMARY";
-          if (OB_TMP_FAIL(extract_rowkey(relative_table, new_rows_info.get_conflict_rowkey(),
-               rowkey_buffer, OB_TMP_BUF_SIZE_256, run_ctx.dml_param_.tz_info_))) {
-          }
-          if (relative_table.is_index_table()) {
-            if (OB_TMP_FAIL(relative_table.get_index_name(index_name))) {
-            }
-          }
-          LOG_USER_ERROR(OB_ERR_PRIMARY_KEY_DUPLICATE, rowkey_buffer, index_name.length(), index_name.ptr());
-        } else if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::process_new_row(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    const ObIArray<int64_t> &update_idx,
-    const bool rowkey_change,
-    const ObDatumRow &old_datum_row,
-    ObDatumRow &new_datum_row)
-{
-  int ret = OB_SUCCESS;
-  ObStoreCtx &ctx = run_ctx.store_ctx_;
-  ObRelativeTable &relative_table = run_ctx.relative_table_;
-  const bool is_update_total_quantity_log = run_ctx.dml_param_.is_total_quantity_log_;
-  const common::ObTimeZoneInfo *tz_info = run_ctx.dml_param_.tz_info_;
-  if (OB_UNLIKELY(!ctx.is_valid()
-      || !relative_table.is_valid()
-      || nullptr == run_ctx.col_descs_
-      || run_ctx.col_descs_->count() <= 0
-      || update_idx.count() < 0
-      || (is_update_total_quantity_log && !old_datum_row.is_valid())
-      || !new_datum_row.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    const ObColDescIArray &col_descs = *run_ctx.col_descs_;
-    new_datum_row.row_flag_.set_flag(rowkey_change ? ObDmlFlag::DF_INSERT : ObDmlFlag::DF_UPDATE);
-    if (!rowkey_change) {
-      ObDatumRow old_row;
-      if (OB_FAIL(old_row.shallow_copy(old_datum_row))) {
-      } else {
-        old_row.row_flag_.set_flag(ObDmlFlag::DF_UPDATE);
-        if (!is_update_total_quantity_log) {
-          // For minimal mode, set pk columns of old_row to nop value, because
-          // they are already stored in new_row.
-          const int64_t rowkey_col_cnt = relative_table.get_rowkey_column_num();
-          for (int64_t i = 0; i < rowkey_col_cnt; ++i) {
-            (old_row.storage_datums_[i]).set_nop();
-          }
-        }
-        if (OB_FAIL(update_row_wrap(tablet_handle, relative_table,
-            ctx, col_descs, update_idx, old_row, new_datum_row))) {
-          if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
-          }
-        }
-      }
-    } else {
-      const bool check_exist = !relative_table.is_storage_index_table() ||
-                               relative_table.is_unique_index() ||
-                               ctx.mvcc_acc_ctx_.write_flag_.is_update_pk_dop() ||
-                               ctx.mvcc_acc_ctx_.write_flag_.is_immediate_row_check();
-      if (OB_FAIL(insert_row_wrap(tablet_handle,
-                                  relative_table,
-                                  ctx,
-                                  check_exist,
-                                  col_descs,
-                                  new_datum_row))) {
-        if (OB_ERR_PRIMARY_KEY_DUPLICATE == ret) {
-          char buffer[OB_TMP_BUF_SIZE_256];
-          ObDatumRowkey rowkey;
-          if (OB_SUCCESS != rowkey.assign(new_datum_row.storage_datums_, relative_table.get_rowkey_column_num())) {
-          } else if (OB_SUCCESS != extract_rowkey(relative_table, rowkey, buffer, OB_TMP_BUF_SIZE_256, tz_info)) {
-          } else {
-            ObString index_name = "PRIMARY";
-            if (relative_table.is_index_table()) {
-              relative_table.get_index_name(index_name);
-            }
-            LOG_USER_ERROR(OB_ERR_PRIMARY_KEY_DUPLICATE, buffer, index_name.length(), index_name.ptr());
-          }
-        } else if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::check_datum_row_nullable_value(const ObIArray<ObColDesc> &col_descs,
-                                                    ObRelativeTable &relative_table,
-                                                    const blocksstable::ObDatumRow &datum_row)
-{
-  int ret = OB_SUCCESS;
-  if (OB_UNLIKELY(col_descs.count() > datum_row.get_column_count())) {
-    ret = OB_ERR_UNEXPECTED;
-  }
-  for (int64_t i = 0; OB_SUCC(ret) && i < col_descs.count(); ++i) {
-    uint64_t column_id = col_descs.at(i).col_id_;
-    bool is_nullable = false;
-    if (datum_row.storage_datums_[i].is_nop()) {
-      //nothing
-    } else if (OB_UNLIKELY(is_shadow_column(column_id))) {
-      //the shadow pk is generated internally,
-      //and the nullable attribute check for it is skipped
-    } else if (OB_FAIL(relative_table.is_column_nullable_for_write(column_id, is_nullable))) {
-    } else if (datum_row.storage_datums_[i].is_null() && !is_nullable) {
-      bool is_hidden = false;
-      bool is_gen_col = false;
-      bool is_nullable_for_read = false;
-      if (OB_FAIL(relative_table.is_column_nullable_for_read(column_id, is_nullable_for_read))) {
-      } else if (is_nullable_for_read) {
-        //this column is not null novalidate, maybe the null column come from the old data
-        //so output trace log and ignore it
-      } else if (OB_FAIL(relative_table.is_hidden_column(column_id, is_hidden))) {
-      } else if (OB_FAIL(relative_table.is_gen_column(column_id, is_gen_col))) {
-      } else if (is_hidden && !is_gen_col) {
-        ret = OB_BAD_NULL_ERROR;
-      } else {
-        ret = OB_ERR_DEFENSIVE_CHECK;
-        ObString func_name = ObString::make_string("check_datum_row_nullable_value");
-        LOG_USER_ERROR(OB_ERR_DEFENSIVE_CHECK, func_name.length(), func_name.ptr());
-        LOG_ERROR_RET(OB_ERR_DEFENSIVE_CHECK,
-                      "Fatal Error!!! Catch a defensive error!", K(ret),
-                      K(column_id), K(col_descs), K(datum_row), K(relative_table));
-        LOG_DBA_ERROR_V2(OB_STORAGE_DEFENSIVE_CHECK_FAIL,
-                         OB_ERR_DEFENSIVE_CHECK,
-                         "Fatal Error!!! Catch a defensive error!");
-      }
-    } else if (!datum_row.storage_datums_[i].is_null() && col_descs.at(i).col_type_.is_number()) {
-      number::ObNumber num(datum_row.storage_datums_[i].get_number());
-      if (OB_FAIL(num.sanity_check())) {
-      }
-      if (OB_SUCCESS != ret) {
-        ret = OB_ERR_DEFENSIVE_CHECK;
-        ObString func_name = ObString::make_string("check_datum_row_nullable_value");
-        LOG_USER_ERROR(OB_ERR_DEFENSIVE_CHECK, func_name.length(), func_name.ptr());
-        LOG_ERROR_RET(OB_ERR_DEFENSIVE_CHECK,
-                      "Fatal Error!!! Catch a defensive error!", K(ret),
-                      K(column_id), K(col_descs), K(datum_row), K(relative_table));
-        LOG_DBA_ERROR_V2(OB_STORAGE_DEFENSIVE_CHECK_FAIL,
-                         OB_ERR_DEFENSIVE_CHECK,
-                         "Fatal Error!!! Catch a defensive error!");
-      }
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::check_datum_row_shadow_pk(
-    const ObIArray<uint64_t> &column_ids,
-    ObRelativeTable &data_table,
-    const blocksstable::ObDatumRow &datum_row,
-    const blocksstable::ObStorageDatumUtils &rowkey_datum_utils)
-{
-  int ret = OB_SUCCESS;
-  if (data_table.get_shadow_rowkey_column_num() > 0) {
-    //check shadow pk
-    int64_t rowkey_cnt = data_table.get_rowkey_column_num();
-    int64_t spk_cnt = data_table.get_shadow_rowkey_column_num();
-    int64_t index_col_cnt = rowkey_cnt - spk_cnt;
-    bool need_spk = false;
-    if (OB_UNLIKELY(index_col_cnt <= 0) || OB_UNLIKELY(column_ids.count() < rowkey_cnt)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      // mysql compatibility: as long as there is a null column in the unique index key, the shadow column needs to be filled
-      bool rowkey_has_null = false;
-      for (int64_t i = 0; !rowkey_has_null && i < index_col_cnt; i++) {
-        rowkey_has_null = datum_row.storage_datums_[i].is_null();
-      }
-      need_spk = rowkey_has_null;
-    }
-    for (int64_t i = index_col_cnt; OB_SUCC(ret) && i < rowkey_cnt; ++i) {
-      uint64_t spk_column_id = column_ids.at(i);
-      uint64_t real_pk_id = spk_column_id - OB_MIN_SHADOW_COLUMN_ID;
-      const ObStorageDatum &spk_value = datum_row.storage_datums_[i];
-      int64_t pk_idx = OB_INVALID_INDEX;
-      int cmp = 0;
-      if (OB_LIKELY(!need_spk)) {
-        if (!spk_value.is_null()) {
-          ret = OB_ERR_DEFENSIVE_CHECK;
-          ObString func_name = ObString::make_string("check_datum_row_shadow_pk");
-          LOG_USER_ERROR(OB_ERR_DEFENSIVE_CHECK, func_name.length(), func_name.ptr());
-          LOG_ERROR("Fatal Error!!! Catch a defensive error!", K(ret),
-                    "column_id", column_ids, K(datum_row), K(data_table),
-                    K(spk_value), K(i), K(spk_column_id), K(real_pk_id));
-        }
-      } else if (OB_UNLIKELY(!has_exist_in_array(column_ids, real_pk_id, &pk_idx))) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(rowkey_datum_utils.get_cmp_funcs().at(i).compare(datum_row.storage_datums_[pk_idx], spk_value, cmp)) || 0 != cmp) {
-        ret = OB_ERR_DEFENSIVE_CHECK;
-        ObString func_name = ObString::make_string("check_datum_row_shadow_pk");
-        LOG_USER_ERROR(OB_ERR_DEFENSIVE_CHECK, func_name.length(), func_name.ptr());
-        LOG_ERROR_RET(OB_ERR_DEFENSIVE_CHECK,
-                      "Fatal Error!!! Catch a defensive error!", K(ret),
-                      "column_id", column_ids, K(datum_row), K(data_table),
-                      K(spk_value), "pk_value", datum_row.storage_datums_[pk_idx],
-                      K(pk_idx), K(i), K(spk_column_id), K(real_pk_id));
-        LOG_DBA_ERROR_V2(OB_STORAGE_DEFENSIVE_CHECK_FAIL,
-                         OB_ERR_DEFENSIVE_CHECK,
-                         "Fatal Error!!! Catch a defensive error!");
-      }
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::check_row_locked_by_myself(
-    ObTabletHandle &tablet_handle,
-    ObRelativeTable &relative_table,
-    ObStoreCtx &store_ctx,
-    const ObDatumRowkey &rowkey,
-    bool &locked)
-{
-  int ret = OB_SUCCESS;
-  ObTablet *tablet = tablet_handle.get_obj();
-
-  if (OB_UNLIKELY(nullptr == tablet
-      || !relative_table.is_valid()
-      || !store_ctx.is_valid()
-      || !rowkey.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else {
-    ObStorageTableGuard guard(tablet, store_ctx, true);
-    if (OB_FAIL(guard.refresh_and_protect_memtable_for_write(relative_table))) {
-    } else if (OB_FAIL(tablet->check_row_locked_by_myself(relative_table, store_ctx, rowkey, locked))) {
-    }
-  }
-
-  return ret;
-}
-
-int ObLSTabletService::process_old_rows_lob_col(
-    ObTabletHandle &data_tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    const int64_t row_count,
-    blocksstable::ObDatumRow *old_rows)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < row_count; i++) {
-    if (OB_FAIL(process_old_row_lob_col(data_tablet_handle, run_ctx, old_rows[i]))) {
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::process_old_row_lob_col(
-    ObTabletHandle &data_tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    blocksstable::ObDatumRow &datum_row)
-{
-  int ret = OB_SUCCESS;
-  bool has_lob_col = false;
-  bool need_reread = is_sys_table(run_ctx.relative_table_.get_table_id());
-  int64_t col_cnt = run_ctx.col_descs_->count();
-  if (datum_row.count_ != col_cnt) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < col_cnt; ++i) {
-      const ObColDesc &column = run_ctx.col_descs_->at(i);
-      if (is_lob_storage(column.col_type_.get_type())) {
-        has_lob_col = true;
-        ObStorageDatum &datum = datum_row.storage_datums_[i];
-        need_reread = need_reread || (!datum.is_null() && !datum.is_nop_value() && !datum.has_lob_header());
-        break;
-      }
-    }
-  }
-  if (OB_SUCC(ret) && has_lob_col) {
-    if (!need_reread) {
-      for (int64_t i = 0; OB_SUCC(ret) && i < col_cnt; ++i) {
-        const ObColDesc &column = run_ctx.col_descs_->at(i);
-        if (is_lob_storage(column.col_type_.get_type())) {
-          ObStorageDatum &datum = datum_row.storage_datums_[i];
-          bool has_lob_header = datum.has_lob_header();
-          if (datum.is_null() || datum.is_nop_value()) {
-            // do nothing
-          } else if (!has_lob_header) {
-            ret = OB_ERR_UNEXPECTED;
-          } else {
-            ObLobLocatorV2 lob(datum.get_string(), has_lob_header);
-            ObString disk_loc;
-            if (!lob.is_valid()) {
-              ret = OB_ERR_UNEXPECTED;
-            } else if (lob.is_simple()) {
-              // do nothing
-            } else if (OB_FAIL(lob.get_disk_locator(disk_loc))) {
-            } else {
-              datum.set_string(disk_loc.ptr(), disk_loc.length());
-              if (has_lob_header) {
-                datum.set_has_lob_header();
-              }
-            }
-          }
-        }
-      }
-    } else {
-      if (OB_FAIL(table_refresh_row_wrap(data_tablet_handle, run_ctx, datum_row))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::table_refresh_row(
-    ObTabletHandle &data_tablet_handle,
-    ObRelativeTable &data_table,
-    ObStoreCtx &store_ctx,
-    const ObDMLBaseParam &dml_param,
-    const ObColDescIArray &col_descs,
-    ObIAllocator &lob_allocator,
-    blocksstable::ObDatumRow &datum_row)
-{
-  int ret = OB_SUCCESS;
-  ObArenaAllocator scan_allocator((common::ObMemAttr(ObModIds::OB_LOB_ACCESS_BUFFER)));
-  ObRowGetter storage_row_getter(scan_allocator, *data_tablet_handle.get_obj());
-
-  int64_t col_cnt = col_descs.count();
-  ObSEArray<uint64_t, 8> out_col_ids;
-  for (int i = 0; OB_SUCC(ret) && i < col_cnt; ++i) {
-    if (OB_FAIL(out_col_ids.push_back(col_descs.at(i).col_id_))) {
-    }
-  }
-  if (OB_FAIL(ret)) {
-  } else {
-    ObDatumRow *new_row = nullptr;
-    if (OB_FAIL(get_storage_row(datum_row, out_col_ids, col_descs, storage_row_getter,
-                                data_table, store_ctx, dml_param, new_row))) {
-      if (ret == OB_ITER_END) {
-        ret = OB_SUCCESS;
-      } else {
-      }
-    } else if (OB_ISNULL(new_row)) {
-      ret = OB_ERR_NULL_VALUE;
-    } else if (new_row->count_ != datum_row.count_) {
-      ret = OB_ERR_UNEXPECTED;
-    } else {
-      // only write cells, not write row
-      for (int64_t i = 0; OB_SUCC(ret) && i < new_row->count_; ++i) {
-        if (OB_FAIL(datum_row.storage_datums_[i].deep_copy(new_row->storage_datums_[i], lob_allocator))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::delete_rows_in_tablet(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    ObDatumRow *tmp_rows,
-    ObRowsInfo &rows_info)
-{
-  int ret = OB_SUCCESS;
-  const ObDMLBaseParam &dml_param = run_ctx.dml_param_;
-  ObStoreCtx &ctx = run_ctx.store_ctx_;
-  ObRelativeTable &relative_table = run_ctx.relative_table_;
-  const int64_t row_count = rows_info.get_rowkey_cnt();
-  ObDatumRow *rows = rows_info.rows_;
-  int64_t error_row_idx = 0;
-
-  if (OB_FAIL(check_old_row_legitimacy_wrap(
-      run_ctx.cmp_funcs_, tablet_handle, run_ctx, row_count, rows, error_row_idx))) {
-    if (OB_ERR_DEFENSIVE_CHECK == ret) {
-      dump_diag_info_for_old_row_loss(run_ctx, rows[error_row_idx]);
-    }
-    LOG_WARN("check old row legitimacy failed", K(rows_info));
-  } else if (OB_FAIL(process_old_rows_lob_col(tablet_handle, run_ctx, row_count, rows))){
-  } else {
-    for (int64_t i = 0; OB_SUCC(ret) && i < row_count; i++) {
-      if (OB_FAIL(delete_lob_tablet_rows(tablet_handle, run_ctx, rows[i]))) {
-      }
-    }
-  }
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < row_count; i++) {
-    if (OB_FAIL(tmp_rows[i].shallow_copy(rows[i]))) {
-    } else {
-      tmp_rows[i].row_flag_.set_flag(ObDmlFlag::DF_UPDATE);
-    }
-  }
-  if (OB_SUCC(ret)) {
-    ObSEArray<int64_t, 8> update_idx; // update_idx is a dummy param here
-    if (OB_FAIL(update_rows_wrap(tablet_handle,
-                                 relative_table,
-                                 ctx,
-                                 *run_ctx.col_descs_,
-                                 update_idx,
-                                 tmp_rows,
-                                 rows_info))) {
-      if (OB_TRY_LOCK_ROW_CONFLICT != ret && OB_TRANSACTION_SET_VIOLATION != ret) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::delete_lob_tablet_rows(
-    ObTabletHandle &data_tablet,
-    ObDMLRunningCtx &run_ctx,
-    blocksstable::ObDatumRow &datum_row)
-{
-  int ret = OB_SUCCESS;
-  int64_t col_cnt = run_ctx.col_descs_->count();
-  const ObTableSchemaParam &table_param = run_ctx.dml_param_.table_param_->get_data_table();
-  if (table_param.is_vector_index_snapshot()) {
-    LOG_INFO("vector index skip dml delete lob tablet", K(ret));
-  } else if (datum_row.count_ != col_cnt) {
-    ret = OB_ERR_UNEXPECTED;
-    LOG_WARN("[STORAGE_LOB]Invliad row col cnt", K(col_cnt), K(datum_row));
-  } else if (OB_FAIL(update_lob_meta_table_seq_no(run_ctx, 1/*row_count*/))) {
-  } else {
-    ObLobCommon *lob_common = nullptr;
-    for (int64_t i = 0; OB_SUCC(ret) && i < col_cnt; ++i) {
-      const ObColDesc &column = run_ctx.col_descs_->at(i);
-      if (column.col_type_.is_lob_storage()) {
-        blocksstable::ObStorageDatum &datum = datum_row.storage_datums_[i];
-        ObLobAccessParam lob_param;
-        if (OB_FAIL(ObLobTabletDmlHelper::delete_lob_col(run_ctx, datum_row, i, datum, lob_common, lob_param))) {
-        }
-      }
-    }
-  }
-  return ret;
-}
-// revert end
 
 int ObLSTabletService::prepare_scan_table_param(
     ObTableScanParam &param,
@@ -4271,7 +1901,7 @@ int ObLSTabletService::prepare_scan_table_param(
     ObTableParam *table_param = NULL;
     ObSchemaGetterGuard schema_guard;
     const ObTableSchema *table_schema = NULL;
-    
+
     const bool check_formal = param.index_id_ > OB_MAX_CORE_TABLE_ID;
     if (OB_FAIL(schema_service.get_runtime_schema_guard(schema_guard))) {
     } else if (check_formal && OB_FAIL(schema_guard.check_formal_guard())) {
@@ -4293,155 +1923,6 @@ int ObLSTabletService::prepare_scan_table_param(
        }
     }
   }
-  return ret;
-}
-
-void ObLSTabletService::dump_diag_info_for_old_row_loss(
-    ObDMLRunningCtx &run_ctx,
-    const blocksstable::ObDatumRow &datum_row)
-{
-  int ret = OB_SUCCESS;
-  ObStoreCtx &store_ctx = run_ctx.store_ctx_;
-  ObRelativeTable &data_table = run_ctx.relative_table_;
-  ObColDescIArray &col_descs = const_cast<ObColDescIArray&>(*run_ctx.col_descs_);
-  ObArenaAllocator allocator(common::ObMemAttr("DumpDIAGInfo"));
-  ObTableAccessParam access_param;
-  ObTableAccessContext access_ctx;
-  ObSEArray<int32_t, 16> out_col_pros;
-  ObDatumRowkey datum_rowkey;
-  ObDatumRowkeyHelper rowkey_helper(allocator);
-  const int64_t schema_rowkey_cnt = data_table.get_rowkey_column_num();
-  ObTableStoreIterator &table_iter = *data_table.tablet_iter_.table_iter();
-  ObQueryFlag query_flag(ObQueryFlag::Forward,
-      false, /*is daily merge scan*/
-      false, /*is read multiple macro block*/
-      false, /*sys task scan, read one macro block in single io*/
-      false /*is full row scan?*/,
-      false,
-      false);
-  query_flag.read_latest_ = ObQueryFlag::OBSF_MASK_READ_LATEST;
-  common::ObVersionRange trans_version_rang;
-  trans_version_rang.base_version_ = 0;
-  trans_version_rang.multi_version_start_ = 0;
-  trans_version_rang.snapshot_version_ = store_ctx.mvcc_acc_ctx_.get_snapshot_version().get_val_for_tx();
-
-  const share::schema::ObTableSchemaParam *schema_param = data_table.get_schema_param();
-  const ObITableReadInfo *read_info = &schema_param->get_read_info();
-  for (int64_t i = 0; OB_SUCC(ret) && i < read_info->get_request_count(); i++) {
-    if (OB_FAIL(out_col_pros.push_back(i))) {
-    }
-  }
-
-  if (OB_FAIL(ret)) {
-  } else if (OB_FAIL(rowkey_helper.prepare_datum_rowkey(datum_row, schema_rowkey_cnt, col_descs, datum_rowkey))) {
-  } else if (OB_FAIL(access_ctx.init(query_flag, store_ctx, allocator, trans_version_rang))) {
-  } else {
-    access_param.is_inited_ = true;
-    access_param.iter_param_.table_id_ = data_table.get_table_id();
-    access_param.iter_param_.tablet_id_ = data_table.tablet_iter_.get_tablet()->get_tablet_meta().tablet_id_;
-    if (nullptr != data_table.tablet_iter_.get_tablet()) {
-    }
-    access_param.iter_param_.read_info_ = read_info;
-    access_param.iter_param_.out_cols_project_ = &out_col_pros;
-    access_param.iter_param_.set_tablet_handle(data_table.get_tablet_handle());
-    access_param.iter_param_.need_trans_info_ = true;
-
-    ObStoreRowIterator *getter = nullptr;
-    ObITable *table = nullptr;
-    const ObDatumRow *row = nullptr;
-
-    FLOG_INFO("Try to find the specified rowkey within all the sstable", K(datum_row), K(table_iter));
-    FLOG_INFO("Prepare the diag env to dump the rows", K(store_ctx), K(datum_rowkey),
-        K(access_ctx.trans_version_range_));
-
-    table_iter.resume();
-    while (OB_SUCC(ret)) {
-      if (OB_FAIL(table_iter.get_next(table))) {
-        if (OB_ITER_END != ret) {
-        }
-      } else if (OB_ISNULL(table)) {
-        ret = OB_ERR_UNEXPECTED;
-      } else if (OB_FAIL(table->get(access_param.iter_param_, access_ctx, datum_rowkey, getter))) {
-      } else if (OB_FAIL(getter->get_next_row(row))) {
-      } else if (row->row_flag_.is_not_exist() || row->row_flag_.is_delete()){
-        FLOG_INFO("Cannot found rowkey in the table", KPC(row), KPC(table));
-      } else if (table->is_sstable()) {
-        FLOG_INFO("Found rowkey in the sstable",
-            KPC(row), KPC(reinterpret_cast<ObSSTable*>(table)));
-      } else if (table->is_data_memtable()) {
-        FLOG_INFO("Found rowkey in the memtable",
-            KPC(row), KPC(static_cast<memtable::ObMemtable*>(table)));
-      }
-      if (OB_SUCC(ret) && table->is_sstable()) {
-        FLOG_INFO("Dump rowkey from sstable without row cache", KPC(row), KPC(reinterpret_cast<ObSSTable*>(table)));
-        access_ctx.query_flag_.set_not_use_row_cache();
-        getter->reuse();
-        if (OB_FAIL(getter->init(access_param.iter_param_, access_ctx, table, &datum_rowkey))) {
-        } else if (OB_FAIL(getter->get_next_row(row))) {
-        } else if (row->row_flag_.is_not_exist() || row->row_flag_.is_delete()){
-          FLOG_INFO("Cannot found rowkey in the table without row cache", KPC(row), KPC(table));
-        } else {
-          FLOG_INFO("Found rowkey in the sstable without row cache",
-              KPC(row), KPC(reinterpret_cast<ObSSTable*>(table)));
-        }
-        access_ctx.query_flag_.set_use_row_cache();
-      }
-
-      // ignore error in the loop
-      if (OB_FAIL(ret) && OB_ITER_END != ret) {
-        ret = OB_SUCCESS;
-      }
-      if (OB_NOT_NULL(getter)) {
-        getter->~ObStoreRowIterator();
-        getter = nullptr;
-      }
-    }
-    if (OB_ITER_END == ret) {
-      ret = OB_SUCCESS;
-    }
-
-    if (OB_SUCC(ret)) {
-      FLOG_INFO("prepare to use single merge to find row", K(datum_rowkey), K(access_param));
-      ObSingleMerge *get_merge = nullptr;
-      ObGetTableParam get_table_param;
-      ObDatumRow *row = nullptr;
-      void *buf = nullptr;
-      if (OB_FAIL(get_table_param.tablet_iter_.assign(data_table.tablet_iter_))) {
-      } else if (OB_ISNULL(buf = allocator.alloc(sizeof(ObSingleMerge)))) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (FALSE_IT(get_merge = new(buf)ObSingleMerge())) {
-      } else if (OB_FAIL(get_merge->init(access_param, access_ctx, get_table_param))) {
-      } else if (OB_FAIL(get_merge->open(datum_rowkey))) {
-      } else if (FALSE_IT(get_merge->disable_fill_default())) {
-      } else {
-        while (OB_SUCC(get_merge->get_next_row(row))) {
-          FLOG_INFO("Found one row for the rowkey", KPC(row));
-        }
-        FLOG_INFO("Finish to find rowkey with single merge", K(ret), K(datum_rowkey));
-      }
-      if (OB_NOT_NULL(get_merge)) {
-        get_merge->~ObSingleMerge();
-        get_merge = nullptr;
-      }
-    }
-  }
-}
-
-int ObLSTabletService::prepare_dml_running_ctx(
-    const common::ObIArray<uint64_t> *column_ids,
-    const common::ObIArray<uint64_t> *upd_col_ids,
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx)
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_FAIL(run_ctx.init(
-      column_ids,
-      upd_col_ids,
-      ::oceanbase::share::server_service<::oceanbase::share::schema::ObSchemaRuntimeService>()->get_schema_service(),
-      tablet_handle))) {
-  }
-
   return ret;
 }
 
@@ -4490,6 +1971,186 @@ int ObLSTabletService::get_ls_min_end_scn(
   return ret;
 }
 
+int ObLSTabletService::oldest_pending_sstable_boundary(uint64_t &boundary)
+{
+  boundary = UINT64_MAX;
+  auto *manager = share::server_service<ObStorageMetaMemMgr>();
+  if (!is_inited_ || manager == nullptr) {
+    return OB_NOT_INIT;
+  }
+  ObSArray<ObTabletID> tablet_ids;
+  GetAllTabletIDOperator collect(tablet_ids, true /* except_ls_inner_tablet */);
+  int ret = tablet_id_set_.foreach(collect);
+  auto inspect = [&boundary](ObTablet &tablet) {
+    if (tablet.is_empty_shell()) {
+      return OB_SUCCESS;
+    }
+    ObTabletMemberWrapper<ObTabletTableStore> store;
+    const int result = tablet.fetch_table_store(store);
+    if (result == OB_SUCCESS) {
+      const auto &tables = store.get_member()->get_minor_sstables();
+      for (int64_t i = 0; i < tables.count(); ++i) {
+        const auto *table = tables.at(i);
+        if (table->contain_uncommitted_row()) {
+          // Merging adjacent ranges can only move this conservative bound left.
+          boundary = MIN(boundary, table->get_start_scn().get_val_for_logservice());
+        }
+      }
+    }
+    return result;
+  };
+  for (int64_t i = 0; OB_SUCC(ret) && i < tablet_ids.count(); ++i) {
+    ret = manager->scan_all_version_tablets(ObTabletMapKey(tablet_ids.at(i)), inspect);
+    if (ret == OB_ENTRY_NOT_EXIST) {
+      ret = OB_SUCCESS;
+    }
+  }
+  return ret;
+}
+
+static int estimate_native_scan(
+    const tablet_storage_rs::StoreHandle &store,
+    const ObTablet &tablet,
+    const ObIArray<ObStoreRange> &ranges,
+    int64_t parts,
+    tablet_storage_rs::ScanEstimate &estimate)
+{
+  using tablet_storage_rs::BoundKind;
+  using tablet_storage_rs::StorageCode;
+  if (ranges.count() > 256) {
+    return OB_NOT_SUPPORTED;
+  }
+  const auto &read_info = tablet.get_rowkey_read_info();
+  ObArenaAllocator allocator("ScanBounds");
+  std::vector<tablet_storage_rs::ScanBounds> bounds;
+  std::vector<uint8_t> bounds_bytes;
+  std::vector<uint32_t> key_columns;
+  int ret = OB_SUCCESS;
+  const auto pack = [&](const ObSqlString &encoded) {
+    const tablet_storage_rs::ByteRange span{bounds_bytes.size(), static_cast<size_t>(encoded.length())};
+    if (span.len != 0) {
+      const auto *begin = reinterpret_cast<const uint8_t *>(encoded.ptr());
+      bounds_bytes.insert(bounds_bytes.end(), begin, begin + span.len);
+    }
+    return span;
+  };
+  for (int64_t i = 0; OB_SUCC(ret) && i < ranges.count(); ++i) {
+    allocator.reuse();
+    const auto &range = ranges.at(i);
+    ObDatumRange datum_range;
+    ObSqlString lower;
+    ObSqlString upper;
+    if (OB_FAIL(datum_range.from_range(range, allocator))) {
+    } else if (!datum_range.get_start_key().is_min_rowkey()
+               && OB_FAIL(TransactionRowBatch::encode_key(datum_range.get_start_key(), read_info, lower))) {
+    } else if (!datum_range.get_end_key().is_max_rowkey()
+               && OB_FAIL(TransactionRowBatch::encode_key(datum_range.get_end_key(), read_info, upper))) {
+    } else {
+      const auto lower_kind = datum_range.get_start_key().is_min_rowkey() ? BoundKind::Unbounded
+          : range.is_left_closed() ? BoundKind::Included : BoundKind::Excluded;
+      const auto upper_kind = datum_range.get_end_key().is_max_rowkey() ? BoundKind::Unbounded
+          : range.is_right_closed() ? BoundKind::Included : BoundKind::Excluded;
+      bounds.push_back({lower_kind, pack(lower), upper_kind, pack(upper)});
+    }
+  }
+  if (OB_SUCC(ret)) {
+    for (int64_t i = 0; ranges.count() == 1 && parts > 1 && i < read_info.get_schema_rowkey_count(); ++i) {
+      key_columns.push_back(static_cast<uint32_t>(read_info.get_columns_desc().at(i).col_id_));
+    }
+    estimate = store.estimate_scan(tablet.get_tablet_id().id(), {bounds.data(), bounds.size()},
+                                  {bounds_bytes.data(), bounds_bytes.size()}, parts,
+                                  {key_columns.data(), key_columns.size()});
+    switch (estimate.status.storage) {
+      case StorageCode::Ok: break;
+      case StorageCode::NotRegistered:
+      case StorageCode::Unsupported: ret = OB_NOT_SUPPORTED; break;
+      case StorageCode::Corrupt: ret = OB_CHECKSUM_ERROR; break;
+      default: ret = OB_IO_ERROR; break;
+    }
+  }
+  return ret;
+}
+
+static int append_native_scan_ranges(
+    const ObStoreRange &range,
+    const ObITableReadInfo &read_info,
+    const tablet_storage_rs::ScanEstimate &estimate,
+    ObIAllocator &allocator,
+    ObArrayArray<ObStoreRange> &tasks)
+{
+  ObSEArray<share::schema::ObColDesc, 8> columns;
+  const int64_t count = read_info.get_schema_rowkey_count();
+  int ret = OB_SUCCESS;
+  for (int64_t i = 0; OB_SUCC(ret) && i < count; ++i) {
+    ret = columns.push_back(read_info.get_columns_desc().at(i));
+  }
+  const auto append = [&](const ObStoreRange &piece) {
+    ObSEArray<ObStoreRange, 1> task;
+    const int status = task.push_back(piece);
+    return status == OB_SUCCESS ? tasks.push_back(task) : status;
+  };
+  ObStoreRange remainder;
+  ObDatumRow row;
+  tasks.reset();
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(range.deep_copy(allocator, remainder))) {
+  } else {
+    remainder.set_group_idx(range.get_group_idx());
+    for (const auto &split : estimate.split_rows) {
+      const ::rust::Slice<const uint8_t> bytes(estimate.row_bytes.data() + split.offset, split.len);
+      ObDatumRowkey key;
+      ObStoreRowkey boundary;
+      if (OB_FAIL(TransactionRowBatch::decode_row_borrowed(bytes, columns, allocator, row))) {
+      } else if (std::any_of(row.storage_datums_, row.storage_datums_ + count,
+                            [](const ObStorageDatum &datum) { return datum.is_nop(); })) {
+        ret = OB_NOT_SUPPORTED;
+      } else if (OB_FAIL(key.assign(row.storage_datums_, count))) {
+      } else if (OB_FAIL(key.deep_copy(boundary, allocator, columns, count, 0))) {
+      } else {
+        ObStoreRange piece = remainder;
+        piece.set_end_key(boundary);
+        piece.set_right_open();
+        ret = append(piece);
+        remainder.set_start_key(boundary);
+        remainder.set_left_closed();
+      }
+      if (OB_FAIL(ret)) {
+        break;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      ret = append(remainder);
+    }
+  }
+  return ret;
+}
+
+static int append_native_range_groups(
+    const ObIArray<ObStoreRange> &ranges,
+    const tablet_storage_rs::ScanEstimate &estimate,
+    ObIAllocator &allocator,
+    ObArrayArray<ObStoreRange> &tasks)
+{
+  int ret = OB_SUCCESS;
+  int64_t start = 0;
+  tasks.reset();
+  for (const auto end : estimate.task_ends) {
+    ObSEArray<ObStoreRange, 4> task;
+    for (; OB_SUCC(ret) && start < static_cast<int64_t>(end); ++start) {
+      ObStoreRange range;
+      if (OB_FAIL(ranges.at(start).deep_copy(allocator, range))) {
+      } else {
+        range.set_group_idx(ranges.at(start).get_group_idx());
+        ret = task.push_back(range);
+      }
+    }
+    if (OB_FAIL(ret) || OB_FAIL(tasks.push_back(task))) {
+      break;
+    }
+  }
+  return OB_FAIL(ret) ? ret : start == ranges.count() ? OB_SUCCESS : OB_NOT_SUPPORTED;
+}
+
 int ObLSTabletService::get_multi_ranges_cost(
     const common::ObTabletID &tablet_id,
     const int64_t timeout_us,
@@ -4499,9 +2160,26 @@ int ObLSTabletService::get_multi_ranges_cost(
   int ret = OB_SUCCESS;
   ObTabletTableIterator iter;
   const int64_t max_snapshot_version = INT64_MAX;
+  const tablet_storage_rs::StoreHandle *native_store = nullptr;
 
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
+  } else if (!tablet_id.is_ls_inner_tablet() && STORAGE_META_SERVICE.may_have_native_tablets()
+      && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(tablet_id, native_store))) {
+  } else if (native_store != nullptr) {
+    total_size = 0;
+    if (!ranges.empty()) {
+      ObTabletHandle tablet;
+      tablet_storage_rs::ScanEstimate estimate;
+      if (OB_FAIL(get_tablet_with_timeout(tablet_id, tablet, timeout_us))) {
+      } else if (OB_FAIL(estimate_native_scan(*native_store, *tablet.get_obj(), ranges, 1, estimate))) {
+        if (ret == OB_NOT_SUPPORTED) {
+          ret = OB_SUCCESS;
+        }
+      } else {
+        total_size = static_cast<int64_t>(std::min<uint64_t>(estimate.bytes, INT64_MAX));
+      }
+    }
   } else if (OB_FAIL(get_read_tables(tablet_id, timeout_us, max_snapshot_version, max_snapshot_version, iter, false/*allow_no_ready_read*/))) {
   } else {
     ObPartitionMultiRangeSpliter spliter;
@@ -4526,8 +2204,35 @@ int ObLSTabletService::split_multi_ranges(
 
   ObTabletTableIterator iter;
   const int64_t max_snapshot_version = INT64_MAX;
+  const tablet_storage_rs::StoreHandle *native_store = nullptr;
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
+  } else if (!tablet_id.is_ls_inner_tablet() && STORAGE_META_SERVICE.may_have_native_tablets()
+      && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(tablet_id, native_store))) {
+  } else if (native_store != nullptr) {
+    ObTabletHandle tablet;
+    if (expected_task_count <= 0) {
+      ret = OB_INVALID_ARGUMENT;
+    } else if (OB_FAIL(get_tablet_with_timeout(tablet_id, tablet, timeout_us))) {
+    } else {
+      const auto &read_info = tablet.get_obj()->get_rowkey_read_info();
+      tablet_storage_rs::ScanEstimate estimate;
+      ret = OB_NOT_SUPPORTED;
+      if (!ranges.empty() && expected_task_count > 1
+          && OB_SUCC(ret = estimate_native_scan(*native_store, *tablet.get_obj(), ranges,
+                                               expected_task_count, estimate))) {
+        ret = ranges.count() == 1
+            ? append_native_scan_ranges(ranges.at(0), read_info, estimate, allocator, multi_range_split_array)
+            : append_native_range_groups(ranges, estimate, allocator, multi_range_split_array);
+      }
+      if (ret == OB_NOT_SUPPORTED) {
+        estimate.task_ends.clear();
+        if (!ranges.empty()) {
+          estimate.task_ends.push_back(ranges.count());
+        }
+        ret = append_native_range_groups(ranges, estimate, allocator, multi_range_split_array);
+      }
+    }
   } else if (OB_FAIL(get_read_tables(tablet_id,
                                      timeout_us,
                                      max_snapshot_version,
@@ -4549,18 +2254,220 @@ int ObLSTabletService::split_multi_ranges(
   return ret;
 }
 
+static int count_merged_rows_in_estimate(
+    ObLS &ls, const ObTableScanParam &scan_param, const ObDatumRange &range,
+    const share::SCN &snapshot, const int64_t deadline_us, ObGetTableParam &tables,
+    const data_plane::ILocalReadView *view, const int64_t row_budget, int64_t &row_count)
+{
+  int ret = OB_SUCCESS;
+  ObArenaAllocator allocator("MinorEstimate");
+  ObStoreCtx store_ctx;
+  ObTableAccessContext access_ctx;
+  ObTableAccessParam access_param;
+  ObSEArray<int32_t, 8> projector;
+  ObMultipleScanMerge scan;
+  const auto &read_info = tables.tablet_iter_.get_tablet()->get_rowkey_read_info();
+  ObQueryFlag flags;
+  flags.set_not_use_row_cache();
+  store_ctx.ls_ = &ls;
+  store_ctx.tablet_id_ = scan_param.tablet_id_;
+  tables.pin_tables_ = true;
+  const ObVersionRange versions(0, snapshot.get_val_for_tx());
+  for (int64_t i = 0; OB_SUCC(ret) && i < read_info.get_request_count(); ++i) {
+    ret = projector.push_back(static_cast<int32_t>(i));
+  }
+  if (OB_FAIL(ret)) {
+  } else if (OB_FAIL(store_ctx.init_committed_sstable_read(snapshot, deadline_us))) {
+  } else if (OB_FAIL(access_ctx.init(flags, store_ctx, allocator, allocator, versions, true /* for_exist */))) {
+  } else if (OB_FAIL(access_param.init_merge_param(scan_param.index_id_, scan_param.tablet_id_, read_info))) {
+  } else {
+    access_param.iter_param_.out_cols_project_ = &projector;
+    if (OB_FAIL(scan.init(access_param, access_ctx, tables))) {
+    } else if (OB_FAIL(scan.open(range, view))) {
+    } else if (OB_FAIL(scan.count_visible_rows(row_budget, row_count))) {
+    }
+  }
+  return ret;
+}
+
+template <typename CountRows>
+static int count_rows_in_estimate(const ObITableReadInfo &read_info, const ObDatumRange &range,
+                                  size_t budget, data_plane::BoundedRowCount &count, const CountRows &count_rows)
+{
+  ObSqlString lower_key;
+  ObSqlString upper_key;
+  data_plane::LocalScanBound lower;
+  data_plane::LocalScanBound upper;
+  int ret = OB_SUCCESS;
+  if (!range.get_start_key().is_min_rowkey()) {
+    if (OB_FAIL(TransactionRowBatch::encode_key(range.get_start_key(), read_info, lower_key))) {
+    } else {
+      lower = {std::string_view(lower_key.ptr(), lower_key.length()), range.is_left_closed()};
+    }
+  }
+  if (OB_SUCC(ret) && !range.get_end_key().is_max_rowkey()) {
+    if (OB_FAIL(TransactionRowBatch::encode_key(range.get_end_key(), read_info, upper_key))) {
+    } else {
+      upper = {std::string_view(upper_key.ptr(), upper_key.length()), range.is_right_closed()};
+    }
+  }
+  if (OB_SUCC(ret)) {
+    ret = count_rows(lower, upper, budget, count);
+  }
+  return ret;
+}
+
+template <typename CountRows>
+static int count_ranges_in_estimate(const ObITableReadInfo &read_info,
+    const ObIArray<ObDatumRange> &ranges, size_t scan_budget,
+    int64_t &row_count, bool *lower_bound, const CountRows &count_rows)
+{
+  constexpr int64_t range_budget = 16;
+  int ret = OB_SUCCESS;
+  if (ranges.empty() || ranges.count() > range_budget) {
+    ret = OB_NOT_SUPPORTED;
+  } else {
+    int64_t total = 0;
+    const size_t budget_per_range = scan_budget / ranges.count();
+    for (int64_t i = 0; OB_SUCC(ret) && i < ranges.count(); ++i) {
+      data_plane::BoundedRowCount count;
+      if (OB_FAIL(count_rows_in_estimate(read_info, ranges.at(i), budget_per_range, count, count_rows))) {
+      } else if (!count.complete &&
+                 (lower_bound == nullptr || count.rows == 0 || ranges.at(i).is_whole_range())) {
+        ret = OB_NOT_SUPPORTED;
+      } else {
+        if (!count.complete) {
+          *lower_bound = true;
+        }
+        total += count.rows;
+      }
+    }
+    if (OB_SUCC(ret)) {
+      row_count = total;
+    }
+  }
+  return ret;
+}
+
+// Sum the complete intervals of one pinned Tablet. A historical snapshot
+// that cuts through a minor or an overlapping major needs the ordinary path.
+static std::optional<int64_t> count_complete_tablet_intervals(
+    const ObIArray<ObITable *> &tables, const ObTabletID &tablet_id, const int64_t snapshot_version)
+{
+  int64_t count = 0;
+  uint64_t through = 0;
+  for (int64_t i = 0; i < tables.count(); ++i) {
+    const auto *table = tables.at(i);
+    if (table == nullptr || table->get_key().get_tablet_id() != tablet_id
+        || (!table->is_major_sstable() && !table->is_minor_sstable())
+        || table->get_max_merged_trans_version() > snapshot_version) {
+      return std::nullopt;
+    }
+    const auto &sstable = static_cast<const ObSSTable &>(*table);
+    ObSSTableMetaHandle meta;
+    if (sstable.contain_uncommitted_row() || sstable.get_meta(meta) != OB_SUCCESS) {
+      return std::nullopt;
+    }
+    const auto &basic = meta.get_sstable_meta().get_basic_meta();
+    if (table->is_major_sstable()) {
+      if (i != 0 || table->get_snapshot_version() <= 0 || table->get_snapshot_version() > snapshot_version) {
+        return std::nullopt;
+      }
+      count = basic.row_count_;
+      through = MAX(static_cast<uint64_t>(table->get_snapshot_version()), sstable.get_transaction_coverage_through());
+    } else {
+      const auto start = table->get_start_scn();
+      const auto end = table->get_end_scn();
+      const int64_t delta = basic.logical_row_delta_;
+      if (!start.is_valid() || !end.is_valid() || start > end || start.get_val_for_logservice() < through
+          || delta == ObSSTableBasicMeta::UNKNOWN_LOGICAL_ROW_DELTA
+          || __builtin_add_overflow(count, delta, &count) || count < 0) {
+        return std::nullopt;
+      }
+      through = end.get_val_for_logservice();
+    }
+  }
+  return count;
+}
+
+int ObLSTabletService::count_tablet_rows(
+    const ObTabletHandle &tablet, const ObTxReadSnapshot &snapshot, int64_t &rows)
+{
+  constexpr size_t version_budget = 128 * 1024;
+  int ret = OB_SUCCESS;
+  const auto &tablet_id = tablet.get_obj()->get_tablet_id();
+  const int64_t version = snapshot.version().get_val_for_tx();
+  ObTabletTableIterator table_iter;
+  TabletPhysicalRead read;
+  ObSEArray<ObITable *, 4> tables;
+  const auto &view = *snapshot.local_read_view();
+  if (tablet.get_obj()->has_truncate_info()) {
+    ret = OB_NOT_SUPPORTED;
+  } else if (OB_FAIL(read.open_native(view, tablet_id))) {
+  } else if (read.rows() != nullptr) {
+    size_t count = 0;
+    if (OB_SUCC(ret = read.rows()->count_rows(version_budget, count))) {
+      rows = static_cast<int64_t>(count);
+    }
+  } else if (OB_FAIL(table_iter.set_tablet_handle(tablet))) {
+  } else if (OB_FAIL(table_iter.get_read_tables_from_tablet(
+      version, false /* allow_no_ready_read */, false /* major_sstable_only */, tables))) {
+  } else if (table_iter.get_fork_infos() != nullptr) {
+    ret = OB_NOT_SUPPORTED;
+  } else {
+    const auto coverage = table_iter.certify_transaction_rows(tables);
+    const bool has_physical_rows = std::any_of(tables.begin(), tables.end(), [](const ObITable *table) {
+      return !table->no_data_to_read();
+    });
+    if (OB_FAIL(read.open(view, tablet_id, table_iter, coverage))) {
+    } else if (!has_physical_rows) {
+      data_plane::BoundedRowCount count;
+      if (OB_FAIL(read.get()->count_uncovered_rows({}, {}, version_budget, count))) {
+      } else if (!count.complete) {
+        ret = OB_NOT_SUPPORTED;
+      } else {
+        rows = count.rows;
+      }
+    } else if (!coverage.is_valid()) {
+      ret = OB_NOT_SUPPORTED;
+    } else if (const auto count = count_complete_tablet_intervals(tables, tablet_id, version)) {
+      ret = read.get()->check_no_resident_rows();
+      if (ret == OB_SUCCESS) {
+        rows = *count;
+      } else if (ret == OB_NOT_SUPPORTED) {
+        int64_t delta = 0;
+        if (OB_FAIL(read.get()->count_uncovered_row_delta(version_budget, delta))) {
+        } else if (__builtin_add_overflow(*count, delta, &rows) || rows < 0) {
+          ret = OB_NOT_SUPPORTED;
+        }
+      }
+    } else {
+      ret = OB_NOT_SUPPORTED;
+    }
+  }
+  return ret;
+}
+
 int ObLSTabletService::estimate_row_count(
     const ObTableScanParam &param,
     const ObTableScanRange &scan_range,
     const int64_t timeout_us,
     common::ObIArray<ObEstRowCountRecord> &est_records,
     int64_t &logical_row_count,
-    int64_t &physical_row_count)
+    int64_t &physical_row_count,
+    bool *lower_bound)
 {
   int ret = OB_SUCCESS;
   ObPartitionEst batch_est;
-  ObTabletTableIterator tablet_iter;
+  if (lower_bound != nullptr) {
+    *lower_bound = false;
+  }
+  ObTxReadSnapshot snapshot;
+  ObGetTableParam pinned_tables;
+  auto &tablet_iter = pinned_tables.tablet_iter_;
+  TabletPhysicalRead physical_read;
   common::ObSEArray<ObITable*, 4> tables;
+  common::ObSEArray<ObITable*, 4> selected_tables;
 
   if (OB_UNLIKELY(!is_inited_)) {
     ret = OB_NOT_INIT;
@@ -4570,9 +2477,47 @@ int ObLSTabletService::estimate_row_count(
     ret = OB_INVALID_ARGUMENT;
   } else if (scan_range.is_empty()) {
   } else {
-    const int64_t snapshot_version = -1 == param.frozen_version_ ?
-        GET_BATCH_ROWS_READ_SNAPSHOT_VERSION : param.frozen_version_;
-    if (OB_FAIL(get_read_tables(param.tablet_id_, timeout_us, snapshot_version, snapshot_version, tablet_iter, false/*allow_no_ready_read*/))) {
+    constexpr int64_t version_budget = 1024;
+    int64_t snapshot_version = param.frozen_version_;
+    int64_t deadline = 0;
+    const data_plane::ILocalReadView *view = nullptr;
+    if (!scan_range.is_get()) {
+      const int64_t now = ObTimeUtility::current_time();
+      deadline = now + std::clamp(timeout_us, int64_t{0}, INT64_MAX - now);
+      if (OB_FAIL(data_plane::open_local_read(nullptr, deadline, snapshot))) {
+      } else if ((view = snapshot.local_read_view()) != nullptr) {
+        snapshot_version = snapshot.version().get_val_for_tx();
+      }
+    }
+    if (OB_SUCC(ret) && view != nullptr && OB_FAIL(physical_read.open_native(*view, param.tablet_id_))) {
+      return ret;
+    }
+    if (OB_SUCC(ret) && physical_read.rows() != nullptr) {
+      ObTabletHandle handle;
+      const auto remaining = deadline - ObTimeUtility::current_time();
+      const auto count_native = [&](auto lower, auto upper, size_t budget, auto &count) {
+        return physical_read.rows()->count_range_rows(lower, upper, budget, count);
+      };
+      if (remaining <= 0) {
+        ret = OB_TIMEOUT;
+      } else if (OB_FAIL(get_tablet_with_timeout(param.tablet_id_, handle, remaining,
+                       ObMDSGetTabletMode::READ_READABLE_COMMITED, snapshot.version()))) {
+      } else if (handle.get_obj()->has_truncate_info()) {
+        ret = OB_NOT_SUPPORTED;
+      } else if (OB_FAIL(count_ranges_in_estimate(handle.get_obj()->get_rowkey_read_info(),
+                       scan_range.get_ranges(), version_budget, logical_row_count, lower_bound, count_native))) {
+      } else {
+        physical_row_count = logical_row_count;
+        est_records.reuse();
+      }
+      return ret;
+    }
+    const auto count_uncovered = [&](auto lower, auto upper, size_t budget, auto &count) {
+      return physical_read.get()->count_uncovered_rows(lower, upper, budget, count);
+    };
+    if (OB_FAIL(ret)) {
+    } else if (OB_FAIL(get_read_tables(param.tablet_id_, timeout_us, snapshot_version, snapshot_version,
+                                       tablet_iter, false /* allow_no_ready_read */))) {
       if (OB_TABLET_NOT_EXIST != ret) {
       }
     } else {
@@ -4589,6 +2534,7 @@ int ObLSTabletService::estimate_row_count(
         } else if (OB_ISNULL(table)) {
           ret = OB_ERR_UNEXPECTED;
           LOG_WARN("table shoud not be null", K(ret), K(tablet_iter.table_iter()));
+        } else if (view != nullptr && OB_FAIL(selected_tables.push_back(table))) {
         } else if (table->is_sstable()) {
           const ObSSTable *sstable = static_cast<const ObSSTable*>(table);
           if (sstable->is_major_sstable()) {
@@ -4604,12 +2550,88 @@ int ObLSTabletService::estimate_row_count(
         }
       }
     }
+    const bool single_range = !scan_range.is_get() && scan_range.get_ranges().count() == 1;
+    bool needs_overlay = false;
+    if (OB_SUCC(ret) && view != nullptr) {
+      const auto proof = tablet_iter.certify_transaction_rows(selected_tables);
+      if (OB_FAIL(physical_read.open(*view, param.tablet_id_, tablet_iter, proof))) {
+      } else if (tables.empty()) {
+        if (single_range && scan_range.get_ranges().at(0).is_whole_range()) {
+          std::optional<size_t> rows;
+          if (OB_FAIL(physical_read.get()->estimate_resident_rows(version_budget, rows))) {
+          } else if (!rows) {
+            ret = OB_NOT_SUPPORTED;
+          } else {
+            batch_est.logical_row_count_ = *rows;
+          }
+        } else if (OB_FAIL(count_ranges_in_estimate(tablet_iter.get_tablet()->get_rowkey_read_info(),
+            scan_range.get_ranges(), version_budget, batch_est.logical_row_count_, lower_bound, count_uncovered))) {
+        }
+        batch_est.physical_row_count_ = batch_est.logical_row_count_;
+      } else if (OB_FAIL(physical_read.get()->check_physical_scan()) && ret == OB_NOT_SUPPORTED
+                 && single_range && tablet_iter.get_fork_infos() == nullptr) {
+        // A pinned read can merge resident changes with a built index SSTable
+        // even when that SSTable has no Rust publication record.
+        needs_overlay = true;
+        ret = OB_SUCCESS;
+      }
+    }
     if (OB_SUCC(ret) && tables.count() > 0) {
-      ObTableEstimateBaseInput base_input(param.scan_flag_, param.index_id_, param.tx_id_, tables, tablet_iter.get_tablet_handle());
+      ObTableEstimateBaseInput base_input(param.scan_flag_, param.index_id_, tables, tablet_iter.get_tablet_handle());
       if (scan_range.is_get()) {
         if (OB_FAIL(ObTableEstimator::estimate_row_count_for_get(base_input, scan_range.get_rowkeys(), batch_est))) {
         }
       } else if (OB_FAIL(ObTableEstimator::estimate_row_count_for_scan(base_input, scan_range.get_ranges(), batch_est, est_records))) {
+      } else if (view != nullptr && (needs_overlay || batch_est.physical_row_count_ > 0)) {
+        std::optional<int64_t> complete_count;
+        const bool certified = physical_read.coverage().is_valid();
+        if (certified && !needs_overlay && single_range && scan_range.get_ranges().at(0).is_whole_range()
+            && !tablet_iter.get_tablet()->has_truncate_info()) {
+          complete_count = count_complete_tablet_intervals(selected_tables, param.tablet_id_, snapshot_version);
+        }
+        if (complete_count.has_value()) {
+          batch_est.logical_row_count_ = *complete_count;
+          batch_est.physical_row_count_ = MAX(batch_est.physical_row_count_, batch_est.logical_row_count_);
+          est_records.reuse();
+        } else {
+          constexpr int64_t macro_block_budget = 8;
+          bool can_count = (certified || needs_overlay) && single_range
+              && batch_est.physical_row_count_ <= version_budget
+              && !tablet_iter.get_tablet()->has_truncate_info();
+          int64_t remaining_blocks = macro_block_budget;
+          for (int64_t i = 0; can_count && i < selected_tables.count(); ++i) {
+            const auto *table = selected_tables.at(i);
+            if (!table->no_data_to_read()) {
+              if (!table->is_sstable() || (!needs_overlay && !table->is_minor_sstable())) {
+                can_count = false;
+              } else {
+                remaining_blocks -= static_cast<const ObSSTable *>(table)->get_data_macro_block_count();
+                can_count = remaining_blocks >= 0;
+              }
+            }
+          }
+          if (can_count && needs_overlay) {
+            data_plane::BoundedRowCount count;
+            if (OB_FAIL(count_rows_in_estimate(tablet_iter.get_tablet()->get_rowkey_read_info(),
+                scan_range.get_ranges().at(0), version_budget, count, count_uncovered))) {
+            } else {
+              can_count = count.complete;
+            }
+          }
+          if (OB_FAIL(ret)) {
+          } else if (can_count) {
+            // Use the same pinned table set and row merge as execution.
+            if (OB_FAIL(count_merged_rows_in_estimate(*ls_, param, scan_range.get_ranges().at(0),
+                    snapshot.version(), deadline, pinned_tables, needs_overlay ? view : nullptr,
+                    version_budget, batch_est.logical_row_count_))) {
+            } else {
+              batch_est.physical_row_count_ = MAX(batch_est.physical_row_count_, batch_est.logical_row_count_);
+              est_records.reuse();
+            }
+          } else if (needs_overlay || batch_est.logical_row_count_ == 0) {
+            ret = OB_NOT_SUPPORTED;
+          }
+        }
       }
     }
   }
@@ -4649,8 +2671,6 @@ int ObLSTabletService::inner_estimate_block_count_and_row_count(
     } else if (OB_ISNULL(table)) {
       ret = OB_ERR_UNEXPECTED;
       LOG_WARN("get unexpected null table", K(ret), K(tablet_iter.table_iter()));
-    } else if (table->is_data_memtable()) {
-      memtable_row_count += static_cast<memtable::ObMemtable *>(table)->get_physical_row_cnt();
     } else if (table->is_sstable()) {
       sstable = static_cast<ObSSTable *>(table);
       if (OB_FAIL(sstable->get_meta(sst_meta_hdl))) {
@@ -4681,9 +2701,31 @@ int ObLSTabletService::estimate_block_count_and_row_count(
   share::SCN max_readable_scn;
   int64_t snapshot_version_for_tablet = 0;
   int64_t snapshot_version_for_tables = 0;
+  const tablet_storage_rs::StoreHandle *native_store = nullptr;
 
   if (IS_NOT_INIT) {
     ret = OB_NOT_INIT;
+  } else if (!tablet_id.is_ls_inner_tablet() && STORAGE_META_SERVICE.may_have_native_tablets()
+      && OB_FAIL(STORAGE_META_SERVICE.get_native_row_store(tablet_id, native_store))) {
+  } else if (native_store != nullptr) {
+    constexpr size_t row_budget = 1024;
+    const int64_t deadline = start_us + std::clamp(timeout_us, int64_t{0}, INT64_MAX - start_us);
+    ObTxReadSnapshot snapshot;
+    TabletPhysicalRead read;
+    size_t rows = 0;
+    if (OB_FAIL(data_plane::open_local_read(nullptr, deadline, snapshot))) {
+    } else if (snapshot.local_read_view() == nullptr) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(read.open_native(*snapshot.local_read_view(), tablet_id))) {
+    } else if (read.rows() == nullptr) {
+      ret = OB_ERR_UNEXPECTED;
+    } else if (OB_FAIL(read.rows()->count_rows(row_budget, rows))) {
+    } else {
+      macro_block_count = 0;
+      micro_block_count = 0;
+      sstable_row_count = 0;
+      memtable_row_count = static_cast<int64_t>(rows);
+    }
   } else if (OB_FAIL(OB_TS_MGR.get_gts_sync(timeout_us, max_readable_scn))) {
   } else if ((read_timeout_us = timeout_us - (ObTimeUtility::current_time() - start_us)) <= 0) {
     ret = OB_TIMEOUT;
@@ -4707,76 +2749,10 @@ int ObLSTabletService::estimate_block_count_and_row_count(
   return ret;
 }
 
-int ObLSTabletService::get_tx_data_memtable_mgr(ObMemtableMgrHandle &mgr_handle)
-{
-  mgr_handle.reset();
-  return mgr_handle.set_memtable_mgr(&tx_data_memtable_mgr_);
-}
-
-int ObLSTabletService::get_tx_ctx_memtable_mgr(ObMemtableMgrHandle &mgr_handle)
-{
-  mgr_handle.reset();
-  return mgr_handle.set_memtable_mgr(&tx_ctx_memtable_mgr_);
-}
-
-int ObLSTabletService::get_lock_memtable_mgr(ObMemtableMgrHandle &mgr_handle)
-{
-  mgr_handle.reset();
-  return mgr_handle.set_memtable_mgr(&lock_memtable_mgr_);
-}
-
 int ObLSTabletService::get_mds_table_mgr(mds::MdsTableMgrHandle &mgr_handle)
 {
   mgr_handle.reset();
   return mgr_handle.set_mds_table_mgr(&mds_table_mgr_);
-}
-
-int ObLSTabletService::create_ls_inner_tablet(
-    const common::ObTabletID &tablet_id,
-    const SCN &major_frozen_scn,
-    const ObCreateTabletSchema &create_tablet_schema,
-    const SCN &create_scn)
-{
-  int ret = OB_SUCCESS;
-  bool b_exist = false;
-  ObTabletHandle tablet_handle;
-  common::ObTabletID empty_tablet_id;
-  ObMetaDiskAddr disk_addr;
-  const int64_t snapshot_version = major_frozen_scn.get_val_for_tx();
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!tablet_id.is_valid())
-      || OB_UNLIKELY(!major_frozen_scn.is_valid())
-      || OB_UNLIKELY(!create_tablet_schema.is_valid())
-      || OB_UNLIKELY(!create_scn.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_UNLIKELY(!tablet_id.is_ls_inner_tablet())) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(has_tablet(tablet_id, b_exist))) {
-  } else if (OB_UNLIKELY(b_exist)) {
-    ret = OB_TABLET_EXIST;
-  } else if (OB_FAIL(create_inner_tablet(tablet_id, tablet_id/*data_tablet_id*/,
-        create_scn, snapshot_version, create_tablet_schema, tablet_handle))) {
-  }
-
-  return ret;
-}
-
-int ObLSTabletService::remove_ls_inner_tablet(
-    const common::ObTabletID &tablet_id)
-{
-  int ret = OB_SUCCESS;
-  common::ObSEArray<common::ObTabletID, 1> tablet_id_array;
-
-  if (OB_UNLIKELY(!is_inited_)) {
-    ret = OB_NOT_INIT;
-  } else if (OB_UNLIKELY(!tablet_id.is_valid())) {
-    ret = OB_INVALID_ARGUMENT;
-  } else if (OB_FAIL(do_remove_tablet(tablet_id))) {
-  }
-
-  return ret;
 }
 
 int ObLSTabletService::build_tablet_iter(ObLSTabletAddrIterator &iter)
@@ -5039,339 +3015,6 @@ int ObLSTabletService::offline_gc_uncommitted_tablets_()
         LOG_INFO("gc tablet finish", K(ret), K(tablet_id));
       }
     }
-  }
-  return ret;
-}
-
-int ObLSTabletService::lock_row_wrap(
-    ObTabletHandle &tablet_handle,
-    ObRelativeTable &relative_table,
-    ObStoreCtx &store_ctx,
-    const ObDatumRowkey &rowkey)
-{
-  return tablet_handle.get_obj()->lock_row(relative_table, store_ctx, rowkey);
-}
-
-int ObLSTabletService::lock_row_wrap(
-    ObTabletHandle &tablet_handle,
-    ObRelativeTable &relative_table,
-    ObStoreCtx &store_ctx,
-    ObColDescArray &col_descs,
-    blocksstable::ObDatumRow &row)
-{
-  return tablet_handle.get_obj()->lock_row(relative_table, store_ctx, col_descs, row);
-}
-
-int ObLSTabletService::update_row_wrap(
-    ObTabletHandle &tablet_handle,
-    ObRelativeTable &relative_table,
-    ObStoreCtx &store_ctx,
-    const ObIArray<share::schema::ObColDesc> &col_descs,
-    const ObIArray<int64_t> &update_idx,
-    const blocksstable::ObDatumRow &old_row,
-    blocksstable::ObDatumRow &new_row)
-{
-  return tablet_handle.get_obj()->update_row(
-      relative_table, store_ctx, col_descs, update_idx, old_row, new_row);
-}
-
-int ObLSTabletService::insert_rows_wrap(
-    ObTabletHandle &tablet_handle,
-    ObRelativeTable &relative_table,
-    ObStoreCtx &store_ctx,
-    const ObDMLBaseParam &dml_param,
-    const bool check_exist,
-    const ObColDescIArray &col_descs,
-    ObRowsInfo &rows_info)
-{
-  int tmp_ret = OB_SUCCESS;
-  int ret = tablet_handle.get_obj()->insert_rows(
-      relative_table, store_ctx, check_exist, col_descs, rows_info);
-  if (rows_info.need_find_all_duplicate_key() && OB_ERR_PRIMARY_KEY_DUPLICATE == ret) {
-    if (OB_TMP_FAIL(get_conflict_rows(tablet_handle,
-                                      relative_table,
-                                      store_ctx,
-                                      dml_param,
-                                      rows_info))) {
-      ret = tmp_ret;
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::update_rows_wrap(
-    ObTabletHandle &tablet_handle,
-    ObRelativeTable &relative_table,
-    ObStoreCtx &store_ctx,
-    const ObColDescIArray &col_descs,
-    const ObIArray<int64_t> &update_idx,
-    const blocksstable::ObDatumRow *old_rows,
-    ObRowsInfo &rows_info)
-{
-  return tablet_handle.get_obj()->update_rows(
-      relative_table, store_ctx, col_descs, update_idx, old_rows, rows_info);
-}
-
-int ObLSTabletService::insert_row_wrap(
-    ObTabletHandle &tablet_handle,
-    ObRelativeTable &relative_table,
-    ObStoreCtx &store_ctx,
-    const bool check_exists,
-    const ObIArray<share::schema::ObColDesc> &col_descs,
-    ObDatumRow &row)
-{
-  return tablet_handle.get_obj()->insert_row(
-      relative_table, store_ctx, check_exists, col_descs, row);
-}
-
-int ObLSTabletService::check_row_locked_by_myself_wrap(
-    ObTabletHandle &tablet_handle,
-    ObRelativeTable &relative_table,
-    ObStoreCtx &store_ctx,
-    const ObDatumRowkey &rowkey,
-    bool &locked)
-{
-  return check_row_locked_by_myself(
-      tablet_handle, relative_table, store_ctx, rowkey, locked);
-}
-
-int ObLSTabletService::get_conflict_rows(
-    ObTabletHandle &tablet_handle,
-    ObRelativeTable &relative_table,
-    ObStoreCtx &store_ctx,
-    const ObDMLBaseParam &dml_param,
-    const ObRowsInfo &rows_info)
-{
-  int ret = OB_SUCCESS;
-  const int64_t row_count = rows_info.get_rowkey_cnt();
-
-  if (OB_UNLIKELY(!rows_info.has_set_error() || !rows_info.have_conflict())) {
-    ret = OB_ERR_UNEXPECTED;
-  // just project the dup row from input row for primary table
-  } else if (!relative_table.is_storage_index_table()) {
-    if (OB_FAIL(get_conflict_rows_by_project(relative_table, rows_info))) {
-    }
-  } else if (OB_FAIL(get_conflict_rows_by_multi_get(tablet_handle,
-                                                    relative_table,
-                                                    store_ctx,
-                                                    dml_param,
-                                                    rows_info))) {
-  }
-  return ret;
-}
-
-int ObLSTabletService::get_conflict_rows_by_project(
-    ObRelativeTable &relative_table,
-    const ObRowsInfo &rows_info)
-{
-  int ret = OB_SUCCESS;
-  common::ObSEArray<int32_t, 16> projector;
-  const share::schema::ObTableSchemaParam *schema_param = relative_table.get_schema_param();
-  const int64_t row_count = rows_info.get_rowkey_cnt();
-  const common::ObIArray<uint64_t> &out_col_ids = *rows_info.dup_row_column_ids_;
-  blocksstable::ObDatumRowIterator *&dup_row_iter = *rows_info.dup_row_iter_;
-  ObValueRowIterator *dup_value_iter = nullptr;
-
-  for (int32_t i = 0; OB_SUCC(ret) && i < out_col_ids.count(); ++i) {
-    int idx = OB_INVALID_INDEX;
-    if (OB_FAIL(schema_param->get_col_map().get(out_col_ids.at(i), idx))) {
-    } else if (OB_FAIL(projector.push_back(idx))) {
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    if (nullptr == dup_row_iter) {
-      if (OB_ISNULL(dup_value_iter = ObQueryIteratorFactory::get_insert_dup_iter())) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (OB_FAIL(dup_value_iter->init())) {
-      } else {
-        dup_row_iter = dup_value_iter;
-      }
-    } else {
-      dup_value_iter = static_cast<ObValueRowIterator*>(dup_row_iter);
-    }
-  }
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < row_count; i++) {
-    if (rows_info.rowkeys_[i].marked_rowkey_.is_row_duplicate()) {
-      if (OB_FAIL(dup_value_iter->add_row(rows_info.rows_[rows_info.rowkeys_[i].row_idx_], projector))) {
-      }
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::get_conflict_rows_by_multi_get(
-    ObTabletHandle &tablet_handle,
-    ObRelativeTable &relative_table,
-    ObStoreCtx &store_ctx,
-    const ObDMLBaseParam &dml_param,
-    const ObRowsInfo &rows_info)
-{
-  int ret = OB_SUCCESS;
-  const int64_t row_count = rows_info.get_rowkey_cnt();
-  ObMemAttr mem_attr("GetConflictRow");
-  ObSEArray<ObDatumRowkey, 2> rowkeys;
-  rowkeys.set_attr(mem_attr);
-  ObArenaAllocator get_allocator(mem_attr);
-
-  for (int64_t i = 0; OB_SUCC(ret) && i < row_count; i++) {
-    const ObDatumRowkey &datum_rowkey = rows_info.get_rowkey(i);
-    if (!rows_info.is_row_duplicate(i)) {
-    } else if (OB_FAIL(rowkeys.push_back(datum_rowkey))) {
-    }
-  }
-  if (OB_FAIL(ret)) {
-  } else if (OB_UNLIKELY(rowkeys.count() == 0)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (rowkeys.count() > 1 && !rows_info.is_sorted()) { // need sort
-    ObDatumComparor<ObDatumRowkey> comparor(*rows_info.get_datum_utils(), ret, false/*reverse*/);
-    lib::ob_sort(rowkeys.begin(), rowkeys.end(), comparor);
-  }
-
-  if (OB_SUCC(ret)) {
-    ObTablet *data_tablet = tablet_handle.get_obj();
-    ObDatumRow *out_row = nullptr;
-    ObValueRowIterator *dup_value_iter = nullptr;
-    blocksstable::ObDatumRowIterator *&dup_row_iter = *rows_info.dup_row_iter_;
-
-    if (OB_ISNULL(data_tablet)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (nullptr == dup_row_iter) {
-      if (OB_ISNULL(dup_value_iter = ObQueryIteratorFactory::get_insert_dup_iter())) {
-        ret = OB_ALLOCATE_MEMORY_FAILED;
-      } else if (OB_FAIL(dup_value_iter->init())) {
-      } else {
-        dup_row_iter = dup_value_iter;
-      }
-    } else {
-      dup_value_iter = static_cast<ObValueRowIterator*>(dup_row_iter);
-    }
-
-    if (OB_SUCC(ret)) {
-      ObRowGetter row_getter(get_allocator, *data_tablet);
-      if (OB_FAIL(init_row_getter(row_getter,
-                                  store_ctx,
-                                  dml_param,
-                                  *rows_info.dup_row_column_ids_,
-                                  relative_table,
-                                  rowkeys.count() > 1/*is_multi_get*/,
-                                  true/*skip_read_lob*/))) {
-      } else if (OB_FAIL(row_getter.open(rowkeys, false/*use_fuse_row_cache*/))) {
-      }
-      while (OB_SUCC(ret)) {
-        if (OB_FAIL(row_getter.get_next_row(out_row))) {
-          if (OB_ITER_END != ret) {
-          }
-        } else if (OB_FAIL(dup_value_iter->add_row(*out_row))) {
-        }
-      }
-      if (OB_ITER_END == ret) {
-        ret = OB_SUCCESS;
-      } else {
-        if (nullptr != dup_row_iter) {
-          ObQueryIteratorFactory::free_insert_dup_iter(dup_row_iter);
-          dup_row_iter = nullptr;
-        }
-      }
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::init_row_getter(
-    ObRowGetter &row_getter,
-    ObStoreCtx &store_ctx,
-    const ObDMLBaseParam &dml_param,
-    const ObIArray<uint64_t> &out_col_ids,
-    ObRelativeTable &relative_table,
-    const bool is_multi_get,
-    const bool skip_read_lob)
-{
-  int ret = OB_SUCCESS;
-
-  if (OB_FAIL(row_getter.init_dml_access_param(relative_table, out_col_ids, skip_read_lob))) {
-  } else if (OB_FAIL(row_getter.prepare_cached_iter_node(dml_param, is_multi_get))) {
-  } else if (OB_FAIL(row_getter.init_dml_access_ctx(store_ctx, skip_read_lob))) {
-  }
-
-  return ret;
-}
-
-int ObLSTabletService::table_refresh_row_wrap(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    blocksstable::ObDatumRow &row)
-{
-  return table_refresh_row(tablet_handle, run_ctx.relative_table_,
-      run_ctx.store_ctx_, run_ctx.dml_param_, *run_ctx.col_descs_,
-      run_ctx.dml_param_.lob_allocator_, row);
-}
-
-int ObLSTabletService::check_old_row_legitimacy_wrap(
-    const ObStoreCmpFuncs &cmp_funcs,
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    const int64_t row_count,
-    const blocksstable::ObDatumRow *old_rows,
-    int64_t &error_row_idx)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < row_count; i++) {
-    if (OB_FAIL(check_old_row_legitimacy(cmp_funcs, tablet_handle, run_ctx.relative_table_,
-        run_ctx.store_ctx_, run_ctx.dml_param_, run_ctx.column_ids_, run_ctx.col_descs_,
-        run_ctx.is_need_check_old_row_, run_ctx.is_udf_, run_ctx.dml_flag_, old_rows[i]))) {
-      error_row_idx = i;
-    }
-  }
-  return ret;
-}
-
-int ObLSTabletService::process_lob_after_insert(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    blocksstable::ObDatumRow *rows,
-    int64_t row_count)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < run_ctx.lob_dml_ctx_.task_count(); ++i) {
-    ObLobDataInsertTask &task = run_ctx.lob_dml_ctx_.task(i);
-    const ObColDesc &column = run_ctx.col_descs_->at(task.col_idx_);
-    blocksstable::ObDatumRow &datum_row = rows[task.row_idx_];
-    if (task.col_idx_ >= run_ctx.col_descs_->count() || task.row_idx_ >= row_count) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObLobTabletDmlHelper::process_lob_column_after_insert(run_ctx, datum_row, task))) {
-    }
-  }
-
-  if (OB_SUCC(ret)) {
-    run_ctx.lob_dml_ctx_.reuse();
-  }
-  return ret;
-}
-
-int ObLSTabletService::process_lob_after_update(
-    ObTabletHandle &tablet_handle,
-    ObDMLRunningCtx &run_ctx,
-    const ObIArray<int64_t> &update_idx,
-    const bool rowkey_change,
-    const int64_t row_count,
-    blocksstable::ObDatumRow *old_datum_rows,
-    blocksstable::ObDatumRow *new_datum_rows)
-{
-  int ret = OB_SUCCESS;
-  for (int64_t i = 0; OB_SUCC(ret) && i < run_ctx.lob_dml_ctx_.task_count(); ++i) {
-    ObLobDataInsertTask &task = run_ctx.lob_dml_ctx_.task(i);
-    blocksstable::ObDatumRow &old_datum_row = old_datum_rows[task.row_idx_];
-    blocksstable::ObDatumRow &new_datum_row = new_datum_rows[task.row_idx_];
-    if (task.col_idx_ >= run_ctx.col_descs_->count() || task.row_idx_ >= row_count) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(ObLobTabletDmlHelper::process_lob_column_after_update(
-        run_ctx, old_datum_row, new_datum_row, rowkey_change, task))) {
-    }
-  }
-  if (OB_SUCC(ret)) {
-    run_ctx.lob_dml_ctx_.reuse();
   }
   return ret;
 }

@@ -16,6 +16,7 @@
 
 #ifndef OCEANBASE_STORAGE_BLOCKSSTABLE_MICRO_BLOCK_CACHE_H_
 #define OCEANBASE_STORAGE_BLOCKSSTABLE_MICRO_BLOCK_CACHE_H_
+#include "lib/allocator/ob_concurrent_fifo_allocator.h"
 #include "share/io_request.h"
 #include "share/cache/ob_kv_storecache.h"
 #include "ob_block_sstable_struct.h"

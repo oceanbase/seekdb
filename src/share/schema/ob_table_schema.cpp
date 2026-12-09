@@ -3511,16 +3511,71 @@ int ObTableSchema::check_alter_column_is_offline(const ObColumnSchemaV2 *src_col
   return ret;
 }
 
+bool ObTableSchema::preserves_column_storage_encoding(const ObColumnSchemaV2 &stored,
+                                                      const ObColumnSchemaV2 &current)
+{
+  const auto &stored_meta = stored.get_meta_type();
+  const auto &current_meta = current.get_meta_type();
+  // Online conversions between VARCHAR and TINYTEXT (including the binary
+  // variants) keep inline value bytes. This says nothing about key encoding.
+  if (stored_meta.get_type() != current_meta.get_type()
+      && stored.get_rowkey_position() == 0 && current.get_rowkey_position() == 0
+      && !stored_meta.is_lob_storage() && !current_meta.is_lob_storage()
+      && !stored.is_string_lob() && !current.is_string_lob()
+      && common::is_match_alter_string_column_online_ddl_rules(
+          stored_meta, current_meta, stored.get_data_length(), current.get_data_length())) {
+    return true;
+  }
+  const auto change = classify_storage_key_type_change(stored_meta, current_meta);
+  if (change == StorageKeyTypeChange::INTEGER_WIDENING) {
+    // Both widths use an eight-byte datum and the same encoded key.
+    return true;
+  } else if (change != StorageKeyTypeChange::SAME) {
+    return false;
+  } else if (stored_meta.is_decimal_int()) {
+    return stored.get_data_scale() == current.get_data_scale()
+        && stored.get_data_precision() <= current.get_data_precision()
+        && get_decimalint_type(stored.get_data_precision()) == get_decimalint_type(current.get_data_precision());
+  } else {
+    return stored_meta.get_type() == ObVarcharType
+        && stored.get_length_semantics() == current.get_length_semantics()
+        && stored.get_data_length() <= current.get_data_length()
+        && stored.is_string_lob() == current.is_string_lob();
+  }
+}
+
 int ObTableSchema::check_is_exactly_same_type(
     const ObColumnSchemaV2 &src_column,
     const ObColumnSchemaV2 &dst_column,
     bool &is_same)
 {
-  using namespace sql::command;
-  const auto result = check_same_column_storage_type({src_column, dst_column},
-      column_storage_type(src_column), column_storage_type(dst_column));
-  is_same = result.same;
-  return result.code;
+  int ret = OB_SUCCESS;
+  is_same = false;
+  if (src_column.get_data_type() == dst_column.get_data_type()) {
+    if (src_column.get_meta_type().is_enum_or_set()) {
+      const auto count = src_column.get_extended_type_info().count();
+      is_same = src_column.get_charset_type() == dst_column.get_charset_type()
+          && src_column.get_collation_type() == dst_column.get_collation_type()
+          && count == dst_column.get_extended_type_info().count();
+      const sql::command::ColumnTypeReader reader{src_column, dst_column};
+      for (int64_t i = 0; is_same && i < count; ++i) {
+        is_same = sql::command::compare_column_member(reader, i);
+      }
+    } else if (src_column.is_collection()) {
+      if (OB_FAIL(src_column.is_same_collection_column(dst_column, is_same))) {
+      }
+    } else if (src_column.is_string_type() || src_column.is_json()) {
+      is_same = src_column.get_charset_type() == dst_column.get_charset_type()
+                && src_column.get_collation_type() == dst_column.get_collation_type()
+                && src_column.get_data_length() == dst_column.get_data_length()
+                && src_column.get_length_semantics() == dst_column.get_length_semantics();
+    } else {
+      is_same = (ob_is_int_tc(src_column.get_data_type())
+                 || src_column.get_data_precision() == dst_column.get_data_precision())
+                && src_column.get_data_scale() == dst_column.get_data_scale();
+    }
+  }
+  return ret;
 }
 
 int ObTableSchema::check_column_can_be_altered_offline(

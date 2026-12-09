@@ -17,7 +17,6 @@
 #define USING_LOG_PREFIX STORAGE_COMPACTION
 #include "ob_partition_merge_iter.h"
 #include "ob_tablet_merge_ctx.h"
-#include "storage/memtable/ob_memtable_iterator.h"
 
 namespace oceanbase
 {
@@ -119,7 +118,6 @@ int ObPartitionMergeIter::init_query_base_params(const ObMergeParameter &merge_p
     if (OB_FAIL(access_context_.init(query_flag, store_ctx_, allocator_, allocator_,
                                      merge_param.merge_version_range_))) {
     } else {
-      access_context_.trans_state_mgr_ = merge_param.trans_state_mgr_;
       // 1.normal minor merge merge scn equal to end scn
       // 2.backfill may merge scn is bigger than end scn
       access_context_.merge_scn_ = static_param.merge_scn_;
@@ -1228,7 +1226,12 @@ int ObPartitionMinorRowMergeIter::multi_version_compare(const ObPartitionMergeIt
   } else if (OB_FAIL(compare_multi_version_col(other, schema_rowkey_column_cnt_, cmp_ret))) {
   } else if (cmp_ret == 0 && curr_row_->is_uncommitted_row()
              && other.get_curr_row()->is_uncommitted_row()) { // compare sql_sequence
-    if (OB_FAIL(compare_multi_version_col(other, schema_rowkey_column_cnt_ + 1, cmp_ret))) {
+    if (curr_row_->trans_id_ != other.get_curr_row()->trans_id_) {
+      // A newer writer cannot reach the merge without an earlier writer's decision.
+      ret = OB_INVALID_DATA;
+      LOG_WARN("same key has unresolved rows from different transactions", KR(ret),
+               K(curr_row_->trans_id_), K(other.get_curr_row()->trans_id_));
+    } else if (OB_FAIL(compare_multi_version_col(other, schema_rowkey_column_cnt_ + 1, cmp_ret))) {
     }
   }
 
@@ -1246,25 +1249,6 @@ bool ObPartitionMinorRowMergeIter::is_curr_row_commiting() const
   }
   return bret;
 }
-
-int ObPartitionMinorRowMergeIter::collect_tnode_dml_stat(
-    storage::ObTransNodeDMLStat &tnode_stat) const
-{
-  int ret = OB_SUCCESS;
-  memtable::ObMemtableMultiVersionScanIterator *iter = nullptr;
-
-  if (OB_UNLIKELY(nullptr == table_ || nullptr == row_iter_)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_UNLIKELY(!table_->is_data_memtable() ||
-      typeid(*row_iter_) != typeid(memtable::ObMemtableMultiVersionScanIterator))) {
-    ret = OB_NOT_SUPPORTED;
-  } else if (OB_ISNULL(iter = static_cast<memtable::ObMemtableMultiVersionScanIterator *>(row_iter_))) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(iter->get_tnode_stat(tnode_stat))) {
-  }
-  return ret;
-}
-
 
 /*
  *ObPartitionMinorMacroMergeIter

@@ -1,0 +1,28 @@
+CREATE TABLE tx_lob_limits(id INT PRIMARY KEY, v STRING, KEY ix(v)) LOB_INROW_THRESHOLD=1024;
+INSERT INTO tx_lob_limits VALUES (1,REPEAT('a',1024)), (2,'old');
+--disable_query_log
+--disable_result_log
+--error 1235
+INSERT INTO tx_lob_limits VALUES (3,'would-leak'), (4,REPEAT('b',1025));
+--error 1235
+UPDATE tx_lob_limits SET v=REPEAT('c',1025) WHERE id=2;
+--enable_result_log
+--enable_query_log
+SELECT id,LENGTH(v) FROM tx_lob_limits ORDER BY id;
+SELECT id FROM tx_lob_limits FORCE INDEX(ix) WHERE v=REPEAT('a',1024);
+--disable_query_log
+let $base = query_get_value(SELECT tablet_id FROM oceanbase.__all_table WHERE table_name='tx_lob_limits', tablet_id, 1);
+let $index = query_get_value(SELECT i.tablet_id FROM oceanbase.__all_table i JOIN oceanbase.__all_table t ON i.data_table_id=t.table_id WHERE t.table_name='tx_lob_limits' AND i.table_type=5, tablet_id, 1);
+eval ALTER SYSTEM MINOR FREEZE TABLET_ID=$base;
+eval ALTER SYSTEM MINOR FREEZE TABLET_ID=$index;
+--enable_query_log
+SELECT id,LENGTH(v) FROM tx_lob_limits ORDER BY id;
+SELECT id FROM tx_lob_limits FORCE INDEX(ix) WHERE v=REPEAT('a',1024);
+DROP TABLE tx_lob_limits;
+
+CREATE TABLE tx_inherited_lob(id INT, v STRING, PRIMARY KEY(id,v)) LOB_INROW_THRESHOLD=1024;
+INSERT INTO tx_inherited_lob VALUES (1,REPEAT('d',1025));
+CREATE INDEX ix_inherited ON tx_inherited_lob(v);
+INSERT INTO tx_inherited_lob VALUES (2,REPEAT('e',1026));
+SELECT id,LENGTH(v) FROM tx_inherited_lob FORCE INDEX(ix_inherited) ORDER BY id;
+DROP TABLE tx_inherited_lob;

@@ -281,7 +281,6 @@ DEF_TO_STRING(ObTableScanParam)
        K_(is_get),
        KPC_(output_exprs),
        KPC_(op_filters),
-       KPC_(trans_desc),
        K_(snapshot),
        KPC_(table_param),
        K_(sample_info),

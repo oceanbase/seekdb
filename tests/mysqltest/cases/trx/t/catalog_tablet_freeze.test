@@ -1,0 +1,15 @@
+CREATE TABLE catalog_tablet_freeze (id INT PRIMARY KEY, v INT, KEY idx_v(v));
+INSERT INTO catalog_tablet_freeze VALUES (1, 42);
+ALTER TABLE catalog_tablet_freeze ADD COLUMN extra INT DEFAULT 8;
+
+# The bootstrap schemas of __all_table, __all_column and idx_data_table_id are unversioned.
+ALTER SYSTEM MINOR FREEZE TABLET_ID=3;
+ALTER SYSTEM MINOR FREEZE TABLET_ID=4;
+ALTER SYSTEM MINOR FREEZE TABLET_ID=100001;
+SELECT DISTINCT tablet_id
+FROM oceanbase.__all_virtual_tablet_sstable_macro_info
+WHERE tablet_id IN (3, 4, 100001)
+ORDER BY tablet_id;
+
+SELECT id, v, extra FROM catalog_tablet_freeze FORCE INDEX(idx_v) WHERE v = 42;
+DROP TABLE catalog_tablet_freeze;

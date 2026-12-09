@@ -17,6 +17,7 @@
 #ifndef OCEABASE_OB_LOCK_INNER_CONNECTION_UTIL_
 #define OCEABASE_OB_LOCK_INNER_CONNECTION_UTIL_
 
+#include "common/mysqlclient/ob_isql_client.h"
 #include "storage/tablelock/ob_table_lock_common.h"
 #include "storage/tablelock/ob_table_lock_rpc_struct.h"
 
@@ -77,6 +78,9 @@ public:
   static int unlock_tablet(
       const ObUnLockAloneTabletRequest &arg,
       common::sqlclient::ObISQLConnection *conn);
+  static constexpr uint64_t SCHEMA_LOCK_OBJECT_ID = 1;
+  static int lock_schema(
+      common::sqlclient::ObISQLConnection *conn, ObTableLockMode mode, int64_t timeout_us);
   static int lock_obj(
       const ObLockObjRequest &arg,
       common::sqlclient::ObISQLConnection *conn);

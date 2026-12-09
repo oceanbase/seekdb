@@ -15,10 +15,12 @@
  */
 
 #define USING_LOG_PREFIX RS
+#include "storage/tablelock/ob_table_lock_owner_id.h"
 #include "ob_constraint_task.h"
 #include "share/schema/legacy_ddl.h"
 #include "sql/sql_text.h"
 #include <array>
+#include "data_plane/transaction/ob_tx_control.h"
 #include <inttypes.h>
 #include <optional>
 #include "share/rc/ob_server_runtime.h"
@@ -995,7 +997,7 @@ int32_t begin_constraint_lock_release(ConstraintLockRelease &release) noexcept
 
 int32_t prepare_constraint_lock_owner(ConstraintLockRelease &release) noexcept
 {
-  return release.owner_id.convert_from_value(ObLockOwnerType::DEFAULT_OWNER_TYPE, release.task_id);
+  return release.owner_id.convert_from_value(transaction::tablelock::ObLockOwnerType::DEFAULT_OWNER_TYPE, release.task_id);
 }
 
 int32_t unlock_constraint_table(ConstraintLockRelease &release, ConstraintLockTarget target) noexcept

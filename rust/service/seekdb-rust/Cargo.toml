@@ -15,7 +15,9 @@ native-http = ["dep:http-client"]
 [dependencies]
 table-access = { workspace = true }
 tmp-file = { workspace = true, features = ["cxx"] }
-wal = { workspace = true }
+wal = { workspace = true, features = ["cxx-bridge"] }
+transaction = { workspace = true, features = ["cxx-bridge"] }
+tablet-storage = { workspace = true, features = ["cxx-bridge"] }
 mvt = { workspace = true }
 file-io = { workspace = true, features = ["cxx"] }
 storage-io = { workspace = true, features = ["cxx"] }

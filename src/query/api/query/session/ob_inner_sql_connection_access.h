@@ -24,6 +24,8 @@ namespace oceanbase
 {
 namespace common
 {
+class ObTabletID;
+template <typename T> class ObIArray;
 namespace sqlclient
 {
 class ObISQLConnection;
@@ -33,11 +35,15 @@ namespace sql
 {
 class ObSQLSessionInfo;
 }
+namespace data_plane { class ILocalTransaction; }
 namespace transaction
 {
-class ObTxDesc;
 enum class ObTxDataSourceType : int64_t;
 struct ObRegisterMdsFlag;
+namespace tablelock
+{
+class ObLockObjRequest;
+}
 }
 namespace query
 {
@@ -65,11 +71,23 @@ public:
   }
 
   static int catalog_transaction(common::sqlclient::ObISQLConnection &,
-      transaction::ObTxDesc *&transaction)
+      data_plane::ILocalTransaction *&transaction)
   {
     transaction = nullptr;
     return common::OB_NOT_SUPPORTED;
   }
+
+  static int stage_write_schema(
+      common::sqlclient::ObISQLConnection *connection,
+      const common::ObIArray<common::ObTabletID> &tablets,
+      int64_t version);
+
+  static int stage_write_reservation(
+      common::sqlclient::ObISQLConnection *connection,
+      uint64_t owner,
+      const common::ObIArray<common::ObTabletID> &tablets);
+  static int stage_snapshot_hold(common::sqlclient::ObISQLConnection *connection,
+                                 uint64_t id, bool retain);
 
   static int register_multi_data_source(
       common::sqlclient::ObISQLConnection *connection,

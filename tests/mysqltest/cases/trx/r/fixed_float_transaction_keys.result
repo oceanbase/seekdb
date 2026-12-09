@@ -1,0 +1,24 @@
+CREATE TABLE tx_float_keys (id FLOAT(5,2) PRIMARY KEY, v FLOAT(5,2), UNIQUE KEY ix_v(v));
+INSERT INTO tx_float_keys VALUES (-2.25,3.50),(-0.00,1.25),(2.50,-2.50);
+INSERT IGNORE INTO tx_float_keys VALUES (0.00,4.00),(7.00,1.25);
+SELECT id,v FROM tx_float_keys FORCE INDEX(PRIMARY) WHERE id BETWEEN -2.25 AND 2.50 ORDER BY id;
+id	v
+-2.25	3.50
+0.00	1.25
+2.50	-2.50
+SELECT id,v FROM tx_float_keys FORCE INDEX(ix_v) WHERE v BETWEEN -2.50 AND 3.50 ORDER BY v;
+id	v
+2.50	-2.50
+0.00	1.25
+-2.25	3.50
+SELECT id,v FROM tx_float_keys FORCE INDEX(PRIMARY) WHERE id BETWEEN -2.25 AND 2.50 ORDER BY id;
+id	v
+-2.25	3.50
+0.00	1.25
+2.50	-2.50
+SELECT id,v FROM tx_float_keys FORCE INDEX(ix_v) WHERE v BETWEEN -2.50 AND 3.50 ORDER BY v;
+id	v
+2.50	-2.50
+0.00	1.25
+-2.25	3.50
+DROP TABLE tx_float_keys;

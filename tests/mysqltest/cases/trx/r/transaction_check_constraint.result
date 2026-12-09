@@ -1,0 +1,24 @@
+CREATE TABLE tx_check (id INT PRIMARY KEY, score INT);
+INSERT INTO tx_check VALUES (1, 10);
+START TRANSACTION;
+INSERT INTO tx_check VALUES (2, -20);
+ALTER TABLE tx_check ADD CONSTRAINT positive_score CHECK (score > 0);
+INSERT INTO tx_check VALUES (3, -30);
+ERROR HY000: check constraint violated
+COMMIT;
+ERROR HY000: check constraint violated
+SELECT id, score FROM tx_check ORDER BY id;
+id	score
+1	10
+2	-20
+UPDATE tx_check SET score = 20 WHERE id = 2;
+ALTER TABLE tx_check ADD CONSTRAINT positive_score CHECK (score > 0);
+INSERT INTO tx_check VALUES (3, 30);
+UPDATE tx_check SET score = -30 WHERE id = 3;
+ERROR HY000: check constraint violated
+SELECT id, score FROM tx_check ORDER BY id;
+id	score
+1	10
+2	20
+3	30
+DROP TABLE tx_check;

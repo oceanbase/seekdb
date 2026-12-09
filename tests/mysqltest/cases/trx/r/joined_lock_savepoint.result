@@ -1,0 +1,26 @@
+CREATE TABLE tx_joined_lock_a (id INT PRIMARY KEY, v INT);
+CREATE TABLE tx_joined_lock_b (id INT PRIMARY KEY, v INT);
+INSERT INTO tx_joined_lock_a VALUES (1,100),(2,200);
+INSERT INTO tx_joined_lock_b VALUES (1,100),(2,200);
+START TRANSACTION;
+UPDATE tx_joined_lock_b SET v=300 WHERE id=1;
+START TRANSACTION;
+SELECT a.id FROM tx_joined_lock_a a JOIN tx_joined_lock_b b ON a.id=b.id ORDER BY a.id FOR UPDATE SKIP LOCKED;
+id
+2
+SELECT id FROM tx_joined_lock_a WHERE id=1 FOR UPDATE SKIP LOCKED;
+id
+1
+SELECT id FROM tx_joined_lock_a WHERE id=2 FOR UPDATE SKIP LOCKED;
+id
+SELECT id FROM tx_joined_lock_b WHERE id=2 FOR UPDATE SKIP LOCKED;
+id
+ROLLBACK;
+SELECT id FROM tx_joined_lock_a WHERE id=2 FOR UPDATE SKIP LOCKED;
+id
+2
+SELECT id FROM tx_joined_lock_b WHERE id=2 FOR UPDATE SKIP LOCKED;
+id
+2
+ROLLBACK;
+DROP TABLE tx_joined_lock_a, tx_joined_lock_b;

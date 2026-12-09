@@ -31,6 +31,13 @@ struct ObAlterTableRes;
 namespace data_plane
 {
 
+// DDL task IDs occupy the positive signed range. The high bit separates
+// the validation hold from the backfill hold for the same task.
+inline uint64_t index_validation_snapshot_id(const int64_t task_id)
+{
+  return (uint64_t{1} << 63) | static_cast<uint64_t>(task_id);
+}
+
 // Storage reports a completed replica-side checksum calculation through this
 // coordinator seam; the RootService implementation remains outside Storage.
 int report_column_checksum_response(

@@ -21,6 +21,7 @@
 #include "share/log/ob_log_base_type.h"
 #include "logservice/ob_log_handler.h"
 #include "share/scn.h"
+#include "storage/checkpoint/ob_common_checkpoint.h"
 
 namespace oceanbase
 {
@@ -29,6 +30,24 @@ namespace storage
 class ObLS;
 namespace checkpoint
 {
+
+class ObCommonCheckpointSet final : public logservice::ObICheckpointSubHandler
+{
+public:
+  share::SCN get_rec_scn() override;
+  int flush(share::SCN &recycle_scn) override;
+  int flush_ls_inner_tablet(const ObTabletID &tablet_id);
+  int traversal_flush();
+  int get_common_checkpoint_info(ObIArray<ObCommonCheckpointVTInfo> &checkpoints);
+  int register_common_checkpoint(const ObCommonCheckpointType &type, ObCommonCheckpoint *checkpoint);
+  void reset();
+
+private:
+  ObCommonCheckpoint *common_checkpoints_[MAX_BASE_TYPE]{};
+  common::SpinRWLock rwlock_{common::ObLatchIds::CLOG_CKPT_RWLOCK};
+  using RLockGuard = common::SpinRLockGuard;
+  using WLockGuard = common::SpinWLockGuard;
+};
 
 struct ObCheckpointVTInfo
 {

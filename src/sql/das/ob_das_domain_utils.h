@@ -168,7 +168,6 @@ public:
   ~ObDASDomainUtils() = default;
 
   static int build_ft_doc_word_infos(
-      const transaction::ObTxDesc *trans_desc,
       const transaction::ObTxReadSnapshot *snapshot,
       const common::ObIArray<const ObDASBaseCtDef *> &related_ctdef,
       const common::ObIArray<common::ObTabletID> &related_tablet_ids,
@@ -245,6 +244,7 @@ public:
       const IntFixedArray *row_projector,
       const ObDomainDMLMode &mode);
   void set_row_projector(const IntFixedArray *row_projector) { row_projector_ = row_projector; }
+  int prepare_domain_record(const ObChunkDatumStore::StoredRow *source, const ObDomainIndexRow *&rows);
   int get_next_domain_row(blocksstable::ObDatumRow *&row);
   int get_next_domain_rows(blocksstable::ObDatumRow *&row, int64_t &row_count);
   bool is_same_domain_type(const ObDASDMLBaseCtDef *das_ctdef) const;

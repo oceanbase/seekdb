@@ -43,7 +43,6 @@ class SCN;
 
 namespace transaction
 {
-struct ObMulSourceDataNotifyArg;
 class ObTransID;
 }
 
@@ -102,10 +101,6 @@ private:
 class ObTabletBindingHelper final
 {
 public:
-  ObTabletBindingHelper(const ObLS &ls, const transaction::ObMulSourceDataNotifyArg &trans_flags)
-    : ls_(ls), trans_flags_(trans_flags) {}
-  ~ObTabletBindingHelper() {}
-
   // create tablet by new mds
   static int modify_tablet_binding_for_new_mds_create(const obcall::ObBatchCreateTabletArg &arg, const share::SCN &replay_scn, mds::BufferCtx &ctx);
   static int bind_hidden_tablet_to_orig_tablet(ObLS &ls, const obcall::ObCreateTabletInfo &info, const share::SCN &replay_scn, mds::BufferCtx &ctx);
@@ -121,11 +116,6 @@ public:
   static int build_single_table_write_defensive(const share::schema::ObTableSchema &table_schema,
                                                 const int64_t schema_version,
                                                 common::ObMySQLTransaction &trans);
-private:
-  const ObLS &ls_;
-  const transaction::ObMulSourceDataNotifyArg &trans_flags_;
-private:
-  DISALLOW_COPY_AND_ASSIGN(ObTabletBindingHelper);
 };
 
 // deprecated
@@ -261,6 +251,8 @@ struct TabletIDCmp final
 class ObTabletBindingMdsHelper
 {
 public:
+  static int decode_binding_effect(const char *buf, const int64_t len, ObTabletBindingMdsArg &arg);
+  static int install_binding_effect(const char *buf, const int64_t len, const share::SCN &scn);
   static int on_register(const char* buf, const int64_t len, mds::BufferCtx &ctx);
   static int on_replay(const char* buf, const int64_t len, const share::SCN &scn, mds::BufferCtx &ctx);
 
@@ -271,7 +263,13 @@ public:
   using RegisterBinding = std::function<int(const char *, int64_t)>;
   static int modify_tablet_binding_for_create(const obcall::ObBatchCreateTabletArg &arg,
     const int64_t abs_timeout_us,
-    const RegisterBinding &register_binding);
+    const RegisterBinding &register_binding,
+    bool existing_lob_only);
+  static int bind_hidden_tablets(
+    const ObIArray<ObTabletID> &orig_tablet_ids,
+    const ObIArray<ObTabletID> &hidden_tablet_ids,
+    const int64_t abs_timeout_us,
+    ObMySQLTransaction &trans);
   static int modify_tablet_binding_for_unbind(
     const ObIArray<ObTabletID> &orig_tablet_ids,
     const ObIArray<ObTabletID> &hidden_tablet_ids,

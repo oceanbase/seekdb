@@ -26,6 +26,7 @@ namespace oceanbase::share { struct DdlJournalVersions; }
 namespace oceanbase::table_access
 {
 
+class EngineStatement;
 struct BootstrapVariableRow;
 struct BuiltinDefinition;
 struct BootstrapRowGroup;
@@ -41,17 +42,17 @@ class RuntimeCatalogStorage
 {
 public:
   RuntimeCatalogStorage(std::function<int(int64_t &)> next_revision,
-      std::function<int()> seed_freeze, std::function<int()> seed_merge)
+      std::function<int(EngineStatement &)> seed_freeze, std::function<int()> seed_merge)
     : next_revision_(std::move(next_revision)), seed_freeze_(std::move(seed_freeze)),
       seed_merge_(std::move(seed_merge)) {}
 
   int32_t next_revision(int64_t &version) const noexcept { return next_revision_(version); }
-  int32_t seed_freeze() const noexcept { return seed_freeze_(); }
+  int32_t seed_freeze(EngineStatement &statement) const noexcept { return seed_freeze_(statement); }
   int32_t seed_merge() const noexcept { return seed_merge_(); }
 
 private:
   std::function<int(int64_t &)> next_revision_;
-  std::function<int()> seed_freeze_;
+  std::function<int(EngineStatement &)> seed_freeze_;
   std::function<int()> seed_merge_;
 };
 

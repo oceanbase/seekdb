@@ -19,7 +19,7 @@
 
 #include "data_plane/memtable/ob_write_flag.h"
 #include "storage/blocksstable/ob_datum_row.h"
-#include "storage/tx/ob_trans_define.h"
+#include "storage/concurrency_control/ob_transaction_types.h"
 
 namespace oceanbase
 {

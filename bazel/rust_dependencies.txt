@@ -59,9 +59,11 @@ kv: file-io
 micro-block:
 storage-io: file-io local
 table-scan: row-data sql-types
+tablet-storage: dev/wal file-io kv transaction
 tmp-file: file-io
 
 # Transactions (rust/transaction)
+transaction: wal
 transactions:
 
 # Replication (rust/replication)
@@ -117,7 +119,9 @@ seekdb-rust:
     standby-rpc
     storage-io
     table-access
+    tablet-storage
     tmp-file
+    transaction
     uuid-generator
     vector-engine
     vector-kernels

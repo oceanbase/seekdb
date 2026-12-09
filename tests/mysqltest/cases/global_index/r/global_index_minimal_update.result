@@ -1,0 +1,15 @@
+SET @old_binlog_row_image = @@SESSION.binlog_row_image;
+SET SESSION binlog_row_image = 'MINIMAL';
+CREATE TABLE global_index_minimal_update (id INT PRIMARY KEY, k INT, uk INT NOT NULL, a INT, b INT);
+CREATE INDEX idx_k ON global_index_minimal_update(k) STORING(a, b) GLOBAL;
+CREATE UNIQUE INDEX idx_uk ON global_index_minimal_update(uk) STORING(a, b) GLOBAL;
+INSERT INTO global_index_minimal_update VALUES (1, 7, 8, 10, 20);
+UPDATE global_index_minimal_update SET a = a + 1 WHERE id = 1;
+SELECT a, b FROM global_index_minimal_update FORCE INDEX(idx_k) WHERE k = 7;
+a	b
+11	20
+SELECT a, b FROM global_index_minimal_update FORCE INDEX(idx_uk) WHERE uk = 8;
+a	b
+11	20
+DROP TABLE global_index_minimal_update;
+SET SESSION binlog_row_image = @old_binlog_row_image;

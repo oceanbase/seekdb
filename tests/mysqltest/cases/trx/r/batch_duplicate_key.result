@@ -1,0 +1,13 @@
+CREATE TABLE tx_duplicate (id INT PRIMARY KEY, a VARCHAR(8), b INT, UNIQUE KEY pair_key(a,b));
+INSERT INTO tx_duplicate VALUES (1,'one',10),(2,'two',20);
+INSERT INTO tx_duplicate VALUES (3,'three',30),(1,'four',40);
+ERROR 23000: Duplicate entry '1' for key 'PRIMARY'
+INSERT INTO tx_duplicate VALUES (3,'three',30),(4,'one',10);
+ERROR 23000: Duplicate entry 'one-10' for key 'pair_key'
+UPDATE tx_duplicate SET a='one', b=10 WHERE id=2;
+ERROR 23000: Duplicate entry 'one-10' for key 'pair_key'
+SELECT id,a,b FROM tx_duplicate ORDER BY id;
+id	a	b
+1	one	10
+2	two	20
+DROP TABLE tx_duplicate;

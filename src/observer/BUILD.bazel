@@ -42,7 +42,6 @@ _OBSERVER_NATIVE_DEPS = [
     "//src/data_plane:optimizer_storage_service",
     "//src/data_plane:tablet_scan_interface",
     "//src/data_plane:tablet_report",
-    "//src/data_plane:virtual_tx_data",
     "//src/logservice:logservice",
     "//src/share:log_protocol",
     "//src/pl:pl_interface",
@@ -196,6 +195,7 @@ grouped_unity_cc_library(
         "//rust:config_headers",
         "//rust:vector_engine_headers",
         "//rust:startup_config_headers",
+        "//rust:transaction_headers",
     ] + _OBSERVER_NON_OBLIB_NATIVE_DEPS + [
         "//src/oblib:common_sql_mode",
         "//src/oblib:oblib_base",

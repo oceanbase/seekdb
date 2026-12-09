@@ -29,11 +29,6 @@
 
 namespace oceanbase
 {
-namespace transaction
-{
-enum class ObTxDataSourceType : int64_t;
-class ObTransID;
-}
 namespace storage
 {
 namespace mds
@@ -59,15 +54,6 @@ struct MdsFactory
       MdsAllocator::get_instance().free(obj);
     }
   }
-  // According to the information encoded when constructing the object for runtime reflection
-  static int deep_copy_buffer_ctx(const transaction::ObTransID &trans_id,
-                                  const BufferCtx &old_ctx,
-                                  BufferCtx *&new_ctx,
-                                  ObIAllocator &allocator = ::oceanbase::share::server_service<::oceanbase::storage::mds::ObMdsService>()->get_buffer_ctx_allocator());
-  static int create_buffer_ctx(const transaction::ObTxDataSourceType &data_source_type,
-                               const transaction::ObTransID &trans_id,
-                               BufferCtx *&buffer_ctx,
-                               ObIAllocator &allocator = ::oceanbase::share::server_service<::oceanbase::storage::mds::ObMdsService>()->get_buffer_ctx_allocator());
 private:
   // If type T has an init function, then first construct it using the default constructor, and then call its init function
   template <typename T, typename ...Args, ENABLE_IF_HAS(T, init, int(Args...))>

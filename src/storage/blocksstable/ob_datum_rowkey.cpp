@@ -15,6 +15,8 @@
  */
 
 #include "ob_datum_rowkey.h"
+#include <cstddef>
+#include <cstring>
 #include <inttypes.h>
 #include "storage/access/ob_table_param.h"
 #include "storage/blocksstable/ob_datum_rowkey_vector.h"
@@ -23,6 +25,71 @@ namespace oceanbase
 {
 namespace blocksstable
 {
+
+bool ObDatumRowkey::is_inrow_lob_locator(const char *data, const int64_t length)
+{
+  ObLobCommon header;
+  constexpr int64_t header_size = sizeof(header);
+  if (data == nullptr || length < header_size) {
+    return false;
+  }
+  std::memcpy(&header, data, header_size);
+  if (!header.is_valid() || !header.in_row_ || header.is_mem_loc_) {
+    return false;
+  } else if (!header.is_init_) {
+    return true;
+  }
+  constexpr int64_t data_header_size = sizeof(ObLobData);
+  if (length - header_size < data_header_size) {
+    return false;
+  }
+  uint64_t byte_size = 0;
+  std::memcpy(&byte_size, data + header_size + offsetof(ObLobData, byte_size_), sizeof(byte_size));
+  return byte_size == static_cast<uint64_t>(length - header_size - data_header_size);
+}
+
+ObString ObDatumRowkey::inrow_lob_locator(const ObStorageDatum &datum)
+{
+  if (datum.ptr_ == nullptr || datum.len_ < sizeof(ObLobCommon)) {
+    return {};
+  }
+  ObString value = datum.get_string();
+  ObLobCommon header;
+  std::memcpy(&header, value.ptr(), sizeof(header));
+  if (header.is_mem_loc_) {
+    ObMemLobCommon locator(INVALID_LOB, false);
+    if (value.length() < sizeof(locator) + sizeof(header)) {
+      return {};
+    }
+    std::memcpy(&locator, value.ptr(), sizeof(locator));
+    if (!locator.is_valid() || !locator.is_persist() || !locator.has_inrow_data_
+        || locator.is_simple_ || locator.has_extern_ || locator.is_freed_) {
+      return {};
+    }
+    value.assign_ptr(value.ptr() + sizeof(locator), value.length() - sizeof(locator));
+  }
+  return is_inrow_lob_locator(value.ptr(), value.length()) ? value : ObString{};
+}
+
+bool ObDatumRowkey::fits_inline_lob(const ObString &locator, const int64_t threshold)
+{
+  ObLobCommon header;
+  if (!is_inrow_lob_locator(locator.ptr(), locator.length())) {
+    return false;
+  }
+  std::memcpy(&header, locator.ptr(), sizeof(header));
+  const int64_t offset = sizeof(header) + (header.is_init_ ? sizeof(ObLobData) : 0);
+  return locator.length() - offset <= threshold;
+}
+
+int ObDatumRowkey::check_lob_key_size(const int64_t bytes)
+{
+  if (bytes > OB_MAX_VARCHAR_LENGTH_KEY) {
+    LOG_USER_ERROR(OB_ERR_TOO_LONG_KEY_LENGTH, OB_MAX_VARCHAR_LENGTH_KEY);
+    return OB_ERR_TOO_LONG_KEY_LENGTH;
+  }
+  return OB_SUCCESS;
+}
 
 static ObStorageDatum make_ext_datum(const int64_t ext_value) { ObStorageDatum datum; datum.set_ext_value(ext_value); return datum; }
 

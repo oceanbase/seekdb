@@ -17,6 +17,8 @@
 #ifndef OB_PX_SQC_HANDLER_H_
 #define OB_PX_SQC_HANDLER_H_
 
+#include <memory>
+
 #include "sql/engine/px/ob_dfo.h"
 #include "sql/engine/px/ob_px_sub_coord.h"
 #include "lib/allocator/ob_safe_arena.h"
@@ -24,6 +26,8 @@
 
 namespace oceanbase
 {
+
+namespace data_plane { class ILocalParallelLaunch; }
 
 namespace sql
 {
@@ -127,6 +131,11 @@ public:
   bool has_flag(uint64_t flag) { return !!(process_flags_ & flag); };
   void set_end_ret(int ret) { end_ret_ = ret; }
   int get_end_ret() { return end_ret_; }
+  void set_local_launch(const std::shared_ptr<data_plane::ILocalParallelLaunch> &launch)
+  {
+    local_launch_ = launch;
+  }
+  data_plane::ILocalParallelLaunch *get_local_launch() const { return local_launch_.get(); }
   void add_flag(uint64_t flag) { process_flags_ |= flag; };
   int64_t get_request_level() { return request_level_; }
   void set_request_level(int64_t level) { request_level_ = level; }
@@ -166,6 +175,7 @@ private:
   SpinRWLock part_ranges_spin_lock_;
   bool is_session_query_locked_;
   ObExecContext::RuntimeServices runtime_services_;
+  std::shared_ptr<data_plane::ILocalParallelLaunch> local_launch_;
 };
 
 }

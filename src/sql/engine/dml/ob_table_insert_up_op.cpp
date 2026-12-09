@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SQL_ENG
 
+#include "data_plane/transaction/ob_tx_control.h"
 #include "ob_table_insert_up_op.h"
 #include "data_plane/blocksstable/ob_datum_row.h"
 #include "data_plane/blocksstable/ob_datum_row_iterator.h"
@@ -163,7 +164,9 @@ int ObTableInsertUpOp::inner_open_with_das()
   expr_frame_info = nullptr != MY_SPEC.expr_frame_info_
                                ? MY_SPEC.expr_frame_info_
                                : &MY_SPEC.plan_->get_expr_frame_info();
-  if (ctx_.get_das_ctx().get_use_snapshot_opt()) {
+  if (ctx_.get_das_ctx().get_local_write() != nullptr) {
+    snapshot_state_ = USE_STMT_SNAPSHOT_STATE;
+  } else if (ctx_.get_das_ctx().get_use_snapshot_opt()) {
     snapshot_state_ = MY_SPEC.has_global_unique_index_ == true ?
         USE_STMT_SNAPSHOT_STATE : USE_RESPONSE_SNAPSHOT_STATE;
     if (snapshot_state_ == USE_RESPONSE_SNAPSHOT_STATE) {
@@ -741,11 +744,12 @@ int ObTableInsertUpOp::resolve_upd_old_row_tablet_access(const ObUpdCtDef &upd_c
   int ret = OB_SUCCESS;
   if (MY_SPEC.use_dist_das_) {
     if (upd_ctdef.multi_ctdef_ != nullptr) {
-      ObExpr *calc_part_id_old = upd_ctdef.multi_ctdef_->calc_part_id_old_;
-      if (calc_part_id_old != nullptr) {
+      const auto &route = upd_ctdef.multi_ctdef_->old_row_route_;
+      if (route.expression_ != nullptr) {
         ObTabletID tablet_id;
         DASRuntimeTableAccess &table_access = *upd_rtdef.dupd_rtdef_.table_access_;
-        if (OB_FAIL(calc_update_multi_tablet_id(upd_ctdef, *calc_part_id_old, tablet_id))) {
+        if (OB_FAIL(route.from_scan_ ? ObDMLService::eval_old_row_tablet(route, eval_ctx_, tablet_id)
+                                    : calc_update_multi_tablet_id(upd_ctdef, *route.expression_, tablet_id))) {
         } else if (OB_FAIL(DAS_CTX(ctx_).ensure_tablet_access(table_access, tablet_id, tablet_access))) {
         }
       }
@@ -843,15 +847,6 @@ int ObTableInsertUpOp::get_next_row_from_child()
   return ret;
 }
 
-int ObTableInsertUpOp::rollback_savepoint(const transaction::ObTxSEQ &savepoint_no)
-{
-  int ret = OB_SUCCESS;
-  NG_TRACE_TIMES(2, insertup_start_rollback);
-  if (OB_FAIL(ObSqlTransControl::rollback_savepoint(ctx_, savepoint_no))) {
-  }
-  return ret;
-}
-
 int ObTableInsertUpOp::do_insert_up()
 {
   int ret = OB_SUCCESS;
@@ -861,10 +856,12 @@ int ObTableInsertUpOp::do_insert_up()
   while (OB_SUCC(ret) && !is_iter_end) {
     int64_t insert_rows = 0;
     bool has_record_last_insert_id = false;
-    transaction::ObTxSEQ savepoint_no;
+    auto *local = ctx_.get_das_ctx().get_local_write();
     // must set conflict_row fetch flag
     add_need_conflict_result_flag();
-    if (OB_FAIL(ObSqlTransControl::create_anonymous_savepoint(ctx_, savepoint_no))) {
+    if (OB_ISNULL(local)) {
+      ret = OB_STATE_NOT_MATCH;
+    } else if (OB_FAIL(local->begin_statement_savepoint())) {
     } else if (OB_FAIL(load_batch_insert_up_rows(is_iter_end, insert_rows))) {
     } else if (OB_FAIL(post_all_try_insert_das_task(dml_rtctx_))) {
     } else if (!check_is_duplicated() && OB_FAIL(ObDMLService::handle_after_row_processing(this, &dml_modify_rows_))) {
@@ -872,15 +869,20 @@ int ObTableInsertUpOp::do_insert_up()
       insert_rows_ += insert_rows;
       guarantee_session_last_insert_id();
     }
-    if (OB_FAIL(ret) || !check_is_duplicated()) {
+    const bool duplicated = OB_SUCC(ret) && check_is_duplicated();
+    if (OB_FAIL(ret) || !duplicated) {
     } else if (OB_FAIL(fetch_conflict_rowkey(insert_up_row_store_.get_row_cnt()))) {
     } else if (OB_FAIL(reset_das_env())) {
-    } else if (OB_FAIL(rollback_savepoint(savepoint_no))) {
+    } else if (OB_FAIL(local->finish_statement_savepoint(true))) {
+    } else if (OB_FAIL(local->refresh_statement_read(ctx_.get_das_ctx().get_snapshot()))) {
     } else if (OB_FAIL(conflict_checker_.do_lookup_and_build_base_map(insert_up_row_store_.get_row_cnt()))) {
     } else if (OB_FAIL(do_insert_up_cache())) {
     } else if (!is_ignore_ && OB_FAIL(prepare_final_insert_up_task())) {
     } else if (OB_FAIL(post_all_dml_das_task(upd_rtctx_))) {
     } else if (OB_FAIL(ObDMLService::handle_after_row_processing(this, &dml_modify_rows_))) {
+    }
+    if (OB_SUCC(ret) && !duplicated) {
+      ret = local->finish_statement_savepoint(false);
     }
     if (OB_SUCC(ret) && !is_iter_end) {
       // Only need to do reuse if there is a next batch, if there is no next batch, memory will be released in close and destroy
@@ -953,11 +955,7 @@ int ObTableInsertUpOp::post_all_try_insert_das_task(ObDMLRtCtx &dml_rtctx)
   int ret = OB_SUCCESS;
   if (dml_rtctx.das_ref_.has_task()) {
     if (snapshot_state_ == USE_STMT_SNAPSHOT_STATE) {
-      ObSQLSessionInfo *my_session = GET_MY_SESSION(ctx_);
-      ObPhysicalPlanCtx *plan_ctx = GET_PHY_PLAN_CTX(ctx_);
-      if (OB_FAIL(ObSqlTransControl::get_read_snapshot(my_session,
-                                                       plan_ctx,
-                                                       ctx_.get_das_ctx().get_snapshot()))) {
+      if (OB_FAIL(ObSqlTransControl::get_read_snapshot(ctx_, ctx_.get_das_ctx().get_snapshot()))) {
       } else {
         LOG_TRACE("get read snapshot", K(ctx_.get_das_ctx().get_snapshot()));
       }

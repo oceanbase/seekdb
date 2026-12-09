@@ -83,7 +83,7 @@ int ObDatabaseSqlService::insert_database(const ObDatabaseSchema &database_schem
     // insert into __all_database
     if (OB_FAIL(ret)) {
     } else if (is_only_history) {
-    } else if (OB_FAIL(exec.exec_replace(OB_ALL_DATABASE_TNAME, dml, affected_rows))) {
+    } else if (OB_FAIL(exec.exec_insert(OB_ALL_DATABASE_TNAME, dml, affected_rows))) {
     } else if (!is_single_row(affected_rows)) {
       ret = OB_ERR_UNEXPECTED;
     }
@@ -93,7 +93,7 @@ int ObDatabaseSqlService::insert_database(const ObDatabaseSchema &database_schem
     if (OB_FAIL(ret)) {
     } else if (OB_FAIL(dml.add_pk_column("schema_version", database_schema.get_schema_version()))
         || OB_FAIL(dml.add_column("is_deleted", is_deleted))) {
-    } else if (OB_FAIL(exec.exec_replace(OB_ALL_DATABASE_HISTORY_TNAME, dml, affected_rows))) {
+    } else if (OB_FAIL(exec.exec_insert(OB_ALL_DATABASE_HISTORY_TNAME, dml, affected_rows))) {
     } else if (!is_single_row(affected_rows)) {
       ret = OB_ERR_UNEXPECTED;
     }
@@ -155,7 +155,7 @@ int ObDatabaseSqlService::update_database(const ObDatabaseSchema &database_schem
       }
     }
 
-    if (FAILEDx(exec.exec_replace(OB_ALL_DATABASE_HISTORY_TNAME, dml, affected_rows))) {
+    if (FAILEDx(exec.exec_insert(OB_ALL_DATABASE_HISTORY_TNAME, dml, affected_rows))) {
     } else if (!is_single_row(affected_rows)) {
       ret = OB_ERR_UNEXPECTED;
     }

@@ -77,7 +77,8 @@ int ObLogDelete::generate_multi_part_partition_id_expr()
     if (OB_ISNULL(get_index_dml_infos().at(i))) {
       ret = OB_ERR_UNEXPECTED;
     } else if (OB_FAIL(generate_old_calc_partid_expr(*get_index_dml_infos().at(i)))) {
-    } else { /*do nothing*/ }
+    } else if (OB_FAIL(use_scanned_tablet_for_old_row(*get_index_dml_infos().at(i)))) {
+    }
   }
   return ret;
 }

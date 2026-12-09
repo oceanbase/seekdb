@@ -6,6 +6,8 @@ load("//bazel:version.bzl", "version_source")
 _DEPS = all_crate_deps(normal = True) + [
     "//rust/catalog/table-access:table_access",
     "//rust/replication/wal",
+    "//rust/transaction/transaction",
+    "//rust/storage/tablet-storage:tablet_storage",
     "//rust/storage/tmp-file:tmp_file",
     "//rust/libraries/mvt",
     "//rust/storage/file-io:file_io",

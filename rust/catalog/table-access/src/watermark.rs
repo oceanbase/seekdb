@@ -19,6 +19,41 @@ const MAX_SCN: u64 = (1 << 62) - 1;
 const GLOBAL_STAT_TABLE: &str = "__all_global_stat";
 const APPLIED_SCN: &str = "change_stream_applied_scn";
 const MINIMUM_LSN: &str = "change_stream_min_dep_lsn";
+const RESUME_END_LSN: &str = "change_stream_resume_end_lsn";
+const RESUME_SCHEMA_VERSION: &str = "change_stream_resume_schema_version";
+
+pub(crate) fn replay_position(statement: &ReadStatement<'_>) -> Result<(i64, i64, i64, u64)> {
+    Ok((
+        minimum_dependent_lsn(statement)?,
+        read_global_value(statement, RESUME_END_LSN, decode_lsn)?,
+        read_global_value(statement, RESUME_SCHEMA_VERSION, decode_lsn)?,
+        applied_scn(statement)?,
+    ))
+}
+
+/// Persist the WAL replay floor and the catalog cursor position in one transaction.
+pub(crate) fn store_replay_position(lsn: i64, end_lsn: i64, version: i64, seed_scn: Option<i64>) -> Result<()> {
+    if lsn < 0 || end_lsn < lsn || version < 0
+        || (lsn == 0 && end_lsn != 0) || (lsn == 0) != (version == 0)
+    {
+        return Err(Error::InvalidArgument);
+    }
+    crate::write_transaction(|statement| {
+        if let Some(scn) = seed_scn {
+            if scn < 0 {
+                return Err(Error::InvalidArgument);
+            }
+            if scn as u64 > applied_scn(&statement.reader())? {
+                publish_applied_scn(statement, scn)?;
+            }
+        }
+        for (name, value) in [(MINIMUM_LSN, lsn), (RESUME_END_LSN, end_lsn), (RESUME_SCHEMA_VERSION, version)] {
+            let cell = statement.lock_cell(GLOBAL_STAT_TABLE, 1, name)?;
+            cell.replace(value.to_string().as_bytes())?;
+        }
+        Ok(())
+    })
+}
 
 /// Decode the persisted SCN. Core cell values use the integer formats accepted
 /// by the catalog, including octal and hexadecimal and a C string terminator.
@@ -135,28 +170,6 @@ fn global_cell_keys(statement: &ReadStatement<'_>, column: &str) -> Result<Vec<(
         },
     )?;
     Ok(keys)
-}
-
-/// Advance the persisted minimum LSN and return the number of changed cells.
-/// The fetcher owns this transaction independently of the async index batch.
-pub fn persist_minimum_lsn(target: i64) -> Result<i64> {
-    if target < 0 {
-        return Err(Error::InvalidArgument);
-    }
-    let number = Decimal::from_integer(i128::from(target));
-    let bytes = target.to_string();
-    crate::write_transaction(|statement| {
-        let keys = global_cell_keys(&statement.reader(), MINIMUM_LSN)?;
-        let mut affected = 0;
-        for (id, name) in keys {
-            let cell = statement.lock_cell(GLOBAL_STAT_TABLE, id, &name)?;
-            if below_progress(cell.value(), &number)? {
-                cell.replace(bytes.as_bytes())?;
-                affected += 1;
-            }
-        }
-        Ok(affected)
-    })
 }
 
 /// Publish the batch and its plugin writes in the caller's transaction. The

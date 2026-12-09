@@ -121,7 +121,6 @@ _PL_RUNTIME_DEPS = [
     "//src/oblib:common_sql_mode",
     "//src/oblib:oblib_foundation",
     "//src/data_plane:data_plane_api_interface",
-    "//src/data_plane:tx_desc_access_interface",
     "//src/query:ai_endpoint_admin",
     "//src/query:change_stream_service",
     "//src/query:mysql_protocol_util",

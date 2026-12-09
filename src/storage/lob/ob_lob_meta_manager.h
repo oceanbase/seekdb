@@ -37,20 +37,12 @@ public:
     persistent_lob_adapter_{}
   {}
   ~ObLobMetaManager() {}
-  // write one lob meta row
-  int write(ObLobAccessParam& param, ObLobMetaInfo& in_row);
-  int batch_insert(ObLobAccessParam& param, blocksstable::ObDatumRowIterator &iter);
-  int batch_delete(ObLobAccessParam& param, blocksstable::ObDatumRowIterator &iter);
   // append
   int append(ObLobAccessParam& param, ObLobMetaWriteIter& iter);
   // return ObLobMetaWriteResult
   // specified range rebuild
   // specified range LobMeta scan
   int scan(ObLobAccessParam& param, ObLobMetaScanIter &iter);
-  // specified range erase
-  int erase(ObLobAccessParam& param, ObLobMetaInfo& in_row);
-  // specified range update
-  int update(ObLobAccessParam& param, ObLobMetaInfo& old_row, ObLobMetaInfo& new_row);
   // fetch lob id
   int fetch_lob_id(ObLobAccessParam& param, uint64_t &lob_id);
 

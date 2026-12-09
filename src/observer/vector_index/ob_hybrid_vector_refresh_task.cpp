@@ -18,11 +18,12 @@
 #include "rust/config.h"
 #include "ob_hybrid_vector_refresh_task.h"
 #include "share/rc/ob_server_runtime.h"
+#include "data_plane/transaction/ob_tx_control.h"
 #include "observer/vector_index/ob_plugin_vector_index_service.h"
 #include "observer/vector_index/ob_plugin_vector_index_utils.h"
 #include "storage/ls/ob_ls.h"
+#include "storage/lob/ob_lob_manager.h"
 #include "storage/ob_table_dml_param.h"
-#include "storage/tx/ob_trans_service.h"
 #include "sql/das/ob_das_dml_vec_iter.h"
 #include "sql/engine/expr/ob_expr_ai/ob_ai_func_utils.h"
 
@@ -115,41 +116,8 @@ int ObVecEmbeddingAsyncTaskExecutor::load_task(uint64_t &task_trace_base_num)
   return ret;
 }
 
-/*
-ObHybridVectorRefreshTask::do_work()
-├── prepare_for_task()
-│   ├── get_adapter_inst_guard()
-│   └── has_doing_vector_index_task()
-├── prepare_for_embedding()
-│   ├── get_index_id_column_ids()
-│   ├── get_embedded_table_column_ids()
-│   ├── ObPluginVectorIndexUtils::read_local_tablet()
-│   ├── init_endpoint()
-│   │   ├── get_ai_service_guard()
-│   │   └── get_ai_endpoint_by_ai_model_name()
-│   └── ObEmbeddingTask::init()
-└── after_embedding()
-    ├── check_embedding_finish()
-    │   └── ObEmbeddingTask::is_completed()
-    ├── prepare_index_id_data()                                 // generate data for deleting table 4
-    ├── ObInsertLobColumnHelper::start_trans()
-    ├── txs->get_read_snapshot()
-    ├── do_refresh_only()
-    │   ├── init_dml_param()
-    │   │   ├── table_param.convert()
-    │   │   ├── schema_guard.get_schema_version()
-    │   │   └── oas->get_write_store_ctx_guard()
-    │   ├── oas->insert_rows()                                   // insert data into table 4
-    │   └── oas->delete_rows()                                   // delete table 3 data
-    ├── delete_embedded_table()                                  // delete table 6 data
-    │   ├── ObPluginVectorIndexUtils::read_local_tablet()
-    │   ├── ObPluginVectorIndexUtils::add_key_ranges()
-    │   ├── ObPluginVectorIndexUtils::iter_table_rescan()
-    │   └── oas->delete_rows()
-    ├── ObEmbeddingTask::get_async_result()
-    ├── oas->insert_rows()                                        // insert data into table 6
-    └── ObInsertLobColumnHelper::end_trans()
-*/
+// Prepare the embedding batch from a committed view. Apply index, delta,
+// and embedded row changes together in the batch's Rust write transaction.
 
 int ObHybridVectorRefreshTask::do_work()
 {
@@ -369,50 +337,8 @@ int ObHybridVectorRefreshTask::get_embedded_table_column_ids(ObPluginVectorIndex
   task_ctx->part_key_num_ = part_key_column_ids.count();
   if (OB_FAIL(ret)) {
   } else if (OB_FAIL(task_ctx->embedded_table_column_ids_.push_back(vector_column_id))) {
-  } else if (OB_FAIL(task_ctx->embedded_table_update_ids_.push_back(vector_column_id))) {
   }
 
-  return ret;
-}
-
-int ObHybridVectorRefreshTask::init_dml_param(uint64_t table_id, 
-    ObDMLBaseParam &dml_param, 
-    share::schema::ObTableDMLParam &table_param, 
-    ObIArray<uint64_t> &dml_column_ids,
-    transaction::ObTxDesc *tx_desc,
-    oceanbase::transaction::ObTxReadSnapshot &snapshot,
-    storage::ObStoreCtxGuard &store_ctx_guard)
-{
-  int ret = OB_SUCCESS;
-  ObSchemaGetterGuard schema_guard;
-  const ObTableSchema *table_schema = NULL;
-  ObAccessService *oas = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
-  const uint64_t timeout_us = ObTimeUtility::current_time() + ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
-  ObHybridVectorRefreshTaskCtx *task_ctx = static_cast<ObHybridVectorRefreshTaskCtx *>(get_task_ctx());
-
-  if (OB_ISNULL(task_ctx) || OB_ISNULL(oas) || OB_ISNULL(tx_desc)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(schema_guard))) {
-  } else if (OB_FAIL(schema_guard.get_table_schema( table_id, table_schema))) {
-  } else if (OB_ISNULL(table_schema)) {
-    ret = OB_TABLE_NOT_EXIST;
-  } else if (OB_FAIL(table_param.convert(table_schema, table_schema->get_schema_version(), dml_column_ids))) {
-  } else if (OB_FAIL(schema_guard.get_schema_version(dml_param.runtime_schema_version_))) {
-  } else {
-    dml_param.sql_mode_ = SMO_DEFAULT;
-    dml_param.write_flag_.reset();
-    dml_param.write_flag_.set_is_insert_up();
-    dml_param.table_param_ = &table_param;
-    // dml_param.encrypt_meta_ = &dml_param.encrypt_meta_legacy_;
-    dml_param.timeout_ = timeout_us;
-    dml_param.snapshot_.assign(snapshot);
-    dml_param.branch_id_ = 0;
-    dml_param.store_ctx_guard_ = &store_ctx_guard;
-    dml_param.schema_version_ = table_schema->get_schema_version();
-    dml_param.dml_allocator_ = &allocator_;
-    if (OB_FAIL(oas->get_write_store_ctx_guard(timeout_us, *tx_desc, snapshot, 0, dml_param.write_flag_, store_ctx_guard))) {
-    }
-  }
   return ret;
 }
 
@@ -450,6 +376,7 @@ int ObHybridVectorRefreshTask::prepare_for_embedding(ObPluginVectorIndexAdaptor 
   int64_t loop_cnt = 0;
   int64_t http_timeout_us = 0;
   int64_t http_max_retries = 0;
+  transaction::ObTxReadSnapshot snapshot;
 
   http_timeout_us = config::model_request_timeout();
   http_max_retries = config::model_max_retries();
@@ -468,7 +395,9 @@ int ObHybridVectorRefreshTask::prepare_for_embedding(ObPluginVectorIndexAdaptor 
     } else if (OB_ISNULL(table_param = static_cast<schema::ObTableParam *>(task_ctx->allocator_.alloc(sizeof(schema::ObTableParam))))) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (FALSE_IT(table_param = new(table_param)schema::ObTableParam(task_ctx->allocator_))) {
-    } else if (FALSE_IT(ctx_->task_status_.target_scn_.convert_from_ts(ObTimeUtility::current_time()))) {
+    } else if (OB_FAIL(data_plane::open_local_read(
+        nullptr, ObTimeUtility::current_time() + ObInsertLobColumnHelper::LOB_TX_TIMEOUT, snapshot))) {
+    } else if (FALSE_IT(ctx_->task_status_.target_scn_ = snapshot.version())) {
     } else if (OB_FAIL(ObPluginVectorIndexUtils::read_local_tablet(&adaptor,
         ctx_->task_status_.target_scn_,
         INDEX_TYPE_VEC_DELTA_BUFFER_LOCAL,
@@ -478,8 +407,7 @@ int ObHybridVectorRefreshTask::prepare_for_embedding(ObPluginVectorIndexAdaptor 
         *table_param,
         scan_iter,
         &task_ctx->scan_column_ids_,
-        true,
-        true))) {
+        true, true, nullptr, &snapshot))) {
     } else if (FALSE_IT(tsc_iter = static_cast<ObTableScanIterator *>(scan_iter))) {
     } else if (OB_ISNULL(tsc_iter)) {
       ret = OB_ERR_UNEXPECTED;
@@ -617,46 +545,46 @@ int ObHybridVectorRefreshTask::check_embedding_finish(bool &finish)
   return ret;
 }
 
+static int write_hybrid_vector_rows(
+    data_plane::ILocalStatementWriter &tx, data_plane::LocalWriteMode mode,
+    const uint64_t table_id, const ObTabletID &tablet_id, const ObIArray<uint64_t> &column_ids,
+    const transaction::ObTxReadSnapshot &snapshot, blocksstable::ObDatumRowIterator &rows,
+    const ObIArray<uint64_t> *updated_column_ids = nullptr)
+{
+  int ret = OB_SUCCESS;
+  ObSchemaGetterGuard guard;
+  const ObTableSchema *schema = nullptr;
+  if (OB_FAIL(ObMultiVersionSchemaService::get_instance().get_runtime_schema_guard(guard))) {
+  } else if (OB_FAIL(guard.get_table_schema(table_id, schema))) {
+  } else if (OB_ISNULL(schema)) {
+    ret = OB_TABLE_NOT_EXIST;
+  } else {
+    ret = write_vector_tablet_rows(tx, mode, tablet_id, *schema, column_ids, snapshot,
+        ObTimeUtility::current_time() + ObInsertLobColumnHelper::LOB_TX_TIMEOUT, rows, updated_column_ids);
+  }
+  return ret;
+}
+
 int ObHybridVectorRefreshTask::do_refresh_only(
-    ObPluginVectorIndexAdaptor &adaptor, 
-    transaction::ObTxDesc *tx_desc, 
-    oceanbase::transaction::ObTxReadSnapshot &snapshot, 
-    storage::ObStoreCtxGuard &store_ctx_guard, 
+    ObPluginVectorIndexAdaptor &adaptor,
+    data_plane::ILocalStatementWriter &tx,
+    const transaction::ObTxReadSnapshot &snapshot,
     storage::ObValueRowIterator &index_id_iter,
     storage::ObValueRowIterator &delta_delete_iter)
 {
   int ret = OB_SUCCESS;
-  ObHybridVectorRefreshTaskCtx *task_ctx = static_cast<ObHybridVectorRefreshTaskCtx *>(get_task_ctx());
-  if (OB_ISNULL(task_ctx) || OB_ISNULL(tx_desc)) {
-    ret = OB_ERR_UNEXPECTED;
-  } else {
-    // insert into 4 table.
-    int64_t affected_rows = 0;
-    ObDMLBaseParam dml_param;
-    share::schema::ObTableDMLParam table_dml_param(allocator_);
-    share::schema::ObTableDMLParam index_id_dml_param(allocator_);
-    ObAccessService *oas = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
-    ObSEArray<uint64_t, 4> delta_delete_column_id;
-
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(oas)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(init_dml_param(adaptor.get_vbitmap_table_id(), dml_param, table_dml_param, task_ctx->index_id_column_ids_, tx_desc, snapshot, store_ctx_guard))) {
-    } else if (OB_FAIL(oas->insert_rows(adaptor.get_vbitmap_tablet_id(), *tx_desc, dml_param, task_ctx->index_id_column_ids_, &index_id_iter, affected_rows))) {
-    }
-    store_ctx_guard.reset();
-  
-    // delete from 3 table.
-    affected_rows = 0;
-    if (OB_FAIL(ret)) {
-    } else if (OB_FAIL(delta_delete_column_id.assign(task_ctx->scan_column_ids_))) {
-    } else if (OB_FAIL(delta_delete_column_id.remove(ORA_ROWSCN_COL_ID))) {
-    } else if (OB_FAIL(init_dml_param(adaptor.get_inc_table_id(), dml_param, index_id_dml_param, delta_delete_column_id, tx_desc, snapshot, store_ctx_guard))) {
-    } else if (OB_FAIL(oas->delete_rows(adaptor.get_inc_tablet_id(), *tx_desc, dml_param, delta_delete_column_id, &delta_delete_iter, affected_rows))) {
-    }
-    store_ctx_guard.reset();
-    delta_delete_iter.reset();
-  }
+  auto *task_ctx = static_cast<ObHybridVectorRefreshTaskCtx *>(get_task_ctx());
+  ObSEArray<uint64_t, 4> delta_delete_column_ids;
+  CK (OB_NOT_NULL(task_ctx));
+  OZ (write_hybrid_vector_rows(tx, data_plane::LocalWriteMode::INSERT,
+      adaptor.get_vbitmap_table_id(), adaptor.get_vbitmap_tablet_id(),
+      task_ctx->index_id_column_ids_, snapshot, index_id_iter));
+  OZ (delta_delete_column_ids.assign(task_ctx->scan_column_ids_));
+  OZ (delta_delete_column_ids.remove(ORA_ROWSCN_COL_ID));
+  OZ (write_hybrid_vector_rows(tx, data_plane::LocalWriteMode::DELETE,
+      adaptor.get_inc_table_id(), adaptor.get_inc_tablet_id(),
+      delta_delete_column_ids, snapshot, delta_delete_iter));
+  delta_delete_iter.reset();
   index_id_iter.reset();
   return ret;
 }
@@ -724,18 +652,19 @@ int ObHybridVectorRefreshTask::prepare_index_id_data(storage::ObValueRowIterator
   return ret;
 }
 
-int ObHybridVectorRefreshTask::delete_embedded_table(ObPluginVectorIndexAdaptor &adaptor, transaction::ObTxDesc *tx_desc, oceanbase::transaction::ObTxReadSnapshot &snapshot, storage::ObStoreCtxGuard &store_ctx_guard)
+int ObHybridVectorRefreshTask::delete_embedded_table(
+    ObPluginVectorIndexAdaptor &adaptor, data_plane::ILocalStatementWriter &tx,
+    const transaction::ObTxReadSnapshot &snapshot)
 {
   int ret = OB_SUCCESS;
   int64_t loop_cnt = 0;
   ObAccessService *tsc_service = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
   ObHybridVectorRefreshTaskCtx *task_ctx = static_cast<ObHybridVectorRefreshTaskCtx *>(get_task_ctx());
-  if (OB_ISNULL(task_ctx) || OB_ISNULL(tx_desc)) {
+  if (OB_ISNULL(task_ctx)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (task_ctx->delete_vids_.empty()) {
   } else {
     storage::ObValueRowIterator delete_iter;
-    ObAccessService *oas = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
     ObSEArray<uint64_t, 4> dml_column_ids;
     HEAP_VARS_2((storage::ObTableScanParam, table_scan_param), (schema::ObTableParam, table_param, allocator_)) {
       common::ObNewRowIterator *scan_iter = nullptr;
@@ -750,7 +679,7 @@ int ObHybridVectorRefreshTask::delete_embedded_table(ObPluginVectorIndexAdaptor 
           table_param,
           scan_iter,
           &dml_column_ids,
-          true))) {
+          true, false, nullptr, &snapshot))) {
       } else if (OB_FAIL(delete_iter.init())) {
       }
       bool scan_finish = false;
@@ -786,16 +715,11 @@ int ObHybridVectorRefreshTask::delete_embedded_table(ObPluginVectorIndexAdaptor 
       }
     } // end heap var.
 
-    int64_t affected_rows = 0;
-    ObDMLBaseParam dml_param;
-    share::schema::ObTableDMLParam table_dml_param(allocator_);
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(oas)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(init_dml_param(adaptor.get_embedded_table_id(), dml_param, table_dml_param, dml_column_ids, tx_desc, snapshot, store_ctx_guard))) {
-    } else if (OB_FAIL(oas->delete_rows(adaptor.get_embedded_tablet_id(), *tx_desc, dml_param, dml_column_ids, &delete_iter, affected_rows))) {
+    if (OB_SUCC(ret)) {
+      ret = write_hybrid_vector_rows(tx, data_plane::LocalWriteMode::DELETE,
+          adaptor.get_embedded_table_id(), adaptor.get_embedded_tablet_id(),
+          dml_column_ids, snapshot, delete_iter);
     }
-    store_ctx_guard.reset();
     delete_iter.reset();
   }
   return ret;
@@ -810,31 +734,41 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
   float *vector_buf = nullptr;
   ObHybridVectorRefreshTaskCtx *task_ctx = static_cast<ObHybridVectorRefreshTaskCtx *>(get_task_ctx());
   ObVecIndexATaskUpdIterator embedded_iter;
+  std::unique_ptr<data_plane::ILocalTransaction> local_tx;
+  data_plane::ILocalWritableTransaction *writable = nullptr;
+  data_plane::ILocalStatementWriter *writer = nullptr;
   storage::ObValueRowIterator index_id_iter;
   storage::ObValueRowIterator delta_delete_iter;
   embedded_iter.init();
   ObStorageDatumUtils util;
-  bool trans_start = false;
-  transaction::ObTxDesc *tx_desc = nullptr;
   oceanbase::transaction::ObTxReadSnapshot snapshot;
-  storage::ObStoreCtxGuard store_ctx_guard;
   ObAccessService *oas = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
   ObAccessService *tsc_service = ::oceanbase::share::server_service<::oceanbase::storage::ObAccessService>();
-  oceanbase::transaction::ObTransService *txs = ::oceanbase::share::server_service<::oceanbase::transaction::ObTransService>();
-  uint64_t timeout_us = ObTimeUtility::current_time() + ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
+  const int64_t timeout_us = ObTimeUtility::current_time() + ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
   if (OB_ISNULL(task_ctx)) {
     ret = OB_ERR_UNEXPECTED;
   } else if (OB_FAIL(check_embedding_finish(embedding_finish))) {
   } else if (!embedding_finish) {
   } else if (OB_FAIL(prepare_index_id_data(index_id_iter, delta_delete_iter))) {
-  } else if (OB_ISNULL(txs)) {
-    ret =  OB_ERR_UNEXPECTED;
-  } else if (OB_FAIL(ObInsertLobColumnHelper::start_trans(false/*is_for_read*/, timeout_us, tx_desc))) {
-  } else if (FALSE_IT(trans_start = true)) {
-  } else if (OB_FAIL(txs->get_read_snapshot(*tx_desc, transaction::ObTxIsolationLevel::RC, timeout_us, snapshot))) {
-  } else if (OB_FAIL(do_refresh_only(adaptor, tx_desc, snapshot, store_ctx_guard, index_id_iter, delta_delete_iter))) {
-  } else if (OB_FAIL(delete_embedded_table(adaptor, tx_desc, snapshot, store_ctx_guard))) {
-  } else if (OB_ISNULL(task_ctx->embedding_task_)) {                               // skip next if no need to embedding.
+  } else {
+    transaction::ObTxParam param;
+    param.access_mode_ = transaction::ObTxAccessMode::RW;
+    param.isolation_ = transaction::ObTxIsolationLevel::RC;
+    param.timeout_us_ = ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
+    if (OB_FAIL(data_plane::begin_local_transaction(param, false, timeout_us, 0, local_tx))) {
+    } else if (!local_tx) {
+      ret = OB_NOT_MASTER;
+    } else if (OB_ISNULL(writable = local_tx->writable())) {
+      ret = OB_ERR_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION;
+    } else if (OB_FAIL(writable->begin_write_statement(snapshot, writer))) {
+    }
+  }
+
+  if (OB_FAIL(ret) || !embedding_finish) {
+  } else if (OB_FAIL(do_refresh_only(
+      adaptor, *writer, snapshot, index_id_iter, delta_delete_iter))) {
+  } else if (OB_FAIL(delete_embedded_table(adaptor, *writer, snapshot))) {
+  } else if (OB_ISNULL(task_ctx->embedding_task_)) {
   } else if (OB_FAIL(task_ctx->embedding_task_->get_async_result(output_vector))) {
   } else if (output_vector.count() != task_ctx->embedding_vids_.count()) {
     ret = OB_ERR_UNEXPECTED;
@@ -844,6 +778,7 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
   } else {
     HEAP_VARS_3((blocksstable::ObDatumRow, new_row), (storage::ObTableScanParam, vid_rowkey_scan_param), (schema::ObTableParam, vid_rowkey_table_param, allocator_)) {
       ObArenaAllocator scan_allocator("VecEmbedding", OB_MALLOC_NORMAL_BLOCK_SIZE);
+      ObArenaAllocator lob_allocator("VecEmbedLob");
       common::ObNewRowIterator *vid_rowkey_iter = nullptr;
       ObTableScanIterator *table_scan_iter = nullptr;
       blocksstable::ObDatumRow *datum_row = nullptr;
@@ -856,7 +791,8 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
               scan_allocator,
               vid_rowkey_scan_param,
               vid_rowkey_table_param,
-              vid_rowkey_iter))) {
+              vid_rowkey_iter, nullptr, false, false, nullptr,
+              &task_ctx->table_scan_param_->snapshot_))) {
       }
       // col order of 6th table is rowkey vid vector or pk(vid) part_key vector
       const int64_t embedded_rowkey_count = task_ctx->embedded_table_column_ids_.count() - task_ctx->part_key_num_ - 1;
@@ -914,6 +850,9 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
             ObTableScanIterator *embedded_table_scan_iter = nullptr;
             ObArenaAllocator embedde_scan_allocator("VecEmbedding", OB_MALLOC_NORMAL_BLOCK_SIZE);
             ObRowkey rowkey(obj_ptr, embedded_rowkey_count);
+            ObString vector(dim * sizeof(float), reinterpret_cast<char *>(vector_buf));
+            ObString inline_lob;
+            lob_allocator.reuse();
             if (OB_FAIL(ObPluginVectorIndexUtils::read_local_tablet(&adaptor,
                 snapshot.version(),
                 INDEX_TYPE_HYBRID_INDEX_EMBEDDED_LOCAL,
@@ -923,7 +862,7 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
                 embedded_table_param,
                 embedded_scan_iter,
                 &dml_column_ids,
-                true))) {
+                true, false, nullptr, &snapshot))) {
             } else if (OB_FAIL(ObPluginVectorIndexUtils::add_key_ranges(adaptor.get_embedded_table_id(), rowkey, embedded_scan_param))) {
             } else if (OB_FAIL(ObPluginVectorIndexUtils::iter_table_rescan(embedded_scan_param, embedded_scan_iter))) {
             } else if (OB_ISNULL(embedded_table_scan_iter = dynamic_cast<storage::ObTableScanIterator *>(embedded_scan_iter))) {
@@ -936,8 +875,12 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
             } else if (OB_ISNULL(datum_row) || !datum_row->is_valid()) {
               ret = OB_ERR_UNEXPECTED;
             } else if (OB_FAIL(new_row.deep_copy(*datum_row, allocator_))) {
-            } else if (FALSE_IT(new_row.storage_datums_[task_ctx->embedded_table_column_ids_.count() - 1].set_string(reinterpret_cast<char *>(vector_buf), dim * sizeof(float)))) {
-            } else if (OB_FAIL(embedded_iter.add_row(*datum_row, new_row))) {
+            } else if (OB_FAIL(ObLobManager::fill_lob_header(lob_allocator, vector, inline_lob))) {
+            } else {
+              auto &datum = new_row.storage_datums_[task_ctx->embedded_table_column_ids_.count() - 1];
+              datum.set_string(inline_lob);
+              datum.set_has_lob_header();
+              ret = embedded_iter.add_row(*datum_row, new_row);
             }
             new_row.reuse();
             int tmp_ret = OB_SUCCESS;
@@ -963,17 +906,18 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
       }
     }
 
-    // insert into 6 table.
-    int64_t affected_rows = 0;
-    ObDMLBaseParam dml_param;
-    share::schema::ObTableDMLParam table_dml_param(allocator_, true /* needs_update_col_map */);
-    if (OB_FAIL(ret)) {
-    } else if (OB_ISNULL(oas)) {
-      ret = OB_ERR_UNEXPECTED;
-    } else if (OB_FAIL(init_dml_param(adaptor.get_embedded_table_id(), dml_param, table_dml_param, task_ctx->embedded_table_column_ids_, tx_desc, snapshot, store_ctx_guard))) {
-    } else if (OB_FAIL(oas->update_rows(adaptor.get_embedded_tablet_id(), *tx_desc, dml_param, task_ctx->embedded_table_column_ids_, task_ctx->embedded_table_update_ids_, &embedded_iter, affected_rows))) {
+    if (OB_SUCC(ret)) {
+      ObSEArray<uint64_t, 1> updated;
+      const auto &ids = task_ctx->embedded_table_column_ids_;
+      if (ids.empty()) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_FAIL(updated.push_back(ids.at(ids.count() - 1)))) {
+      } else {
+        ret = write_hybrid_vector_rows(*writer, data_plane::LocalWriteMode::UPDATE,
+            adaptor.get_embedded_table_id(), adaptor.get_embedded_tablet_id(),
+            ids, snapshot, embedded_iter, &updated);
+      }
     }
-    store_ctx_guard.reset();
     task_ctx->embedding_task_->~ObEmbeddingTask();
     task_ctx->allocator_.free(task_ctx->embedding_task_);
     task_ctx->embedding_task_ = nullptr;
@@ -981,11 +925,14 @@ int ObHybridVectorRefreshTask::after_embedding(ObPluginVectorIndexAdaptor &adapt
   }
 
   embedded_iter.reset();
-  int tmp_ret = OB_SUCCESS;
-  timeout_us = ObTimeUtility::current_time() + ObInsertLobColumnHelper::LOB_TX_TIMEOUT;
-  if (OB_NOT_NULL(tx_desc) && trans_start && OB_SUCCESS != (tmp_ret = ObInsertLobColumnHelper::end_trans(tx_desc, ret != OB_SUCCESS, timeout_us))) {
-    ret = tmp_ret;
-    LOG_WARN("fail to end trans", K(ret), KPC(tx_desc));
+  if (local_tx != nullptr) {
+    if (OB_SUCC(ret)) {
+      ret = writable->finish_write_statement(false);
+    }
+    const int finish_ret = local_tx->finish(ret != OB_SUCCESS);
+    if (OB_SUCC(ret)) {
+      ret = finish_ret;
+    }
   }
   if (OB_FAIL(ret) || !embedding_finish) {
     // do nothing.

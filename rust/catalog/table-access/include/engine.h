@@ -25,7 +25,6 @@
 
 namespace oceanbase::transaction
 {
-class ObTxDesc;
 class ObTxReadSnapshot;
 }
 
@@ -40,6 +39,8 @@ class ObServerSchemaService;
 class ObTableSchema;
 }
 namespace oceanbase::common { template<typename T> class ObIArray; }
+
+namespace oceanbase::data_plane { class ILocalStatementWriter; class ILocalTransaction; }
 
 namespace oceanbase::table_access
 {
@@ -160,7 +161,6 @@ private:
   Lookup lookup_;
 };
 
-int32_t prepare_next_transaction_id(bool &ready) noexcept;
 enum class VectorIndexFamily : uint8_t;
 int32_t decode_vector_storage_mode(VectorIndexFamily family, rust::Slice<const uint8_t> parameters,
     bool &asynchronous) noexcept;
@@ -173,6 +173,7 @@ public:
   int32_t current_state(ChangeStreamCatalogState &state) const noexcept;
   void publish_error(int32_t status) noexcept;
   int32_t drain_idle(int64_t version) noexcept;
+  int32_t prepare_active(int64_t version) noexcept;
   void activate(int64_t version) noexcept;
   void publish_active(int64_t version) noexcept;
 
@@ -238,18 +239,18 @@ class EngineStatement
 {
 public:
   enum class Snapshot { Fixed, ReadCommitted };
-  EngineStatement(transaction::ObTxDesc &tx, transaction::ObTxReadSnapshot &snapshot,
-      int64_t deadline, bool &touched_storage, Snapshot scope = Snapshot::Fixed)
-      : tx_(tx), snapshot_(snapshot), deadline_(deadline), touched_storage_(touched_storage), scope_(scope) {}
-  transaction::ObTxDesc &descriptor() const noexcept { return tx_; }
+  EngineStatement(data_plane::ILocalTransaction &tx, data_plane::ILocalStatementWriter *writer,
+      transaction::ObTxReadSnapshot &snapshot, int64_t deadline, Snapshot scope = Snapshot::Fixed)
+      : tx_(tx), writer_(writer), snapshot_(snapshot), deadline_(deadline), scope_(scope) {}
+  data_plane::ILocalTransaction &descriptor() const noexcept { return tx_; }
+  data_plane::ILocalStatementWriter *writer() const noexcept { return writer_; }
   const transaction::ObTxReadSnapshot &snapshot() const noexcept { return snapshot_; }
   int64_t deadline_micros() const noexcept { return deadline_; }
-  void mark_storage_written() noexcept { touched_storage_ = true; }
-  int32_t create_savepoint(int64_t &savepoint) noexcept;
-  int32_t rollback_to_savepoint(int64_t savepoint) noexcept;
+  int32_t create_savepoint() noexcept;
+  int32_t finish_savepoint(bool rollback) noexcept;
   int32_t renew_snapshot_for_retry(bool &renewed) noexcept;
   int32_t erase_catalog_prefix(rust::Slice<const CatalogLayout> layouts, int64_t prefix) noexcept;
-  int32_t register_catalog_change() noexcept;
+  int32_t register_catalog_change(int64_t version) noexcept;
   int32_t insert_catalog_rows(const CatalogRowBatch &batch, rust::Slice<const WriteProjection> targets) noexcept;
   int32_t insert_catalog_fields(rust::Slice<const CatalogLayout> layouts,
       rust::Slice<const WriteField> fields) noexcept;
@@ -259,6 +260,7 @@ public:
       rust::Slice<const WriteField> after, rust::Slice<const ColumnName> changed) noexcept;
   int32_t lock_integer_keys(uint64_t table_id, int64_t schema_version, size_t width, rust::Slice<const int64_t> keys) noexcept;
   int32_t lock_runtime_ddl(int64_t timeout_us) noexcept;
+  int32_t lock_index_base(uint64_t table_id) noexcept;
   int32_t unlock_catalog_object(const ObjectLockOwner &owner, const ObjectLockKey &key) noexcept;
   std::unique_ptr<EngineCell> lock_unique_cell(rust::Str table, rust::Str column, int32_t &code) noexcept;
 
@@ -271,10 +273,10 @@ private:
   int32_t write_tuple(uint64_t table, int64_t version, rust::Slice<const WriteField> fields, TupleWrite operation) noexcept;
   enum class Lookup { Find, Lock, LockUnique };
   std::unique_ptr<EngineCell> open_cell(rust::Str table, int64_t row_id, rust::Str column, Lookup lookup, int32_t &code) noexcept;
-  transaction::ObTxDesc &tx_;
+  data_plane::ILocalTransaction &tx_;
+  data_plane::ILocalStatementWriter *writer_;
   transaction::ObTxReadSnapshot &snapshot_;
   int64_t deadline_;
-  bool &touched_storage_;
   Snapshot scope_;
 };
 

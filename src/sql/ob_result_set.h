@@ -356,6 +356,7 @@ private:
   bool compound_;
   bool has_global_variable_; // indicates that it contains a global variable, used in conjunction with stmt_type_ being T_VARIABLE_SET
   int errcode_;
+  bool owns_implicit_end_ = false;
   ObSQLSessionInfo &my_session_; // The session who owns this result set
   query::ObIPlanCacheAccessService &plan_cache_access_service_;
   int64_t begin_timestamp_;

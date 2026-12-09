@@ -158,7 +158,7 @@ protected:
 
   void reset_datum_ptr(ObDASScanOp *scan_op, int64_t &capacity);
   void clear_evaluated_flag();
-  int update_output_tablet_id(ObIDASTaskOp *output_das_task);
+  int update_output_tablet_id(ObIDASTaskOp *output_das_task, int64_t count = 1);
 private:
   int get_next_seq_row();
   int get_next_seq_rows(int64_t &count, int64_t capacity);

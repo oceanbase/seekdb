@@ -15,8 +15,10 @@
 //! Process-local persistent storage. KV owns durability and concurrency;
 //! records add typed fields, ordered keys and streaming selection, without SQL.
 mod bridge;
+mod checkpoint;
 mod records;
 pub mod retention;
+mod tablet_root;
 pub mod telemetry;
 
 pub use bridge::Store;

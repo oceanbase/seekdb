@@ -36,7 +36,7 @@
 #include "meta_programming/ob_meta_copy.h"
 #include "mds_table_base.h"
 #include "runtime_utility/mds_factory.h"
-#include "storage/tx/ob_tx_seq.h"
+#include "data_plane/transaction/ob_tx_seq.h"
 
 namespace oceanbase
 {

@@ -108,7 +108,6 @@ int TabletLoadTask::add_item_range(const TabletLoadRange &range, bool &is_enough
 }
 
 // ObMetaDiskAddr order: LOCAL < BLOCK < RAW_BLOCK
-// the LOCAL disk type is only for empty shell tablet
 bool TabletLoadItem::operator<(const TabletLoadItem &r) const
 {
   // Same-block offsets and local addresses need no ordering among themselves.
@@ -155,11 +154,8 @@ int TabletLoader::load(ObStartupAccelTaskHandler* startup_accel_handler)
     int64_t valid_size_in_block = 0;
     // <1> ObMetaDiskAddr order is LOCAL < BLOCK < RAW_BLOCK, so handle LOCAL type addrs firstly
     int64_t i = 0;
-    while (i < total_tablet_cnt_ && total_tablet_item_arr_[i].addr_.is_local()) {
-      i++;
-    }
-    if (i > 0) { // local addresses are expected to be few, so only use one task here
-      ret = add_range(0, i, false);
+    for (; OB_SUCC(ret) && i < total_tablet_cnt_ && total_tablet_item_arr_[i].addr_.is_local(); ++i) {
+      ret = add_range(i, i + 1, false);
     }
 
     // <2> handle block addr

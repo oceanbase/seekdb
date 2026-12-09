@@ -18,7 +18,6 @@
 #define OCEANBASE_ALLOCATOR_OB_SHARED_MEMORY_ALLOCATOR_MGR_H_
 
 #include "storage/allocator/ob_memstore_allocator.h"
-#include "storage/allocator/ob_tx_data_allocator.h"
 #include "storage/allocator/ob_mds_allocator.h"
 #include "storage/allocator/ob_vector_allocator.h"
 #include "storage/throttle/ob_share_resource_throttle_tool.h"
@@ -34,7 +33,6 @@ class ObSharedMemAllocMgr {
 public:
   ObSharedMemAllocMgr(): share_resource_throttle_tool_(),
         memstore_allocator_(),
-        tx_data_allocator_(),
         mds_allocator_(),
         vector_allocator_() {}
   ObSharedMemAllocMgr(ObSharedMemAllocMgr &rhs) = delete;
@@ -46,13 +44,11 @@ public:
   int init()
   {
     int ret = OB_SUCCESS;
-    if (OB_FAIL(tx_data_allocator_.init("TX_DATA_SLICE"))) {
-    } else if (OB_FAIL(memstore_allocator_.init())) {
+    if (OB_FAIL(memstore_allocator_.init())) {
     } else if (OB_FAIL(mds_allocator_.init())) {
-    } else if (OB_FAIL(tx_data_op_allocator_.init())) {
     } else if (OB_FAIL(vector_allocator_.init())) {
     } else if (OB_FAIL(share_resource_throttle_tool_.init(
-                   &memstore_allocator_, &tx_data_allocator_, &mds_allocator_))) {
+                   &memstore_allocator_, &mds_allocator_))) {
     } else {
       SHARE_LOG(INFO, "finish init runtime shared memory allocator mgr", KP(this));
     }
@@ -66,36 +62,15 @@ public:
   void update_throttle_config();
 
   ObMemstoreAllocator &memstore_allocator() { return memstore_allocator_; }
-  ObTxDataAllocator &tx_data_allocator() { return tx_data_allocator_; }
   ObMdsAllocator &mds_allocator() { return mds_allocator_; }
   TxShareThrottleTool &share_resource_throttle_tool() { return share_resource_throttle_tool_; }
-  ObTxDataOpAllocator &tx_data_op_allocator() { return tx_data_op_allocator_; }
   ObVectorAllocator &vector_allocator() { return vector_allocator_; }
-  common::MemoryUsageTracker &tx_data_memtable_tracker()
-  { return tx_data_memtable_tracker_; }
-  common::MemoryUsageTracker &tx_data_metadata_tracker()
-  { return tx_data_metadata_tracker_; }
-  int64_t tx_data_quota_used() const
-  {
-    return tx_data_allocator_.slice_backing()
-        + tx_data_op_allocator_.hold()
-        + tx_data_memtable_tracker_.used();
-  }
-  int64_t tx_data_managed_used() const
-  { return tx_data_quota_used() + tx_data_metadata_tracker_.used(); }
 
 private:
-
-private:
-  
   TxShareThrottleTool share_resource_throttle_tool_;
   ObMemstoreAllocator memstore_allocator_;
-  ObTxDataAllocator tx_data_allocator_;
   ObMdsAllocator mds_allocator_;
-  ObTxDataOpAllocator tx_data_op_allocator_;
   ObVectorAllocator vector_allocator_;
-  common::MemoryUsageTracker tx_data_memtable_tracker_;
-  common::MemoryUsageTracker tx_data_metadata_tracker_;
 };
 
 class TxShareMemThrottleUtil

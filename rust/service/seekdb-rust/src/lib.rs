@@ -47,5 +47,7 @@ pub use uuid_generator;
 pub use vector_engine;
 pub use vector_kernels;
 pub use tmp_file;
+pub use transaction;
+pub use tablet_storage;
 pub use wal;
 pub use xml_parser;

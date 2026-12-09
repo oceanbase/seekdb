@@ -20,7 +20,6 @@
 
 #include "ob_sql_session_mgr.h"
 #include "rust/native_sql.h"
-#include "data_plane/transaction/ob_tx_desc_access.h"
 #include "query/session/ob_deadlock_session.h"
 #include "sql/engine/dml/ob_trigger_handler.h"
 
@@ -201,11 +200,6 @@ int ObSQLSessionMgr::kill_query(ObSQLSessionInfo &session,
     const ObSQLSessionState status)
 {
   int ret = OB_SUCCESS;
-  int tmp_ret = OB_SUCCESS;
-  // If start_stmt/end_stmt gets stuck, at this point, we need to wake up the sql thread first, then set the flag, otherwise kill session will not work
-  if (OB_SUCCESS != (tmp_ret = ObSqlTransControl::kill_query_session(session, status))) {
-  }
-
   if (ObSQLSessionState::QUERY_KILLED == status) {
     ret = session.kill_query();
   } else if (ObSQLSessionState::QUERY_DEADLOCKED == status) {
@@ -234,10 +228,6 @@ int ObSQLSessionMgr::kill_session(ObSQLSessionInfo &session)
 {
   int ret = OB_SUCCESS;
   int tmp_ret = OB_SUCCESS;
-  // If start_stmt/end_stmt gets stuck, at this point, we need to wake up the sql thread first, then set the flag, otherwise kill session will not work
-  if (OB_SUCCESS != (tmp_ret = ObSqlTransControl::kill_query_session(
-        session, ObSQLSessionState::SESSION_KILLED))) {
-  }
   session.set_session_state(SESSION_KILLED);
   // NOTE: The order of the following two guards cannot be changed, otherwise there is a chance of forming a deadlock
   ObSQLSessionInfo::LockGuard query_lock_guard(session.get_query_lock());
@@ -303,8 +293,6 @@ bool ObSQLSessionMgr::CheckSessionFunctor::operator()(sql::ObSQLSessionMgr::Key 
   } else if (false == sess_info->is_valid()) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    int callback_retcode = OB_SUCCESS;
-    transaction::ObITxCallback *commit_cb = NULL;
     // NOTE: The order of the following two guards cannot be changed, otherwise there is a chance of forming a deadlock
     if (OB_FAIL(sess_info->try_lock_query())) {
       if (OB_UNLIKELY(OB_EAGAIN != ret)) {
@@ -330,11 +318,7 @@ bool ObSQLSessionMgr::CheckSessionFunctor::operator()(sql::ObSQLSessionMgr::Key 
           sess_info->get_cached_schema_guard_info().try_revert_schema_guard();
           // Refresh cached runtime configuration periodically.
           sess_info->refresh_runtime_config();
-          // send client commit result if txn commit timeout
-          if (OB_FAIL(sess_info->is_trx_commit_timeout(commit_cb, callback_retcode))) {
-          } else if (commit_cb) {
-            LOG_INFO("transaction commit reach timeout", K(callback_retcode), K(key.sessid_));
-          } else if (OB_FAIL(sess_info->is_trx_idle_timeout(is_timeout))) {
+          if (OB_FAIL(sess_info->is_trx_idle_timeout(is_timeout))) {
           } else if (true == is_timeout) {
             LOG_INFO("transaction is idle timeout, start to rollback", K(key.sessid_));
             int tmp_ret;
@@ -345,10 +329,6 @@ bool ObSQLSessionMgr::CheckSessionFunctor::operator()(sql::ObSQLSessionMgr::Key 
         (void)sess_info->unlock_thread_data();
       }
       (void)sess_info->unlock_query();
-      // NOTE: must execute callback after release query_lock
-      if (commit_cb) {
-        commit_cb->callback(callback_retcode);
-      }
     }
   }
   //detect sql hung
@@ -454,16 +434,8 @@ int ObSQLSessionMgr::get_deadlock_facts(
   if (OB_ISNULL(session_info)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    const transaction::ObTxDesc *tx = session_info->get_tx_desc();
     facts.current_query_ = session_info->get_current_query_string();
-    if (OB_FAIL(session_info->get_query_timeout(facts.query_timeout_us_))) {
-    } else if (nullptr != tx) {
-      facts.has_transaction_ = true;
-      facts.transaction_id_ = data_plane::tx_desc_id(tx).get_id();
-      facts.transaction_scheduler_ = data_plane::tx_desc_scheduler(tx);
-      facts.transaction_start_ts_ =
-          data_plane::tx_desc_active_timestamp(tx);
-    }
+    ret = session_info->get_query_timeout(facts.query_timeout_us_);
   }
   return ret;
 }
@@ -479,16 +451,12 @@ int ObSQLSessionMgr::get_lock_wait_facts(
   if (OB_ISNULL(session_info)) {
     ret = OB_INVALID_ARGUMENT;
   } else {
-    const transaction::ObTxDesc *tx = session_info->get_tx_desc();
     facts.is_terminated_ = session_info->is_terminate(facts.terminate_error_);
     facts.has_explicit_transaction_ =
         session_info->has_explicit_start_trans();
     facts.server_session_id_ = session_info->get_server_sid();
-    if (OB_FAIL(session_info->get_autocommit(facts.autocommit_))) {
-    } else if (nullptr != tx) {
-      facts.has_transaction_ = true;
-      facts.transaction_id_ = data_plane::tx_desc_id(tx).get_id();
-    }
+    facts.session_create_ts_ = session_info->get_sess_create_time();
+    ret = session_info->get_autocommit(facts.autocommit_);
   }
   return ret;
 }
@@ -587,6 +555,30 @@ int ObDeadlockSessionGuard::mark_statement_victim()
   return is_valid()
       ? service_->mark_statement_victim(session_)
       : common::OB_NOT_INIT;
+}
+
+int is_session_alive(ObIDeadlockSessionService &service,
+                     uint32_t session_id,
+                     bool &is_alive,
+                     uint64_t &session_create_ts)
+{
+  int ret = common::OB_SUCCESS;
+  ObDeadlockSessionGuard guard(service);
+  ObLockWaitSessionFacts facts;
+  is_alive = true;
+  session_create_ts = 0;
+  if (OB_FAIL(guard.acquire(session_id))) {
+    if (common::OB_ENTRY_NOT_EXIST == ret) {
+      is_alive = false;
+      ret = common::OB_SUCCESS;
+    } else {
+    }
+  } else if (OB_FAIL(guard.get_lock_wait_facts(facts))) {
+  } else {
+    is_alive = !facts.is_terminated_;
+    session_create_ts = facts.session_create_ts_;
+  }
+  return ret;
 }
 
 } // namespace query
