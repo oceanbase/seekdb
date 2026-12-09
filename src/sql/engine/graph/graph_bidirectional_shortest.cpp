@@ -60,17 +60,17 @@ GraphBidirectionalShortest::SearchSide::SearchSide(
       expand_(allocator, access, GRAPH_SHORTEST_EDGE_PAGE_SIZE, memory_limit),
       visited_(allocator),
       identity_allocator_(allocator),
-      frontier_a_(ModulePageAllocator(allocator, "GraphBidirFtr")),
-      frontier_b_(ModulePageAllocator(allocator, "GraphBidirFtr")),
-      visited_depths_(ModulePageAllocator(allocator, "GraphBidirDpt")),
+      frontier_a_(ModulePageAllocator(allocator)),
+      frontier_b_(ModulePageAllocator(allocator)),
+      visited_depths_(ModulePageAllocator(allocator)),
       input_batch_(OB_MALLOC_NORMAL_BLOCK_SIZE,
-                   ModulePageAllocator(allocator, "GraphBidirIn")),
+                   ModulePageAllocator(allocator)),
       lookup_request_(OB_MALLOC_NORMAL_BLOCK_SIZE,
-                      ModulePageAllocator(allocator, "GraphBidirLkp")),
+                      ModulePageAllocator(allocator)),
       lookup_existing_(OB_MALLOC_NORMAL_BLOCK_SIZE,
-                       ModulePageAllocator(allocator, "GraphBidirLkp")),
+                       ModulePageAllocator(allocator)),
       probe_sources_(OB_MALLOC_NORMAL_BLOCK_SIZE,
-                     ModulePageAllocator(allocator, "GraphBidirPrb"))
+                     ModulePageAllocator(allocator))
 {
   // Distance-only bidirectional search never exposes an edge witness.
   expand_.set_edge_projection(false, false);

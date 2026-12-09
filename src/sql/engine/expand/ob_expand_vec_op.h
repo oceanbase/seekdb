@@ -80,8 +80,7 @@ public:
     ObOperator(exec_ctx, spec, input), dup_status_(DupStatus::Init), expr_iter_idx_(-1),
     child_input_size_(0), child_input_skip_(nullptr),
     child_all_rows_active_(false), datum_holder_(nullptr),
-    allocator_(
-               OB_MALLOC_NORMAL_BLOCK_SIZE, &get_workarea_backing_allocator())
+    allocator_(get_workarea_backing_allocator(), OB_MALLOC_NORMAL_BLOCK_SIZE)
   {}
   virtual ~ObExpandVecOp() {}
   virtual int inner_open() override;

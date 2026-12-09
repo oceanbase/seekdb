@@ -881,7 +881,6 @@ int ObExecContext::set_partition_ranges(const Ob2DArray<ObPxTabletRange> &part_r
              OB_ISNULL(part_ranges_ = OB_NEWx(Ob2DArray<ObPxTabletRange>, &allocator_))) {
     ret = OB_ALLOCATE_MEMORY_FAILED;
   } else {
-    part_ranges_->set_label("PxTabletRangArr");
     int64_t pos = 0;
     ObPxTabletRange tmp_range;
     for (int64_t i = 0; OB_SUCC(ret) && i < part_ranges.count(); ++i) {

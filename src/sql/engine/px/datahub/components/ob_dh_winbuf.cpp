@@ -27,7 +27,7 @@ using namespace oceanbase::common;
 
 ObWinbufWholeMsg::ObWinbufWholeMsg()
   : ready_state_(0), is_empty_(true),
-    datum_store_("PXDhWinbuf", &get_workarea_backing_allocator())
+    datum_store_(&get_workarea_backing_allocator())
 {}
 
 int ObWinbufPieceMsgListener::on_message(

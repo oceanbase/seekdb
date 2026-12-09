@@ -31,7 +31,7 @@ GraphPathStateStore::GraphPathStateStore(ObIAllocator &allocator,
                                          int64_t memory_limit)
     : identity_allocator_(allocator),
       memory_limit_(memory_limit),
-      states_(ModulePageAllocator(allocator, "GraphPathState"))
+      states_(ModulePageAllocator(allocator))
 {
 }
 

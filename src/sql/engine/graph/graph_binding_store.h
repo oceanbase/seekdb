@@ -38,7 +38,6 @@ public:
 
   int init(int64_t memory_limit);
   void *alloc(int64_t size) override;
-  void *alloc(int64_t size, const lib::ObMemAttr &attr) override;
   void free(void *ptr) override;
   int64_t total() const override;
   int64_t used() const override { return total(); }
@@ -97,7 +96,7 @@ private:
   int64_t memory_limit_{0};
   common::ObArray<ObChunkDatumStore::StoredRow *> rows_{
       OB_MALLOC_NORMAL_BLOCK_SIZE,
-      common::ModulePageAllocator(memory_allocator_, "GraphBinding")};
+      common::ModulePageAllocator(memory_allocator_)};
   int64_t peak_memory_bytes_{0};
 
   DISALLOW_COPY_AND_ASSIGN(GraphBindingStore);

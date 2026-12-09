@@ -62,10 +62,10 @@ GraphAdjacencyCache::GraphAdjacencyCache(ObIAllocator &allocator, int64_t memory
     : cache_allocator_(allocator, std::min(GRAPH_ADJACENCY_CACHE_MAX_BYTES,
                                            memory_limit / GRAPH_CACHE_BUDGET_DIVISOR)),
       identities_(cache_allocator_), index_(cache_allocator_),
-      entries_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(cache_allocator_, "GraphAdjCache")),
-      cached_edges_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(cache_allocator_, "GraphAdjCache")),
-      contexts_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(cache_allocator_, "GraphAdjCache")),
-      context_buckets_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(cache_allocator_, "GraphAdjCache"))
+      entries_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(cache_allocator_)),
+      cached_edges_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(cache_allocator_)),
+      contexts_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(cache_allocator_)),
+      context_buckets_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(cache_allocator_))
 {}
 
 void GraphAdjacencyCache::reset_cache()

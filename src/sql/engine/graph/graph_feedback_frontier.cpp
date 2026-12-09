@@ -36,11 +36,11 @@ GraphFeedbackFrontier::GraphFeedbackFrontier(ObIAllocator &allocator,
       input_batch_size_(input_batch_size),
       memory_limit_(memory_limit),
       frontier_buffer_a_(OB_MALLOC_NORMAL_BLOCK_SIZE,
-                         ModulePageAllocator(allocator, "GraphFrontier")),
+                         ModulePageAllocator(allocator)),
       frontier_buffer_b_(OB_MALLOC_NORMAL_BLOCK_SIZE,
-                         ModulePageAllocator(allocator, "GraphFrontier")),
+                         ModulePageAllocator(allocator)),
       path_buffer_(OB_MALLOC_NORMAL_BLOCK_SIZE,
-                   ModulePageAllocator(allocator, "GraphPathResult"))
+                   ModulePageAllocator(allocator))
 {
 }
 

@@ -151,7 +151,6 @@ int ObExprAIEmbed::eval_ai_embed_batch(const ObExpr &expr,
   ObBitVector &eval_flags = expr.get_evaluated_flags(ctx);
   ObEvalCtx::TempAllocGuard tmp_alloc_g(ctx);
   MultimodeAlloctor temp_allocator(tmp_alloc_g.get_allocator());
-  lib::ObMallocHookAttrGuard malloc_guard(lib::ObMemAttr(N_AI_EMBED));
   bool *processed = nullptr;
   query::ObIAiEndpointResolver *endpoint_resolver =
       ::oceanbase::share::server_service<::oceanbase::query::ObIAiEndpointResolver>();

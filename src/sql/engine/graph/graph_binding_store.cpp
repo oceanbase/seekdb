@@ -62,13 +62,6 @@ void *GraphWorkAreaAllocator::alloc(int64_t size)
   return ptr;
 }
 
-void *GraphWorkAreaAllocator::alloc(int64_t size, const lib::ObMemAttr &attr)
-{
-  // All graph allocations retain the shared work-area attribution.
-  UNUSED(attr);
-  return alloc(size);
-}
-
 void GraphWorkAreaAllocator::free(void *ptr)
 {
   if (ptr != nullptr) {

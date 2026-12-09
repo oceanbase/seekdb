@@ -185,7 +185,7 @@ int GraphVertexLookup::get_vertex_router(
     ObSQLSessionInfo *session = exec_ctx_.get_my_session();
     ObArray<uint64_t> key_columns(
         OB_MALLOC_NORMAL_BLOCK_SIZE,
-        ModulePageAllocator(work_area_allocator_, "GraphVtxRoute"));
+        ModulePageAllocator(work_area_allocator_));
     if (OB_ISNULL(buf)) {
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else if (OB_ISNULL(sql_ctx) || OB_ISNULL(sql_ctx->schema_guard_)
@@ -390,20 +390,19 @@ int GraphVertexLookup::lookup_vertices(
   GraphIdentityIndex existing_index(das_ref.get_das_alloc());
   ObArray<int64_t> requested_positions(
       OB_MALLOC_NORMAL_BLOCK_SIZE,
-      ModulePageAllocator(das_ref.get_das_alloc(), "GraphVtxLookup"));
+      ModulePageAllocator(das_ref.get_das_alloc()));
   ObArray<uint64_t> key_columns(
       OB_MALLOC_NORMAL_BLOCK_SIZE,
-      ModulePageAllocator(das_ref.get_das_alloc(), "GraphVtxRoute"));
+      ModulePageAllocator(das_ref.get_das_alloc()));
   ObArray<ObTabletID> routed_tablet_ids(
       OB_MALLOC_NORMAL_BLOCK_SIZE,
-      ModulePageAllocator(das_ref.get_das_alloc(), "GraphVtxRoute"));
+      ModulePageAllocator(das_ref.get_das_alloc()));
   ObArray<ObObjectID> routed_partition_ids(
       OB_MALLOC_NORMAL_BLOCK_SIZE,
-      ModulePageAllocator(das_ref.get_das_alloc(), "GraphVtxRoute"));
+      ModulePageAllocator(das_ref.get_das_alloc()));
   const bool use_identity_index = !has_tolerance_compared_key(requested);
   bool has_task = false;
   TableAccessPlan *router = nullptr;
-  das_ref.set_mem_attr(ObMemAttr("GraphVtxLookup"));
   if (OB_FAIL(graph_das_detail::init_scan_rtdef(exec_ctx_, eval_ctx_, *binding.scan_desc_, *binding.scan_ctdef_,
                               binding.access_meta_, false,
                               das_ref.get_das_alloc(), scan_rtdef))) {

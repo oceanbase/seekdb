@@ -76,7 +76,7 @@ public:
                            common::ObIAllocator &allocator)
       : eval_ctx_(eval_ctx), allocator_(allocator),
         rows_(OB_MALLOC_NORMAL_BLOCK_SIZE,
-              common::ModulePageAllocator(allocator, "GraphOutBatch"))
+              common::ModulePageAllocator(allocator))
   {}
   ~GraphFeedbackOutputBatch() = default;
 

@@ -40,9 +40,9 @@ GraphFrontierInputBatcher::GraphFrontierInputBatcher(
     ObIAllocator &allocator, const GraphPathStateStore &states, GraphExpand &expand,
     int64_t batch_size)
     : states_(states), expand_(expand), source_index_(allocator),
-      source_groups_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphFrontier")),
-      next_source_positions_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphFrontier")),
-      input_batch_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator, "GraphFrontier")),
+      source_groups_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
+      next_source_positions_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
+      input_batch_(OB_MALLOC_NORMAL_BLOCK_SIZE, ModulePageAllocator(allocator)),
       batch_size_(batch_size)
 {}
 

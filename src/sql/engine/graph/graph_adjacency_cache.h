@@ -31,10 +31,8 @@ class GraphCacheAllocator final : public common::ObIAllocator
 {
 public:
   GraphCacheAllocator(common::ObIAllocator &parent, int64_t limit)
-      : allocator_(lib::ObMemAttr("GraphAdjCache", common::ObCtxIds::WORK_AREA),
-                   &parent), limit_(limit) {}
+      : allocator_(&parent), limit_(limit) {}
   void *alloc(int64_t size) override;
-  void *alloc(int64_t size, const lib::ObMemAttr &) override { return alloc(size); }
   void free(void *ptr) override;
   int64_t total() const override;
   int64_t used() const override { return total(); }

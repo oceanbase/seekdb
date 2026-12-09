@@ -35,8 +35,7 @@ OB_SERIALIZE_MEMBER((ObMergeSetSpec, ObSetSpec));
 
 ObMergeSetOp::ObMergeSetOp(ObExecContext &exec_ctx, const ObOpSpec &spec, ObOpInput *input)
   : ObOperator(exec_ctx, spec, input),
-    alloc_(
-           OB_MALLOC_NORMAL_BLOCK_SIZE, &get_workarea_backing_allocator()),
+    alloc_(get_workarea_backing_allocator(), OB_MALLOC_NORMAL_BLOCK_SIZE),
     last_row_(alloc_),
     cmp_(),
     need_skip_init_row_(false),
