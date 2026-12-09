@@ -409,7 +409,7 @@ fn make_plan<'a, T, I, E>(
         let (database, table, original_table) = origin(item.source_relation()).cloned().unwrap_or_default();
         Ok(SelectColumn {
             descriptor: *descriptor, database, table, original_table,
-            name: item.display_name.into_owned(), original_name: item.source_name.into_owned(),
+            name: item.display_name.into_owned(), original_name: item.original_name.map_or_else(Vec::new, |name| name.into_owned()),
         })
     }).collect::<Result<_, StatementError<E>>>()?;
     Ok(CompiledQuery { plan, layout, parameter_types, columns, timeout_hint_us: None })

@@ -236,6 +236,7 @@ pub enum BitwiseOperator {
 pub struct OutputColumn<'sql> {
     pub expression: BoundExpr,
     pub source_name: Cow<'sql, [u8]>,
+    pub original_name: Option<Cow<'sql, [u8]>>,
     pub display_name: Cow<'sql, [u8]>,
     pub from_star: bool,
     pub explicit_alias: bool,

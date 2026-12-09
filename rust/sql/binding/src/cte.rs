@@ -430,6 +430,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
                 ty: Some(column.ty),
             },
             source_name: output.source_name.clone(),
+            original_name: None,
             display_name: output.display_name.clone(),
             from_star: false,
             explicit_alias: output.explicit_alias,

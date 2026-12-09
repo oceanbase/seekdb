@@ -117,6 +117,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 projection.push(OutputColumn {
                     expression: BoundExpr::OutputColumn { index: crate::OutputOrdinal(index), ty },
                     source_name: column.source_name.clone(),
+                    original_name: None,
                     display_name: column.display_name.clone(),
                     from_star: false,
                     explicit_alias: column.explicit_alias,

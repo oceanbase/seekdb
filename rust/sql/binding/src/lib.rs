@@ -620,6 +620,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 projection.push(OutputColumn {
                     expression: BoundExpr::SignedInteger { value: 1, length: 1, precision: 1 },
                     source_name: Cow::Borrowed(b"1"),
+                    original_name: None,
                     display_name: Cow::Borrowed(b"1"),
                     from_star: false,
                     explicit_alias: false,
@@ -746,6 +747,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         projection.push(OutputColumn {
             expression,
             source_name: Cow::Borrowed(names.expression),
+            original_name: column_name.map(Cow::Borrowed),
             display_name: Cow::Borrowed(if names.has_alias {
                 names.explicit_alias
             } else {
@@ -837,6 +839,7 @@ fn star_column(name: &[u8], value: BoundColumnRef) -> OutputColumn<'static> {
     OutputColumn {
         expression: BoundExpr::Column(value),
         source_name: Cow::Owned(name.to_vec()),
+        original_name: Some(Cow::Owned(name.to_vec())),
         display_name: Cow::Owned(name.to_vec()),
         from_star: true,
         explicit_alias: false,
