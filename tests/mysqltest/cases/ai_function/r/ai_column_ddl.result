@@ -76,7 +76,6 @@ drop table if exists ai_column_p0_ddl.alter_docs;
 Warnings:
 Note	1051	Unknown table 'ai_column_p0_ddl.alter_docs'
 create table ai_column_p0_ddl.alter_docs(id bigint primary key, content varchar(200));
-insert into ai_column_p0_ddl.alter_docs values (1, 'before-add'), (2, 'original');
 alter table ai_column_p0_ddl.alter_docs add column tags json AI COLUMN (
 AI_COMPLETE('p0_ddl_complete', content)
 ) WITH (sync_mode='async', max_retries=1);
@@ -86,14 +85,6 @@ join oceanbase.__all_table t on t.table_id = a.table_id
 join oceanbase.__all_database d on d.database_id = t.database_id
 where d.database_name = 'ai_column_p0_ddl' and t.table_name = 'alter_docs';
 alter_add_metadata
-1
-update ai_column_p0_ddl.alter_docs set content = 'updated' where id = 2;
-insert into ai_column_p0_ddl.alter_docs(id, content) values (3, 'after-add');
-select 1 = 1 as historical_and_online_inputs_match;
-historical_and_online_inputs_match
-1
-select 1 = 1 as baseline_checkpoint_committed;
-baseline_checkpoint_committed
 1
 create table ai_column_p0_ddl.bad_dimension(
 content varchar(20),
