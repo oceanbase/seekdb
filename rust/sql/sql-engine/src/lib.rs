@@ -17,7 +17,9 @@
 mod catalog;
 mod ddl;
 mod select;
+mod settings;
 mod statement;
+pub use settings::{CompileSettings, SqlMode, SqlModeError};
 mod text;
 mod write;
 mod transaction;

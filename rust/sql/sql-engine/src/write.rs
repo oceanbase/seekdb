@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use binding::{QueryContext, StatementContext};
+use binding::StatementContext;
 use catalog_metadata::Table;
 use executor::StatementWriter;
 use physical_plan::write::WriteOperation;
@@ -41,11 +41,11 @@ pub fn prepare_write<T, E>(
     statement: WriteSource<'_>, parameters: bool,
     resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> Result<WriteTable<T>, StatementError<E>>,
 ) -> Result<CompiledWrite<T>, StatementError<E>> {
-    let WriteSource { node, source } = statement;
+    let WriteSource { node, source, settings } = statement;
     let target = binding::write_target(node).ok_or(StatementError::Unsupported)?;
     let table = resolve((&target.source).into(), &target.kind)?;
     let context = StatementContext {
-        query: QueryContext::for_session(&table.database, false),
+        query: settings.binding(&table.database, false),
         safe_updates: false,
     };
     let snapshot = Snapshot::<_, E>::new(std::iter::once((

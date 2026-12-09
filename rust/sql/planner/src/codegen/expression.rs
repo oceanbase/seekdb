@@ -26,7 +26,7 @@ use bound_statement::{
     ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison, ComparisonType, ConcatSyntax, BoundExpr, BoundExprType, LiteralForm, LogicalOperator,
     BoundPredicate, RelationId, BoundColumnRef,
 };
-use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
+use sql_types::column::{ScalarType, BINARY_COLLATION};
 use sql_types::expression::{NumericFunction, StringEditFunction, StringLengthKind};
 
 #[derive(Debug)]
@@ -85,16 +85,12 @@ impl<'a> Lowering<'a> {
                 if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
             {
                 let bytes: Arc<[u8]> = Arc::from(literal.bytes.as_ref());
-                let value = match literal.ty.collation {
-                    BINARY_COLLATION => Value::Binary(bytes),
-                    UTF8MB4_GENERAL_CI if literal.form == LiteralForm::Text => Value::Text(
-                        bytes,
-                        TextType::utf8mb4(
-                            TextCollation::Utf8mb4GeneralCi,
-                            CollationCoercibility::Coercible,
-                        ),
-                    ),
-                    _ => return Err(LoweringError::Unsupported),
+                let value = if literal.ty.collation == BINARY_COLLATION {
+                    Value::Binary(bytes)
+                } else {
+                    let collation = TextCollation::from_catalog_id(literal.ty.collation)
+                        .ok_or(LoweringError::Unsupported)?;
+                    Value::Text(bytes, TextType::utf8mb4(collation, CollationCoercibility::Coercible))
                 };
                 PhysicalExprKind::Constant(value)
             }

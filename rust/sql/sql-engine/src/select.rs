@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use binding::QueryContext;
 use catalog_metadata::{name_matches, Table};
 use executor::{ReadControl, StatementReader};
 pub use executor::QueryBatches;
@@ -150,7 +149,7 @@ pub fn prepare_select<C: ReadCatalog>(
     database: &[u8], query: QuerySource<'_>, parameters: bool,
     catalog: impl FnOnce() -> Result<C, C::Error>,
 ) -> Result<CompiledQuery<C::Table, C::Index>, StatementError<C::Error>> {
-    let QuerySource { node, source: sql } = query;
+    let QuerySource { node, source: sql, settings } = query;
     let query = node.as_query().ok_or(StatementError::Unsupported)?;
     let parallel = native_read_parallel(query).ok_or(StatementError::Unsupported)?;
     let mut catalog = catalog().map_err(StatementError::Catalog)?;
@@ -181,7 +180,7 @@ pub fn prepare_select<C: ReadCatalog>(
         _ => return Err(StatementError::Unsupported),
     }
 
-    let context = QueryContext::for_session(database, parallel);
+    let context = settings.binding(database, parallel);
     let snapshot = Snapshot::<_, C::Error>::new(inputs.iter().map(|input| {
         let table = &input.table;
         (table.database.as_slice(), table.name.as_slice(), &table.columns)

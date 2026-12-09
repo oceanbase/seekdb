@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, SqlMode, VariableScope};
+use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, VariableScope};
 
-use crate::{ddl, DdlStatement, StatementError};
+use crate::{ddl, CompileSettings, DdlStatement, StatementError};
 
 /// The wall-clock timestamp captured when SQL execution enters the session.
 #[derive(Clone, Copy)]
@@ -60,17 +60,20 @@ enum ParsedSyntax {
 /// Keep the parsed tree private while a session chooses and applies SQL work.
 pub struct ParsedStatement<'sql> {
     syntax: ParsedSyntax,
+    settings: CompileSettings,
     source: &'sql [u8],
 }
 
 pub struct QuerySource<'sql> {
     pub(crate) node: &'sql Node,
     pub(crate) source: &'sql [u8],
+    pub(crate) settings: CompileSettings,
 }
 
 pub struct WriteSource<'sql> {
     pub(crate) node: &'sql Node,
     pub(crate) source: &'sql [u8],
+    pub(crate) settings: CompileSettings,
 }
 
 pub enum Statement<'sql> {
@@ -81,13 +84,13 @@ pub enum Statement<'sql> {
     Write(WriteSource<'sql>),
 }
 
-pub fn parse_statement(sql: &[u8], bounds: StackBounds) -> Result<ParsedStatement<'_>, SyntaxError> {
+pub fn parse_statement(sql: &[u8], bounds: StackBounds, settings: CompileSettings) -> Result<ParsedStatement<'_>, SyntaxError> {
     let source = sql[..parser::normalized_sql_length(sql)].trim_ascii();
     let syntax = match transaction_command(source) {
         Some(transaction) => ParsedSyntax::Transaction(transaction),
-        None => ParsedSyntax::Sql(parse(source, bounds)?),
+        None => ParsedSyntax::Sql(parse(source, bounds, settings.sql_mode.parser_mode())?),
     };
-    Ok(ParsedStatement { syntax, source })
+    Ok(ParsedStatement { syntax, source, settings })
 }
 
 fn transaction_command(source: &[u8]) -> Option<TransactionCommand> {
@@ -122,19 +125,19 @@ impl ParsedStatement<'_> {
         let explained = node.explained_select();
         if node.kind() == NodeKind::Select || explained.is_some() {
             return Ok(Statement::Select {
-                query: QuerySource { node: explained.unwrap_or(node), source: self.source },
+                query: QuerySource { node: explained.unwrap_or(node), source: self.source, settings: self.settings },
                 explain: explained.is_some(),
             });
         }
         if let Some(command) = ddl::prepare_ddl(node)? {
             return Ok(Statement::Ddl { command, source: self.source });
         }
-        Ok(Statement::Write(WriteSource { node, source: self.source }))
+        Ok(Statement::Write(WriteSource { node, source: self.source, settings: self.settings }))
     }
 }
 
-fn parse(source: &[u8], bounds: StackBounds) -> Result<Parsed, SyntaxError> {
-    parser::parse(source, SqlMode::default(), ParseMode::Sql, parser::StackBounds {
+fn parse(source: &[u8], bounds: StackBounds, mode: parser::SqlMode) -> Result<Parsed, SyntaxError> {
+    parser::parse(source, mode, ParseMode::Sql, parser::StackBounds {
         low: bounds.low,
         high: bounds.high,
     }).map_err(|_| SyntaxError)

@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use sql_engine::{SessionValue, VariableAssignment, VariableProjection, VariableValue};
+use sql_engine::{CompileSettings, SqlMode, SessionValue, VariableAssignment, VariableProjection, VariableValue};
 use table_access::{catalog::committed_schema_version, read_transaction, CatalogTable, Error, ReadStatement};
 
 use catalog_metadata::revision::{Revision, StoredValue};
@@ -29,6 +29,7 @@ pub const MYSQL_COMPATIBILITY_VERSION: &[u8] = b"5.7.25";
 pub(crate) struct SessionVariables {
     pub(crate) autocommit: bool,
     query_timeout_us: i64,
+    compile: CompileSettings,
 }
 
 /// The immutable defaults shared by the MySQL greeting and new sessions.
@@ -101,6 +102,7 @@ impl Default for SessionVariables {
         Self {
             autocommit: true,
             query_timeout_us: 10_000_000,
+            compile: CompileSettings::default(),
         }
     }
 }
@@ -180,11 +182,46 @@ pub(crate) enum VariableError {
 }
 
 impl SessionVariables {
+    pub(crate) fn compile_settings(self) -> CompileSettings {
+        self.compile
+    }
+
+    pub(crate) fn set_names(&mut self, charset: &[u8], collation: Option<&[u8]>) -> Result<(), VariableError> {
+        if !charset.eq_ignore_ascii_case(b"utf8mb4") {
+            return Err(VariableError::Unsupported);
+        }
+        self.compile.connection_collation = match collation {
+            Some(name) => sql_types::TextCollation::from_sql_name(name).ok_or(VariableError::Invalid)?,
+            None => sql_types::TextCollation::Utf8mb4GeneralCi,
+        };
+        Ok(())
+    }
+
     pub(crate) fn timeout(self, transport_limit_us: u64) -> Duration {
         Duration::from_micros((self.query_timeout_us as u64).min(transport_limit_us))
     }
 
     pub(crate) fn change(self, assignment: VariableAssignment<'_>, defaults: SessionDefaults) -> Result<Self, VariableError> {
+        if assignment.name.eq_ignore_ascii_case(b"sql_mode") {
+            let mode = match assignment.value {
+                VariableValue::Default => Ok(defaults.variables().compile.sql_mode),
+                VariableValue::Text(text) => SqlMode::parse(text),
+                VariableValue::Integer(bits) => SqlMode::from_bits(bits),
+                VariableValue::Invalid => return Err(VariableError::Invalid),
+            }.map_err(|_| VariableError::Invalid)?;
+            let mut next = self;
+            next.compile.sql_mode = mode;
+            return Ok(next);
+        }
+        if assignment.name.eq_ignore_ascii_case(b"collation_connection") {
+            let mut next = self;
+            next.compile.connection_collation = match assignment.value {
+                VariableValue::Default => defaults.variables().compile.connection_collation,
+                VariableValue::Text(name) => sql_types::TextCollation::from_sql_name(name).ok_or(VariableError::Invalid)?,
+                _ => return Err(VariableError::Invalid),
+            };
+            return Ok(next);
+        }
         let variable = Variable::named(assignment.name)?;
         let value = variable.parse_value(assignment.value, defaults)?;
         let mut next = self;
@@ -206,6 +243,10 @@ impl SessionVariables {
         for projection in projections {
             let (bytes, kind, size) = match projection.value.ok_or(VariableError::Unsupported)? {
                 SessionValue::MysqlPort => integer_result(i64::from(mysql_port())),
+                SessionValue::Variable(name) if name.eq_ignore_ascii_case(b"sql_mode") =>
+                    text_result(self.compile.sql_mode.sql_names().into_bytes()),
+                SessionValue::Variable(name) if name.eq_ignore_ascii_case(b"collation_connection") =>
+                    text_result(self.compile.connection_collation.sql_name().as_bytes().to_vec()),
                 SessionValue::Variable(name) => integer_result(Variable::named(name)?.read(self)),
                 SessionValue::Version => text_result(MYSQL_COMPATIBILITY_VERSION.to_vec()),
                 SessionValue::VersionComment => text_result(version_comment()?),

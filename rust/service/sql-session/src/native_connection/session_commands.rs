@@ -61,14 +61,7 @@ impl NativeConnection {
     ) -> Reply {
         match command {
             SessionCommand::SetNames { charset, collation } => {
-                // Admission pins the native connection's UTF-8 profile.
-                if charset.eq_ignore_ascii_case(b"utf8mb4")
-                    && collation.is_none_or(|name| name.eq_ignore_ascii_case(b"utf8mb4_general_ci"))
-                {
-                    reply(Code::Ok)
-                } else {
-                    reply(Code::Unsupported)
-                }
+                self.variables.set_names(charset, collation).map_or_else(variable_error, |()| reply(Code::Ok))
             }
             SessionCommand::SetVariable(Some(assignment)) => {
                 let next = match self.variables.change(assignment, self.defaults) {

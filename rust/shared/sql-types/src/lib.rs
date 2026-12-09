@@ -335,6 +335,14 @@ pub enum TextCollation {
 }
 
 impl TextCollation {
+    pub const fn sql_name(self) -> &'static str {
+        match self {
+            Self::Utf8mb4Bin => "utf8mb4_bin",
+            Self::Utf8mb4GeneralCi => "utf8mb4_general_ci",
+            Self::Utf8mb4UnicodeCi => "utf8mb4_unicode_ci",
+        }
+    }
+
     pub const fn catalog_id(self) -> u16 {
         match self {
             Self::Utf8mb4GeneralCi => column::UTF8MB4_GENERAL_CI,

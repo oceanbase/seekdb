@@ -208,7 +208,7 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     let source = b"SELECT id + 1 AS n FROM sample WHERE id = 7";
     let statement = parse_statement(source, StackBounds {
         low: 0, high: usize::MAX,
-    }).unwrap_or_else(|_| panic!("failed to parse SELECT"));
+    }, crate::CompileSettings::default()).unwrap_or_else(|_| panic!("failed to parse SELECT"));
     let Statement::Select { query, explain: false } = statement.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
@@ -230,7 +230,7 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
     let source = b"SELECT -32768, -32767-1, 8+1 FROM sample WHERE id=1";
     let statement = parse_statement(source, StackBounds {
         low: 0, high: usize::MAX,
-    }).unwrap_or_else(|_| panic!("failed to parse SELECT"));
+    }, crate::CompileSettings::default()).unwrap_or_else(|_| panic!("failed to parse SELECT"));
     let Statement::Select { query, explain: false } = statement.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("failed to classify SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
@@ -248,7 +248,7 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
 #[test]
 fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     let compile = |source: Vec<u8>| {
-        let statement = parse_statement(&source, StackBounds { low: 0, high: usize::MAX })
+        let statement = parse_statement(&source, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
             .unwrap_or_else(|_| panic!("failed to parse prepared SELECT"));
         assert_eq!(statement.parameter_count().unwrap(), 2);
         let Statement::Select { query, explain: false } = statement.classify::<StorageError>()
@@ -300,9 +300,40 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
 }
 
 #[test]
+fn compile_settings_capture_lexical_semantics_and_literal_collation() {
+    use crate::{CompileSettings, SqlMode};
+    use sql_types::TextCollation;
+
+    let compile = |sql: &[u8], settings| {
+        let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, settings)
+            .unwrap_or_else(|_| panic!("expected SQL"));
+        let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+            .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+        prepare_select(b"test", query, true, || Ok(LocalCatalog))
+            .unwrap_or_else(|_| panic!("expected executable SQL"))
+    };
+    let run = |plan: &crate::CompiledQuery<(), ()>| {
+        let mut result = None;
+        plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+            result = batches.next_batch(NonZeroUsize::MIN)?;
+            Ok(())
+        }).unwrap();
+        result.unwrap()
+    };
+    let mut settings = CompileSettings::default();
+    let source = br"SELECT LENGTH('a\nb'), 'a'='A'";
+    let first = compile(source, settings);
+    settings.sql_mode = SqlMode::parse(b"NO_BACKSLASH_ESCAPES").unwrap();
+    settings.connection_collation = TextCollation::Utf8mb4Bin;
+    let second = compile(source, settings);
+    assert_eq!(run(&second), [vec![Value::Signed(4), Value::Signed(0)]]);
+    assert_eq!(run(&first), [vec![Value::Signed(3), Value::Signed(1)]]);
+}
+
+#[test]
 fn membership_uses_three_valued_logic_for_lists() {
-    let sql = b"SELECT 2 IN (1,2,NULL), 3 IN (1,2,NULL), 2 NOT IN (1,2,NULL),         3 NOT IN (1,2), NULL NOT IN (1,2), 'a' IN ('b','A')";
-    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX })
+    let sql = b"SELECT 2 IN (1,2,NULL), 3 IN (1,2,NULL), 2 NOT IN (1,2,NULL), 3 NOT IN (1,2), NULL NOT IN (1,2), 'a' IN ('b','A')";
+    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected membership expressions"));
     let Statement::Select { query, .. } = parsed.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
@@ -395,7 +426,7 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
 #[test]
 fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     let compile = |sql: &[u8]| {
-        let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX })
+        let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
             .unwrap_or_else(|_| panic!("expected a query"));
         let Statement::Select { query, .. } = parsed.classify::<StorageError>()
             .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
@@ -432,7 +463,7 @@ fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
 fn native_abs_and_round_execute_exact_values() {
     let statement = parse_statement(
         b"SELECT ABS(-42), ABS(-12.30), ROUND(-15, -1), ROUND(-1.25, 1), ROUND(ROUND(1.499, 2), 0)",
-        StackBounds { low: 0, high: usize::MAX },
+        StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default(),
     ).unwrap_or_else(|_| panic!("expected numeric projections"));
     let Statement::Select { query, .. } = statement.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
@@ -459,7 +490,7 @@ fn native_string_functions_use_bound_character_or_binary_output() {
     let sql = "SELECT SUBSTRING('é🙂Z', 2, 1), CONCAT('é', 123, -0.20), \
         CONCAT(X'61', '好'), SUBSTRING(X'E5A5BD', 2, 1), CONCAT('a', NULL), \
         CONCAT('é' COLLATE utf8mb4_bin, '好')";
-    let statement = parse_statement(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX })
+    let statement = parse_statement(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected string projections"));
     let Statement::Select { query, .. } = statement.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
@@ -488,7 +519,7 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
     let sql = "SELECT LENGTH('好'), CHAR_LENGTH('好'), LENGTH(X'E5A5BD'), \
         CHARACTER_LENGTH(X'E5A5BD'), OCTET_LENGTH(''), LENGTH(-123), \
         CHAR_LENGTH(-12.30), LENGTH(0.00), LENGTH(NULL), CHAR_LENGTH(NULL)";
-    let statement = parse_statement(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX })
+    let statement = parse_statement(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected length projections"));
     let Statement::Select { query, .. } = statement.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("expected SELECT")) else {
@@ -517,7 +548,7 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
 fn result_layout_uses_bound_predicate_types_and_nullability() {
     let statement = parse_statement(
         b"SELECT id = 1, id <=> NULL, id IS NULL, id = NULL FROM sample WHERE id = 1",
-        StackBounds { low: 0, high: usize::MAX },
+        StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default(),
     ).unwrap_or_else(|_| panic!("expected SELECT"));
     let Statement::Select { query, .. } = statement.classify::<StorageError>()
         .unwrap_or_else(|_| panic!("expected SELECT")) else {

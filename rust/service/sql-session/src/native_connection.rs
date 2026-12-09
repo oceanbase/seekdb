@@ -170,7 +170,7 @@ impl NativeConnection {
         self.statement_insert_id = 0;
         let statement_time = StatementTime::capture();
         let timeout = self.variables.timeout(timeout_us);
-        match sql_engine::parse_statement(sql, bounds) {
+        match sql_engine::parse_statement(sql, bounds, self.variables.compile_settings()) {
             Ok(parsed) => self.execute_sql(parsed, statement_time, timeout, ddl_timeout_us, out, sink, mysql_port),
             Err(_) => {
                 self.warnings.clear();
@@ -262,7 +262,7 @@ impl NativeConnection {
         parameter_types: &mut Vec<Option<sql_types::SqlType>>,
         describe: impl FnOnce(&[sql_engine::SelectColumn]) -> bool,
     ) -> Reply {
-        let Ok(parsed) = sql_engine::parse_statement(sql, bounds) else {
+        let Ok(parsed) = sql_engine::parse_statement(sql, bounds, self.variables.compile_settings()) else {
             return reply(Code::Syntax);
         };
         let parameters = match parsed.parameter_count() {
