@@ -517,36 +517,41 @@ impl BinaryOp {
         }
     }
 
-    pub fn apply(self, left: &Value, right: &Value) -> Result<Value, Error> {
-        use BinaryOp::*;
-
+    fn compare(self, left: ValueRef<'_>, right: ValueRef<'_>) -> Result<Value, Error> {
+        let operator = match self {
+            Self::Compare(operator) | Self::CompareText(operator, _) | Self::CompareFixedDouble(operator, _) => operator,
+            _ => return Err(Error::TypeMismatch),
+        };
         if left.is_null() || right.is_null() {
-            return Ok(if matches!(
-                self,
-                Compare(Comparison::NullSafeEq) | CompareText(Comparison::NullSafeEq, _)
-                    | CompareFixedDouble(Comparison::NullSafeEq, _)
-            ) {
+            return Ok(if operator == Comparison::NullSafeEq {
                 Truth::from(left.is_null() && right.is_null()).into()
             } else {
                 Value::Null
             });
         }
+        let order = match self {
+            Self::CompareText(_, collation) => compare_with_collation(left, right, Some(collation))?,
+            Self::CompareFixedDouble(_, scale) => compare_fixed_double(left, right, scale)?,
+            _ => left.compare(right)?,
+        };
+        Ok(Truth::from(operator.test(order)).into())
+    }
 
-        let predicate = match self {
-            Floating(operation, zero) => return operation.apply(left, right, zero),
+    pub fn apply(self, left: &Value, right: &Value) -> Result<Value, Error> {
+        use BinaryOp::*;
+
+        match self {
+            Compare(_) | CompareText(..) | CompareFixedDouble(..) => self.compare(left.as_ref(), right.as_ref()),
+            _ if left.is_null() || right.is_null() => Ok(Value::Null),
+            Floating(operation, zero) => operation.apply(left, right, zero),
             BitDivision(zero) => {
-                return Unsigned(IntegerOperation::Div, zero).apply(left, right).map_err(|error| {
+                Unsigned(IntegerOperation::Div, zero).apply(left, right).map_err(|error| {
                     match error {
                         Error::MixedIntegerOverflow { .. } => Error::BitDivisionOutOfRange,
                         error => error,
                     }
-                });
+                })
             }
-            Compare(op) => op.test(left.as_ref().compare(right.as_ref())?),
-            CompareText(op, collation) => {
-                op.test(compare_with_collation(left.as_ref(), right.as_ref(), Some(collation))?)
-            }
-            CompareFixedDouble(op, scale) => op.test(compare_fixed_double(left.as_ref(), right.as_ref(), scale)?),
             Bitwise(op) => {
                 let left = left.as_ref().integer_bits()?;
                 let right = right.as_ref().integer_bits()?;
@@ -558,7 +563,7 @@ impl BinaryOp {
                     BitwiseOp::RightShift if right < 64 => left >> right,
                     BitwiseOp::LeftShift | BitwiseOp::RightShift => 0,
                 };
-                return Ok(Value::Unsigned(bits));
+                Ok(Value::Unsigned(bits))
             }
             Decimal(operation, ty) => {
                 let left = decimal_operand(left)?;
@@ -573,11 +578,11 @@ impl BinaryOp {
                     DecimalOp::Div(_) => left.div(&right, ty),
                     DecimalOp::DivTruncate(_) => left.div_truncate(&right, ty),
                 };
-                return match result {
+                match result {
                     Ok(value) => Ok(Value::Decimal(Arc::new(value))),
                     Err(DecimalError::DivisionByZero) => Err(Error::DivisionByZero),
                     Err(error) => Err(Error::Decimal(error)),
-                };
+                }
             }
             SubSigned if matches!(left, Value::Unsigned(_)) || matches!(right, Value::Unsigned(_)) => {
                 let as_integer = |value: &Value| match value {
@@ -586,9 +591,9 @@ impl BinaryOp {
                     _ => Err(Error::TypeMismatch),
                 };
                 let (left, right) = (as_integer(left)?, as_integer(right)?);
-                return i64::try_from(left - right)
+                i64::try_from(left - right)
                     .map(Value::Signed)
-                    .map_err(|_| Error::SignedSubtractOverflow { left, right });
+                    .map_err(|_| Error::SignedSubtractOverflow { left, right })
             }
             AddSigned | SubSigned | MulSigned | DivSigned(_) | ModSigned(_) => {
                 if let (ModSigned(policy), Value::Signed(left), Value::Unsigned(right)) = (self, left, right) {
@@ -612,10 +617,10 @@ impl BinaryOp {
                     ModSigned(_) => IntegerOperation::Mod,
                     _ => unreachable!(),
                 };
-                return operation
+                operation
                     .checked_signed(*left, *right)
                     .map(Value::Signed)
-                    .ok_or(Error::Overflow { operation, left: *left, right: *right });
+                    .ok_or(Error::Overflow { operation, left: *left, right: *right })
             }
             Unsigned(operation, policy) => {
                 let mixed = match (left, right) {
@@ -643,13 +648,12 @@ impl BinaryOp {
                 if *right == 0 && matches!(operation, IntegerOperation::Div | IntegerOperation::Mod) {
                     return policy.result();
                 }
-                return operation
+                operation
                     .checked_unsigned(*left, *right)
                     .map(Value::Unsigned)
-                    .ok_or(Error::UnsignedOverflow { operation, left: *left, right: *right });
+                    .ok_or(Error::UnsignedOverflow { operation, left: *left, right: *right })
             }
-        };
-        Ok(Truth::from(predicate).into())
+        }
     }
 }
 
@@ -1246,6 +1250,30 @@ pub struct PhysicalExpr {
     size: usize,
 }
 
+enum EvalValue<'a> {
+    Borrowed(ValueRef<'a>),
+    Shared(&'a Value),
+    Owned(Value),
+}
+
+impl EvalValue<'_> {
+    fn as_ref(&self) -> ValueRef<'_> {
+        match self {
+            Self::Borrowed(value) => *value,
+            Self::Shared(value) => value.as_ref(),
+            Self::Owned(value) => value.as_ref(),
+        }
+    }
+
+    fn into_owned(self) -> Value {
+        match self {
+            Self::Borrowed(value) => value.into_owned(),
+            Self::Shared(value) => value.clone(),
+            Self::Owned(value) => value,
+        }
+    }
+}
+
 impl PhysicalExpr {
     pub fn try_new(kind: PhysicalExprKind) -> Result<Arc<Self>, Error> {
         let mut depth = 1;
@@ -1268,6 +1296,13 @@ impl PhysicalExpr {
         Arc::new(Self { kind: PhysicalExprKind::Constant(value), depth: 1, size: 1 })
     }
 
+    pub fn input_slot(&self) -> Option<InputSlot> {
+        match self.kind {
+            PhysicalExprKind::Input(slot) => Some(slot),
+            _ => None,
+        }
+    }
+
     pub fn evaluate(&self, inputs: &[Value]) -> Result<Value, Error> {
         self.evaluate_with_context(inputs, EvalContext::default())
     }
@@ -1277,7 +1312,11 @@ impl PhysicalExpr {
         inputs: &[Value],
         context: EvalContext<'_>,
     ) -> Result<Value, Error> {
-        self.eval(&|slot| inputs.get(slot.0).cloned().ok_or(Error::MissingInput), &[], context)
+        self.evaluate_with_values(inputs, &[], context)
+    }
+
+    pub fn evaluate_with_values(&self, inputs: &[Value], parameters: &[Value], context: EvalContext<'_>) -> Result<Value, Error> {
+        self.eval(&|slot| inputs.get(slot.0).map(EvalValue::Shared).ok_or(Error::MissingInput), parameters, context)
     }
 
     pub fn evaluate_row(&self, row: &(impl Row + ?Sized)) -> Result<Value, Error> {
@@ -1290,7 +1329,7 @@ impl PhysicalExpr {
         parameters: &[Value],
         context: EvalContext<'_>,
     ) -> Result<Value, Error> {
-        self.evaluate_with_input(|slot| Ok(row.value(slot.0)?.into_owned()), parameters, context)
+        self.evaluate_with_borrowed_input(|slot| Ok(row.value(slot.0)?), parameters, context)
     }
 
     pub fn evaluate_with_input(
@@ -1299,20 +1338,40 @@ impl PhysicalExpr {
         parameters: &[Value],
         context: EvalContext<'_>,
     ) -> Result<Value, Error> {
-        self.eval(&input, parameters, context)
+        self.eval(&|slot| input(slot).map(EvalValue::Owned), parameters, context)
+    }
+
+    pub fn evaluate_with_borrowed_input<'a>(
+        &'a self,
+        input: impl Fn(InputSlot) -> Result<ValueRef<'a>, Error>,
+        parameters: &'a [Value],
+        context: EvalContext<'_>,
+    ) -> Result<Value, Error> {
+        self.eval(&|slot| input(slot).map(EvalValue::Borrowed), parameters, context)
     }
 
     pub fn evaluate_without_row(&self, parameters: &[Value], context: EvalContext<'_>) -> Result<Value, Error> {
         self.eval(&|_| Err(Error::MissingInput), parameters, context)
     }
 
-    fn eval(&self, input: &impl Fn(InputSlot) -> Result<Value, Error>, parameters: &[Value], context: EvalContext<'_>) -> Result<Value, Error> {
-        let child = |expr: &Arc<Self>| expr.eval(input, parameters, context);
+    fn operand<'a>(
+        &'a self, input: &impl Fn(InputSlot) -> Result<EvalValue<'a>, Error>, parameters: &'a [Value], context: EvalContext<'_>,
+    ) -> Result<EvalValue<'a>, Error> {
+        match &self.kind {
+            PhysicalExprKind::Input(slot) => input(*slot),
+            PhysicalExprKind::Parameter { slot, .. } => parameters.get(*slot).map(EvalValue::Shared).ok_or(Error::MissingInput),
+            PhysicalExprKind::Constant(value) => Ok(EvalValue::Shared(value)),
+            _ => self.eval(input, parameters, context).map(EvalValue::Owned),
+        }
+    }
+
+    fn eval<'a>(&'a self, input: &impl Fn(InputSlot) -> Result<EvalValue<'a>, Error>, parameters: &'a [Value], context: EvalContext<'_>) -> Result<Value, Error> {
+        let child = |expr: &'a Arc<Self>| expr.eval(input, parameters, context);
+        let operand = |expr: &'a Arc<Self>| expr.operand(input, parameters, context);
         let kind = &self.kind;
         match kind {
-            PhysicalExprKind::Input(slot) => input(*slot),
-            PhysicalExprKind::Parameter { slot, .. } => parameters.get(*slot).cloned().ok_or(Error::MissingInput),
-            PhysicalExprKind::Constant(value) => Ok(value.clone()),
+            PhysicalExprKind::Input(_) | PhysicalExprKind::Parameter { .. } | PhysicalExprKind::Constant(_) =>
+                Ok(self.operand(input, parameters, context)?.into_owned()),
             PhysicalExprKind::StatementTimestamp { utc, precision, dates } => {
                 let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
                 let mut temporal = context.temporal();
@@ -1323,6 +1382,13 @@ impl PhysicalExpr {
                     TemporalType::DateTime(*precision), FractionalSecondsMode::Truncate,
                     *dates, temporal, OverflowPolicy::Error,
                 )?.map(Value::Temporal).ok_or(Error::InvalidTemporal)
+            }
+            PhysicalExprKind::Binary(op @ (BinaryOp::Compare(_) | BinaryOp::CompareText(..) | BinaryOp::CompareFixedDouble(..)), left, right) => {
+                let left = operand(left)?;
+                if left.as_ref().is_null() && op.skips_null_right() {
+                    return Ok(Value::Null);
+                }
+                op.compare(left.as_ref(), operand(right)?.as_ref())
             }
             PhysicalExprKind::Binary(op, left, right) => {
                 let left = child(left)?;
@@ -1339,7 +1405,7 @@ impl PhysicalExpr {
                 let decisive = Truth::from(!conjunction);
                 let mut unknown = false;
                 for id in children {
-                    match child(id)?.truth()? {
+                    match operand(id)?.as_ref().truth()? {
                         value if value == decisive => return Ok(value.into()),
                         Truth::Unknown => unknown = true,
                         _ => {}
@@ -1355,7 +1421,7 @@ impl PhysicalExpr {
             PhysicalExprKind::Xor(children) => {
                 let mut parity = false;
                 for id in children {
-                    match child(id)?.truth()? {
+                    match operand(id)?.as_ref().truth()? {
                         Truth::Unknown => return Ok(Value::Null),
                         Truth::True => parity = !parity,
                         Truth::False => {}
@@ -1363,27 +1429,29 @@ impl PhysicalExpr {
                 }
                 Ok(Truth::from(parity).into())
             }
-            PhysicalExprKind::Not(id) => Ok(child(id)?.truth()?.negated().into()),
-            PhysicalExprKind::Truth(id) => Ok(child(id)?.truth()?.into()),
-            PhysicalExprKind::IsNull(id) => Ok(Truth::from(child(id)?.is_null()).into()),
-            PhysicalExprKind::IsNotNull(id) => Ok(Truth::from(!child(id)?.is_null()).into()),
+            PhysicalExprKind::Not(id) => Ok(operand(id)?.as_ref().truth()?.negated().into()),
+            PhysicalExprKind::Truth(id) => Ok(operand(id)?.as_ref().truth()?.into()),
+            PhysicalExprKind::IsNull(id) => Ok(Truth::from(operand(id)?.as_ref().is_null()).into()),
+            PhysicalExprKind::IsNotNull(id) => Ok(Truth::from(!operand(id)?.as_ref().is_null()).into()),
             PhysicalExprKind::IsTruth { input, expected, negated } => {
-                let matches = child(input)?.truth()? == *expected;
+                let matches = operand(input)?.as_ref().truth()? == *expected;
                 Ok(Truth::from(matches ^ *negated).into())
             }
             PhysicalExprKind::Between { input, lower, upper, collations, fixed_scales, negated } => {
-                let value = child(input)?;
+                let value = operand(input)?;
+                let value = value.as_ref();
                 if value.is_null() {
                     return Ok(Value::Null);
                 }
                 // Both bounds are evaluated for a non-NULL value.
-                let lower = child(lower)?;
-                let upper = child(upper)?;
-                let value = value.as_ref();
+                let lower = operand(lower)?;
+                let lower = lower.as_ref();
+                let upper = operand(upper)?;
+                let upper = upper.as_ref();
                 let result = if (!lower.is_null()
-                    && compare_bound(value, lower.as_ref(), collations[0], fixed_scales[0])?.is_lt())
+                    && compare_bound(value, lower, collations[0], fixed_scales[0])?.is_lt())
                     || (!upper.is_null()
-                        && compare_bound(value, upper.as_ref(), collations[1], fixed_scales[1])?.is_gt())
+                        && compare_bound(value, upper, collations[1], fixed_scales[1])?.is_gt())
                 {
                     Truth::False
                 } else if lower.is_null() || upper.is_null() {
@@ -1394,17 +1462,19 @@ impl PhysicalExpr {
                 Ok(if *negated { result.negated() } else { result }.into())
             }
             PhysicalExprKind::In { input, members, collation, fixed_scales, negated } => {
-                let value = child(input)?;
+                let value = operand(input)?;
+                let value = value.as_ref();
                 if value.is_null() {
                     return Ok(Value::Null);
                 }
                 let mut contains_null = false;
                 for (index, id) in members.iter().enumerate() {
-                    let member = child(id)?;
+                    let member = operand(id)?;
+                    let member = member.as_ref();
                     if member.is_null() {
                         contains_null = true;
                     } else if equals_in_choice(
-                        value.as_ref(), member.as_ref(), *collation, fixed_scales.get(index).copied().flatten(), context.time_zone,
+                        value, member, *collation, fixed_scales.get(index).copied().flatten(), context.time_zone,
                     )? {
                         return Ok(Truth::from(!*negated).into());
                     }
@@ -1440,17 +1510,17 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::ByteLength(id) | PhysicalExprKind::CharacterLength(id) => {
                 let digits = |value: u64| value.checked_ilog10().unwrap_or(0) as usize + 1;
-                let length = match child(id)? {
-                    Value::Null => return Ok(Value::Null),
-                    Value::Text(bytes, text) if matches!(kind, PhysicalExprKind::CharacterLength(_)) =>
+                let length = match operand(id)?.as_ref() {
+                    ValueRef::Null => return Ok(Value::Null),
+                    ValueRef::Text(bytes, text) if matches!(kind, PhysicalExprKind::CharacterLength(_)) =>
                         match text.collation {
-                            SqlCollation::Native(_) => utf8_character_widths(&bytes).count(),
+                            SqlCollation::Native(_) => utf8_character_widths(bytes).count(),
                             SqlCollation::Other(_) => return Err(Error::TypeMismatch),
                         },
-                    Value::Binary(bytes) | Value::Text(bytes, _) => bytes.len(),
-                    Value::Signed(value) => digits(value.unsigned_abs()) + usize::from(value < 0),
-                    Value::Unsigned(value) => digits(value),
-                    Value::Decimal(value) => value.to_sql_text().len(),
+                    ValueRef::Binary(bytes) | ValueRef::Text(bytes, _) => bytes.len(),
+                    ValueRef::Signed(value) => digits(value.unsigned_abs()) + usize::from(value < 0),
+                    ValueRef::Unsigned(value) => digits(value),
+                    ValueRef::Decimal(value) => value.to_sql_text().len(),
                     _ => return Err(Error::TypeMismatch),
                 };
                 Ok(Value::Signed(i64::try_from(length).map_err(|_| Error::StringTooLong)?))
@@ -1668,21 +1738,22 @@ impl PhysicalExpr {
             PhysicalExprKind::EnumSetToInner { input, source } => enumset::to_inner(source, child(input)?.as_ref()),
             PhysicalExprKind::Case { selector, arms, otherwise, text_type, fixed_scales } => {
                 let selector = selector.as_ref().map(|selector| {
-                    child(&selector.input).map(|value| (value, selector.collation))
+                    operand(&selector.input).map(|value| (value, selector.collation))
                 }).transpose()?;
                 let mut selected = otherwise.as_ref();
-                let candidates = if selector.as_ref().is_some_and(|(value, _)| value.is_null()) {
+                let candidates = if selector.as_ref().is_some_and(|(value, _)| value.as_ref().is_null()) {
                     &[][..]
                 } else {
                     arms.as_slice()
                 };
                 for (index, (condition, value)) in candidates.iter().enumerate() {
-                    let condition = child(condition)?;
+                    let condition = operand(condition)?;
+                    let condition = condition.as_ref();
                     let matches = match &selector {
                         None => condition.truth()? == Truth::True,
                         Some(_) if condition.is_null() => false,
                         Some((selector, collation)) => equals_in_choice(
-                            selector.as_ref(), condition.as_ref(), *collation, fixed_scales.get(index).copied().flatten(), context.time_zone)?,
+                            selector.as_ref(), condition, *collation, fixed_scales.get(index).copied().flatten(), context.time_zone)?,
                     };
                     if matches {
                         selected = Some(value);

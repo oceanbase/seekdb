@@ -32,22 +32,23 @@ use crate::{with_partitions, BatchSource, FilterProject, IndexNestedLoop, Limit,
 enum RowValues<'a> {
     Borrowed {
         width: usize,
-        get: &'a dyn Fn(usize) -> Result<Value, scalar::Error>,
+        get: &'a dyn Fn(usize) -> Result<ValueRef<'a>, scalar::Error>,
     },
     Owned(Vec<Value>),
 }
 
 impl RowValues<'_> {
-    fn get(&self, slot: usize) -> Result<Value, scalar::Error> {
+    fn evaluate(&self, expression: &PhysicalExpr, parameters: &[Value], eval: EvalContext<'_>) -> Result<Value, scalar::Error> {
         match self {
-            Self::Borrowed { get, .. } => get(slot),
-            Self::Owned(values) => values.get(slot).cloned().ok_or(scalar::Error::MissingInput),
+            Self::Borrowed { get, .. } => expression.evaluate_with_borrowed_input(|slot| get(slot.0), parameters, eval),
+            Self::Owned(values) => expression.evaluate_with_values(values, parameters, eval),
         }
     }
 
     fn into_values(self, count: usize) -> Result<Vec<Value>, scalar::Error> {
         match self {
-            Self::Borrowed { width, get } if count <= width => (0..count).map(get).collect(),
+            Self::Borrowed { width, get } if count <= width =>
+                (0..count).map(|slot| get(slot).map(ValueRef::into_owned)).collect(),
             Self::Owned(mut values) if count <= values.len() => {
                 values.truncate(count);
                 Ok(values)
@@ -84,14 +85,14 @@ impl RowPipeline<'_> {
             match step {
                 RowStep::Filter(predicates) => {
                     for predicate in *predicates {
-                        if predicate.evaluate_with_input(|slot| row.get(slot.0), self.parameters, self.eval)?.truth()? != Truth::True {
+                        if row.evaluate(predicate, self.parameters, self.eval)?.truth()? != Truth::True {
                             return Ok(None);
                         }
                     }
                 }
                 RowStep::Projection(Projection::Expressions(expressions), _) => {
                     let values = expressions.iter()
-                        .map(|expr| expr.evaluate_with_input(|slot| row.get(slot.0), self.parameters, self.eval))
+                        .map(|expr| row.evaluate(expr, self.parameters, self.eval))
                         .collect::<Result<_, _>>()?;
                     row = RowValues::Owned(values);
                 }
@@ -107,7 +108,7 @@ impl RowPipeline<'_> {
     fn borrowed(&self, row: &dyn Row) -> Result<Option<Vec<Value>>, scalar::Error> {
         self.evaluate(RowValues::Borrowed {
             width: row.layout().len(),
-            get: &|slot| Ok(row.value(slot)?.into_owned()),
+            get: &|slot| Ok(row.value(slot)?),
         })
     }
 
@@ -119,15 +120,40 @@ impl RowPipeline<'_> {
         if self.steps.is_empty() {
             return run(input);
         }
-        run(&mut FilterProject {
-            input,
-            evaluate: |row| self.evaluate(RowValues::Owned(row)).map_err(E::from),
-        })
+        run(&mut PipelineBatches { input, pipeline: self })
     }
 }
 
 type Rows<'a, E> = dyn BatchSource<Row = Vec<Value>, Error = E> + 'a;
 type Run<'a, E> = dyn FnMut(&mut Rows<'_, E>) -> Result<(), E> + 'a;
+
+struct PipelineBatches<'a, 'source, 'plan, E> {
+    input: &'a mut Rows<'source, E>,
+    pipeline: &'a RowPipeline<'plan>,
+}
+
+impl<E: From<scalar::Error>> BatchSource for PipelineBatches<'_, '_, '_, E> {
+    type Row = Vec<Value>;
+    type Error = E;
+
+    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, E> {
+        while let Some(mut rows) = self.input.next_batch(max_rows)? {
+            let mut kept = 0;
+            for index in 0..rows.len() {
+                let row = std::mem::take(&mut rows[index]);
+                if let Some(result) = self.pipeline.evaluate(RowValues::Owned(row))? {
+                    rows[kept] = result;
+                    kept += 1;
+                }
+            }
+            if kept != 0 {
+                rows.truncate(kept);
+                return Ok(Some(rows));
+            }
+        }
+        Ok(None)
+    }
+}
 
 /// Preserve index and base cursor lifetimes while passing each borrowed base row to its consumer.
 fn index_rows<'a, R: IndexReader>(
@@ -381,7 +407,7 @@ fn retrieval_rows<E: From<scalar::Error>>(
         evaluate: |value: Value| {
             pipeline.evaluate(RowValues::Borrowed {
                 width: 1,
-                get: &|slot| (slot == 0).then(|| value.clone()).ok_or(scalar::Error::MissingInput),
+                get: &|slot| (slot == 0).then(|| value.as_ref()).ok_or(scalar::Error::MissingInput),
             }).map_err(E::from)
         },
     })
@@ -408,8 +434,8 @@ fn join_rows<R: StatementReader>(
                 pipeline.evaluate(RowValues::Borrowed {
                     width,
                     get: &|slot| match row.get(slot) {
-                        Some(value) => Ok(value.clone()),
-                        None => Ok(base.value(slot - row.len())?.into_owned()),
+                        Some(value) => Ok(value.as_ref()),
+                        None => Ok(base.value(slot - row.len())?),
                     },
                 }).map_err(R::Error::from)
             }).map(Some)

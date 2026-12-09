@@ -236,9 +236,14 @@ fn project_query<'sql, T, I>(
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
     }
+    let projection = if slots.iter().enumerate().all(|(index, expr)| expr.input_slot() == Some(scalar::InputSlot(index))) {
+        Projection::Prefix
+    } else {
+        Projection::Expressions(slots)
+    };
     root = PhysicalNode::Projection {
         input: Box::new(root),
-        expressions: Projection::Expressions(slots),
+        expressions: projection,
         output: RowLayout::new(columns),
     };
     if !aggregates.is_empty() {

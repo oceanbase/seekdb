@@ -418,6 +418,26 @@ fn membership_uses_three_valued_logic_for_lists() {
 }
 
 #[test]
+fn hidden_sort_projection_keeps_the_earlier_batch_owned() {
+    let sql = b"SELECT id FROM sample WHERE id BETWEEN 1 AND 5 ORDER BY id + 1 DESC";
+    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+        .unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, .. } = parsed.classify::<StorageError>()
+        .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
+        .unwrap_or_else(|_| panic!("expected executable SQL"));
+    let two = NonZeroUsize::new(2).unwrap();
+    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+        let first = batches.next_batch(two)?.unwrap();
+        assert_eq!(batches.next_batch(two)?.unwrap(), [vec![Value::Signed(3)], vec![Value::Signed(2)]]);
+        assert_eq!(batches.next_batch(two)?.unwrap(), [vec![Value::Signed(1)]]);
+        assert_eq!(batches.next_batch(two)?, None);
+        assert_eq!(first, [vec![Value::Signed(5)], vec![Value::Signed(4)]]);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn composed_projections_evaluate_the_child_output() {
     use physical_plan::{PhysicalNode, Projection};
     use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind};

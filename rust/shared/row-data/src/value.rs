@@ -108,6 +108,10 @@ pub enum NullOrder {
 }
 
 impl ValueRef<'_> {
+    pub fn is_null(self) -> bool {
+        matches!(self, Self::Null)
+    }
+
     pub fn into_owned(self) -> Value {
         match self {
             Self::Null => Value::Null,
