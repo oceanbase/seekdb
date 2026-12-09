@@ -11,7 +11,7 @@ sql-engine:
     executor
     parser
     physical-plan
-    planner
+    codegen
     row-data
     scalar
     sql-types
@@ -26,7 +26,7 @@ binding:
     sql-decimal
     sql-types
 rewrite: bound-statement
-planner:
+codegen:
     rewrite
     bound-statement
     catalog-metadata

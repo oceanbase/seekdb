@@ -25,7 +25,9 @@ use physical_plan::{
 };
 use row_data::{ColumnDesc, RowLayout};
 use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundQuery, BoundPredicate, WindowFunction};
-use super::optimizer::{AccessStrategy, OptimizedQuery, ReadStrategy, share_projection};
+use super::access::{AccessStrategy, OptimizedQuery, ReadStrategy};
+mod projection;
+use projection::share_projection;
 use sql_types::SqlType;
 use std::collections::BTreeMap;
 

@@ -20,7 +20,7 @@ use physical_plan::write::WriteOperation;
 use crate::{catalog::Snapshot, StatementError, TableReference, WriteSource};
 
 pub use binding::WriteKind;
-pub use planner::{ColumnDefault, WriteColumn};
+pub use codegen::{ColumnDefault, WriteColumn};
 
 pub struct WriteTable<T> {
     pub handle: T,
@@ -60,7 +60,7 @@ pub fn prepare_write<T, E>(
         })
     }, parameters);
     let bound = target.bind(node, source, context, &snapshot)?.ok_or(StatementError::Unsupported)?;
-    let planner::LoweredWrite { operation, parameter_types } = planner::plan_write(bound, &table.columns)?;
+    let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
     Ok(CompiledWrite {
         table: table.handle,
         kind: target.kind,

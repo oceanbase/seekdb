@@ -24,7 +24,7 @@ pub(crate) fn generate_set_values<T, I>(
     mut query: BoundQuery<'_>,
 ) -> Result<LoweredQuery<'_, T, I>, LoweringError> {
     let set = query.set.take().ok_or(LoweringError::Unsupported)?;
-    crate::optimizer::check_native_query(&query).map_err(|_| LoweringError::Unsupported)?;
+    crate::access::check_native_query(&query).map_err(|_| LoweringError::Unsupported)?;
     let SetInput::Values { rows, .. } = set.input else { return Err(LoweringError::Unsupported) };
     let distinct = match set.operator {
         SetOperator::Union => true,

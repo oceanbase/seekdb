@@ -17,7 +17,7 @@ rust_library(
         "//rust/sql/executor:executor",
         "//rust/sql/scalar:scalar",
         "//rust/sql/bound-statement:bound_statement",
-        "//rust/sql/planner:planner",
+        "//rust/sql/codegen:codegen",
         "//rust/sql/parser:parser",
         "//rust/sql/physical-plan:physical_plan",
     ],

@@ -34,7 +34,7 @@ parser = { path = "rust/sql/parser" }
 path-utils = { path = "rust/runtime/path-utils" }
 physical-plan = { path = "rust/sql/physical-plan" }
 pl-runtime = { path = "rust/sql/pl-runtime" }
-planner = { path = "rust/sql/planner" }
+codegen = { path = "rust/sql/codegen" }
 regex-engine = { path = "rust/libraries/regex-engine" }
 rewrite = { path = "rust/sql/rewrite" }
 row-data = { path = "rust/shared/row-data" }

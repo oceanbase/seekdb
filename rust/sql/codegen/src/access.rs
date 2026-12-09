@@ -14,8 +14,6 @@
 
 //! Rewrite bound predicates and select access paths using logical column identities.
 
-mod projection;
-pub(super) use projection::share_projection;
 
 mod ann;
 mod fulltext;

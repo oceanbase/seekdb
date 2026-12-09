@@ -17,7 +17,7 @@ use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
 use bound_statement::{BoundColumnRef, BoundExpr, BoundQuery, BoundRelation, CatalogColumnId, RelationId, Source};
 use catalog_metadata::{AnnIndex, FulltextIndex};
-use planner::{IndexPolicy, TableIndexes};
+use codegen::{IndexPolicy, TableIndexes};
 use physical_plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use row_data::{ColumnDesc, Value};
 use sql_types::SqlType;
@@ -274,7 +274,7 @@ pub fn prepare_select<C: ReadCatalog>(
                 _ => return Err(StatementError::Unsupported),
             };
             let origin = ColumnOrigin { database: Vec::new(), alias: alias.to_vec(), table: name.to_vec(), primary_key: None };
-            make_plan(planner::plan_inline::<_, _, StatementError<C::Error>>(bound)?, |relation| {
+            make_plan(codegen::plan_inline::<_, _, StatementError<C::Error>>(bound)?, |relation| {
                 (relation == Some(RelationId(0))).then_some(&origin)
             })
         }
@@ -293,7 +293,7 @@ pub fn prepare_select<C: ReadCatalog>(
             }
             plan_join(&mut catalog, pair, bound)
         }
-        None if inputs.is_empty() => make_plan(planner::plan_singleton::<_, _, StatementError<C::Error>>(bound)?, |_| None),
+        None if inputs.is_empty() => make_plan(codegen::plan_singleton::<_, _, StatementError<C::Error>>(bound)?, |_| None),
         None => Err(StatementError::Unsupported),
     }?;
     plan.timeout_hint_us = timeout_hint_us;
@@ -356,7 +356,7 @@ fn plan_table<C: ReadCatalog>(
         _ if allowed(b"PRIMARY") => IndexPolicy::AllowPrimary,
         _ => IndexPolicy::ExcludePrimary,
     };
-    let generated = planner::plan_table(
+    let generated = codegen::plan_table(
         bound, (table.handle, &table.slots), table.primary_key, policy, parallel, &mut AuthorizedIndexes {
             catalog, ann_indexes: table.ann_indexes, ordinary_columns: table.ordinary_columns,
             fulltext_columns: table.fulltext_columns, allowed,
@@ -379,7 +379,7 @@ fn plan_join<C: ReadCatalog>(
             primary_key: inner.table.primary_key,
         },
     ];
-    let generated = planner::plan_join(
+    let generated = codegen::plan_join(
         bound,
         [(outer.table.handle, &outer.table.slots), (inner.table.handle, &inner.table.slots)],
         inner.table.primary_key.ok_or(StatementError::Unsupported)?,
@@ -401,7 +401,7 @@ struct ColumnOrigin {
 }
 
 fn make_plan<'a, T, I, E>(
-    planner::LoweredQuery { plan, parameter_types, output_columns }: planner::LoweredQuery<'_, T, I>,
+    codegen::LoweredQuery { plan, parameter_types, output_columns }: codegen::LoweredQuery<'_, T, I>,
     origin: impl Fn(Option<RelationId>) -> Option<&'a ColumnOrigin>,
 ) -> Result<CompiledQuery<T, I>, StatementError<E>> {
     let columns = output_columns.into_iter().enumerate().map(|(slot, item)| {

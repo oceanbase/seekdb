@@ -47,17 +47,17 @@ pub enum StatementError<E> {
     Evaluation(scalar::Error),
 }
 
-impl<E> From<planner::LoweringError> for StatementError<E> {
-    fn from(error: planner::LoweringError) -> Self {
+impl<E> From<codegen::LoweringError> for StatementError<E> {
+    fn from(error: codegen::LoweringError) -> Self {
         match error {
-            planner::LoweringError::Unsupported => Self::Unsupported,
-            planner::LoweringError::Evaluation(error) => Self::Evaluation(error),
+            codegen::LoweringError::Unsupported => Self::Unsupported,
+            codegen::LoweringError::Evaluation(error) => Self::Evaluation(error),
         }
     }
 }
 
-impl<E> From<planner::Unsupported> for StatementError<E> {
-    fn from(_: planner::Unsupported) -> Self {
+impl<E> From<codegen::Unsupported> for StatementError<E> {
+    fn from(_: codegen::Unsupported) -> Self {
         Self::Unsupported
     }
 }

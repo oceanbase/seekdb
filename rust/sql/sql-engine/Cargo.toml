@@ -10,7 +10,7 @@ binding = { workspace = true }
 catalog-metadata = { workspace = true }
 executor = { workspace = true }
 bound-statement = { workspace = true }
-planner = { workspace = true }
+codegen = { workspace = true }
 parser = { workspace = true }
 physical-plan = { workspace = true }
 row-data = { workspace = true }

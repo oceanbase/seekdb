@@ -16,11 +16,11 @@
 
 //! Select access paths and construct executable SQL plans.
 
-mod codegen;
-mod optimizer;
+mod lower;
+mod access;
 
-pub use codegen::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
-pub use optimizer::{IndexPolicy, TableIndexes, Unsupported};
+pub use lower::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
+pub use access::{IndexPolicy, TableIndexes, Unsupported};
 
 use bound_statement::{BoundQuery, BoundRelation, BoundWrite, RelationId, Source};
 use physical_plan::PrimaryKeySelection;
@@ -32,26 +32,26 @@ pub fn plan_table<'sql, C: TableIndexes>(
 where
     C::Error: From<LoweringError>,
 {
-    let plan = optimizer::optimize_native_table(query, &input.0, primary, policy, parallel, indexes)?;
-    Ok(codegen::generate(plan, [input])?)
+    let plan = access::optimize_native_table(query, &input.0, primary, policy, parallel, indexes)?;
+    Ok(lower::generate(plan, [input])?)
 }
 
 pub fn plan_singleton<T, I, E: From<Unsupported> + From<LoweringError>>(
     mut query: BoundQuery<'_>,
 ) -> Result<LoweredQuery<'_, T, I>, E> {
     if query.set.is_some() {
-        return Ok(codegen::generate_set_values(query)?);
+        return Ok(lower::generate_set_values(query)?);
     }
     if !query.subqueries.is_empty() {
         let [child] = std::mem::take(&mut query.subqueries).try_into().map_err(|_| Unsupported)?;
-        optimizer::check_native_query(&query)?;
-        return Ok(codegen::generate_scalar_subquery(query, plan_singleton::<_, _, E>(child)?)?);
+        access::check_native_query(&query)?;
+        return Ok(lower::generate_scalar_subquery(query, plan_singleton::<_, _, E>(child)?)?);
     }
-    optimizer::check_native_query(&query)?;
+    access::check_native_query(&query)?;
     if query.sources.single_root().is_some() || query.ann.is_some() {
         return Err(Unsupported.into());
     }
-    Ok(codegen::generate_singleton(query)?)
+    Ok(lower::generate_singleton(query)?)
 }
 
 pub fn plan_inline<'sql, T, I, E: From<Unsupported> + From<LoweringError>>(
@@ -67,29 +67,29 @@ pub fn plan_inline<'sql, T, I, E: From<Unsupported> + From<LoweringError>>(
             definitions.swap_remove(reference.index).query,
         _ => return Err(Unsupported.into()),
     };
-    optimizer::check_native_query(&query)?;
+    access::check_native_query(&query)?;
     if query.ann.is_some() || query.approximate.is_some() {
         return Err(Unsupported.into());
     }
-    Ok(codegen::generate_inline(query, plan_singleton::<_, _, E>(child)?)?)
+    Ok(lower::generate_inline(query, plan_singleton::<_, _, E>(child)?)?)
 }
 
 pub fn plan_join<'sql, T, I, E: From<Unsupported> + From<LoweringError>>(
     query: BoundQuery<'sql>, inputs: [(T, &[u64]); 2], primary: u64,
     find_index: impl FnOnce(&T, u64, u64) -> Result<Option<I>, E>,
 ) -> Result<LoweredQuery<'sql, T, I>, E> {
-    let plan = optimizer::optimize_join(query, primary, |key, column| {
+    let plan = access::optimize_join(query, primary, |key, column| {
         find_index(&inputs[1].0, key, column)
     })?;
-    Ok(codegen::generate(plan, inputs)?)
+    Ok(lower::generate(plan, inputs)?)
 }
 
 pub fn plan_write(write: BoundWrite, columns: &[WriteColumn]) -> Result<LoweredWrite, LoweringError> {
     let selection = match &write {
         BoundWrite::Insert(_) => PrimaryKeySelection::Full,
         BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
-            optimizer::primary_access(filter, columns.first().map(|column| column.id))
+            access::primary_access(filter, columns.first().map(|column| column.id))
         }
     };
-    codegen::generate_write(write, columns, selection)
+    lower::generate_write(write, columns, selection)
 }
