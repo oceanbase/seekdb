@@ -864,6 +864,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Constant(Value),
     StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision, dates: DateRepresentation },
     FromUnixTime { seconds: T, precision: FractionalSecondsPrecision },
+    UnixTimestamp { local: Option<T>, decimal: Option<DecimalType> },
     Binary(BinaryOp, T, T),
     /// A reached procedural WHEN evaluates its expression even for a NULL selector.
     CaseWhenEqual {
@@ -1015,6 +1016,10 @@ impl<T> PhysicalExprKind<T> {
             Self::FromUnixTime { seconds, precision } => PhysicalExprKind::FromUnixTime {
                 seconds: map(seconds)?, precision,
             },
+            Self::UnixTimestamp { local, decimal } => PhysicalExprKind::UnixTimestamp {
+                local: local.map(&mut map).transpose()?,
+                decimal,
+            },
             Self::Binary(op, left, right) => PhysicalExprKind::Binary(op, map(left)?, map(right)?),
             Self::CaseWhenEqual { selector, candidate, operator } => PhysicalExprKind::CaseWhenEqual {
                 selector: map(selector)?,
@@ -1151,6 +1156,11 @@ impl<T> PhysicalExprKind<T> {
 
     fn visit_children(&self, mut visit: impl FnMut(&T)) {
         match self {
+            Self::UnixTimestamp { local, .. } => {
+                if let Some(value) = local {
+                    visit(value);
+                }
+            }
             Self::Input(_)
             | Self::Parameter { .. }
             | Self::StatementTimestamp { .. }
@@ -1435,6 +1445,43 @@ impl PhysicalExpr {
                     TemporalType::DateTime(*precision), FractionalSecondsMode::Truncate,
                     DateRepresentation::Epoch, context.temporal(), OverflowPolicy::Error,
                 )?.map_or(Value::Null, Value::Temporal))
+            }
+            PhysicalExprKind::UnixTimestamp { local, decimal } => {
+                const MICROS_PER_SECOND: i64 = 1_000_000;
+                let micros = if let Some(local) = local {
+                    let local = operand(local)?;
+                    let value = match local.as_ref() {
+                        ValueRef::Null => return Ok(Value::Null),
+                        ValueRef::Temporal(value) => value,
+                        _ => return Err(Error::TypeMismatch),
+                    };
+                    let precision = FractionalSecondsPrecision::new(6).unwrap();
+                    let converted = value.assign(
+                        TemporalType::Timestamp(precision), FractionalSecondsMode::Truncate,
+                        DateRepresentation::Epoch, context.temporal(), OverflowPolicy::Clamp,
+                    );
+                    match (value, converted) {
+                        (_, Ok(Some(Temporal::Timestamp(value)))) => value.unwrap_or(0),
+                        // UNIX_TIMESTAMP preserves the local value in a clock gap.
+                        (Temporal::DateTime(Some(local)), Err(row_data::Error::InvalidTemporal)) => local,
+                        (_, Ok(None)) => return Ok(Value::Null),
+                        (_, Ok(Some(_))) => return Err(Error::TypeMismatch),
+                        (_, Err(error)) => return Err(error.into()),
+                    }
+                } else {
+                    context.statement_timestamp.ok_or(Error::MissingInput)?
+                }.max(0);
+                match decimal {
+                    Some(target) => {
+                        let scale = FractionalSecondsPrecision::MAX.checked_sub(target.scale())
+                            .ok_or(Error::TypeMismatch)?;
+                        let unit = 10_i64.pow(u32::from(scale));
+                        Decimal::from_coefficient((micros / unit).into(), *target)
+                            .map(|value| Value::Decimal(Arc::new(value)))
+                            .map_err(Error::Decimal)
+                    }
+                    None => Ok(Value::Signed(micros / MICROS_PER_SECOND)),
+                }
             }
             PhysicalExprKind::StatementTimestamp { utc, precision, dates } => {
                 let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;

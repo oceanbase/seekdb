@@ -86,6 +86,10 @@ impl<'a> Lowering<'a> {
             BoundExpr::FromUnixTime { seconds, precision } => PhysicalExprKind::FromUnixTime {
                 seconds: self.expression(seconds)?, precision: *precision,
             },
+            BoundExpr::UnixTimestamp { local, decimal } => PhysicalExprKind::UnixTimestamp {
+                local: local.as_deref().map(|value| self.expression(value)).transpose()?,
+                decimal: *decimal,
+            },
             BoundExpr::TemporalLiteral(literal) if matches!(literal.kind, bound_statement::TemporalKind::DateTime) => {
                 let bound_statement::TemporalLiteralValue::Encoded(value) = literal.value else {
                     return Err(LoweringError::Unsupported);

@@ -141,6 +141,7 @@ pub(crate) enum OperandInput<'sql> {
     TemporalLiteral(TemporalKind, &'sql [u8]),
     StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision },
     FromUnixTime(Box<Self>),
+    UnixTimestamp(Option<Box<Self>>),
     Parameter(usize),
     ViewVariable,
     JsonValueDefaultNull,
@@ -219,10 +220,21 @@ impl<'sql> OperandInput<'sql> {
         if let Some((utc, precision)) = node.statement_timestamp() {
             return Some(Self::StatementTimestamp { utc, precision: FractionalSecondsPrecision::new(precision)? });
         }
-        if let Some((name, [seconds])) = node.unqualified_function() {
+        if let Some((name, args)) = node.unqualified_function() {
             if name.eq_ignore_ascii_case("from_unixtime") {
+                let [seconds] = args else { return None };
                 let seconds = Self::read_nested(seconds, context, false, depth + 1)?;
                 return Some(Self::FromUnixTime(Box::new(seconds)));
+            }
+            if name.eq_ignore_ascii_case("unix_timestamp") {
+                return match args {
+                    [] => Some(Self::UnixTimestamp(None)),
+                    [local] => {
+                        let local = Self::read_nested(local, context, false, depth + 1)?;
+                        Some(Self::UnixTimestamp(Some(Box::new(local))))
+                    }
+                    _ => None,
+                };
             }
         }
         if let Some(literal) = node.literal() {
@@ -527,6 +539,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Cast { value, .. } | Self::Collate { value, .. } | Self::FromUnixTime(value) =>
                 value.references_column(),
             Self::NumericSigns(value, _) | Self::WeightString(value, _) => value.references_column(),
+            Self::UnixTimestamp(local) => local.as_deref().is_some_and(Self::references_column),
             Self::Case(case) => case.references_column(),
             Self::Aggregate(aggregate) => aggregate.references_column(),
             Self::Window(window) => window.references_column(),
@@ -782,6 +795,22 @@ impl<'sql> OperandInput<'sql> {
                 };
                 let precision = FractionalSecondsPrecision::new(u64::from(digits)).unwrap();
                 BoundExpr::FromUnixTime { seconds: Box::new(seconds), precision }
+            }
+            Self::UnixTimestamp(None) => BoundExpr::UnixTimestamp { local: None, decimal: None },
+            Self::UnixTimestamp(Some(local)) => {
+                let Some(local) = local.bind(scope, context, location, parameters)? else {
+                    return Ok(None);
+                };
+                use bound_statement::BoundExprType::Resolved;
+                use sql_types::{SqlType, TemporalType};
+                let digits = match local.result_type() {
+                    Resolved { ty: SqlType::Null, .. } => 0,
+                    Resolved { ty: SqlType::Temporal(TemporalType::DateTime(precision) | TemporalType::Timestamp(precision)), .. } =>
+                        precision.digits(),
+                    _ => return Ok(None),
+                };
+                let decimal = (digits != 0).then(|| DecimalType::new(12 + digits, digits).unwrap());
+                BoundExpr::UnixTimestamp { local: Some(Box::new(local)), decimal }
             }
             Self::TemporalLiteral(kind, text) => {
                 let converter = context.temporal_converter.ok_or(BindError::TemporalConversion(
@@ -1270,6 +1299,7 @@ impl ExpressionScope for BoundExpr {
                 operands.iter().any(|value| value.uses_query_scope(scope)),
             Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. }
             | Self::FromUnixTime { seconds: value, .. } => value.uses_query_scope(scope),
+            Self::UnixTimestamp { local, .. } => local.as_deref().is_some_and(|value| value.uses_query_scope(scope)),
             Self::Window(window) => window.expressions().any(|value| value.uses_query_scope(scope)),
             Self::Predicate(test) => test.any_operand(|expr| expr.uses_query_scope(scope)),
             Self::Row(items) => items.iter().any(|expr| expr.uses_query_scope(scope)),
@@ -1296,6 +1326,7 @@ impl ExpressionScope for BoundExpr {
                 operands.iter().any(|value| value.has_aggregate(scope)),
             Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. }
             | Self::FromUnixTime { seconds: value, .. } => value.has_aggregate(scope),
+            Self::UnixTimestamp { local, .. } => local.as_deref().is_some_and(|value| value.has_aggregate(scope)),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_aggregate(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_aggregate(scope)),
             _ => false,
@@ -1318,6 +1349,7 @@ impl ExpressionScope for BoundExpr {
                 operands.iter().any(|value| value.has_window(scope)),
             Self::Negate(value) | Self::Cast { value, .. } | Self::Collate { value, .. }
             | Self::FromUnixTime { seconds: value, .. } => value.has_window(scope),
+            Self::UnixTimestamp { local, .. } => local.as_deref().is_some_and(|value| value.has_window(scope)),
             Self::Predicate(predicate) => predicate.any_operand(|value| value.has_window(scope)),
             Self::Row(items) => items.iter().any(|value| value.has_window(scope)),
             _ => false,

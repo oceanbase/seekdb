@@ -23,7 +23,7 @@ use sql_types::column::{ColumnType, ScalarType, BINARY_COLLATION};
 use sql_types::{
     IntegerType::{Signed, Unsigned},
     IntegerWidth::{Bits32, Bits64, Bits8},
-    CollationCoercibility, FractionalSecondsPrecision, SqlType, TextCollation,
+    CollationCoercibility, DecimalType, FractionalSecondsPrecision, SqlType, TextCollation,
 };
 
 use crate::{BoundLiteral, ColumnRef, BoundColumnRef};
@@ -35,6 +35,7 @@ pub enum BoundExpr {
     TemporalLiteral(BoundTemporalLiteral),
     StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision },
     FromUnixTime { seconds: Box<Self>, precision: FractionalSecondsPrecision },
+    UnixTimestamp { local: Option<Box<Self>>, decimal: Option<DecimalType> },
     DateUnit(Vec<u8>),
     UserVariable(Vec<u8>),
     Boolean(bool),
@@ -730,6 +731,7 @@ impl BoundExpr {
             | Self::FromUnixTime { seconds: value, .. } => {
                 value.uses_parameter()
             }
+            Self::UnixTimestamp { local, .. } => local.as_deref().is_some_and(Self::uses_parameter),
             Self::Aggregate(aggregate) => aggregate
                 .arguments
                 .iter()
@@ -862,6 +864,15 @@ impl BoundExpr {
                 nullable: true,
                 precision: -1,
                 scale: i16::from(precision.digits()),
+                length: -1,
+                length_in_characters: false,
+                collation: BINARY_COLLATION,
+            }),
+            Self::UnixTimestamp { local, decimal } => return Some(ColumnType {
+                scalar: if decimal.is_some() { ScalarType::Decimal } else { ScalarType::Integer(Signed(Bits64)) },
+                nullable: true,
+                precision: decimal.map_or(if local.is_some() { 12 } else { 20 }, |ty| i16::from(ty.precision())),
+                scale: decimal.map_or(0, |ty| i16::from(ty.scale())),
                 length: -1,
                 length_in_characters: false,
                 collation: BINARY_COLLATION,
