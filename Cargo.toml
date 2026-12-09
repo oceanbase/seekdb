@@ -36,6 +36,7 @@ physical-plan = { path = "rust/sql/physical-plan" }
 pl-runtime = { path = "rust/sql/pl-runtime" }
 planner = { path = "rust/sql/planner" }
 regex-engine = { path = "rust/libraries/regex-engine" }
+rewrite = { path = "rust/sql/rewrite" }
 row-data = { path = "rust/shared/row-data" }
 rpc = { path = "rust/runtime/rpc" }
 scalar = { path = "rust/sql/scalar" }

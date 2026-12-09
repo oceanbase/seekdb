@@ -14,7 +14,7 @@
 
 use bound_statement::{BoundExpr, LogicalOperator, BoundQuery, BoundPredicate, Source};
 
-pub(crate) fn query(query: &mut BoundQuery<'_>) {
+pub fn query(query: &mut BoundQuery<'_>) {
     conditions(&mut query.filter);
     for (_, source) in &mut query.sources.nodes {
         if let Source::Join { conditions: on, .. } = source {

@@ -1458,6 +1458,7 @@ dependencies = [
  "bound-statement",
  "catalog-metadata",
  "physical-plan",
+ "rewrite",
  "row-data",
  "scalar",
  "sql-types",
@@ -1666,6 +1667,13 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "rewrite"
+version = "0.1.0"
+dependencies = [
+ "bound-statement",
+]
 
 [[package]]
 name = "ring"

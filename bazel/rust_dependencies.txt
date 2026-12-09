@@ -25,7 +25,9 @@ binding:
     parser
     sql-decimal
     sql-types
+rewrite: bound-statement
 planner:
+    rewrite
     bound-statement
     catalog-metadata
     physical-plan
