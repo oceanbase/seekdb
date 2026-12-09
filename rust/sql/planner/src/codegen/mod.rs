@@ -18,7 +18,7 @@ mod expression;
 pub use expression::{Lowering, LoweringError};
 
 use physical_plan::{
-    AnnSearch, FulltextSearch, IndexJoin, PhysicalQuery, Projection, ReadOperator, ReadSource, SortKey, Sum,
+    AnnSearch, FulltextSearch, IndexNestedLoopJoin, IndexProbe, PhysicalNode, PhysicalQuery, Projection, SortKey, Sum,
     TableAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
@@ -42,6 +42,7 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
             .and_then(Option::take)
             .ok_or(LoweringError::Unsupported)
     };
+    let count = limit_count(&plan.query)?;
     let lookup_columns;
     let (input, lowering, conditions) = match plan.strategy {
         ReadStrategy::Table { relation, access } => {
@@ -70,10 +71,11 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
                     index_name: index.name,
                     vector: order.vector,
                     ef_search: order.ef_search,
+                    count,
                 }),
             };
             (
-                ReadSource::Table { table, access },
+                PhysicalNode::Scan { table, access },
                 Lowering::new(ids),
                 &[][..],
             )
@@ -90,11 +92,13 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
                 .iter()
                 .position(|id| *id == outer_key.id)
                 .ok_or(LoweringError::Unsupported)?;
-            let input = IndexJoin {
-                outer,
-                inner,
+            let input = IndexNestedLoopJoin {
+                outer: Box::new(PhysicalNode::Scan {
+                    table: outer,
+                    access: TableAccess::Base(physical_plan::KeyAccess::Full),
+                }),
+                inner: IndexProbe { table: inner, index },
                 outer_slot,
-                index,
             };
             let Some(bound_statement::Source::Join { conditions, .. }) =
                 plan.query.sources.get(conditions)
@@ -102,13 +106,13 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
                 return Err(LoweringError::Unsupported);
             };
             (
-                ReadSource::Join(input),
+                PhysicalNode::IndexNestedLoopJoin(input),
                 Lowering::join(outer_slots, inner_slots),
                 conditions.as_slice(),
             )
         }
     };
-    let root = project_query(&plan.query, lowering, conditions, input)?;
+    let root = project_query(&plan.query, lowering, conditions, input, count)?;
     Ok(GeneratedQuery {
         root,
         projection: plan.query.projection,
@@ -118,17 +122,13 @@ pub(super) fn generate<'sql, T, I, const N: usize>(
 pub(super) fn generate_singleton<T, I>(
     query: BoundQuery<'_>,
 ) -> Result<GeneratedQuery<'_, T, I>, LoweringError> {
-    let root = project_query(&query, Lowering::new(&[]), &[], ReadSource::Singleton)?;
+    let count = limit_count(&query)?;
+    let root = project_query(&query, Lowering::new(&[]), &[], PhysicalNode::OneRow, count)?;
     Ok(GeneratedQuery { root, projection: query.projection })
 }
 
-fn project_query<T, I>(
-    query: &BoundQuery<'_>,
-    mut lowering: Lowering<'_>,
-    join_conditions: &[BoundPredicate],
-    input: ReadSource<T, I>,
-) -> Result<PhysicalQuery<T, I>, LoweringError> {
-    let count = match &query.limit {
+fn limit_count(query: &BoundQuery<'_>) -> Result<u64, LoweringError> {
+    Ok(match &query.limit {
         None => u64::MAX,
         Some(limit) if limit.offset.is_none() => match &limit.count.expression {
             BoundExpr::SignedInteger { value, .. } => {
@@ -138,8 +138,17 @@ fn project_query<T, I>(
             _ => return Err(LoweringError::Unsupported),
         },
         _ => return Err(LoweringError::Unsupported),
-    };
-    let filter = join_conditions
+    })
+}
+
+fn project_query<T, I>(
+    query: &BoundQuery<'_>,
+    mut lowering: Lowering<'_>,
+    join_conditions: &[BoundPredicate],
+    input: PhysicalNode<T, I>,
+    count: u64,
+) -> Result<PhysicalQuery<T, I>, LoweringError> {
+    let filter: Vec<_> = join_conditions
         .iter()
         .chain(&query.filter)
         .map(|p| lowering.predicate(p))
@@ -147,7 +156,7 @@ fn project_query<T, I>(
     let mut slots = Vec::with_capacity(query.projection.len());
     let mut columns = Vec::with_capacity(query.projection.len());
     let mut output = Vec::with_capacity(query.projection.len());
-    let mut operators = Vec::new();
+    let mut ordering = None;
     let mut sums = Vec::new();
     for item in &query.projection {
         let descriptor = output_column(&item.expression)?;
@@ -182,9 +191,8 @@ fn project_query<T, I>(
         if sums.len() != slots.len() || !query.order.is_empty() || query.options.distinct {
             return Err(LoweringError::Unsupported);
         }
-        operators.push(ReadOperator::Sum(sums));
     }
-    let ordered_ann = matches!(&input, ReadSource::Table { access: TableAccess::Ann(_), .. });
+    let ordered_ann = matches!(&input, PhysicalNode::Scan { access: TableAccess::Ann(_), .. });
     if !ordered_ann && (!query.order.is_empty() || query.options.distinct) {
         let mut keys = Vec::new();
         for order in &query.order {
@@ -211,25 +219,44 @@ fn project_query<T, I>(
                     keys.push(SortKey { slot, descending: false, nulls_first: true });
                 }
             }
-            operators.push(ReadOperator::Sort(keys.clone()));
-            operators.push(ReadOperator::Distinct(keys));
-        } else {
-            operators.push(ReadOperator::Sort(keys));
+        }
+        ordering = Some(keys);
+    }
+    let has_hidden_columns = columns.len() != output.len();
+    let mut root = input;
+    if !filter.is_empty() {
+        root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
+    }
+    root = PhysicalNode::Projection {
+        input: Box::new(root),
+        expressions: Projection::Expressions(slots),
+        output: RowLayout::new(columns),
+    };
+    if !sums.is_empty() {
+        root = PhysicalNode::Aggregate { input: Box::new(root), sums };
+    }
+    if let Some(keys) = ordering {
+        let distinct_keys = query.options.distinct.then(|| keys.clone());
+        root = PhysicalNode::Sort { input: Box::new(root), keys };
+        if let Some(keys) = distinct_keys {
+            root = PhysicalNode::Distinct { input: Box::new(root), keys };
         }
     }
     if count != u64::MAX {
-        operators.push(ReadOperator::Limit(count));
+        root = PhysicalNode::Limit { input: Box::new(root), count };
+    }
+    let output = RowLayout::new(output);
+    if has_hidden_columns {
+        root = PhysicalNode::Projection {
+            input: Box::new(root),
+            expressions: Projection::Prefix,
+            output: output.clone(),
+        };
     }
     Ok(PhysicalQuery {
-        input,
+        root,
         parameter_types: lowering.parameter_types(),
-        project: Projection {
-            filter,
-            projection: slots,
-            output: RowLayout::new(columns),
-        },
-        operators,
-        output: RowLayout::new(output),
+        output,
     })
 }
 

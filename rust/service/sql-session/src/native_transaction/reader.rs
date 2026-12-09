@@ -89,8 +89,8 @@ impl StatementReader for ReadStatement<'_, '_, '_> {
     const INVALID_ROW: ExecutionError = ExecutionError::InvalidHandle;
     const WORKER_UNAVAILABLE: ExecutionError = ExecutionError::Engine(-4153);
 
-    fn prepare(&mut self, table: &Table) -> Result<StorageTable, ExecutionError> {
-        self.statement.get_mut().prepare_storage(table, Access::Select)
+    fn prepare(&self, table: &Table) -> Result<StorageTable, ExecutionError> {
+        self.statement.borrow_mut().prepare_storage(table, Access::Select)
     }
 
     fn check(&self) -> Result<(), Self::Error> {

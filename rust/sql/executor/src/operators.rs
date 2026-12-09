@@ -16,45 +16,14 @@ use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 use std::vec::IntoIter;
 
-use physical_plan::{ReadOperator, SortKey, Sum};
+use physical_plan::{SortKey, Sum};
 use row_data::{NullOrder, Value, ValueRef};
 use scalar::{Decimal, Error};
 
-use crate::{BatchSource, Limit};
+use crate::BatchSource;
 
 type Row = Vec<Value>;
-type Input<'a, E> = Box<dyn BatchSource<Row = Row, Error = E> + 'a>;
 type Check<'a, E> = &'a dyn Fn() -> Result<(), E>;
-
-pub(super) fn pipeline<'a, E: From<Error> + 'a>(
-    source: impl BatchSource<Row = Row, Error = E> + 'a,
-    operators: &'a [ReadOperator],
-    check: Check<'a, E>,
-) -> Input<'a, E> {
-    let mut root: Input<'a, E> = Box::new(source);
-    for operator in operators {
-        root = match operator {
-            ReadOperator::Sort(keys) => Box::new(Sort {
-                input: Some(root),
-                keys,
-                check,
-                sorted: Vec::new().into_iter(),
-            }),
-            ReadOperator::Distinct(keys) => Box::new(Distinct {
-                input: root,
-                keys,
-                previous: None,
-            }),
-            ReadOperator::Sum(sums) => Box::new(Aggregate {
-                input: Some(root),
-                sums,
-                check,
-            }),
-            ReadOperator::Limit(count) => Box::new(Limit::new(root, *count)),
-        };
-    }
-    root
-}
 
 fn compare(left: &Row, right: &Row, keys: &[SortKey]) -> Result<Ordering, Error> {
     for key in keys {
@@ -120,18 +89,27 @@ fn sort<E: From<Error>>(rows: &mut [Row], keys: &[SortKey], check: Check<'_, E>)
     Ok(())
 }
 
-struct Sort<'a, E> {
-    input: Option<Input<'a, E>>,
+pub(super) struct Sort<'a, S: BatchSource> {
+    input: Option<S>,
     keys: &'a [SortKey],
-    check: Check<'a, E>,
+    check: Check<'a, S::Error>,
     sorted: IntoIter<Row>,
 }
 
-impl<E: From<Error>> BatchSource for Sort<'_, E> {
-    type Row = Row;
-    type Error = E;
+impl<'a, S: BatchSource> Sort<'a, S> {
+    pub(super) fn new(input: S, keys: &'a [SortKey], check: Check<'a, S::Error>) -> Self {
+        Self { input: Some(input), keys, check, sorted: Vec::new().into_iter() }
+    }
+}
 
-    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Row>>, E> {
+impl<S: BatchSource<Row = Row>> BatchSource for Sort<'_, S>
+where
+    S::Error: From<Error>,
+{
+    type Row = Row;
+    type Error = S::Error;
+
+    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Row>>, S::Error> {
         if let Some(mut input) = self.input.take() {
             const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
             let mut bytes = 0usize;
@@ -166,17 +144,26 @@ impl<E: From<Error>> BatchSource for Sort<'_, E> {
     }
 }
 
-struct Distinct<'a, E> {
-    input: Input<'a, E>,
+pub(super) struct Distinct<'a, S> {
+    input: S,
     keys: &'a [SortKey],
     previous: Option<Row>,
 }
 
-impl<E: From<Error>> BatchSource for Distinct<'_, E> {
-    type Row = Row;
-    type Error = E;
+impl<'a, S> Distinct<'a, S> {
+    pub(super) fn new(input: S, keys: &'a [SortKey]) -> Self {
+        Self { input, keys, previous: None }
+    }
+}
 
-    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Row>>, E> {
+impl<S: BatchSource<Row = Row>> BatchSource for Distinct<'_, S>
+where
+    S::Error: From<Error>,
+{
+    type Row = Row;
+    type Error = S::Error;
+
+    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Row>>, S::Error> {
         while let Some(batch) = self.input.next_batch(max_rows)? {
             let mut output = Vec::new();
             for row in batch {
@@ -196,17 +183,26 @@ impl<E: From<Error>> BatchSource for Distinct<'_, E> {
     }
 }
 
-struct Aggregate<'a, E> {
-    input: Option<Input<'a, E>>,
+pub(super) struct Aggregate<'a, S: BatchSource> {
+    input: Option<S>,
     sums: &'a [Sum],
-    check: Check<'a, E>,
+    check: Check<'a, S::Error>,
 }
 
-impl<E: From<Error>> BatchSource for Aggregate<'_, E> {
-    type Row = Row;
-    type Error = E;
+impl<'a, S: BatchSource> Aggregate<'a, S> {
+    pub(super) fn new(input: S, sums: &'a [Sum], check: Check<'a, S::Error>) -> Self {
+        Self { input: Some(input), sums, check }
+    }
+}
 
-    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Row>>, E> {
+impl<S: BatchSource<Row = Row>> BatchSource for Aggregate<'_, S>
+where
+    S::Error: From<Error>,
+{
+    type Row = Row;
+    type Error = S::Error;
+
+    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Row>>, S::Error> {
         let Some(mut input) = self.input.take() else {
             return Ok(None);
         };

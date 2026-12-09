@@ -21,7 +21,7 @@ use bound_statement::{BoundExpr, BoundQuery, RelationId, Source, ValueRef};
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use planner::{IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
-use physical_plan::{KeyAccess, PhysicalQuery, ReadSource, TableAccess};
+use physical_plan::{KeyAccess, PhysicalNode, PhysicalQuery, TableAccess};
 use row_data::{ColumnDesc, RowEncoder, RowLayout, Value};
 
 use crate::{catalog::Snapshot, QueryError, QuerySource, TableReference};
@@ -113,7 +113,11 @@ impl<T, I, C> SelectPlan<T, I, C> {
     pub fn explain<'a>(
         &'a self, index_name: impl FnOnce(&'a I) -> &'a [u8],
     ) -> Option<SelectExplanation<'a, T>> {
-        let ReadSource::Table { table, access } = &self.root.input else { return None };
+        let mut node = &self.root.root;
+        while let Some(input) = node.unary_input() {
+            node = input;
+        }
+        let PhysicalNode::Scan { table, access } = node else { return None };
         let (access, key) = match access {
             TableAccess::Fulltext(search) => (&b"FULLTEXT INDEX SEARCH"[..], Some(search.index_name.as_slice())),
             TableAccess::Ann(search) => (&b"HNSW INDEX SEARCH"[..], Some(search.index_name.as_slice())),

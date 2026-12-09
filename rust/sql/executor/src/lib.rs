@@ -23,14 +23,6 @@ pub use execute::{execute, Cursor, PartitionReader, StatementReader};
 mod gather;
 use gather::with_partitions;
 
-use physical_plan::Projection;
-use row_data::{Row, Value};
-use scalar::Error;
-
-fn project<'a>(plan: &'a Projection, row: &'a (impl Row + ?Sized), parameters: &'a [Value]) -> impl Iterator<Item = Result<Value, Error>> + 'a {
-    plan.projection.iter().map(|expression| expression.evaluate_row_with_parameters(row, parameters))
-}
-
 use std::num::NonZeroUsize;
 
 pub trait BatchSource {
@@ -40,7 +32,7 @@ pub trait BatchSource {
     fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, Self::Error>;
 }
 
-impl<S: BatchSource + ?Sized> BatchSource for Box<S> {
+impl<S: BatchSource + ?Sized> BatchSource for &mut S {
     type Row = S::Row;
     type Error = S::Error;
 

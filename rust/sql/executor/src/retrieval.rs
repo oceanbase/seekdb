@@ -15,7 +15,7 @@
 //! Batch operators over candidate indexes and snapshot-bound row lookups.
 
 use fulltext::ranker::{self, DocId, Hit, MatchRule, Mode, Query, Ranker, Source};
-use row_data::{OwnedRow, RowLayout, Value};
+use row_data::Value;
 use std::num::NonZeroUsize;
 
 use crate::BatchSource;
@@ -40,14 +40,13 @@ pub trait FulltextSource: Source {
     fn rank_error(&self, error: ranker::Error) -> Self::Error;
 }
 
-pub(crate) struct FulltextScan<'a, S> {
+pub(crate) struct FulltextScan<S> {
     source: S,
     ranker: Option<Ranker>,
-    layout: &'a RowLayout,
 }
 
-impl<'a, S: FulltextSource> FulltextScan<'a, S> {
-    pub(crate) fn new(source: S, layout: &'a RowLayout) -> Result<Self, S::Error> {
+impl<S: FulltextSource> FulltextScan<S> {
+    pub(crate) fn new(source: S) -> Result<Self, S::Error> {
         let terms = source.terms();
         let ranker = if terms == 0 {
             None
@@ -63,12 +62,12 @@ impl<'a, S: FulltextSource> FulltextScan<'a, S> {
                 lookup: None,
             }).map_err(|error| source.rank_error(error))?)
         };
-        Ok(Self { source, ranker, layout })
+        Ok(Self { source, ranker })
     }
 }
 
-impl<'a, S: FulltextSource> BatchSource for FulltextScan<'a, S> {
-    type Row = OwnedRow<'a>;
+impl<S: FulltextSource> BatchSource for FulltextScan<S> {
+    type Row = Value;
     type Error = S::Error;
 
     fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, S::Error> {
@@ -85,7 +84,7 @@ impl<'a, S: FulltextSource> BatchSource for FulltextScan<'a, S> {
             }
             for hit in &hits[..count] {
                 if let Some(value) = self.source.lookup_document(hit.id)? {
-                    rows.push(OwnedRow::new(self.layout, vec![value]).map_err(scalar::Error::from)?);
+                    rows.push(value);
                 }
             }
         }
@@ -93,20 +92,19 @@ impl<'a, S: FulltextSource> BatchSource for FulltextScan<'a, S> {
     }
 }
 
-pub(crate) struct AnnScan<'a, S> {
+pub(crate) struct AnnScan<S> {
     candidates: std::vec::IntoIter<u64>,
     source: S,
-    layout: &'a RowLayout,
 }
 
-impl<'a, S> AnnScan<'a, S> {
-    pub(crate) fn new(candidates: Vec<u64>, source: S, layout: &'a RowLayout) -> Self {
-        Self { candidates: candidates.into_iter(), source, layout }
+impl<S> AnnScan<S> {
+    pub(crate) fn new(candidates: Vec<u64>, source: S) -> Self {
+        Self { candidates: candidates.into_iter(), source }
     }
 }
 
-impl<'a, S: CandidateLookup> BatchSource for AnnScan<'a, S> {
-    type Row = OwnedRow<'a>;
+impl<S: CandidateLookup> BatchSource for AnnScan<S> {
+    type Row = Value;
     type Error = S::Error;
 
     fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, S::Error> {
@@ -115,7 +113,7 @@ impl<'a, S: CandidateLookup> BatchSource for AnnScan<'a, S> {
             self.source.check_cancelled()?;
             let Some(key) = self.candidates.next() else { break };
             if let Some(value) = self.source.lookup(key)? {
-                rows.push(OwnedRow::new(self.layout, vec![value]).map_err(scalar::Error::from)?);
+                rows.push(value);
             }
         }
         Ok((!rows.is_empty()).then_some(rows))

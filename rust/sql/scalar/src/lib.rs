@@ -1264,11 +1264,15 @@ impl PhysicalExpr {
         row: &(impl Row + ?Sized),
         parameters: &[Value],
     ) -> Result<Value, Error> {
-        self.eval(
-            &|slot| Ok(row.value(slot)?.into_owned()),
-            parameters,
-            TemporalContext::default(),
-        )
+        self.evaluate_with_input(|slot| Ok(row.value(slot)?.into_owned()), parameters)
+    }
+
+    pub fn evaluate_with_input(
+        &self,
+        input: impl Fn(usize) -> Result<Value, Error>,
+        parameters: &[Value],
+    ) -> Result<Value, Error> {
+        self.eval(&input, parameters, TemporalContext::default())
     }
 
     pub fn evaluate_without_row(&self, parameters: &[Value]) -> Result<Value, Error> {

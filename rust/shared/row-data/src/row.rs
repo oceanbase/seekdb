@@ -87,6 +87,10 @@ impl<'layout> OwnedRow<'layout> {
         Ok(Self { layout, values })
     }
 
+    pub fn into_values(self) -> Vec<Value> {
+        self.values
+    }
+
     pub fn values(&self) -> &[Value] {
         &self.values
     }

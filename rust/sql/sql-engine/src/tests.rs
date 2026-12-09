@@ -105,7 +105,7 @@ impl StatementReader for PointReader {
     const INVALID_ROW: StorageError = StorageError;
     const WORKER_UNAVAILABLE: StorageError = StorageError;
 
-    fn prepare(&mut self, _: &()) -> Result<RowLayout, StorageError> {
+    fn prepare(&self, _: &()) -> Result<RowLayout, StorageError> {
         Ok(RowLayout::new(vec![ColumnDesc {
             ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32)), nullable: false,
         }]))
@@ -236,6 +236,15 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     );
     assert!(run(&ordered, [Value::Signed(3), Value::Signed(1)]).is_empty());
     assert!(run(&ordered, [Value::Null, Value::Signed(1)]).is_empty());
+
+    let hidden_key = compile(b"SELECT id + 10 FROM sample WHERE id BETWEEN ? AND ? ORDER BY id DESC LIMIT 2".to_vec());
+    assert_eq!(
+        run(&hidden_key, [Value::Signed(1), Value::Signed(3)]),
+        [vec![Value::Signed(13)], vec![Value::Signed(12)]],
+    );
+
+    let no_rows = compile(b"SELECT id + 10 FROM sample WHERE id BETWEEN ? AND ? ORDER BY id LIMIT 0".to_vec());
+    assert!(run(&no_rows, [Value::Signed(1), Value::Signed(3)]).is_empty());
 
     let distinct = compile(b"SELECT DISTINCT id > 1 AS v FROM sample WHERE id BETWEEN ? AND ? ORDER BY v".to_vec());
     assert_eq!(

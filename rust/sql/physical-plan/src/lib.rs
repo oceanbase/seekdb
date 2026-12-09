@@ -36,12 +36,6 @@ pub enum KeyAccess {
     Range { lower: KeyOperand, upper: KeyOperand },
 }
 
-pub struct Projection {
-    pub filter: Vec<Arc<PhysicalExpr>>,
-    pub projection: Vec<Arc<PhysicalExpr>>,
-    pub output: RowLayout,
-}
-
 /// Search a ready HNSW L2 index on the statement snapshot.
 pub struct AnnSearch {
     pub index_id: u64,
@@ -50,6 +44,7 @@ pub struct AnnSearch {
     pub index_name: Vec<u8>,
     pub vector: Box<[f32]>,
     pub ef_search: Option<u32>,
+    pub count: u64,
 }
 
 pub struct FulltextSearch {
@@ -80,33 +75,51 @@ pub struct Sum {
     pub ty: scalar::DecimalType,
 }
 
-pub enum ReadOperator {
-    Sort(Vec<SortKey>),
-    Distinct(Vec<SortKey>),
-    Sum(Vec<Sum>),
-    Limit(u64),
-}
-
-/// Scan the outer table and probe the inner secondary index with its key slot.
-/// Each match supplies a primary key for the lookup on the inner base table.
-pub struct IndexJoin<T, I> {
-    pub outer: T,
-    pub inner: T,
-    pub outer_slot: usize,
+/// The inner child of an index nested loop is a correlated scan. Its key
+/// comes from the outer row, and each secondary match is read from the heap.
+pub struct IndexProbe<T, I> {
+    pub table: T,
     pub index: I,
 }
 
-pub enum ReadSource<T, I> {
-    Singleton,
-    Table { table: T, access: TableAccess<I> },
-    Join(IndexJoin<T, I>),
+pub struct IndexNestedLoopJoin<T, I> {
+    pub outer: Box<PhysicalNode<T, I>>,
+    pub inner: IndexProbe<T, I>,
+    pub outer_slot: usize,
+}
+
+pub enum Projection {
+    Expressions(Vec<Arc<PhysicalExpr>>),
+    /// Keep the leading output columns, discarding hidden sort keys.
+    Prefix,
+}
+
+pub enum PhysicalNode<T, I> {
+    OneRow,
+    Scan { table: T, access: TableAccess<I> },
+    Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
+    Projection { input: Box<Self>, expressions: Projection, output: RowLayout },
+    Sort { input: Box<Self>, keys: Vec<SortKey> },
+    Distinct { input: Box<Self>, keys: Vec<SortKey> },
+    Aggregate { input: Box<Self>, sums: Vec<Sum> },
+    Limit { input: Box<Self>, count: u64 },
+    IndexNestedLoopJoin(IndexNestedLoopJoin<T, I>),
+}
+
+impl<T, I> PhysicalNode<T, I> {
+    pub fn unary_input(&self) -> Option<&Self> {
+        match self {
+            Self::Filter { input, .. } | Self::Projection { input, .. } |
+            Self::Sort { input, .. } | Self::Distinct { input, .. } |
+            Self::Aggregate { input, .. } | Self::Limit { input, .. } => Some(input),
+            Self::OneRow | Self::Scan { .. } | Self::IndexNestedLoopJoin(_) => None,
+        }
+    }
 }
 
 pub struct PhysicalQuery<T, I> {
-    pub input: ReadSource<T, I>,
+    pub root: PhysicalNode<T, I>,
     pub parameter_types: BTreeMap<usize, SqlType>,
-    pub project: Projection,
-    pub operators: Vec<ReadOperator>,
     pub output: RowLayout,
 }
 
