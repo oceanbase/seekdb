@@ -15,7 +15,7 @@
 use sql_engine::{SessionCommand, ShowWarnings};
 use crate::native_bridge::ffi::{NativeColumnType, NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextRow};
 
-use super::{execution_error, reply, variable_error, Code, NativeConnection, NativeTextResult, Reply};
+use super::{execution_error, query_catalog_error, reply, variable_error, Code, NativeConnection, NativeTextResult, Reply};
 use super::transactions::commit_open_connection;
 
 impl NativeConnection {
@@ -60,6 +60,9 @@ impl NativeConnection {
         &mut self, command: SessionCommand<'_>, out: &mut NativeTextResult, mysql_port: impl Fn() -> u16,
     ) -> Reply {
         match command {
+            SessionCommand::SetRole(activation) => {
+                self.session.set_role_activation(activation).map_or_else(query_catalog_error, |()| reply(Code::Ok))
+            }
             SessionCommand::SetNames { charset, collation } => {
                 self.variables.set_names(charset, collation).map_or_else(variable_error, |()| reply(Code::Ok))
             }

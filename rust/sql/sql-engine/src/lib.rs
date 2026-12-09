@@ -28,7 +28,7 @@ pub use transaction::{run_retryable_statement, run_statement, StatementAttempt, 
 pub use ddl::{CreateIndex, CreateTable, CreateTableElements, DdlStatement, InlineIndex};
 pub use select::{prepare_select, QueryBatches, ReadCatalog, ReadTable, SelectColumn, SelectExplanation, CompiledQuery};
 pub use statement::{parse_statement, ParsedStatement,
-    PrepareError, QuerySource, SessionCommand, SessionValue, StackBounds, Statement, StatementDeadline, StatementTime,
+    PrepareError, QuerySource, RoleActivation, SessionCommand, SessionValue, StackBounds, Statement, StatementDeadline, StatementTime,
     SyntaxError, TableReference, TransactionCommand, VariableAssignment,
     VariableProjection, VariableValue, WriteSource};
 pub use parser::ShowWarnings;

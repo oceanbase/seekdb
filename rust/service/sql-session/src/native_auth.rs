@@ -25,7 +25,7 @@ use crate::native_catalog::{
     login_policy,
 };
 use crate::native_connection::{query_catalog_error, reply, NativeConnection};
-use crate::native_principal::login_roles;
+use crate::native_principal::active_roles_at;
 use crate::native_session_variables::SessionDefaults;
 
 pub struct LoginRequest<'a> {
@@ -77,7 +77,7 @@ fn login(version: i64, request: &LoginRequest<'_>) -> Result<AuthenticatedAccoun
         .ok_or_else(|| query_catalog_error(CatalogError::StaleCatalog))?;
         let Some(changed_at) = check else { continue };
         let changed_at = changed_at.map_err(reply)?;
-        let roles = login_roles(version, id, policy.activate_all_roles).map_err(query_catalog_error)?;
+        let roles = active_roles_at(version, id, policy.activate_all_roles).map_err(query_catalog_error)?;
         ensure_login_version(version).map_err(query_catalog_error)?;
         if policy.requires_init_connect {
             return Err(reply(Code::Unsupported));

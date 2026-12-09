@@ -37,6 +37,7 @@ struct PreparedPlan {
 struct PlanDependencies {
     catalog_version: i64,
     database: Vec<u8>,
+    active_roles: Vec<u64>,
     settings: CompileSettings,
 }
 
@@ -45,6 +46,7 @@ impl PreparedPlan {
         let Some(required) = &self.dependencies else { return Ok(true) };
         if required.settings != connection.variables.compile_settings()
             || required.database != connection.session.database_name()
+            || required.active_roles != connection.session.active_roles()
         {
             return Ok(false);
         }
@@ -69,6 +71,7 @@ impl NativeConnection {
             Statement::Select { explain: None, .. } | Statement::Write(_) => Some(PlanDependencies {
                 catalog_version: read_catalog_version()?,
                 database: self.session.database_name().to_vec(),
+                active_roles: self.session.active_roles().to_vec(),
                 settings,
             }),
             _ => None,

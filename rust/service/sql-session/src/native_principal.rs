@@ -79,7 +79,7 @@ pub(crate) fn principal(version: i64, id: u64) -> Result<Option<Principal>, Cata
     }))
 }
 
-pub(crate) fn login_roles(
+pub(crate) fn active_roles_at(
     version: i64,
     user: u64,
     activate_all: bool,

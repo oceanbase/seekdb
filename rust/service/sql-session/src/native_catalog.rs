@@ -62,6 +62,30 @@ impl Session {
         self.identity.user_id
     }
 
+    pub(crate) fn active_roles(&self) -> &[u64] {
+        &self.identity.active_roles
+    }
+
+    pub(crate) fn set_role_activation(&mut self, activation: sql_engine::RoleActivation) -> Result<(), CatalogError> {
+        use sql_engine::RoleActivation;
+
+        let mut roles = match activation {
+            RoleActivation::None => Vec::new(),
+            RoleActivation::Default | RoleActivation::All => {
+                let version = current_catalog_version()?;
+                let active = crate::native_principal::active_roles_at(
+                    version, self.identity.user_id, matches!(activation, RoleActivation::All),
+                )?;
+                ensure_login_version(version)?;
+                active
+            }
+        };
+        roles.sort_unstable();
+        roles.dedup();
+        self.identity.active_roles = roles;
+        Ok(())
+    }
+
     pub fn use_database(&mut self, name: &[u8]) -> Result<(), CatalogError> {
         let database = {
             let mut catalog = self.catalog()?;

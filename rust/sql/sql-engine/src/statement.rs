@@ -14,7 +14,7 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, VariableScope};
+use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, RoleSelection, VariableScope};
 
 use crate::{ddl, CompileSettings, DdlStatement, StatementError};
 
@@ -192,7 +192,14 @@ impl<'sql> From<&parser::query::NamedTable<'sql>> for TableReference<'sql> {
     }
 }
 
+pub enum RoleActivation {
+    None,
+    Default,
+    All,
+}
+
 pub enum SessionCommand<'sql> {
+    SetRole(RoleActivation),
     SetNames { charset: &'sql [u8], collation: Option<&'sql [u8]> },
     SetVariable(Option<VariableAssignment<'sql>>),
     ReadVariables { projections: Vec<VariableProjection<'sql>>, has_row: Option<bool> },
@@ -233,6 +240,15 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     }
     if root.kind() == NodeKind::VariableSet {
         return Some(SessionCommand::SetVariable(variable_assignment(root)));
+    }
+    if let Some(role) = root.role_activation().filter(|role| role.session_only) {
+        let activation = match role.selection {
+            RoleSelection::None => RoleActivation::None,
+            RoleSelection::Default => RoleActivation::Default,
+            RoleSelection::All => RoleActivation::All,
+            _ => return None,
+        };
+        return Some(SessionCommand::SetRole(activation));
     }
     let query = root.as_query()?;
     if !query.has_only_projection_source_filter_limit()
