@@ -523,6 +523,7 @@ fn literal_union_respects_duplicates_nulls_and_global_order() {
     ]);
     assert_eq!(run(b"SELECT 2 AS n UNION SELECT 2 UNION SELECT 1 ORDER BY n LIMIT 1"), [vec![Value::Signed(1)]]);
     assert_eq!(run(b"SELECT NULL UNION SELECT NULL"), [vec![Value::Null]]);
+    assert!(run(b"SELECT 2 AS n UNION SELECT 2 UNION SELECT 1 ORDER BY n LIMIT 0").is_empty());
 }
 
 #[test]

@@ -314,7 +314,7 @@ fn validate_tables<R: StatementReader>(
     }
     match node {
         PhysicalNode::Scan { access: ScanAccess::Ann(_) | ScanAccess::Fulltext(_), .. }
-        | PhysicalNode::OneRow => {}
+        | PhysicalNode::OneRow | PhysicalNode::Values { .. } => {}
         PhysicalNode::Scan { table, .. } => {
             reader.prepare(table)?;
         }
