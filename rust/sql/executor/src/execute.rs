@@ -229,7 +229,7 @@ pub fn execute<R: StatementReader>(
     eval: EvalContext<'_>,
     mut consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
 ) -> Result<(), R::Error> {
-    let memory = MemoryBudget::new(control.memory_limit());
+    let memory = MemoryBudget::new(control.memory_limit(), control.spill_limit());
     let eval = EvalContext { control: control.execution(), ..eval };
     instantiate(plan, parameters, reader, control, eval, &memory, &mut |root| {
         consume(QueryBatches { layout, root: Some(&mut &mut *root), control })

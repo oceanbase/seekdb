@@ -180,6 +180,9 @@ pub enum Error {
     InvalidRow,
     TypeMismatch,
     InvalidTemporal,
+    SpillMemory,
+    SpillLimit,
+    SpillIo(std::io::ErrorKind),
     UnexpectedTimeZoneTransition,
     Overflow {
         operation: IntegerOperation,

@@ -24,11 +24,12 @@ pub struct MemoryLimit;
 pub(super) struct MemoryBudget {
     limit: usize,
     used: Cell<usize>,
+    pub(super) spill: Option<super::spill::SpillBudget>,
 }
 
 impl MemoryBudget {
-    pub(super) fn new(limit: usize) -> Self {
-        Self { limit, used: Cell::new(0) }
+    pub(super) fn new(limit: usize, spill: Option<u64>) -> Self {
+        Self { limit, used: Cell::new(0), spill: spill.map(super::spill::SpillBudget::new) }
     }
 
     pub(super) fn reserve(&self) -> Reservation<'_> {

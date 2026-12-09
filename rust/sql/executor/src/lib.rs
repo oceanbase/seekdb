@@ -19,6 +19,7 @@ mod access;
 mod execute;
 mod operators;
 mod memory;
+mod spill;
 pub use memory::MemoryLimit;
 pub use execute::{execute, QueryBatches};
 pub use access::ScanBounds;

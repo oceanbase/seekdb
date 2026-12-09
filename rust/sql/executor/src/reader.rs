@@ -30,15 +30,16 @@ pub use scalar::ExecutionInterruption as ReadInterruption;
 pub struct ReadControl<'a> {
     execution: scalar::ExecutionControl<'a>,
     memory_limit: Option<usize>,
+    spill_limit: Option<u64>,
 }
 
 impl<'a> ReadControl<'a> {
     pub fn new(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
-        Self { execution: scalar::ExecutionControl::new(deadline, false, cancelled), memory_limit: None }
+        Self { execution: scalar::ExecutionControl::new(deadline, false, cancelled), ..Self::default() }
     }
 
     pub fn transaction_deadline(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
-        Self { execution: scalar::ExecutionControl::new(deadline, true, cancelled), memory_limit: None }
+        Self { execution: scalar::ExecutionControl::new(deadline, true, cancelled), ..Self::default() }
     }
 
     pub fn with_disconnect(self, disconnected: Option<&'a AtomicBool>) -> Self {
@@ -51,6 +52,14 @@ impl<'a> ReadControl<'a> {
 
     pub fn with_memory_limit(self, bytes: usize) -> Self {
         Self { memory_limit: Some(bytes), ..self }
+    }
+
+    pub fn with_spill_limit(self, bytes: u64) -> Self {
+        Self { spill_limit: Some(bytes), ..self }
+    }
+
+    pub(crate) fn spill_limit(self) -> Option<u64> {
+        self.spill_limit
     }
 
     pub(crate) fn memory_limit(self) -> usize {
