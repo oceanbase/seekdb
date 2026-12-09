@@ -97,17 +97,17 @@ impl Instance {
             Err(error) => return Err(error.into()),
         };
         let wal_path = directory.join("wal");
-        let wal_has_files = match fs::read_dir(&wal_path) {
-            Ok(mut entries) => entries.next().transpose()?.is_some(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound && initialize => false,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Error::MissingWal),
-            Err(error) => return Err(error.into()),
-        };
+        if !initialize && !wal_path.try_exists()? {
+            return Err(Error::MissingWal);
+        }
+        let bootstrap_metadata = initialize
+            && checkpoint.is_none()
+            && Stream::is_pristine_bootstrap(&wal_path).map_err(Error::Wal)?;
         let tablet_path = directory.join("tablet");
-        let tablets = if !initialize || checkpoint.is_some() || wal_has_files {
-            TabletStore::open_existing(tablet_path)
-        } else {
+        let tablets = if bootstrap_metadata {
             TabletStore::open(tablet_path)
+        } else {
+            TabletStore::open_existing(tablet_path)
         }
         .map_err(Error::Tablet)?;
         let can_bootstrap_wal =
@@ -135,14 +135,7 @@ impl Instance {
                 if !can_bootstrap_wal {
                     return Err(Error::MissingWal);
                 }
-                let base = BaseInfo {
-                    curr_lsn: 0,
-                    prev_lsn: 0,
-                    prev_scn: 0,
-                    prev_log_id: 0,
-                    prev_accumulated_checksum: 0,
-                };
-                wal.create(base, 0).map_err(Error::Wal)?
+                wal.create(BaseInfo::ORIGIN, 0).map_err(Error::Wal)?
             }
             Err(error) => return Err(Error::Wal(error)),
         };

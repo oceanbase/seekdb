@@ -232,6 +232,30 @@ fn startup_finishes_bootstrapping_an_empty_wal() {
 }
 
 #[test]
+fn startup_does_not_bootstrap_tablets_at_a_recycled_wal_position() {
+    let directory = tempfile::tempdir().unwrap();
+    let wal = directory.path().join("wal");
+    std::fs::create_dir(&wal).unwrap();
+    let env = wal::Env::new(wal.to_str().unwrap(), 0);
+    env.start().unwrap();
+    env.create(
+        wal::BaseInfo {
+            curr_lsn: wal::BLOCK_SIZE,
+            prev_lsn: 64,
+            prev_scn: 1,
+            prev_log_id: 1,
+            prev_accumulated_checksum: 7,
+        },
+        0,
+    )
+    .unwrap();
+    env.stop();
+
+    assert!(Instance::open(directory.path()).is_err());
+    assert!(!directory.path().join("tablet").exists());
+}
+
+#[test]
 fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
     let dir = tempfile::tempdir().unwrap();
     let (new_ids, old_ids) = {

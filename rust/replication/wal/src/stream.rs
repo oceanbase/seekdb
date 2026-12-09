@@ -54,6 +54,16 @@ pub struct BaseInfo {
     pub prev_accumulated_checksum: u64,
 }
 
+impl BaseInfo {
+    pub const ORIGIN: Self = Self {
+        curr_lsn: 0,
+        prev_lsn: 0,
+        prev_scn: 0,
+        prev_log_id: 0,
+        prev_accumulated_checksum: 0,
+    };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AppendResult {
     pub lsn: u64,
@@ -543,6 +553,29 @@ impl Stream {
 
     pub fn open(path: &str) -> Self {
         Self::from_result(open_state(Path::new(path), file_io::read_exact_at))
+    }
+
+    /// Whether the WAL has no durable history and can accompany new tablet metadata.
+    /// Inspect the directory and manifest without running WAL recovery.
+    pub fn is_pristine_bootstrap(directory: &Path) -> Result<bool> {
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error.into()),
+        };
+        let mut has_manifest = false;
+        for entry in entries {
+            if entry?.file_name() != MANIFEST_FILE {
+                return Ok(false);
+            }
+            has_manifest = true;
+        }
+        if !has_manifest {
+            return Ok(true);
+        }
+        let file = File::open(directory.join(MANIFEST_FILE))?;
+        let (_, manifest) = ManifestWriter::read(&file)?;
+        Ok(manifest.base_lsn == 0 && manifest.previous == BaseInfo::ORIGIN && manifest.ref_scn == 0)
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, State>> {
@@ -2394,24 +2427,7 @@ impl ManifestWriter {
             .read(true)
             .write(true)
             .open(directory.join(MANIFEST_FILE))?;
-        if file.metadata()?.len() != MANIFEST_FILE_SIZE as u64 {
-            return Err(Error::Corrupt);
-        }
-        let mut bytes = [0; MANIFEST_FILE_SIZE];
-        file_io::read_exact_at(&file, &mut bytes, 0)?;
-        let first = Self::decode_slot(&bytes[..MANIFEST_SIZE]);
-        let second = Self::decode_slot(&bytes[MANIFEST_SIZE..]);
-        let (generation, manifest) = match (first, second) {
-            (Some(first), Some(second)) => {
-                if first.0 >= second.0 {
-                    first
-                } else {
-                    second
-                }
-            }
-            (Some(slot), None) | (None, Some(slot)) => slot,
-            (None, None) => return Err(Error::Corrupt),
-        };
+        let (generation, manifest) = Self::read(&file)?;
         Ok((
             manifest,
             Self {
@@ -2421,6 +2437,27 @@ impl ManifestWriter {
                 fail_writes: false,
             },
         ))
+    }
+
+    fn read(file: &File) -> Result<(u64, Manifest)> {
+        if file.metadata()?.len() != MANIFEST_FILE_SIZE as u64 {
+            return Err(Error::Corrupt);
+        }
+        let mut bytes = [0; MANIFEST_FILE_SIZE];
+        file_io::read_exact_at(file, &mut bytes, 0)?;
+        let first = Self::decode_slot(&bytes[..MANIFEST_SIZE]);
+        let second = Self::decode_slot(&bytes[MANIFEST_SIZE..]);
+        match (first, second) {
+            (Some(first), Some(second)) => {
+                if first.0 >= second.0 {
+                    Ok(first)
+                } else {
+                    Ok(second)
+                }
+            }
+            (Some(slot), None) | (None, Some(slot)) => Ok(slot),
+            (None, None) => Err(Error::Corrupt),
+        }
     }
 
     fn write(&mut self, manifest: &Manifest) -> Result<()> {
