@@ -24,7 +24,7 @@ use physical_plan::{
 use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
 
 use crate::retrieval::{AnnScan, FulltextScan};
-use crate::{Cursor, IndexReader, PartitionReader, ReadControl, ReadInterruption, ScanBounds, StatementReader};
+use crate::{Cursor, IndexReader, PartitionReader, ExecContext, ReadInterruption, ScanBounds, StatementReader};
 use crate::operators::{Aggregate, Distinct, RowNumber, Sort};
 use crate::memory::{MemoryBudget, row_bytes};
 use scalar::{EvalContext, PhysicalExpr};
@@ -164,7 +164,7 @@ fn index_rows<'a, R: IndexReader>(
     table: &'a R::Storage,
     index: &'a R::Index,
     key: &Value,
-    control: ReadControl<'a>,
+    control: ExecContext<'a>,
     mut consume: impl FnMut(&dyn Row) -> Result<Option<Vec<Value>>, R::Error> + 'a,
 ) -> Result<impl BatchSource<Row = Vec<Value>, Error = R::Error> + 'a, R::Error> {
     control.check()?;
@@ -192,7 +192,7 @@ fn index_rows<'a, R: IndexReader>(
 pub struct QueryBatches<'a, E> {
     layout: &'a RowLayout,
     root: Option<&'a mut Rows<'a, E>>,
-    control: ReadControl<'a>,
+    control: ExecContext<'a>,
 }
 
 impl<E: From<ReadInterruption>> QueryBatches<'_, E> {
@@ -221,11 +221,11 @@ pub fn execute<R: StatementReader>(
     layout: &RowLayout,
     parameters: &[Value],
     reader: &R,
-    control: ReadControl<'_>,
+    control: ExecContext<'_>,
     eval: EvalContext<'_>,
     mut consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
 ) -> Result<(), R::Error> {
-    let memory = MemoryBudget::new(control.memory_limit(), control.spill_limit());
+    let memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
     let eval = EvalContext { control: control.execution(), ..eval };
     instantiate(plan, parameters, reader, control, eval, &memory, &mut |root| {
         consume(QueryBatches { layout, root: Some(&mut &mut *root), control })
@@ -236,7 +236,7 @@ fn instantiate<R: StatementReader>(
     mut node: &PhysicalNode<R::Table, R::Index>,
     parameters: &[Value],
     reader: &R,
-    control: ReadControl<'_>,
+    control: ExecContext<'_>,
     eval: EvalContext<'_>,
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
@@ -364,7 +364,7 @@ fn scan<R: StatementReader>(
     access: &ScanAccess<R::Index>,
     pipeline: &RowPipeline<'_>,
     reader: &R,
-    control: ReadControl<'_>,
+    control: ExecContext<'_>,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
     control.check()?;
@@ -468,7 +468,7 @@ fn join_rows<R: StatementReader>(
     join: &IndexNestedLoopJoin<R::Table, R::Index>,
     pipeline: &RowPipeline<'_>,
     reader: &R,
-    control: ReadControl<'_>,
+    control: ExecContext<'_>,
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {

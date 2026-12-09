@@ -18,7 +18,7 @@ use parser::{
     external_format_option, file_option, load_format_option,
 };
 
-use crate::{BindError, QueryContext, types::{ColumnType, ScalarType}};
+use crate::{BindError, BindingContext, types::{ColumnType, ScalarType}};
 
 pub(crate) fn into_placement_error<E>(nested: bool, view_definition: bool) -> Option<BindError<E>> {
     if nested {
@@ -74,7 +74,7 @@ pub(crate) enum IntoVariables {
 
 pub(crate) fn bind_target<'sql>(
     syntax: &'sql Node,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
 ) -> Option<Option<OutputTarget<'sql>>> {
     let Some(query) = syntax.as_query() else {
         return Some(None);

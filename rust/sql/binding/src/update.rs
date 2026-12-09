@@ -18,7 +18,7 @@ use crate::namespace::{bind_catalog_column, bind_column};
 use crate::tail::{BoundTail, TailInput, TailScope};
 use crate::{
     BindError, BoundWriteFrom, CatalogSnapshot, ColumnRef, ColumnScope, Conditions,
-    Namespace, OperandInput, ParameterFacts, BoundPredicate, QueryContext, BoundColumnRef, WriteScope,
+    Namespace, OperandInput, ParameterFacts, BoundPredicate, BindingContext, BoundColumnRef, WriteScope,
     bind_write_from, bound_write_target, ordinary_column_path, unicode_column_path,
 };
 
@@ -53,7 +53,7 @@ impl<'sql> AssignmentInput<'sql> {
     pub(crate) fn read(
         target: &'sql Node,
         value: &'sql Node,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
     ) -> Option<Self> {
         Some(Self {
             target: ordinary_column_path(target, false)
@@ -69,7 +69,7 @@ impl<'sql> AssignmentInput<'sql> {
     pub(crate) fn bind<C: CatalogSnapshot + ParameterFacts>(
         &self,
         scope: &Namespace<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         catalog: &C,
     ) -> Result<Option<BoundAssignment>, BindError<C::Error>> {
         let target = if context.unicode_column_names {
@@ -96,13 +96,13 @@ impl<'sql> AssignmentInput<'sql> {
 pub(crate) fn bind_update<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
-    context: QueryContext<'sql>,
+    context: BindingContext<'sql>,
     catalog: &C,
 ) -> Result<Option<BoundUpdate<'sql, C::Error>>, BindError<C::Error>> {
     let Some(update) = syntax.as_update() else {
         return Ok(None);
     };
-    let context = QueryContext { unicode_column_names: true, ..context };
+    let context = BindingContext { unicode_column_names: true, ..context };
     let Some(inputs) = update
         .assignments()
         .map(|(target, value)| AssignmentInput::read(target, value, context))

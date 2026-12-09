@@ -16,7 +16,7 @@ use std::{cell::Cell, mem::size_of};
 
 use row_data::Value;
 
-pub(super) const DEFAULT_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
+pub(super) const DEFAULT_MEMORY_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MemoryLimit;

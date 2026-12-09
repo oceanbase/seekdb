@@ -21,7 +21,7 @@ use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::types::{ColumnType, ScalarType};
 use crate::{
     BindError, BoundOrder, BoundParameter, ColumnScope, BoundExpr, Namespace, ParameterType,
-    QueryContext,
+    BindingContext,
 };
 
 pub use bound_statement::AggregateFunction;
@@ -62,7 +62,7 @@ struct AggregateSortInput<'sql> {
 }
 
 impl<'sql> AggregateInput<'sql> {
-    pub(crate) fn read(node: &'sql Node, context: QueryContext<'_>, depth: usize) -> Option<Self> {
+    pub(crate) fn read(node: &'sql Node, context: BindingContext<'_>, depth: usize) -> Option<Self> {
         let (kind, arguments, quantifier) = node.aggregate_call();
         let function = match kind {
             NodeKind::Count => AggregateFunction::Count,
@@ -122,7 +122,7 @@ impl<'sql> AggregateInput<'sql> {
     pub(crate) fn bind<E>(
         &self,
         scope: &Namespace<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         location: ColumnScope,
         parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<BoundExpr>, BindError<E>> {
@@ -183,7 +183,7 @@ impl<'sql> AggregateInput<'sql> {
 pub(crate) fn result_type(
     function: AggregateFunction,
     argument: Option<&BoundExpr>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
 ) -> Option<ColumnType> {
     use AggregateFunction::{Avg, Count, Max, Min, Sum};
     let integer = match function {

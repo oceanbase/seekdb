@@ -20,7 +20,7 @@ use parser::{Node, ParseMode, Parsed, SqlMode, StackBounds};
 use crate::{
     bind_query_block, catalog::View, namespace::{defer_host_group_checks, Namespace, QueryScope},
     sources::{check_table_alias, query_output_column}, BindError, BindingCatalog, BoundRelation,
-    BoundQuery, BoundTable, BoundExpr, OrderParameter, QueryContext, QueryUse, RelationId,
+    BoundQuery, BoundTable, BoundExpr, OrderParameter, BindingContext, QueryUse, RelationId,
     ScopedTable, SourceName, BoundColumnRef,
 };
 
@@ -147,7 +147,7 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
     view: View,
     scope: &mut Vec<ScopedTable<'sql>>,
     frame: QueryScope<'_, 'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
 ) -> Result<Option<RelationId>, BindError<C::Error>> {
     let Some(definitions) = frame.view.definitions else {
@@ -183,7 +183,7 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     let ancestor = ViewAncestor { id: table.id, parent: frame.view.ancestor };
-    let context = QueryContext {
+    let context = BindingContext {
         default_database: &table.database,
         allow_into: false,
         allow_found_rows: false,

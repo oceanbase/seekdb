@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use catalog_metadata::{name_matches, Table};
-use executor::{ReadControl, StatementReader};
+use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
 use bound_statement::{BoundColumnRef, BoundExpr, BoundQuery, BoundRelation, CatalogColumnId, RelationId, Source};
 use catalog_metadata::{AnnIndex, FulltextIndex};
@@ -121,7 +121,7 @@ impl<T, I> CompiledQuery<T, I> {
     }
 
     pub fn execute<R>(
-        &self, parameters: &[Value], reader: &R, control: ReadControl<'_>,
+        &self, parameters: &[Value], reader: &R, control: ExecContext<'_>,
         eval: scalar::EvalContext<'_>,
         consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
     ) -> Result<(), R::Error>

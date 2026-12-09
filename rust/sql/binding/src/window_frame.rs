@@ -18,7 +18,7 @@ use parser::{
 };
 
 use crate::scalar::OperandInput;
-use crate::QueryContext;
+use crate::BindingContext;
 
 pub use bound_statement::Frame;
 
@@ -48,7 +48,7 @@ pub(crate) struct FrameInput<'sql> {
 impl<'sql> FrameInput<'sql> {
     pub(crate) fn read(
         frame: WindowFrame<'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         depth: usize,
         allow_placeholder: bool,
     ) -> Option<Self> {

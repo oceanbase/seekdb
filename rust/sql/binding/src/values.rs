@@ -62,7 +62,7 @@ pub(crate) fn bind_rows(
 
 pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
     rows: &'sql [parser::Node],
-    context: crate::QueryContext<'_>,
+    context: crate::BindingContext<'_>,
     catalog: &C,
 ) -> Result<Option<(crate::BoundRelation<'sql>, Vec<crate::Column>)>, BindError<C::Error>> {
     use crate::{types::ScalarType, BoundValuesColumn, Column, ColumnScope, ColumnVisibility, BoundExpr, Namespace, OperandInput};

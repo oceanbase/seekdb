@@ -126,8 +126,9 @@ fn source_range(node: &Node) -> std::ops::Range<usize> {
 pub(crate) trait BindingCatalog: CatalogSnapshot + ParameterFacts {}
 impl<C: CatalogSnapshot + ParameterFacts> BindingCatalog for C {}
 
+/// Name resolution and type rules supplied to the binder.
 #[derive(Clone, Copy)]
-pub struct QueryContext<'a> {
+pub struct BindingContext<'a> {
     pub(crate) native_parallel_hint: bool,
     defer_predicate_rewrite: bool,
     pub decimal_literals: bool,
@@ -175,13 +176,13 @@ pub struct QueryContext<'a> {
     pub(crate) max_allowed_packet: Option<i64>,
 }
 
-impl<'a> QueryContext<'a> {
+impl<'a> BindingContext<'a> {
     pub fn for_session(default_database: &'a [u8], native_parallel_hint: bool) -> Self {
         Self { default_database, native_parallel_hint, ..Self::default() }
     }
 }
 
-impl Default for QueryContext<'_> {
+impl Default for BindingContext<'_> {
     fn default() -> Self {
         Self {
             native_parallel_hint: false,
@@ -237,7 +238,7 @@ pub struct ValuesTargetColumn<'a> {
 }
 
 pub struct StatementContext<'a> {
-    pub query: QueryContext<'a>,
+    pub query: BindingContext<'a>,
     pub safe_updates: bool,
 }
 
@@ -259,7 +260,7 @@ pub(crate) enum IntoRestriction {
 }
 
 impl QueryUse {
-    fn rejects_into(self, context: QueryContext<'_>) -> bool {
+    fn rejects_into(self, context: BindingContext<'_>) -> bool {
         match (self, context.into_restriction) {
             (Self::Select, _) => false,
             (_, IntoRestriction::Nested) | (Self::Derived, IntoRestriction::Derived) => true,
@@ -353,7 +354,7 @@ pub fn bind_statement<'sql, C: CatalogSnapshot + ParameterFacts>(
 pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
     node: &'sql parser::Node,
     source: &'sql [u8],
-    mut context: QueryContext<'sql>,
+    mut context: BindingContext<'sql>,
     catalog: &C,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     context.defer_predicate_rewrite = true;
@@ -376,7 +377,7 @@ pub fn bind_native_read<'sql, C: CatalogSnapshot + ParameterFacts>(
 pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
-    context: QueryContext<'sql>,
+    context: BindingContext<'sql>,
     catalog: &C,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     bind_root_query(syntax, original_sql, context, catalog, None)
@@ -385,7 +386,7 @@ pub fn bind_query<'sql, C: CatalogSnapshot + ParameterFacts>(
 fn bind_root_query<'sql, C: BindingCatalog>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
-    context: QueryContext<'sql>,
+    context: BindingContext<'sql>,
     catalog: &C,
     insert: Option<&mut insert::InsertSelect<'sql, C::Error>>,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
@@ -414,7 +415,7 @@ fn bind_root_query<'sql, C: BindingCatalog>(
 fn bind_query_block<'sql, C: BindingCatalog>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
     depth: usize,
     deferred_child_checks: &Cell<bool>,
@@ -433,7 +434,7 @@ fn bind_query_block<'sql, C: BindingCatalog>(
 fn bind_query_with_output<'sql, C: BindingCatalog>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
     depth: usize,
     deferred_child_checks: &Cell<bool>,
@@ -505,7 +506,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         deferred_child_checks.set(true);
     }
     let allow_found_rows = context.allow_found_rows;
-    let context = QueryContext {
+    let context = BindingContext {
         allow_found_rows: false,
         unicode_column_names: true,
         hidden_rowid_visible: context.hidden_rowid_visible || hints.enable_hidden_rowid,
@@ -654,7 +655,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                     }) && query.having().map(parser::AstExpr::as_node).is_none_or(independent)
                         && query.order().all(|key| independent(key.expression))
                 };
-                let projection_context = QueryContext {
+                let projection_context = BindingContext {
                     default_column_scope: match context.default_column_scope {
                         scalar::DefaultColumnScope::Disabled => scalar::DefaultColumnScope::Disabled,
                         _ => scalar::DefaultColumnScope::Projection(&allows_default),
@@ -896,14 +897,14 @@ impl<'sql> WriteScope<'sql> {
         &self,
         syntax: &'sql Node,
         frame: namespace::QueryScope<'_, 'sql>,
-        context: QueryContext<'sql>,
+        context: BindingContext<'sql>,
         catalog: &C,
     ) -> Result<Option<Vec<BoundCommonTable<'sql>>>, BindError<C::Error>> {
         let definitions = cte::bind_common_tables(syntax.with_clause(), frame, context, catalog);
         if self.deferred_child_checks.get() { Ok(None) } else { definitions }
     }
 
-    fn frame(&self, original_sql: &'sql [u8], context: QueryContext<'sql>) -> namespace::QueryScope<'_, 'sql> {
+    fn frame(&self, original_sql: &'sql [u8], context: BindingContext<'sql>) -> namespace::QueryScope<'_, 'sql> {
         namespace::QueryScope {
             original_sql,
             depth: 0,
@@ -945,7 +946,7 @@ impl<'sql> BoundFrom<'sql> {
 fn bind_write_from<'sql, C: BindingCatalog>(
     sources: &'sql [Node],
     frame: namespace::QueryScope<'_, 'sql>,
-    context: QueryContext<'sql>,
+    context: BindingContext<'sql>,
     mode: view::WriteTargetMode,
     catalog: &C,
 ) -> Result<Option<BoundFrom<'sql>>, BindError<C::Error>> {
@@ -966,7 +967,7 @@ fn bind_write_from<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     // Apply the INTO restriction while binding write sources.
-    let context = QueryContext { into_restriction: IntoRestriction::Derived, ..context };
+    let context = BindingContext { into_restriction: IntoRestriction::Derived, ..context };
     let result = input.bind(frame, context, catalog);
     if frame.deferred_child_checks.get() || (frame.deferred_fulltext_checks.get() && result.is_err()) {
         return Ok(None);
@@ -987,7 +988,7 @@ fn bound_write_target(relation: &BoundRelation<'_>, mode: view::WriteTargetMode)
 fn bind_write_target<'sql, C: BindingCatalog>(
     target: NamedTable<'sql>,
     original_sql: &'sql [u8],
-    context: QueryContext<'sql>,
+    context: BindingContext<'sql>,
     mode: view::WriteTargetMode,
     catalog: &C,
 ) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
@@ -1028,7 +1029,7 @@ fn bind_catalog_write_target<'sql, C: BindingCatalog>(
     lookup: Result<RelationLookup, C::Error>,
     original_sql: &'sql [u8],
     view_scope: ViewScope<'_, 'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     mode: view::WriteTargetMode,
     catalog: &C,
 ) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
@@ -1093,7 +1094,7 @@ fn append_relation<'sql, E>(
     scope: &mut Vec<ScopedTable<'sql>>,
     source: SourceName<'sql>,
     lookup: Result<RelationLookup, E>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
 ) -> Result<Option<RelationId>, BindError<E>> {
     let SourceName {
         database,
@@ -1150,7 +1151,7 @@ fn append_relation<'sql, E>(
 
 fn source_names<'sql>(
     source: NamedTable<'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
 ) -> Option<SourceName<'sql>> {
     let database = source
         .database
@@ -1220,7 +1221,7 @@ fn ordinary_identifier(name: &[u8]) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
 }
 
-fn qualified_name(path: &[Node], lowercase: usize, context: QueryContext<'_>) -> Vec<u8> {
+fn qualified_name(path: &[Node], lowercase: usize, context: BindingContext<'_>) -> Vec<u8> {
     let mut name = Vec::new();
     for (index, part) in path.iter().enumerate() {
         if index != 0 {
@@ -1235,7 +1236,7 @@ fn qualified_name(path: &[Node], lowercase: usize, context: QueryContext<'_>) ->
     name
 }
 
-pub fn table_name_matches(a: &[u8], b: &[u8], context: QueryContext<'_>) -> bool {
+pub fn table_name_matches(a: &[u8], b: &[u8], context: BindingContext<'_>) -> bool {
     if context.case_sensitive_table_names {
         a == b
     } else {
@@ -1246,7 +1247,7 @@ pub fn table_name_matches(a: &[u8], b: &[u8], context: QueryContext<'_>) -> bool
 fn matches_qualifiers(
     qualifier: &[Node],
     relation: &BoundRelation<'_>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
 ) -> bool {
     let matches = |a: &[u8], b: &[u8]| table_name_matches(a, b, context);
     let visible_table = relation.visible_name();

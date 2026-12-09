@@ -17,7 +17,7 @@ use parser::{Node, NodeKind};
 
 use crate::scalar::OperandInput;
 use crate::types::{ColumnType, ScalarType};
-use crate::{BindError, BindingCatalog, ColumnScope, BoundExpr, Namespace, QueryContext};
+use crate::{BindError, BindingCatalog, ColumnScope, BoundExpr, Namespace, BindingContext};
 
 pub use bound_statement::LambdaFunction;
 
@@ -29,7 +29,7 @@ pub(crate) struct LambdaInput<'sql> {
 }
 
 impl<'sql> LambdaInput<'sql> {
-    pub(crate) fn read(node: &'sql Node, context: QueryContext<'_>, depth: usize) -> Option<Self> {
+    pub(crate) fn read(node: &'sql Node, context: BindingContext<'_>, depth: usize) -> Option<Self> {
         let (kind, definition, arrays) = node.array_lambda_call()?;
         let function = match kind {
             NodeKind::ArrayMap => LambdaFunction::Map,
@@ -62,7 +62,7 @@ impl<'sql> LambdaInput<'sql> {
     pub(crate) fn bind<E>(
         &self,
         scope: &Namespace<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         location: ColumnScope,
         catalog: &impl BindingCatalog<Error = E>,
     ) -> Result<Option<BoundExpr>, BindError<E>> {

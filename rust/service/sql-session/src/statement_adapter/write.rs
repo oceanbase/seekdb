@@ -87,7 +87,7 @@ fn column_default(ty: SqlType, storage: &NativeStorageColumn) -> ColumnDefault {
 
 pub(crate) fn execute(
     plan: &CompiledWrite, statement: &mut Statement<'_, '_>, parameters: &[Value],
-    eval: scalar::EvalContext<'_>, control: executor::ReadControl<'_>,
+    eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
 ) -> Result<(u64, u64, u64), ExecutionError> {
     let storage = statement.prepare_storage(&plan.table, access(&plan.kind))?;
     let mut writer = crate::native_transaction::writer::WriteStatement {

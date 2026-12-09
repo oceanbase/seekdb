@@ -20,20 +20,20 @@ use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use crate::{CandidateLookup, FulltextSource, MemoryLimit, ScanBounds, memory::DEFAULT_MEMORY_LIMIT};
+use crate::{CandidateLookup, FulltextSource, MemoryLimit, ScanBounds, memory::DEFAULT_MEMORY_BUDGET_BYTES};
 
 pub use scalar::ExecutionInterruption as ReadInterruption;
 
-/// Execution-local limits shared by the SQL worker and any partition workers.
+/// Interruption signals and resource budgets for one statement execution.
 /// Storage also retains the statement deadline in its snapshot handle.
 #[derive(Clone, Copy, Default)]
-pub struct ReadControl<'a> {
+pub struct ExecContext<'a> {
     execution: scalar::ExecutionControl<'a>,
-    memory_limit: Option<usize>,
+    memory_budget_bytes: Option<usize>,
     spill_limit: Option<u64>,
 }
 
-impl<'a> ReadControl<'a> {
+impl<'a> ExecContext<'a> {
     pub fn new(deadline: Instant, cancelled: Option<&'a AtomicBool>) -> Self {
         Self { execution: scalar::ExecutionControl::new(deadline, false, cancelled), ..Self::default() }
     }
@@ -50,8 +50,8 @@ impl<'a> ReadControl<'a> {
         self.execution
     }
 
-    pub fn with_memory_limit(self, bytes: usize) -> Self {
-        Self { memory_limit: Some(bytes), ..self }
+    pub fn with_memory_budget_bytes(self, bytes: usize) -> Self {
+        Self { memory_budget_bytes: Some(bytes), ..self }
     }
 
     pub fn with_spill_limit(self, bytes: u64) -> Self {
@@ -62,8 +62,8 @@ impl<'a> ReadControl<'a> {
         self.spill_limit
     }
 
-    pub(crate) fn memory_limit(self) -> usize {
-        self.memory_limit.unwrap_or(DEFAULT_MEMORY_LIMIT)
+    pub(crate) fn memory_budget_bytes(self) -> usize {
+        self.memory_budget_bytes.unwrap_or(DEFAULT_MEMORY_BUDGET_BYTES)
     }
 
     pub fn deadline(self) -> Option<Instant> {

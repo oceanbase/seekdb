@@ -32,7 +32,7 @@ fn round_binds_scientific_literals_and_floating_division() {
         b"SELECT round(1e0/(1e0+id),8) FROM db.tab",
     ] {
         let parsed = parse_query(sql);
-        let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
             .unwrap()
             .expect("ROUND binds for both spellings");
         let BoundExpr::Round { ty: Some(ty), .. } = &query.projection[0].expression else {
@@ -47,7 +47,7 @@ fn round_binds_scientific_literals_and_floating_division() {
 fn bound_table_retains_selected_leaf_ids_and_name_order() {
     let sql = b"SELECT id FROM tab PARTITION (PARENT,leaf,PARENT)";
     let parsed = parse_query(sql);
-    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let context = BindingContext { default_database: b"db", ..BindingContext::default() };
     let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
     let BoundRelation::Table(table) = &bound.relations[0] else {
         panic!("expected a base table");
@@ -93,7 +93,7 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
     let bind = |hidden_rowid_visible| {
         bind_query(
             parsed.root(), GENERATED,
-            QueryContext { hidden_rowid_visible, ..QueryContext::default() },
+            BindingContext { hidden_rowid_visible, ..BindingContext::default() },
             &Heap,
         ).unwrap()
     };
@@ -102,7 +102,7 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
     let sql = b"SELECT h._score FROM HYBRID_SEARCH('db.tab', '{}') h";
     let parsed = parse_query(sql);
     let definitions = ViewDefinitions::new(SqlMode::default(), StackBounds { low: 0, high: usize::MAX });
-    let context = QueryContext { view_definitions: Some(&definitions), ..QueryContext::default() };
+    let context = BindingContext { view_definitions: Some(&definitions), ..BindingContext::default() };
     let query = bind_query(parsed.root(), sql, context, &Heap).unwrap().unwrap();
     assert_eq!(query.projection[0].display_name.as_ref(), b"_score");
 }
@@ -111,7 +111,7 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
 fn snapshot_binding_keeps_each_explicit_source_expression() {
     let sql = b"SELECT v.id FROM (SELECT id FROM tab AS OF SNAPSHOT (@inner_scn + 1)) AS OF SNAPSHOT @outer_scn v";
     let parsed = parse_query(sql);
-    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let context = BindingContext { default_database: b"db", ..BindingContext::default() };
     let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
     let BoundRelation::Derived { snapshot, query, .. } = &query.relations[0] else {
         panic!("expected a derived source");
@@ -131,7 +131,7 @@ fn snapshot_binding_keeps_each_explicit_source_expression() {
 fn query_hints_preserve_name_conflicts_and_timeout_order() {
     let bind = |sql| {
         let parsed = parse_query(sql);
-        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
             .unwrap().map(|query| {
                 (query.hints.name, query.hints.items.into_iter().filter_map(|hint| match hint {
                     options::QueryHint::Timeout(timeout) => Some(timeout),
@@ -154,7 +154,7 @@ fn access_path_hints_preserve_qualified_names_prefix_and_order() {
     use options::QueryHint::{AccessPath, Timeout};
     let sql = b"SELECT /*+ QB_NAME(q) INDEX_DESC(@q db.s@inner n_idx -2) QUERY_TIMEOUT(400000) NO_USE_DAS(@abcdefghijklmnopqrstuvwxyz s) */ id FROM tab s";
     let parsed = parse_query(sql);
-    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let context = BindingContext { default_database: b"db", ..BindingContext::default() };
     let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
     let [AccessPath(index), Timeout(400000), AccessPath(das)] = query.hints.items.as_slice() else {
         panic!("expected the hints in source order");
@@ -172,7 +172,7 @@ fn access_path_hints_preserve_qualified_names_prefix_and_order() {
 
 #[test]
 fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
-    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let context = BindingContext { default_database: b"db", ..BindingContext::default() };
     for (sql, exclude, names) in [
         (b"SELECT id FROM tab FORCE INDEX(first_key) IGNORE INDEX(second_key)".as_slice(), false,
             [b"first_key".as_slice()].as_slice()),
@@ -205,7 +205,7 @@ fn vector_properties_preserve_numeric_array_elements_and_result_types() {
 
     let sql = b"SELECT vector_dims(a) AS d,vector_norm(a) AS n FROM array_tab";
     let parsed = parse_query(sql);
-    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let context = BindingContext { default_database: b"db", ..BindingContext::default() };
     let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
     let dims = bound.projection[0].expression.scalar_type().unwrap();
     assert!(matches!(dims.scalar, ScalarType::Integer(Signed(Bits64))));
@@ -223,7 +223,7 @@ fn array_calls_preserve_nested_shapes_and_bind_scalar_metadata() {
         cardinality([[1,2],[3]]), array_sum(ARRAY(1,NULL,3)), array_sum(a), array_max(a) \
         FROM array_tab";
     let parsed = parse_query(sql);
-    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let context = BindingContext { default_database: b"db", ..BindingContext::default() };
     let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
     let ty = |index: usize| bound.projection[index].expression.scalar_type().unwrap();
     assert!(matches!(ty(0).scalar, ScalarType::Array {
@@ -254,7 +254,7 @@ fn array_access_binds_the_child_type_and_preserves_membership_order() {
     let sql = b"SELECT element_at([[1,2],[3]],1) AS child, \
         element_at(element_at([[1,2],[3]],1),2) AS value_at, 3 = ANY([1,2,3])";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().unwrap();
     assert!(matches!(
         bound.projection[0].expression.scalar_type().unwrap().scalar,
@@ -279,7 +279,7 @@ fn array_access_binds_the_child_type_and_preserves_membership_order() {
 fn nested_array_lambdas_bind_inner_body_and_outer_input_separately() {
     let sql = b"SELECT array_map((x,y) -> (array_map(y -> (y+1), x)), [[1],[2,3]], [4,5])";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().unwrap();
     let BoundExpr::ArrayLambda { function: crate::LambdaFunction::Map, operands, .. } =
         &bound.projection[0].expression
@@ -300,13 +300,13 @@ fn nested_array_lambdas_bind_inner_body_and_outer_input_separately() {
 fn lambda_parameter_names_are_case_sensitive_and_duplicates_precede_arity() {
     let bind = |sql: &'static [u8]| {
         let syntax = parse_query(sql);
-        bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog)
+        bind_query(syntax.root(), sql, BindingContext::default(), &TestCatalog)
             .map(|query| query.is_some())
     };
     let sql = b"SELECT array_map((a,A) -> (a-A), [5], [2]), array_map(x -> (1), [1]), \
         array_map(x -> (CASE WHEN x>1 THEN x ELSE 0 END), [1,2])";
     let syntax = parse_query(sql);
-    let query = bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(syntax.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().unwrap();
     let BoundExpr::ArrayLambda { operands, .. } = &query.projection[0].expression else {
         panic!("expected a bound two-argument lambda");
@@ -332,7 +332,7 @@ fn lambda_parameter_names_are_case_sensitive_and_duplicates_precede_arity() {
 fn array_agg_binds_distinct_and_its_own_ordering() {
     let sql = b"SELECT array_agg(DISTINCT a ORDER BY 1 DESC NULLS FIRST, a ASC) FROM array_tab";
     let parsed = parse_query(sql);
-    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let context = BindingContext { default_database: b"db", ..BindingContext::default() };
     let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
     let BoundExpr::Aggregate(aggregate) = &bound.projection[0].expression else {
         panic!("expected a bound aggregate");
@@ -354,7 +354,7 @@ fn array_agg_binds_distinct_and_its_own_ordering() {
 fn vector_calls_bind_columns_in_scope_and_preserve_metric_and_array_operands() {
     let sql = b"SELECT vector_distance(t.v,[1,-2,0],MANHATTAN) AS d FROM vector_tab t ORDER BY d";
     let parsed = parse_query(sql);
-    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let context = BindingContext { default_database: b"db", ..BindingContext::default() };
     let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
     let call = &bound.projection[0].expression;
     let BoundExpr::VectorCall { function: VectorFunction::Distance, operands, .. } = call else {
@@ -374,7 +374,7 @@ fn approximate_statement_binds_sort_and_parameter_diagnostics_at_their_own_phase
     use crate::vector::ApproximateSortStatus;
     let bind = |sql: &'static [u8]| {
         let parsed = parse_query(sql);
-        let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+        let context = BindingContext { default_database: b"db", ..BindingContext::default() };
         bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap().approximate.unwrap()
     };
     let ordered = bind(b"SELECT l2_distance(v,[1,0,0]) AS d FROM vector_tab ORDER BY d APPROX LIMIT 1 PARAMETERS(ef_search=0040)");
@@ -474,7 +474,7 @@ fn load_set_cast_preserves_the_declaration_until_file_types_are_available() {
     let statement = parse_query(
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=CAST(@field AS DECIMAL(0)), s=CAST(@field AS CHAR(1))",
     );
-    let context = QueryContext { cast_default_collation: 46, ..QueryContext::default() };
+    let context = BindingContext { cast_default_collation: 46, ..BindingContext::default() };
     let mut assignments = statement.root().load_data_assignments().unwrap();
     let (_, value) = assignments.next().unwrap();
     let bound = bind_load_set_value(value, context, &TestCatalog).unwrap().unwrap();
@@ -506,7 +506,7 @@ fn load_set_arithmetic_keeps_file_variables_untyped() {
     );
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
     let Some(BoundExpr::Arithmetic(product)) =
-        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
+        bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected file variable arithmetic");
     };
@@ -614,7 +614,7 @@ fn load_numeric_signs_preserve_overflow_and_literal_boundaries() {
           c=-9223372036854775808,d=-(9223372036854775808),e=-(-1.5e2)",
     );
     let mut values = statement.root().load_data_assignments().unwrap().map(|(_, node)| {
-        bind_load_set_value(node, QueryContext::default(), &TestCatalog).unwrap().unwrap()
+        bind_load_set_value(node, BindingContext::default(), &TestCatalog).unwrap().unwrap()
     });
     assert!(matches!(values.next(), Some(BoundExpr::UserVariable(name)) if name == b"field"));
     let Some(BoundExpr::Negate(outer)) = values.next() else { panic!("expected double negation") };
@@ -634,7 +634,7 @@ fn load_set_bitwise_defers_coercion_until_file_types_are_available() {
     );
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
     let Some(BoundExpr::Bitwise { operator: BitwiseOperator::ShiftRight, operands, ty: None }) =
-        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
+        bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected a deferred shift");
     };
@@ -653,7 +653,7 @@ fn load_set_case_binds_file_variable_conditions_and_implicit_else() {
     );
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
     let Some(BoundExpr::Case(case)) =
-        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
+        bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected a searched CASE");
     };
@@ -681,7 +681,7 @@ fn load_set_logical_operands_preserve_order_and_negation() {
     );
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
     let Some(BoundExpr::Predicate(predicate)) =
-        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
+        bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected a logical expression");
     };
@@ -705,7 +705,7 @@ fn load_set_membership_keeps_file_operands_and_null_list_elements() {
     let mut assignments = statement.root().load_data_assignments().unwrap();
     let (_, value) = assignments.next().unwrap();
     let Some(BoundExpr::Predicate(predicate)) =
-        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap()
+        bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected a membership expression");
     };
@@ -720,7 +720,7 @@ fn load_set_membership_keeps_file_operands_and_null_list_elements() {
     ]));
     let (_, value) = assignments.next().unwrap();
     assert!(matches!(
-        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap(),
+        bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap(),
         Some(BoundExpr::Predicate(predicate)) if matches!(predicate.as_ref(), BoundPredicate::Compare {
             operator: Comparison::NotEqual,
             left: BoundExpr::UserVariable(name),
@@ -737,7 +737,7 @@ fn load_set_between_keeps_the_three_operand_order() {
     );
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
     assert!(matches!(
-        bind_load_set_value(value, QueryContext::default(), &TestCatalog).unwrap(),
+        bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap(),
         Some(BoundExpr::Predicate(predicate)) if matches!(predicate.as_ref(), BoundPredicate::Between {
             subject: BoundExpr::UserVariable(field),
             lower: BoundExpr::SignedInteger { value: 10, .. },
@@ -826,7 +826,7 @@ fn load_data_binds_input_positions_and_reports_the_first_bad_field() {
 
 #[test]
 fn view_binding_checks_parameter_and_variable_uses_in_resolution_order() {
-    let context = QueryContext { view_definition: true, ..QueryContext::default() };
+    let context = BindingContext { view_definition: true, ..BindingContext::default() };
     for sql in [
         b"SELECT ?".as_slice(),
         b"SELECT EXISTS(SELECT ?)",
@@ -857,7 +857,7 @@ fn view_binding_checks_parameter_and_variable_uses_in_resolution_order() {
 
     let sql = b"SELECT ?";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
     assert!(matches!(bound.projection[0].expression, BoundExpr::Parameter(_)));
 }
 
@@ -908,7 +908,7 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
     let definitions = ViewDefinitions::new(
         SqlMode::default(), StackBounds { low: 0, high: usize::MAX },
     );
-    let context = QueryContext { view_definitions: Some(&definitions), ..QueryContext::default() };
+    let context = BindingContext { view_definitions: Some(&definitions), ..BindingContext::default() };
     let sql = b"WITH tab AS (SELECT 99 AS id) SELECT x.id,y.id FROM db.v x JOIN db.v y ON x.id=y.id";
     let parsed = parse_query(sql);
     let bound = bind_query(parsed.root(), sql, context, &ViewCatalog).ok().flatten().expect("stored views bind");
@@ -925,10 +925,10 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
     assert!(bound.projection.iter().all(|output| output.expression.scalar_type().unwrap().nullable));
 
     let creating_view = Some(TableName { database: b"db", name: b"v" });
-    assert!(matches!(bind_query(parsed.root(), sql, QueryContext { creating_view, ..context }, &ViewCatalog),
+    assert!(matches!(bind_query(parsed.root(), sql, BindingContext { creating_view, ..context }, &ViewCatalog),
         Err(BindError::RecursiveView { database, name }) if database == b"db" && name == b"v"));
     let creating_view = Some(TableName { database: b"other", name: b"v" });
-    assert!(bind_query(parsed.root(), sql, QueryContext { creating_view, ..context }, &ViewCatalog)
+    assert!(bind_query(parsed.root(), sql, BindingContext { creating_view, ..context }, &ViewCatalog)
         .ok().flatten().is_some());
 
     let sql = b"SELECT id FROM db.v_cycle";
@@ -939,7 +939,7 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
     let sql = b"SELECT id FROM db.v_hybrid";
     let parsed = parse_query(sql);
     assert!(bind_query(parsed.root(), sql, context, &ViewCatalog).unwrap().is_none());
-    let context = QueryContext { allow_stored_rowid_hint: true, ..context };
+    let context = BindingContext { allow_stored_rowid_hint: true, ..context };
     let bound = bind_query(parsed.root(), sql, context, &ViewCatalog).unwrap().expect("stored hint binds");
     let [BoundRelation::View { query: definition, .. }] = &bound.relations[..] else {
         panic!("expected a stored view");
@@ -951,7 +951,7 @@ fn stored_views_bind_in_their_own_scope_and_reject_cycles() {
 fn values_query_exposes_integer_rows_and_ordinal_column_names() {
     let sql = b"SELECT v.* FROM (VALUES ROW(1,2), ROW(3,4)) AS v";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().expect("integer VALUES source binds");
     let BoundRelation::Derived { query, .. } = &bound.relations[0] else { panic!("expected derived source") };
     let BoundRelation::Values { column_types, cells, .. } = &query.relations[0] else { panic!("expected VALUES") };
@@ -984,7 +984,7 @@ fn implicit_generator_names_follow_preceding_values_and_skip_alias_collisions() 
     let sql = b"WITH c AS (VALUES ROW(1)) SELECT FUNC_TABLE3.* FROM c AS FUNC_TABLE2, TABLE(GENERATOR(2))";
     let parsed = parse_query(sql);
     let sequence = std::cell::Cell::new(0);
-    let context = QueryContext { generated_source_sequence: Some(&sequence), ..QueryContext::default() };
+    let context = BindingContext { generated_source_sequence: Some(&sequence), ..BindingContext::default() };
     let query = bind_query(parsed.root(), sql, context, &TestCatalog)
         .unwrap().expect("implicit function table binds after allocating its name");
     assert!(matches!(&query.relations[1],
@@ -998,7 +998,7 @@ fn literal_union_passes_its_allocated_name_to_the_optimizer_adapter() {
     let sql = b"SELECT 1 AS n UNION ALL SELECT 2";
     let parsed = parse_query(sql);
     let sequence = std::cell::Cell::new(4);
-    let context = QueryContext { generated_source_sequence: Some(&sequence), ..QueryContext::default() };
+    let context = BindingContext { generated_source_sequence: Some(&sequence), ..BindingContext::default() };
     let query = bind_query(parsed.root(), sql, context, &TestCatalog)
         .unwrap().expect("literal union binds");
     let SetInput::Values { rows, generated } = query.set.unwrap().input else { panic!("expected VALUES rows") };
@@ -1011,17 +1011,17 @@ fn literal_union_passes_its_allocated_name_to_the_optimizer_adapter() {
 fn generator_table_exposes_column_value_through_star_only() {
     let sql = b"SELECT g.* FROM TABLE(GENERATOR(3)) g";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().expect("generator source binds");
     assert!(matches!(query.relations[0], BoundRelation::Generator { .. }));
     assert_eq!(query.projection[0].display_name.as_ref(), b"COLUMN_VALUE");
     let sql = b"SELECT g.COLUMN_VALUE FROM TABLE(GENERATOR(3)) g";
     let parsed = parse_query(sql);
-    assert!(matches!(bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+    assert!(matches!(bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
         Err(BindError::UnknownColumn(..))));
     let sql = b"SELECT g.* FROM TABLE(GeNeRaToR(3)) g ORDER BY g.COLUMN_VALUE DESC";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().expect("qualified generated output can be sorted after star expansion");
     assert!(matches!(query.relations[0], BoundRelation::Generator { name: b"GeNeRaToR", .. }));
     assert!(query.order[0].descending);
@@ -1031,7 +1031,7 @@ fn generator_table_exposes_column_value_through_star_only() {
 fn generator_binds_numeric_literals_and_parameters_at_prepare() {
     let bind_argument = |sql: &[u8]| {
         let parsed = parse_query(sql);
-        let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
             .unwrap().unwrap();
         let BoundRelation::Generator { argument, .. } = &query.relations[0] else {
             panic!("expected a bound generator source");
@@ -1050,7 +1050,7 @@ fn generator_binds_numeric_literals_and_parameters_at_prepare() {
 fn json_table_exposes_ordinality_and_value_columns_in_the_query_scope() {
     let sql = b"SELECT j.pos,j.x+1 FROM JSON_TABLE('[1]','$[*]' COLUMNS(        pos FOR ORDINALITY,NESTED PATH '$' COLUMNS(x INT PATH '$'))) j";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().unwrap();
     let BoundRelation::JsonTable(source) = &query.relations[0] else {
         panic!("expected a bound JSON table source");
@@ -1107,14 +1107,14 @@ fn map_components_bind_key_type_and_preserve_nested_value_shape() {
     ));
     let sql = b"SELECT map_keys(MAP('a',[1,2],'b',[3])),map_values(MAP('a',[1,2],'b',[3]))";
     let syntax = parse_query(sql);
-    let query = bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
+    let query = bind_query(syntax.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
     assert!(matches!(query.projection[0].expression.scalar_type().unwrap().scalar,
         ScalarType::Array { element: ArrayElement::Varchar(262_144), depth: 1 }));
     assert!(matches!(query.projection[1].expression.scalar_type().unwrap().scalar,
         ScalarType::Array { element: ArrayElement::Integer(Signed(Bits64)), depth: 2 }));
     let sql = b"SELECT MAP(1,2,3)";
     let syntax = parse_query(sql);
-    assert!(matches!(bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog),
+    assert!(matches!(bind_query(syntax.root(), sql, BindingContext::default(), &TestCatalog),
         Err(BindError::MapArgumentCount)));
 }
 
@@ -1122,7 +1122,7 @@ fn map_components_bind_key_type_and_preserve_nested_value_shape() {
 fn unnest_binds_left_sources_and_exposes_nullable_element_columns() {
     let sql = b"SELECT u.first,u.second FROM array_tab t,UNNEST(t.a,[1,2]) AS u(first,second)";
     let syntax = parse_query(sql);
-    let context = QueryContext { default_database: b"db", ..QueryContext::default() };
+    let context = BindingContext { default_database: b"db", ..BindingContext::default() };
     let query = bind_query(syntax.root(), sql, context, &TestCatalog).unwrap().unwrap();
     let BoundRelation::Unnest { name, columns } = &query.relations[1] else {
         panic!("expected a bound UNNEST relation");
@@ -1141,7 +1141,7 @@ fn unnest_duplicate_names_do_not_bind_to_the_first_argument() {
     let sql = b"SELECT unnest FROM UNNEST([1],[2])";
     let syntax = parse_query(sql);
     assert!(matches!(
-        bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog),
+        bind_query(syntax.root(), sql, BindingContext::default(), &TestCatalog),
         Ok(None)
     ));
 }
@@ -1167,7 +1167,7 @@ fn unnest_matches_column_names_to_arguments_and_rejects_partial_aliases() {
 fn values_columns_take_the_type_from_the_first_non_null_cell() {
     let sql = b"VALUES ROW(NULL,2),ROW(14,NULL),ROW(NULL,33)";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().expect("nullable VALUES binds");
     let BoundRelation::Values { column_types, .. } = &query.relations[0] else { panic!("expected VALUES") };
     let outputs: Vec<_> = column_types.iter().map(|column| (column.type_cell, column.ty.nullable)).collect();
@@ -1178,7 +1178,7 @@ fn values_columns_take_the_type_from_the_first_non_null_cell() {
 fn values_string_columns_expose_the_longest_character_length() {
     let sql = "SELECT v.* FROM (VALUES ROW(1,'中文'),ROW(12,'abcde')) AS v".as_bytes();
     let parsed = parse_query(sql);
-    let context = QueryContext { connection_collation: 45, utf8_connection: true, ..QueryContext::default() };
+    let context = BindingContext { connection_collation: 45, utf8_connection: true, ..BindingContext::default() };
     let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().expect("string VALUES binds");
     let ty = query.projection[1].expression.scalar_type().expect("character column");
     assert!(matches!(ty.scalar, crate::types::ScalarType::Varchar));
@@ -1189,7 +1189,7 @@ fn values_string_columns_expose_the_longest_character_length() {
 fn values_rows_with_different_literal_widths_bind_named_and_positional_sort_keys() {
     let sql = b"VALUES ROW(2,100),ROW(19,1),ROW(3,6) ORDER BY column_1,1 DESC LIMIT 1";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().expect("ordered VALUES binds");
     assert_eq!(query.projection.len(), 2);
     assert!(query.projection.iter().all(|output| output.expression.scalar_type().unwrap().precision == 20));
@@ -1203,7 +1203,7 @@ fn substring_of_a_bound_column_preserves_collation_and_derives_projection_width(
     let sql = b"SELECT SUBSTR(s,1,2),SUBSTRING(s,3),SUBSTR(s,0,1),SUBSTR(s,11,2),SUBSTR(s,1,0) \
                 FROM (SELECT CAST(id AS CHAR(10)) AS s FROM db.tab) d";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .ok().flatten().expect("substring column projections bind");
     let BoundRelation::Derived { query: source, .. } = &query.relations[0] else { panic!("derived source") };
     let input = source.projection[0].expression.scalar_type().unwrap();
@@ -1234,12 +1234,12 @@ fn bind_temporal_literals_with_an_explicit_value_converter() {
     let sql = b"SELECT DATE '2024-02-29', CAST(TIME '-02:03:04.12' AS CHAR)";
     let parsed = parse_query(sql);
     assert!(matches!(
-        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
         Err(BindError::TemporalConversion(TemporalConversionError::Unavailable))
     ));
-    let context = QueryContext { temporal_converter: Some(&Converter), ..QueryContext::default() };
+    let context = BindingContext { temporal_converter: Some(&Converter), ..BindingContext::default() };
     for (mysql_dates, scalar) in [(false, ScalarType::Date), (true, ScalarType::MysqlDate)] {
-        let context = QueryContext { mysql_dates, ..context };
+        let context = BindingContext { mysql_dates, ..context };
         let query = bind_query(parsed.root(), sql, context, &TestCatalog).ok().flatten().expect("bind temporal values");
         assert!(matches!(query.projection[0].expression.scalar_type(), Some(ty)
             if ty.scalar == scalar && !ty.nullable && ty.scale == 0));
@@ -1405,7 +1405,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
 fn zero_date_in_a_where_clause_keeps_null_extended_rows() {
     let sql = b"SELECT r.id IS NULL FROM db.dates l LEFT JOIN db.dates r ON l.id=r.id WHERE r.id IS NULL";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
     assert!(matches!(&bound.projection[0].expression, BoundExpr::Predicate(test)
         if matches!(test.as_ref(), BoundPredicate::NullTest { negated: false, .. })));
     let [BoundPredicate::Logical { operator: LogicalOperator::Or, operands }] = bound.filter.as_slice() else {
@@ -1425,7 +1425,7 @@ fn auto_increment_null_tests_use_the_session_option_only_in_where() {
         let sql = format!("SELECT ISNULL(id) FROM db.auto_id WHERE {condition}");
         let parsed = parse_query(sql.as_bytes());
         for enabled in [false, true] {
-            let context = QueryContext { sql_auto_is_null: enabled, ..QueryContext::default() };
+            let context = BindingContext { sql_auto_is_null: enabled, ..BindingContext::default() };
             let bound = bind_query(parsed.root(), sql.as_bytes(), context, &TestCatalog).unwrap().unwrap();
             assert!(matches!(&bound.projection[0].expression, BoundExpr::Predicate(test)
                 if matches!(test.as_ref(), BoundPredicate::NullTest { negated: false, .. })));
@@ -1442,7 +1442,7 @@ fn case_promotes_integer_results_without_changing_source_types() {
         CASE WHEN 1 THEN medium_unsigned ELSE medium_unsigned END,
         CASE WHEN 1 THEN big_signed ELSE big_unsigned END FROM db.integer_types";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let expected = [
@@ -1465,7 +1465,7 @@ fn integer_cast_keeps_operand_display_precision_and_nullability() {
     let sql = b"SELECT CAST(12 AS SIGNED), CAST('1234' AS UNSIGNED),
         CAST(NULL AS SIGNED), CAST(2.55 AS SIGNED)";
     let parsed = parse_query(sql);
-    let context = QueryContext { decimal_literals: true, ..QueryContext::default() };
+    let context = BindingContext { decimal_literals: true, ..BindingContext::default() };
     let query = bind_query(parsed.root(), sql, context, &TestCatalog)
         .unwrap()
         .unwrap();
@@ -1500,7 +1500,7 @@ fn parse_query(sql: &[u8]) -> Parsed {
 fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
     let sql = b"SELECT RANK() OVER (PARTITION BY secret ORDER BY Id DESC) FROM db.tab";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let BoundExpr::Window(window) = &query.projection[0].expression else {
@@ -1524,7 +1524,7 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
     let sql = b"SELECT ROW_NUMBER() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab";
     let parsed = parse_query(sql);
     assert!(matches!(
-        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
         Err(BindError::Window(WindowError::PositionalOrder))
     ));
 }
@@ -1533,7 +1533,7 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
 fn ntile_produces_a_nullable_signed_column_in_a_derived_table() {
     let sql = b"SELECT n FROM (SELECT NTILE(?) OVER (ORDER BY Id) AS n FROM db.tab) d";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     assert!(matches!(
@@ -1551,7 +1551,7 @@ fn nth_value_preserves_its_input_type_and_extends_nullability() {
     let sql = b"SELECT n FROM (SELECT NTH_VALUE(secret,?) FROM LAST
         OVER (ORDER BY Id ROWS 2 PRECEDING) AS n FROM db.tab) d";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     assert!(matches!(
@@ -1569,7 +1569,7 @@ fn resolves_named_window_inheritance_before_applying_its_keys() {
     let sql = b"SELECT ROW_NUMBER() OVER W1 FROM db.tab
         WINDOW w1 AS (w2 ORDER BY Id), W2 AS (PARTITION BY secret)";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let BoundExpr::Window(window) = &query.projection[0].expression else {
@@ -1595,7 +1595,7 @@ fn resolves_named_window_inheritance_before_applying_its_keys() {
         WINDOW w AS (ORDER BY missing), w1 AS (w2), w2 AS (w1)";
     let parsed = parse_query(sql);
     assert!(matches!(
-        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
         Err(BindError::UnknownColumn(name, ColumnScope::NamedWindow)) if name == b"missing"
     ));
 }
@@ -1607,9 +1607,9 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
     let bound = bind_query(
         parsed.root(),
         sql,
-        QueryContext {
+        BindingContext {
             lowercase_table_names: true,
-            ..QueryContext::default()
+            ..BindingContext::default()
         },
         &TestCatalog,
     )
@@ -1647,9 +1647,9 @@ fn alias_shadows_original_table_name() {
     let failure = bind_query(
         parsed.root(),
         sql,
-        QueryContext {
+        BindingContext {
             default_database: b"db",
-            ..QueryContext::default()
+            ..BindingContext::default()
         },
         &TestCatalog,
     );
@@ -1666,7 +1666,7 @@ fn resolves_two_aliases_of_the_same_table_to_distinct_occurrences() {
     let bound = bind_query(
         parsed.root(),
         sql,
-        QueryContext::default(),
+        BindingContext::default(),
         &TestCatalog,
     )
     .unwrap()
@@ -1710,9 +1710,9 @@ fn keeps_pseudo_columns_on_legacy_resolution_during_migration() {
     let bound = bind_query(
         parsed.root(),
         sql,
-        QueryContext {
+        BindingContext {
             default_database: b"db",
-            ..QueryContext::default()
+            ..BindingContext::default()
         },
         &TestCatalog,
     );
@@ -1726,9 +1726,9 @@ fn wildcard_uses_catalog_order_and_does_not_expand_invisible_columns() {
     let bound = bind_query(
         parsed.root(),
         sql,
-        QueryContext {
+        BindingContext {
             default_database: b"db",
-            ..QueryContext::default()
+            ..BindingContext::default()
         },
         &TestCatalog,
     )
@@ -1752,9 +1752,9 @@ fn rejects_duplicate_unqualified_star() {
     let result = bind_query(
         parsed.root(),
         sql,
-        QueryContext {
+        BindingContext {
             default_database: b"db",
-            ..QueryContext::default()
+            ..BindingContext::default()
         },
         &TestCatalog,
     );
@@ -1770,7 +1770,7 @@ fn unfiltered_delete_honors_safe_updates() {
             parsed.root(),
             sql,
             StatementContext {
-                query: QueryContext::default(),
+                query: BindingContext::default(),
                 safe_updates,
             },
             &TestCatalog,
@@ -1825,7 +1825,7 @@ fn multi_delete_uses_the_default_database_for_physical_names_only() {
         bind_statement(
             parsed.root(), sql,
             StatementContext {
-                query: QueryContext { default_database: b"db", ..QueryContext::default() },
+                query: BindingContext { default_database: b"db", ..BindingContext::default() },
                 safe_updates: false,
             },
             &MultiDatabaseCatalog,
@@ -1848,7 +1848,7 @@ fn where_null_test_binds_the_qualified_occurrence_before_projection() {
     let bound = bind_query(
         parsed.root(),
         sql,
-        QueryContext::default(),
+        BindingContext::default(),
         &TestCatalog,
     )
     .unwrap()
@@ -1870,7 +1870,7 @@ fn where_null_test_binds_the_qualified_occurrence_before_projection() {
     let result = bind_query(
         parsed.root(),
         sql,
-        QueryContext::default(),
+        BindingContext::default(),
         &TestCatalog,
     );
     assert!(matches!(
@@ -1886,7 +1886,7 @@ fn outer_join_applies_null_extension_after_binding_its_on_clause() {
     let bound = bind_query(
         parsed.root(),
         sql,
-        QueryContext::default(),
+        BindingContext::default(),
         &TestCatalog,
     )
     .unwrap()
@@ -1917,7 +1917,7 @@ fn join_on_scope_does_not_include_other_from_roots() {
     let result = bind_query(
         parsed.root(),
         sql,
-        QueryContext::default(),
+        BindingContext::default(),
         &TestCatalog,
     );
     assert!(matches!(
@@ -1940,7 +1940,7 @@ fn insert_target_keeps_explicit_order_and_skips_invisible_columns_by_default() {
             parsed.root(),
             sql,
             StatementContext {
-                query: QueryContext::default(),
+                query: BindingContext::default(),
                 safe_updates: false,
             },
             &TestCatalog,
@@ -1966,7 +1966,7 @@ fn insert_rows_bind_basic_columns_before_generated_columns() {
     let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
         parsed.root(),
         sql,
-        StatementContext { query: QueryContext::default(), safe_updates: false },
+        StatementContext { query: BindingContext::default(), safe_updates: false },
         &TestCatalog,
     ) else {
         panic!("expected INSERT")
@@ -1996,7 +1996,7 @@ fn insert_set_preserves_name_errors_before_generated_assignment_checks() {
     let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
         parsed.root(),
         sql,
-        StatementContext { query: QueryContext::default(), safe_updates: false },
+        StatementContext { query: BindingContext::default(), safe_updates: false },
         &TestCatalog,
     ) else {
         panic!("expected INSERT")
@@ -2016,7 +2016,7 @@ fn duplicate_update_distinguishes_inserted_values_from_existing_columns() {
     let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
         parsed.root(),
         sql,
-        StatementContext { query: QueryContext::default(), safe_updates: false },
+        StatementContext { query: BindingContext::default(), safe_updates: false },
         &TestCatalog,
     ) else {
         panic!("expected INSERT")
@@ -2038,7 +2038,7 @@ fn duplicate_update_binds_aliased_values_by_output_position() {
     let Ok(Some(BoundStatement::Insert(insert))) = bind_statement(
         parsed.root(),
         sql,
-        StatementContext { query: QueryContext::default(), safe_updates: false },
+        StatementContext { query: BindingContext::default(), safe_updates: false },
         &TestCatalog,
     ) else {
         panic!("expected INSERT")
@@ -2062,7 +2062,7 @@ fn duplicate_update_binds_unprojected_insert_select_columns() {
         update: None,
     };
     let select = parsed.root().insert_select().unwrap();
-    let query = bind_root_query(select, sql, QueryContext::default(), &TestCatalog, Some(&mut insert))
+    let query = bind_root_query(select, sql, BindingContext::default(), &TestCatalog, Some(&mut insert))
         .unwrap()
         .unwrap();
     assert_eq!(query.projection.len(), 1);
@@ -2089,7 +2089,7 @@ fn duplicate_update_binds_unprojected_insert_select_columns() {
 fn binds_top_level_select_into_user_variables_in_projection_order() {
     let sql = b"SELECT Id,secret INTO @Upper,@lower FROM db.tab";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let Some(OutputTarget::Variables(variables)) = bound.output_target else {
@@ -2101,7 +2101,7 @@ fn binds_top_level_select_into_user_variables_in_projection_order() {
     let nested = b"SELECT * FROM (SELECT Id INTO @var FROM db.tab) AS invalid";
     let parsed = parse_query(nested);
     assert!(matches!(
-        bind_query(parsed.root(), nested, QueryContext::default(), &TestCatalog),
+        bind_query(parsed.root(), nested, BindingContext::default(), &TestCatalog),
         Err(BindError::InappropriateInto),
     ));
 }
@@ -2111,7 +2111,7 @@ fn binds_file_delimiters_and_preserves_a_later_terminator_override() {
     let sql = b"SELECT 7 INTO OUTFILE 'output' FIELDS ENCLOSED BY 'xx' TERMINATED BY x'7c' \
         LINES STARTING BY 'prefix' TERMINATED BY x'0a'";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let Some(OutputTarget::File(file)) = bound.output_target else {
@@ -2133,7 +2133,7 @@ fn binds_csv_headers_in_order_before_attributes_and_sizes() {
     let sql = b"SELECT 7 INTO OUTFILE 'output' FORMAT=(FIELD_DELIMITER='|', TYPE='CSV', \
         PARSE_HEADER=TRUE, SKIP_HEADER=1, FILE_EXTENSION='txt') BUFFER_SIZE='1M' SINGLE=TRUE";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let Some(OutputTarget::File(file)) = bound.output_target else {
@@ -2170,7 +2170,7 @@ fn binds_query_lock_wait_with_microsecond_boundaries() {
     ] {
         let sql = format!("SELECT Id FROM db.tab {clause}");
         let parsed = parse_query(sql.as_bytes());
-        let bound = bind_query(parsed.root(), sql.as_bytes(), QueryContext::default(), &TestCatalog)
+        let bound = bind_query(parsed.root(), sql.as_bytes(), BindingContext::default(), &TestCatalog)
             .unwrap()
             .unwrap();
         assert_eq!(bound.lock, Some(expected), "{clause}");
@@ -2181,13 +2181,13 @@ fn binds_query_lock_wait_with_microsecond_boundaries() {
 fn carries_found_rows_options_through_constant_and_compound_sets() {
     let sql = b"SELECT SQL_CALC_FOUND_ROWS DISTINCT 1 UNION ALL SELECT 2 LIMIT 1";
     let parsed = parse_query(sql);
-    let context = QueryContext::default();
+    let context = BindingContext::default();
     let values = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
     assert!(matches!(values.set.unwrap().input, SetInput::Values { .. }));
     assert!(values.options.calc_found_rows);
     assert!(!values.options.distinct);
 
-    let context = QueryContext { allow_union_values: false, ..context };
+    let context = BindingContext { allow_union_values: false, ..context };
     let compound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
     let SetInput::Compound(branches) = compound.set.unwrap().input else {
         panic!("expected two distinct query scopes");
@@ -2208,7 +2208,7 @@ fn explicit_parameters_keep_ordinal_and_output_name() {
     let bound = bind_query(
         parsed.root(),
         sql,
-        QueryContext::default(),
+        BindingContext::default(),
         &TestCatalog,
     )
     .unwrap()
@@ -2232,7 +2232,7 @@ fn full_join_exposes_merged_keys_to_outer_using_and_where() {
     let bound = bind_query(
         parsed.root(),
         sql,
-        QueryContext::default(),
+        BindingContext::default(),
         &TestCatalog,
     )
     .unwrap()
@@ -2259,7 +2259,7 @@ fn full_join_using_disallows_qualifying_the_merged_key() {
         bind_query(
             parsed.root(),
             sql,
-            QueryContext::default(),
+            BindingContext::default(),
             &TestCatalog
         ),
         Err(BindError::QualifiedUsingColumn)
@@ -2273,7 +2273,7 @@ fn binds_native_literals_and_parameters_in_predicates() {
     let bound = bind_query(
         parsed.root(),
         sql,
-        QueryContext::default(),
+        BindingContext::default(),
         &TestCatalog,
     )
     .unwrap()
@@ -2307,7 +2307,7 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
         b"SELECT Id FROM db.tab WHERE Id IN (?, ?)",
     ] {
         let parsed = parse_query(sql);
-        let bound = bind_native_read(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+        let bound = bind_native_read(parsed.root(), sql, BindingContext::default(), &TestCatalog)
             .unwrap()
             .unwrap();
         let [predicate] = bound.filter.as_slice() else {
@@ -2334,7 +2334,7 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
 fn binds_text_collation_on_the_range_before_planning() {
     let sql = b"SELECT 'a' BETWEEN ? AND ?";
     let parsed = parse_query(sql);
-    let bound = bind_native_read(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_native_read(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let BoundExpr::Predicate(predicate) = &bound.projection[0].expression else {
@@ -2355,7 +2355,7 @@ fn update_binds_ordered_assignments_before_filter_diagnostics() {
         parsed.root(),
         sql,
         StatementContext {
-            query: QueryContext::default(),
+            query: BindingContext::default(),
             safe_updates: false,
         },
         &TestCatalog,
@@ -2404,7 +2404,7 @@ fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
     let query = bind_query(
         parsed.root(),
         sql,
-        QueryContext::default(),
+        BindingContext::default(),
         &TestCatalog,
     )
     .unwrap()
@@ -2441,9 +2441,9 @@ fn arithmetic_uses_unsigned_subtraction_mode() {
         let query = bind_query(
             parsed.root(),
             sql,
-            QueryContext {
+            BindingContext {
                 no_unsigned_subtraction: mode,
-                ..QueryContext::default()
+                ..BindingContext::default()
             },
             &TestCatalog,
         )
@@ -2457,9 +2457,9 @@ fn arithmetic_uses_unsigned_subtraction_mode() {
 fn division_uses_session_precision_and_can_return_null() {
     let sql = b"SELECT id/2, id DIV 2, id % 2, (id/2)*3 FROM db.tab";
     let parsed = parse_query(sql);
-    let context = QueryContext {
+    let context = BindingContext {
         div_precision_increment: 2,
-        ..QueryContext::default()
+        ..BindingContext::default()
     };
     let query = bind_query(parsed.root(), sql, context, &TestCatalog)
         .unwrap()
@@ -2486,7 +2486,7 @@ fn binds_nested_row_membership_with_null_elements() {
     let query = bind_query(
         parsed.root(),
         sql,
-        QueryContext::default(),
+        BindingContext::default(),
         &TestCatalog,
     )
     .unwrap()
@@ -2522,7 +2522,7 @@ fn checks_all_logical_operands_for_unknown_columns() {
     let sql = b"SELECT id FROM db.tab WHERE TRUE OR (FALSE AND missing=1)";
     let parsed = parse_query(sql);
     assert!(matches!(
-        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
         Err(BindError::UnknownColumn(name, ColumnScope::Where)) if name == b"missing"
     ));
 }
@@ -2531,9 +2531,9 @@ fn checks_all_logical_operands_for_unknown_columns() {
 fn preserves_the_root_in_list_rewrite_threshold() {
     let sql = b"SELECT id FROM db.tab WHERE id IN (1,2,3)";
     let parsed = parse_query(sql);
-    let context = QueryContext {
+    let context = BindingContext {
         inlist_rewrite_threshold: 3,
-        ..QueryContext::default()
+        ..BindingContext::default()
     };
     assert!(bind_query(parsed.root(), sql, context, &TestCatalog)
         .unwrap()
@@ -2544,7 +2544,7 @@ fn preserves_the_root_in_list_rewrite_threshold() {
 fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
     let sql = b"SELECT 0-Id AS Id FROM db.tab ORDER BY Id DESC, Id+1 LIMIT ?,?";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     assert!(matches!(
@@ -2572,7 +2572,7 @@ fn safe_delete_with_limit_requires_a_column_filter() {
     let parsed = parse_query(sql);
     assert!(matches!(
         bind_statement(parsed.root(), sql, StatementContext {
-            query: QueryContext::default(),
+            query: BindingContext::default(),
             safe_updates: true,
         }, &TestCatalog),
         Err(BindError::SafeUpdatesRequiresFilter)
@@ -2583,7 +2583,7 @@ fn safe_delete_with_limit_requires_a_column_filter() {
 fn binds_group_conflicts_and_having_in_clause_order() {
     let sql = b"SELECT secret AS Id, COUNT(*) AS n FROM db.tab GROUP BY Id HAVING Id>0 AND n>=?";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let grouping = query.grouping.unwrap();
@@ -2622,7 +2622,7 @@ fn checks_group_positions_and_having_visibility() {
     ] {
         let parsed = parse_query(sql);
         assert!(matches!(
-            bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+            bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
             Err(BindError::UnknownColumn(_, location)) if location == scope
         ));
     }
@@ -2636,7 +2636,7 @@ fn bitwise_aggregates_bind_unsigned_results_in_groups_and_windows() {
         &b"SELECT BIT_XOR(Id) OVER (ORDER BY Id) FROM db.tab"[..],
     ] {
         let parsed = parse_query(sql);
-        let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
+        let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
         for output in &query.projection {
             let ty = output.expression.scalar_type().unwrap();
             assert!(ty.scalar == unsigned && ty.nullable);
@@ -2644,13 +2644,13 @@ fn bitwise_aggregates_bind_unsigned_results_in_groups_and_windows() {
     }
     let sql = b"SELECT BIT_XOR(DISTINCT missing) OVER () FROM db.tab";
     let parsed = parse_query(sql);
-    assert!(matches!(bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+    assert!(matches!(bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
         Err(BindError::DistinctNotAllowed)));
 }
 
 #[test]
 fn statistical_aggregates_bind_nullable_doubles_and_reject_distinct_before_name_lookup() {
-    let context = QueryContext::default();
+    let context = BindingContext::default();
     for sql in [
         &b"SELECT VAR_POP(Id) FROM db.tab"[..],
         &b"SELECT STDDEV_SAMP(Id) OVER (ORDER BY Id) FROM db.tab"[..],
@@ -2674,7 +2674,7 @@ fn statistical_aggregates_bind_nullable_doubles_and_reject_distinct_before_name_
 fn binds_a_numeric_having_comparison_against_an_aggregate() {
     let sql = b"SELECT Id AS bucket, SUM(secret) AS total FROM db.tab GROUP BY bucket HAVING total>1";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     assert!(matches!(
@@ -2691,7 +2691,7 @@ fn binds_a_numeric_having_comparison_against_an_aggregate() {
 fn keeps_derived_outputs_and_catalog_columns_in_their_own_scopes() {
     let sql = b"SELECT q.renamed, t.Id FROM (SELECT Id, secret FROM db.tab) q(k, renamed) LEFT JOIN db.tab t ON t.Id=q.k ORDER BY q.k";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let [BoundRelation::Derived { query, column_aliases, .. }, BoundRelation::Table(table)] =
@@ -2725,7 +2725,7 @@ fn keeps_derived_outputs_and_catalog_columns_in_their_own_scopes() {
 fn hidden_index_columns_bind_by_name_and_stay_out_of_implicit_joins_and_stars() {
     let sql = b"SELECT *, a.__substr2_19 FROM db.indexed a NATURAL JOIN db.indexed b";
     let syntax = parse_query(sql);
-    let query = bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
+    let query = bind_query(syntax.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
     assert_eq!(query.projection.len(), 2);
     assert_eq!(query.projection[0].display_name.as_ref(), b"Id");
     assert!(matches!(query.projection[1].expression,
@@ -2735,7 +2735,7 @@ fn hidden_index_columns_bind_by_name_and_stay_out_of_implicit_joins_and_stars() 
 
     let sql = b"SELECT * FROM db.indexed a JOIN db.indexed b USING (__substr2_19)";
     let syntax = parse_query(sql);
-    let query = bind_query(syntax.root(), sql, QueryContext::default(), &TestCatalog).unwrap().unwrap();
+    let query = bind_query(syntax.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
     let Some((_, Source::Join { keys, .. })) = query.sources.nodes.last() else { panic!("expected a join") };
     assert_eq!(keys.len(), 1);
     assert_eq!(keys[0].name, b"__substr2_19");
@@ -2749,7 +2749,7 @@ fn checks_derived_column_names_after_applying_the_alias_list() {
     ] {
         let parsed = parse_query(sql);
         assert!(matches!(
-            bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+            bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
             Err(BindError::DuplicateDerivedColumn(name)) if name == duplicate
         ));
     }
@@ -2762,7 +2762,7 @@ fn resolves_common_tables_in_definition_order_and_through_nested_scopes() {
           (WITH q AS (SELECT secret AS k FROM db.tab) SELECT q.k FROM q WHERE q.k=tab.k)
         FROM tab JOIN q ON q.k=tab.k";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let [tab, q] = bound.common_tables.as_slice() else { panic!("expected two definitions") };
@@ -2789,7 +2789,7 @@ fn resolves_common_tables_in_definition_order_and_through_nested_scopes() {
     let sql = b"WITH q AS (SELECT Id FROM db.tab) SELECT d.Id FROM
         (WITH r AS (SELECT secret FROM db.tab) SELECT Id FROM q) d";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let BoundRelation::Derived { query, .. } = &bound.relations[0] else {
@@ -2804,7 +2804,7 @@ fn resolves_common_tables_in_definition_order_and_through_nested_scopes() {
 #[test]
 fn write_sources_and_filter_subqueries_respect_common_table_shadowing() {
     let context = || StatementContext {
-        query: QueryContext { default_database: b"db", ..QueryContext::default() },
+        query: BindingContext { default_database: b"db", ..BindingContext::default() },
         safe_updates: false,
     };
     let sql = b"WITH tab(k) AS (SELECT Id FROM db.tab) UPDATE db.tab d JOIN tab q ON d.Id=q.k SET d.Id=q.k";
@@ -2840,7 +2840,7 @@ fn write_sources_and_filter_subqueries_respect_common_table_shadowing() {
 fn checks_unused_definitions_and_keeps_explicit_cte_alias_case() {
     let sql = b"WITH q(k,K) AS (SELECT Id, secret FROM db.tab) SELECT q.* FROM q";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     assert_eq!(query.projection[0].display_name.as_ref(), b"k");
@@ -2849,7 +2849,7 @@ fn checks_unused_definitions_and_keeps_explicit_cte_alias_case() {
     let sql = b"WITH q(k) AS (SELECT Id, secret FROM db.tab) SELECT 1";
     let parsed = parse_query(sql);
     assert!(matches!(
-        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
         Err(BindError::CommonTableColumnCount)
     ));
 }
@@ -2862,7 +2862,7 @@ fn binds_set_branches_with_common_tables_and_orders_by_the_first_output() {
         (WITH r AS (SELECT Id FROM q) SELECT Id FROM r UNION ALL SELECT NULL FROM db.tab)
         ORDER BY k DESC LIMIT 3";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let set = bound.set.as_ref().expect("set query");
@@ -2889,14 +2889,14 @@ fn diagnoses_set_width_and_rejects_table_qualifiers_in_global_order() {
     let sql = b"SELECT Id FROM db.tab UNION SELECT Id, secret FROM db.tab";
     let parsed = parse_query(sql);
     assert!(matches!(
-        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
         Err(BindError::SetColumnCount)
     ));
 
     let sql = b"SELECT Id FROM db.tab UNION SELECT Id FROM db.tab ORDER BY db.tab.Id";
     let parsed = parse_query(sql);
     assert!(matches!(
-        bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+        bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
         Err(BindError::SetOrderTable(name)) if name == b"tab"
     ));
 }
@@ -2906,7 +2906,7 @@ fn correlates_an_inner_set_order_to_the_outer_set_output() {
     let sql = b"SELECT Id AS k FROM db.tab UNION ALL SELECT Id FROM db.tab
         ORDER BY (SELECT 1 UNION SELECT 2 ORDER BY k LIMIT 1)";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let BoundExpr::Subquery { index, .. } = bound.order[0].expression else {
@@ -2922,7 +2922,7 @@ fn correlates_an_inner_set_order_to_the_outer_set_output() {
 fn binds_constant_union_rows_and_preserves_prepare_shape() {
     let sql = b"SELECT 2 AS k, NULL AS v UNION ALL SELECT 1, 3 ORDER BY k LIMIT 2";
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().unwrap();
     let set = query.set.unwrap();
     let SetInput::Values { rows, .. } = set.input else { panic!("expected VALUES rows") };
@@ -2934,7 +2934,7 @@ fn binds_constant_union_rows_and_preserves_prepare_shape() {
     assert!(matches!(query.order[0].expression, BoundExpr::OutputColumn { index: OutputOrdinal(0), .. }));
 
     let query = bind_query(
-        parsed.root(), sql, QueryContext { allow_union_values: false, ..QueryContext::default() },
+        parsed.root(), sql, BindingContext { allow_union_values: false, ..BindingContext::default() },
         &TestCatalog,
     ).unwrap().unwrap();
     assert!(matches!(query.set.unwrap().input, SetInput::Compound(_)));
@@ -2948,12 +2948,12 @@ fn constant_union_checks_the_write_target_before_later_rows() {
         ValuesTargetColumn { table: b"dst", name: b"g", generated: true },
         ValuesTargetColumn { table: b"dst", name: b"id", generated: false },
     ];
-    let context = QueryContext { values_target: &columns, ..QueryContext::default() };
+    let context = BindingContext { values_target: &columns, ..BindingContext::default() };
     assert!(matches!(
         bind_query(parsed.root(), sql, context, &TestCatalog),
         Err(BindError::ValuesTargetColumnCount(1))
     ));
-    let context = QueryContext { values_target: &columns[..1], ..context };
+    let context = BindingContext { values_target: &columns[..1], ..context };
     assert!(matches!(
         bind_query(parsed.root(), sql, context, &TestCatalog),
         Err(BindError::GeneratedValuesTarget { table, column }) if table == b"dst" && column == b"g"
@@ -2964,7 +2964,7 @@ fn constant_union_checks_the_write_target_before_later_rows() {
 fn binds_decimal_and_utf8_literals_in_constant_union_rows() {
     let sql = "SELECT 0.08 AS n, 'ø' AS k UNION ALL SELECT 10.21, 'x'".as_bytes();
     let parsed = parse_query(sql);
-    let query = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let SetInput::Values { rows, .. } = query.set.unwrap().input else {
@@ -2985,7 +2985,7 @@ fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
             UNION ALL SELECT seq.n+1 FROM seq JOIN cap ON seq.n<cap.high
         ) SELECT n FROM seq ORDER BY n";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let sequence = &bound.common_tables[1];
@@ -3012,7 +3012,7 @@ fn recursive_cte_validates_its_anchor_and_reference_position() {
         (b"WITH RECURSIVE q(n) AS (SELECT 1 UNION ALL SELECT r.n FROM db.tab t LEFT JOIN q r ON r.n=t.Id) SELECT n FROM q".as_slice(), 2),
     ] {
         let parsed = parse_query(sql);
-        let result = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog);
+        let result = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog);
         assert!(matches!(
             (expected, result),
             (0, Err(BindError::RecursiveCteRequiresAnchor))
@@ -3026,7 +3026,7 @@ fn recursive_cte_validates_its_anchor_and_reference_position() {
 fn binds_the_nearest_outer_relation_with_a_scope_distance() {
     let sql = b"SELECT outer_t.Id, (SELECT (SELECT outer_t.Id + inner_t.Id) FROM db.tab inner_t WHERE inner_t.Id=outer_t.Id) AS v FROM db.tab outer_t";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let [inner] = bound.subqueries.as_slice() else {
@@ -3056,7 +3056,7 @@ fn checks_query_operand_width_before_encoding() {
     ] {
         let parsed = parse_query(sql);
         assert!(matches!(
-            bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog),
+            bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog),
             Err(BindError::SubqueryColumnCount(n)) if n == width
         ));
     }
@@ -3066,7 +3066,7 @@ fn checks_query_operand_width_before_encoding() {
 fn keeps_row_width_for_compared_subquery_results() {
     let sql = b"SELECT (SELECT Id, secret FROM db.tab LIMIT 1) IN (SELECT Id, secret FROM db.tab)";
     let parsed = parse_query(sql);
-    let bound = bind_query(parsed.root(), sql, QueryContext::default(), &TestCatalog)
+    let bound = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap()
         .unwrap();
     let BoundExpr::Predicate(ref predicate) = bound.projection[0].expression else {

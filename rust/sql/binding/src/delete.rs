@@ -19,7 +19,7 @@ use crate::{
     tail::{BoundTail, TailInput, TailScope},
     view::WriteTargetMode,
     BindError, BoundRelation, BoundWriteFrom, CatalogSnapshot, ColumnScope, Conditions,
-    ParameterFacts, BoundPredicate, QueryContext, RelationId, Scope, StatementContext, WriteScope,
+    ParameterFacts, BoundPredicate, BindingContext, RelationId, Scope, StatementContext, WriteScope,
 };
 
 pub struct BoundDelete<'sql, E> {
@@ -39,7 +39,7 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
         return Ok(None);
     };
     let context = StatementContext {
-        query: QueryContext { unicode_column_names: true, ..context.query },
+        query: BindingContext { unicode_column_names: true, ..context.query },
         ..context
     };
     let filter = Conditions::read(delete.filter().map(parser::AstExpr::as_node), context.query);
@@ -141,7 +141,7 @@ pub(crate) fn classify_delete_target(
 fn delete_write_targets<'sql, E>(
     targets: impl ExactSizeIterator<Item = RelationName<'sql>>,
     scope: &Scope<'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
 ) -> Result<Option<Vec<RelationId>>, BindError<E>> {
     let mut bound = Vec::with_capacity(targets.len());
     for target in targets {

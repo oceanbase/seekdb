@@ -25,7 +25,7 @@ use crate::{
     scalar::{cast_target_collation, name_case_collation, MAX_EXPRESSION_DEPTH},
     Arithmetic, ArithmeticOperator, BindError, BitwiseOperator, BoundCase, CastOutput, CatalogSnapshot,
     ColumnScope, Comparison, BoundExpr, Namespace, OperandInput, ParameterFacts,
-    BoundPredicate, QueryContext,
+    BoundPredicate, BindingContext,
 };
 
 /// Explicit byte separators override the executor's CSV defaults.
@@ -70,7 +70,7 @@ impl LoadFileFormat {
 /// A value of `None` leaves the expression to the existing scalar resolver.
 pub fn bind_load_set_value<C: CatalogSnapshot + ParameterFacts>(
     input: &Node,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
 ) -> Result<Option<BoundExpr>, BindError<C::Error>> {
     bind_set_value(input, context, catalog, 0)
@@ -78,7 +78,7 @@ pub fn bind_load_set_value<C: CatalogSnapshot + ParameterFacts>(
 
 fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
     input: &Node,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
     depth: usize,
 ) -> Result<Option<BoundExpr>, BindError<C::Error>> {

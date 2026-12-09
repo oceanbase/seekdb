@@ -17,7 +17,7 @@ use parser::Node;
 use crate::scalar::OperandInput;
 use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
 use crate::types::{ColumnType, ScalarType};
-use crate::{BindError, BindingCatalog, ColumnScope, BoundExpr, Namespace, QueryContext};
+use crate::{BindError, BindingCatalog, ColumnScope, BoundExpr, Namespace, BindingContext};
 
 pub use bound_statement::BoundCase;
 
@@ -74,7 +74,7 @@ pub(crate) struct CaseInput<'sql> {
 }
 
 impl<'sql> CaseInput<'sql> {
-    pub(crate) fn read(node: &'sql Node, context: QueryContext<'_>, depth: usize) -> Option<Self> {
+    pub(crate) fn read(node: &'sql Node, context: BindingContext<'_>, depth: usize) -> Option<Self> {
         let syntax = node.case_expression()?;
         let read = |node| OperandInput::read_nested(node, context, false, depth + 1);
         let operand = match syntax.operand() {
@@ -110,7 +110,7 @@ impl<'sql> CaseInput<'sql> {
     pub(crate) fn bind<E>(
         &self,
         scope: &Namespace<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         location: ColumnScope,
         catalog: &impl BindingCatalog<Error = E>,
     ) -> Result<Option<BoundExpr>, BindError<E>> {

@@ -22,7 +22,7 @@ use parser::{
 
 use crate::{
     BindError, BindingCatalog, BoundQuery, BoundSet, Column, BoundExpr, OutputColumn,
-    OutputTarget, QueryContext, QueryUse, SetInput, bind_query_block, bind_query_with_output,
+    OutputTarget, BindingContext, QueryUse, SetInput, bind_query_block, bind_query_with_output,
     namespace::{QueryScope, defer_host_group_checks},
     output::{bind_target, variable_projection_type},
     set::finish_set,
@@ -65,7 +65,7 @@ impl CteScope<'_, '_> {
     pub(crate) fn find(
         &self,
         name: &[u8],
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
     ) -> Option<(CteReference, &[Column])> {
         let mut scope = Some(self);
         let mut levels = 0;
@@ -100,7 +100,7 @@ impl CteScope<'_, '_> {
 pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
     clause: WithClause<'sql>,
     frame: QueryScope<'_, 'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
 ) -> Result<Option<Vec<BoundCommonTable<'sql>>>, BindError<C::Error>> {
     let tables = clause.definitions();
@@ -198,7 +198,7 @@ fn has_variable_projection_casts(query: &BoundQuery<'_>) -> bool {
 fn table_columns<E>(
     query: &BoundQuery<'_>,
     aliases: &[&[u8]],
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
 ) -> Result<Option<Vec<Column>>, BindError<E>> {
     let mut names = HashSet::with_capacity(aliases.len());
     for alias in aliases {
@@ -238,7 +238,7 @@ fn table_columns<E>(
     Ok(Some(columns))
 }
 
-fn self_references(query: Query<'_>, name: &[u8], context: QueryContext<'_>) -> usize {
+fn self_references(query: Query<'_>, name: &[u8], context: BindingContext<'_>) -> usize {
     query
         .relations()
         .filter(|relation| {
@@ -251,7 +251,7 @@ fn self_references(query: Query<'_>, name: &[u8], context: QueryContext<'_>) -> 
 fn working_table_sources(
     query: Query<'_>,
     name: &[u8],
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
 ) -> (usize, bool) {
     let mut pending: Vec<_> = query
         .sources()
@@ -284,7 +284,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     table: CommonTable<'sql>,
     aliases: &[&[u8]],
     frame: QueryScope<'_, 'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
     output: Option<OutputTarget<'sql>>,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {

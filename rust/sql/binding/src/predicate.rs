@@ -19,7 +19,7 @@ use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::type_rules::{bind_comparison, bind_membership_item, bind_membership_subject, bind_range, membership_comparison_type};
 use crate::{
     BindError, ColumnScope, BoundExpr,
-    QueryContext, BoundColumnRef,
+    BindingContext, BoundColumnRef,
 };
 
 pub use bound_statement::Comparison;
@@ -87,7 +87,7 @@ pub(crate) trait BindPredicate: Sized {
         escape: Option<BoundExpr>,
         negated: bool,
         binary_pattern: bool,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
     ) -> Option<Self>;
     fn null_test(
         operand: BoundExpr, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
@@ -101,7 +101,7 @@ impl BindPredicate for BoundPredicate {
         escape: Option<BoundExpr>,
         negated: bool,
         binary_pattern: bool,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
     ) -> Option<Self> {
         let literal = |bytes: &'static [u8]| {
             crate::scalar::text_literal(bytes.into(), context.cast_default_collation,
@@ -189,7 +189,7 @@ pub(crate) enum PredicateInput<'sql> {
 }
 
 impl<'sql> PredicateInput<'sql> {
-    pub(crate) fn read(node: &'sql Node, context: QueryContext<'_>, depth: usize) -> Option<Self> {
+    pub(crate) fn read(node: &'sql Node, context: BindingContext<'_>, depth: usize) -> Option<Self> {
         if depth >= MAX_EXPRESSION_DEPTH {
             return None;
         }
@@ -280,7 +280,7 @@ impl<'sql> PredicateInput<'sql> {
     pub(crate) fn bind<E>(
         &self,
         scope: &Namespace<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         location: ColumnScope,
         parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<BoundPredicate>, BindError<E>> {
@@ -413,7 +413,7 @@ impl<'sql> PredicateInput<'sql> {
 pub(crate) struct Conditions<'sql>(Vec<PredicateInput<'sql>>);
 
 impl<'sql> Conditions<'sql> {
-    pub(crate) fn read(node: Option<&'sql Node>, context: QueryContext<'_>) -> Option<Self> {
+    pub(crate) fn read(node: Option<&'sql Node>, context: BindingContext<'_>) -> Option<Self> {
         let mut conditions = Vec::new();
         let mut pending = Vec::new();
         pending.extend(node);
@@ -439,7 +439,7 @@ impl<'sql> Conditions<'sql> {
     pub(crate) fn bind<E>(
         &self,
         scope: &Namespace<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         location: ColumnScope,
         parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<Vec<BoundPredicate>>, BindError<E>> {

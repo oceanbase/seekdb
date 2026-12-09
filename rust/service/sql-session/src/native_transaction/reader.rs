@@ -24,7 +24,7 @@ use cxx::UniquePtr;
 use row_data::{Row, RowLayout, Value, ValueRef};
 use executor::{
     AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
-    PartitionReader, PartitionedReader, ReadControl, ReadInterruption, ReadTypes, ScanReader,
+    PartitionReader, PartitionedReader, ExecContext, ReadInterruption, ReadTypes, ScanReader,
 };
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
@@ -189,20 +189,20 @@ impl ReadCursor<'_> {
 }
 
 impl Statement<'_, '_> {
-    pub(crate) fn read_control<'a>(
+    pub(crate) fn exec_context<'a>(
         &mut self, deadline: sql_engine::StatementDeadline, closed: Option<&'a AtomicBool>,
         cancelled: Option<&'a AtomicBool>,
-    ) -> ReadControl<'a> {
+    ) -> ExecContext<'a> {
         const SORT_SPILL_LIMIT: u64 = 512 * 1024 * 1024;
         let started = std::time::Instant::now();
         let expires = point_adapter::statement(&mut self.inner).deadline_micros();
         if expires >= deadline.timestamp {
-            return ReadControl::new(deadline.instant, cancelled).with_disconnect(closed).with_spill_limit(SORT_SPILL_LIMIT);
+            return ExecContext::new(deadline.instant, cancelled).with_disconnect(closed).with_spill_limit(SORT_SPILL_LIMIT);
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |now| now.as_micros() as i64);
         let remaining = std::time::Duration::from_micros(expires.saturating_sub(now).max(0) as u64);
-        ReadControl::transaction_deadline(deadline.instant.min(started + remaining), cancelled).with_disconnect(closed)
+        ExecContext::transaction_deadline(deadline.instant.min(started + remaining), cancelled).with_disconnect(closed)
             .with_spill_limit(SORT_SPILL_LIMIT)
     }
 }

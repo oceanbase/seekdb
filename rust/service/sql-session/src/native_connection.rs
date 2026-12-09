@@ -459,7 +459,7 @@ impl NativeConnection {
         evaluation.assignment_mode = pending.assignment_mode;
         let result = sql_engine::run_retryable_statement(
             &host, &mut self.transaction, self.variables.autocommit, |statement| {
-                let control = statement.read_control(host.deadline, host.closed, host.cancelled);
+                let control = statement.exec_context(host.deadline, host.closed, host.cancelled);
                 write::execute(&pending.plan, statement, &pending.parameters, evaluation, control)
             },
         );
@@ -611,7 +611,7 @@ fn run_select(
     let mut deadline = host.deadline.instant;
     let mut started = false;
     let result = sql_engine::run_statement(host, transaction, autocommit, |statement| {
-        let control = statement.read_control(host.deadline, host.closed, host.cancelled);
+        let control = statement.exec_context(host.deadline, host.closed, host.cancelled);
         deadline = control.deadline().unwrap_or(deadline);
         let reader = ReadStatement::new(statement);
         plan.execute(parameters, &reader, control, eval, |batches| {

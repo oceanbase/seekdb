@@ -40,7 +40,7 @@ use crate::window::WindowInput;
 use crate::{
     integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError, BitwiseOperator,
     BoundParameter, BoundTemporalLiteral, ColumnScope, BoundExpr, LiteralForm, ParameterLookup,
-    QueryContext, TemporalConversionError, TemporalKind, TemporalValue, BoundColumnRef,
+    BindingContext, TemporalConversionError, TemporalKind, TemporalValue, BoundColumnRef,
 };
 
 const UTF8MB4_BIN_COLLATION: u16 = 46;
@@ -87,7 +87,7 @@ pub use bound_statement::CastOutput;
 pub(crate) fn cast_target_collation(
     target: CastTarget,
     charset: &[u8],
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &impl crate::CatalogSnapshot,
 ) -> Option<u16> {
     match target {
@@ -184,13 +184,13 @@ pub(crate) enum OperandInput<'sql> {
 }
 
 impl<'sql> OperandInput<'sql> {
-    pub(crate) fn read(node: &'sql Node, context: QueryContext<'_>) -> Option<Self> {
+    pub(crate) fn read(node: &'sql Node, context: BindingContext<'_>) -> Option<Self> {
         Self::read_nested(node, context, false, 0)
     }
 
     pub(crate) fn read_membership_operand(
         node: &'sql Node,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         depth: usize,
     ) -> Option<Self> {
         if let Some(row) = node.row_expression() {
@@ -206,7 +206,7 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn read_nested(
         node: &'sql Node,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         arithmetic_precision: bool,
         depth: usize,
     ) -> Option<Self> {
@@ -509,7 +509,7 @@ impl<'sql> OperandInput<'sql> {
         Some(Self::Arithmetic(operator, Box::new([left, right])))
     }
 
-    pub(crate) fn read_array_operand(node: &'sql Node, context: QueryContext<'_>, depth: usize) -> Option<Self> {
+    pub(crate) fn read_array_operand(node: &'sql Node, context: BindingContext<'_>, depth: usize) -> Option<Self> {
         Self::read_nested(node, context, false, depth)
     }
 
@@ -560,7 +560,7 @@ impl<'sql> OperandInput<'sql> {
     pub(crate) fn bind<E>(
         &self,
         scope: &Namespace<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         location: ColumnScope,
         parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<BoundExpr>, BindError<E>> {
@@ -1264,7 +1264,7 @@ impl<'sql> OperandInput<'sql> {
     pub(crate) fn bind_comparison_operand<E>(
         &self,
         scope: &Namespace<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         location: ColumnScope,
         parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<BoundExpr>, BindError<E>> {
@@ -1363,7 +1363,7 @@ impl ExpressionScope for BoundExpr {
 fn bind_match_column<'sql, E>(
     node: &'sql Node,
     scope: &Namespace<'_, 'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     location: ColumnScope,
     parameters: &impl crate::BindingCatalog<Error = E>,
 ) -> Result<Option<crate::BoundColumnRef>, BindError<E>> {
@@ -1571,7 +1571,7 @@ pub(crate) fn json_value_input(node: &Node) -> Option<JsonValueInput<'_>> {
 }
 
 pub(crate) fn json_returning(
-    function: JsonDocumentFunction, name: &str, operands: Box<[BoundExpr]>, context: QueryContext<'_>,
+    function: JsonDocumentFunction, name: &str, operands: Box<[BoundExpr]>, context: BindingContext<'_>,
     returning_collation: u16,
 ) -> Option<BoundExpr> {
     if operands.iter().any(|operand| operand.value_width() != 1) {
@@ -1802,7 +1802,7 @@ pub(crate) fn bind_charset_function(
     mut operands: Vec<BoundExpr>,
     charset: &[u8],
     collation: u16,
-    context: Option<QueryContext<'_>>,
+    context: Option<BindingContext<'_>>,
 ) -> Option<BoundExpr> {
     let name: &[u8] = match function {
         StringEditFunction::CharacterCodes => b"char",
@@ -1846,7 +1846,7 @@ pub(crate) fn bind_charset_function(
 }
 
 fn string_edit_type(
-    function: StringEditFunction, operands: &[BoundExpr], context: QueryContext<'_>,
+    function: StringEditFunction, operands: &[BoundExpr], context: BindingContext<'_>,
 ) -> Option<ColumnType> {
     if operands.iter().any(|operand| operand.value_width() != 1) {
         return None;
@@ -2035,7 +2035,7 @@ pub(crate) fn collation_label_width(character_width: i64) -> i32 {
 }
 
 fn base_conversion_type(
-    function: StringEditFunction, operands: &[BoundExpr], context: QueryContext<'_>,
+    function: StringEditFunction, operands: &[BoundExpr], context: BindingContext<'_>,
 ) -> Option<ColumnType> {
     use ScalarType::*;
 
@@ -2211,7 +2211,7 @@ pub(crate) fn export_set_width(on_width: i32, off_width: i32, separator_width: i
 }
 
 fn literal_padding_width(
-    source: &BoundExpr, padding: &BoundExpr, count: i64, collation: u16, context: QueryContext<'_>,
+    source: &BoundExpr, padding: &BoundExpr, count: i64, collation: u16, context: BindingContext<'_>,
 ) -> Option<i64> {
     let packet_limit = context.max_allowed_packet?;
     let count = count.min(packet_limit);
@@ -2837,7 +2837,7 @@ fn round_type(operands: &[BoundExpr]) -> Option<ColumnType> {
     })
 }
 
-fn substring_type(operands: &[BoundExpr], output: ColumnType, context: QueryContext<'_>) -> Option<ColumnType> {
+fn substring_type(operands: &[BoundExpr], output: ColumnType, context: BindingContext<'_>) -> Option<ColumnType> {
     use ScalarType::*;
 
     fn literal_position(operand: &BoundExpr) -> Option<Option<i64>> {
@@ -2933,7 +2933,7 @@ fn string_cast_type(length: i32, collation: u16) -> (ScalarType, i32) {
 fn inferred_string_cast_length(
     value: &BoundExpr,
     collation: u16,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
 ) -> Option<(i32, bool)> {
     use ScalarType::*;
 
@@ -3049,7 +3049,7 @@ fn text_literal_with_length(text: Cow<'_, [u8]>, collation: u16, form: LiteralFo
     })))
 }
 
-fn decimal_literal(text: &[u8], context: QueryContext<'_>) -> Option<BoundExpr> {
+fn decimal_literal(text: &[u8], context: BindingContext<'_>) -> Option<BoundExpr> {
     let digits = text
         .strip_prefix(b"-")
         .or_else(|| text.strip_prefix(b"+"))
@@ -3090,7 +3090,7 @@ pub(crate) fn numeric_literal(
     kind: LiteralKind,
     integer: u64,
     text: &[u8],
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     arithmetic_precision: bool,
 ) -> Option<BoundExpr> {
     if kind == LiteralKind::Decimal {

@@ -15,7 +15,7 @@
 use parser::{Node, NodeKind, expression::StringEditFunction};
 
 use crate::{
-    ColumnType, BoundExpr, QueryContext,
+    ColumnType, BoundExpr, BindingContext,
     scalar::{encoding_input_width, same_utf8mb4_charset},
     types::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI},
 };
@@ -107,7 +107,7 @@ impl WeightString {
         }
     }
 
-    pub(crate) fn bind(self, input: BoundExpr, context: Option<QueryContext<'_>>) -> Option<BoundExpr> {
+    pub(crate) fn bind(self, input: BoundExpr, context: Option<BindingContext<'_>>) -> Option<BoundExpr> {
         if input.value_width() != 1 {
             return None;
         }

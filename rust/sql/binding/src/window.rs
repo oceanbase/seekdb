@@ -26,7 +26,7 @@ use crate::window_frame::{
     FrameInput,
 };
 use crate::{
-    BindError, BindingCatalog, BoundOrder, ColumnScope, BoundExpr, Namespace, QueryContext,
+    BindError, BindingCatalog, BoundOrder, ColumnScope, BoundExpr, Namespace, BindingContext,
     BoundColumnRef,
 };
 
@@ -88,7 +88,7 @@ pub(crate) trait WindowResultType: Sized {
     fn result_type(
         self,
         arguments: &[BoundExpr],
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
     ) -> Option<ColumnType>;
 }
 
@@ -96,7 +96,7 @@ impl WindowResultType for WindowFunction {
     fn result_type(
         self,
         arguments: &[BoundExpr],
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
     ) -> Option<ColumnType> {
         let (scalar, precision, scale, length, nullable) = match self {
             Self::PercentRank | Self::CumeDist => (ScalarType::Float64, -1, -1, -1, false),
@@ -151,7 +151,7 @@ struct WindowSpecInput<'sql> {
 }
 
 impl<'sql> WindowInput<'sql> {
-    pub(crate) fn read(node: &'sql Node, context: QueryContext<'_>, depth: usize) -> Option<Self> {
+    pub(crate) fn read(node: &'sql Node, context: BindingContext<'_>, depth: usize) -> Option<Self> {
         let (call, spec) = node.window_call()?;
         if depth >= MAX_EXPRESSION_DEPTH {
             return None;
@@ -227,7 +227,7 @@ impl<'sql> WindowInput<'sql> {
     pub(crate) fn bind<E>(
         &self,
         scope: &Namespace<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         location: ColumnScope,
         catalog: &impl BindingCatalog<Error = E>,
     ) -> Result<Option<BoundExpr>, BindError<E>> {
@@ -397,7 +397,7 @@ fn is_name_error<E>(error: &BindError<E>) -> bool {
 impl<'sql> WindowSpecInput<'sql> {
     fn read(
         spec: WindowSpec<'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         depth: usize,
         allow_placeholder: bool,
     ) -> Option<Self> {
@@ -440,7 +440,7 @@ impl<'sql> WindowSpecInput<'sql> {
         name: Option<&[u8]>,
         ignores_frame: bool,
         scope: &Namespace<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         location: ColumnScope,
         catalog: &impl BindingCatalog<Error = E>,
     ) -> Result<Option<ResolvedWindowSpec>, BindError<E>> {
@@ -658,7 +658,7 @@ pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<BoundColu
 pub(crate) fn bind_named_windows<'sql, E>(
     definitions: &'sql [Node],
     scope: &Namespace<'_, 'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &impl BindingCatalog<Error = E>,
 ) -> Result<Option<Vec<NamedWindow<'sql>>>, BindError<E>> {
     let (order, error) = named_window_order(definitions, |left, right| {

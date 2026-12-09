@@ -16,7 +16,7 @@ use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
 use parser::BinaryOperator;
 
 use crate::types::{ColumnType, ScalarType};
-use crate::{BoundParameter, BoundExpr, QueryContext};
+use crate::{BoundParameter, BoundExpr, BindingContext};
 
 use crate::types::BINARY_COLLATION;
 const MAX_DECIMAL_PRECISION: i16 = 81;
@@ -54,7 +54,7 @@ pub(crate) trait BindArithmetic: Sized {
         operator: ArithmeticOperator,
         left: BoundExpr,
         right: BoundExpr,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
     ) -> Option<BoundExpr>;
 }
 
@@ -63,7 +63,7 @@ impl BindArithmetic for Arithmetic {
         operator: ArithmeticOperator,
         left: BoundExpr,
         right: BoundExpr,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
     ) -> Option<BoundExpr> {
         let lhs = ArithmeticOperand::from_expression(&left)?;
         let rhs = ArithmeticOperand::from_expression(&right)?;
@@ -128,7 +128,7 @@ fn exact_result(
     operator: ArithmeticOperator,
     left: ExactNumber,
     right: ExactNumber,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
 ) -> Option<(ScalarType, i16, i16)> {
     use ArithmeticOperator::{Add, Divide, IntegerDivide, Modulo, Multiply, Subtract};
     let integer =

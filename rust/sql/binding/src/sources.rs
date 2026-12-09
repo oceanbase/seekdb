@@ -34,7 +34,7 @@ use crate::types::ScalarType;
 use crate::{
     append_relation, bind_query_block, ordinary_identifier, read_catalog_tables, source_names,
     table_name_matches, BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnType, ColumnVisibility,
-    BoundExpr, OperandInput, OutputColumn, ParameterFacts, QueryContext, QueryUse, RelationId, Scope, ScopedTable,
+    BoundExpr, OperandInput, OutputColumn, ParameterFacts, BindingContext, QueryUse, RelationId, Scope, ScopedTable,
     BoundColumnRef,
 };
 
@@ -330,7 +330,7 @@ impl JoinRows {
 impl<'sql> SourceInput<'sql> {
     pub(crate) fn read(
         roots: &'sql [Node],
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         allow_table_options: bool,
     ) -> Option<Self> {
         let mut input = Self {
@@ -468,7 +468,7 @@ impl<'sql> SourceInput<'sql> {
     pub(crate) fn bind<C: CatalogSnapshot + ParameterFacts>(
         self,
         frame: QueryScope<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         catalog: &C,
     ) -> Result<Option<BoundFrom<'sql>>, BindError<C::Error>> {
         let count = self.leaves;
@@ -711,7 +711,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     scope: &mut Vec<ScopedTable<'sql>>,
     lateral: Option<&LateralScope>,
     frame: QueryScope<'_, 'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
 ) -> Result<Option<RelationId>, BindError<C::Error>> {
     let alias = table.alias.map(Node::as_text);
@@ -755,7 +755,7 @@ fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     table: HybridSearchTable<'sql>,
     scope: &mut Vec<ScopedTable<'sql>>,
     frame: QueryScope<'_, 'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
 ) -> Result<Option<RelationId>, BindError<C::Error>> {
     let alias = table.alias.map(Node::as_text);
@@ -765,7 +765,7 @@ fn bind_hybrid_search_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     let Some(sql) = catalog.generate_hybrid_query(table.source) else { return Ok(None) };
     let Some((syntax, sql)) = frame.view.parse_generated(sql) else { return Ok(None) };
     frame.deferred_child_checks.set(true);
-    let generated = QueryContext {
+    let generated = BindingContext {
         allow_into: false,
         allow_found_rows: false,
         allow_inserted_values: false,
@@ -787,7 +787,7 @@ fn append_derived_table<'sql, E>(
     hybrid_search: bool,
     lateral: bool,
     scope: &mut Vec<ScopedTable<'sql>>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
 ) -> Result<Option<RelationId>, BindError<E>> {
     if !aliases.is_empty() && aliases.len() != query.projection.len() {
         return Err(BindError::DerivedColumnCount);
@@ -841,7 +841,7 @@ fn append_derived_table<'sql, E>(
 
 fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
     syntax: &Node,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
     depth: usize,
 ) -> Result<Option<BoundExpr>, BindError<C::Error>> {
@@ -872,7 +872,7 @@ pub(crate) fn check_table_alias<E>(
     scope: &Scope<'_>,
     database: &[u8],
     name: &[u8],
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
 ) -> Result<(), BindError<E>> {
     if scope.iter().any(|other| {
         table_name_matches(database, other.relation.database(), context)
@@ -913,7 +913,7 @@ pub(crate) fn bind_hybrid_search_argument(syntax: &Node) -> HybridSearchArgument
 
 fn generator_argument<'sql>(
     syntax: &'sql Node,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
 ) -> Option<OperandInput<'sql>> {
     if let Some(literal) = syntax.literal() {
         // A runtime parameter may have any type. The GENERATOR operator owns its integer cast.
@@ -940,7 +940,7 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     table: JsonTable<'sql>,
     scope: &Scope<'sql>,
     frame: QueryScope<'_, 'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
 ) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
     let Some(alias) = table.alias else { return Ok(None) };
@@ -1023,7 +1023,7 @@ fn bind_unnest_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     table: UnnestTable<'sql>,
     scope: &Scope<'sql>,
     frame: QueryScope<'_, 'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
 ) -> Result<Option<ScopedTable<'sql>>, BindError<C::Error>> {
     let source = BoundUnnest::bind(table).ok_or(BindError::UnnestColumnCount)?;
@@ -1078,7 +1078,7 @@ pub(crate) enum OutputNames<'a> {
 }
 
 impl<'a> OutputNames<'a> {
-    pub(crate) fn new(mut names: impl Iterator<Item = &'a [u8]>, context: QueryContext<'_>) -> Self {
+    pub(crate) fn new(mut names: impl Iterator<Item = &'a [u8]>, context: BindingContext<'_>) -> Self {
         if names.any(|name| !name.is_ascii()) {
             Self::Unicode { names: Vec::new(), equal: context.identifier_names_equal }
         } else {
@@ -1134,7 +1134,7 @@ impl<'sql> JoinInput<'sql> {
         scope: &mut Scope<'sql>,
         rows: Option<&mut JoinRows>,
         frame: QueryScope<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<Source>, BindError<E>> {
         let kind = self.kind;
@@ -1251,7 +1251,7 @@ impl<'sql> JoinInput<'sql> {
         inputs: [&JoinRow; 2],
         full_keys: &[FullJoinKeys],
         frame: QueryScope<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         next_coalesced: &mut usize,
         parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<JoinConstraintBinding>, BindError<E>> {

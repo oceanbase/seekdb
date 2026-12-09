@@ -27,7 +27,7 @@ pub use access::ScanBounds;
 mod reader;
 pub use reader::{
     AnnReader, Cursor, FulltextReader, IndexReader, PartitionReader, PartitionedReader,
-    ReadControl, ReadInterruption, ReadTypes, ScanReader, StatementReader,
+    ExecContext, ReadInterruption, ReadTypes, ScanReader, StatementReader,
 };
 
 mod gather;

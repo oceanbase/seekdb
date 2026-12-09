@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    BindingCatalog, BoundRelation, BoundTable, ColumnScope, ConcatSyntax, BoundExpr, QueryContext, RelationId,
+    BindingCatalog, BoundRelation, BoundTable, ColumnScope, ConcatSyntax, BoundExpr, BindingContext, RelationId,
     ScopedTable, catalog::{ColumnVisibility, Table}, namespace::Namespace, scalar::OperandInput,
     types::ScalarType,
 };
@@ -72,7 +72,7 @@ pub(crate) enum StoredExpression {
 }
 
 pub(crate) fn bind_stored_expression(
-    node: &parser::Node, table: Option<Table>, relation: usize, kind: StoredExpression, context: QueryContext<'_>,
+    node: &parser::Node, table: Option<Table>, relation: usize, kind: StoredExpression, context: BindingContext<'_>,
     catalog: &impl BindingCatalog,
 ) -> Option<BoundExpr> {
     let table = table.map(|mut table| {

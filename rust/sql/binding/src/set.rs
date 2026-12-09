@@ -24,7 +24,7 @@ use sql_types::{
 
 use crate::{
     BindError, BindingCatalog, BoundParameter, BoundQuery, ColumnType, BoundExpr, OutputColumn,
-    ParameterType, QueryContext, QueryUse, SelectOptions, Sources, bind_query_block,
+    ParameterType, BindingContext, QueryUse, SelectOptions, Sources, bind_query_block,
     cte::{CteScope, bind_common_tables},
     namespace::{Namespace, QueryScope, defer_host_group_checks},
     tail::{TailInput, TailScope},
@@ -37,7 +37,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     query: Query<'sql>,
     set: SetQuery<'sql>,
     frame: QueryScope<'_, 'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     let union = matches!(set.operator, SetOperator::Union | SetOperator::UnionAll);
@@ -55,7 +55,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     let outer = context;
-    let context = QueryContext { allow_found_rows: false, ..outer };
+    let context = BindingContext { allow_found_rows: false, ..outer };
     let Some(common_tables) = bind_common_tables(query.with_clause(), frame, context, catalog)? else {
         return Ok(None);
     };
@@ -73,7 +73,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     for (row, operand) in set.operands.iter().enumerate() {
         let allow_found_rows = outer.allow_found_rows
             && (row == 0 || (values && !value_options.calc_found_rows));
-        let branch_context = QueryContext { allow_found_rows, ..context };
+        let branch_context = BindingContext { allow_found_rows, ..context };
         let Some(mut branch) = bind_query_block(
             operand,
             frame.original_sql,
@@ -186,7 +186,7 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
     common_tables: Vec<crate::BoundCommonTable<'sql>>,
     tail: TailInput<'sql>,
     frame: QueryScope<'_, 'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
 ) -> Result<Option<BoundQuery<'sql>>, BindError<C::Error>> {
     let local_ctes = CteScope::definitions(&common_tables, frame.ctes);

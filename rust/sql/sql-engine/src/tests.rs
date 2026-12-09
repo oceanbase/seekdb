@@ -22,7 +22,7 @@ use std::{
 use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
 use executor::{
     AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
-    PartitionReader, PartitionedReader, ReadControl, ReadInterruption, ReadTypes, ScanBounds, ScanReader,
+    PartitionReader, PartitionedReader, ExecContext, ReadInterruption, ReadTypes, ScanBounds, ScanReader,
 };
 use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as RankError, Posting, Source, Start}};
 use physical_plan::{AnnSearch, FulltextSearch};
@@ -222,7 +222,7 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan SELECT"));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(plan.columns()[0].name, b"n");
         while let Some(batch) = batches.next_batch(NonZeroUsize::new(1).unwrap())? {
             values.extend(batch);
@@ -244,7 +244,7 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan signed arithmetic"));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         while let Some(batch) = batches.next_batch(NonZeroUsize::new(1).unwrap())? {
             values.extend(batch);
         }
@@ -266,7 +266,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     };
     let run = |plan: &crate::CompiledQuery<(), ()>, bounds: [Value; 2]| {
         let mut values = Vec::new();
-        plan.execute(&bounds, &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+        plan.execute(&bounds, &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
                 values.extend(batch);
             }
@@ -331,7 +331,7 @@ fn compile_settings_capture_lexical_semantics_and_literal_collation() {
     };
     let run = |plan: &crate::CompiledQuery<(), ()>| {
         let mut result = None;
-        plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+        plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
             result = batches.next_batch(NonZeroUsize::MIN)?;
             Ok(())
         }).unwrap();
@@ -427,7 +427,7 @@ fn statement_timestamp_uses_the_execution_clock_and_session_offset() {
     let timestamp = 1_700_000_000_987_654;
     let value = |timestamp| Value::Temporal(Temporal::DateTime(Some(timestamp)));
     let context = EvalContext { time_zone: Some(&Zone), statement_timestamp: Some(timestamp), ..scalar::EvalContext::default() };
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), context, |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
         let local = timestamp + 19_800_000_000;
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![
             value(local), value(local), value(timestamp), value(local / 1_000_000 * 1_000_000),
@@ -461,7 +461,7 @@ fn unix_time_conversion_uses_the_offset_at_each_input_instant() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable time conversion"));
     let context = EvalContext { time_zone: Some(&Transition), ..EvalContext::default() };
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), context, |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
         let repeated = Value::Temporal(Temporal::DateTime(Some(10_800_125_000)));
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
             repeated.clone(), repeated, Value::Null, Value::Null,
@@ -482,7 +482,7 @@ fn explicit_collation_survives_composite_text_and_rejects_conflicts() {
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected binary collation on both comparisons"));
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
             Value::Signed(0), Value::Signed(0),
         ]]));
@@ -509,7 +509,7 @@ fn membership_uses_three_valued_logic_for_lists() {
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable membership plan"));
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
             Value::Signed(1), Value::Null, Value::Signed(0), Value::Signed(1),
             Value::Null, Value::Signed(1),
@@ -529,12 +529,12 @@ fn searched_case_converts_only_the_selected_result() {
             .unwrap_or_else(|_| panic!("expected executable SQL"))
     };
     let plan = compile(b"SELECT CASE WHEN 1 = 1 THEN 7 ELSE 9223372036854775807 + 1 END, CASE WHEN NULL THEN 3 END");
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![Value::Signed(7), Value::Null]]);
         Ok(())
     }).unwrap();
     let overflow = compile(b"SELECT CASE WHEN 1 = 0 THEN 7 ELSE 9223372036854775807 + 1 END");
-    assert!(overflow.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    assert!(overflow.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         batches.next_batch(NonZeroUsize::MIN).map(|_| ())
     }).is_err());
 }
@@ -565,7 +565,7 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let zone = Zone::default();
     let context = EvalContext { time_zone: Some(&zone), statement_timestamp: Some(1_700_000_000_100_000), ..scalar::EvalContext::default() };
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), context, |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
         let batch = batches.next_batch(NonZeroUsize::MIN)?.unwrap();
         let [Value::Text(left, _), Value::Text(right, _), first_time, second_time] = batch[0].as_slice() else {
             panic!("expected two strings and two clocks");
@@ -578,7 +578,7 @@ fn projection_shares_computed_values_and_keeps_context_calls_independent() {
     assert_eq!(zone.0.get(), 2);
     let unreachable = compile(b"SELECT CASE WHEN 1=1 THEN 7 ELSE 9223372036854775807+1 END, \
         1=0 AND (9223372036854775807+1)=0, 1=1 OR (9223372036854775807+1)=0").unwrap_or_else(|_| panic!("expected executable SQL"));
-    unreachable.execute(&[], &PointReader::default(), ReadControl::default(), context, |mut batches| {
+    unreachable.execute(&[], &PointReader::default(), ExecContext::default(), context, |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![
             vec![Value::Signed(7), Value::Signed(0), Value::Signed(1)],
         ]));
@@ -601,7 +601,7 @@ fn datetime_cast_and_timestamp_literal_keep_typed_calendar_values() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let datetime = |value| Value::Temporal(Temporal::DateTime(value));
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![
             datetime(Some(1_796_823_951_124_000)), datetime(Some(1_796_823_951_123_000)),
             datetime(Some(1_796_774_400_000_000)), datetime(None), Value::Null, Value::Null,
@@ -627,7 +627,7 @@ fn explicit_charset_conversion_reports_each_reached_distinct_conversion() {
         scalar::Warning::Assignment(diagnostic) => panic!("unexpected assignment diagnostic: {diagnostic:?}"),
     };
     let eval = scalar::EvalContext { warning: Some(&warn), ..scalar::EvalContext::default() };
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), eval, |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
         let rows = batches.next_batch(NonZeroUsize::MIN)?.unwrap();
         let [Value::Text(valid, _), Value::Null, Value::Null, Value::Null, Value::Null, Value::Null] = rows[0].as_slice() else {
             panic!("expected one converted string and five NULLs");
@@ -649,7 +649,7 @@ fn sort_releases_the_cursor_on_memory_limit_and_cancel() {
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let reader = PointReader::default();
     let eval = scalar::EvalContext::default();
-    let tiny_budget = ReadControl::default().with_memory_limit(1);
+    let tiny_budget = ExecContext::default().with_memory_budget_bytes(1);
     let result = plan.execute(&[], &reader, tiny_budget, eval, |mut batches| {
         batches.next_batch(NonZeroUsize::MIN).map(|_| ())
     });
@@ -657,7 +657,7 @@ fn sort_releases_the_cursor_on_memory_limit_and_cancel() {
     assert_eq!(reader.closed.load(Ordering::Relaxed), 1);
 
     let cancelled = AtomicBool::new(false);
-    let control = ReadControl::new(Instant::now() + Duration::from_secs(1), Some(&cancelled));
+    let control = ExecContext::new(Instant::now() + Duration::from_secs(1), Some(&cancelled));
     let result = plan.execute(&[], &reader, control, eval, |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![Value::Signed(10)]]);
         cancelled.store(true, Ordering::Release);
@@ -678,7 +678,7 @@ fn row_number_uses_window_order_and_retains_partition_state() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     assert!(!plan.columns()[1].descriptor.nullable);
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         for (id, number) in [(1, 2), (2, 2), (3, 1), (4, 1)] {
             assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![Value::Signed(id), Value::Unsigned(number)]]);
         }
@@ -698,7 +698,7 @@ fn scalar_subquery_enforces_cardinality_when_pulled() {
             .unwrap_or_else(|_| panic!("expected executable SQL: {}", String::from_utf8_lossy(sql)));
         assert_eq!(plan.columns()[0].descriptor.nullable, nullable);
         let mut output = None;
-        plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+        plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
             output = batches.next_batch(NonZeroUsize::MIN)?;
             assert!(batches.next_batch(NonZeroUsize::MIN)?.is_none());
             Ok(())
@@ -721,7 +721,7 @@ fn inline_queries_read_bound_output_ordinals() {
         let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
             .unwrap_or_else(|_| panic!("expected executable SQL: {}", String::from_utf8_lossy(sql)));
         let mut output = Vec::new();
-        plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+        plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
                 output.extend(batch);
             }
@@ -743,7 +743,7 @@ fn literal_union_respects_duplicates_nulls_and_global_order() {
         let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
             .unwrap_or_else(|_| panic!("expected executable SQL: {}", String::from_utf8_lossy(sql)));
         let mut rows = Vec::new();
-        plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+        plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
             while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
                 rows.extend(batch);
             }
@@ -768,7 +768,7 @@ fn grouped_counts_pull_across_multiple_output_batches() {
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         for id in (1..=4).rev() {
             assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![
                 Value::Signed(id), Value::Signed(1), Value::Signed(1),
@@ -789,7 +789,7 @@ fn hidden_sort_projection_keeps_the_earlier_batch_owned() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let two = NonZeroUsize::new(2).unwrap();
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         let first = batches.next_batch(two)?.unwrap();
         assert_eq!(batches.next_batch(two)?.unwrap(), [vec![Value::Signed(3)], vec![Value::Signed(2)]]);
         assert_eq!(batches.next_batch(two)?.unwrap(), [vec![Value::Signed(1)]]);
@@ -820,7 +820,7 @@ fn composed_projections_evaluate_the_child_output() {
         PhysicalExpr::constant(Value::Signed(23)),
     )).unwrap());
 
-    executor::execute(&second, &layout, &[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    executor::execute(&second, &layout, &[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.layout(), &layout);
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![Value::Signed(42)]]));
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
@@ -866,7 +866,7 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
     ] {
         let zone = FixedOffset(offset);
         let eval = EvalContext { time_zone: Some(&zone), statement_timestamp: Some(timestamp), ..scalar::EvalContext::default() };
-        executor::execute(&plan, &layout, &[], &PointReader::default(), ReadControl::default(), eval, |mut batches| {
+        executor::execute(&plan, &layout, &[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
             assert_eq!(batches.next_batch(NonZeroUsize::MIN)?,
                 Some(vec![vec![Value::Temporal(Temporal::Timestamp(Some(expected)))]]));
             Ok(())
@@ -886,7 +886,7 @@ fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
     };
     let limited = compile(b"SELECT id FROM sample WHERE id BETWEEN 1 AND 100 AND id > 3 LIMIT 2");
     let reader = PointReader::default();
-    limited.execute(&[], &reader, ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    limited.execute(&[], &reader, ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::new(64).unwrap())?, Some(vec![
             vec![Value::Signed(4)], vec![Value::Signed(5)],
         ]));
@@ -898,7 +898,7 @@ fn filtered_limit_and_cancelled_pull_release_the_live_cursor() {
 
     let reader = PointReader::default();
     let cancelled = AtomicBool::new(false);
-    let control = ReadControl::new(Instant::now() + Duration::from_secs(10), Some(&cancelled));
+    let control = ExecContext::new(Instant::now() + Duration::from_secs(10), Some(&cancelled));
     let result = limited.execute(&[], &reader, control, scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![Value::Signed(4)]]));
         cancelled.store(true, Ordering::Release);
@@ -921,7 +921,7 @@ fn native_abs_and_round_execute_exact_values() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable numeric projection"));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);
         }
@@ -948,7 +948,7 @@ fn native_string_functions_use_bound_character_or_binary_output() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable string projection"));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);
         }
@@ -980,7 +980,7 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
         .unwrap_or_else(|_| panic!("expected an executable length projection"));
     let bigint = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(plan.columns()[8].descriptor, ColumnDesc { ty: bigint, nullable: true });
         assert_eq!(plan.columns()[9].descriptor, ColumnDesc { ty: SqlType::Null, nullable: true });
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
@@ -1010,7 +1010,7 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
     let expected = [false, false, false, true].map(|nullable| ColumnDesc { ty, nullable });
     let mut values = Vec::new();
-    plan.execute(&[], &PointReader::default(), ReadControl::default(), scalar::EvalContext::default(), |mut batches| {
+    plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert!((0..batches.layout().len()).map(|slot| *batches.layout().column(slot).unwrap()).eq(expected));
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);

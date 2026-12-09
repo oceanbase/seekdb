@@ -25,7 +25,7 @@ use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
 use crate::tail::{catalog_output_column, OutputReference};
 use crate::{
     matches_qualifiers, qualified_name, BindError, BoundOrder, ColumnScope, BoundExpr, Namespace,
-    OutputColumn, QueryContext, BoundColumnRef,
+    OutputColumn, BindingContext, BoundColumnRef,
 };
 
 pub use bound_statement::{BindingWarning, BoundGrouping};
@@ -48,7 +48,7 @@ enum GroupKey<'sql> {
 }
 
 impl<'sql> GroupingInput<'sql> {
-    pub(crate) fn read(grouping: Grouping<'sql>, context: QueryContext<'_>) -> Option<Self> {
+    pub(crate) fn read(grouping: Grouping<'sql>, context: BindingContext<'_>) -> Option<Self> {
         let mut keys = Vec::new();
         for sort in grouping.keys() {
             let mut pending = vec![(sort.expression, 0)];
@@ -82,7 +82,7 @@ impl<'sql> GroupingInput<'sql> {
     pub(crate) fn bind<E>(
         &self,
         scope: &Namespace<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<BoundGrouping>, BindError<E>> {
         let mut keys = Vec::with_capacity(self.keys.len());
@@ -144,7 +144,7 @@ fn output(index: usize, column: &OutputColumn<'_>) -> BoundExpr {
 pub(crate) fn bind_column_reference<E>(
     path: &[Node],
     scope: &Namespace<'_, '_>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     location: ColumnScope,
     catalog: &impl crate::BindingCatalog<Error = E>,
 ) -> Result<Option<BoundExpr>, BindError<E>> {
@@ -233,7 +233,7 @@ fn matched_column<E>(
     expression: &BoundExpr,
     path: &[Node],
     scope: &Namespace<'_, '_>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &impl crate::BindingCatalog<Error = E>,
 ) -> Option<BoundColumnRef> {
     let BoundExpr::Column(value) = scope.target(expression) else {

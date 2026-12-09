@@ -19,7 +19,7 @@ use parser::{InsertSource, Node, NodeKind};
 use crate::{namespace::QueryScope, update::AssignmentInput};
 use crate::{
     AssignmentValue, BindError, BindingCatalog, BoundAssignment, BoundRelation, Column,
-    ColumnRef, ColumnScope, ColumnType, ColumnVisibility, BoundExpr, Namespace, OperandInput, QueryContext,
+    ColumnRef, ColumnScope, ColumnType, ColumnVisibility, BoundExpr, Namespace, OperandInput, BindingContext,
     RelationId, RelationLookup, ScopedTable, BoundColumnRef, bind_catalog_write_target, bind_write_target,
     ordinary_identifier, qualified_name, source_names, table_name_matches, unicode_identifier,
 };
@@ -84,7 +84,7 @@ impl DuplicateKeyScope<'_, '_> {
         &self,
         path: &[Node],
         scope: &Namespace<'_, '_>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         inserted_value: bool,
         catalog: &impl BindingCatalog<Error = E>,
     ) -> Result<Option<BoundExpr>, BindError<E>> {
@@ -107,7 +107,7 @@ impl DuplicateKeyScope<'_, '_> {
     pub(crate) fn bind_select_column<E>(
         &self,
         path: &[Node],
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         inserted_value: bool,
         catalog: &impl BindingCatalog<Error = E>,
         accepts: impl FnOnce(ColumnRef) -> bool,
@@ -138,7 +138,7 @@ impl DuplicateKeyScope<'_, '_> {
         &self,
         path: &[Node],
         scope: &Namespace<'_, '_>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         inserted_value: bool,
         catalog: &impl BindingCatalog<Error = E>,
     ) -> Result<BoundColumnRef, BindError<E>> {
@@ -225,11 +225,11 @@ impl<'sql, E> InsertSelect<'sql, E> {
         &mut self,
         namespace: &Namespace<'_, 'sql>,
         frame: QueryScope<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         catalog: &impl BindingCatalog<Error = E>,
     ) -> Option<()> {
         let input = self.syntax.insert_duplicate_assignments()?;
-        let context = QueryContext { unicode_column_names: true, ..context };
+        let context = BindingContext { unicode_column_names: true, ..context };
         let (target, _) = self.syntax.simple_insert_target()?;
         let target = bind_catalog_write_target(
             source_names(target, context)?, Ok(self.target.take()?),
@@ -242,7 +242,7 @@ impl<'sql, E> InsertSelect<'sql, E> {
         let assignments = bind_assignments(
             input,
             &scope,
-            QueryContext { allow_inserted_values: true, ..context },
+            BindingContext { allow_inserted_values: true, ..context },
             catalog,
             true,
         )?;
@@ -284,13 +284,13 @@ pub enum InsertRow<E> {
 pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     syntax: &'sql Node,
     original_sql: &'sql [u8],
-    context: QueryContext<'sql>,
+    context: BindingContext<'sql>,
     catalog: &C,
 ) -> Result<Option<BoundInsert<'sql, C::Error>>, BindError<C::Error>> {
     let Some((target, columns)) = syntax.simple_insert_target() else {
         return Ok(None);
     };
-    let context = QueryContext { unicode_column_names: true, ..context };
+    let context = BindingContext { unicode_column_names: true, ..context };
     let Some(explicit_columns) = columns
         .iter()
         .map(|column| match column.column_path()? {
@@ -374,7 +374,7 @@ fn bind_duplicate_update<'sql, C: BindingCatalog>(
     syntax: &'sql Node,
     table: &ScopedTable<'sql>,
     columns: &[&Column],
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
 ) -> Option<InsertAssignments<C::Error>> {
     let input = syntax.insert_duplicate_assignments()?;
@@ -405,7 +405,7 @@ fn bind_duplicate_update<'sql, C: BindingCatalog>(
     bind_assignments(
         input,
         &scope,
-        QueryContext {
+        BindingContext {
             allow_inserted_values: true,
             ..context
         },
@@ -417,7 +417,7 @@ fn bind_duplicate_update<'sql, C: BindingCatalog>(
 fn bind_assignments<'sql, C: BindingCatalog>(
     input: impl ExactSizeIterator<Item = (&'sql Node, &'sql Node)>,
     scope: &Namespace<'_, 'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
     unresolved_source_columns: bool,
 ) -> Option<InsertAssignments<C::Error>> {
@@ -454,7 +454,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
     table: &ScopedTable<'sql>,
     columns: &[&Column],
     explicit: bool,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     catalog: &C,
 ) -> Option<InsertRows<C::Error>> {
     let target = match &table.relation {

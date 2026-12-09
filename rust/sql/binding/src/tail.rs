@@ -18,7 +18,7 @@ use parser::{
 };
 
 use crate::namespace::Namespace;
-use crate::{BindError, ColumnScope, BoundExpr, OperandInput, QueryContext};
+use crate::{BindError, ColumnScope, BoundExpr, OperandInput, BindingContext};
 
 #[derive(Clone, Copy)]
 pub enum OrderParameter {
@@ -70,10 +70,10 @@ impl<'sql> TailInput<'sql> {
     pub(crate) fn read(
         order: impl ExactSizeIterator<Item = SortKey<'sql>>,
         limit: Option<Limit<'sql>>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         scope: TailScope,
     ) -> Option<Self> {
-        let sort_context = QueryContext {
+        let sort_context = BindingContext {
             unicode_column_names: context.unicode_column_names || scope == TailScope::Select,
             ..context
         };
@@ -121,7 +121,7 @@ impl<'sql> TailInput<'sql> {
                     NodeKind::Int | NodeKind::Uint | NodeKind::Parameter
                 )
                 // LIMIT/OFFSET use the host's limit expression context, which permits markers.
-                .then(|| OperandInput::read(node, QueryContext { view_definition: false, ..context }))
+                .then(|| OperandInput::read(node, BindingContext { view_definition: false, ..context }))
                 .flatten()
             };
             let offset = match limit.offset {
@@ -138,7 +138,7 @@ impl<'sql> TailInput<'sql> {
     pub(crate) fn bind<E>(
         &self,
         scope: &Namespace<'_, 'sql>,
-        context: QueryContext<'_>,
+        context: BindingContext<'_>,
         parameters: &impl crate::BindingCatalog<Error = E>,
     ) -> Result<Option<BoundTail>, BindError<E>> {
         let output = scope.output.unwrap_or_default();

@@ -25,7 +25,7 @@ use crate::cte::CteScope;
 use crate::tail::{output_column, OutputReference};
 use crate::{
     bind_query_block, matches_qualifiers, qualified_name, BindError, BindingCatalog,
-    BoundQuery, ColumnScope, BoundExpr, OutputColumn, QueryContext, QueryUse, RelationId, Scope,
+    BoundQuery, ColumnScope, BoundExpr, OutputColumn, BindingContext, QueryUse, RelationId, Scope,
     ScopedTable, BoundColumnRef,
 };
 
@@ -169,7 +169,7 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
 pub(crate) fn bind_subquery<'sql, E>(
     syntax: &'sql Node,
     scope: &Namespace<'_, 'sql>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     location: ColumnScope,
     catalog: &impl BindingCatalog<Error = E>,
     usage: QueryUse,
@@ -255,7 +255,7 @@ pub(crate) fn defer_host_group_checks(query: &BoundQuery<'_>, pending: &Cell<boo
 pub(crate) fn bind_outer_column<E>(
     path: &[Node],
     scope: &Namespace<'_, '_>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     location: ColumnScope,
     missing: BindError<E>,
     catalog: &impl crate::BindingCatalog<Error = E>,
@@ -300,7 +300,7 @@ pub(crate) fn bind_outer_column<E>(
 pub(crate) fn bind_column<E>(
     path: &[Node],
     scope: &Namespace<'_, '_>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     location: ColumnScope,
 ) -> Result<BoundColumnRef, BindError<E>> {
     bind_column_matching(path, scope, context, location, &<[u8]>::eq_ignore_ascii_case)
@@ -309,7 +309,7 @@ pub(crate) fn bind_column<E>(
 pub(crate) fn bind_catalog_column<E>(
     path: &[Node],
     scope: &Namespace<'_, '_>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     location: ColumnScope,
     catalog: &impl crate::BindingCatalog<Error = E>,
 ) -> Result<BoundColumnRef, BindError<E>> {
@@ -321,7 +321,7 @@ pub(crate) fn bind_catalog_column<E>(
 fn bind_column_matching<E>(
     path: &[Node],
     scope: &Namespace<'_, '_>,
-    context: QueryContext<'_>,
+    context: BindingContext<'_>,
     location: ColumnScope,
     names_equal: &impl Fn(&[u8], &[u8]) -> bool,
 ) -> Result<BoundColumnRef, BindError<E>> {

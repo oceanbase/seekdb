@@ -18,7 +18,7 @@ use fulltext::ranker::{self, DocId, Hit, MatchRule, Mode, Query, Ranker, Source}
 use row_data::Value;
 use std::num::NonZeroUsize;
 
-use crate::{BatchSource, ReadControl, ReadInterruption};
+use crate::{BatchSource, ExecContext, ReadInterruption};
 
 const BATCH_ROWS: usize = 64;
 
@@ -40,12 +40,12 @@ pub trait FulltextSource: Source {
 
 pub(crate) struct FulltextScan<'a, S> {
     source: S,
-    control: ReadControl<'a>,
+    control: ExecContext<'a>,
     ranker: Option<Ranker>,
 }
 
 impl<'a, S: FulltextSource> FulltextScan<'a, S> {
-    pub(crate) fn new(source: S, control: ReadControl<'a>) -> Result<Self, S::Error> {
+    pub(crate) fn new(source: S, control: ExecContext<'a>) -> Result<Self, S::Error> {
         let terms = source.terms();
         let ranker = if terms == 0 {
             None
@@ -94,11 +94,11 @@ impl<S: FulltextSource> BatchSource for FulltextScan<'_, S> {
 pub(crate) struct AnnScan<'a, S> {
     candidates: std::vec::IntoIter<u64>,
     source: S,
-    control: ReadControl<'a>,
+    control: ExecContext<'a>,
 }
 
 impl<'a, S> AnnScan<'a, S> {
-    pub(crate) fn new(candidates: Vec<u64>, source: S, control: ReadControl<'a>) -> Self {
+    pub(crate) fn new(candidates: Vec<u64>, source: S, control: ExecContext<'a>) -> Self {
         Self { candidates: candidates.into_iter(), source, control }
     }
 }

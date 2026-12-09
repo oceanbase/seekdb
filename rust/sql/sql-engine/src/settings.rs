@@ -14,7 +14,7 @@
 
 //! Session inputs that affect parsing and binding.
 
-use binding::QueryContext;
+use binding::BindingContext;
 use sql_types::{CharacterSet, TextCollation, column::BINARY_COLLATION};
 
 /// SQL mode flags use the same bit positions as the catalog's sql_mode value.
@@ -145,8 +145,8 @@ impl CompileSettings {
             && self.sql_mode.no_unsigned_subtraction() == previous.sql_mode.no_unsigned_subtraction()
     }
 
-    pub(crate) fn binding(self, database: &[u8], parallel: bool) -> QueryContext<'_> {
-        let mut context = QueryContext::for_session(database, parallel);
+    pub(crate) fn binding(self, database: &[u8], parallel: bool) -> BindingContext<'_> {
+        let mut context = BindingContext::for_session(database, parallel);
         context.no_backslash_escapes = self.sql_mode.has(20);
         context.no_unsigned_subtraction = self.sql_mode.no_unsigned_subtraction();
         context.connection_collation = self.connection_collation.map_or(BINARY_COLLATION, TextCollation::catalog_id);

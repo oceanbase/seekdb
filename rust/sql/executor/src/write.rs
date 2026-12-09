@@ -15,7 +15,7 @@
 use physical_plan::{
     write::{WriteOperation, WriteRows},
 };
-use crate::{ReadControl, ReadInterruption, ScanBounds};
+use crate::{ExecContext, ReadInterruption, ScanBounds};
 use row_data::{OwnedRow, Row, RowLayout, Value};
 use scalar::{AssignmentSite, Error, EvalContext};
 
@@ -52,7 +52,7 @@ pub fn execute_write<W: StatementWriter>(
     writer: &mut W,
     storage: &W::Storage,
     eval: EvalContext<'_>,
-    control: ReadControl<'_>,
+    control: ExecContext<'_>,
 ) -> Result<(u64, u64), W::Error> {
     control.check()?;
     let eval = EvalContext { control: control.execution(), ..eval };
@@ -116,7 +116,7 @@ fn read_images<'a, W: StatementWriter>(
     storage: &'a W::Storage,
     parameters: &[Value],
     eval: EvalContext<'_>,
-    control: ReadControl<'_>,
+    control: ExecContext<'_>,
 ) -> Result<Vec<OwnedRow<'a>>, W::Error> {
     // Release the cursor before applying changes to its source.
     let mut rows = Vec::new();
