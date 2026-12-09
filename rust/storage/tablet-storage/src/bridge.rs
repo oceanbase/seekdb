@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod frozen_sstable;
+mod index_read;
+
 use std::ops::Bound;
 use std::pin::Pin;
 use std::io::{self, BufWriter, Read, Write};
@@ -1621,7 +1624,7 @@ fn next_frozen_sstable_page(
     max_rows: usize,
     target_bytes: usize,
 ) -> ffi::FrozenSstablePage {
-    use crate::frozen_sstable::{PagePlan, RowAction};
+    use frozen_sstable::{PagePlan, RowAction};
     let result = frozen.visit_page(max_rows, target_bytes, |page| {
         PagePlan::prepare(
             page.rows,
@@ -1700,10 +1703,10 @@ struct PhysicalRangeProbe<'a> {
     rows: i64,
 }
 
-impl crate::index_read::RangeProbe for PhysicalRangeProbe<'_> {
+impl index_read::RangeProbe for PhysicalRangeProbe<'_> {
     type Error = i32;
 
-    fn start(&mut self) -> Result<crate::index_read::Start, i32> {
+    fn start(&mut self) -> Result<index_read::Start, i32> {
         let mut found = ffi::IndexStartProbe {
             index: -1,
             equal: false,
@@ -1711,7 +1714,7 @@ impl crate::index_read::RangeProbe for PhysicalRangeProbe<'_> {
             right_ceiling: self.rows,
         };
         index_callback_result(self.reader.as_mut().seek_start(&mut found))?;
-        Ok(crate::index_read::Start {
+        Ok(index_read::Start {
             index: found.index,
             equal: found.equal,
             right_floor: found.right_floor,
@@ -1719,7 +1722,7 @@ impl crate::index_read::RangeProbe for PhysicalRangeProbe<'_> {
         })
     }
 
-    fn end(&mut self, begin: i64, lower_bound: bool) -> Result<crate::index_read::End, i32> {
+    fn end(&mut self, begin: i64, lower_bound: bool) -> Result<index_read::End, i32> {
         let mut found = ffi::IndexEndProbe {
             index: -1,
             equal: false,
@@ -1729,7 +1732,7 @@ impl crate::index_read::RangeProbe for PhysicalRangeProbe<'_> {
                 .as_mut()
                 .seek_end(begin, lower_bound, &mut found),
         )?;
-        Ok(crate::index_read::End {
+        Ok(index_read::End {
             index: found.index,
             equal: found.equal,
         })
@@ -1740,7 +1743,7 @@ fn locate_index_range(
     input: ffi::IndexRangeInput,
     reader: Pin<&mut ffi::IIndexRangeReader>,
 ) -> ffi::IndexRangeResult {
-    use crate::index_read::{EndRule, LocateError, Range};
+    use index_read::{EndRule, LocateError, Range};
     use ffi::{IndexRangeCode, IndexRangeEnd};
     let mut result = ffi::IndexRangeResult {
         code: IndexRangeCode::Invalid,
@@ -1766,7 +1769,7 @@ fn locate_index_range(
         reader,
         rows: input.rows,
     };
-    result.code = match crate::index_read::locate(range, &mut reader) {
+    result.code = match index_read::locate(range, &mut reader) {
         Ok((begin, end)) => {
             result.begin = begin;
             result.end = end;

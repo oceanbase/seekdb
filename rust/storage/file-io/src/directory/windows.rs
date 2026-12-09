@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{BindingRequirement, Entry, EntryKind, Follow, LeafName, Observation, Record};
+use super::{BindingRequirement, Entry, EntryKind, Follow, LeafName, Observation};
+#[cfg(feature = "cxx")]
+use super::Record;
 use crate::FileIdentity;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -26,7 +28,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FindClose, FindExInfoStandard, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW,
-    GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
+    GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, WIN32_FIND_DATAW,
 };
@@ -376,6 +378,7 @@ impl Stream {
             .ok_or(io::ErrorKind::InvalidData)?;
         let name = OsString::from_wide(&data.cFileName[..length]);
         // The legacy record observes the next name's hash. It is not an object identity.
+        #[cfg(feature = "cxx")]
         let offset = if let Some(next) = self.take_data()? {
             let hash = next
                 .cFileName
@@ -393,10 +396,11 @@ impl Stream {
         owner.verify(&self.path)?;
         Ok(Some(Entry {
             name,
+            #[cfg(feature = "cxx")]
             record: Record {
                 offset,
                 raw_type: match data.dwFileAttributes {
-                    attr if attr & FILE_ATTRIBUTE_DEVICE != 0 => 0x2000,
+                    attr if attr & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DEVICE != 0 => 0x2000,
                     attr if attr & FILE_ATTRIBUTE_REPARSE_POINT != 0 => 0xa000,
                     attr if attr & FILE_ATTRIBUTE_DIRECTORY != 0 => 0x4000,
                     _ => 0x8000,

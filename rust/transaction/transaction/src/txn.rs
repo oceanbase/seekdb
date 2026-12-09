@@ -475,6 +475,7 @@ impl Snapshot {
     }
 
     /// Check whether the pinned physical tables cover every row visible to this read.
+    #[cfg(any(feature = "cxx-bridge", test))]
     pub(crate) fn can_read_physical_only(&self, tablet: TabletId, coverage: Option<crate::TabletPublication>) -> Result<bool> {
         let check = || {
             let state = self.handles.reader.state.read().unwrap();
@@ -3448,6 +3449,7 @@ impl Engine {
         self.apply_batch(tx, target.into(), mutations, statement, WriteMode::Write, None, None).map(|_| ())
     }
 
+    #[cfg(any(feature = "cxx-bridge", test))]
     pub(crate) fn write_statement_batch_count(
         &self,
         tx: &Transaction,

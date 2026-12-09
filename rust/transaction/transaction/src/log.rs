@@ -145,7 +145,7 @@ pub enum EffectKind {
     ObjectLocks = 10,
     CreateForkTablets = 11,
     TruncateIndex = 12,
-    CreateNativeTablets = 13,
+    RegisterTablets = 13,
     StageTabletBackfill = 14,
     FinishTabletBackfill = 15,
     ReserveTabletSequence = 16,
@@ -161,7 +161,7 @@ impl EffectKind {
         match self {
             Self::CreateTablets | Self::CompleteTabletDdl | Self::TabletBinding
             | Self::ForkTabletMetadata | Self::CreateForkTablets | Self::TruncateIndex
-            | Self::CreateNativeTablets | Self::StageTabletBackfill | Self::FinishTabletBackfill => !payload.is_empty(),
+            | Self::RegisterTablets | Self::StageTabletBackfill | Self::FinishTabletBackfill => !payload.is_empty(),
             Self::ReserveTabletSequence => payload.len() == 16,
             Self::DdlSignal => decode_schema_version(payload).is_some(),
             Self::DropTablets => valid_tablet_ids(payload),
@@ -816,7 +816,7 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
                     10 => EffectKind::ObjectLocks,
                     11 => EffectKind::CreateForkTablets,
                     12 => EffectKind::TruncateIndex,
-                    13 => EffectKind::CreateNativeTablets,
+                    13 => EffectKind::RegisterTablets,
                     14 => EffectKind::StageTabletBackfill,
                     15 => EffectKind::FinishTabletBackfill,
                     16 => EffectKind::ReserveTabletSequence,

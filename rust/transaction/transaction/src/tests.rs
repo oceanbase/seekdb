@@ -5624,7 +5624,7 @@ fn durable_snapshot_waits_for_installation_when_it_shares_a_commit() {
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
     engine.stage_hold_snapshot(&tx, id).unwrap();
     engine
-        .stage_storage_effect(&tx, StorageEffect { kind: EffectKind::CreateNativeTablets, payload: b"root" })
+        .stage_storage_effect(&tx, StorageEffect { kind: EffectKind::RegisterTablets, payload: b"root" })
         .unwrap();
     fixture_write(&engine, &tx, TEST_TABLET, &[put(KEY, b"created")]).unwrap();
     let CommitProgress::Install(receipt) = engine.commit_with_storage(&tx).unwrap() else {
@@ -5643,7 +5643,7 @@ fn durable_snapshot_waits_for_installation_when_it_shares_a_commit() {
         if cursor.scn() == version {
             assert_eq!(result, Err(Error::EffectsPending));
             let pending = replay.pending_effect_commit().unwrap();
-            assert_eq!(pending.effects[1].kind, EffectKind::CreateNativeTablets);
+            assert_eq!(pending.effects[1].kind, EffectKind::RegisterTablets);
             assert_eq!(pending.effects[1].payload, b"root");
             break;
         }

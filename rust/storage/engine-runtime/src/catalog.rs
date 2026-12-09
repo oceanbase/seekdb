@@ -215,7 +215,7 @@ impl Instance {
             .stage_storage_effect(
                 tx,
                 StorageEffect {
-                    kind: EffectKind::CreateNativeTablets,
+                    kind: EffectKind::RegisterTablets,
                     payload: &id,
                 },
             )
@@ -599,7 +599,7 @@ pub(crate) fn install<T: AsRef<[u8]>>(
 ) -> Result<(), Error> {
     for effect in effects {
         match effect.kind {
-            EffectKind::CreateNativeTablets => tablets
+            EffectKind::RegisterTablets => tablets
                 .register(decode_tablet(effect.payload.as_ref())?)
                 .map_err(Error::Tablet)?,
             // The transaction engine publishes retirement at the commit version.
@@ -682,7 +682,7 @@ mod tests {
             .stage_storage_effect(
                 tx,
                 StorageEffect {
-                    kind: EffectKind::CreateNativeTablets,
+                    kind: EffectKind::RegisterTablets,
                     payload: &id,
                 },
             )

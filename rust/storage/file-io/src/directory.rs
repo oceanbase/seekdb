@@ -276,13 +276,7 @@ impl Directory {
 #[derive(Debug)]
 pub struct Entry {
     name: OsString,
-    #[cfg_attr(
-        not(feature = "cxx"),
-        allow(
-            dead_code,
-            reason = "raw observations are consumed by the optional CXX adapter"
-        )
-    )]
+    #[cfg(feature = "cxx")]
     pub(crate) record: Record,
 }
 
@@ -292,55 +286,16 @@ impl Entry {
     }
 }
 
+#[cfg(feature = "cxx")]
 #[derive(Debug, Default)]
 pub(crate) struct Record {
-    #[cfg_attr(
-        not(feature = "cxx"),
-        allow(
-            dead_code,
-            reason = "raw observations are consumed by the optional CXX adapter"
-        )
-    )]
     pub inode: u64,
-    #[cfg_attr(
-        not(feature = "cxx"),
-        allow(
-            dead_code,
-            reason = "raw observations are consumed by the optional CXX adapter"
-        )
-    )]
     pub offset: i64,
-    #[cfg_attr(
-        not(feature = "cxx"),
-        allow(
-            dead_code,
-            reason = "raw observations are consumed by the optional CXX adapter"
-        )
-    )]
     pub seek_offset: u64,
-    #[cfg_attr(
-        not(all(unix, feature = "cxx")),
-        allow(
-            dead_code,
-            reason = "raw observations are consumed by the optional CXX adapter"
-        )
-    )]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub record_length: u16,
-    #[cfg_attr(
-        not(all(unix, feature = "cxx")),
-        allow(
-            dead_code,
-            reason = "raw observations are consumed by the optional CXX adapter"
-        )
-    )]
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub name_length: u64,
-    #[cfg_attr(
-        not(feature = "cxx"),
-        allow(
-            dead_code,
-            reason = "raw observations are consumed by the optional CXX adapter"
-        )
-    )]
     pub raw_type: u32,
 }
 

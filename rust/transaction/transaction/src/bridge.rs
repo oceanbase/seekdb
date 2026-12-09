@@ -2140,7 +2140,7 @@ impl EngineHandle {
         let kind = match kind {
             ffi::StorageEffectKind::CreateTablets => EffectKind::CreateTablets,
             ffi::StorageEffectKind::CreateForkTablets => EffectKind::CreateForkTablets,
-            ffi::StorageEffectKind::CreateNativeTablets => EffectKind::CreateNativeTablets,
+            ffi::StorageEffectKind::CreateNativeTablets => EffectKind::RegisterTablets,
             ffi::StorageEffectKind::StageTabletBackfill => EffectKind::StageTabletBackfill,
             ffi::StorageEffectKind::FinishTabletBackfill => EffectKind::FinishTabletBackfill,
             ffi::StorageEffectKind::ReserveTabletSequence => EffectKind::ReserveTabletSequence,
@@ -2699,7 +2699,7 @@ impl From<EffectKind> for ffi::StorageEffectKind {
             EffectKind::ForkTabletMetadata => Self::ForkTabletMetadata,
             EffectKind::ObjectLocks => Self::ObjectLocks,
             EffectKind::CreateForkTablets => Self::CreateForkTablets,
-            EffectKind::CreateNativeTablets => Self::CreateNativeTablets,
+            EffectKind::RegisterTablets => Self::CreateNativeTablets,
             EffectKind::StageTabletBackfill => Self::StageTabletBackfill,
             EffectKind::FinishTabletBackfill => Self::FinishTabletBackfill,
             EffectKind::ReserveTabletSequence => Self::ReserveTabletSequence,
