@@ -35,6 +35,7 @@ pub struct CompiledWrite<T> {
     pub kind: WriteKind,
     operation: WriteOperation,
     parameter_types: std::collections::BTreeMap<usize, sql_types::SqlType>,
+    timeout_hint_us: Option<u64>,
 }
 
 pub fn prepare_write<T, E>(
@@ -53,10 +54,20 @@ pub fn prepare_write<T, E>(
     )), parameters);
     let bound = target.bind(node, source, context, &snapshot)?.ok_or(StatementError::Unsupported)?;
     let planner::LoweredWrite { operation, parameter_types } = planner::plan_write(bound, &table.columns)?;
-    Ok(CompiledWrite { table: table.handle, kind: target.kind, operation, parameter_types })
+    Ok(CompiledWrite {
+        table: table.handle,
+        kind: target.kind,
+        operation,
+        parameter_types,
+        timeout_hint_us: node.write_timeout_us(),
+    })
 }
 
 impl<T> CompiledWrite<T> {
+    pub fn timeout_hint_us(&self) -> Option<u64> {
+        self.timeout_hint_us
+    }
+
     pub fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
         (0..count).map(|slot| self.parameter_types.get(&slot).copied()).collect()
     }

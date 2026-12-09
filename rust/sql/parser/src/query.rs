@@ -214,7 +214,7 @@ impl Node {
                 matches!(
                     node.kind,
                     Kind::WithClause | Kind::FromList | Kind::DeleteTargets | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit
-                )
+                ) || is_timeout_hint_clause(node)
             })
         {
             return None;
@@ -224,8 +224,11 @@ impl Node {
 
     pub fn as_update(&self) -> Option<Update<'_>> {
         if self.kind != Kind::Update
-            || !self.children.iter().all(|node| matches!(node.kind,
-                Kind::WithClause | Kind::FromList | Kind::AssignList | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit | Kind::Ignore))
+            || !self.children.iter().all(|node| {
+                matches!(node.kind,
+                    Kind::WithClause | Kind::FromList | Kind::AssignList | Kind::Where | Kind::Order | Kind::Limit | Kind::CommaLimit | Kind::Ignore
+                ) || is_timeout_hint_clause(node)
+            })
         {
             return None;
         }
@@ -246,7 +249,7 @@ impl Node {
                         | Kind::Replace
                         | Kind::Ignore
                         | Kind::DuplicateKeyAssignments
-                )
+                ) || is_timeout_hint_clause(child)
             })
         {
             return None;
@@ -266,6 +269,7 @@ impl Node {
     pub fn plain_values_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
         if !self.children.iter().all(|child| {
             matches!(child.kind, Kind::InsertTarget | Kind::InsertColumns | Kind::InsertRows)
+                || is_timeout_hint_clause(child)
         }) {
             return None;
         }
@@ -442,9 +446,10 @@ pub struct Update<'a> {
 
 impl<'a> Update<'a> {
     pub fn has_only_source_assignments_filter(&self) -> bool {
-        self.syntax.children.iter().all(|node| matches!(
-            node.kind, Kind::FromList | Kind::AssignList | Kind::Where
-        ))
+        self.syntax.children.iter().all(|node| {
+            matches!(node.kind, Kind::FromList | Kind::AssignList | Kind::Where)
+                || is_timeout_hint_clause(node)
+        })
     }
 
     pub fn sources(&self) -> &'a [Node] {
@@ -801,6 +806,25 @@ pub(crate) fn query_lock(query: &Node) -> &Node {
 }
 pub(crate) fn query_hints(query: &Node) -> &[Node] {
     list(query, Kind::Hints)
+}
+
+fn is_timeout_hint_clause(node: &Node) -> bool {
+    node.kind == Kind::Hints && node.children.len() == 1
+        && node.children[0].positive_timeout_us().is_some()
+}
+
+impl Node {
+    pub fn positive_timeout_us(&self) -> Option<u64> {
+        if self.kind != Kind::QueryTimeout {
+            return None;
+        }
+        let value = crate::expression::integer_literal_value(hint_timeout(self));
+        (1..=i64::MAX as u64).contains(&value).then_some(value)
+    }
+
+    pub fn write_timeout_us(&self) -> Option<u64> {
+        query_hints(self).iter().find_map(Self::positive_timeout_us)
+    }
 }
 pub(crate) fn query_ctes(query: &Node) -> &[Node] {
     list(query, Kind::WithClause)

@@ -323,7 +323,8 @@ impl NativeConnection {
     ) -> StatementReply {
         let hint = match &plan {
             CompiledStatement::Query(plan) => plan.timeout_hint_us(),
-            _ => None,
+            CompiledStatement::Write(plan) => plan.timeout_hint_us(),
+            CompiledStatement::Transaction(_) => None,
         };
         let deadline = statement_time.deadline(self.variables.timeout(transport_limit_us, hint));
         if Instant::now() >= deadline.instant {

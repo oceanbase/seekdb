@@ -193,11 +193,7 @@ fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Option<
         if !parallel && hint.explicit_parallel_hint_degree() == Some(2) {
             parallel = true;
         } else if hint.kind() == parser::NodeKind::QueryTimeout && timeout.is_none() {
-            let timeout_us = parser::expression::integer_literal_value(parser::query::hint_timeout(hint));
-            if timeout_us == 0 || timeout_us > i64::MAX as u64 {
-                return None;
-            }
-            timeout = Some(timeout_us);
+            timeout = Some(hint.positive_timeout_us()?);
         } else {
             return None;
         }
