@@ -31,6 +31,7 @@ mod publication;
 mod verification;
 pub use verification::{IndexCheck, IndexColumn, IndexVerification, RowDigest};
 mod sequence;
+mod disk_rows;
 pub mod row_merge;
 pub mod sstable;
 pub mod sstable_manifest;
@@ -55,6 +56,8 @@ use transaction::{
 #[derive(Debug)]
 pub enum Error {
     Store(kv::Error),
+    Sstable(sstable::Error),
+    Manifest(sstable_manifest::Error),
     Transaction(transaction::Error),
     CommitUnknown(Box<Error>),
     InvalidTablet,
@@ -74,11 +77,33 @@ impl From<kv::Error> for Error {
     }
 }
 
+impl From<sstable::Error> for Error {
+    fn from(error: sstable::Error) -> Self {
+        Self::Sstable(error)
+    }
+}
+
+impl From<sstable_manifest::Error> for Error {
+    fn from(error: sstable_manifest::Error) -> Self {
+        match error {
+            sstable_manifest::Error::Stale => Self::StaleRoot,
+            sstable_manifest::Error::CommitUnknown(error) => {
+                Self::CommitUnknown(Box::new(Self::Manifest(*error)))
+            }
+            error => Self::Manifest(error),
+        }
+    }
+}
+
 /// Largest logical row that leaves room for its physical record tag.
 pub const MAX_ROW_BYTES: usize = kv::MAX_VALUE_SIZE - 1;
 
+// A wide encoded key can appear in both the row and its macroblock index.
+const TABLE_BLOCK_BYTES: u64 = (2 * kv::MAX_KEY_SIZE + 2 * storage_io::HEADER_PAGE_SIZE) as u64;
+
 pub struct TabletStore {
     store: kv::Store,
+    tables: sstable_manifest::Store,
     publishers: [Mutex<()>; 64],
     sequence_reservations: [Mutex<()>; 64],
     history_next_after: Mutex<Option<TabletId>>,
@@ -111,6 +136,7 @@ impl InstalledFlush {
 /// Pins a consistent view of the physical rows and their coverage.
 pub struct PhysicalTablet {
     snapshot: kv::Snapshot,
+    tables: Vec<Arc<sstable::Sstable>>,
     tablet: TabletId,
     coverage: Option<TabletPublication>,
     history_floor: u64,
@@ -314,21 +340,16 @@ impl TabletRead {
             .map_err(Error::Transaction)?
             .is_some();
         let bounds = self.physical.key_range(range.lower, range.upper);
-        let disk = if range.reverse {
-            self.physical.snapshot.scan_reverse(bounds)?
-        } else {
-            self.physical.snapshot.scan(bounds)?
-        };
+        let disk = self.physical.disk_rows(bounds, range.reverse)?;
         Ok(TabletScan {
             read: self,
             window,
-            disk,
+            disk: disk.peekable(),
             lower: range.lower.map(<[u8]>::to_vec),
             upper: range.upper.map(<[u8]>::to_vec),
             reverse: range.reverse,
             limit: range.limit,
-            disk_key: None,
-            previous_disk_key: None,
+            disk_row: None,
             disk_done: window.through <= window.after,
             overlay_done: window.base_only,
             done: !live,
@@ -357,8 +378,12 @@ impl TabletRead {
             limit: usize::MAX,
         })?;
         let mut rows = 0;
-        while let Some((key, change)) = scan.next_change()? {
-            if self.resolve_presence(&key, change.as_ref())? {
+        while let Some(candidate) = scan.next_change()? {
+            let present = match candidate.change.as_ref() {
+                Some(change) => self.resolve_presence(&candidate.key, change)?,
+                None => candidate.disk.is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))),
+            };
+            if present {
                 if rows == row_budget {
                     return Ok((rows, false));
                 }
@@ -368,10 +393,7 @@ impl TabletRead {
         Ok((rows, true))
     }
 
-    fn resolve_presence(&self, key: &[u8], change: Option<&PointChange>) -> Result<bool, Error> {
-        let Some(change) = change else {
-            return self.physical.has_row_at(key, self.version);
-        };
+    fn resolve_presence(&self, key: &[u8], change: &PointChange) -> Result<bool, Error> {
         if change.is_delta {
             let version = change.base_version.checked_sub(1).unwrap_or(self.version);
             if !self.physical.has_row_at(key, version.min(self.version))? {
@@ -408,14 +430,26 @@ impl TabletRead {
         if !(0.0 < percent && percent <= 100.0) {
             return Err(Error::InvalidExport);
         }
-        let mut leaves = if window.through <= window.after {
-            None
-        } else {
-            let bounds = self.physical.key_range(lower, upper);
-            Some(self.physical.snapshot.leaf_starts_where(bounds, move |key| {
-                key_version(key).map_or(true, |version| window.contains(version))
-            })?)
-        };
+        let mut leaves: Box<dyn Iterator<Item = Result<Vec<u8>, Error>> + '_> =
+            if window.through <= window.after {
+                Box::new(std::iter::empty())
+            } else {
+                let bounds = self.physical.key_range(lower, upper);
+                let keep = move |key: &[u8]| {
+                    key_version(key).map_or(true, |version| window.contains(version))
+                };
+                if self.physical.tables.is_empty() {
+                    Box::new(self.physical.snapshot.leaf_starts_where(bounds, keep)?.map(|key| key.map_err(Error::from)))
+                } else {
+                    let estimate = self.physical.native_estimate(&bounds, keep)?;
+                    let start = bounds.start.as_ref().map(Vec::as_slice);
+                    let end = bounds.end.as_ref().map(Vec::as_slice);
+                    let keys = estimate.split_keys.into_iter().filter(|key| {
+                        std::ops::RangeBounds::<[u8]>::contains(&(start, end), key.as_slice())
+                    }).collect::<Vec<_>>();
+                    Box::new(keys.into_iter().map(Ok))
+                }
+            };
         let mut range_lower = Some(lower.map(<[u8]>::to_vec));
         let range_upper = upper.map(<[u8]>::to_vec);
         let mut previous = None;
@@ -424,10 +458,10 @@ impl TabletRead {
             loop {
                 let start = range_lower.take()?;
                 let end = loop {
-                    let Some(encoded) = leaves.as_mut().and_then(Iterator::next) else {
+                    let Some(encoded) = leaves.next() else {
                         break range_upper.clone();
                     };
-                    let key = match encoded.map_err(Error::from).and_then(|encoded| decode_key(&encoded)) {
+                    let key = match encoded.and_then(|encoded| decode_key(&encoded)) {
                         Ok((key, _)) => key,
                         Err(error) => return Some(Err(error)),
                     };
@@ -465,13 +499,12 @@ impl TabletRead {
 pub struct TabletScan<'a> {
     read: &'a TabletRead,
     window: ScanWindow,
-    disk: kv::Cursor<'a>,
+    disk: std::iter::Peekable<disk_rows::Rows<'a>>,
     lower: Bound<Vec<u8>>,
     upper: Bound<Vec<u8>>,
     reverse: bool,
     limit: usize,
-    disk_key: Option<Vec<u8>>,
-    previous_disk_key: Option<Vec<u8>>,
+    disk_row: Option<PhysicalRow>,
     disk_done: bool,
     overlay_done: bool,
     done: bool,
@@ -480,18 +513,34 @@ pub struct TabletScan<'a> {
     returned: usize,
 }
 
+struct ScanCandidate {
+    key: Vec<u8>,
+    disk: Option<PhysicalRow>,
+    change: Option<PointChange>,
+}
+
 impl TabletScan<'_> {
     fn advance_disk(&mut self) -> Result<(), Error> {
-        if self.disk_done || self.disk_key.is_some() {
+        if self.disk_done || self.disk_row.is_some() {
             return Ok(());
         }
-        while let Some(encoded) = self.disk.next_key() {
-            let (key, version) = decode_key(&encoded?)?;
-            if self.window.contains(version) && self.previous_disk_key.as_ref() != Some(&key)
-            {
-                self.disk_key = Some(key);
-                return Ok(());
+        while let Some(row) = self.disk.next().transpose()? {
+            if !self.window.contains(row.version) {
+                continue;
             }
+            // Select the latest eligible version of this key in either
+            // traversal direction before merging it with the memtable.
+            let mut latest = row;
+            while self.disk.peek().is_some_and(|next| {
+                next.as_ref().is_ok_and(|next| next.key == latest.key)
+            }) {
+                let row = self.disk.next().unwrap()?;
+                if row.version > latest.version && self.window.contains(row.version) {
+                    latest = row;
+                }
+            }
+            self.disk_row = Some(latest);
+            return Ok(());
         }
         self.disk_done = true;
         Ok(())
@@ -526,16 +575,16 @@ impl TabletScan<'_> {
         Ok(())
     }
 
-    fn next_change(&mut self) -> Result<Option<(Vec<u8>, Option<PointChange>)>, Error> {
+    fn next_change(&mut self) -> Result<Option<ScanCandidate>, Error> {
         if self.done {
             return Ok(None);
         }
         loop {
             self.advance_disk()?;
             self.load_overlay()?;
-            let order = match (self.disk_key.as_ref(), self.overlay.peek()) {
+            let order = match (self.disk_row.as_ref(), self.overlay.peek()) {
                 (Some(disk), Some((memory, _))) => {
-                    let order = disk.cmp(memory);
+                    let order = disk.key.cmp(memory);
                     if self.reverse {
                         order.reverse()
                     } else {
@@ -549,15 +598,9 @@ impl TabletScan<'_> {
                     return Ok(None);
                 }
             };
-            let disk = if order != Ordering::Greater {
-                let key = self.disk_key.take().unwrap();
-                self.previous_disk_key = Some(key.clone());
-                Some(key)
-            } else {
-                None
-            };
+            let disk = if order != Ordering::Greater { self.disk_row.take() } else { None };
             let (key, change) = if order == Ordering::Less {
-                (disk.unwrap(), None)
+                (disk.as_ref().unwrap().key.clone(), None)
             } else {
                 let (key, change) = self.overlay.next().unwrap();
                 (key, Some(change))
@@ -567,19 +610,18 @@ impl TabletScan<'_> {
             {
                 continue;
             }
-            return Ok(Some((key, change)));
+            return Ok(Some(ScanCandidate { key, disk, change }));
         }
     }
 
     fn next_row(&mut self) -> Result<Option<(Vec<u8>, VisibleRow)>, Error> {
         while self.returned < self.limit {
-            let Some((key, change)) = self.next_change()? else {
+            let Some(ScanCandidate { key, disk, change }) = self.next_change()? else {
                 return Ok(None);
             };
-            let row = if self.window.base_only {
-                self.read.physical.read_version_at(&key, self.window.through)?.and_then(PhysicalRow::into_visible)
-            } else {
-                self.read.resolve(&key, change)?
+            let row = match change {
+                Some(change) => self.read.resolve(&key, Some(change))?,
+                None => disk.and_then(PhysicalRow::into_visible),
             };
             if let Some(row) = row {
                 self.returned += 1;
@@ -654,18 +696,28 @@ impl TabletStore {
     }
 
     pub fn open(directory: impl AsRef<Path>) -> Result<Self, Error> {
-        Ok(Self::from_store(kv::Store::open(directory)?))
-    }
-
-    fn from_store(store: kv::Store) -> Self {
-        Self {
+        let directory = directory.as_ref();
+        let store = kv::Store::open(directory)?;
+        let tables = sstable_manifest::Store::open(
+            store.clone(),
+            &directory.join("sstables"),
+            storage_io::BlockConfig {
+                block_size: TABLE_BLOCK_BYTES,
+                initial_size: storage_io::FileSize::Bytes(2 * TABLE_BLOCK_BYTES),
+                direct_io: false,
+                punch_holes: true,
+            },
+            storage_io::SpaceBudget::default(),
+        )?;
+        Ok(Self {
             store,
+            tables,
             publishers: std::array::from_fn(|_| Mutex::new(())),
             sequence_reservations: std::array::from_fn(|_| Mutex::new(())),
             history_next_after: Mutex::new(None),
             backfill_writers: Mutex::new(BTreeSet::new()),
             major_sum_build: Mutex::new(None),
-        }
+        })
     }
 
     pub fn is_empty(&self) -> Result<bool, Error> {
@@ -729,11 +781,8 @@ impl TabletStore {
     /// Make the checkpoint recoverable through every selectable tablet root.
     /// The caller serializes this with checkpoint selection and tablet deletion.
     pub fn prepare_checkpoint(&self, checkpoint: &transaction::Checkpoint) -> Result<(), Error> {
-        if checkpoint.required_publications().is_empty() {
-            return Ok(());
-        }
-        if self.recovery_roots_cover(checkpoint)? {
-            return Ok(());
+        if checkpoint.required_publications().is_empty() || self.recovery_roots_cover(checkpoint)? {
+            return Ok(self.tables.reclaim_superseded()?);
         }
 
         // A metadata commit advances the fallback to a root that already has
@@ -745,7 +794,7 @@ impl TabletStore {
         if !self.recovery_roots_cover(checkpoint)? {
             return Err(Error::Transaction(transaction::Error::PhysicalMergeRequired));
         }
-        Ok(())
+        Ok(self.tables.reclaim_superseded()?)
     }
 
     fn recovery_roots_cover(&self, checkpoint: &transaction::Checkpoint) -> Result<bool, Error> {
@@ -769,31 +818,30 @@ impl TabletStore {
     }
 
     pub fn pin(&self, tablet: TabletId) -> Result<PhysicalTablet, Error> {
-        let snapshot = self.store.snapshot()?;
-        let root = snapshot
-            .get(&prefix(0, tablet))?
-            .ok_or(Error::UnregisteredTablet(tablet))?;
-        Self::pin_root(snapshot, tablet, &root)
+        let snapshot = self.tables.snapshot()?;
+        Self::pin_root(&snapshot, tablet)
     }
 
     pub fn pin_all(&self) -> Result<Vec<PhysicalTablet>, Error> {
-        let snapshot = self.store.snapshot()?;
-        snapshot
+        let snapshot = self.tables.snapshot()?;
+        snapshot.metadata()
             .scan(kv::Range::prefix(&[0]))?
             .map(|record| {
-                let (key, root) = record?;
+                let (key, _) = record?;
                 let id = key[1..].try_into().map_err(|_| Error::Corrupt)?;
-                Self::pin_root(snapshot.pin_same_root()?, TabletId(u64::from_be_bytes(id)), &root)
+                Self::pin_root(&snapshot, TabletId(u64::from_be_bytes(id)))
             })
             .collect()
     }
 
     fn pin_root(
-        snapshot: kv::Snapshot,
+        manifest: &sstable_manifest::Snapshot,
         tablet: TabletId,
-        root: &[u8],
     ) -> Result<PhysicalTablet, Error> {
-        let TabletRoot { coverage, backfill } = TabletRoot::decode(tablet, root)?;
+        let snapshot = manifest.metadata().pin_same_root()?;
+        let root = snapshot.get(&prefix(0, tablet))?.ok_or(Error::UnregisteredTablet(tablet))?;
+        let tables = manifest.tables(tablet)?;
+        let TabletRoot { coverage, backfill } = TabletRoot::decode(tablet, &root)?;
         let history_floor = history::read_floor(&snapshot, tablet)?;
         if history_floor > coverage.map_or(0, |root| root.through) {
             return Err(Error::Corrupt);
@@ -814,6 +862,7 @@ impl TabletStore {
         };
         Ok(PhysicalTablet {
             snapshot,
+            tables,
             tablet,
             coverage,
             history_floor,
@@ -923,7 +972,7 @@ impl PhysicalTablet {
         key_columns: &[u32],
     ) -> Result<(u64, Vec<Vec<u8>>), Error> {
         let bounds = self.key_range(lower, upper);
-        let estimate = self.snapshot.estimate_range(&bounds, parts.min(128))?;
+        let estimate = self.estimate_disk(&bounds, parts.min(128))?;
         let mut key_columns = key_columns.to_vec();
         key_columns.sort_unstable();
         key_columns.dedup();
@@ -961,7 +1010,7 @@ impl PhysicalTablet {
         let ranges = ranges.iter().map(|&(lower, upper)| self.key_range(lower, upper)).collect::<Vec<_>>();
         let mut weights = Vec::with_capacity(ranges.len());
         for range in &ranges {
-            weights.push(self.snapshot.estimate_range(range, 1)?.bytes);
+            weights.push(self.estimate_disk(range, 1)?.bytes);
         }
         let bytes = weights.iter().copied().fold(0, u64::saturating_add);
         let ends = if parts > 1 {
@@ -997,26 +1046,13 @@ impl PhysicalTablet {
         if upper == 0 {
             return Ok(None);
         }
-        self.snapshot
-            .scan(point_range(self.tablet, key, upper))?
-            .next()
-            .map(decode_row)
-            .transpose()
+        self.disk_rows(point_range(self.tablet, key, upper), false)?.next().transpose()
     }
 
     fn has_row_at(&self, key: &[u8], version: u64) -> Result<bool, Error> {
         self.check_history(version)?;
-        let upper = version.min(self.published_through());
-        if upper == 0 {
-            return Ok(false);
-        }
-        let tag = self.snapshot.scan(point_range(self.tablet, key, upper))?
-            .next_value_byte().transpose()?;
-        match tag {
-            None | Some(Some(1)) => Ok(false),
-            Some(Some(0)) => Ok(true),
-            _ => Err(Error::Corrupt),
-        }
+        Ok(self.read_version_at(key, version.min(self.published_through()))?
+            .is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))))
     }
 
     fn check_history(&self, version: u64) -> Result<(), Error> {
@@ -1046,11 +1082,8 @@ impl PhysicalTablet {
         upper: Bound<&[u8]>,
         through: u64,
     ) -> Result<impl Iterator<Item = Result<PhysicalRow, Error>> + '_, Error> {
-        let mut cursor = self.snapshot.scan(self.key_range(lower, upper))?;
-        Ok(std::iter::from_fn(move || {
-            cursor
-                .next_where(|key| key_version(key).map_or(true, |version| version <= through))
-                .map(decode_row)
+        Ok(self.disk_rows(self.key_range(lower, upper), false)?.filter(move |row| {
+            row.as_ref().map_or(true, |row| row.version <= through)
         }))
     }
 

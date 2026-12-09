@@ -601,7 +601,7 @@ impl ffi::Status {
             Error::StaleRoot => Code::StaleRoot,
             Error::CutoffPending => Code::Busy,
             Error::DeadlineExpired => Code::TimedOut,
-            Error::Transfer(_) => Code::Io,
+            Error::Transfer(_) | Error::Sstable(_) | Error::Manifest(_) => Code::Io,
             Error::InvalidExport
             | Error::InvalidTablet
             | Error::Store(kv::Error::InvalidOptions) => Code::Invalid,

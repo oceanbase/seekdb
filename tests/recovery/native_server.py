@@ -117,6 +117,25 @@ def run_crash_with_open_transaction(binary, work):
             assert cursor.fetchall() == ((1, b"\x01"), (2, b"\x02"))
 
 
+def run_lob_after_recycling(binary, work):
+    password = secrets.token_hex(16)
+    directory = work / "recycled-lob"
+    log = work / "recycled-lob.log"
+    # Leave room for the encoded row while crossing a WAL segment boundary.
+    payload = b"\x00\xff" * ((16 * 1024 * 1024 - 512) // 2)
+    with server(binary, directory, password, log) as (process, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("CREATE TABLE payloads(id BIGINT PRIMARY KEY, data LONGBLOB)")
+            cursor.execute(f"INSERT INTO payloads VALUES (1, X'{payload.hex()}')")
+            cursor.execute("INSERT INTO payloads VALUES (2, X'42')")
+            wait_for_log(process, log, r"recycled WAL through [1-9]\d*")
+
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("SELECT id, data FROM payloads ORDER BY id")
+            assert cursor.fetchall() == ((1, payload), (2, b"B"))
+
+
 def run_streamed_lobs(binary, work):
     password = secrets.token_hex(16)
     directory = work / "streamed-results"
@@ -478,6 +497,7 @@ def main():
         run_startup_validation(binary, Path(directory))
         run_crash_with_open_transaction(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
+        run_lob_after_recycling(binary, Path(directory))
         run_databases(binary, Path(directory))
         run_transaction_modes(binary, Path(directory))
         run_index_lifecycle(binary, Path(directory))
@@ -486,7 +506,7 @@ def main():
     recovery = "single-node recovery" if options.single_node else "switchover"
     print("Native MySQL startup validation, open-transaction crash, streamed LOBs, database "
           "namespaces, transaction modes, index lifecycle, savepoints, concurrent writes, "
-          f"WAL recycling, {recovery}, and shutdown passed")
+          f"WAL recycling with a near-limit LOB, {recovery}, and shutdown passed")
 
 
 if __name__ == "__main__":

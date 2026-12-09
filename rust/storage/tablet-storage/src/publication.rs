@@ -398,9 +398,10 @@ impl TabletStore {
         let stage_key = prefix(2, attempt.tablet);
         let expected = TabletRoot { coverage: old.coverage, backfill: old.backfill };
         let base_staged = old.snapshot.get(&stage_key)?.is_some();
-        let changes = changes.map(|row| prepare_row(
-            &old, row.map_err(Error::Transaction)?, lower, coverage.through,
-        ));
+        let changes = changes.map(|row| {
+            let row = prepare_row(&old, row.map_err(Error::Transaction)?, lower, coverage.through)?;
+            Ok(encode_physical_record(attempt.tablet, &row))
+        });
         let changes_staged = self.stage_rows(&stage_key, &expected.encode(), changes)?;
         Ok(Some(StagedBackfill {
             expected,
@@ -452,7 +453,7 @@ impl TabletStore {
             return Err(Error::StaleRoot);
         }
         let old = PhysicalTablet {
-            snapshot, tablet, coverage: None, history_floor: 0, backfill: None, attempt: None,
+            snapshot, tables: Vec::new(), tablet, coverage: None, history_floor: 0, backfill: None, attempt: None,
         };
         let expected = TabletRoot::default().encode();
         self.discard_interrupted_stage(&old, &stage_key, &expected)?;
@@ -565,6 +566,27 @@ impl TabletStore {
             return Err(Error::StaleRoot);
         }
 
+        if old.backfill.is_none() && (!old.tables.is_empty()
+            || old.snapshot.scan(kv::Range::prefix(&prefix(1, tablet)))?.next_key().transpose()?.is_none())
+        {
+            let mut writer = self.row_writer(tablet)?;
+            for row in rows {
+                writer.append(&prepare_row(
+                    &old, row.map_err(Error::Transaction)?, lower, coverage.through,
+                )?)?;
+            }
+            let expected = old.tables.iter().map(|table| table.reference()).collect::<Vec<_>>();
+            let mut tables = old.tables;
+            if let Some(table) = writer.finish()? {
+                tables.push(Arc::new(table));
+            }
+            let root = TabletRoot { coverage: Some(coverage), backfill: None }.encode();
+            self.tables.publish(tablet, &expected, &tables, |write| {
+                write.put(&prefix(0, tablet), &root)
+            })?;
+            return Ok(InstalledFlush { coverage, boundary });
+        }
+
         let stage_key = prefix(2, tablet);
         let expected = TabletRoot { coverage: old.coverage, backfill: old.backfill }.encode();
         if self.discard_interrupted_stage(&old, &stage_key, &expected)? {
@@ -573,9 +595,10 @@ impl TabletStore {
             old = self.pin(tablet)?;
         }
 
-        let records = rows.map(|row| prepare_row(
-            &old, row.map_err(Error::Transaction)?, lower, coverage.through,
-        ));
+        let records = rows.map(|row| {
+            let row = prepare_row(&old, row.map_err(Error::Transaction)?, lower, coverage.through)?;
+            Ok(encode_physical_record(tablet, &row))
+        });
         let staged = self.stage_rows(&stage_key, &expected, records)?;
 
         // The root is the only visibility boundary. Its advancement and
@@ -739,16 +762,15 @@ fn prepare_row(
     row: FrozenTabletRow,
     lower: u64,
     through: u64,
-) -> Result<(Vec<u8>, Vec<u8>), Error> {
+) -> Result<PhysicalRow, Error> {
     let FrozenRowVersion::Committed { version } = row.version else {
         return Err(Error::UnsupportedRow);
     };
     if version <= lower || version > through {
         return Err(Error::InvalidExport);
     }
-    let (kind, payload) = match row.data {
-        FrozenTabletData::Value(value) => (0, value),
-        FrozenTabletData::Delete(key) => (1, key),
+    let data = match row.data {
+        data @ (FrozenTabletData::Value(_) | FrozenTabletData::Delete(_)) => data,
         FrozenTabletData::Delta(delta) => {
             old.check_history(lower)?;
             let base = old
@@ -759,11 +781,16 @@ fn prepare_row(
                 ))?;
             let value =
                 transaction::apply_column_delta(&base.value, &delta).map_err(Error::Transaction)?;
-            (0, Arc::from(value))
+            FrozenTabletData::Value(Arc::from(value))
         }
         FrozenTabletData::Sparse(_) => return Err(Error::UnsupportedRow),
     };
-    Ok(encode_record(old.tablet, &row.key, version, kind, &payload))
+    Ok(PhysicalRow { key: row.key.to_vec(), version, data })
+}
+
+fn encode_physical_record(tablet: TabletId, row: &PhysicalRow) -> (Vec<u8>, Vec<u8>) {
+    let tag = u8::from(matches!(row.data, FrozenTabletData::Delete(_)));
+    encode_record(tablet, &row.key, row.version, tag, row.data.payload())
 }
 
 fn encode_record(tablet: TabletId, row_key: &[u8], version: u64, kind: u8, payload: &[u8])

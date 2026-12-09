@@ -19,7 +19,7 @@ use std::{
 
 use transaction::{TabletId, visit_column_row};
 
-use crate::{Error, TabletRoot, TabletStore, committed_scan::CommittedScan, history, prefix};
+use crate::{Error, TabletStore, committed_scan::CommittedScan};
 
 pub struct IndexColumn {
     pub id: u32,
@@ -39,7 +39,7 @@ pub struct IndexCheck {
 }
 
 pub struct IndexVerification {
-    snapshot: kv::Snapshot,
+    snapshot: crate::sstable_manifest::Snapshot,
     tablets: [Vec<TabletId>; 2],
     columns: Vec<IndexColumn>,
     version: u64,
@@ -64,16 +64,13 @@ impl TabletStore {
         {
             return Err(Error::InvalidExport);
         }
-        let snapshot = self.store.snapshot()?;
+        let snapshot = self.tables.snapshot()?;
         for &tablet in data_tablets.iter().chain(&index_tablets) {
-            let root = snapshot.get(&prefix(0, tablet))?.ok_or(Error::UnregisteredTablet(tablet))?;
-            let root = TabletRoot::decode(tablet, &root)?;
-            if root.coverage.is_none_or(|root| root.through < version) {
+            let physical = Self::pin_root(&snapshot, tablet)?;
+            if physical.coverage().is_none_or(|root| root.through < version) {
                 return Err(Error::CutoffPending);
             }
-            if history::read_floor(&snapshot, tablet)? > version {
-                return Err(Error::Transaction(transaction::Error::SnapshotExpired));
-            }
+            physical.check_history(version)?;
         }
         Ok(IndexVerification {
             snapshot,
@@ -103,7 +100,8 @@ impl IndexVerification {
             }
             let tablet = self.tablets[self.side][self.tablet];
             let digest = &mut self.digests[self.side];
-            if self.scan.visit(&self.snapshot, tablet, self.version, &mut remaining, deadline, |row| {
+            let physical = TabletStore::pin_root(&self.snapshot, tablet)?;
+            if self.scan.visit(&physical, self.version, &mut remaining, deadline, |row| {
                 digest.hash = digest.hash.wrapping_add(hash_row(row, &self.columns)?);
                 digest.rows = digest.rows.checked_add(1).ok_or(Error::Corrupt)?;
                 Ok(())

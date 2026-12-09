@@ -152,8 +152,7 @@ impl MajorSumBuild {
             let total = &mut self.total;
             let mut remaining = budget.get();
             self.scanned = self.scan.visit(
-                &self.physical.snapshot,
-                tablet,
+                &self.physical,
                 total.version,
                 &mut remaining,
                 deadline,

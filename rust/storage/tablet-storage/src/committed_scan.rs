@@ -13,14 +13,14 @@
 
 use std::{ops::Bound, time::Instant};
 
-use transaction::TabletId;
+use transaction::FrozenTabletData;
 
-use crate::{Error, decode_key, key_version, prefix};
+use crate::{Error, PhysicalTablet, prefix, row_prefix};
 
 #[derive(Default)]
 pub(crate) struct CommittedScan {
     resume: Vec<u8>,
-    selected: Vec<u8>,
+    selected: Option<Vec<u8>>,
 }
 
 impl CommittedScan {
@@ -28,43 +28,32 @@ impl CommittedScan {
     /// versions and tombstones against the same budget as visible values.
     pub(crate) fn visit(
         &mut self,
-        snapshot: &kv::Snapshot,
-        tablet: TabletId,
+        physical: &PhysicalTablet,
         version: u64,
         remaining: &mut usize,
         deadline: Instant,
         mut visit: impl FnMut(&[u8]) -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        let mut range = kv::Range::prefix(&prefix(1, tablet));
+        let mut range = kv::Range::prefix(&prefix(1, physical.tablet));
         if !self.resume.is_empty() {
             range.start = Bound::Excluded(self.resume.clone());
         }
-        let mut cursor = snapshot.scan(range)?;
+        let mut cursor = physical.disk_rows(range, false)?;
         while *remaining > 0 && Instant::now() < deadline {
-            let mut selected = false;
-            let record = cursor.next_where(|key| {
-                *remaining -= 1;
-                selected = key_version(key).map_or(true, |scn| {
-                    scn <= version && self.selected.as_slice() != &key[..key.len() - 8]
-                });
-                selected || *remaining == 0 || Instant::now() >= deadline
-            });
-            let Some(record) = record else {
-                *remaining = remaining.saturating_sub(1);
+            *remaining -= 1;
+            let Some(row) = cursor.next().transpose()? else {
                 return Ok(true);
             };
-            let (key, value) = record?;
-            if selected {
-                decode_key(&key)?;
-                match value.split_first() {
-                    Some((0, row)) => visit(row)?,
-                    Some((1, _)) => {}
+            self.resume = row_prefix(physical.tablet, &row.key);
+            self.resume.extend_from_slice(&(!row.version).to_be_bytes());
+            if row.version <= version && self.selected.as_ref() != Some(&row.key) {
+                match row.data {
+                    FrozenTabletData::Value(value) => visit(&value)?,
+                    FrozenTabletData::Delete(_) => (),
                     _ => return Err(Error::Corrupt),
                 }
-                self.selected.clear();
-                self.selected.extend_from_slice(&key[..key.len() - 8]);
+                self.selected = Some(row.key);
             }
-            self.resume = key;
         }
         Ok(false)
     }

@@ -79,6 +79,17 @@ impl TabletStore {
         let _guard = self.lock_publisher(tablet)?;
         let tombstone = prefix(5, tablet);
         let root_key = prefix(0, tablet);
+        let pinned = self.tables.snapshot()?;
+        let references = pinned.tables(tablet)?;
+        if !references.is_empty() {
+            let expected = references.iter().map(|table| table.reference()).collect::<Vec<_>>();
+            self.tables.publish(tablet, &expected, &[], |write| {
+                write.delete(&root_key)?;
+                write.put(&tombstone, &[])
+            })?;
+            return Ok(false);
+        }
+        drop(pinned);
         let mut write = self.store.begin()?;
         if write.get(&tombstone)?.is_none() {
             if !write.delete(&root_key)? {
@@ -140,6 +151,9 @@ impl TabletStore {
             .oldest_readable_version()
             .map_err(Error::Transaction)?
             .min(physical.published_through());
+        if !physical.tables.is_empty() {
+            return self.compact_sstables(physical, floor);
+        }
         let cursor_key = prefix(4, tablet);
         let resume = physical.snapshot.get(&cursor_key)?;
         if floor < physical.history_floor || (floor == physical.history_floor && resume.is_none()) {
@@ -203,4 +217,43 @@ impl TabletStore {
         write.commit()?;
         Ok(retired.len())
     }
+
+    fn compact_sstables(&self, physical: crate::PhysicalTablet, floor: u64) -> Result<usize, Error> {
+        if floor <= physical.history_floor && physical.tables.len() < 4 {
+            return Ok(0);
+        }
+
+        let tablet = physical.tablet;
+        let major_baseline = physical.major_baseline()?.unwrap_or(0);
+        let mut writer = self.row_writer(tablet)?;
+        let mut removed = 0;
+        let mut previous = None;
+        let mut anchor_kept = false;
+        let mut major_anchor_kept = false;
+        for row in physical.versions()? {
+            let row = row?;
+            if previous.as_ref() != Some(&row.key) {
+                anchor_kept = false;
+                major_anchor_kept = false;
+                previous = Some(row.key.clone());
+            }
+            let keep_major = !major_anchor_kept && row.version <= major_baseline;
+            major_anchor_kept |= keep_major;
+            if row.version <= floor {
+                if anchor_kept && !keep_major {
+                    removed += 1;
+                    continue;
+                }
+                anchor_kept = true;
+            }
+            writer.append(&row)?;
+        }
+        let expected = physical.tables.iter().map(|table| table.reference()).collect::<Vec<_>>();
+        let replacement = writer.finish()?.map(std::sync::Arc::new).into_iter().collect::<Vec<_>>();
+        self.tables.publish(tablet, &expected, &replacement, |write| {
+            write.put(&prefix(3, tablet), &floor.to_be_bytes())
+        })?;
+        Ok(removed)
+    }
+
 }

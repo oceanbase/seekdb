@@ -916,7 +916,7 @@ fn check_history_compaction(directory: &Path) {
     drop(held);
 
     let pinned = store.pin(tablet).unwrap();
-    assert_eq!(store.compact_history(&engine, tablet, NonZeroUsize::MIN).unwrap(), 0);
+    let mut removed = store.compact_history(&engine, tablet, NonZeroUsize::MIN).unwrap();
     assert_eq!(pinned.get(b"k", first).unwrap().unwrap().data.payload(), b"one");
     assert!(matches!(store.pin(tablet).unwrap().get(b"k", first),
         Err(Error::Transaction(transaction::Error::SnapshotExpired))));
@@ -924,7 +924,6 @@ fn check_history_compaction(directory: &Path) {
     drop(store);
 
     let store = TabletStore::open(&data).unwrap();
-    let mut removed = 0;
     for _ in 0..5 {
         removed += store.compact_history(&engine, tablet, NonZeroUsize::MIN).unwrap();
     }
@@ -1337,31 +1336,21 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
 
     let mut interrupted = engine.freeze_tablet(tablet, base.through).unwrap();
     let mut rows: Vec<_> = interrupted.rows.collect();
-    rows[0].key = Arc::from(&b"discarded-stage-key"[..]);
     rows[512].data = FrozenTabletData::Sparse(Arc::from(&b"invalid-export"[..]));
     interrupted.rows = rows.into_iter();
     assert!(matches!(
         store.publish(interrupted),
         Err(Error::UnsupportedRow)
     ));
-    assert!(store.store.get(&prefix(2, tablet)).unwrap().is_some());
-
-    let mut ghost = row_prefix(tablet, b"discarded-stage-key");
-    ghost.extend_from_slice(&(!version).to_be_bytes());
-    assert!(store.store.get(&ghost).unwrap().is_some());
+    assert!(store.store.get(&prefix(2, tablet)).unwrap().is_none());
+    assert!(store.store.snapshot().unwrap().scan(kv::Range::prefix(&prefix(1, tablet)))
+        .unwrap().next_key().is_none());
     drop(store);
 
-    // Reopening observes the old root even though staged data and a marker
-    // survived. Keep that snapshot pinned across a successful publication.
+    // Incomplete SSTables never become reachable from the reopened root.
     let store = TabletStore::open(directory).unwrap();
     let before = store.pin(tablet).unwrap();
     assert_eq!(before.coverage(), Some(base));
-    assert!(
-        before
-            .get(b"discarded-stage-key", version)
-            .unwrap()
-            .is_none()
-    );
     assert!(before.get(&keys[1], version).unwrap().is_none());
     assert_eq!(before.versions().unwrap().count(), 1);
     assert_eq!(
@@ -1382,8 +1371,15 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
         (Some(installed), None) | (None, Some(installed)) => installed,
         _ => panic!("expected one publisher to install the interval"),
     };
+    let published = store.pin(tablet).unwrap();
+    assert_eq!(published.tables.len(), 2);
+    assert!(published.snapshot
+        .scan(kv::Range::prefix(&prefix(1, tablet)))
+        .unwrap()
+        .next_key()
+        .is_none());
+    drop(published);
     assert!(store.store.get(&prefix(2, tablet)).unwrap().is_none());
-    assert!(store.store.get(&ghost).unwrap().is_none());
     assert_eq!(before.versions().unwrap().count(), 1);
     assert_eq!(before.coverage(), Some(base));
     assert_eq!(

@@ -22,7 +22,7 @@ use super::{Result, Sstable, Writer, append_index, index_writer};
 use crate::{PhysicalRow, decode_key, prefix, row_prefix};
 
 const COLUMNS: usize = 3;
-const OVERFLOW_THRESHOLD: usize = 16 * 1024;
+const MAX_INLINE_PAYLOAD: usize = 256 * 1024;
 
 pub struct RowWriter<'a> {
     table: Writer<'a>,
@@ -70,7 +70,8 @@ impl<'a> RowWriter<'a> {
         if payload.len() > crate::MAX_ROW_BYTES {
             return Err(micro_block::Error::SizeOverflow.into());
         }
-        let threshold = OVERFLOW_THRESHOLD.min(self.microblock_limit / 4);
+        let upper_bound = self.table.limit / 2;
+        let threshold = MAX_INLINE_PAYLOAD.min(upper_bound.saturating_sub(key.len() + 256));
         let ordinal;
         let spill = payload.len() > threshold;
         let payload = if spill {
@@ -87,7 +88,6 @@ impl<'a> RowWriter<'a> {
         ];
         // One wide key can occupy a larger microblock. Leave room to repeat
         // its end key in the macroblock index.
-        let upper_bound = self.table.limit / 2;
         if !append_index(&mut self.microblock, &cells, upper_bound)? {
             self.seal_microblock()?;
             if !append_index(&mut self.microblock, &cells, upper_bound)? {
@@ -174,6 +174,18 @@ pub struct Rows<'a> {
 impl Sstable {
     /// Scan physical versions over encoded composite keys (key ascending, version descending).
     pub fn rows(&self, bounds: kv::Range, reverse: bool) -> Rows<'_> {
+        let blocks = self.block_range(&bounds);
+        Rows {
+            table: self,
+            bounds,
+            blocks,
+            rows: Vec::new().into_iter(),
+            reverse,
+            failed: false,
+        }
+    }
+
+    fn block_range(&self, bounds: &kv::Range) -> std::ops::Range<usize> {
         let first = match &bounds.start {
             Bound::Included(key) | Bound::Excluded(key) => {
                 self.lower_bound(key).unwrap_or(self.macros.len())
@@ -186,14 +198,19 @@ impl Sstable {
                 .map_or(self.macros.len(), |index| index + 1),
             Bound::Unbounded => self.macros.len(),
         };
-        Rows {
-            table: self,
-            bounds,
-            blocks: first..end,
-            rows: Vec::new().into_iter(),
-            reverse,
-            failed: false,
+        first..end
+    }
+
+    pub(crate) fn visit_blocks(
+        &self,
+        range: &kv::Range,
+        mut visit: impl FnMut(crate::macro_block::Block<'_>, u64) -> Result<()>,
+    ) -> Result<()> {
+        for index in self.block_range(range) {
+            let len = self.macros[index].object.reference().length.get();
+            visit(self.read_macroblock(index)?.open()?, len)?;
         }
+        Ok(())
     }
 }
 
