@@ -893,7 +893,22 @@ peg::parser! {
                     Node::optional(shape),Node::list(Kind::ProjectList,projects),Node::optional(search)]).at(start,end);
                 Node::table(source,Some(alias))
             }
-        rule relation(level: usize) -> Node = graph_table(level) / json_table(level) / table_collection(level) / unnest_table(level) / hybrid_search_table() / lateral:(kw("lateral") &"(")? source:("(" _ query:select(level+1) ")" _ { query }
+        rule literal_assignment() -> Node = start:position!() name:ident() "=" _ value:signed_literal() end:position!() {
+            Node::new(Kind::NamedLiteralOption,vec![Node::name(name),value]).at(start,end)
+        }
+        rule file_relation() -> Node
+            = start:position!() name:$(keyword("read_csv_auto") / keyword("read_csv") / keyword("read_json_auto")
+                / keyword("read_json") / keyword("read_ndjson_auto") / keyword("read_ndjson")
+                / keyword("read_parquet") / keyword("parquet_scan")) _ "(" _ path:signed_literal()
+                options:("," _ value:literal_assignment() { value })* ")" end:position!() _ alias:table_alias()? {?
+                    let mut children=vec![path];
+                    children.extend(options);
+                    Node::table(Node::new(Kind::FileReaderTable,children).bytes(name.to_ascii_lowercase()).at(start,end),alias)
+                }
+            / start:position!() kw("glob") "(" _ path:signed_literal() ")" end:position!() _ alias:table_alias()? {?
+                Node::table(Node::new(Kind::FileGlobTable,vec![path]).at(start,end),alias)
+            }
+        rule relation(level: usize) -> Node = file_relation() / graph_table(level) / json_table(level) / table_collection(level) / unnest_table(level) / hybrid_search_table() / lateral:(kw("lateral") &"(")? source:("(" _ query:select(level+1) ")" _ { query }
             / name:relation_name() {? Node::relation(name) }) partition:use_partition()? sample:sample()? snapshot:snapshot(level)?
             alias:table_alias()?
             columns:(enabled(source.kind==Kind::Select) "(" _ names:(ident() ++ ("," _)) ")" _ { names })? indexes:table_index_hint()* {?
@@ -2788,7 +2803,15 @@ peg::parser! {
             ) { method }
         pub rule statistics_options() -> Node = _ methods:stats_method()+ (";" _)* { Node::new(Kind::StatsOptions,methods) }
         pub rule expression() -> Node = _ value:expr(0) { value }
-        rule explain() -> Node = (kw("explain") / kw("describe") / kw("desc")) hints()?
+        rule describe_file() -> Node = (kw("describe") / kw("desc")) kw("select") "*" _ kw("from") table:file_relation()
+            &(";" / ![_]) {?
+                let mut table=table;
+                if table.children[0].kind != Kind::FileReaderTable { return Err("file reader"); }
+                table.children[0].kind=Kind::FileSchemaTable;
+                Node::select(Box::new(Select { projection:vec![Node::projection(Node::new(Kind::Star,vec![]),None)],
+                    from:vec![table],..Default::default() }))
+            }
+        rule explain() -> Node = describe_file() / (kw("explain") / kw("describe") / kw("desc")) hints()?
             format:(kw("basic") { Kind::ExplainBasic } / kw("outline") { Kind::ExplainOutline }
                 / kw("extended") { Kind::ExplainExtended } / kw("extended_noaddr") { Kind::ExplainExtendedNoAddr }
                 / kw("partitions") { Kind::ExplainPartitions } / kw("planregress") { Kind::ExplainPlanRegress }
@@ -2851,7 +2874,31 @@ peg::parser! {
                     partitions:partitions.unwrap_or_default(),hints:hints.unwrap_or_default(),
                 }.into_node())
             }
-        rule sql_statement() -> Node = select(0) / insert() / update() / delete() / transaction() / ddl() / account_statement() / role_statement() / setting() / explain() / show() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
+        rule copy_option() -> Node
+            = start:position!() name:ident() value:("=" _ value:copy_value() { value } / copy_value())? end:position!() {
+                Node::new(Kind::NamedLiteralOption,vec![Node::name(name),
+                    value.unwrap_or_else(|| Node::new(Kind::Bool,vec![]).value(1))]).at(start,end)
+            }
+        rule copy_value() -> Node = signed_literal() / name:ident() { Node::name(name) }
+        rule copy_query() -> Node = kw("copy") query:(
+            "(" _ query:query_expression(0) ")" _ { query }
+            / name:relation_name() columns:("(" _ columns:(ident() ++ ("," _)) ")" _ { columns })? {?
+                let projection=if let Some(columns)=columns {
+                    columns.into_iter().map(|name| {
+                        let (start,end)=(name.start,name.end);
+                        Node::column(vec![name],false,start,end).map(|value| Node::projection(value,None))
+                    }).collect::<Result<Vec<_>,_>>()?
+                } else { vec![Node::projection(Node::new(Kind::Star,vec![]),None)] };
+                Ok(Box::new(Select { projection,from:vec![Node::table(Node::relation(name)?,None)?],..Default::default() }))
+            }) kw("to") path:load_string() options:(kw("with")? "(" _ values:(copy_option() ++ ("," _)) ")" _ { values })? {?
+                if query.into.is_some() || query.into_end.is_some() { return Err("COPY query without INTO"); }
+                let mut query=query;
+                let mut output=select_into::FileOutput::default().into_node(Kind::IntoOutfile,path);
+                output.children.push(Node::new(Kind::CopyOptions, options.unwrap_or_default()));
+                query.into_end=Some(output);
+                Node::select(query)
+            }
+        rule sql_statement() -> Node = copy_query() / select(0) / insert() / update() / delete() / transaction() / ddl() / account_statement() / role_statement() / setting() / explain() / show() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
         rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / pl_call() / anonymous_statement() / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]

@@ -13,6 +13,7 @@ native-network = ["sql-nio/native-network"]
 native-http = ["dep:http-client"]
 
 [dependencies]
+file-sql = { path = "../file-sql" }
 tmp-file = { path = "../tmp-file", features = ["cxx"] }
 fulltext-analysis = { path = "../fulltext-analysis", features = ["cxx"] }
 wal = { path = "../wal" }

@@ -218,6 +218,7 @@ _SQL_RUNTIME_IMPLEMENTATION_DEPS = [
     "//rust:compression_headers",
     "//rust:config_headers",
     "//rust:json",
+    "//rust:file_sql_headers",
     "//src/share:local_ddl_serial_call",
     "//src/share:math_compat",
     "//rust:sql_parser_headers",

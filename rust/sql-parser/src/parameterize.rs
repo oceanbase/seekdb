@@ -263,7 +263,16 @@ impl<'a> Collector<'a> {
             _ => {}
         }
         if matches!(query_into_kind(node), IntoKind::Outfile | IntoKind::Dumpfile) {
-            self.collect(file_output_definition(node).filename, scope)?;
+            let output = file_output_definition(node);
+            if output.is_copy {
+                self.exclude(output.filename);
+                for option in output.copy_options {
+                    let value = assignment_value(option);
+                    if value.start < value.end { self.exclude(option); }
+                }
+            } else {
+                self.collect(output.filename, scope)?;
+            }
             if let Some(metadata) = output_metadata(node) {
                 self.exclude(metadata);
             }
@@ -347,6 +356,7 @@ impl<'a> Collector<'a> {
                 }
             }
             Kind::TableCollection => self.collect(collection_table_expression(node), scope)?,
+            Kind::FileReaderTable | Kind::FileSchemaTable | Kind::FileGlobTable => self.exclude(node),
             Kind::HybridSearchTable => {
                 self.collect(hybrid_search_table(node), scope.excluded())?;
                 self.collect(hybrid_search_parameters(node), scope.excluded())?;
@@ -680,7 +690,7 @@ impl<'a> Collector<'a> {
                 self.collect(fulltext_search(node), scope)?;
                 self.collect(fulltext_options(node), scope)?;
             }
-            Kind::Table | Kind::JoinedTable | Kind::JsonTable | Kind::TableCollection | Kind::UnnestTable | Kind::HybridSearchTable | Kind::GraphTable => {
+            Kind::Table | Kind::JoinedTable | Kind::JsonTable | Kind::TableCollection | Kind::UnnestTable | Kind::HybridSearchTable | Kind::GraphTable | Kind::FileReaderTable | Kind::FileSchemaTable | Kind::FileGlobTable => {
                 self.table(node, scope)?
             }
             Kind::Values => self.list(values_rows(node), scope)?,
@@ -1222,5 +1232,37 @@ mod syntax_provenance_tests {
         assert!(result.tokens[1].action == ParameterAction::Preserve);
         assert!(result.tokens[2].action == ParameterAction::Preserve);
         assert_eq!(result.bindings.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_paths_and_options_are_excluded_from_parameterization() {
+        for sql in [
+            "select * from read_csv('input.csv', header=true, sample_size=-1)",
+            "select * from glob('*.csv')",
+            "copy t to 'out.csv' (header, nullstr 'NULL')",
+        ] {
+            let parsed = crate::parse(
+                sql.as_bytes(),
+                crate::SqlMode::default(),
+                crate::ParseMode::Sql,
+                crate::StackBounds { low: 0, high: usize::MAX },
+            ).unwrap_or_else(|_| panic!("failed to parse {sql}"));
+            let mut collector = Collector {
+                literals: Vec::new(),
+                exclusions: Vec::new(),
+                projections: Vec::new(),
+                user_variables: Vec::new(),
+                ps_eligible: true,
+            };
+            assert!(collector.collect(parsed.root(), Scope::default()).is_ok(), "{sql}");
+            assert!(!collector.literals.is_empty(), "{sql}");
+            assert!(collector.literals.iter().all(|literal| literal.scope.excluded), "{sql}");
+            assert!(!collector.ps_eligible, "{sql}");
+        }
     }
 }

@@ -72,6 +72,8 @@ pub(crate) fn file_output_definition(query: &Node) -> FileOutputDefinition<'_> {
     let charset = metadata.and_then(|node| child(node, Kind::OutputCharset));
     FileOutputDefinition {
         filename: &child(output, Kind::OutputFilename).unwrap().children[0],
+        is_copy: child(output, Kind::CopyOptions).is_some(),
+        copy_options: list(output, Kind::CopyOptions),
         has_charset: charset.is_some(),
         charset: charset.map_or(&[][..], |node| node.children[0].text.as_bytes()),
         fields: metadata.map_or(&[], |node| list(node, Kind::OutputFields)),
