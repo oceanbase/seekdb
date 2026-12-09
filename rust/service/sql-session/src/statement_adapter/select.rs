@@ -16,30 +16,11 @@
 
 use sql_engine::{QuerySource, ReadCatalog, ReadTable, SelectPlan, TableReference};
 
-use crate::native_bridge::ffi::{NativeTextCell, NativeTextColumn, NativeTextRow};
 use crate::native_catalog::{Access, Catalog, CatalogError, Session, Table};
-use crate::native_transaction::{ExecutionError, IndexStorage, ReadStatement, Statement};
+use crate::native_transaction::{IndexStorage, Statement};
 use super::{columns::catalog_column, QueryError};
 
-pub(crate) type Plan = SelectPlan<Table, IndexStorage, NativeTextColumn>;
-
-pub(crate) fn execute(
-    plan: &Plan,
-    parameters: &[row_data::Value],
-    statement: &mut Statement<'_, '_>,
-    budget: usize,
-    encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
-    closed: Option<&std::sync::atomic::AtomicBool>,
-    emit: impl FnMut(&[NativeTextColumn], Vec<NativeTextRow>) -> Result<(), ExecutionError>,
-) -> Result<(), ExecutionError> {
-    let mut reader = ReadStatement::new(statement, closed);
-    let row_upper_bound = plan.columns.iter().fold(std::mem::size_of::<NativeTextRow>(), |bytes, field| {
-        bytes.saturating_add(std::mem::size_of::<NativeTextCell>())
-            .saturating_add((field.field.size as usize).max(22))
-    });
-    let max_rows = std::num::NonZeroUsize::new((budget / row_upper_bound).clamp(1, 64)).unwrap();
-    plan.execute_with_parameters(parameters, &mut reader, encoder, max_rows, emit)
-}
+pub(crate) type Plan = SelectPlan<Table, IndexStorage>;
 
 pub(crate) fn prepare(
     session: &Session, query: QuerySource<'_>, parameters: bool,

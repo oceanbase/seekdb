@@ -14,15 +14,19 @@
 //! Native MySQL command dispatch and reply metadata.
 
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::ptr;
+use std::time::Instant;
 
 use sql_session::native_client::{
     StatementReply,
     NativeColumnType, NativeConnection, NativeConnectionCode as Code,
     NativeConnectionResult as Reply, NativePointColumn,
     NativeTextColumn, NativeTextResult, NativeTextRow,
-    StackBounds, TextResultSink,
+    QueryBatches, QueryResultSink, SelectColumn, StackBounds, QUERY_INTERRUPTED,
 };
+
+use sql_session::native_transaction::ExecutionError;
 
 use crate::bridge::ffi::{
     CellKind, ExecuteKind, NioByteView, NioMysqlExecuteParamMeta, NioMysqlFieldView, NioMysqlOkView,
@@ -244,22 +248,20 @@ fn dispatch(
                 columns: Vec::new(),
                 rows: Vec::new(),
             };
-            let mut stream = QueryStream { writer, fields: None, error: None, protocol: RowProtocol::Text };
+            let mut stream = QueryStream::new(writer, RowProtocol::Text);
             let reply = connection.native_query(
                 argument,
                 60_000_000,
                 config::config::rpc_timeout(),
                 StackBounds { low: stack.low, high: stack.high },
-                MAX_BUFFERED_REPLY,
                 &mut rows,
                 &mut stream,
-                &mut crate::result_encoder::ResultEncoder { budget: MAX_BUFFERED_REPLY, binary: false },
                 listener_port,
             );
             if let Some(error) = stream.error {
                 return Err(error);
             }
-            let streamed = stream.fields.is_some();
+            let streamed = stream.started;
             let reply = check_statement_reply(reply)?;
             writer.status = status_flags(connection);
             if streamed {
@@ -276,9 +278,11 @@ fn dispatch(
             let reply = check_reply(connection.native_prepare(
                 argument,
                 StackBounds { low: stack.low, high: stack.high },
-                &mut columns,
                 &mut parameters,
-                crate::result_encoder::wire_column,
+                |schema| match schema.iter().map(crate::result_encoder::wire_column).collect() {
+                    Some(fields) => { columns = fields; true }
+                    None => false,
+                },
             ))?;
             writer.status = status_flags(connection);
             if let Err(error) = reply_to_prepare(writer, &reply, &columns, &parameters) {
@@ -346,13 +350,12 @@ fn execute_prepared(
         })
     }).collect::<Result<Vec<_>, _>>()?;
 
-    let mut stream = QueryStream { writer, fields: None, error: None, protocol: RowProtocol::Binary };
-    let reply = connection.native_execute_prepared(statement, parameters, MAX_BUFFERED_REPLY,
-        &mut stream, &mut crate::result_encoder::ResultEncoder { budget: MAX_BUFFERED_REPLY, binary: true });
+    let mut stream = QueryStream::new(writer, RowProtocol::Binary);
+    let reply = connection.native_execute_prepared(statement, parameters, &mut stream);
     if let Some(error) = stream.error {
         return Err(error);
     }
-    let streamed = stream.fields.is_some();
+    let streamed = stream.started;
     let reply = check_statement_reply(reply)?;
     if streamed {
         writer.status = status_flags(connection);
@@ -379,19 +382,28 @@ fn write_statement_ok(
 
 struct QueryStream<'a, 'conn> {
     writer: &'a mut PacketWriter<'conn>,
-    fields: Option<Vec<NativeColumnType>>,
+    fields: Vec<NativeTextColumn>,
+    started: bool,
     protocol: RowProtocol,
     error: Option<CommandError>,
 }
 
-impl TextResultSink for QueryStream<'_, '_> {
-    fn column(&self, column: sql_session::native_client::SelectColumn) -> Option<NativeTextColumn> {
-        crate::result_encoder::wire_column(column)
+impl<'a, 'conn> QueryStream<'a, 'conn> {
+    fn new(writer: &'a mut PacketWriter<'conn>, protocol: RowProtocol) -> Self {
+        Self { writer, protocol, fields: Vec::new(), started: false, error: None }
+    }
+}
+
+impl QueryResultSink for QueryStream<'_, '_> {
+    fn describe(&mut self, columns: &[SelectColumn]) -> bool {
+        let Some(fields) = columns.iter().map(crate::result_encoder::wire_column).collect() else {
+            return false;
+        };
+        self.fields = fields;
+        true
     }
 
-    fn begin(&mut self, fields: &[NativeTextColumn], in_transaction: bool, autocommit: bool,
-        deadline: std::time::Instant) -> bool
-    {
+    fn begin(&mut self, in_transaction: bool, autocommit: bool, deadline: Instant) -> bool {
         let writer = &mut self.writer;
         {
             let mut guard = writer.handle.conn.mu.lock().unwrap();
@@ -404,19 +416,45 @@ impl TextResultSink for QueryStream<'_, '_> {
         }
         writer.status = u16::from(in_transaction) * SERVER_STATUS_IN_TRANS
             | u16::from(autocommit) * SERVER_STATUS_AUTOCOMMIT;
-        self.error = write_text_header(writer, fields).err();
-        self.fields = Some(fields.iter().map(|field| field.kind).collect());
-        self.error.is_none()
+        self.error = write_text_header(writer, &self.fields).err();
+        self.started = self.error.is_none();
+        self.started
     }
 
-    fn rows(&mut self, rows: &[NativeTextRow]) -> bool {
-        let Some(fields) = &self.fields else {
-            self.error = Some(CommandError::Transport);
-            return false;
-        };
-        self.error = write_rows(self.writer, fields.len(), rows, (self.protocol.repr == RowProtocol::Binary.repr).then_some(fields.as_slice()))
-            .and_then(|()| self.writer.flush_batch()).err();
-        self.error.is_none()
+    fn consume(
+        &mut self,
+        mut batches: QueryBatches<'_, ExecutionError>,
+        in_transaction: bool,
+        autocommit: bool,
+        deadline: Instant,
+    ) -> Result<bool, ExecutionError> {
+        use sql_session::native_client::NativeTextCell;
+
+        if batches.layout().len() != self.fields.len() {
+            return Err(ExecutionError::InvalidHandle);
+        }
+        let row_upper_bound = self.fields.iter().fold(std::mem::size_of::<NativeTextRow>(), |bytes, field| {
+            bytes.saturating_add(std::mem::size_of::<NativeTextCell>())
+                .saturating_add((field.field.size as usize).max(22))
+        });
+        let max_rows = NonZeroUsize::new((MAX_BUFFERED_REPLY / row_upper_bound).clamp(1, 64)).unwrap();
+        let binary = self.protocol.repr == RowProtocol::Binary.repr;
+        let types: Vec<_> = self.fields.iter().map(|field| field.kind).collect();
+        let encoder = crate::result_encoder::ResultEncoder { budget: MAX_BUFFERED_REPLY, binary };
+        let interrupted = ExecutionError::Engine(QUERY_INTERRUPTED);
+        while let Some(batch) = batches.next_batch(max_rows)? {
+            let rows = batch.into_iter().map(|row| encoder.encode(types.len(), row))
+                .collect::<Result<Vec<_>, _>>()?;
+            if !self.started && !self.begin(in_transaction, autocommit, deadline) {
+                return Err(interrupted);
+            }
+            self.error = write_rows(self.writer, types.len(), &rows, binary.then_some(types.as_slice()))
+                .and_then(|()| self.writer.flush_batch()).err();
+            if self.error.is_some() {
+                return Err(interrupted);
+            }
+        }
+        Ok(self.started)
     }
 }
 

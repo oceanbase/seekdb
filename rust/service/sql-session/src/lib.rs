@@ -27,7 +27,7 @@ mod core_history;
 mod runtime_settings;
 /// Native command inputs and outputs shared with the MySQL service.
 pub mod native_client {
-    pub use sql_engine::SelectColumn;
+    pub use sql_engine::{QueryBatches, SelectColumn};
     pub use sql_engine::StackBounds;
     pub use crate::connection_id::ConnectionId;
     #[cfg(not(target_os = "emscripten"))]
@@ -37,6 +37,6 @@ pub mod native_client {
         NativeColumnType, NativeConnectionCode, NativeConnectionResult,
         NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextResult, NativeTextRow,
     };
-    pub use crate::native_connection::{NativeConnection, StatementReply, TextResultSink};
+    pub use crate::native_connection::{NativeConnection, QueryResultSink, StatementReply, QUERY_INTERRUPTED};
     pub use crate::native_session_variables::{SessionDefaults, SessionOverrides, MYSQL_COMPATIBILITY_VERSION};
 }

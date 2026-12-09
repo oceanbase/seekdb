@@ -23,13 +23,13 @@ use sql_engine::{ParsedStatement, PrepareError, PrepareStatement, StackBounds, S
 
 use crate::native_bridge::ffi::{
     NativeConnectionCode as Code, NativeConnectionResult as Reply,
-    NativeTextColumn, NativeTextResult, NativeTextRow,
+    NativeTextResult,
 };
 use crate::connection_id::ConnectionId;
 use crate::native_catalog::{CatalogError, Session, SessionIdentity};
 use crate::statement_adapter::{ddl, explain, select, write, QueryError};
 use crate::native_session_variables::{SessionDefaults, SessionVariables, VariableError};
-use crate::native_transaction::{ActiveTransaction, ExecutionError};
+use crate::native_transaction::{ActiveTransaction, ExecutionError, ReadStatement};
 
 mod session_commands;
 mod transactions;
@@ -84,14 +84,19 @@ pub(crate) struct Diagnostic {
     pub(crate) message: Vec<u8>,
 }
 
-pub(crate) const QUERY_INTERRUPTED: i32 = -5065;
+pub const QUERY_INTERRUPTED: i32 = -5065;
 
-/// Delivery callbacks run on the SQL worker within the live statement.
-pub trait TextResultSink {
-    fn column(&self, column: sql_engine::SelectColumn) -> Option<NativeTextColumn>;
-    fn begin(&mut self, fields: &[NativeTextColumn], in_transaction: bool, autocommit: bool,
-        deadline: std::time::Instant) -> bool;
-    fn rows(&mut self, rows: &[NativeTextRow]) -> bool;
+/// A consumer describes the schema before opening the transaction and pulls
+/// results on the SQL worker while the statement and its snapshot are live.
+pub trait QueryResultSink {
+    fn describe(&mut self, columns: &[sql_engine::SelectColumn]) -> bool;
+    fn begin(&mut self, in_transaction: bool, autocommit: bool, deadline: Instant) -> bool;
+    /// Return whether the result header was sent. Empty queries can defer it
+    /// until the transaction completes.
+    fn consume(
+        &mut self, batches: sql_engine::QueryBatches<'_, ExecutionError>,
+        in_transaction: bool, autocommit: bool, deadline: Instant,
+    ) -> Result<bool, ExecutionError>;
 }
 
 impl NativeConnection {
@@ -155,10 +160,9 @@ impl NativeConnection {
     }
 
     pub fn native_query(
-        &mut self, sql: &[u8], timeout_us: u64, ddl_timeout_us: i64, bounds: StackBounds, response_budget: usize,
+        &mut self, sql: &[u8], timeout_us: u64, ddl_timeout_us: i64, bounds: StackBounds,
         out: &mut NativeTextResult,
-        sink: &mut impl TextResultSink,
-        encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
+        sink: &mut impl QueryResultSink,
         mysql_port: impl Fn() -> u16,
     ) -> StatementReply {
         self.statement_insert_id = 0;
@@ -169,7 +173,7 @@ impl NativeConnection {
                 self.transaction_command(command, timeout).into()
             }
             Ok(TextStatement::Sql(parsed)) => self.execute_sql(
-                parsed, timeout, ddl_timeout_us, response_budget, out, sink, encoder, mysql_port,
+                parsed, timeout, ddl_timeout_us, out, sink, mysql_port,
             ),
             Err(_) => {
                 self.warnings.clear();
@@ -179,10 +183,9 @@ impl NativeConnection {
     }
 
     fn execute_sql(
-        &mut self, parsed: ParsedStatement<'_>, timeout: Duration, ddl_timeout_us: i64, response_budget: usize,
+        &mut self, parsed: ParsedStatement<'_>, timeout: Duration, ddl_timeout_us: i64,
         out: &mut NativeTextResult,
-        sink: &mut impl TextResultSink,
-        encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
+        sink: &mut impl QueryResultSink,
         mysql_port: impl Fn() -> u16,
     ) -> StatementReply {
         let statement = match parsed.classify() {
@@ -198,18 +201,16 @@ impl NativeConnection {
         match statement {
             Statement::Session(command) => self.session_command(command, out, mysql_port).into(),
             Statement::Select { query, explain } => {
-                let plan = select::prepare(&self.session, query, false).and_then(|plan| {
-                    plan.map_columns(|column| sink.column(column).ok_or(QueryError::Unsupported))
-                });
-                let plan = match plan {
-                    Ok(plan) if explain => {
-                        return explain::explain(plan, out).map_or_else(query_error, |_| reply(Code::Ok)).into();
-                    }
-                    Ok(plan) => plan,
+                let plan = match select::prepare(&self.session, query, false) {
+                    Ok(plan) if sink.describe(&plan.columns) => plan,
+                    Ok(_) => return query_error(QueryError::Unsupported).into(),
                     Err(error) => return query_error(error).into(),
                 };
+                if explain {
+                    return explain::explain(plan, out).map_or_else(query_error, |_| reply(Code::Ok)).into();
+                }
                 let host = SessionStatementHost { session: &self.session, timeout, closed: self.closed.as_deref() };
-                run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &[], response_budget, sink, encoder).into()
+                run_select(&host, &mut self.transaction, self.variables.autocommit, &plan, &[], sink).into()
             }
             Statement::Ddl { mut command, source } => {
                 let engines = match &mut command {
@@ -255,9 +256,8 @@ impl NativeConnection {
 
     pub fn native_prepare(
         &mut self, sql: &[u8], bounds: StackBounds,
-        columns: &mut Vec<NativeTextColumn>,
         parameter_types: &mut Vec<Option<sql_types::SqlType>>,
-        map_column: impl FnMut(sql_engine::SelectColumn) -> Option<NativeTextColumn>,
+        describe: impl FnOnce(&[sql_engine::SelectColumn]) -> bool,
     ) -> Reply {
         let parsed = match sql_engine::parse_prepare(sql, bounds) {
             Ok(parsed) => parsed,
@@ -271,8 +271,7 @@ impl NativeConnection {
                 let result = match statement.classify() {
                     Ok(Statement::Select { query, explain: false }) => select::prepare(&self.session, query, true)
                         .and_then(|plan| {
-                            let mut map_column = map_column;
-                            plan.map_columns(|column| map_column(column).ok_or(QueryError::Unsupported))
+                            if describe(&plan.columns) { Ok(plan) } else { Err(QueryError::Unsupported) }
                         }).map(CompiledStatement::Select),
                     Ok(Statement::Write(source)) => write::bind(&self.session, source, true).map(Arc::new).map(CompiledStatement::Write),
                     Ok(_) => Err(QueryError::Unsupported),
@@ -291,10 +290,7 @@ impl NativeConnection {
         let count = usize::from(parameters);
         *parameter_types = match &plan {
             CompiledStatement::Transaction(_) => Vec::new(),
-            CompiledStatement::Select(plan) => {
-                columns.clone_from(&plan.columns);
-                plan.parameter_types(count)
-            }
+            CompiledStatement::Select(plan) => plan.parameter_types(count),
             CompiledStatement::Write(plan) => plan.parameter_types(count),
         };
         self.next_statement = next;
@@ -307,9 +303,8 @@ impl NativeConnection {
     }
 
     pub fn native_execute_prepared(
-        &mut self, id: u32, parameters: Vec<row_data::Value>, budget: usize,
-        sink: &mut impl TextResultSink,
-        encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
+        &mut self, id: u32, parameters: Vec<row_data::Value>,
+        sink: &mut impl QueryResultSink,
     ) -> StatementReply {
         let Some(prepared) = self.prepared.get(&id) else {
             return reply(Code::UnknownStatement).into();
@@ -324,7 +319,10 @@ impl NativeConnection {
         let autocommit = self.variables.autocommit;
         match &prepared.plan {
             CompiledStatement::Transaction(command) => self.transaction_command(*command, timeout).into(),
-            CompiledStatement::Select(plan) => run_select(&host, &mut self.transaction, autocommit, plan, &parameters, budget, sink, encoder).into(),
+            CompiledStatement::Select(plan) if sink.describe(&plan.columns) => {
+                run_select(&host, &mut self.transaction, autocommit, plan, &parameters, sink).into()
+            }
+            CompiledStatement::Select(_) => query_error(QueryError::Unsupported).into(),
             CompiledStatement::Write(plan) => self.run_write(PendingWrite {
                 plan: Arc::clone(plan),
                 parameters,
@@ -435,29 +433,21 @@ pub(crate) fn query_catalog_error(error: CatalogError) -> Reply {
 
 fn run_select(
     host: &SessionStatementHost<'_>, transaction: &mut Option<ActiveTransaction>, autocommit: bool,
-    plan: &select::Plan, parameters: &[row_data::Value], budget: usize,
-    sink: &mut impl TextResultSink,
-    encoder: &mut impl row_data::RowEncoder<Output = NativeTextRow, Error = ExecutionError>,
+    plan: &select::Plan, parameters: &[row_data::Value],
+    sink: &mut impl QueryResultSink,
 ) -> Reply {
     let in_transaction = transaction.is_some() || !autocommit;
     let deadline = std::time::Instant::now() + host.timeout;
     let mut started = false;
     let result = sql_engine::run_statement(host, transaction, autocommit, |statement| {
-        select::execute(plan, parameters, statement, budget, encoder, host.closed, |fields, rows| {
-            if !started {
-                started = sink.begin(fields, in_transaction, autocommit, deadline);
-                if !started {
-                    return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
-                }
-            }
-            if !sink.rows(&rows) {
-                return Err(ExecutionError::Engine(QUERY_INTERRUPTED));
-            }
+        let reader = ReadStatement::new(statement, host.closed);
+        plan.execute(parameters, &reader, |batches| {
+            started = sink.consume(batches, in_transaction, autocommit, deadline)?;
             Ok(())
         })
     });
     match result {
-        Ok(()) if !started && !sink.begin(&plan.columns, transaction.is_some(), autocommit, deadline) =>
+        Ok(()) if !started && !sink.begin(transaction.is_some(), autocommit, deadline) =>
             execution_error(ExecutionError::Engine(QUERY_INTERRUPTED)),
         Ok(()) => reply(Code::Ok),
         Err(error) => execution_error(error),

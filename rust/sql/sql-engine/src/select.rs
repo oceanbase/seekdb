@@ -12,17 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{marker::PhantomData, num::NonZeroUsize};
-
 use binding::QueryContext;
 use catalog_metadata::{name_matches, Table};
 use executor::StatementReader;
+pub use executor::QueryBatches;
 use bound_statement::{BoundExpr, BoundQuery, RelationId, Source, ValueRef};
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use planner::{IndexPolicy, TableIndexes};
 use parser::{query::{index_hint_kind, index_hint_names, NamedTable}, IndexHintKind, JoinKind, Node};
 use physical_plan::{KeyAccess, PhysicalNode, PhysicalQuery, TableAccess};
-use row_data::{ColumnDesc, RowEncoder, RowLayout, Value};
+use row_data::{ColumnDesc, Value};
 
 use crate::{catalog::Snapshot, QueryError, QuerySource, TableReference};
 
@@ -69,34 +68,9 @@ pub struct SelectColumn {
     pub original_name: Vec<u8>,
 }
 
-pub struct SelectPlan<T, I, C = SelectColumn> {
+pub struct SelectPlan<T, I> {
     pub root: PhysicalQuery<T, I>,
-    pub columns: Vec<C>,
-}
-
-impl<T, I> SelectPlan<T, I> {
-    /// Execute with typed values, leaving result formatting to the caller.
-    pub fn execute<R>(
-        self, reader: &mut R, max_rows: NonZeroUsize,
-        emit: impl FnMut(&[SelectColumn], Vec<Vec<Value>>) -> Result<(), R::Error>,
-    ) -> Result<Vec<SelectColumn>, R::Error>
-    where
-        R: StatementReader<Table = T, Index = I>,
-    {
-        self.execute_encoded(reader, &mut TypedRows(PhantomData), max_rows, emit)
-    }
-
-    /// Run a compiled read with typed parameters and consume typed output batches.
-    pub fn execute_bound<R>(
-        &self, parameters: &[Value], reader: &mut R, max_rows: NonZeroUsize,
-        emit: impl FnMut(&[SelectColumn], Vec<Vec<Value>>) -> Result<(), R::Error>,
-    ) -> Result<(), R::Error>
-    where
-        R: StatementReader<Table = T, Index = I>,
-    {
-        self.execute_with_parameters(parameters, reader, &mut TypedRows(PhantomData), max_rows, emit)
-    }
-
+    pub columns: Vec<SelectColumn>,
 }
 
 pub struct SelectExplanation<'a, T> {
@@ -105,7 +79,7 @@ pub struct SelectExplanation<'a, T> {
     pub key: Option<&'a [u8]>,
 }
 
-impl<T, I, C> SelectPlan<T, I, C> {
+impl<T, I> SelectPlan<T, I> {
     pub fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
         (0..count).map(|slot| self.root.parameter_types.get(&slot).copied()).collect()
     }
@@ -131,47 +105,14 @@ impl<T, I, C> SelectPlan<T, I, C> {
     }
 
 
-    pub fn map_columns<M, E>(
-        self, map: impl FnMut(C) -> Result<M, E>,
-    ) -> Result<SelectPlan<T, I, M>, E> {
-        Ok(SelectPlan { root: self.root, columns: self.columns.into_iter().map(map).collect::<Result<_, _>>()? })
-    }
-
-    /// Project results with a consumer-supplied encoder while source rows are borrowed.
-    pub fn execute_encoded<R, E>(
-        self, reader: &mut R, encoder: &mut E, max_rows: NonZeroUsize,
-        mut emit: impl FnMut(&[C], Vec<E::Output>) -> Result<(), R::Error>,
-    ) -> Result<Vec<C>, R::Error>
-    where
-        R: StatementReader<Table = T, Index = I>,
-        E: RowEncoder<Error = R::Error>,
-    {
-        self.execute_with_parameters(&[], reader, encoder, max_rows, &mut emit)?;
-        Ok(self.columns)
-    }
-
-    pub fn execute_with_parameters<R, E>(
-        &self, parameters: &[Value], reader: &mut R, encoder: &mut E, max_rows: NonZeroUsize,
-        mut emit: impl FnMut(&[C], Vec<E::Output>) -> Result<(), R::Error>,
+    pub fn execute<R>(
+        &self, parameters: &[Value], reader: &R,
+        consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
     ) -> Result<(), R::Error>
     where
         R: StatementReader<Table = T, Index = I>,
-        E: RowEncoder<Error = R::Error>,
     {
-        executor::execute(&self.root, parameters, reader, encoder, max_rows, |rows| emit(&self.columns, rows))
-    }
-}
-
-struct TypedRows<E>(PhantomData<fn() -> E>);
-
-impl<E> RowEncoder for TypedRows<E> {
-    type Output = Vec<Value>;
-    type Error = E;
-
-    fn encode(
-        &mut self, _: &RowLayout, values: impl Iterator<Item = Result<Value, E>>,
-    ) -> Result<Self::Output, E> {
-        values.collect()
+        executor::execute(&self.root, parameters, reader, consume)
     }
 }
 

@@ -179,12 +179,14 @@ fn internal_select_delivers_typed_rows_with_the_bound_column_name() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan SELECT"));
     let mut values = Vec::new();
-    let columns = plan.execute(&mut PointReader, NonZeroUsize::new(1).unwrap(), |columns, batch| {
-        assert_eq!(columns[0].name, b"n");
-        values.extend(batch);
+    plan.execute(&[], &PointReader, |mut batches| {
+        assert_eq!(plan.columns[0].name, b"n");
+        while let Some(batch) = batches.next_batch(NonZeroUsize::new(1).unwrap())? {
+            values.extend(batch);
+        }
         Ok(())
     }).unwrap();
-    assert_eq!(columns[0].name, b"n");
+    assert_eq!(plan.columns[0].name, b"n");
     assert_eq!(values, [vec![Value::Signed(8)]]);
 }
 
@@ -199,8 +201,10 @@ fn native_signed_arithmetic_preserves_smallint_boundary() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("failed to plan signed arithmetic"));
     let mut values = Vec::new();
-    plan.execute(&mut PointReader, NonZeroUsize::new(1).unwrap(), |_, batch| {
-        values.extend(batch);
+    plan.execute(&[], &PointReader, |mut batches| {
+        while let Some(batch) = batches.next_batch(NonZeroUsize::new(1).unwrap())? {
+            values.extend(batch);
+        }
         Ok(())
     }).unwrap();
     assert_eq!(values, [vec![Value::Signed(-32768), Value::Signed(-32768), Value::Signed(9)]]);
@@ -220,8 +224,10 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     };
     let run = |plan: &crate::SelectPlan<(), ()>, bounds: [Value; 2]| {
         let mut values = Vec::new();
-        plan.execute_bound(&bounds, &mut PointReader, NonZeroUsize::MIN, |_, batch| {
-            values.extend(batch);
+        plan.execute(&bounds, &PointReader, |mut batches| {
+            while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+                values.extend(batch);
+            }
             Ok(())
         }).unwrap();
         values
@@ -271,8 +277,10 @@ fn native_abs_and_round_execute_exact_values() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable numeric projection"));
     let mut values = Vec::new();
-    plan.execute(&mut PointReader, NonZeroUsize::MIN, |_, batch| {
-        values.extend(batch);
+    plan.execute(&[], &PointReader, |mut batches| {
+        while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+            values.extend(batch);
+        }
         Ok(())
     }).unwrap();
     let [result] = values.as_slice() else { panic!("expected one row") };
@@ -297,8 +305,10 @@ fn native_string_functions_use_bound_character_or_binary_output() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable string projection"));
     let mut values = Vec::new();
-    plan.execute(&mut PointReader, NonZeroUsize::MIN, |_, batch| {
-        values.extend(batch);
+    plan.execute(&[], &PointReader, |mut batches| {
+        while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+            values.extend(batch);
+        }
         Ok(())
     }).unwrap();
     let [result] = values.as_slice() else { panic!("expected one row") };
@@ -330,10 +340,12 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
         .unwrap_or_else(|_| panic!("expected an executable length projection"));
     let bigint = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
     let mut values = Vec::new();
-    plan.execute(&mut PointReader, NonZeroUsize::MIN, |columns, batch| {
-        assert_eq!(columns[8].descriptor, ColumnDesc { ty: bigint, nullable: true });
-        assert_eq!(columns[9].descriptor, ColumnDesc { ty: SqlType::Null, nullable: true });
-        values.extend(batch);
+    plan.execute(&[], &PointReader, |mut batches| {
+        assert_eq!(plan.columns[8].descriptor, ColumnDesc { ty: bigint, nullable: true });
+        assert_eq!(plan.columns[9].descriptor, ColumnDesc { ty: SqlType::Null, nullable: true });
+        while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+            values.extend(batch);
+        }
         Ok(())
     }).unwrap();
     assert_eq!(values, [vec![
@@ -361,9 +373,11 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
     let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
     let expected = [false, false, false, true].map(|nullable| ColumnDesc { ty, nullable });
     let mut values = Vec::new();
-    plan.execute(&mut PointReader, NonZeroUsize::MIN, |columns, batch| {
-        assert!(columns.iter().map(|column| column.descriptor).eq(expected));
-        values.extend(batch);
+    plan.execute(&[], &PointReader, |mut batches| {
+        assert!((0..batches.layout().len()).map(|slot| *batches.layout().column(slot).unwrap()).eq(expected));
+        while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+            values.extend(batch);
+        }
         Ok(())
     }).unwrap();
     assert_eq!(values, [vec![Value::Signed(1), Value::Signed(0), Value::Signed(0), Value::Null]]);

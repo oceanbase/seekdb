@@ -18,7 +18,7 @@ pub use retrieval::{CandidateLookup, FulltextSource};
 mod access;
 mod execute;
 mod operators;
-pub use execute::{execute, Cursor, PartitionReader, StatementReader};
+pub use execute::{execute, Cursor, PartitionReader, QueryBatches, StatementReader};
 
 mod gather;
 use gather::with_partitions;

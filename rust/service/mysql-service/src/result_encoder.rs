@@ -14,7 +14,7 @@
 
 //! MySQL text formatting for rows produced by SELECT.
 
-use row_data::{RowEncoder, Value};
+use row_data::Value;
 use sql_session::native_client::{NativeColumnType, NativePointColumn, NativeTextCell, NativeTextColumn, NativeTextRow, SelectColumn};
 use sql_types::{IntegerType, SqlType};
 use sql_session::native_transaction::ExecutionError;
@@ -24,18 +24,13 @@ pub(crate) struct ResultEncoder {
     pub(crate) binary: bool,
 }
 
-impl RowEncoder for ResultEncoder {
-    type Output = NativeTextRow;
-    type Error = ExecutionError;
-
-    fn encode(&mut self, layout: &row_data::RowLayout, values: impl Iterator<Item = Result<Value, ExecutionError>>)
-        -> Result<NativeTextRow, ExecutionError>
-    {
-        let overhead = std::mem::size_of::<NativeTextRow>() + std::mem::size_of::<NativeTextCell>() * layout.len();
+impl ResultEncoder {
+    pub(crate) fn encode(&self, columns: usize, values: Vec<Value>) -> Result<NativeTextRow, ExecutionError> {
+        let overhead = std::mem::size_of::<NativeTextRow>() + std::mem::size_of::<NativeTextCell>() * columns;
         let mut remaining = self.budget.checked_sub(overhead).ok_or(ExecutionError::ResultTooLarge)?;
-        let mut cells = Vec::with_capacity(layout.len());
+        let mut cells = Vec::with_capacity(columns);
         for value in values {
-            let cell = match value? {
+            let cell = match value {
                 Value::Null => NativeTextCell { is_null: true, bytes: Vec::new() },
                 Value::Signed(value) if self.binary => NativeTextCell { is_null: false, bytes: value.to_le_bytes().to_vec() },
                 Value::Unsigned(value) if self.binary => NativeTextCell { is_null: false, bytes: value.to_le_bytes().to_vec() },
@@ -111,7 +106,7 @@ pub(crate) fn wire_type(ty: SqlType) -> Option<WireType> {
     Some(result)
 }
 
-pub(crate) fn wire_column(column: SelectColumn) -> Option<NativeTextColumn> {
+pub(crate) fn wire_column(column: &SelectColumn) -> Option<NativeTextColumn> {
     let wire = wire_type(column.descriptor.ty)?;
     Some(NativeTextColumn {
         kind: wire.kind,
@@ -119,8 +114,8 @@ pub(crate) fn wire_column(column: SelectColumn) -> Option<NativeTextColumn> {
         collation: wire.collation,
         decimals: wire.decimals,
         field: NativePointColumn {
-            database: column.database, table: column.table, original_table: column.original_table,
-            name: column.name, original_name: column.original_name, size: wire.size, nullable: column.descriptor.nullable,
+            database: column.database.clone(), table: column.table.clone(), original_table: column.original_table.clone(),
+            name: column.name.clone(), original_name: column.original_name.clone(), size: wire.size, nullable: column.descriptor.nullable,
         },
     })
 }

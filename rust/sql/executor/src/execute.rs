@@ -22,7 +22,7 @@ use physical_plan::{
     AnnSearch, FulltextSearch, IndexNestedLoopJoin, PhysicalNode, PhysicalQuery, Projection, RowSelection,
     TableAccess,
 };
-use row_data::{OwnedRow, Row, RowEncoder, RowLayout, Truth, Value, ValueRef};
+use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
 
 use crate::retrieval::{AnnScan, CandidateLookup, FulltextScan, FulltextSource};
 use crate::operators::{Aggregate, Distinct, Sort};
@@ -210,27 +210,33 @@ fn index_rows<'a, R: StatementReader>(
     }))
 }
 
-/// Open the selected access path and pull the physical root to completion.
-pub fn execute<R, E>(
+/// Pullable rows and their output layout. The stream borrows the execution
+/// state, including its cursors, for the duration of the consumer callback.
+pub struct QueryBatches<'a, E> {
+    layout: &'a RowLayout,
+    root: &'a mut Rows<'a, E>,
+}
+
+impl<E> QueryBatches<'_, E> {
+    pub fn layout(&self) -> &RowLayout {
+        self.layout
+    }
+
+    pub fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Vec<Value>>>, E> {
+        self.root.next_batch(max_rows)
+    }
+}
+
+/// Instantiate a read on a live statement. Returning from the callback,
+/// including on error or before EOF, releases its cursors and joins workers.
+pub fn execute<R: StatementReader>(
     plan: &PhysicalQuery<R::Table, R::Index>,
     parameters: &[Value],
     reader: &R,
-    encoder: &mut E,
-    max_rows: NonZeroUsize,
-    mut emit: impl FnMut(Vec<E::Output>) -> Result<(), R::Error>,
-) -> Result<(), R::Error>
-where
-    R: StatementReader,
-    E: RowEncoder<Error = R::Error>,
-{
-    instantiate(&plan.root, parameters, reader, &mut |source| {
-        while let Some(batch) = source.next_batch(max_rows)? {
-            let batch = batch.into_iter().map(|row| {
-                encoder.encode(&plan.output, row.into_iter().map(Ok))
-            }).collect::<Result<_, _>>()?;
-            emit(batch)?;
-        }
-        Ok(())
+    mut consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
+) -> Result<(), R::Error> {
+    instantiate(&plan.root, parameters, reader, &mut |root| {
+        consume(QueryBatches { layout: &plan.output, root: &mut &mut *root })
     })
 }
 
