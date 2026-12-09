@@ -35,6 +35,7 @@ enum Key {
     AbsoluteInteger(usize, IntegerType),
     AbsoluteDecimal(usize, DecimalType),
     ToUtf8Text(usize, TextType),
+    ConvertUtf8(usize, TextType),
     ToBinary(usize),
     ByteLength(usize),
     CharacterLength(usize),
@@ -57,6 +58,8 @@ impl Key {
             Absolute { input, result: SqlType::Integer(ty) } => Self::AbsoluteInteger(identity(input), *ty),
             Absolute { input, result: SqlType::Decimal(ty) } => Self::AbsoluteDecimal(identity(input), *ty),
             ToUtf8Text { input, target } => Self::ToUtf8Text(identity(input), *target),
+            // C++ shares the conversion and its warning across equal consumers of one row.
+            ConvertUtf8 { input, target } => Self::ConvertUtf8(identity(input), *target),
             ToBinary(input) => Self::ToBinary(identity(input)),
             ByteLength(input) => Self::ByteLength(identity(input)),
             CharacterLength(input) => Self::CharacterLength(identity(input)),

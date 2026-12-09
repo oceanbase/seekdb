@@ -611,8 +611,10 @@ fn datetime_cast_and_timestamp_literal_keep_typed_calendar_values() {
 }
 
 #[test]
-fn explicit_charset_conversion_reports_each_invalid_value() {
-    let sql = b"SELECT CONVERT(X'C3A9' USING utf8mb4), CONVERT(X'41F090' USING utf8mb4), CONVERT(X'FF' USING utf8mb4), NULL DIV 0";
+fn explicit_charset_conversion_reports_each_reached_distinct_conversion() {
+    let sql = b"SELECT CONVERT(X'C3A9' USING utf8mb4), CONVERT(X'41F090' USING utf8mb4), \
+        CONVERT(X'FF' USING utf8mb4), LENGTH(CONVERT(X'FF' USING utf8mb4)), \
+        CASE WHEN 1=0 THEN CONVERT(X'FE' USING utf8mb4) END, NULL DIV 0";
     let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
     let Statement::Select { query, .. } = parsed.classify::<StorageError>()
@@ -627,8 +629,8 @@ fn explicit_charset_conversion_reports_each_invalid_value() {
     let eval = scalar::EvalContext { warning: Some(&warn), ..scalar::EvalContext::default() };
     plan.execute(&[], &PointReader::default(), ReadControl::default(), eval, |mut batches| {
         let rows = batches.next_batch(NonZeroUsize::MIN)?.unwrap();
-        let [Value::Text(valid, _), Value::Null, Value::Null, Value::Null] = rows[0].as_slice() else {
-            panic!("expected one converted string and three NULLs");
+        let [Value::Text(valid, _), Value::Null, Value::Null, Value::Null, Value::Null, Value::Null] = rows[0].as_slice() else {
+            panic!("expected one converted string and five NULLs");
         };
         assert_eq!(valid.as_ref(), "é".as_bytes());
         Ok(())
