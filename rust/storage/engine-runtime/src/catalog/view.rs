@@ -183,12 +183,13 @@ impl Instance {
         let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
         let mut records = std::collections::BTreeMap::new();
         for &view in names {
-            match self.view_record(&snapshot, view)? {
-                Some(row) => {
+            match self.view_record(&snapshot, view) {
+                Ok(Some(row)) => {
                     records.insert(view_key(view)?, row);
                 }
-                None if if_exists => (),
-                None => return Err(Error::TableNotFound),
+                Ok(None) | Err(Error::DatabaseNotFound) if if_exists => (),
+                Ok(None) => return Err(Error::TableNotFound),
+                Err(error) => return Err(error),
             }
         }
         if records.is_empty() {

@@ -134,10 +134,8 @@ impl Table {
             .map_or(b"", |index| index.name.as_slice())
     }
 
-    pub(crate) fn visible_names(&self) -> impl Iterator<Item = &[u8]> {
-        self.columns.iter().filter_map(|column| {
-            (column.visibility == catalog_metadata::ColumnVisibility::Visible).then_some(column.name.as_slice())
-        })
+    pub(crate) fn visible_columns(&self) -> impl Iterator<Item = &Column> {
+        self.columns.iter().filter(|column| column.visibility == ColumnVisibility::Visible)
     }
 
     pub(crate) fn partition_count(&self) -> usize {
@@ -322,13 +320,25 @@ impl Table {
         }
     }
 
-    fn metadata(&self) -> catalog_metadata::Table {
-        catalog_metadata::Table {
+    fn metadata(&self, view_columns: Option<&[Vec<u8>]>) -> Result<catalog_metadata::Table, QueryError> {
+        // The binder sees the view's projection. Scan slots and write defaults use the base layout.
+        let columns = match view_columns {
+            Some(names) => names.iter().map(|name| {
+                let mut column = self.visible_columns()
+                    .find(|column| catalog_metadata::name_matches(false, &column.name, name))
+                    .cloned()
+                    .ok_or(QueryError::InvalidView)?;
+                column.name.clone_from(name);
+                Ok(column)
+            }).collect::<Result<_, QueryError>>()?,
+            None => self.columns.clone(),
+        };
+        Ok(catalog_metadata::Table {
             id: self.tablet.0,
             version: self.revision,
             has_triggers: false,
-            columns: self.columns.clone(),
-        }
+            columns,
+        })
     }
 
     fn partition_of(&self, row: &[Value]) -> Result<usize, QueryError> {
@@ -490,11 +500,11 @@ impl Access<'_> {
         Ok(table)
     }
 
-    fn relation(&self, reference: TableReference<'_>) -> Result<Table, QueryError> {
+    fn relation(&self, reference: TableReference<'_>) -> Result<(Table, catalog_metadata::Table), QueryError> {
         let name = table_name(self.database, reference)?;
         let stored = self.instance.find_table(&self.snapshot, name).map_err(QueryError::storage)?;
-        let mut table = match stored {
-            Some(table) => Table::from_catalog(table)?,
+        let (stored, view) = match stored {
+            Some(table) => (table, None),
             None => {
                 let view = self.instance.find_view(&self.snapshot, name).map_err(QueryError::storage)?
                     .ok_or(QueryError::UnknownTable)?;
@@ -505,22 +515,20 @@ impl Access<'_> {
                     }
                     Err(error) => return Err(QueryError::storage(error)),
                 };
-                let table = Table::from_catalog(stored)?;
-                if !table.visible_names().eq(view.columns.iter().map(Vec::as_slice)) {
-                    return Err(QueryError::InvalidView);
-                }
-                table
+                (stored, Some(view))
             }
         };
+        let mut table = Table::from_catalog(stored)?;
         table.name = reference.name.to_vec();
-        Ok(table)
+        let metadata = table.metadata(view.as_ref().map(|view| view.columns.as_slice()))?;
+        Ok((table, metadata))
     }
 
     pub(crate) fn write_table(
         &self,
         source: TableReference<'_>,
     ) -> Result<WriteTable<Table>, QueryError> {
-        let table = self.relation(source)?;
+        let (table, catalog) = self.relation(source)?;
         let columns = table
             .columns
             .iter()
@@ -536,7 +544,7 @@ impl Access<'_> {
         let fulltext = table.fulltext_indexes();
         Ok(WriteTable {
             primary_key: table.primary.integer_slot().map(|slot| table.columns[slot].id),
-            catalog: table.metadata(),
+            catalog,
             handle: table,
             name: source.name.to_vec(),
             database: source.database.unwrap_or(self.database).to_vec(),
@@ -556,13 +564,13 @@ impl ReadCatalog for Access<'_> {
         &mut self,
         source: TableReference<'_>,
     ) -> Result<ReadTable<Table>, sql_engine::StatementError<QueryError>> {
-        let table = self
+        let (table, columns) = self
             .relation(source)
             .map_err(sql_engine::StatementError::Catalog)?;
         Ok(ReadTable {
             database: source.database.unwrap_or(self.database).to_vec(),
             name: source.name.to_vec(),
-            columns: table.metadata(),
+            columns,
             slots: table.columns.iter().map(|c| c.id).collect(),
             primary_key: table.primary.integer_slot().map(|slot| table.columns[slot].id),
             ann_indexes: Vec::new(),

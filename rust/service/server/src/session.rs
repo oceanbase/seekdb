@@ -602,7 +602,7 @@ impl Session {
                 let stored = self.instance.find_table(&snapshot, source).map_err(QueryError::storage)?
                     .ok_or(QueryError::UnknownTable)?;
                 let table = Table::from_catalog(stored.clone())?;
-                let columns = table.visible_names().map(<[u8]>::to_vec).collect::<Vec<_>>();
+                let columns = table.visible_columns().map(|column| column.name.clone()).collect::<Vec<_>>();
                 self.instance.create_updatable_view(name, source, &stored, &columns, replace)
                     .map_err(QueryError::storage)
             }
