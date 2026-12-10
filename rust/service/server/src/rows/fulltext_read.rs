@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::ops::Bound::{Excluded, Included};
+use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
 use engine_runtime::IndexKind;
 use executor::{ExecContext, FulltextReader, FulltextSource, MemoryLimit};
 use fulltext::{
-    bm25::{CorpusStats, DocumentCount},
+    bm25::{AverageLength, CorpusStats, DocumentCount},
     ranker::{DocId, Error as RankError, Posting, Source, Start},
 };
 use physical_plan::FulltextSearch;
@@ -114,6 +114,11 @@ impl FulltextReader for Access<'_> {
 }
 
 impl PostingSource<'_> {
+    fn source_error(&mut self, error: QueryError) -> RankError {
+        self.read_error = Some(error);
+        RankError::Source(-1)
+    }
+
     fn read_postings(
         &mut self,
         term: usize,
@@ -160,13 +165,33 @@ impl PostingSource<'_> {
     }
 }
 
+fn count_documents(
+    tablet: &TabletRead,
+    lower: Bound<&[u8]>,
+    upper: Bound<&[u8]>,
+    control: ExecContext<'_>,
+) -> Result<DocumentCount, QueryError> {
+    let (count, complete) = tablet.count_range_rows_with(lower, upper, usize::MAX, || {
+        control.check().map_err(QueryError::from)
+    })?;
+    if !complete {
+        return Err(QueryError::InvalidRow);
+    }
+    Ok(DocumentCount::Exact(count as u64))
+}
+
 impl Source for PostingSource<'_> {
     fn corpus_stats(&mut self) -> Result<CorpusStats, RankError> {
-        Err(RankError::Invalid)
+        let document_count = count_documents(&self.base, Unbounded, Unbounded, self.control)
+            .map_err(|error| self.source_error(error))?;
+        // Use the BM25 default length for native posting tablets.
+        Ok(CorpusStats { document_count, average_length: AverageLength::Default })
     }
 
-    fn document_frequency(&mut self, _: usize) -> Result<DocumentCount, RankError> {
-        Err(RankError::Invalid)
+    fn document_frequency(&mut self, term: usize) -> Result<DocumentCount, RankError> {
+        let stream = self.streams.get(term).ok_or(RankError::Invalid)?;
+        count_documents(&self.index, Included(&stream.prefix), Included(&stream.upper), self.control)
+            .map_err(|error| self.source_error(error))
     }
 
     fn postings(
@@ -175,10 +200,7 @@ impl Source for PostingSource<'_> {
         start: Start,
         out: &mut [Posting],
     ) -> Result<(usize, bool), RankError> {
-        self.read_postings(term, start, out).map_err(|error| {
-            self.read_error = Some(error);
-            RankError::Source(-1)
-        })
+        self.read_postings(term, start, out).map_err(|error| self.source_error(error))
     }
 }
 

@@ -52,8 +52,8 @@ pub(crate) fn fulltext_search<I>(
     Ok(AccessStrategy::Fulltext { index, search })
 }
 
-pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(ColumnRef, &BoundExpr)> {
-    let [BoundPredicate::Truth(BoundExpr::MatchAgainst {
+pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(ColumnRef, &BoundExpr, &BoundExpr)> {
+    let [BoundPredicate::Truth(expression @ BoundExpr::MatchAgainst {
         mode: FulltextMode::Natural,
         columns,
         search,
@@ -65,8 +65,8 @@ pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(ColumnRef, &
         return None;
     };
     match search.as_ref() {
-        BoundExpr::Literal(literal) if literal.form == LiteralForm::Text => Some((*column, search)),
-        BoundExpr::Null | BoundExpr::Parameter(_) => Some((*column, search)),
+        BoundExpr::Literal(literal) if literal.form == LiteralForm::Text => Some((*column, search, expression)),
+        BoundExpr::Null | BoundExpr::Parameter(_) => Some((*column, search, expression)),
         _ => None,
     }
 }

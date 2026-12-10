@@ -386,6 +386,19 @@ impl TabletRead {
         upper: Bound<&[u8]>,
         row_budget: usize,
     ) -> Result<(usize, bool), Error> {
+        self.count_range_rows_with(lower, upper, row_budget, || Ok(()))
+    }
+
+    /// Count visible keys without decoding row values, checking for interruption
+    /// between candidates.
+    pub fn count_range_rows_with<E: From<Error>>(
+        &self,
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+        row_budget: usize,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<(usize, bool), E> {
+        check()?;
         let mut scan = self.scan(ScanRange {
             lower,
             upper,
@@ -394,6 +407,7 @@ impl TabletRead {
         })?;
         let mut rows = 0;
         while let Some(candidate) = scan.next_change()? {
+            check()?;
             let present = match candidate.change.as_ref() {
                 Some(change) => self.resolve_presence(&candidate.key, change)?,
                 None => candidate.disk.is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))),

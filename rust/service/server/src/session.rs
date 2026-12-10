@@ -75,6 +75,12 @@ impl From<executor::MemoryLimit> for QueryError {
     }
 }
 
+impl From<tablet_storage::Error> for QueryError {
+    fn from(error: tablet_storage::Error) -> Self {
+        Self::tablet(error)
+    }
+}
+
 pub(crate) enum Reply {
     Command(&'static str, Option<u64>),
     Rows,

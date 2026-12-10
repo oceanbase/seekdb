@@ -44,6 +44,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub group_keys: Vec<BoundOrder>,
     pub order: Vec<BoundOrder>,
     pub distinct: bool,
+    pub fulltext: Option<Box<BoundExpr>>,
 }
 
 pub(super) fn scan_access<I>(
@@ -60,6 +61,7 @@ pub(super) fn scan_access<I>(
             index_version: index.version,
             index_name: index.name,
             search: lowering.expression(&search)?,
+            score: false,
         }),
         AccessStrategy::Ann { index, order, output } => ScanAccess::Ann(AnnSearch {
             index_id: index.id,
@@ -93,11 +95,12 @@ pub(super) fn generate_scalar_subquery<'sql, T, I>(
 }
 
 pub(super) fn project_query<'sql, T, I>(
-    query: ProjectionSpec<'sql>,
+    mut query: ProjectionSpec<'sql>,
     mut lowering: Lowering<'_>,
-    input: PhysicalNode<T, I>,
+    mut input: PhysicalNode<T, I>,
     count: u64,
 ) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
+    lowering.fulltext = query.fulltext.take();
     let filter: Vec<_> = query.filter.iter()
         .map(|p| lowering.predicate(p))
         .collect::<Result<_, _>>()?;
@@ -183,7 +186,29 @@ pub(super) fn project_query<'sql, T, I>(
     }
     let mut has_hidden_columns = false;
     let ordered_ann = matches!(&input, PhysicalNode::Scan { access: ScanAccess::Ann(_), .. });
-    if !ordered_ann && (!query.order.is_empty() || query.distinct) {
+    let order_by_relevance = lowering.fulltext.is_some()
+        && query.order.is_empty()
+        && group_keys.is_empty()
+        && aggregates.is_empty()
+        && window.is_none();
+    if order_by_relevance {
+        let score = query.projection.iter().position(|column| {
+            lowering.fulltext.as_deref() == Some(&column.expression)
+        });
+        let slot = if let Some(score) = score {
+            score
+        } else {
+            let slot = slots.len();
+            slots.push(scalar::PhysicalExpr::try_new(lowering.fulltext_input())?);
+            columns.push(ColumnDesc {
+                ty: SqlType::Floating(sql_types::FloatingType::DOUBLE),
+                nullable: false,
+            });
+            has_hidden_columns = true;
+            slot
+        };
+        ordering = Some(vec![SortKey { slot: scalar::InputSlot(slot), descending: true, nulls_first: false }]);
+    } else if !ordered_ann && (!query.order.is_empty() || query.distinct) {
         let mut keys = Vec::new();
         for order in &query.order {
             let projected = match &order.expression {
@@ -243,6 +268,9 @@ pub(super) fn project_query<'sql, T, I>(
     } else {
         None
     };
+    if let PhysicalNode::Scan { access: ScanAccess::Fulltext(search), .. } = &mut input {
+        search.score = lowering.reads_fulltext_score;
+    }
     let mut root = input;
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };

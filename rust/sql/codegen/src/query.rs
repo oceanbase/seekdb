@@ -285,7 +285,7 @@ fn scan<C: PlanCatalog>(
             std::mem::take(&mut input.ann_indexes),
         )?);
     }
-    if let Some((column, search)) = matched {
+    if let Some((column, search, expression)) = matched {
         if !input.fulltext {
             return Err(Unsupported.into());
         }
@@ -295,6 +295,7 @@ fn scan<C: PlanCatalog>(
             relation,
             catalog.fulltext(&input.handle)?,
         )?;
+        spec.fulltext = Some(Box::new(expression.clone()));
         spec.filter.clear();
         return Ok(access);
     }

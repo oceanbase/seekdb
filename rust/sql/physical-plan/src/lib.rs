@@ -45,6 +45,7 @@ pub struct FulltextSearch {
     pub index_version: i64,
     pub index_name: Vec<u8>,
     pub search: Arc<PhysicalExpr>,
+    pub score: bool,
 }
 
 pub enum ScanAccess<I> {
