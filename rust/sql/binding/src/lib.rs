@@ -1192,8 +1192,7 @@ fn source_names<'sql>(
         .map_or(context.default_database, Node::as_text);
     let name = source.name.as_text();
     let alias = source.alias.map(Node::as_text);
-    if (!database.is_empty() && !supported_identifier(database))
-        || !supported_identifier(name)
+    if !supports_table_reference(database, name)
         || alias.is_some_and(|name| !supported_identifier(name))
     {
         return None;
@@ -1235,6 +1234,11 @@ fn column_path(node: &Node, hidden_rowid_visible: bool, valid_name: fn(&[u8]) ->
         && valid_name(column)
         && !column.eq_ignore_ascii_case(b"ora_rowscn")
         && (hidden_rowid_visible || !column.eq_ignore_ascii_case(b"__pk_increment"))).then_some(path)
+}
+
+/// Check the name components accepted when binding a table reference.
+pub fn supports_table_reference(database: &[u8], table: &[u8]) -> bool {
+    (database.is_empty() || supported_identifier(database)) && supported_identifier(table)
 }
 
 fn supported_identifier(name: &[u8]) -> bool {

@@ -636,6 +636,16 @@ impl Session {
                     .map_err(QueryError::storage)
             }
             DdlStatement::RenameTables { tables, .. } => {
+                if tables.iter().any(|(_, destination)| {
+                    let database = destination.database.unwrap_or(self.database.as_bytes());
+                    !sql_engine::supports_table_reference(database, destination.name)
+                        || settings_view::matches(sql_engine::TableReference {
+                            database: Some(database),
+                            name: destination.name,
+                        })
+                }) {
+                    return Err(QueryError::Unsupported);
+                }
                 self.begin_ddl()?;
                 let database = self.database.as_bytes();
                 let pairs = tables.into_iter().map(|(source, destination)| {
