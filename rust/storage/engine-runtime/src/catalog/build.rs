@@ -34,9 +34,16 @@ pub(super) const KEY_TAG: u8 = 2;
 const FORMAT: &[u8; 4] = b"IDX1";
 
 #[derive(Debug, Eq, PartialEq)]
-enum Baseline {
-    Scan { after: Option<Vec<u8>> },
+enum Phase {
+    Baseline {
+        after: Option<Vec<u8>>,
+    },
     Ready,
+    Reconcile {
+        sealed: TabletId,
+        through: SnapshotId,
+        after: Option<Vec<u8>>,
+    },
 }
 
 struct Build {
@@ -45,13 +52,34 @@ struct Build {
     target: Index,
     capture: TabletId,
     snapshot: SnapshotId,
-    baseline: Baseline,
+    phase: Phase,
 }
 
 fn build_key(base: TabletId) -> [u8; 9] {
     let mut key = [KEY_TAG; 9];
     key[1..].copy_from_slice(&base.0.to_le_bytes());
     key
+}
+
+fn encode_cursor(value: &mut Vec<u8>, after: &Option<Vec<u8>>) {
+    value.push(u8::from(after.is_some()));
+    if let Some(after) = after {
+        encode_bytes(value, after);
+    }
+}
+
+fn decode_cursor(value: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    match value {
+        [0] => Ok(None),
+        [1, rest @ ..] => {
+            let (after, tail) = decode_bytes(rest)?;
+            if !tail.is_empty() {
+                return Err(Error::InvalidCatalog);
+            }
+            Ok(Some(after.to_vec()))
+        }
+        _ => Err(Error::InvalidCatalog),
+    }
 }
 
 impl Build {
@@ -62,13 +90,22 @@ impl Build {
         value.extend_from_slice(&self.capture.0.to_le_bytes());
         encode_bytes(&mut value, &self.table_key);
         self.target.encode_into(&mut value);
-        match &self.baseline {
-            Baseline::Scan { after: None } => value.push(0),
-            Baseline::Scan { after: Some(after) } => {
-                value.push(1);
-                encode_bytes(&mut value, after);
+        match &self.phase {
+            Phase::Baseline { after } => {
+                value.push(0);
+                encode_cursor(&mut value, after);
             }
-            Baseline::Ready => value.push(2),
+            Phase::Ready => value.push(1),
+            Phase::Reconcile {
+                sealed,
+                through,
+                after,
+            } => {
+                value.push(2);
+                value.extend_from_slice(&sealed.0.to_le_bytes());
+                value.extend_from_slice(&through.0.get().to_le_bytes());
+                encode_cursor(&mut value, after);
+            }
         }
         value
     }
@@ -81,18 +118,30 @@ impl Build {
         let capture = decode_tablet(capture)?;
         let (table_key, rest) = decode_bytes(rest)?;
         let (target, rest) = Index::decode_from(rest, false)?;
-        let baseline = match rest {
-            [0] => Baseline::Scan { after: None },
-            [1, bytes @ ..] => {
-                let (after, tail) = decode_bytes(bytes)?;
-                if !tail.is_empty() {
+        let phase = match rest {
+            [0, cursor @ ..] => Phase::Baseline {
+                after: decode_cursor(cursor)?,
+            },
+            [1] => Phase::Ready,
+            [2, rest @ ..] => {
+                let (sealed, rest) = rest.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
+                let (through, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+                let sealed = decode_tablet(sealed)?;
+                if [base, target.tablet, capture].contains(&sealed) {
                     return Err(Error::InvalidCatalog);
                 }
-                Baseline::Scan {
-                    after: Some(after.to_vec()),
+                let through =
+                    NonZeroU64::new(u64::from_le_bytes(*through)).ok_or(Error::InvalidCatalog)?;
+                let after = decode_cursor(rest)?;
+                if let Some(key) = &after {
+                    marker_primary(key)?;
+                }
+                Phase::Reconcile {
+                    sealed,
+                    through: SnapshotId(through),
+                    after,
                 }
             }
-            [2] => Baseline::Ready,
             _ => return Err(Error::InvalidCatalog),
         };
         if !table_key.starts_with(&[1])
@@ -113,9 +162,20 @@ impl Build {
             target,
             capture,
             snapshot: SnapshotId(snapshot),
-            baseline,
+            phase,
         })
     }
+}
+
+fn marker_primary(marker: &[u8]) -> Result<&[u8], Error> {
+    let (length, rest) = marker.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+    let (primary, suffix) = rest
+        .split_at_checked(u32::from_be_bytes(*length) as usize)
+        .ok_or(Error::InvalidCatalog)?;
+    if suffix.len() != 8 {
+        return Err(Error::InvalidCatalog);
+    }
+    Ok(primary)
 }
 
 pub(super) fn validate_root(
@@ -145,6 +205,16 @@ pub(super) fn validate_root(
     }
     tablets.pin(build.target.tablet).map_err(Error::Tablet)?;
     tablets.pin(build.capture).map_err(Error::Tablet)?;
+    if let Phase::Reconcile {
+        sealed, through, ..
+    } = build.phase
+    {
+        tablets.pin(sealed).map_err(Error::Tablet)?;
+        engine
+            .open_held_snapshot(through)
+            .map_err(Error::Transaction)?
+            .ok_or(Error::InvalidCatalog)?;
+    }
     engine
         .open_held_snapshot(build.snapshot)
         .map_err(Error::Transaction)?
@@ -244,7 +314,7 @@ impl Instance {
                 target,
                 capture: roots[1],
                 snapshot: SnapshotId(source_id),
-                baseline: Baseline::Scan { after: None },
+                phase: Phase::Baseline { after: None },
             };
             self.engine
                 .stage_hold_snapshot(&tx, build.snapshot)
@@ -307,7 +377,40 @@ impl Instance {
             .map_err(Error::Transaction)
     }
 
-    /// Commit one page and its exclusive primary-key cursor as one transaction.
+    /// Exclude writers just long enough to seal a fixed set of changes.
+    fn seal_index_changes(&self, base: TabletId, target: TabletId) -> Result<(), Error> {
+        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
+        let (mut build, record) = self
+            .pending_index_build(base)?
+            .ok_or(Error::IndexNotFound)?;
+        if build.target.tablet != target || build.phase != Phase::Ready {
+            return Err(Error::InvalidCatalog);
+        }
+        let tx = self
+            .engine
+            .begin(Isolation::ReadCommitted, false)
+            .map_err(Error::Transaction)?;
+        let staged = (|| {
+            self.engine
+                .reserve_tablet_writes(&tx, &[base])
+                .map_err(Error::Transaction)?;
+            let next_capture = self.stage_create_tablet(&tx)?;
+            let through = SnapshotId(NonZeroU64::new(tx.id().0).ok_or(Error::InvalidCatalog)?);
+            self.engine
+                .stage_hold_snapshot(&tx, through)
+                .map_err(Error::Transaction)?;
+            build.phase = Phase::Reconcile {
+                sealed: build.capture,
+                through,
+                after: None,
+            };
+            build.capture = next_capture;
+            self.change_catalog_record(&tx, &build_key(base), Some(&record), Some(&build.encode()))
+        })();
+        self.finish_catalog(&tx, staged)
+    }
+
+    /// Commit one page of baseline or captured keys with its exclusive cursor.
     fn backfill_index_page<E: From<Error>>(
         &self,
         base: TabletId,
@@ -323,24 +426,44 @@ impl Instance {
         if build.target.tablet != target {
             return Err(Error::InvalidCatalog.into());
         }
-        let Baseline::Scan { after } = &build.baseline else {
-            return Ok(true);
-        };
         let held = self
             .engine
             .open_held_snapshot(build.snapshot)
             .map_err(Error::Transaction)?
             .ok_or(Error::InvalidCatalog)?;
         let source = self.tablets.pin_read(base, &held).map_err(Error::Tablet)?;
-        let mut rows = source
+        let (cursor, capture) = match &build.phase {
+            Phase::Ready => return Ok(true),
+            Phase::Baseline { after } => (after.as_deref(), None),
+            Phase::Reconcile {
+                sealed,
+                through,
+                after,
+            } => {
+                let later = self
+                    .engine
+                    .open_held_snapshot(*through)
+                    .map_err(Error::Transaction)?
+                    .ok_or(Error::InvalidCatalog)?;
+                let markers = self
+                    .tablets
+                    .pin_read(*sealed, &later)
+                    .map_err(Error::Tablet)?;
+                let images = self.tablets.pin_read(base, &later).map_err(Error::Tablet)?;
+                (after.as_deref(), Some((markers, images)))
+            }
+        };
+        let scan = capture.as_ref().map_or(&source, |(markers, _)| markers);
+        let mut rows = scan
             .scan(ScanRange {
-                lower: after.as_deref().map_or(Unbounded, Excluded),
+                lower: cursor.map_or(Unbounded, Excluded),
                 upper: Unbounded,
                 reverse: false,
                 limit: page.get().saturating_add(1),
             })
             .map_err(Error::Tablet)?;
 
+        let last = cursor.map(<[u8]>::to_vec);
         check()?;
         let tx = self
             .engine
@@ -352,38 +475,71 @@ impl Instance {
                 .begin_statement(&tx)
                 .map_err(Error::Transaction)?;
             let result: Result<_, E> = (|| {
-                let mut last = None;
+                let mut last = last;
                 let mut write = |mutation: Mutation<'_>| {
                     self.write_backfill_mutation(&tx, &statement, &build.target, mutation)
                         .map_err(E::from)
                 };
                 for row in rows.by_ref().take(page.get()) {
                     check()?;
-                    let (primary, value) = row.map_err(Error::Tablet)?;
-                    project(&primary, None, Some(&value.value), &mut write)?;
-                    last = Some(primary.to_vec());
+                    let (key, row) = row.map_err(Error::Tablet)?;
+                    if let Some((_, later)) = &capture {
+                        let primary = marker_primary(&key)?;
+                        // Equal primaries are adjacent even when one page ends within a group.
+                        if last.as_deref().map(marker_primary).transpose()? != Some(primary) {
+                            let old = row_image(&source, primary)?;
+                            let new = row_image(later, primary)?;
+                            project(primary, old.as_deref(), new.as_deref(), &mut write)?;
+                        }
+                    } else {
+                        project(&key, None, Some(&row.value), &mut write)?;
+                    }
+                    last = Some(key.to_vec());
                 }
                 check()?;
                 let more = rows.next().transpose().map_err(Error::Tablet)?.is_some();
-                if more {
-                    Ok(Baseline::Scan { after: last })
-                } else {
-                    Ok(Baseline::Ready)
-                }
+                Ok((last, more))
             })();
             let end = self.engine.end_statement(&tx, &statement, result.is_err());
-            build.baseline = result?;
+            let (last, more) = result?;
             end.map_err(Error::Transaction)?;
+
+            if more {
+                match &mut build.phase {
+                    Phase::Baseline { after } | Phase::Reconcile { after, .. } => *after = last,
+                    Phase::Ready => return Err(Error::InvalidCatalog.into()),
+                }
+            } else if let Phase::Reconcile {
+                sealed, through, ..
+            } = std::mem::replace(&mut build.phase, Phase::Ready)
+            {
+                self.engine
+                    .stage_tablet_removal(&tx, &[sealed])
+                    .map_err(Error::Transaction)?;
+                self.engine
+                    .stage_release_snapshot(&tx, build.snapshot)
+                    .map_err(Error::Transaction)?;
+                build.snapshot = through;
+            }
             self.change_catalog_record(
                 &tx,
                 &build_key(base),
                 Some(&record),
                 Some(&build.encode()),
             )?;
-            Ok(build.baseline == Baseline::Ready)
+            Ok(!more)
         })();
         self.finish_catalog(&tx, staged)
     }
+}
+
+fn row_image(read: &TabletRead, key: &[u8]) -> Result<Option<Arc<[u8]>>, Error> {
+    Ok(read
+        .get_many(&[key])
+        .map_err(Error::Tablet)?
+        .pop()
+        .flatten()
+        .map(|row| row.value))
 }
 
 #[cfg(test)]
@@ -601,8 +757,8 @@ mod tests {
         assert!(base.indexes.is_empty());
         let (build, _) = instance.pending_index_build(base.tablet).unwrap().unwrap();
         assert_eq!(
-            build.baseline,
-            Baseline::Scan {
+            build.phase,
+            Phase::Baseline {
                 after: Some(b"a".to_vec())
             }
         );
@@ -630,7 +786,7 @@ mod tests {
             .unwrap()
             .map(|row| {
                 let (key, _) = row.unwrap();
-                key[4..key.len() - 8].to_vec()
+                marker_primary(&key).unwrap().to_vec()
             })
             .collect::<Vec<_>>();
         assert_eq!(
@@ -679,8 +835,122 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .0
-                .baseline,
-            Baseline::Ready,
+                .phase,
+            Phase::Ready,
         );
+        verify_recovered_reconciliation(
+            instance,
+            directory.path(),
+            base.tablet,
+            build.target.tablet,
+        );
+    }
+
+    fn verify_recovered_reconciliation(
+        instance: Instance,
+        directory: &std::path::Path,
+        base: TabletId,
+        target: TabletId,
+    ) {
+        instance.seal_index_changes(base, target).unwrap();
+        let (build, _) = instance.pending_index_build(base).unwrap().unwrap();
+        let Phase::Reconcile {
+            sealed,
+            through,
+            after: None,
+        } = build.phase
+        else {
+            panic!("expected the sealed capture and its endpoint");
+        };
+        rows(
+            &instance,
+            [RowWrite::Update {
+                key: b"b",
+                before: b"reinserted",
+                after: b"after seal",
+            }],
+            true,
+        );
+        let mut keys = Vec::new();
+        let mut project =
+            |key: &[u8],
+             before: Option<&[u8]>,
+             after: Option<&[u8]>,
+             write: &mut super::super::IndexBuildWrite<'_, Error>| {
+                keys.push(key.to_vec());
+                match (before, after) {
+                    (_, Some(value)) => write(Mutation::put(key, value)),
+                    (Some(old), None) => write(Mutation::delete_row(key, Some(key), old)),
+                    (None, None) => Ok(()),
+                }
+            };
+        assert!(
+            !instance
+                .backfill_index_page(
+                    base,
+                    target,
+                    NonZeroUsize::new(2).unwrap(),
+                    &mut || Ok(()),
+                    &mut project,
+                )
+                .unwrap()
+        );
+        drop(instance);
+
+        let instance = Instance::open(directory).unwrap();
+        let (pending, _) = instance.pending_index_build(base).unwrap().unwrap();
+        assert!(matches!(
+            pending.phase,
+            Phase::Reconcile { sealed: id, through: end, ref after } if id == sealed && end == through
+                && marker_primary(after.as_deref().unwrap()).unwrap() == b"b"
+        ));
+        assert!(
+            instance
+                .backfill_index_page(
+                    base,
+                    target,
+                    NonZeroUsize::new(8).unwrap(),
+                    &mut || Ok(()),
+                    &mut project,
+                )
+                .unwrap()
+        );
+        assert_eq!(keys, [b"0", b"b", b"c"].map(|key| key.to_vec()));
+        assert!(
+            instance
+                .engine()
+                .open_held_snapshot(build.snapshot)
+                .unwrap()
+                .is_none()
+        );
+        let (pending, _) = instance.pending_index_build(base).unwrap().unwrap();
+        assert_eq!(pending.snapshot, through);
+        assert_eq!(pending.phase, Phase::Ready);
+
+        let current = instance.engine().snapshot(None).unwrap();
+        let private = instance.tablets().pin_read(target, &current).unwrap();
+        let values = private.get_many(&[b"0", b"a", b"b", b"c"]).unwrap();
+        assert_eq!(
+            values[0].as_ref().unwrap().value.as_ref(),
+            b"inserted before cursor"
+        );
+        assert_eq!(values[1].as_ref().unwrap().value.as_ref(), b"first");
+        assert_eq!(values[2].as_ref().unwrap().value.as_ref(), b"reinserted");
+        assert!(values[3].is_none());
+        let open = instance
+            .tablets()
+            .pin_read(pending.capture, &current)
+            .unwrap();
+        let captures = open
+            .scan(ScanRange {
+                lower: Unbounded,
+                upper: Unbounded,
+                reverse: false,
+                limit: usize::MAX,
+            })
+            .unwrap()
+            .map(|row| marker_primary(&row.unwrap().0).unwrap().to_vec())
+            .collect::<Vec<_>>();
+        assert_eq!(captures, [b"b".to_vec()]);
     }
 }
