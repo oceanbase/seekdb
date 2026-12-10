@@ -36,6 +36,7 @@ use engine_runtime::{IndexKeys, IndexKind, Instance, PinnedRows, RowWrite};
 
 mod fulltext;
 mod fulltext_read;
+pub(crate) mod index_metadata;
 
 pub(crate) use fulltext::Backfill as FulltextBackfill;
 

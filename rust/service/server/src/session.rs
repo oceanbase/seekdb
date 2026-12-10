@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::rows::{table_name, Access, FulltextBackfill, Table};
+use crate::rows::{index_metadata, table_name, Access, FulltextBackfill, Table};
 use variables::instance::{Config, Input};
 use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use row_data::Value;
@@ -28,7 +28,7 @@ use sql_engine::{
 };
 use transaction::{Isolation, Transaction};
 
-use crate::settings_view;
+use crate::{metadata_rows, settings_view};
 
 mod point_reads;
 mod write;
@@ -80,7 +80,7 @@ pub(crate) enum Reply {
     Rows,
 }
 
-pub(crate) type SettingsResult = (Vec<sql_engine::SelectColumn>, Vec<Vec<Value>>);
+pub(crate) type ResultRows = (Vec<sql_engine::SelectColumn>, Vec<Vec<Value>>);
 
 impl From<io::Error> for QueryError {
     fn from(error: io::Error) -> Self {
@@ -260,6 +260,11 @@ impl Session {
             Statement::Transaction(_) | Statement::Ddl { .. } | Statement::Session(_) if count == 0 => {
                 (Vec::new(), Vec::new())
             }
+            Statement::ShowIndexes(command) => {
+                self.read_access(self.database.as_bytes())?.table(command.table())?;
+                let plan = index_metadata::prepare(&command, true)?;
+                (plan.parameter_types(count), plan.columns().to_vec())
+            }
             Statement::Select { query, explain: None } => {
                 let access = self.read_access(self.database.as_bytes())?;
                 let plan = compile_read(&access, query, true)?;
@@ -345,11 +350,16 @@ impl Session {
             }
             Statement::Session(SessionCommand::ReadVariables { projections, has_row }) => {
                 let rows = self.read_variables(projections, has_row.ok_or(QueryError::Unsupported)?)?;
-                self.emit_settings(rows, &mut emit)
+                self.emit_rows(rows, &mut emit)
             }
             Statement::Session(SessionCommand::ShowVariables { scope, like }) => {
                 let rows = self.show_variables(scope, like)?;
-                self.emit_settings(rows, &mut emit)
+                self.emit_rows(rows, &mut emit)
+            }
+            Statement::ShowIndexes(command) => {
+                let access = self.read_access(database)?;
+                let rows = index_metadata::show(&access, &command, parameters)?;
+                self.emit_rows(rows, &mut emit)
             }
             Statement::Session(SessionCommand::SetTransaction(settings)) => {
                 self.set_transaction(settings).map(|()| Reply::Command("SET", None))
@@ -396,7 +406,7 @@ impl Session {
     ) -> Result<Reply, QueryError> {
         if parameters.is_none() && query.single_table().is_some_and(settings_view::matches) {
             let rows = settings_view::select(database, query, &self.config.snapshot())?;
-            return self.emit_settings(rows, emit);
+            return self.emit_rows(rows, emit);
         }
         let settings = self.compile_settings();
         self.execute_read(database, emit, |access, cache| {
@@ -665,9 +675,9 @@ impl Session {
         self.settings.boolean(Key::TRANSACTION_READ_ONLY)
     }
 
-    fn emit_settings(
+    fn emit_rows(
         &self,
-        (columns, rows): SettingsResult,
+        (columns, rows): ResultRows,
         emit: &mut impl FnMut(&[sql_engine::SelectColumn], Vec<Vec<Value>>) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
         emit(&columns, rows)?;
@@ -675,7 +685,7 @@ impl Session {
     }
 
     fn read_variables(&self, projections: Vec<VariableProjection<'_>>, has_row: bool)
-        -> Result<SettingsResult, QueryError>
+        -> Result<ResultRows, QueryError>
     {
         let snapshot = self.config.snapshot();
         let mut columns = Vec::with_capacity(projections.len());
@@ -696,14 +706,14 @@ impl Session {
                     }
                 },
             };
-            columns.push(settings_view::column(projection.name.ok_or(QueryError::Unsupported)?, &value));
+            columns.push(metadata_rows::column(projection.name.ok_or(QueryError::Unsupported)?, &value));
             row.push(value);
         }
         Ok((columns, if has_row { vec![row] } else { Vec::new() }))
     }
 
     fn show_variables(&self, scope: VariableScope, like: Option<(&[u8], &[u8])>)
-        -> Result<SettingsResult, QueryError>
+        -> Result<ResultRows, QueryError>
     {
         let snapshot = self.config.snapshot();
         let mut rows = Vec::new();
@@ -718,12 +728,12 @@ impl Session {
             } else {
                 self.settings.get(key).unwrap_or_else(|| snapshot.effective.get(key))
             };
-            rows.push(vec![settings_view::text(key.name()), settings_view::text(value.to_string())]);
+            rows.push(vec![metadata_rows::text(key.name()), metadata_rows::text(value.to_string())]);
         }
-        let text = settings_view::text("");
+        let text = metadata_rows::text("");
         Ok((vec![
-            settings_view::column(b"Variable_name", &text),
-            settings_view::column(b"Value", &text),
+            metadata_rows::column(b"Variable_name", &text),
+            metadata_rows::column(b"Value", &text),
         ], rows))
     }
 
@@ -879,8 +889,8 @@ fn sql_value(value: &Setting) -> Value {
         Setting::Integer(value) | Setting::DurationMicros(value) => {
             i64::try_from(*value).map_or(Value::Unsigned(*value), Value::Signed)
         }
-        Setting::Text(value) => settings_view::text(value.as_bytes()),
-        other => settings_view::text(other.to_string()),
+        Setting::Text(value) => metadata_rows::text(value.as_bytes()),
+        other => metadata_rows::text(other.to_string()),
     }
 }
 
