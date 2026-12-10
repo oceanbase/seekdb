@@ -38,6 +38,10 @@ pub trait FulltextSource: PointSource {
     fn reserve_block_bounds(&mut self, _reserve: &mut dyn FnMut(usize) -> Result<(), MemoryLimit>) {}
     /// Return a base row in the same column order as an ordinary scan.
     fn lookup_document(&mut self, id: DocId) -> Result<Option<Vec<Value>>, Self::Error>;
+    /// Evaluate the original-column LIKE predicate for a phrase search.
+    fn phrase_match(&self, _: &[Value]) -> Result<Option<bool>, Self::Error> {
+        Err(self.rank_error(ranker::Error::Invalid))
+    }
     fn row_document_id(&self, _: &[Value]) -> Result<Option<DocId>, Self::Error> {
         Err(self.rank_error(ranker::Error::Invalid))
     }
@@ -125,13 +129,25 @@ impl<'a, S: FulltextSource> FulltextScan<'a, S> {
         Ok((count != 0).then_some(hit))
     }
 
-    pub(crate) fn score(&mut self, row: &[Value]) -> Result<Value, S::Error> {
-        let Some(ranker) = &mut self.ranker else { return Ok(Value::Float64(0.0)) };
+    fn score(&mut self, row: &[Value]) -> Result<f64, S::Error> {
+        let Some(ranker) = &mut self.ranker else { return Ok(0.0) };
+        let Some(id) = self.source.row_document_id(row)? else { return Ok(0.0) };
+        ranker.score_document(&mut self.source, id)
+            .map_err(|error| self.source.rank_error(error))
+    }
+
+    pub(crate) fn append_score(
+        &mut self, row: &mut Vec<Value>, first: usize, phrase: bool,
+    ) -> Result<(), S::Error> {
         self.control.check()?;
-        let Some(id) = self.source.row_document_id(row)? else { return Ok(Value::Float64(0.0)) };
-        let score = ranker.score_document(&mut self.source, id)
-            .map_err(|error| self.source.rank_error(error))?;
-        Ok(Value::Float64(score))
+        let values = row.get(first..).ok_or_else(|| self.source.rank_error(ranker::Error::Invalid))?;
+        let matched = if phrase { self.source.phrase_match(values)? } else { Some(true) };
+        let score = if matched == Some(true) { self.score(values)? } else { 0.0 };
+        row.push(Value::Float64(score));
+        if phrase {
+            row.push(matched.map_or(Value::Null, |matches| Value::Signed(i64::from(matches))));
+        }
+        Ok(())
     }
 
     pub(crate) fn next(&mut self) -> Result<Option<Vec<Value>>, S::Error> {

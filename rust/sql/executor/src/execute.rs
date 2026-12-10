@@ -307,22 +307,24 @@ fn instantiate<R: StatementReader>(
                 let mut query_memory = memory.reserve();
                 let mut lookups = Vec::new();
                 lookups.try_reserve_exact(searches.len()).map_err(|_| MemoryLimit)?;
+                let mut added_columns = 0;
                 for lookup in searches {
                     let query = lookup.search.search.evaluate_without_row(parameters, eval)?;
                     let source = reader.fulltext(&lookup.table, &lookup.search, query.as_ref(), control, &mut |bytes| {
                         query_memory.grow(bytes)
                     })?;
                     let scorer = FulltextScan::new(source, physical_plan::FulltextOutput::Scores, control, &mut query_memory)?;
-                    lookups.push((lookup.first_table_slot, scorer));
+                    let phrase = lookup.search.has_phrase_filter();
+                    added_columns += 1 + usize::from(phrase);
+                    lookups.push((lookup.first_table_slot, phrase, scorer));
                 }
                 return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
                     pipeline.batches(&mut FilterProject {
                         input: child,
                         evaluate: |mut row: Vec<Value>| {
-                            row.try_reserve_exact(lookups.len()).map_err(|_| MemoryLimit)?;
-                            for (first, lookup) in &mut lookups {
-                                let score = lookup.score(row.get(*first..).ok_or(scalar::Error::InvalidRow)?)?;
-                                row.push(score);
+                            row.try_reserve_exact(added_columns).map_err(|_| MemoryLimit)?;
+                            for (first, phrase, lookup) in &mut lookups {
+                                lookup.append_score(&mut row, *first, *phrase)?;
                             }
                             Ok::<_, R::Error>(Some(row))
                         },

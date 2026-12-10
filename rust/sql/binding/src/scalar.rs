@@ -734,10 +734,7 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::Constant(value) => value.clone(),
             Self::MatchAgainst(mode, columns, search) => {
-                if matches!(location, ColumnScope::From | ColumnScope::NamedWindow)
-                    || (*mode == parser::FulltextMode::Phrase
-                        && !matches!(location, ColumnScope::Where | ColumnScope::Having))
-                {
+                if matches!(location, ColumnScope::From | ColumnScope::NamedWindow) {
                     return Ok(None);
                 }
                 if scope.query.is_some_and(|frame| !frame.register_fulltext(FulltextMatches::Against)) {
