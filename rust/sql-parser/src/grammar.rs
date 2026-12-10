@@ -1747,8 +1747,16 @@ peg::parser! {
                 attributes:generated_column_attribute()* column_reference()? position:column_position()? {
                     ddl::ColumnTail {
                         attributes, position, collation,
+                        ai_definition:None,
                         generation:Some(ddl::GeneratedColumn { expression:value.at(start,end), storage, always:generated.is_some() }),
                     }
+                }
+                / kw("ai") kw("column") "(" _ start:position!() expression:expr(0) end:position!() ")" _
+                    options:(kw("with") "(" _ values:(literal_assignment() ++ ("," _)) ")" _ { values })?
+                    position:column_position()? {
+                    let mut children = vec![expression.at(start,end)];
+                    children.extend(options.unwrap_or_default());
+                    ddl::ColumnTail { position, ai_definition:Some(Node::new(Kind::AiColumnDefinition,children)), ..Default::default() }
                 }
                 / attributes:column_attribute()* column_reference()? position:column_position()? {
                     ddl::ColumnTail { attributes, position, ..Default::default() }
@@ -1922,6 +1930,10 @@ peg::parser! {
             = kw("add") kw("column")? values:("(" _ values:(column_definition() ++ ("," _)) ")" _ storage:json_storage()? {
                     let mut values=values;values.extend(storage);values
                 } / value:column_definition() { vec![value] }) { Node::new(Kind::ColumnAdd,values) }
+            / kw("retry") kw("ai") kw("column") name:ident()
+                predicate:(kw("where") start:position!() value:expr(0) end:position!() { value.at(start,end) })? {
+                    Node::new(Kind::AiColumnRetry,vec![Node::name(name),Node::optional(predicate)])
+                }
             / kw("drop") kw("column")? name:column() behavior:(kw("cascade") { 2 } / kw("restrict") { 1 })? { Node::new(Kind::ColumnDrop,vec![name]).value(behavior.unwrap_or(0)) }
             / kw("modify") kw("column")? value:column_definition() { Node::new(Kind::ColumnModify,vec![value]) }
             / kw("change") kw("column")? name:column() value:column_definition() { Node::new(Kind::ColumnChange,vec![name,value]) }
@@ -2221,6 +2233,10 @@ peg::parser! {
             / kw("open") kw("tables") show_database()? condition:show_condition()? {
                 Node::new(Kind::ShowOpenTables,vec![Node::optional(condition)])
             }
+            / kw("ai") kw("columns") (kw("from") / kw("in")) table:relation_name()
+                database:show_database()? condition:show_condition()? {?
+                    Ok(Node::new(Kind::ShowAiColumns,vec![Node::relation(table)?,Node::optional(database),Node::optional(condition)]))
+                }
             / modifiers:show_modifiers() (kw("columns") / kw("fields")) (kw("from") / kw("in")) table:relation_name() database:show_database()? condition:show_condition()? {?
                 Ok(Node::new(Kind::ShowColumns,vec![Node::new(Kind::Int,vec![]).value(modifiers),Node::relation(table)?,Node::optional(database),Node::optional(condition)]))
             }

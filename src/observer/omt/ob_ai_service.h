@@ -27,8 +27,51 @@
 
 namespace oceanbase
 {
+namespace common
+{
+class ObStoreRowkey;
+}
+namespace share
+{
+namespace schema
+{
+class ObDatabaseSchema;
+class ObTableSchema;
+class ObAIColumnSchema;
+}
+}
+namespace observer
+{
+class ObInnerSQLConnection;
+}
 namespace omt
 {
+
+// Strings belong to the batch allocator. The key belongs to its change-stream batch.
+struct AIColumnResult
+{
+  uint64_t table_id_;
+  uint64_t column_id_;
+  int64_t spec_version_;
+  const common::ObStoreRowkey *rowkey_;
+  common::ObString request_hex_;
+  common::ObString result_hex_;
+  int evaluation_error_;
+};
+
+int evaluate_ai_column_change(observer::ObInnerSQLConnection &conn,
+                              const share::schema::ObDatabaseSchema &database,
+                              const share::schema::ObTableSchema &table,
+                              const share::schema::ObAIColumnSchema &definition,
+                              const common::ObStoreRowkey &rowkey,
+                              common::ObIAllocator &allocator,
+                              AIColumnResult &result, bool &publish);
+int scan_ai_column_baseline(observer::ObInnerSQLConnection &writer,
+                            const share::schema::ObDatabaseSchema &database,
+                            const share::schema::ObTableSchema &table,
+                            const share::schema::ObAIColumnSchema &definition);
+int publish_ai_column_change(observer::ObInnerSQLConnection &conn, const AIColumnResult &result);
+
 
 class ObAiServiceGuard
 {
@@ -45,18 +88,9 @@ private:
 class ObAiService
 {
 public:
-  ObAiService();
-  virtual ~ObAiService();
-  static int server_module_init(ObAiService* &ai_service);
-  int init();
-  int start() { return OB_SUCCESS; }
-  void stop() {};
-  void wait() {};
-  void destroy();
-public:
+  ObAiService() = default;
   int get_ai_service_guard(ObAiServiceGuard &ai_service_guard);
 private:
-  bool is_inited_;
   DISALLOW_COPY_AND_ASSIGN(ObAiService);
 };
 

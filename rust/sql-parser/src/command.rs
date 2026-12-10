@@ -189,7 +189,7 @@ fn show_database_clause(statement: &Node) -> Option<&Node> {
         Kind::ShowTables | Kind::ShowTableStatus | Kind::ShowProcedureStatus
         | Kind::ShowFunctionStatus | Kind::ShowTriggers => &statement.children[0],
         Kind::ShowColumns => &statement.children[2],
-        Kind::ShowIndexes => &statement.children[1],
+        Kind::ShowIndexes | Kind::ShowAiColumns => &statement.children[1],
         Kind::ShowCreateDatabase => return Some(&statement.children[1]),
         _ => return None,
     };
@@ -218,7 +218,7 @@ fn show_condition(statement: &Node) -> Option<&Node> {
             &statement.children[1]
         }
         Kind::ShowColumns => &statement.children[3],
-        Kind::ShowIndexes => &statement.children[2],
+        Kind::ShowIndexes | Kind::ShowAiColumns => &statement.children[2],
         Kind::ShowParameters | Kind::ShowCharset | Kind::ShowCollation | Kind::ShowDatabases | Kind::ShowTrace => {
             &statement.children[0]
         }

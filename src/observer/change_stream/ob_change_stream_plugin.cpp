@@ -28,8 +28,12 @@ namespace share
 // Auto-register plugins at startup.
 static int register_plugins_()
 {
-  return ObCSPluginRegistry::get_instance().register_factory(
-      CS_PLUGIN_ASYNC_INDEX, &create_async_index_plugin);
+  auto &registry = ObCSPluginRegistry::get_instance();
+  int ret = registry.register_factory(CS_PLUGIN_ASYNC_INDEX, &create_async_index_plugin);
+  if (OB_SUCC(ret)) {
+    ret = registry.register_factory(CS_PLUGIN_AI_COLUMN, &create_ai_column_plugin);
+  }
+  return ret;
 }
 static int plugin_reg_ret_ __attribute__((unused)) = register_plugins_();
 

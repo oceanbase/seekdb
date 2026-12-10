@@ -54,6 +54,7 @@ public:
                              bool &has_drop_column);
   int resolve_index_options(rust::Slice<const peg::Node> actions, const peg::Node &node,
                             bool &is_add_index);
+  int resolve_ai_column_definition(const peg::Node &node, share::schema::AlterColumnSchema &column);
   int resolve_partition_options(const peg::Node &node);
   int resolve_constraint_options(const peg::Node &node, const bool is_multi_actions);
   int resolve_convert_to_character(const peg::Node &node);

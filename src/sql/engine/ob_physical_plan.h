@@ -55,6 +55,20 @@ class ObSqlSchemaGuard;
 typedef common::ObFixedArray<TableAccessPlan, common::ObIAllocator> TableAccessPlanArray;
 typedef common::ObFixedArray<ObPlanPwjConstraint, common::ObIAllocator> PlanPwjConstraintArray;
 
+struct ObAIColumnRef
+{
+  OB_UNIS_VERSION(1);
+public:
+  ObAIColumnRef() : table_id_(common::OB_INVALID_ID), column_id_(common::OB_INVALID_ID) {}
+  ObAIColumnRef(const uint64_t table_id, const uint64_t column_id)
+      : table_id_(table_id), column_id_(column_id) {}
+  bool operator==(const ObAIColumnRef &other) const
+  { return table_id_ == other.table_id_ && column_id_ == other.column_id_; }
+  TO_STRING_KV(K_(table_id), K_(column_id));
+  uint64_t table_id_;
+  uint64_t column_id_;
+};
+
 class ObPlanCacheEnvironment;
 
 class ObPhysicalPlan : public ObPlanCacheObject
@@ -85,6 +99,20 @@ public:
   void set_contains_assignment(bool v) {is_contains_assignment_ = v;}
   int set_vars(const common::ObIArray<ObVarInfo> &vars);
   const common::ObIArray<ObVarInfo> &get_vars() const { return vars_; }
+  int add_ai_column_ref(const ObAIColumnRef &ref)
+  {
+    int ret = common::OB_SUCCESS;
+    bool exists = false;
+    for (int64_t i = 0; !exists && i < ai_column_refs_.count(); ++i) {
+      exists = ai_column_refs_.at(i) == ref;
+    }
+    if (!exists) {
+      ret = ai_column_refs_.push_back(ref);
+    }
+    return ret;
+  }
+  const common::ObIArray<ObAIColumnRef> &get_ai_column_refs() const
+  { return ai_column_refs_; }
   /**
    *
    * @param[in] table_row_count_list  An array of row counts for tables involved in the plan, used solely to eliminate plans based on changes in table row counts
@@ -411,6 +439,7 @@ private:
   ObPlanCacheEnvironment *cache_environment_ = nullptr;
   // Involved system variables and user variables
   common::ObFixedArray<ObVarInfo, common::ObIAllocator> vars_;
+  common::ObArray<ObAIColumnRef, common::ObIAllocator &> ai_column_refs_;
   ObSqlExpressionFactory sql_expression_factory_;
   ObExprOperatorFactory expr_op_factory_;
   int64_t px_dop_;

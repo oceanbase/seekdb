@@ -18,6 +18,7 @@
 
 #include "ob_end_trans_callback.h"
 #include "sql/session/ob_sql_session_info.h"
+#include "share/rc/ob_server_runtime.h"
 using namespace oceanbase::transaction;
 using namespace oceanbase::common;
 namespace oceanbase
@@ -54,6 +55,7 @@ void ObEndTransAsyncCallback::callback(int cb_param, const transaction::ObTransI
 void ObEndTransAsyncCallback::callback(int cb_param)
 {
   bool need_disconnect = false;
+  ObSQLSessionInfo *session = mysql_end_trans_cb_.get_sess_info_ptr();
   if (OB_UNLIKELY(!has_set_need_rollback_)) {
     LOG_ERROR_RET(OB_ERR_UNEXPECTED, "is_need_rollback_ has not been set",
               K(has_set_need_rollback_),

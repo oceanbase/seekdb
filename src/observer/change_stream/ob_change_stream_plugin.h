@@ -36,6 +36,7 @@ namespace share
 enum CS_PLUGIN_TYPE
 {
   CS_PLUGIN_ASYNC_INDEX = 0,
+  CS_PLUGIN_AI_COLUMN,
   CS_PLUGIN_MAX_TYPE           // Must equal CS_MAX_PLUGIN_COUNT in ob_change_stream_dispatcher.h
 };
 
@@ -48,11 +49,17 @@ public:
   virtual int init() { return common::OB_SUCCESS; }
   virtual void destroy() {}
 
+  /// Prepare external results before opening the batch write transaction.
+  virtual int prepare(ObCSExecCtx &) { return common::OB_SUCCESS; }
+
   /// Process incremental rows (called by Worker for each subtask).
   virtual int process(common::ObIArray<ObCSRow> &rows, ObCSExecCtx &ctx) = 0;
-  /// Called when all subtasks of the batch are done (output, advance scn, commit).
-  virtual int commit() = 0;
+  /// Finalize batch writes in the transaction that also advances applied_scn.
+  /// The worker owns the transaction and commits or rolls it back.
+  virtual int commit(common::ObMySQLTransaction &batch_trans) = 0;
 };
+
+ObCSPlugin *create_ai_column_plugin();
 
 typedef ObCSPlugin *(*ObCSPluginFactoryFunc)();
 

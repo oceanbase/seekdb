@@ -355,8 +355,12 @@ int ObInsertResolver::resolve_insert_field(const peg::Node &query, TableItem*& t
   table_item = NULL;
   CK(OB_NOT_NULL(insert_stmt));
   const bool old_flag = session_info_->is_table_name_hidden();
-  session_info_->set_table_name_hidden(session_info_->get_ddl_info().is_ddl()
-                                        && session_info_->get_ddl_info().is_dest_table_hidden());
+  session_info_->set_table_name_hidden(
+      (session_info_->get_ddl_info().is_ddl()
+       && session_info_->get_ddl_info().is_dest_table_hidden())
+      || (session_info_->is_inner()
+          && session_info_->is_ai_column_internal_dml()
+          && old_flag));
   OZ(resolve_basic_table(peg::insert_target(query), table_item));
   session_info_->set_table_name_hidden(old_flag);
   OZ(column_namespace_checker_.add_reference_table(table_item));
