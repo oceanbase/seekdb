@@ -32,8 +32,8 @@ use tablet_storage::TabletRead;
 use transaction::{ScanRange, Snapshot};
 
 use super::{
-    fulltext::{IndexSettings, analyze, corpus_length, decode_posting, document_id, primary_key, settings, term_prefix},
-    Access, NoIndex, Table, row_key,
+    fulltext::{IndexSettings, analyze, corpus_length, decode_posting, document_id, posting_key, settings, term_prefix},
+    Access, NoIndex, Table,
 };
 use crate::session::QueryError;
 
@@ -55,6 +55,7 @@ struct PhraseFilter {
 pub(super) struct PostingSource<'a> {
     table: &'a Table,
     base: TabletRead,
+    documents: Option<TabletRead>,
     index: TabletRead,
     streams: Vec<TermStream>,
     boolean: Option<Arc<BooleanExpression>>,
@@ -159,12 +160,15 @@ pub(super) fn open_source<'a>(
     let base = tablets
         .pin_read(table.tablet, snapshot)
         .map_err(QueryError::tablet)?;
+    let documents = table.document_mapping.map(|tablet| tablets.pin_read(tablet, snapshot))
+        .transpose().map_err(QueryError::tablet)?;
     let index = tablets
         .pin_read(index.tablet, snapshot)
         .map_err(QueryError::tablet)?;
     Ok(PostingSource {
         table,
         base,
+        documents,
         index,
         streams,
         boolean,
@@ -268,7 +272,7 @@ impl PostingSource<'_> {
         };
         let lower_key;
         let lower = if let Some(id) = after {
-            lower_key = [stream.prefix.as_slice(), primary_key(id).as_ref()].concat();
+            lower_key = [stream.prefix.as_slice(), posting_key(id).as_ref()].concat();
             Excluded(lower_key.as_slice())
         } else {
             Included(stream.prefix.as_slice())
@@ -356,7 +360,7 @@ impl PointSource for PostingSource<'_> {
         let read = (|| -> Result<_, QueryError> {
             self.control.check()?;
             let stream = self.streams.get(term).ok_or(QueryError::InvalidRow)?;
-            let primary = primary_key(id);
+            let primary = posting_key(id);
             let primary = primary.as_ref();
             let mut key = Vec::new();
             key.try_reserve_exact(stream.prefix.len() + primary.len()).map_err(|_| MemoryLimit)?;
@@ -404,16 +408,31 @@ impl FulltextSource for PostingSource<'_> {
     }
 
     fn row_document_id(&self, row: &[Value]) -> Result<Option<DocId>, QueryError> {
-        if matches!(row.first(), Some(Value::Null)) {
+        if self.table.primary.columns().iter().any(|&slot| matches!(row.get(slot), Some(Value::Null))) {
             return Ok(None);
         }
-        Ok(Some(document_id(row_key(row)?.as_ref())?))
+        let id = if self.documents.is_some() {
+            document_id(self.table.posting_suffix(row, &[])?)?
+        } else {
+            document_id(self.table.primary_key(row)?.as_ref())?
+        };
+        Ok(Some(id))
     }
 
     fn lookup_document(&mut self, id: DocId) -> Result<Option<Vec<Value>>, QueryError> {
         self.control.check()?;
-        let key = primary_key(id);
-        let mut rows = self.base.get_many(&[key.as_ref()]).map_err(QueryError::tablet)?;
+        let posting = posting_key(id);
+        let mapped;
+        let primary = if let Some(documents) = &self.documents {
+            let Some(row) = documents.get_many(&[posting.as_ref()])?.pop().flatten() else {
+                return Ok(None);
+            };
+            mapped = row.value;
+            mapped.as_ref()
+        } else {
+            posting.as_ref()
+        };
+        let mut rows = self.base.get_many(&[primary]).map_err(QueryError::tablet)?;
         let Some(row) = rows.pop().flatten() else { return Ok(None) };
         let row = self.table.decode(&row.value)?;
         Ok((self.phrase_match(row.values())? == Some(true)).then(|| row.into_values()))

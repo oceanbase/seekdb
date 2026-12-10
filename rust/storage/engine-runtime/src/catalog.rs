@@ -106,13 +106,14 @@ pub struct Index {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IndexKind {
     Secondary { unique: bool },
+    DocumentMapping,
     Fulltext { additional_columns: Vec<u64>, parser: Vec<u8>, properties: Vec<u8> },
 }
 
 impl Index {
     pub fn columns(&self) -> impl Iterator<Item = u64> + '_ {
         let additional = match &self.kind {
-            IndexKind::Secondary { .. } => &[][..],
+            IndexKind::Secondary { .. } | IndexKind::DocumentMapping => &[][..],
             IndexKind::Fulltext { additional_columns, .. } => &additional_columns[..],
         };
         std::iter::once(self.column).chain(additional.iter().copied())
@@ -125,6 +126,7 @@ impl Index {
             IndexKind::Secondary { unique } => u8::from(*unique),
             IndexKind::Fulltext { additional_columns, .. } if additional_columns.is_empty() => 2,
             IndexKind::Fulltext { .. } => 3,
+            IndexKind::DocumentMapping => 4,
         };
         value.push(tag);
         encode_bytes(value, &self.name);
@@ -149,6 +151,7 @@ impl Index {
         let (name, mut tail) = decode_bytes(tail)?;
         let kind = match tag {
             0 | 1 => IndexKind::Secondary { unique: tag == 1 },
+            4 if !legacy && name.is_empty() => IndexKind::DocumentMapping,
             2 | 3 if !legacy => {
                 let (parser, rest) = decode_bytes(tail)?;
                 let (properties, remaining) = decode_bytes(rest)?;
@@ -199,7 +202,15 @@ pub struct IndexDefinition {
 }
 
 impl IndexDefinition {
+    /// Internal unique document ID to primary key mapping for typed row keys.
+    pub fn document_mapping(column: u64) -> Self {
+        Self { column, name: Vec::new(), kind: IndexKind::DocumentMapping }
+    }
+
     fn validate(&self) -> Result<(), Error> {
+        if matches!(self.kind, IndexKind::DocumentMapping) {
+            return if self.name.is_empty() { Ok(()) } else { Err(Error::InvalidCatalog) };
+        }
         if self.name.is_empty() || self.name.len() > u32::MAX as usize {
             return Err(Error::InvalidCatalog);
         }
@@ -249,6 +260,10 @@ enum Change<'a> {
 impl Table {
     fn tablets(&self) -> impl Iterator<Item = TabletId> + '_ {
         std::iter::once(self.tablet).chain(self.indexes.iter().map(|index| index.tablet))
+    }
+
+    fn user_index_count(&self) -> usize {
+        self.indexes.iter().filter(|index| index.kind != IndexKind::DocumentMapping).count()
     }
 
     fn next_revision(&self) -> Result<NonZeroU64, Error> {
@@ -535,7 +550,7 @@ impl Instance {
         definition: &[u8],
         indexes: Vec<IndexDefinition>,
     ) -> Result<TabletId, Error> {
-        if indexes.len() > MAX_INDEXES_PER_TABLE {
+        if indexes.iter().filter(|index| index.kind != IndexKind::DocumentMapping).count() > MAX_INDEXES_PER_TABLE {
             return Err(Error::TooManyIndexes);
         }
         for (position, index) in indexes.iter().enumerate() {
@@ -653,7 +668,7 @@ impl Instance {
         if table.indexes.iter().any(|index| index.name.eq_ignore_ascii_case(&definition.name)) {
             return Err(Error::IndexExists.into());
         }
-        if table.indexes.len() >= MAX_INDEXES_PER_TABLE {
+        if table.user_index_count() >= MAX_INDEXES_PER_TABLE {
             return Err(Error::TooManyIndexes.into());
         }
         if Some(table.revision) != expected.schema_version {
@@ -957,7 +972,7 @@ impl Instance {
                     let mut indexes = table.indexes.clone();
                     let position = indexes
                         .iter()
-                        .position(|index| index.name.eq_ignore_ascii_case(name))
+                        .position(|index| index.kind != IndexKind::DocumentMapping && index.name.eq_ignore_ascii_case(name))
                         .ok_or(Error::IndexNotFound)?;
                     let removed = indexes.remove(position);
                     let revision = table.next_revision()?;

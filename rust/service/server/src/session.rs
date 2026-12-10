@@ -546,7 +546,10 @@ impl Session {
                     };
                     indexes.push(IndexDefinition { column: column.storage.id, name: index.name, kind });
                 }
-                Table::layout_for(elements.columns)?;
+                let storage = Table::layout_for(elements.columns)?;
+                if let Some(column) = storage.document_column() {
+                    indexes.push(IndexDefinition::document_mapping(column));
+                }
                 self.begin_ddl()?;
                 let name = table_name(self.database.as_bytes(), table.target)?;
                 match self.instance.create_table_with_indexes(name, source, indexes) {

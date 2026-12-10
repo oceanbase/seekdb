@@ -68,14 +68,17 @@ pub(crate) fn show(
     let visible =
         |column: &Column| command.extended() || column.visibility == ColumnVisibility::Visible;
     let mut rows = Vec::with_capacity(table.indexes.len() + 1);
-    let primary = table.columns.first().ok_or(QueryError::InvalidRow)?;
-    if visible(primary) {
-        rows.push(index_row(name.name, b"PRIMARY", primary, 1, true, b"BTREE"));
+    for (position, &slot) in table.primary.columns().iter().enumerate() {
+        let primary = &table.columns[slot];
+        if visible(primary) {
+            rows.push(index_row(name.name, b"PRIMARY", primary, position as i64 + 1, true, b"BTREE"));
+        }
     }
     for index in &table.indexes {
         let (unique, kind) = match index.kind {
             IndexKind::Secondary { unique } => (unique, b"BTREE".as_slice()),
             IndexKind::Fulltext { .. } => (false, b"FULLTEXT".as_slice()),
+            IndexKind::DocumentMapping => continue,
         };
         for (position, id) in index.columns().enumerate() {
             let column = table.columns.iter().find(|column| column.id == id)
