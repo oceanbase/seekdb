@@ -18,7 +18,7 @@ pub use executor::QueryBatches;
 use bound_statement::{BoundColumnRef, BoundExpr, BoundTable, CatalogColumnId};
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use codegen::{ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
-use physical_plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
+use physical_plan::{FulltextOutput, FulltextSearch, PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use row_data::{ColumnDesc, Value};
 use sql_types::SqlType;
 use std::collections::BTreeMap;
@@ -130,7 +130,7 @@ impl<T, I> CompiledQuery<T, I> {
     }
 
     pub fn explain_extended<'a>(
-        &'a self, table_name: impl Fn(&'a T) -> &'a [u8], index_name: impl Fn(&'a I) -> &'a [u8],
+        &'a self, table_name: impl Fn(&'a T) -> &'a [u8], index_name: impl Fn(&'a T, &'a I) -> &'a [u8],
     ) -> String {
         let mut description = String::new();
         describe_node(&mut description, &self.plan.root, 0, &table_name, &index_name).unwrap();
@@ -165,7 +165,7 @@ fn scan_explanation<'a, I>(
 
 fn describe_node<'a, T, I>(
     description: &mut String, node: &'a PhysicalNode<T, I>, indent: usize,
-    table_name: &impl Fn(&'a T) -> &'a [u8], index_name: &impl Fn(&'a I) -> &'a [u8],
+    table_name: &impl Fn(&'a T) -> &'a [u8], index_name: &impl Fn(&'a T, &'a I) -> &'a [u8],
 ) -> std::fmt::Result {
     let name = |bytes| String::from_utf8_lossy(bytes);
     write!(description, "{:indent$}", "")?;
@@ -174,10 +174,13 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Values { rows } => write!(description, "Values ({} rows)", rows.len()),
         PhysicalNode::ScalarSubquery { .. } => write!(description, "Scalar subquery"),
         PhysicalNode::Scan { table, access } => {
-            let (access, key) = scan_explanation(access, index_name);
-            write!(description, "{} on {}", name(access), name(table_name(table)))?;
+            let (label, key) = scan_explanation(access, |index| index_name(table, index));
+            write!(description, "{} on {}", name(label), name(table_name(table)))?;
             if let Some(key) = key {
                 write!(description, " using {}", name(key))?;
+            }
+            if let ScanAccess::Fulltext(FulltextSearch { output: FulltextOutput::TopK(rows), .. }) = access {
+                write!(description, " (Top {rows} by relevance)")?;
             }
             Ok(())
         }
@@ -190,12 +193,18 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
         PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
         PhysicalNode::RowNumber { partition, output, .. } => write!(description, "Row number into slot {} by {partition:?}", output.0),
-        PhysicalNode::Limit { count, .. } => write!(description, "Limit {count}"),
+        PhysicalNode::Limit { limit, .. } => {
+            write!(description, "Limit {}", limit.count)?;
+            if limit.offset != 0 {
+                write!(description, " Offset {}", limit.offset)?;
+            }
+            Ok(())
+        },
         PhysicalNode::IndexNestedLoopJoin(join) => {
             writeln!(description, "Index nested loop join (outer slot {})", join.outer_slot.0)?;
             describe_node(description, &join.outer, indent + 2, table_name, index_name)?;
             write!(description, "\n{:width$}INDEX PROBE on {} using {}", "", name(table_name(&join.inner.table)),
-                name(index_name(&join.inner.index)), width = indent + 2)
+                name(index_name(&join.inner.table, &join.inner.index)), width = indent + 2)
         }
     }?;
     if let Some(input) = node.unary_input() {

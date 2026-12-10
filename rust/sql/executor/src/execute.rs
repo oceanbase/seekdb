@@ -323,13 +323,13 @@ fn instantiate<R: StatementReader>(
                     pipeline.batches(&mut RowNumber::new(child, partition, *output, memory), run)
                 });
             }
-            PhysicalNode::Limit { input, count: 0 } => {
+            PhysicalNode::Limit { input, limit } if limit.count == 0 => {
                 validate_tables(input, reader)?;
                 return run(&mut Scan(|| Ok(None)));
             }
-            PhysicalNode::Limit { input, count } => {
+            PhysicalNode::Limit { input, limit } => {
                 return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
-                    pipeline.batches(&mut Limit::new(child, *count), run)
+                    pipeline.batches(&mut Limit::new(child, *limit), run)
                 });
             }
         }

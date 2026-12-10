@@ -162,6 +162,10 @@ fn compile_read(access: &Access<'_>, query: sql_engine::QuerySource<'_>, paramet
     })).map_err(QueryError::plan)
 }
 
+fn explain_column() -> sql_engine::SelectColumn {
+    metadata_rows::column(b"QUERY PLAN", &metadata_rows::text(""))
+}
+
 fn compile_write(access: &Access<'_>, source: sql_engine::WriteSource<'_>, parameters: bool)
     -> Result<sql_engine::CompiledWrite<Table>, QueryError>
 {
@@ -271,10 +275,15 @@ impl Session {
                 let plan = index_metadata::prepare(&command, true)?;
                 (plan.parameter_types(count), plan.columns().to_vec())
             }
-            Statement::Select { query, explain: None } => {
+            Statement::Select { query, explain } => {
                 let access = self.read_access(self.database.as_bytes())?;
                 let plan = compile_read(&access, query, true)?;
-                (plan.parameter_types(count), plan.columns().to_vec())
+                let columns = if explain.is_some() {
+                    vec![explain_column()]
+                } else {
+                    plan.columns().to_vec()
+                };
+                (plan.parameter_types(count), columns)
             }
             Statement::Write(write) => {
                 let access = self.read_access(self.database.as_bytes())?;
@@ -395,6 +404,13 @@ impl Session {
                 query,
                 explain: None,
             } => self.read(database, query, parameters, point, &mut emit),
+            Statement::Select { query, explain: Some(_) } => {
+                let access = self.read_access(database)?;
+                let plan = compile_read(&access, query, parameters.is_some())?;
+                let description = plan.explain_extended(Table::name, Table::index_name);
+                let rows = description.lines().map(|line| vec![metadata_rows::text(line)]).collect();
+                self.emit_rows((vec![explain_column()], rows), &mut emit)
+            }
             Statement::Write(write) => self.write(database, write, parameters),
             _ => Err(QueryError::Unsupported),
         }

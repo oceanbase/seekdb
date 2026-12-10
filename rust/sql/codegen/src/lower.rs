@@ -21,7 +21,7 @@ pub(super) use set::generate_set_values;
 
 use physical_plan::{
     AggregateExpr, AnnSearch, FulltextOutput, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey,
-    PrimaryScan, ScanAccess,
+    PrimaryScan, RowLimit, ScanAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
 use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundOrder, BoundPredicate, OutputColumn, WindowFunction};
@@ -80,7 +80,7 @@ pub(super) fn scan_access<I>(
 }
 
 pub(super) fn generate_scalar_subquery<'sql, T, I>(
-    projection: Vec<OutputColumn<'sql>>, count: u64, child: LoweredQuery<'sql, T, I>,
+    projection: Vec<OutputColumn<'sql>>, limit: Option<RowLimit>, child: LoweredQuery<'sql, T, I>,
 ) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
     let Some(value) = child.plan.output.column(0).filter(|_| child.plan.output.len() == 1) else {
         return Err(LoweringError::Unsupported);
@@ -91,8 +91,8 @@ pub(super) fn generate_scalar_subquery<'sql, T, I>(
     }
     let nullable = value.nullable || !matches!(source, PhysicalNode::OneRow);
     let mut plan = PhysicalNode::ScalarSubquery { input: Box::new(child.plan.root) };
-    if count == 0 {
-        plan = PhysicalNode::Limit { input: Box::new(plan), count };
+    if let Some(limit) = limit.filter(|limit| limit.count == 0 || limit.offset != 0) {
+        plan = PhysicalNode::Limit { input: Box::new(plan), limit };
     }
     let layout = RowLayout::new(vec![ColumnDesc { nullable, ..*value }]);
     Ok(LoweredQuery { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: projection })
@@ -102,7 +102,7 @@ pub(super) fn project_query<'sql, T, I>(
     mut query: ProjectionSpec<'sql>,
     mut lowering: Lowering<'_>,
     mut input: PhysicalNode<T, I>,
-    count: u64,
+    limit: Option<RowLimit>,
 ) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
     lowering.fulltext = query.fulltext.take();
     let filter: Vec<_> = query.filter.iter()
@@ -207,12 +207,11 @@ pub(super) fn project_query<'sql, T, I>(
         }
         _ => false,
     };
-    let top_k = if plain_search
-        && filter.is_empty()
-        && (order_by_relevance || order_by_score_only)
-        && count <= MAX_FULLTEXT_HEAP_ROWS
-    {
-        NonZeroUsize::new(count as usize)
+    let top_k = if plain_search && filter.is_empty() && (order_by_relevance || order_by_score_only) {
+        limit.filter(|limit| limit.count != 0)
+            .map(|limit| limit.count.saturating_add(limit.offset))
+            .filter(|rows| *rows <= MAX_FULLTEXT_HEAP_ROWS)
+            .and_then(|rows| NonZeroUsize::new(rows as usize))
     } else {
         None
     };
@@ -329,8 +328,8 @@ pub(super) fn project_query<'sql, T, I>(
             root = PhysicalNode::Distinct { input: Box::new(root), keys };
         }
     }
-    if count != u64::MAX {
-        root = PhysicalNode::Limit { input: Box::new(root), count };
+    if let Some(limit) = limit {
+        root = PhysicalNode::Limit { input: Box::new(root), limit };
     }
     let output = RowLayout::new(output);
     if has_hidden_columns {

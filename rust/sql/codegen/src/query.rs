@@ -18,7 +18,7 @@ use bound_statement::{AnnOrder, BoundTable, RelationId};
 use catalog_metadata::{AnnIndex, FulltextIndex, name_matches};
 use logical_plan::{LogicalPlan, Unsupported};
 use physical_plan::{
-    IndexNestedLoopJoin, IndexProbe, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
+    IndexNestedLoopJoin, IndexProbe, PhysicalNode, PrimaryKeySelection, PrimaryScan, RowLimit, ScanAccess,
 };
 use scalar::InputSlot;
 
@@ -82,17 +82,14 @@ pub fn generate<'sql, C: PlanCatalog>(
     parallel: bool,
 ) -> Result<(LoweredQuery<'sql, C::Table, C::Index>, ColumnOrigins), C::Error> {
     let mut spec = ProjectionSpec::default();
-    let mut count = u64::MAX;
     let mut ann = None;
     // Fuse the block's projection with hidden ordering, grouping and window inputs.
-    if let LogicalPlan::Limit {
-        input,
-        count: limit,
-    } = node
-    {
-        count = limit;
+    let limit = if let LogicalPlan::Limit { input, count, offset } = node {
         node = *input;
-    }
+        Some(RowLimit { count, offset })
+    } else {
+        None
+    };
     if let LogicalPlan::Order {
         input,
         keys,
@@ -147,10 +144,10 @@ pub fn generate<'sql, C: PlanCatalog>(
             let mut lowering = Lowering::new(ids);
             let root = PhysicalNode::Scan {
                 table: input.handle,
-                access: lower::scan_access(access, count, &mut lowering)?,
+                access: lower::scan_access(access, limit.map_or(u64::MAX, |limit| limit.count), &mut lowering)?,
             };
             Ok((
-                lower::project_query(spec, lowering, root, count)?,
+                lower::project_query(spec, lowering, root, limit)?,
                 ColumnOrigins::SingleTable(input.origin),
             ))
         }
@@ -215,17 +212,17 @@ pub fn generate<'sql, C: PlanCatalog>(
                     spec,
                     Lowering::join(&outer.slots, &inner.slots),
                     root,
-                    count,
+                    limit,
                 )?,
                 ColumnOrigins::Relations(vec![outer.origin, inner.origin]),
             ))
         }
         LogicalPlan::OneRow => Ok((
-            lower::project_query(spec, Lowering::new(&[]), PhysicalNode::OneRow, count)?,
+            lower::project_query(spec, Lowering::new(&[]), PhysicalNode::OneRow, limit)?,
             ColumnOrigins::Relations(vec![]),
         )),
         LogicalPlan::Values { cells } => Ok((
-            lower::generate_set_values(spec, cells, count)?,
+            lower::generate_set_values(spec, cells, limit)?,
             ColumnOrigins::Relations(vec![]),
         )),
         LogicalPlan::Inline { input, alias, name } => {
@@ -234,7 +231,7 @@ pub fn generate<'sql, C: PlanCatalog>(
                 spec,
                 Lowering::inline(child.plan.output.len()),
                 child.plan.root,
-                count,
+                limit,
             )?;
             plan.parameter_types.extend(child.parameter_types);
             Ok((
@@ -249,7 +246,7 @@ pub fn generate<'sql, C: PlanCatalog>(
         LogicalPlan::ScalarSubquery { input } => {
             let (child, _) = generate(*input, catalog, false)?;
             Ok((
-                lower::generate_scalar_subquery(spec.projection, count, child)?,
+                lower::generate_scalar_subquery(spec.projection, limit, child)?,
                 ColumnOrigins::Relations(vec![]),
             ))
         }
@@ -285,7 +282,7 @@ fn scan<C: PlanCatalog>(
             std::mem::take(&mut input.ann_indexes),
         )?);
     }
-    if let Some((column, search, expression)) = matched {
+    if let Some((position, column, search, expression)) = matched {
         if !input.fulltext {
             return Err(Unsupported.into());
         }
@@ -296,7 +293,7 @@ fn scan<C: PlanCatalog>(
             catalog.fulltext(&input.handle)?,
         )?;
         spec.fulltext = Some(Box::new(expression.clone()));
-        spec.filter.clear();
+        spec.filter.remove(position);
         return Ok(access);
     }
     if !input.ordinary {
