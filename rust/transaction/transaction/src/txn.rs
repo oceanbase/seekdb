@@ -3917,9 +3917,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Stage a native tablet root group for installation at the commit version.
-    pub fn stage_native_tablet_creation(&self, tx: &Transaction, tablets: &[TabletId]) -> Result<()> {
-        self.stage_tablet_group(tx, tablets, log::EffectKind::CreateNativeTablets)
+    /// Stage a tablet root group for installation at the commit version.
+    pub fn stage_tablet_creation(&self, tx: &Transaction, tablets: &[TabletId]) -> Result<()> {
+        self.stage_tablet_group(tx, tablets, log::EffectKind::CreateTablets)
     }
 
     /// Stage the retirement of each Tablet at this transaction's commit version.

@@ -557,7 +557,7 @@ impl Instance {
             tablets.push(tablet_id(id.get())?);
         }
         self.engine
-            .stage_native_tablet_creation(tx, &tablets)
+            .stage_tablet_creation(tx, &tablets)
             .map_err(Error::Transaction)?;
         Ok(tablets)
     }
@@ -992,9 +992,9 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
 ) -> Result<(), Error> {
     for effect in effects {
         match effect.kind {
-            EffectKind::CreateNativeTablets => {
+            EffectKind::CreateTablets => {
                 let ids = effect
-                    .created_native_tablets()
+                    .created_tablets()
                     .ok_or(Error::InvalidCatalog)?
                     .collect::<Vec<_>>();
                 if ids.iter().any(|id| id.0 <= TABLET.0) {
@@ -1084,7 +1084,7 @@ mod tests {
             .flat_map(|id| id.0.to_le_bytes())
             .collect::<Vec<_>>();
         let effects = [StorageEffect {
-            kind: EffectKind::CreateNativeTablets,
+            kind: EffectKind::CreateTablets,
             payload,
         }];
         assert!(matches!(

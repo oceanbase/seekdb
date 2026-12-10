@@ -19,22 +19,8 @@ use wal::MAX_LOG_BODY_SIZE;
 
 use crate::{txn::Decision, Dml, Error, Mutation, Result, RowData, TabletId, TxId};
 
-const MAGIC: [u8; 4] = *b"TXN2";
-// ObLogBaseHeader consists of the version, service type, replay flags, and
-// replay hint in big-endian order. A common hint keeps these records ordered
-// in one replay queue. Barriers on other services still apply.
-const LOG_BASE_HEADER: [u8; 16] = [
-    0, 1, // version
-    0, 64, // RUST_TRANS_SERVICE_LOG_BASE_TYPE
-    0, 0, 0, 0, // replay flags
-    0, 0, 0, 0, 0, 0, 0, 0, // replay hint
-];
-const PRE_REPLAY_BARRIER_HEADER: [u8; 16] = {
-    let mut header = LOG_BASE_HEADER;
-    header[4] = 1 << 6; // NEED_PRE_REPLAY_BARRIER_FLAG in ObLogBaseHeader
-    header
-};
-const HEADER_LEN: usize = LOG_BASE_HEADER.len() + MAGIC.len() + 1 + 8 + 8;
+const MAGIC: [u8; 4] = *b"TXN1";
+const HEADER_LEN: usize = MAGIC.len() + 1 + 2 * size_of::<u64>();
 const REDO_DELETE_FLAG: u64 = 1 << 31;
 const REDO: u8 = 0;
 const REDO_WITH_DML: u8 = 6;
@@ -110,20 +96,7 @@ pub(crate) fn redo_prefix(rows: &[Mutation<'_>]) -> usize {
 }
 
 pub(crate) fn is_transaction_record(payload: &[u8]) -> bool {
-    payload.get(2..4) == Some(&LOG_BASE_HEADER[2..4])
-}
-
-fn service_type(payload: &[u8]) -> Option<u16> {
-    let tag = payload.get(2..4)?;
-    Some(u16::from_be_bytes([tag[0], tag[1]]))
-}
-
-pub(crate) fn is_primary_metadata(payload: &[u8]) -> bool {
-    const TIMESTAMP: u16 = 7;
-    const TRANS_ID: u16 = 8;
-    payload.len() >= LOG_BASE_HEADER.len()
-        && payload[..2] == LOG_BASE_HEADER[..2]
-        && matches!(service_type(payload), Some(TIMESTAMP | TRANS_ID))
+    payload.starts_with(&MAGIC)
 }
 
 /// Operation the storage coordinator installs at a durable commit version.
@@ -137,34 +110,20 @@ pub enum EffectKind {
     /// Prevent older write schemas from modifying the specified Tablets.
     WriteSchema = 4,
     SnapshotRetention = 5,
-    /// DDL merge metadata with an independent Tablet checkpoint.
-    CompleteTabletDdl = 6,
-    WriteReservation = 7,
-    TabletBinding = 8,
-    ForkTabletMetadata = 9,
-    ObjectLocks = 10,
-    CreateForkTablets = 11,
-    TruncateIndex = 12,
-    CreateNativeTablets = 13,
-    StageTabletBackfill = 14,
-    FinishTabletBackfill = 15,
-    ReserveTabletSequence = 16,
+    WriteReservation = 6,
+    ObjectLocks = 7,
+    StageTabletBackfill = 8,
+    FinishTabletBackfill = 9,
+    ReserveTabletSequence = 10,
 }
 
 impl EffectKind {
-    /// Tablet metadata can require replay even before the Rust image boundary.
-    pub(crate) fn has_independent_checkpoint(self) -> bool {
-        matches!(self, Self::CompleteTabletDdl | Self::TabletBinding | Self::ForkTabletMetadata | Self::TruncateIndex)
-    }
-
     pub(crate) fn accepts(self, payload: &[u8]) -> bool {
         match self {
-            Self::CreateTablets | Self::CompleteTabletDdl | Self::TabletBinding
-            | Self::ForkTabletMetadata | Self::CreateForkTablets | Self::TruncateIndex
-            | Self::StageTabletBackfill | Self::FinishTabletBackfill => !payload.is_empty(),
+            Self::StageTabletBackfill | Self::FinishTabletBackfill => !payload.is_empty(),
             Self::ReserveTabletSequence => payload.len() == 16,
             Self::DdlSignal => decode_schema_version(payload).is_some(),
-            Self::DropTablets | Self::CreateNativeTablets => valid_tablet_ids(payload),
+            Self::DropTablets | Self::CreateTablets => valid_tablet_ids(payload),
             Self::ObjectLocks => crate::txn::ObjectLockUpdate::decode(payload).is_some_and(|update| update.is_canonical()),
             Self::SnapshotRetention => decode_snapshot_retention(payload).is_some(),
             Self::WriteReservation => decode_write_reservation(payload).is_some(),
@@ -260,8 +219,8 @@ impl<T: AsRef<[u8]>> StorageEffect<T> {
         matches!(self.kind, EffectKind::SnapshotRetention | EffectKind::WriteReservation | EffectKind::ObjectLocks)
     }
 
-    pub fn created_native_tablets(&self) -> Option<impl Iterator<Item = TabletId> + '_> {
-        if self.kind != EffectKind::CreateNativeTablets {
+    pub fn created_tablets(&self) -> Option<impl Iterator<Item = TabletId> + '_> {
+        if self.kind != EffectKind::CreateTablets {
             return None;
         }
         let ids = self.payload.as_ref();
@@ -418,7 +377,7 @@ pub(crate) enum Event<'a> {
     HistoryFloor(u64),
 }
 
-const REDO_TAG_OFFSET: usize = LOG_BASE_HEADER.len() + MAGIC.len();
+const REDO_TAG_OFFSET: usize = MAGIC.len();
 const REDO_ROW_COUNT_OFFSET: usize = HEADER_LEN + 2 * size_of::<u64>();
 const REDO_ROWS_OFFSET: usize = REDO_ROW_COUNT_OFFSET + size_of::<u32>();
 
@@ -561,11 +520,6 @@ pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
         _ => HEADER_LEN,
     };
     let mut data = Vec::with_capacity(capacity);
-    let needs_pre_barrier = matches!(
-        event,
-        Event::CommitEffects(effects) if effects.effects.iter().any(|effect| effect.kind.has_independent_checkpoint())
-    );
-    data.extend(if needs_pre_barrier { PRE_REPLAY_BARRIER_HEADER } else { LOG_BASE_HEADER });
     data.extend(MAGIC);
     let tag = match event {
         Event::Redo { rows, .. } if rows.iter().any(|row| row.dml.is_some()) => REDO_WITH_DML,
@@ -713,17 +667,12 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
         return Err(Error::InvalidLog);
     }
     let mut data = Decoder(data);
-    let header = data.take(LOG_BASE_HEADER.len())?;
-    let has_pre_barrier = header == PRE_REPLAY_BARRIER_HEADER;
-    if (header != LOG_BASE_HEADER && !has_pre_barrier) || data.take(MAGIC.len())? != MAGIC {
+    if data.take(MAGIC.len())? != MAGIC {
         return Err(Error::InvalidLog);
     }
     let tag = data.take(1)?[0];
     let id = TxId(data.u64()?);
     let part = data.u64()?;
-    if has_pre_barrier && tag != COMMIT_EFFECTS {
-        return Err(Error::InvalidLog);
-    }
     let stream_record = matches!(tag, 5 | FREEZE_BOUNDARY | HISTORY_FLOOR);
     if (stream_record && (id.0 != 0 || part != 0)) || (!stream_record && (id.0 == 0 || part == 0)) {
         return Err(Error::InvalidLog);
@@ -819,17 +768,11 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
                     3 => EffectKind::DropTablets,
                     4 => EffectKind::WriteSchema,
                     5 => EffectKind::SnapshotRetention,
-                    6 => EffectKind::CompleteTabletDdl,
-                    7 => EffectKind::WriteReservation,
-                    8 => EffectKind::TabletBinding,
-                    9 => EffectKind::ForkTabletMetadata,
-                    10 => EffectKind::ObjectLocks,
-                    11 => EffectKind::CreateForkTablets,
-                    12 => EffectKind::TruncateIndex,
-                    13 => EffectKind::CreateNativeTablets,
-                    14 => EffectKind::StageTabletBackfill,
-                    15 => EffectKind::FinishTabletBackfill,
-                    16 => EffectKind::ReserveTabletSequence,
+                    6 => EffectKind::WriteReservation,
+                    7 => EffectKind::ObjectLocks,
+                    8 => EffectKind::StageTabletBackfill,
+                    9 => EffectKind::FinishTabletBackfill,
+                    10 => EffectKind::ReserveTabletSequence,
                     _ => return Err(Error::InvalidLog),
                 };
                 let len = data.u32()? as usize;
@@ -838,9 +781,6 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
                     return Err(Error::InvalidLog);
                 }
                 effects.push(StorageEffect { kind, payload });
-            }
-            if has_pre_barrier != effects.iter().any(|effect| effect.kind.has_independent_checkpoint()) {
-                return Err(Error::InvalidLog);
             }
             Decoded::CommitEffects(effects)
         }
@@ -852,15 +792,12 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
     Ok((id, part, event))
 }
 
-pub(crate) fn is_effect_commit(record: &[u8]) -> bool {
-    record.get(LOG_BASE_HEADER.len() + MAGIC.len()) == Some(&COMMIT_EFFECTS)
+fn is_effect_commit(record: &[u8]) -> bool {
+    record.get(MAGIC.len()) == Some(&COMMIT_EFFECTS)
 }
 
 pub(crate) fn committed_schema_version(record: &[u8]) -> Result<Option<(TxId, NonZeroU64)>> {
-    if record.len() < HEADER_LEN
-        || !(record.starts_with(&LOG_BASE_HEADER) || record.starts_with(&PRE_REPLAY_BARRIER_HEADER))
-        || !record[LOG_BASE_HEADER.len()..].starts_with(&MAGIC)
-    {
+    if record.len() < HEADER_LEN || !is_transaction_record(record) {
         return Err(Error::InvalidLog);
     }
     if !is_effect_commit(record) {

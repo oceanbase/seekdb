@@ -2409,11 +2409,11 @@ fn recovery_rejects_invalid_transaction_part() {
 }
 
 #[test]
-fn recovery_rejects_another_services_log_record() {
+fn recovery_rejects_an_unrecognized_record_header() {
     let fixture = Fixture::new();
     let wal = fixture.create_wal();
     let mut payload = log::encode(TxId(0), 0, log::Event::ReserveIds(1024)).unwrap();
-    payload[2..4].copy_from_slice(&1_i16.to_be_bytes()); // C++ transaction service.
+    payload[0] ^= 0xff;
     wal.append(&payload, 0).unwrap();
     assert!(matches!(replay_wal(wal, None, &[]), Err(Error::InvalidLog)));
 }
@@ -3303,10 +3303,7 @@ fn imported_transactions_remain_undecided_until_primary_recovery() {
     ));
     standby_wal.set_local_append_enabled(true).unwrap();
     assert_eq!(standby_wal.progress().unwrap().end_lsn, latest_end);
-    for service in [7, 8] {
-        standby_wal.append(&service_header(service), 0).unwrap();
-    }
-    // Preparing timestamps and IDs does not publish any recovered decision.
+    // Enabling local append leaves imported transactions undecided until promotion.
     assert_eq!(
         recovery.outcome(later.id()),
         Ok(Some(Outcome::Committed { version: later_version }))
@@ -3341,13 +3338,6 @@ fn imported_transactions_remain_undecided_until_primary_recovery() {
         vec![Some(b"first".to_vec()), Some(b"second".to_vec()), None],
     );
     assert!(new_primary.begin(Isolation::ReadCommitted, false).unwrap().id() > redo_only.id());
-}
-
-fn service_header(service: u16) -> [u8; 16] {
-    let mut header = [0; 16];
-    header[..2].copy_from_slice(&1u16.to_be_bytes());
-    header[2..4].copy_from_slice(&service.to_be_bytes());
-    header
 }
 
 #[test]
@@ -3452,11 +3442,10 @@ fn recovery_rejects_a_checkpoint_inside_a_wal_record() {
 }
 
 #[test]
-fn sealed_recovery_rejects_unreplayed_services() {
+fn sealed_recovery_rejects_unreplayed_records() {
     for payload in [
         crate::log::encode(TxId(0), 0, crate::log::Event::ReserveIds(1024)).unwrap(),
-        service_header(1).into(),
-        service_header(7)[..4].into(),
+        b"non-transaction record".to_vec(),
     ] {
         let fixture = Fixture::new();
         let wal = fixture.create_wal();
@@ -4672,7 +4661,7 @@ fn change_stream_retries_and_restarts_with_an_open_transaction() {
     let aborted = engine.begin(Isolation::ReadCommitted, false).unwrap();
     fixture_write(&engine, &aborted, TEST_TABLET, &[put(b"abort", b"value")]).unwrap();
     engine.abort(&aborted).unwrap();
-    wal.append(&service_header(7), 0).unwrap();
+    wal.append(b"non-transaction record", 0).unwrap();
 
     fixture_write(&engine, &quick, TEST_TABLET, &[put(b"quick suffix", b"value")]).unwrap();
     let version = engine.commit(&quick).unwrap();
@@ -4840,7 +4829,7 @@ fn change_stream_retains_durable_checkpoint_until_idle_progress_is_confirmed() {
     assert_eq!(stream.poll(u64::MAX, budget), Ok(ChangePoll::CaughtUp));
     let superseded = stream.checkpoint().unwrap();
     assert!(superseded.replay_lsn >= wal::BLOCK_SIZE);
-    wal.append(&service_header(7), 0).unwrap();
+    wal.append(b"non-transaction record", 0).unwrap();
     assert_eq!(stream.poll(u64::MAX, budget), Ok(ChangePoll::CaughtUp));
     assert_eq!(stream.confirm_checkpoint(superseded), Err(Error::InvalidCheckpoint));
     assert_eq!(wal.set_base_lsn(wal::BLOCK_SIZE).unwrap().base_lsn, 0);
@@ -4954,13 +4943,15 @@ fn effect_commit_holds_back_visibility_and_later_commits_until_publication() {
     let later = engine.begin(Isolation::ReadCommitted, false).unwrap();
     fixture_write(&engine, &catalog, TEST_TABLET, &[put(KEY, b"schema")]).unwrap();
     fixture_write(&engine, &later, TEST_TABLET, &[put(b"later", b"row")]).unwrap();
-    assert_eq!(
-        engine.stage_storage_effect(
-            &catalog,
-            StorageEffect { kind: EffectKind::CreateTablets, payload: &[] },
-        ),
-        Err(Error::InvalidBatch)
-    );
+    for payload in [&[][..], &b"tablet"[..], &[0; 8][..]] {
+        assert_eq!(
+            engine.stage_storage_effect(
+                &catalog,
+                StorageEffect { kind: EffectKind::CreateTablets, payload },
+            ),
+            Err(Error::InvalidBatch)
+        );
+    }
     assert_eq!(
         engine.stage_storage_effect(
             &catalog,
@@ -4970,10 +4961,10 @@ fn effect_commit_holds_back_visibility_and_later_commits_until_publication() {
     );
     let schema_version = NonZeroU64::new(1234).unwrap();
     let schema_change = schema_version.get().to_be_bytes();
-    let effects = [
+    let effects: [StorageEffect<&[u8]>; 2] = [
         StorageEffect {
             kind: EffectKind::CreateTablets,
-            payload: &b"tablet"[..],
+            payload: &TabletId(2).0.to_le_bytes(),
         },
         StorageEffect {
             kind: EffectKind::DdlSignal,
@@ -5084,7 +5075,7 @@ fn storage_effect_uses_the_same_source_versions_on_commit_and_replay() {
     let ddl = engine.begin(Isolation::ReadCommitted, false).unwrap();
     engine.stage_storage_effect(&ddl, StorageEffect {
         kind: EffectKind::CreateTablets,
-        payload: &b"physical effect"[..],
+        payload: TabletId(2).0.to_le_bytes().as_slice(),
     }).unwrap();
     let CommitProgress::Install(receipt) = engine.commit_with_storage(&ddl).unwrap() else {
         panic!("missing effect receipt");
@@ -5176,14 +5167,14 @@ fn replay_restores_unpublished_effects_before_catalog_is_visible() {
     let engine = Arc::new(replay_wal(wal.clone(), None, &[]).unwrap());
     let catalog = engine.begin(Isolation::ReadCommitted, false).unwrap();
     fixture_write(&engine, &catalog, TEST_TABLET, &[put(KEY, b"catalog")]).unwrap();
-    let effects = [
+    let effects: [StorageEffect<&[u8]>; 2] = [
         StorageEffect {
             kind: EffectKind::CreateTablets,
-            payload: &b"first"[..],
+            payload: &TabletId(2).0.to_le_bytes(),
         },
         StorageEffect {
             kind: EffectKind::CreateTablets,
-            payload: &b"second"[..],
+            payload: &TabletId(3).0.to_le_bytes(),
         },
     ];
     for effect in effects {
@@ -5658,7 +5649,7 @@ fn durable_snapshot_waits_for_installation_when_it_shares_a_commit() {
     engine.stage_hold_snapshot(&tx, id).unwrap();
     let root = TEST_TABLET.0.to_le_bytes();
     engine
-        .stage_storage_effect(&tx, StorageEffect { kind: EffectKind::CreateNativeTablets, payload: &root })
+        .stage_storage_effect(&tx, StorageEffect { kind: EffectKind::CreateTablets, payload: &root })
         .unwrap();
     fixture_write(&engine, &tx, TEST_TABLET, &[put(KEY, b"created")]).unwrap();
     let CommitProgress::Install(receipt) = engine.commit_with_storage(&tx).unwrap() else {
@@ -5677,7 +5668,7 @@ fn durable_snapshot_waits_for_installation_when_it_shares_a_commit() {
         if cursor.scn() == version {
             assert_eq!(result, Err(Error::EffectsPending));
             let pending = replay.pending_effect_commit().unwrap();
-            assert_eq!(pending.effects[1].kind, EffectKind::CreateNativeTablets);
+            assert_eq!(pending.effects[1].kind, EffectKind::CreateTablets);
             assert_eq!(pending.effects[1].payload, root);
             break;
         }
@@ -5693,8 +5684,8 @@ fn durable_snapshot_waits_for_installation_when_it_shares_a_commit() {
 }
 
 #[test]
-fn replay_installs_tablet_ddl_before_a_newer_transaction_checkpoint() {
-    use crate::{CommitProgress, EffectKind, StorageEffect};
+fn replay_skips_tablet_creation_already_covered_by_checkpoint() {
+    use crate::CommitProgress;
     use std::sync::Arc;
 
     let fixture = Fixture::new();
@@ -5702,13 +5693,7 @@ fn replay_installs_tablet_ddl_before_a_newer_transaction_checkpoint() {
     let engine = Arc::new(replay_wal(wal.clone(), None, &[]).unwrap());
     let ddl = engine.begin(Isolation::ReadCommitted, false).unwrap();
     fixture_write(&engine, &ddl, TEST_TABLET, &[put(KEY, b"catalog")]).unwrap();
-    for (kind, payload) in [
-        (EffectKind::CreateTablets, &b"tablet"[..]),
-        (EffectKind::CompleteTabletDdl, &b"merge"[..]),
-        (EffectKind::TabletBinding, &b"unbind"[..]),
-    ] {
-        engine.stage_storage_effect(&ddl, StorageEffect { kind, payload }).unwrap();
-    }
+    engine.stage_tablet_creation(&ddl, &[TabletId(2)]).unwrap();
     let CommitProgress::Install(receipt) = engine.commit_with_storage(&ddl).unwrap() else {
         panic!("missing storage receipt");
     };
@@ -5724,29 +5709,10 @@ fn replay_installs_tablet_ddl_before_a_newer_transaction_checkpoint() {
     let progress = wal.progress().unwrap();
     let mut cursor = wal.cursor(progress.base_lsn, false);
     while cursor.next(progress.end_scn).unwrap() == Next::Entry {
-        let result = replay.apply_record(cursor.lsn(), cursor.scn(), cursor.payload());
         if cursor.scn() == ddl_version {
             assert!(cursor.lsn() < checkpoint.replay_lsn());
-            // The LS must finish replaying SSTable redo before it freezes those slices.
-            assert_eq!(&cursor.payload()[4..8], &0x4000_0000_u32.to_be_bytes());
-            assert_eq!(result, Err(Error::EffectsPending));
-            let pending = replay.pending_effect_commit().unwrap();
-            assert_eq!(pending.transaction, ddl.id());
-            assert_eq!(pending.version, ddl_version);
-            assert_eq!(pending.effects.len(), 2);
-            assert_eq!(pending.effects[0].kind, EffectKind::CompleteTabletDdl);
-            assert_eq!(pending.effects[0].payload, b"merge");
-            assert_eq!(pending.effects[1].kind, EffectKind::TabletBinding);
-            assert_eq!(pending.effects[1].payload, b"unbind");
-            assert_eq!(replay.acknowledge_effect_commit(cursor.lsn() + 1), Err(Error::InvalidHandle));
-            assert_eq!(replay.seal(progress.end_lsn), Err(Error::EffectsPending));
-            assert!(matches!(replay.admit_read(ddl_version), Err(Error::EffectsPending)));
-            replay.acknowledge_effect_commit(cursor.lsn()).unwrap();
-            let view = replay.admit_read(ddl_version).unwrap();
-            assert_eq!(view.reader().read_batch(&view, TEST_TABLET, &[KEY]), Ok(vec![Some(b"catalog".to_vec())]));
-        } else {
-            result.unwrap();
         }
+        replay.apply_record(cursor.lsn(), cursor.scn(), cursor.payload()).unwrap();
     }
     replay.seal(progress.end_lsn).unwrap();
     let engine = replay.promote().unwrap();
@@ -5822,7 +5788,7 @@ fn object_locks_keep_their_claims_through_installation_and_restart() {
     engine.wait_for_object_locks(&tx, targets.to_vec(), owner, false, Some(ObjectLockAction::Acquire), 0, std::time::Duration::ZERO).unwrap();
     engine.stage_storage_effect(&tx, StorageEffect {
         kind: EffectKind::CreateTablets,
-        payload: b"physical effect".as_slice(),
+        payload: TabletId(2).0.to_le_bytes().as_slice(),
     }).unwrap();
     let CommitProgress::Install(receipt) = engine.commit_with_storage(&tx).unwrap() else {
         panic!("expected an installation receipt");
