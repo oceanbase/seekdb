@@ -15,14 +15,14 @@
 use std::{
     num::NonZeroU64,
     ops::Bound::{Excluded, Included, Unbounded},
-    sync::Arc,
+    sync::{Arc, TryLockError},
     time::{Duration, Instant},
 };
 
 use tablet_storage::TabletStore;
 use transaction::{
     BaseRow, CommitProgress, EffectCommitError, EffectKind, Engine, InsertBase, Isolation, Mutation, ScanRange,
-    Snapshot, Statement, StorageEffect, TabletId, Transaction,
+    Snapshot, Statement, StorageEffect, TabletId, Transaction, WriteTarget,
 };
 
 use crate::{Error, Instance};
@@ -479,7 +479,7 @@ impl Instance {
     pub fn create_index<'a>(
         &self,
         table: impl Into<TableName<'a>>,
-        expected: NonZeroU64,
+        expected: WriteTarget,
         name: &[u8],
         column: u64,
         unique: bool,
@@ -516,7 +516,7 @@ impl Instance {
     pub fn create_index_from_rows<'a, E: From<Error>>(
         &self,
         name: impl Into<TableName<'a>>,
-        expected: NonZeroU64,
+        expected: WriteTarget,
         definition: IndexDefinition,
         mut check: impl FnMut() -> Result<(), E>,
         mut project: impl FnMut(
@@ -529,18 +529,28 @@ impl Instance {
         definition.validate()?;
         let name = name.into();
         let key = name.key()?;
-        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
+        let _guard = loop {
+            check()?;
+            match self.ddl.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::Poisoned(_)) => return Err(Error::InvalidCatalog.into()),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(2)),
+            }
+        };
         check()?;
 
         let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
         let before = self.table_record(&snapshot, name)?.ok_or(Error::TableNotFound)?;
         let mut table = Table::decode(&before)?;
         drop(snapshot);
-        if table.revision != expected {
+        if table.tablet != expected.tablet {
             return Err(Error::Transaction(transaction::Error::StaleSchema).into());
         }
         if table.indexes.iter().any(|index| index.name.eq_ignore_ascii_case(&definition.name)) {
             return Err(Error::IndexExists.into());
+        }
+        if Some(table.revision) != expected.schema_version {
+            return Err(Error::Transaction(transaction::Error::StaleSchema).into());
         }
 
         let revision = table.next_revision()?;

@@ -163,7 +163,7 @@ fn startup_rejects_missing_live_table_and_index_roots() {
         let snapshot = instance.engine().snapshot(None).unwrap();
         let table = instance.find_table(&snapshot, "events").unwrap().unwrap();
         instance
-            .create_index("events", table.revision, b"idx", 2, false, |key, _| {
+            .create_index("events", table.write_target(), b"idx", 2, false, |key, _| {
                 Ok(Some(key.to_vec()))
             })
             .unwrap();
@@ -267,7 +267,7 @@ fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
             let read = engine.snapshot(None).unwrap();
             let table = instance.find_table(&read, "events").unwrap().unwrap();
             instance
-                .create_index("events", table.revision, name, 2, true, |key, _| {
+                .create_index("events", table.write_target(), name, 2, true, |key, _| {
                     Ok(Some(key.to_vec()))
                 })
                 .unwrap();
@@ -387,7 +387,7 @@ fn dropping_a_database_reclaims_its_table_and_index_after_restart() {
         let snapshot = instance.engine().snapshot(None).unwrap();
         let table = instance.find_table(&snapshot, app).unwrap().unwrap();
         instance
-            .create_index(app, table.revision, b"idx", 2, false, |key, _| {
+            .create_index(app, table.write_target(), b"idx", 2, false, |key, _| {
                 Ok(Some(key.to_vec()))
             })
             .unwrap();
@@ -782,7 +782,7 @@ fn backfill_catches_writes(fulltext: bool) {
             if fulltext {
                 instance.create_index_from_rows::<Error>(
                     "events",
-                    old.revision,
+                    old.write_target(),
                     IndexDefinition {
                         column: 16,
                         name: b"idx".to_vec(),
@@ -816,7 +816,7 @@ fn backfill_catches_writes(fulltext: bool) {
                     },
                 )
             } else {
-                instance.create_index("events", old.revision, b"idx", 16, false, |key, value| {
+                instance.create_index("events", old.write_target(), b"idx", 16, false, |key, value| {
                     pause(key, value);
                     Ok(Some(term_key(key, value)))
                 })
@@ -833,6 +833,28 @@ fn backfill_catches_writes(fulltext: bool) {
             .unwrap()
             .indexes
             .is_empty());
+        if fulltext {
+            let mut checks = 0;
+            let queued = instance.create_index_from_rows::<Error>(
+                "events",
+                old.write_target(),
+                IndexDefinition {
+                    column: 16,
+                    name: b"queued".to_vec(),
+                    kind: IndexKind::Fulltext { parser: b"space".to_vec(), properties: Vec::new() },
+                },
+                || {
+                    checks += 1;
+                    if checks > 1 {
+                        Err(Error::Transaction(transaction::Error::TimedOut))
+                    } else {
+                        Ok(())
+                    }
+                },
+                |_, _, _, _| panic!("timed-out builder acquired DDL admission"),
+            );
+            assert!(matches!(queued, Err(Error::Transaction(transaction::Error::TimedOut))));
+        }
         engine.commit(&writer).unwrap();
         insert(&instance, tablet, b"c", b"inserted", true);
         // Advancing and reclaiming physical storage must preserve the pinned
@@ -876,12 +898,36 @@ fn backfill_catches_writes(fulltext: bool) {
     assert_eq!(&*rows[3].as_ref().unwrap().value, b"c");
     assert_eq!(&*rows[4].as_ref().unwrap().value, b"d");
     if fulltext {
+        let duplicate = reopened.create_index_from_rows::<Error>(
+            "events",
+            old.write_target(),
+            IndexDefinition { column: 16, name: b"idx".to_vec(), kind: index.kind.clone() },
+            || Ok(()),
+            |_, _, _, _| panic!("duplicate index entered backfill"),
+        );
+        assert!(matches!(duplicate, Err(Error::IndexExists)));
         assert!(matches!(index.kind, IndexKind::Fulltext { .. }));
         let docs = read.get_many(&[b"doc:a", b"doc:b", b"doc:c", b"doc:d"]).unwrap();
         assert_eq!(&*docs[0].as_ref().unwrap().value, b"changed");
         assert!(docs[1].is_none());
         assert_eq!(&*docs[2].as_ref().unwrap().value, b"inserted");
         assert_eq!(&*docs[3].as_ref().unwrap().value, b"last");
+
+        let original = reopened.create_table("replaced", b"original").unwrap();
+        let original_snapshot = reopened.engine().snapshot(None).unwrap();
+        let original_table = reopened.find_table(&original_snapshot, "replaced").unwrap().unwrap();
+        drop(original_snapshot);
+        reopened.drop_table("replaced").unwrap();
+        let replacement = reopened.create_table("replaced", b"replacement").unwrap();
+        assert_ne!(original, replacement);
+        let stale = reopened.create_index_from_rows::<Error>(
+            "replaced",
+            original_table.write_target(),
+            IndexDefinition { column: 16, name: b"idx".to_vec(), kind: index.kind.clone() },
+            || Ok(()),
+            |_, _, _, _| panic!("stale tablet entered backfill"),
+        );
+        assert!(matches!(stale, Err(Error::Transaction(transaction::Error::StaleSchema))));
     }
 }
 
@@ -897,7 +943,7 @@ fn removing_an_index_fences_old_writes_and_reclaims_its_tablet_after_recovery() 
         let current = engine.snapshot(None).unwrap();
         let table = instance.find_table(&current, "events").unwrap().unwrap();
         instance
-            .create_index("events", table.revision, b"by_value", 2, false, |key, _| {
+            .create_index("events", table.write_target(), b"by_value", 2, false, |key, _| {
                 Ok(Some(key.to_vec()))
             })
             .unwrap();
@@ -989,7 +1035,7 @@ fn unique_backfill_replays_key_transfers_in_both_catchup_passes() {
                 let mut catchup_paused = false;
                 instance.create_index(
                     "events",
-                    table.revision,
+                    table.write_target(),
                     b"unique_value",
                     2,
                     true,

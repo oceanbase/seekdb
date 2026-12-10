@@ -532,7 +532,7 @@ impl Session {
                 let column = table.index_column(&index.column)?;
                 match self.instance.create_index(
                     name,
-                    table.revision(),
+                    table.write_target(),
                     index.name,
                     column,
                     index.unique,
@@ -579,7 +579,7 @@ impl Session {
                 let backfill = FulltextBackfill::new(&table, &definition, control)?;
                 match self.instance.create_index_from_rows(
                     name,
-                    table.revision(),
+                    table.write_target(),
                     definition,
                     check,
                     |primary, before, after, write| backfill.project(primary, before, after, write),

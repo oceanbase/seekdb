@@ -154,10 +154,8 @@ impl Table {
         })
     }
 
-    pub(crate) fn revision(&self) -> std::num::NonZeroU64 {
+    pub(crate) fn write_target(&self) -> transaction::WriteTarget {
         self.write_target
-            .schema_version
-            .expect("catalog tables have a revision")
     }
 
     pub(crate) fn index_column(&self, name: &[u8]) -> Result<u64, QueryError> {
