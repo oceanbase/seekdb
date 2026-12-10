@@ -47,6 +47,8 @@ pub struct Lowering<'a> {
     inline_width: Option<usize>,
     parameter_types: BTreeMap<usize, SqlType>,
     pub(super) fulltext: Option<Box<BoundExpr>>,
+    pub(super) allow_fulltext_lookup: bool,
+    pub(super) fulltext_lookups: Vec<BoundExpr>,
     pub(super) reads_fulltext_score: bool,
 }
 
@@ -62,6 +64,8 @@ impl<'a> Lowering<'a> {
             inline_width: None,
             parameter_types: BTreeMap::new(),
             fulltext: None,
+            allow_fulltext_lookup: false,
+            fulltext_lookups: Vec::new(),
             reads_fulltext_score: false,
         }
     }
@@ -79,6 +83,23 @@ impl<'a> Lowering<'a> {
         PhysicalExprKind::Input(scalar::InputSlot(self.columns.len() + self.right_columns.len()))
     }
 
+    pub(super) fn outer_width(&self) -> usize {
+        self.columns.len()
+    }
+
+    fn fulltext_lookup(&mut self, expression: &BoundExpr) -> PhysicalExprKind {
+        // A filtering scan emits its score before the additional expression slots.
+        let selected = self.fulltext.is_some();
+        self.reads_fulltext_score |= selected;
+        let index = self.fulltext_lookups.iter().position(|existing| existing == expression)
+            .unwrap_or_else(|| {
+                self.fulltext_lookups.push(expression.clone());
+                self.fulltext_lookups.len() - 1
+            });
+        let slot = self.columns.len() + self.right_columns.len() + usize::from(selected) + index;
+        PhysicalExprKind::Input(scalar::InputSlot(slot))
+    }
+
     fn build(&mut self, kind: PhysicalExprKind) -> Result<Arc<PhysicalExpr>, LoweringError> {
         if let PhysicalExprKind::Parameter { slot, expected: Some(ty) } = &kind {
             self.parameter_types.insert(*slot, *ty);
@@ -91,6 +112,7 @@ impl<'a> Lowering<'a> {
             BoundExpr::MatchAgainst { .. } if self.fulltext.as_deref() == Some(expression) => {
                 self.fulltext_input()
             }
+            BoundExpr::MatchAgainst { .. } if self.allow_fulltext_lookup => self.fulltext_lookup(expression),
             BoundExpr::Null => PhysicalExprKind::Constant(Value::Null),
             BoundExpr::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp {
                 utc: *utc, precision: *precision, dates: scalar::DateRepresentation::Epoch,

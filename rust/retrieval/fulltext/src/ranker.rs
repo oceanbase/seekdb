@@ -103,6 +103,12 @@ pub trait Source {
     }
 }
 
+/// Exact posting reads for scoring a known document.
+pub trait PointSource: Source {
+    /// Read one posting without moving the term's scan cursor.
+    fn posting(&mut self, term: usize, id: DocId) -> Result<Option<Posting>, Error>;
+}
+
 pub enum MatchRule {
     Minimum(usize),
     Boolean(std::sync::Arc<BooleanExpression>),
@@ -782,6 +788,43 @@ impl Ranker {
         Ok(())
     }
 
+    /// Evaluate one known document against the same query and snapshot.
+    pub fn score_document(&mut self, source: &mut impl PointSource, id: DocId) -> Result<f64, Error> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        let result = self.score_document_inner(source, id);
+        if let Err(error) = result {
+            self.failure = Some(error);
+        }
+        result
+    }
+
+    fn score_document_inner(&mut self, source: &mut impl PointSource, id: DocId) -> Result<f64, Error> {
+        if !self.need_score {
+            return Err(Error::Invalid);
+        }
+        self.stats(source)?;
+        let mut failure = None;
+        let postings = (0..self.scoring.boosts.len()).map_while(|term| {
+            match source.posting(term, id) {
+                Ok(posting) => Some(posting.map(|posting| (term, posting))),
+                Err(error) => {
+                    failure = Some(error);
+                    None
+                }
+            }
+        });
+        let score = self.scoring.collect(postings.flatten());
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        if !score.is_finite() {
+            return Err(Error::Invalid);
+        }
+        Ok(score.max(0.0))
+    }
+
     pub fn pull(&mut self, source: &mut impl Source, out: &mut [Hit]) -> Result<usize, Error> {
         if let Some(error) = self.failure {
             return Err(error);
@@ -937,6 +980,13 @@ mod tests {
         }
     }
 
+    impl PointSource for Lists {
+        fn posting(&mut self, term: usize, id: DocId) -> Result<Option<Posting>, Error> {
+            let rows = &self.rows[term];
+            Ok(rows.binary_search_by_key(&id, |row| row.id).ok().map(|index| rows[index]))
+        }
+    }
+
     fn default_query(terms: usize, mode: Mode) -> Query {
         Query {
             boosts: vec![1.0; terms],
@@ -972,6 +1022,34 @@ mod tests {
             frequency,
             length: 10,
         }
+    }
+
+    #[test]
+    fn point_scoring_preserves_the_ordered_posting_cursor() {
+        let lists = vec![
+            (1..=160).map(|n| posting(n, 2)).collect(),
+            (1..=160).step_by(2).map(|n| posting(n, 3)).collect(),
+        ];
+        let expected = all(default_query(2, Mode::Ordered), &mut Lists::new(lists.clone()));
+        let mut source = Lists::new(lists);
+        let mut ranker = Ranker::new(default_query(2, Mode::Ordered)).unwrap();
+        let mut hit = [Hit { id: key(0), score: 0.0 }];
+        assert_eq!(ranker.pull(&mut source, &mut hit).unwrap(), 1);
+        assert_eq!(hit[0].id, expected[0].id);
+
+        for id in [key(137), key(1)] {
+            let score = expected.iter().find(|hit| hit.id == id).unwrap().score;
+            assert!(score > 0.0);
+            assert_eq!(ranker.score_document(&mut source, id).unwrap(), score);
+        }
+        assert_eq!(ranker.score_document(&mut source, key(161)).unwrap(), 0.0);
+
+        for expected in &expected[1..] {
+            assert_eq!(ranker.pull(&mut source, &mut hit).unwrap(), 1);
+            assert_eq!(hit[0].id, expected.id);
+            assert_eq!(hit[0].score, expected.score);
+        }
+        assert_eq!(ranker.pull(&mut source, &mut hit).unwrap(), 0);
     }
 
     #[test]

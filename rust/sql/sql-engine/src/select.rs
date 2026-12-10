@@ -29,7 +29,7 @@ use crate::{catalog::Snapshot, StatementError, QuerySource, TableReference};
 /// Schema lookup and explicit authorization against one statement catalog.
 pub trait ReadCatalog {
     type Metadata;
-    type Table;
+    type Table: Clone;
     type Index;
     type Error;
 
@@ -185,6 +185,13 @@ fn describe_node<'a, T, I>(
             Ok(())
         }
         PhysicalNode::Filter { predicates, .. } => write!(description, "Filter {predicates:?}"),
+        PhysicalNode::FulltextLookup { searches, .. } => {
+            write!(description, "Fulltext score lookup")?;
+            for search in searches {
+                write!(description, " using {}", name(&search.search.index_name))?;
+            }
+            Ok(())
+        }
         PhysicalNode::Projection { expressions: Projection::Expressions { expressions, .. }, .. } =>
             write!(description, "Projection {expressions:?}"),
         PhysicalNode::Projection { expressions: Projection::Prefix, output, .. } =>

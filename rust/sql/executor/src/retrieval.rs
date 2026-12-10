@@ -14,7 +14,7 @@
 
 //! Batch operators over candidate indexes and snapshot-bound row lookups.
 
-use fulltext::ranker::{self, DocId, Hit, MatchRule, Mode, Query, Ranker, Source};
+use fulltext::ranker::{self, DocId, Hit, MatchRule, Mode, PointSource, Query, Ranker};
 use physical_plan::FulltextOutput;
 use row_data::Value;
 use std::num::NonZeroUsize;
@@ -29,7 +29,7 @@ pub trait CandidateLookup {
 }
 
 /// An analyzed query and its physical posting streams on one snapshot.
-pub trait FulltextSource: Source {
+pub trait FulltextSource: PointSource {
     type Error: From<ReadInterruption> + From<MemoryLimit>;
 
     fn terms(&self) -> usize;
@@ -38,6 +38,9 @@ pub trait FulltextSource: Source {
     fn reserve_block_bounds(&mut self, _reserve: &mut dyn FnMut(usize) -> Result<(), MemoryLimit>) {}
     /// Return a base row in the same column order as an ordinary scan.
     fn lookup_document(&mut self, id: DocId) -> Result<Option<Vec<Value>>, Self::Error>;
+    fn row_document_id(&self, _: &[Value]) -> Result<Option<DocId>, Self::Error> {
+        Err(self.rank_error(ranker::Error::Invalid))
+    }
     fn rank_error(&self, error: ranker::Error) -> Self::Error;
 }
 
@@ -120,6 +123,15 @@ impl<'a, S: FulltextSource> FulltextScan<'a, S> {
         let count = ranker.pull(&mut self.source, std::slice::from_mut(&mut hit))
             .map_err(|error| self.source.rank_error(error))?;
         Ok((count != 0).then_some(hit))
+    }
+
+    pub(crate) fn score(&mut self, row: &[Value]) -> Result<Value, S::Error> {
+        let Some(ranker) = &mut self.ranker else { return Ok(Value::Float64(0.0)) };
+        self.control.check()?;
+        let Some(id) = self.source.row_document_id(row)? else { return Ok(Value::Float64(0.0)) };
+        let score = ranker.score_document(&mut self.source, id)
+            .map_err(|error| self.source.rank_error(error))?;
+        Ok(Value::Float64(score))
     }
 
     pub(crate) fn next(&mut self) -> Result<Option<Vec<Value>>, S::Error> {

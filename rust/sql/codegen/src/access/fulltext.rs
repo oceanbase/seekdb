@@ -22,7 +22,7 @@ use logical_plan::Unsupported;
 use sql_types::CollationCoercibility;
 
 pub(crate) struct FulltextMatch<'a> {
-    column: ColumnRef,
+    pub(crate) column: ColumnRef,
     search: &'a BoundExpr,
     mode: FulltextMode,
 }
@@ -65,7 +65,7 @@ pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(usize, &Boun
     })
 }
 
-fn match_expression(expression: &BoundExpr) -> Option<FulltextMatch<'_>> {
+pub(crate) fn match_expression(expression: &BoundExpr) -> Option<FulltextMatch<'_>> {
     let BoundExpr::MatchAgainst { mode: mode @ (FulltextMode::Natural | FulltextMode::Boolean), columns, search } = expression
         else { return None };
     let [BoundColumnRef::Column(column)] = columns.as_ref() else { return None };
