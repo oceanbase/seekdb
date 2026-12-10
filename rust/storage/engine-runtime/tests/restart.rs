@@ -786,7 +786,7 @@ fn backfill_catches_writes(fulltext: bool) {
                     IndexDefinition {
                         column: 16,
                         name: b"idx".to_vec(),
-                        kind: IndexKind::Fulltext { parser: b"space".to_vec(), properties: Vec::new() },
+                        kind: IndexKind::Fulltext { additional_columns: Vec::new(), parser: b"space".to_vec(), properties: Vec::new() },
                     },
                     || Ok(()),
                     |key, before, after, write| {
@@ -841,7 +841,7 @@ fn backfill_catches_writes(fulltext: bool) {
                 IndexDefinition {
                     column: 16,
                     name: b"queued".to_vec(),
-                    kind: IndexKind::Fulltext { parser: b"space".to_vec(), properties: Vec::new() },
+                    kind: IndexKind::Fulltext { additional_columns: Vec::new(), parser: b"space".to_vec(), properties: Vec::new() },
                 },
                 || {
                     checks += 1;

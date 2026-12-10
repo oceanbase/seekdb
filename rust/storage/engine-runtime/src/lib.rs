@@ -56,6 +56,7 @@ pub enum Error {
     DatabaseNotFound,
     TableExists,
     IndexExists,
+    TooManyIndexes,
     IndexNotFound,
     IndexBuildCancelled,
     TableNotFound,

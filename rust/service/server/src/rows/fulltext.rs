@@ -41,34 +41,42 @@ pub(super) fn text_type(ty: SqlType) -> Option<TextType> {
     }
 }
 
-pub(super) fn settings(
-    table: &Table,
-    index: &Index,
-) -> Result<(usize, AnalyzerConfig, TextCollation), QueryError> {
-    let IndexKind::Fulltext { parser, properties } = &index.kind else {
-        return Err(QueryError::InvalidRow);
-    };
-    settings_for(table, index.column, parser, properties)
+pub(super) struct IndexSettings {
+    pub slots: Vec<usize>,
+    pub config: AnalyzerConfig,
+    pub collation: TextCollation,
 }
 
-fn settings_for(
-    table: &Table,
-    column: u64,
-    parser: &[u8],
-    properties: &[u8],
-) -> Result<(usize, AnalyzerConfig, TextCollation), QueryError> {
-    let slot = table.columns.iter().position(|item| item.id == column)
-        .ok_or(QueryError::InvalidRow)?;
-    let column = table.layout.column(slot).and_then(|column| text_type(column.ty))
-        .ok_or(QueryError::InvalidRow)?;
-    let SqlCollation::Supported(collation) = column.collation else {
-        return Err(QueryError::Unsupported);
+pub(super) fn settings(table: &Table, index: &Index) -> Result<IndexSettings, QueryError> {
+    settings_for(table, index.column, &index.kind)
+}
+
+fn settings_for(table: &Table, first: u64, kind: &IndexKind) -> Result<IndexSettings, QueryError> {
+    let IndexKind::Fulltext { additional_columns, parser, properties } = kind else {
+        return Err(QueryError::InvalidRow);
     };
+    let mut slots = Vec::new();
+    slots.try_reserve_exact(additional_columns.len() + 1).map_err(|_| QueryError::RowTooLarge)?;
+    let mut collation = None;
+    for id in std::iter::once(&first).chain(additional_columns) {
+        let slot = table.columns.iter().position(|item| item.id == *id)
+            .ok_or(QueryError::InvalidRow)?;
+        let column = table.layout.column(slot).and_then(|column| text_type(column.ty))
+            .ok_or(QueryError::InvalidRow)?;
+        let SqlCollation::Supported(current) = column.collation else {
+            return Err(QueryError::Unsupported);
+        };
+        if collation.is_some_and(|expected| expected != current) {
+            return Err(QueryError::Unsupported);
+        }
+        collation = Some(current);
+        slots.push(slot);
+    }
     let parser = if parser.is_empty() { Parser::Space } else {
         Parser::parse(parser).map_err(|_| QueryError::InvalidRow)?
     };
     let config = AnalyzerConfig::parse(parser, properties).map_err(|_| QueryError::InvalidRow)?;
-    Ok((slot, config, collation))
+    Ok(IndexSettings { slots, config, collation: collation.ok_or(QueryError::InvalidRow)? })
 }
 
 pub(super) fn analyze(
@@ -218,30 +226,37 @@ pub(crate) fn refresh_statistics(
     Ok(())
 }
 
-fn postings(
-    config: AnalyzerConfig,
-    collation: TextCollation,
+fn postings<'a>(
+    settings: &IndexSettings,
     control: ExecContext<'_>,
     primary: &[u8],
-    field: Option<&Value>,
+    fields: impl Iterator<Item = Result<&'a Value, QueryError>>,
 ) -> Result<BTreeMap<Vec<u8>, PostingValue>, QueryError> {
-    let mut postings = BTreeMap::new();
-    let bytes = match field {
-        None | Some(Value::Null) => return Ok(postings),
-        Some(Value::Text(bytes, _)) => bytes,
-        Some(_) => return Err(QueryError::InvalidRow),
-    };
-    let batch = analyze(config, bytes, collation, control, |_| Ok(()))?;
-    let length = u64::try_from(batch.document_length).map_err(|_| QueryError::RowTooLarge)?;
-    for term in batch.terms {
+    let mut postings = BTreeMap::<_, PostingValue>::new();
+    let mut document_length = 0u64;
+    for field in fields {
+        let bytes = match field? {
+            Value::Null => continue,
+            Value::Text(bytes, _) => bytes,
+            _ => return Err(QueryError::InvalidRow),
+        };
+        let batch = analyze(settings.config, bytes, settings.collation, control, |_| Ok(()))?;
+        let length = u64::try_from(batch.document_length).map_err(|_| QueryError::RowTooLarge)?;
+        document_length = document_length.checked_add(length).ok_or(QueryError::RowTooLarge)?;
+        for term in batch.terms {
+            control.check()?;
+            let mut key = term_prefix(settings.collation, &term.bytes)?;
+            key.extend_from_slice(primary);
+            let count = u64::try_from(term.frequency).map_err(|_| QueryError::RowTooLarge)?;
+            let value = postings.entry(key).or_default();
+            let previous = u64::from_le_bytes(value[..8].try_into().unwrap());
+            let frequency = previous.checked_add(count).ok_or(QueryError::RowTooLarge)?;
+            value[..8].copy_from_slice(&frequency.to_le_bytes());
+        }
+    }
+    for value in postings.values_mut() {
         control.check()?;
-        let mut key = term_prefix(collation, &term.bytes)?;
-        key.extend_from_slice(primary);
-        let count = u64::try_from(term.frequency).map_err(|_| QueryError::RowTooLarge)?;
-        let mut value: PostingValue = [0; 16];
-        value[..8].copy_from_slice(&count.to_le_bytes());
-        value[8..].copy_from_slice(&length.to_le_bytes());
-        postings.insert(key, value);
+        value[8..].copy_from_slice(&document_length.to_le_bytes());
     }
     Ok(postings)
 }
@@ -257,12 +272,12 @@ pub(super) fn maintain(
     let mut stage = |mutation: Mutation<'_>| writer.instance
         .write_index_row(writer.tx, writer.statement, index, mutation)
         .map_err(QueryError::storage);
-    apply(settings(table, index)?, writer.control, primary, before, after, &mut stage)
+    apply(&settings(table, index)?, writer.control, primary, before, after, &mut stage)
 }
 
 pub(crate) struct Backfill<'a> {
     table: &'a Table,
-    settings: (usize, AnalyzerConfig, TextCollation),
+    settings: IndexSettings,
     control: ExecContext<'a>,
 }
 
@@ -272,12 +287,9 @@ impl<'a> Backfill<'a> {
         index: &IndexDefinition,
         control: ExecContext<'a>,
     ) -> Result<Self, QueryError> {
-        let IndexKind::Fulltext { parser, properties } = &index.kind else {
-            return Err(QueryError::InvalidRow);
-        };
         Ok(Self {
             table,
-            settings: settings_for(table, index.column, parser, properties)?,
+            settings: settings_for(table, index.column, &index.kind)?,
             control,
         })
     }
@@ -292,7 +304,7 @@ impl<'a> Backfill<'a> {
         let before = before.map(|row| self.table.decode(row)).transpose()?;
         let after = after.map(|row| self.table.decode(row)).transpose()?;
         apply(
-            self.settings,
+            &self.settings,
             self.control,
             primary,
             before.as_ref().map(|row| row.values()),
@@ -302,21 +314,26 @@ impl<'a> Backfill<'a> {
     }
 }
 
-fn apply(
-    (slot, config, collation): (usize, AnalyzerConfig, TextCollation),
+fn apply<'a>(
+    settings: &IndexSettings,
     control: ExecContext<'_>,
     primary: &[u8],
-    before: Option<&[Value]>,
-    after: Option<&[Value]>,
+    before: Option<&'a [Value]>,
+    after: Option<&'a [Value]>,
     write: &mut IndexBuildWrite<'_, QueryError>,
 ) -> Result<(), QueryError> {
-    let before = before.map(|row| row.get(slot).ok_or(QueryError::InvalidRow)).transpose()?;
-    let after = after.map(|row| row.get(slot).ok_or(QueryError::InvalidRow)).transpose()?;
-    if before == after {
-        return Ok(());
+    if let (Some(before), Some(after)) = (before, after) {
+        if settings.slots.iter().all(|&slot| before.get(slot) == after.get(slot)) {
+            return Ok(());
+        }
     }
-    let old = postings(config, collation, control, primary, before)?;
-    let mut new = postings(config, collation, control, primary, after)?;
+    let fields = |row: Option<&'a [Value]>| {
+        row.into_iter().flat_map(|row| {
+            settings.slots.iter().map(|&slot| row.get(slot).ok_or(QueryError::InvalidRow))
+        })
+    };
+    let old = postings(settings, control, primary, fields(before))?;
+    let mut new = postings(settings, control, primary, fields(after))?;
     for (key, old) in old {
         control.check()?;
         match new.remove(&key) {
@@ -343,12 +360,13 @@ mod tests {
         let collation = TextCollation::Utf8mb4GeneralCi;
         let text_type = TextType::utf8mb4(collation, CollationCoercibility::Implicit);
         let primary = super::super::key(-51);
-        let words = |text: &[u8]| {
-            let field = Value::Text(text.into(), text_type);
-            postings(parser, collation, ExecContext::default(), &primary, Some(&field)).unwrap()
+        let settings = IndexSettings { slots: vec![1, 2], config: parser, collation };
+        let words = |first: &[u8], second: &[u8]| {
+            let fields = [Value::Text(first.into(), text_type), Value::Text(second.into(), text_type)];
+            postings(&settings, ExecContext::default(), &primary, fields.iter().map(Ok)).unwrap()
         };
-        let before = words(b"database database engine");
-        let after = words(b"database engine");
+        let before = words(b"database", b"database engine");
+        let after = words(b"database", b"engine");
         for (word, frequency) in [(b"database".as_slice(), 2), (b"engine".as_slice(), 1)] {
             let mut key = term_prefix(collation, word).unwrap();
             key.extend_from_slice(&primary);

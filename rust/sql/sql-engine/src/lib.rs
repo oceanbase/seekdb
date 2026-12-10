@@ -43,6 +43,7 @@ pub enum StatementError<E> {
     NoDatabase,
     UnknownColumn,
     DuplicateIndex,
+    TooManyIndexColumns,
     Catalog(E),
     Evaluation(scalar::Error),
 }

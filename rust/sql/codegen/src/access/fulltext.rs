@@ -23,6 +23,7 @@ use sql_types::CollationCoercibility;
 #[derive(Clone, Copy)]
 pub(crate) struct FulltextMatch<'a> {
     pub(crate) column: ColumnRef,
+    columns: &'a [BoundColumnRef],
     search: &'a BoundExpr,
     mode: FulltextMode,
 }
@@ -38,14 +39,23 @@ pub(crate) fn fulltext_search<'a>(
     relation: RelationId,
     indexes: impl IntoIterator<Item = &'a FulltextIndex>,
 ) -> Result<FulltextAccess, Unsupported> {
-    let FulltextMatch { column, search, mode } = matched;
+    let FulltextMatch { column, columns, search, mode } = matched;
     if column.relation != relation || column.generated {
         return Err(Unsupported);
     }
-    let indexed_column = column.catalog_id().ok_or(Unsupported)?;
+    let mut selected = columns.iter().map(|reference| {
+        let BoundColumnRef::Column(column) = reference else { return Err(Unsupported) };
+        if column.relation != relation || column.generated {
+            return Err(Unsupported);
+        }
+        Ok(column.catalog_id().ok_or(Unsupported)?.0)
+    }).collect::<Result<Vec<_>, _>>()?;
+    selected.sort_unstable();
+    selected.dedup();
     let index = indexes
         .into_iter()
-        .filter(|index| index.column == indexed_column.0)
+        .filter(|index| index.columns.len() == selected.len()
+            && index.columns.iter().all(|column| selected.binary_search(column).is_ok()))
         .min_by_key(|index| index.id)
         .cloned()
         .ok_or(Unsupported)?;
@@ -75,9 +85,9 @@ pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(usize, &Boun
 pub(crate) fn match_expression(expression: &BoundExpr) -> Option<FulltextMatch<'_>> {
     let BoundExpr::MatchAgainst { mode: mode @ (FulltextMode::Natural | FulltextMode::Boolean | FulltextMode::Phrase), columns, search } = expression
         else { return None };
-    let [BoundColumnRef::Column(column)] = columns.as_ref() else { return None };
+    let Some(BoundColumnRef::Column(column)) = columns.first() else { return None };
     let search = search.as_ref();
-    let matched = FulltextMatch { column: *column, search, mode: *mode };
+    let matched = FulltextMatch { column: *column, columns, search, mode: *mode };
     match search {
         BoundExpr::Literal(literal) if literal.form == LiteralForm::Text => Some(matched),
         BoundExpr::Null | BoundExpr::Parameter(_) => Some(matched),

@@ -88,8 +88,36 @@ impl<'a> Lowering<'a> {
         self.columns.len()
     }
 
-    fn fulltext_lookup(&mut self, expression: &BoundExpr) -> PhysicalExprKind {
+    fn fulltext_score(&mut self, expression: &BoundExpr) -> PhysicalExprKind {
         PhysicalExprKind::Input(scalar::InputSlot(self.fulltext_slot(expression)))
+    }
+
+    fn phrase_guard(&mut self, expression: &BoundExpr) -> Result<Option<Arc<PhysicalExpr>>, LoweringError> {
+        if phrase(expression) && self.allow_fulltext_lookup && self.fulltext.as_deref() != Some(expression) {
+            let slot = self.fulltext_slot(expression) + 1;
+            return self.build(PhysicalExprKind::Input(scalar::InputSlot(slot))).map(Some);
+        }
+        Ok(None)
+    }
+
+    fn predicate_operand(&mut self, expression: &BoundExpr) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        if phrase(expression) && self.allow_fulltext_lookup && self.fulltext.as_deref() != Some(expression) {
+            let score = self.fulltext_score(expression);
+            return self.build(score);
+        }
+        self.expression(expression)
+    }
+
+    fn boolean_operand(&mut self, expression: &BoundExpr) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        if phrase(expression) {
+            return self.truth(expression);
+        }
+        self.expression(expression)
+    }
+
+    fn truth(&mut self, expression: &BoundExpr) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        let value = self.predicate_operand(expression)?;
+        self.phrase_predicate(PhysicalExprKind::Truth(value), [expression])
     }
 
     fn fulltext_slot(&mut self, expression: &BoundExpr) -> usize {
@@ -112,9 +140,8 @@ impl<'a> Lowering<'a> {
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let mut guards = Vec::new();
         for operand in operands {
-            if phrase(operand) && self.fulltext.as_deref() != Some(operand) {
-                let slot = self.fulltext_slot(operand) + 1;
-                guards.push(self.build(PhysicalExprKind::Input(scalar::InputSlot(slot)))?);
+            if let Some(guard) = self.phrase_guard(operand)? {
+                guards.push(guard);
             }
         }
         let predicate = self.build(predicate)?;
@@ -137,7 +164,20 @@ impl<'a> Lowering<'a> {
             BoundExpr::MatchAgainst { .. } if self.fulltext.as_deref() == Some(expression) => {
                 self.fulltext_input()
             }
-            BoundExpr::MatchAgainst { .. } if self.allow_fulltext_lookup => self.fulltext_lookup(expression),
+            BoundExpr::MatchAgainst { .. } if self.allow_fulltext_lookup => {
+                let score = self.fulltext_score(expression);
+                if let Some(guard) = self.phrase_guard(expression)? {
+                    PhysicalExprKind::Case {
+                        selector: None,
+                        arms: vec![(guard, self.build(score)?)],
+                        otherwise: Some(PhysicalExpr::constant(Value::Float64(0.0))),
+                        text_type: None,
+                        fixed_scales: Vec::new(),
+                    }
+                } else {
+                    score
+                }
+            }
             BoundExpr::Null => PhysicalExprKind::Constant(Value::Null),
             BoundExpr::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp {
                 utc: *utc, precision: *precision, dates: scalar::DateRepresentation::Epoch,
@@ -347,14 +387,14 @@ impl<'a> Lowering<'a> {
                     ComparisonType::Value => BinaryOp::Compare(operator),
                     ComparisonType::Text(collation) => BinaryOp::CompareText(operator, *collation),
                 };
-                let node = PhysicalExprKind::Binary(operation, self.expression(left)?, self.expression(right)?);
+                let node = PhysicalExprKind::Binary(operation, self.predicate_operand(left)?, self.predicate_operand(right)?);
                 return self.phrase_predicate(node, [left, right]);
             }
             BoundPredicate::Between { subject, lower, upper, comparison_types, negated } => {
                 let node = PhysicalExprKind::Between {
-                    input: self.expression(subject)?,
-                    lower: self.expression(lower)?,
-                    upper: self.expression(upper)?,
+                    input: self.predicate_operand(subject)?,
+                    lower: self.predicate_operand(lower)?,
+                    upper: self.predicate_operand(upper)?,
                     collations: comparison_types.map(ComparisonType::collation),
                     fixed_scales: [None, None],
                     negated: *negated,
@@ -362,9 +402,14 @@ impl<'a> Lowering<'a> {
                 return self.phrase_predicate(node, [subject, lower, upper]);
             }
             BoundPredicate::Membership { subject, values, comparison_type, negated } => {
+                let members = if let [value] = values.as_slice() {
+                    vec![self.predicate_operand(value)?]
+                } else {
+                    values.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?
+                };
                 let node = PhysicalExprKind::In {
-                    input: self.expression(subject)?,
-                    members: values.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?,
+                    input: self.predicate_operand(subject)?,
+                    members,
                     collation: comparison_type.collation(),
                     fixed_scales: Vec::new(),
                     negated: *negated,
@@ -375,7 +420,7 @@ impl<'a> Lowering<'a> {
                 return self.phrase_predicate(node, [subject]);
             }
             BoundPredicate::NullTest { operand, negated } => {
-                let input = self.expression(operand)?;
+                let input = self.predicate_operand(operand)?;
                 let node = if *negated {
                     PhysicalExprKind::IsNotNull(input)
                 } else {
@@ -386,7 +431,7 @@ impl<'a> Lowering<'a> {
             BoundPredicate::Logical { operator, operands } => {
                 let inputs = operands
                     .iter()
-                    .map(|operand| self.expression(operand))
+                    .map(|operand| self.boolean_operand(operand))
                     .collect::<Result<_, _>>()?;
                 match operator {
                     LogicalOperator::And => PhysicalExprKind::And(inputs),
@@ -394,8 +439,8 @@ impl<'a> Lowering<'a> {
                     LogicalOperator::Xor => PhysicalExprKind::Xor(inputs),
                 }
             }
-            BoundPredicate::Not(expression) => PhysicalExprKind::Not(self.expression(expression)?),
-            BoundPredicate::Truth(expression) => PhysicalExprKind::Truth(self.expression(expression)?),
+            BoundPredicate::Not(expression) => PhysicalExprKind::Not(self.boolean_operand(expression)?),
+            BoundPredicate::Truth(expression) => return self.truth(expression),
             _ => return Err(LoweringError::Unsupported),
         };
         self.build(node)

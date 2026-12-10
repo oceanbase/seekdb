@@ -38,6 +38,7 @@ pub(super) fn query_error(query: QueryError) -> PgWireError {
         QueryError::InvalidParameters => ("08P01", "incorrect statement parameters"),
         QueryError::FailedTransaction => ("25P02", "current transaction is aborted"),
         QueryError::TooManyParameters => ("54000", "too many statement parameters"),
+        QueryError::TooManyIndexColumns => ("54000", "too many index columns"),
         QueryError::Unsupported => ("0A000", "SQL feature is not supported"),
         QueryError::UnknownTable => ("42P01", "table does not exist"),
         QueryError::UnknownVariable => ("42704", "unknown configuration parameter"),
@@ -46,6 +47,7 @@ pub(super) fn query_error(query: QueryError) -> PgWireError {
         QueryError::ActiveTransaction => ("25001", "transaction is in progress"),
         QueryError::Storage(ref failure) => match **failure {
             Storage::IndexExists => ("42P07", "index already exists"),
+            Storage::TooManyIndexes => ("54000", "too many indexes on table"),
             Storage::IndexNotFound => ("42704", "index does not exist"),
             Storage::IndexBuildCancelled => ("57014", "index build canceled"),
             Storage::TableExists => ("42P07", "table already exists"),

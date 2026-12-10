@@ -77,6 +77,7 @@ fn index_build_crash_before_page_decision() {
                 column: 16,
                 name: b"words".to_vec(),
                 kind: IndexKind::Fulltext {
+                    additional_columns: Vec::new(),
                     parser: b"space".to_vec(),
                     properties: Vec::new(),
                 },
@@ -213,6 +214,7 @@ fn cancelled_build_is_cleaned_after_restart_without_touching_other_indexes() {
         column: 16,
         name: name.to_vec(),
         kind: IndexKind::Fulltext {
+                    additional_columns: Vec::new(),
             parser: b"space".to_vec(),
             properties: Vec::new(),
         },
@@ -333,7 +335,7 @@ fn queued_index_build_checks_the_bound_table_and_definition() {
     let definition = IndexDefinition {
         column: 16,
         name: b"words".to_vec(),
-        kind: IndexKind::Fulltext { parser: b"space".to_vec(), properties: Vec::new() },
+        kind: IndexKind::Fulltext { additional_columns: Vec::new(), parser: b"space".to_vec(), properties: Vec::new() },
     };
     instance.revise_table("docs", bound.revision, b"updated schema").unwrap();
     assert!(matches!(
@@ -365,7 +367,7 @@ fn contended_task_row_defers_backfill_and_publication() {
     let build = instance.begin_index_build("docs".into(), &table, &IndexDefinition {
         column: 16,
         name: b"words".to_vec(),
-        kind: IndexKind::Fulltext { parser: b"space".to_vec(), properties: Vec::new() },
+        kind: IndexKind::Fulltext { additional_columns: Vec::new(), parser: b"space".to_vec(), properties: Vec::new() },
     }).unwrap();
     let id = IndexBuildId { base, target: build.target.tablet };
     for (phase, expected) in [
