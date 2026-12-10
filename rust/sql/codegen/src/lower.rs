@@ -424,7 +424,7 @@ fn output_column(expression: &BoundExpr) -> Result<ColumnDesc, LoweringError> {
 }
 
 mod write;
-pub use write::{generate_insert_select, generate_write, ColumnDefault, LoweredInsertSelect, LoweredWrite, WriteColumn};
+pub use write::{generate_insert_select, generate_joined_write, generate_write, BoundJoinedTarget, ColumnDefault, LoweredInsertSelect, LoweredWrite, WriteColumn};
 
 #[cfg(test)]
 mod tests {

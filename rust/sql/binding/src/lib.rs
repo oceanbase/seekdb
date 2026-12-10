@@ -100,10 +100,10 @@ use scalar::OperandInput;
 pub use scalar::CastOutput;
 pub use set::{BoundSet, SetInput};
 use sources::{BoundFrom, SourceInput};
-pub use statement::BoundStatement;
+pub use statement::{BoundStatement, BoundWriteFrom};
 pub(crate) use statement::{
     BitwiseOperator, BoundQuery, BoundRelation, BoundTable, BoundValuesColumn,
-    BoundWriteFrom, ConcatSyntax, OutputColumn, Source, Sources,
+    ConcatSyntax, OutputColumn, Source, Sources,
 };
 pub(crate) use bound_statement::{CatalogColumnId, ColumnIdentity, OutputOrdinal, ColumnScope, BoundExpr, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, BoundColumnRef};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};

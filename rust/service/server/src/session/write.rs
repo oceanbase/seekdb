@@ -22,7 +22,7 @@ use executor::{ExecContext, ScanReader};
 use transaction::Isolation;
 use variables::{Key, Value as Setting};
 
-use super::{compile_insert_select, compile_write, QueryError, Reply, Session};
+use super::{compile_insert_select, compile_joined_write, compile_write, QueryError, Reply, Session};
 use crate::rows::{Access, Writer};
 
 #[derive(Clone, Copy)]
@@ -77,6 +77,17 @@ impl Session {
                 let storage = access.prepare(&plan.table)?;
                 let changed = plan.execute(access, writer, &storage, parameters.unwrap_or_default(), control)?;
                 return Ok(Reply::Command("INSERT", Some(changed)));
+            }
+            if write.is_joined_write() {
+                let plan = compile_joined_write(access, write, parameters.is_some())?;
+                if writer.tx.is_read_only() {
+                    return Err(QueryError::Transaction(transaction::Error::ReadOnly));
+                }
+                let [left, right] = &plan.tables;
+                let (left, right) = (access.prepare(left)?, access.prepare(right)?);
+                let changed = plan.execute(writer, [&left, &right], parameters.unwrap_or_default(), control)?;
+                let tag = if matches!(plan.kind, sql_engine::WriteKind::Update) { "UPDATE" } else { "DELETE" };
+                return Ok(Reply::Command(tag, Some(changed)));
             }
             let plan = compile_write(access, write, parameters.is_some())?;
             if writer.tx.is_read_only() {

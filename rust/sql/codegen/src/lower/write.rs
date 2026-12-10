@@ -218,3 +218,72 @@ fn lower_default(
     };
     lowering.constant_assignment(value, column.ty)
 }
+
+pub enum BoundJoinedTarget {
+    Keep,
+    Delete,
+    Update(Vec<bound_statement::Assignment>),
+}
+
+pub fn generate_joined_write(
+    columns: [&[WriteColumn]; 2],
+    fulltext: [&[FulltextIndex]; 2],
+    on: &[bound_statement::BoundPredicate],
+    filter: &[bound_statement::BoundPredicate],
+    right_primary: Option<u64>,
+    left_join: bool,
+    targets: [BoundJoinedTarget; 2],
+) -> Result<(physical_plan::write::JoinedWrite, std::collections::BTreeMap<usize, SqlType>), LoweringError> {
+    use bound_statement::{BoundExpr, BoundColumnRef, BoundPredicate, Comparison, ComparisonType, RelationId};
+    use physical_plan::{FulltextLookup, write::{JoinedTarget, JoinedWrite}};
+    use sql_types::{IntegerType, column::ScalarType};
+
+    let ids = columns.map(|columns| columns.iter().map(|column| column.id).collect::<Vec<_>>());
+    let right_key_from_left = on.iter().find_map(|predicate| {
+        let BoundPredicate::Compare {
+            operator: Comparison::Equal,
+            comparison_type: ComparisonType::Value,
+            left: BoundExpr::Column(BoundColumnRef::Column(left)),
+            right: BoundExpr::Column(BoundColumnRef::Column(right)),
+        } = predicate else { return None; };
+        let (left, right) = match (left.relation, right.relation) {
+            (RelationId(0), RelationId(1)) => (left, right),
+            (RelationId(1), RelationId(0)) => (right, left),
+            _ => return None,
+        };
+        let right = right.catalog_id()?.0;
+        if right_primary != Some(right) || !matches!(left.ty.scalar, ScalarType::Integer(IntegerType::Signed(_))) {
+            return None;
+        }
+        let left = left.catalog_id()?.0;
+        ids[0].iter().position(|&id| id == left)
+    });
+
+    let mut lowering = Lowering::join(&ids[0], &ids[1]);
+    lowering.allow_fulltext_lookup = true;
+    let on = on.iter().map(|predicate| lowering.predicate(predicate)).collect::<Result<_,_>>()?;
+    let filter = filter.iter().map(|predicate| lowering.predicate(predicate)).collect::<Result<_,_>>()?;
+    let mut lowered = [JoinedTarget::Keep, JoinedTarget::Keep];
+    for (slot, target) in targets.into_iter().enumerate() {
+        lowered[slot] = match target {
+            BoundJoinedTarget::Keep => JoinedTarget::Keep,
+            BoundJoinedTarget::Delete => JoinedTarget::Delete,
+            BoundJoinedTarget::Update(assignments) => {
+                JoinedTarget::Update(lower_update(&mut lowering, columns[slot], assignments)?)
+            }
+        };
+    }
+    lowering.allow_fulltext_lookup = false;
+    let lookups = std::mem::take(&mut lowering.fulltext_lookups).into_iter().map(|lookup| {
+        let matched = match_expression(&lookup).ok_or(LoweringError::Unsupported)?;
+        let relation = matched.column.relation;
+        let index = fulltext.get(relation.0).ok_or(LoweringError::Unsupported)?;
+        let plan = fulltext_search(matched, relation, *index).map_err(|_| LoweringError::Unsupported)?;
+        Ok(FulltextLookup {
+            table: relation.0,
+            search: compile_fulltext_scan(plan, &mut lowering)?,
+            first_table_slot: if relation.0 == 0 { 0 } else { ids[0].len() },
+        })
+    }).collect::<Result<Vec<_>, LoweringError>>()?;
+    Ok((JoinedWrite { on, filter, right_key_from_left, left_join, targets: lowered, lookups }, lowering.parameter_types()))
+}

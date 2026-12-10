@@ -942,6 +942,10 @@ impl StatementWriter for Writer<'_> {
         storage.table.columns[slot].id
     }
 
+    fn row_key(storage: &PinnedTable, row: &[Value]) -> Result<Vec<u8>, QueryError> {
+        Ok(storage.table.primary_key(row)?.as_ref().to_vec())
+    }
+
     fn fulltext<'a>(
         &'a self, storage: &'a PinnedTable, search: &physical_plan::FulltextSearch,
         query: row_data::ValueRef<'_>, control: executor::ExecContext<'a>,

@@ -31,6 +31,8 @@ pub trait StatementWriter {
 
     fn layout(storage: &Self::Storage) -> &RowLayout;
     fn column_id(storage: &Self::Storage, slot: usize) -> u64;
+    /// Return the physical key of a stored row on this table.
+    fn row_key(storage: &Self::Storage, row: &[Value]) -> Result<Vec<u8>, Self::Error>;
 
     fn fulltext<'a>(
         &'a self, storage: &'a Self::Storage, search: &FulltextSearch,
