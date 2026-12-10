@@ -863,6 +863,12 @@ impl StatementWriter for Writer<'_> {
         Ok(())
     }
 
+    fn lock_row(&self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
+        let table = &storage.table;
+        let key = table.primary_key(row)?;
+        self.lock_insert_key(table.write_target(), key.as_ref())
+    }
+
     fn conflicting_rows<'row>(
         &self, storage: &'row PinnedTable, row: &[Value],
     ) -> Result<Vec<OwnedRow<'row>>, QueryError> {

@@ -45,6 +45,9 @@ pub trait StatementWriter {
         consume: impl FnMut(Self::Row<'_>) -> Result<(), Self::Error>,
     ) -> Result<(), Self::Error>;
 
+    /// Reserve an existing row and validate its write version without staging a mutation.
+    fn lock_row(&self, storage: &Self::Storage, row: &[Value]) -> Result<(), Self::Error>;
+
     fn conflicting_rows<'row>(
         &self, storage: &'row Self::Storage, row: &[Value],
     ) -> Result<Vec<OwnedRow<'row>>, Self::Error>;
@@ -119,6 +122,7 @@ fn apply_insert<W: StatementWriter>(
                 inputs.truncate(width);
                 let updated = OwnedRow::new(W::layout(storage), inputs).map_err(Error::from)?;
                 if old.values() == updated.values() {
+                    writer.lock_row(storage, old.values())?;
                     return Ok(0);
                 }
                 writer.update(storage, old.values(), updated.values(), &columns)?;
