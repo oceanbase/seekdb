@@ -68,7 +68,7 @@ impl<'a, S: FulltextSource> FulltextScan<'a, S> {
                         .ok_or(MemoryLimit)?;
                     memory.grow(bytes)?;
                     source.reserve_block_bounds(&mut |bytes| memory.grow(bytes));
-                    Mode::TopK(count)
+                    Mode::StableTopK(count)
                 }
                 FulltextOutput::Matches | FulltextOutput::Scores => Mode::Ordered,
             };

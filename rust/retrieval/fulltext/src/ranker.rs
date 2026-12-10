@@ -112,7 +112,18 @@ pub enum MatchRule {
 pub enum Mode {
     Ordered,
     TopK(usize),
+    /// Select the highest scores, preferring smaller document IDs in ties.
+    StableTopK(usize),
     Accumulate,
+}
+
+impl Mode {
+    fn top_k_size(self) -> Option<usize> {
+        match self {
+            Self::TopK(size) | Self::StableTopK(size) => Some(size),
+            Self::Ordered | Self::Accumulate => None,
+        }
+    }
 }
 
 pub struct Query {
@@ -488,65 +499,71 @@ impl Accumulate {
 }
 
 #[derive(Default)]
-struct TopHits(Vec<Hit>);
+struct TopHits {
+    hits: Vec<Hit>,
+    stable_ties: bool,
+}
 
 impl TopHits {
+    fn worse(&self, left: Hit, right: Hit) -> bool {
+        left.score < right.score
+            || (self.stable_ties && left.score == right.score && left.id > right.id)
+    }
+
     fn push(&mut self, hit: Hit) -> Result<(), Error> {
-        self.0.try_reserve(1).map_err(|_| Error::NoMemory)?;
-        self.0.push(hit);
-        let mut index = self.0.len() - 1;
+        self.hits.try_reserve(1).map_err(|_| Error::NoMemory)?;
+        self.hits.push(hit);
+        let mut index = self.hits.len() - 1;
         while index > 0 {
             let parent = (index - 1) / 2;
-            if self.0[parent].score <= hit.score {
+            if !self.worse(hit, self.hits[parent]) {
                 break;
             }
-            self.0[index] = self.0[parent];
+            self.hits[index] = self.hits[parent];
             index = parent;
         }
-        self.0[index] = hit;
+        self.hits[index] = hit;
         Ok(())
     }
 
     fn pop(&mut self) -> Option<Hit> {
-        let last = self.0.pop()?;
-        if self.0.is_empty() {
+        let last = self.hits.pop()?;
+        if self.hits.is_empty() {
             return Some(last);
         }
-        let root = self.0[0];
+        let root = self.hits[0];
         let mut index = 0;
-        while let Some(left) = self.0.get(2 * index + 1) {
+        while let Some(&left) = self.hits.get(2 * index + 1) {
             let child_index = 2 * index + 1;
-            let child = match self.0.get(child_index + 1) {
-                Some(right) if right.score < left.score => child_index + 1,
+            let child = match self.hits.get(child_index + 1) {
+                Some(&right) if self.worse(right, left) => child_index + 1,
                 _ => child_index,
             };
-            if last.score <= self.0[child].score {
+            if !self.worse(self.hits[child], last) {
                 break;
             }
-            self.0[index] = self.0[child];
+            self.hits[index] = self.hits[child];
             index = child;
         }
-        self.0[index] = last;
+        self.hits[index] = last;
         Some(root)
     }
 
     fn threshold(&self, size: usize) -> Option<f64> {
-        (self.0.len() == size)
-            .then(|| self.0.first().map(|hit| hit.score))
+        (self.hits.len() == size)
+            .then(|| self.hits.first().map(|hit| hit.score))
             .flatten()
     }
 
     fn consider(&mut self, hit: Hit, size: usize) -> Result<(), Error> {
-        match self.threshold(size) {
-            None => self.push(hit),
-            Some(threshold) if hit.score > threshold => {
-                // Equal scores neither replace the root nor bubble past each
-                // other. Keep the legacy SQL LIMIT behavior when they tie.
-                self.pop();
-                self.push(hit)
-            }
-            Some(_) => Ok(()),
+        if self.hits.len() < size {
+            return self.push(hit);
         }
+        if self.hits.first().is_some_and(|&worst| self.worse(worst, hit)) {
+            self.pop();
+            self.push(hit)?;
+        }
+        Ok(())
     }
 }
 
@@ -593,7 +610,7 @@ impl Ranker {
                 .boosts
                 .iter()
                 .any(|boost| !boost.is_finite() || *boost <= 0.0)
-            || (matches!(query.mode, Mode::TopK(_)) && (!query.score || query.lookup.is_some()))
+            || (query.mode.top_k_size().is_some() && (!query.score || query.lookup.is_some()))
             || (is_boolean && (matches!(query.mode, Mode::Accumulate) || !query.score))
             || matches!(&query.rule, MatchRule::Boolean(tree) if tree.term_count() != terms)
         {
@@ -625,7 +642,10 @@ impl Ranker {
             mode: query.mode,
             need_score: query.score,
             stats_ready: false,
-            top: TopHits::default(),
+            top: TopHits {
+                stable_ties: matches!(query.mode, Mode::StableTopK(_)),
+                ..TopHits::default()
+            },
             staged: reserved(FILTER_ROWS)?,
             staged_index: 0,
             offset: query.offset,
@@ -716,7 +736,7 @@ impl Ranker {
 
     fn rank_top(&mut self, source: &mut impl Source, size: usize) -> Result<(), Error> {
         while !self.end {
-            let missing = size - self.top.0.len();
+            let missing = size - self.top.hits.len();
             let rows = if missing == 0 {
                 FILTER_ROWS
             } else {
@@ -774,7 +794,7 @@ impl Ranker {
     }
 
     fn pull_inner(&mut self, source: &mut impl Source, out: &mut [Hit]) -> Result<usize, Error> {
-        if out.is_empty() || self.remaining == Some(0) || self.mode == Mode::TopK(0) {
+        if out.is_empty() || self.remaining == Some(0) || self.mode.top_k_size() == Some(0) {
             return Ok(0);
         }
         self.stats(source)?;
@@ -788,9 +808,9 @@ impl Ranker {
             self.lookup_frontier += count;
             return Ok(count);
         }
-        if let Mode::TopK(size) = self.mode {
+        if let Some(size) = self.mode.top_k_size() {
             self.rank_top(source, size)?;
-            let count = out.len().min(self.top.0.len());
+            let count = out.len().min(self.top.hits.len());
             for slot in &mut out[..count] {
                 *slot = self.top.pop().ok_or(Error::Invalid)?;
             }
@@ -1017,6 +1037,15 @@ mod tests {
         }
         let ids = std::iter::from_fn(|| top.pop().map(|hit| hit.id)).collect::<Vec<_>>();
         assert_eq!(ids, [key(3), key(2), key(4)]);
+    }
+
+    #[test]
+    fn stable_top_k_preserves_the_earliest_document_at_the_score_boundary() {
+        let rows = vec![posting(1, 1), posting(2, 1), posting(3, 2)];
+        let query = default_query(1, Mode::StableTopK(2));
+        let hits = all(query, &mut Lists::new(vec![rows]));
+        let ids = hits.into_iter().map(|hit| hit.id).collect::<Vec<_>>();
+        assert_eq!(ids, [key(1), key(3)]);
     }
 
     #[test]
