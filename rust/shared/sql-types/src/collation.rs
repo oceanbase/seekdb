@@ -70,16 +70,8 @@ impl Eq for TextKey<'_> {}
 impl Hash for TextKey<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.collation.hash(state);
-        match self.collation {
-            Utf8mb4GeneralCi => hash_utf8mb4_general_ci(self.text, state),
-            collation => hash_text(collation, self.text.as_bytes(), state),
-        }
+        hash_text(self.collation, self.text.as_bytes(), state);
     }
-}
-
-/// Hash a general-ci value without normalizing away the stored source bytes.
-pub fn hash_utf8mb4_general_ci(text: &str, state: &mut impl Hasher) {
-    hash_padded_weights(text.chars().map(|character| general_weight(u32::from(character))), general_weight(32), state);
 }
 
 /// Hash text using the same equality as the padded collation comparator.
