@@ -20,7 +20,7 @@ use executor::ExecContext;
 use fulltext::ranker::{DocId, Posting};
 use fulltext_analysis::{AnalysisError, AnalyzerConfig, Parser, TermBatch, TextError};
 use row_data::Value;
-use sql_types::{SqlCollation, SqlType, TextCollation, collation::equality_key};
+use sql_types::{SqlCollation, SqlType, TextCollation, TextType, collation::equality_key};
 use tablet_storage::TabletRead;
 use transaction::{Isolation, Mutation, ScanRange, Snapshot};
 
@@ -32,6 +32,14 @@ type PostingValue = [u8; 16];
 // Posting keys always include a terminated term prefix and a document key.
 const STATISTICS_KEY: &[u8] = &[0];
 const STATISTICS_CHECK_ROWS: usize = 256;
+
+pub(super) fn text_type(ty: SqlType) -> Option<TextType> {
+    match ty {
+        SqlType::Varchar(column) | SqlType::Char(column) => Some(column.text),
+        SqlType::Text(column) => Some(column.text),
+        _ => None,
+    }
+}
 
 pub(super) fn settings(
     table: &Table,
@@ -51,10 +59,9 @@ fn settings_for(
 ) -> Result<(usize, AnalyzerConfig, TextCollation), QueryError> {
     let slot = table.columns.iter().position(|item| item.id == column)
         .ok_or(QueryError::InvalidRow)?;
-    let Some(SqlType::Varchar(column)) = table.layout.column(slot).map(|column| column.ty) else {
-        return Err(QueryError::InvalidRow);
-    };
-    let SqlCollation::Supported(collation) = column.text.collation else {
+    let column = table.layout.column(slot).and_then(|column| text_type(column.ty))
+        .ok_or(QueryError::InvalidRow)?;
+    let SqlCollation::Supported(collation) = column.collation else {
         return Err(QueryError::Unsupported);
     };
     let parser = if parser.is_empty() { Parser::Space } else {

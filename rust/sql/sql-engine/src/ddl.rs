@@ -18,7 +18,7 @@ use parser::{
 };
 
 pub use binding::ddl::CreateIndex;
-use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
+use catalog_metadata::column_history::ColumnDefinition;
 use fulltext_analysis::{AnalyzerConfig, Parser};
 
 use crate::{StatementError, TableReference};
@@ -50,6 +50,7 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 },
                 if_not_exists: syntax.if_not_exists,
                 ignored_engines: ddl.ignored_engines,
+                default_collation: ddl.default_collation,
                 elements: syntax.elements,
             })
         }
@@ -204,6 +205,7 @@ pub struct CreateTable<'sql> {
     pub target: TableReference<'sql>,
     pub if_not_exists: bool,
     pub ignored_engines: Vec<&'sql [u8]>,
+    default_collation: sql_types::TextCollation,
     elements: &'sql [Node],
 }
 
@@ -240,7 +242,7 @@ impl CreateTable<'_> {
     pub fn bind_storage_columns<E>(&self, allow_lobs: bool) -> Result<Vec<ColumnDefinition>, StatementError<E>> {
         let columns = self.elements.iter()
             .filter(|element| !matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
-        binding::ddl::bind_table_columns(columns, allow_lobs, true).map_err(|error| match error {
+        binding::ddl::bind_table_columns(columns, allow_lobs, true, self.default_collation).map_err(|error| match error {
             binding::ddl::ColumnError::Unsupported => StatementError::Unsupported,
             binding::ddl::ColumnError::UnknownColumn => StatementError::UnknownColumn,
         })
@@ -279,7 +281,7 @@ fn bind_inline_indexes<'sql, E>(
             {
                 InlineIndexKind::Ordinary
             }
-            IndexKind::Fulltext if matches!(definition.data_type, ColumnKind::Varchar(_)) => {
+            IndexKind::Fulltext if definition.data_type.supports_native_fulltext() => {
                 let (parser, properties) = bind_fulltext_options(index.options)?;
                 InlineIndexKind::Fulltext { parser, properties }
             }

@@ -40,11 +40,12 @@ const LIVE_COLUMNS: &[CatalogTable] = &[ColumnDefinitions, ColumnsByTableAndName
 const COLUMN_REVISIONS: &[CatalogTable] = &[ColumnHistory];
 const ORIGINAL_VERSION: &[CatalogTable] = &[OriginalTableVersion];
 
-fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
-    const BINARY: i64 = 63;
-    const VARCHAR: i64 = 22;
-    const CHAR: i64 = 23;
-    Ok(match kind {
+fn catalog_type(column: &catalog_metadata::column_history::ColumnDefinition) -> Result<(i64, i64)> {
+    use catalog_metadata::column_history::{CATALOG_CHAR, CATALOG_VARCHAR};
+    const BINARY: i64 = sql_types::column::BINARY_COLLATION as i64;
+    let text_collation = || column.text_collation
+        .map(|collation| i64::from(collation.catalog_id())).ok_or(Error::InvalidArgument);
+    Ok(match column.data_type {
         ColumnKind::Signed(width) => {
             let kind = match width {
                 IntegerWidth::Bits8 => 1,
@@ -55,9 +56,9 @@ fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
             };
             (kind, BINARY)
         }
-        ColumnKind::Varbinary => (VARCHAR, BINARY),
-        ColumnKind::Varchar(collation) => (VARCHAR, i64::from(collation.catalog_id())),
-        ColumnKind::Char(collation) => (CHAR, i64::from(collation.catalog_id())),
+        ColumnKind::Varbinary => (CATALOG_VARCHAR, BINARY),
+        ColumnKind::Varchar => (CATALOG_VARCHAR, text_collation()?),
+        ColumnKind::Char => (CATALOG_CHAR, text_collation()?),
         ColumnKind::Timestamp => (18, BINARY),
         ColumnKind::MysqlDateTime => (42, BINARY),
         ColumnKind::Text(_) | ColumnKind::Blob(_) | ColumnKind::Other => {
@@ -186,10 +187,10 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
 
     let mut previous = zero;
     for (slot, column) in relation.definition.columns.iter().enumerate() {
-        let (data_type, collation) = catalog_type(column.data_type)?;
+        let (data_type, collation) = catalog_type(column)?;
         let length = match column.data_type {
             ColumnKind::Signed(_) | ColumnKind::Timestamp | ColumnKind::MysqlDateTime => 0,
-            ColumnKind::Varbinary | ColumnKind::Varchar(_) | ColumnKind::Char(_) => i64::from(column.size),
+            ColumnKind::Varbinary | ColumnKind::Varchar | ColumnKind::Char => i64::from(column.size),
             ColumnKind::Other | ColumnKind::Text(_) | ColumnKind::Blob(_) => return Err(Error::InvalidArgument),
         };
         let id = Integer(integer_id(column.storage.id)?);

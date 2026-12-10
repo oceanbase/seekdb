@@ -104,7 +104,9 @@ fn decode_definition(
     row: &ProjectedRow<'_>,
 ) -> crate::Result<ColumnDefinition> {
     let name = row.bytes(3)?.ok_or(Error::Unexpected)?.to_vec();
-    let data_type = catalog_metadata::column_history::column_kind(integer(row, 4)?, integer(row, 5)?);
+    let collation_id = integer(row, 5)?;
+    let data_type = catalog_metadata::column_history::column_kind(integer(row, 4)?, collation_id);
+    let text_collation = catalog_metadata::column_history::catalog_text_collation(collation_id);
     let size = integer(row, 6)?.max(0) as u32;
     let key_position = integer(row, 7)?;
     let nullable = integer(row, 8)? != 0;
@@ -131,6 +133,7 @@ fn decode_definition(
         id,
         name,
         data_type,
+        text_collation,
         size,
         key_position,
         nullable,

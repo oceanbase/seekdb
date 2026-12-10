@@ -139,14 +139,15 @@ impl Table {
             {
                 return Err(QueryError::Unsupported);
             }
+            let text_collation = || c.text_collation.map(sql_types::TextCollation::catalog_id).ok_or(QueryError::InvalidRow);
             let (scalar, collation, chars) = match c.data_type {
                 ColumnKind::Signed(width) => {
                     (ScalarType::Integer(IntegerType::Signed(width)), 63, false)
                 }
-                ColumnKind::Varchar(collation) if slot != 0 => (ScalarType::Varchar, collation.catalog_id(), true),
-                ColumnKind::Char(collation) if slot != 0 => (ScalarType::Character, collation.catalog_id(), true),
+                ColumnKind::Varchar if slot != 0 => (ScalarType::Varchar, text_collation()?, true),
+                ColumnKind::Char if slot != 0 => (ScalarType::Character, text_collation()?, true),
                 ColumnKind::Varbinary if slot != 0 || hidden_key => (ScalarType::Varchar, 63, false),
-                ColumnKind::Text(kind) if slot != 0 => (lob_scalar(kind), 45, false),
+                ColumnKind::Text(kind) if slot != 0 => (lob_scalar(kind), text_collation()?, false),
                 ColumnKind::Blob(kind) if slot != 0 => (lob_scalar(kind), 63, false),
                 _ => return Err(QueryError::Unsupported),
             };
@@ -235,7 +236,7 @@ impl Table {
         self.columns.iter().enumerate().find_map(|(slot, column)| {
             (column.visibility == ColumnVisibility::Visible
                 && catalog_metadata::name_matches(false, &column.name, name)
-                && matches!(self.layout.column(slot).map(|column| column.ty), Some(SqlType::Varchar(_))))
+                && self.layout.column(slot).and_then(|column| fulltext::text_type(column.ty)).is_some())
                 .then_some(column.id)
         }).ok_or(QueryError::Unsupported)
     }
