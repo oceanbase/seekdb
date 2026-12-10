@@ -1322,4 +1322,4 @@ pub fn integral_literal_precision(
 }
 
 mod write;
-pub use write::{write_target, WriteKind};
+pub use write::{bind_insert_select_duplicate, write_target, WriteKind};

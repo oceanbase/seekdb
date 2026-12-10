@@ -174,4 +174,4 @@ mod predicate_rules;
 pub use predicate_rules::same_comparison_type;
 
 mod write;
-pub use write::{Assignment, AssignmentValue, BoundWrite};
+pub use write::{DuplicateAction, Assignment, AssignmentValue, BoundWrite};

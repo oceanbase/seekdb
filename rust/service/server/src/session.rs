@@ -168,6 +168,17 @@ fn explain_column() -> sql_engine::SelectColumn {
     metadata_rows::column(b"QUERY PLAN", &metadata_rows::text(""))
 }
 
+fn compile_insert_select(
+    access: &Access<'_>, source: sql_engine::InsertSelectSource<'_>, parameters: bool,
+) -> Result<sql_engine::CompiledInsertSelect<Table, transaction::TabletId>, QueryError> {
+    let target = access.write_table(source.table)?;
+    sql_engine::prepare_insert_select(access.database, source, target, parameters, || Ok(Access {
+        instance: access.instance,
+        snapshot: access.snapshot.clone(),
+        database: access.database,
+    })).map_err(QueryError::plan)
+}
+
 fn compile_write(access: &Access<'_>, source: sql_engine::WriteSource<'_>, parameters: bool)
     -> Result<sql_engine::CompiledWrite<Table>, QueryError>
 {
@@ -289,7 +300,12 @@ impl Session {
             }
             Statement::Write(write) => {
                 let access = self.read_access(self.database.as_bytes())?;
-                (compile_write(&access, write, true)?.parameter_types(count), Vec::new())
+                let types = if let Some(source) = write.insert_select() {
+                    compile_insert_select(&access, source, true)?.parameter_types(count)
+                } else {
+                    compile_write(&access, write, true)?.parameter_types(count)
+                };
+                (types, Vec::new())
             }
             _ => return Err(QueryError::Unsupported),
         };

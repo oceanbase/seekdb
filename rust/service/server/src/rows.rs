@@ -771,6 +771,20 @@ fn index_keys<'a>(
 }
 
 impl Writer<'_> {
+    fn lock_insert_key(&self, target: transaction::WriteTarget, key: &[u8]) -> Result<(), QueryError> {
+        let engine = self.instance.engine();
+        let keys = &[key];
+        match engine.lock_statement_batch(self.tx, self.statement, target, keys) {
+            Ok(()) => Ok(()),
+            Err(transaction::Error::Conflict) => {
+                let wait = engine.watch_statement_write_blocker(self.tx, self.statement, target, keys)
+                    .map_err(QueryError::Transaction)?;
+                Err(QueryError::RowConflict(wait))
+            }
+            Err(error) => Err(QueryError::Transaction(error)),
+        }
+    }
+
     fn new_row_id(&mut self) -> Result<Value, QueryError> {
         self.control.check()?;
         // Transaction IDs are reserved durably before the engine admits writes.
@@ -847,6 +861,52 @@ impl StatementWriter for Writer<'_> {
             consume(storage.table.decode(&row.value)?)?;
         }
         Ok(())
+    }
+
+    fn conflicting_rows<'row>(
+        &self, storage: &'row PinnedTable, row: &[Value],
+    ) -> Result<Vec<OwnedRow<'row>>, QueryError> {
+        let table = &storage.table;
+        let primary = if matches!(table.primary, PrimaryKey::Heap(_)) {
+            None
+        } else {
+            let key = table.primary_key(row)?;
+            self.lock_insert_key(table.write_target(), key.as_ref())?;
+            Some(key)
+        };
+        let mut secondary = Vec::new();
+        for index in &table.indexes {
+            if matches!(index.kind, IndexKind::Secondary { unique: true }) {
+                if let Some(key) = table.index_key(index.column, true, &[], row)? {
+                    self.lock_insert_key(index.tablet.into(), &key)?;
+                    secondary.push((index.tablet, key));
+                }
+            }
+        }
+        if primary.is_none() && secondary.is_empty() {
+            return Ok(Vec::new());
+        }
+        let snapshot = self.instance.engine().statement_current_snapshot(self.tx, self.statement)
+            .map_err(QueryError::Transaction)?;
+        let tablets = self.instance.tablets();
+        let base = tablets.pin_read(table.tablet, &snapshot)?;
+        let mut conflicts = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        if let Some(key) = &primary {
+            if let Some(old) = base.get_many(&[key.as_ref()])?.pop().flatten() {
+                seen.insert(key.as_ref().to_vec());
+                conflicts.push(table.decode(&old.value)?);
+            }
+        }
+        for (index, key) in secondary {
+            let read = tablets.pin_read(index, &snapshot)?;
+            let Some(posting) = read.get_many(&[&key])?.pop().flatten() else { continue };
+            if seen.insert(posting.value.to_vec()) {
+                let old = base.get_many(&[&posting.value])?.pop().flatten().ok_or(QueryError::InvalidRow)?;
+                conflicts.push(table.decode(&old.value)?);
+            }
+        }
+        Ok(conflicts)
     }
 
     fn insert(&mut self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {

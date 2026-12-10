@@ -35,10 +35,16 @@ pub enum WriteAccess {
 }
 
 pub enum WriteOperation {
-    Insert(Vec<Vec<Assignment>>),
+    Insert { rows: Vec<Vec<Assignment>>, duplicate: DuplicateAction },
     Update {
         rows: WriteRows,
         assignments: Vec<Assignment>,
     },
     Delete(WriteRows),
+}
+
+pub enum DuplicateAction {
+    Error,
+    Replace,
+    Update(Vec<Assignment>),
 }

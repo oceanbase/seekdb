@@ -18,7 +18,7 @@ mod access;
 mod lower;
 mod query;
 
-pub use lower::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
+pub use lower::{generate_insert_select, ColumnDefault, LoweredInsertSelect, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
 pub use query::{generate, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 pub use logical_plan::Unsupported;
 
@@ -29,7 +29,7 @@ pub fn plan_write(
     write: BoundWrite, columns: &[WriteColumn], primary_key: Option<u64>, indexes: &[catalog_metadata::FulltextIndex],
 ) -> Result<LoweredWrite, LoweringError> {
     let selection = match &write {
-        BoundWrite::Insert(_) => PrimaryKeySelection::Full,
+        BoundWrite::Insert { .. } => PrimaryKeySelection::Full,
         BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
             access::primary_access(filter, primary_key)
         }
