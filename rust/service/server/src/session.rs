@@ -587,7 +587,7 @@ impl Session {
                 };
                 drop(access);
                 let backfill = FulltextBackfill::new(&table, &definition, control)?;
-                match self.instance.create_index_from_rows(
+                match self.instance.create_resumable_index(
                     name,
                     table.write_target(),
                     definition,

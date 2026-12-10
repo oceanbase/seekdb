@@ -28,6 +28,7 @@ use transaction::{
 use crate::{Error, Instance, RowWriteTarget};
 
 mod build;
+pub use build::{IndexBuildId, IndexBuildJob, IndexBuildProgress, IndexBuildSource};
 
 pub(crate) const TABLET: TabletId = TabletId(1);
 pub const DEFAULT_DATABASE: &str = "test";
@@ -612,8 +613,17 @@ impl Instance {
         table: impl Into<TableName<'a>>,
         name: &[u8],
     ) -> Result<(), Error> {
-        self.change_table(table.into(), Change::DropIndex(name))
-            .map(|_| ())
+        let table = table.into();
+        if self.cancel_index_by_name(table, name)? {
+            return Ok(());
+        }
+        let dropped = self.change_table(table, Change::DropIndex(name));
+        if matches!(dropped, Err(Error::Transaction(transaction::Error::Conflict)))
+            && self.cancel_index_by_name(table, name)?
+        {
+            return Ok(());
+        }
+        dropped.map(|_| ())
     }
 
     fn stage_create_tablet(&self, tx: &Transaction) -> Result<TabletId, Error> {

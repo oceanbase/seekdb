@@ -48,6 +48,37 @@ enum Phase {
     },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IndexBuildId {
+    base: TabletId,
+    target: TabletId,
+}
+
+pub struct IndexBuildJob {
+    pub id: IndexBuildId,
+    pub cancelled: bool,
+}
+
+pub struct IndexBuildSource {
+    pub table: Table,
+    pub definition: IndexDefinition,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum IndexBuildProgress {
+    More,
+    Published,
+    Gone,
+    Cancelling,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum Publish {
+    Done,
+    Reconcile,
+    Retry,
+}
+
 struct Build {
     revision: NonZeroU64,
     table_key: Vec<u8>,
@@ -250,19 +281,179 @@ pub(super) fn validate_table_build(catalog: &TabletRead, table: &Table) -> Resul
 }
 
 impl Instance {
+    pub fn create_resumable_index<'a, E: From<Error>>(
+        &self,
+        name: impl Into<TableName<'a>>,
+        expected: WriteTarget,
+        definition: IndexDefinition,
+        mut check: impl FnMut() -> Result<(), E>,
+        mut project: impl FnMut(
+            &[u8],
+            Option<&[u8]>,
+            Option<&[u8]>,
+            &mut super::IndexBuildWrite<'_, E>,
+        ) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let name = name.into();
+        let build = loop {
+            check()?;
+            match self.begin_index_build(name, expected, &definition) {
+                Err(Error::Transaction(transaction::Error::Conflict)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                result => break result?,
+            }
+        };
+        let id = IndexBuildId {
+            base: expected.tablet,
+            target: build.target.tablet,
+        };
+        let result = (|| loop {
+            match self.step_index_build(id, &mut check, &mut project)? {
+                IndexBuildProgress::Published => return Ok(()),
+                IndexBuildProgress::Gone | IndexBuildProgress::Cancelling => {
+                    return Err(Error::IndexBuildCancelled.into());
+                }
+                IndexBuildProgress::More => std::thread::sleep(std::time::Duration::from_millis(1)),
+            }
+        })();
+        if result.is_err() && self.cancel_index_build(id).is_ok() {
+            // A source writer can defer cleanup. Maintenance retries canceled jobs.
+            let _ = self.clean_cancelled_index_build(id.base, id.target);
+        }
+        result
+    }
+
+    pub fn index_build_jobs(&self) -> Result<Vec<IndexBuildJob>, Error> {
+        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        let catalog = self
+            .tablets
+            .pin_read(TABLET, &snapshot)
+            .map_err(Error::Tablet)?;
+        let rows = catalog
+            .scan(ScanRange {
+                lower: std::ops::Bound::Included(&[KEY_TAG]),
+                upper: Excluded(&[KEY_TAG + 1]),
+                reverse: false,
+                limit: usize::MAX,
+            })
+            .map_err(Error::Tablet)?;
+        rows.map(|row| {
+            let (key, row) = row.map_err(Error::Tablet)?;
+            let base = decode_tablet(&key[1..])?;
+            let build = Build::decode(base, &row.value)?;
+            Ok(IndexBuildJob {
+                id: IndexBuildId {
+                    base,
+                    target: build.target.tablet,
+                },
+                cancelled: build.cancelled,
+            })
+        })
+        .collect()
+    }
+
+    pub fn index_build_source(&self, id: IndexBuildId) -> Result<Option<IndexBuildSource>, Error> {
+        let Some((build, _)) = self.pending_index_build(id.base)? else {
+            return Ok(None);
+        };
+        if build.target.tablet != id.target || build.cancelled {
+            return Ok(None);
+        }
+        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        let catalog = self
+            .tablets
+            .pin_read(TABLET, &snapshot)
+            .map_err(Error::Tablet)?;
+        let Some(data) = row_image(&catalog, &build.table_key)? else {
+            return Ok(None);
+        };
+        let table = Table::decode(&data)?;
+        if table.tablet != id.base || table.building != Some(id.target) {
+            return Ok(None);
+        }
+        let definition = IndexDefinition {
+            column: build.target.column,
+            name: build.target.name,
+            kind: build.target.kind,
+        };
+        Ok(Some(IndexBuildSource { table, definition }))
+    }
+
+    pub fn cancel_index_build(&self, id: IndexBuildId) -> Result<bool, Error> {
+        loop {
+            match self.request_index_build_cancel(id.base, id.target) {
+                Err(Error::Transaction(transaction::Error::Conflict)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                result => return result,
+            }
+        }
+    }
+
+    pub fn step_index_build<E: From<Error>>(
+        &self,
+        id: IndexBuildId,
+        check: &mut impl FnMut() -> Result<(), E>,
+        project: &mut impl FnMut(
+            &[u8],
+            Option<&[u8]>,
+            Option<&[u8]>,
+            &mut super::IndexBuildWrite<'_, E>,
+        ) -> Result<(), E>,
+    ) -> Result<IndexBuildProgress, E> {
+        check()?;
+        let Some((build, _)) = self.pending_index_build(id.base)? else {
+            return Ok(IndexBuildProgress::Gone);
+        };
+        if build.target.tablet != id.target {
+            return Ok(IndexBuildProgress::Gone);
+        }
+        if build.cancelled {
+            match self.clean_cancelled_index_build(id.base, id.target) {
+                Err(Error::Transaction(transaction::Error::Conflict)) => {
+                    return Ok(IndexBuildProgress::Cancelling)
+                }
+                result => result?,
+            }
+            return Ok(IndexBuildProgress::Gone);
+        }
+        if build.phase == Phase::Ready {
+            match self.try_publish_index(id.base, id.target, check, project)? {
+                Publish::Done => return Ok(IndexBuildProgress::Published),
+                Publish::Retry => (),
+                Publish::Reconcile => match self.seal_index_changes(id.base, id.target) {
+                    Err(Error::Transaction(transaction::Error::Conflict)) => (),
+                    result => result?,
+                },
+            }
+        } else {
+            let batch = NonZeroUsize::new(64).unwrap();
+            self.backfill_index_page(id.base, id.target, batch, check, project)?;
+        }
+        Ok(IndexBuildProgress::More)
+    }
+
+    fn try_index_ddl(&self) -> Result<std::sync::MutexGuard<'_, ()>, Error> {
+        self.ddl.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => Error::Transaction(transaction::Error::Conflict),
+            std::sync::TryLockError::Poisoned(_) => Error::InvalidCatalog,
+        })
+    }
+
     /// Commit an unpublished target and its source snapshot together.
     fn begin_index_build(
         &self,
         name: TableName<'_>,
         expected: WriteTarget,
-        definition: IndexDefinition,
+        definition: &IndexDefinition,
     ) -> Result<Build, Error> {
         definition.validate()?;
         if !matches!(definition.kind, IndexKind::Fulltext { .. }) {
             return Err(Error::InvalidCatalog);
         }
         let table_key = name.key()?;
-        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
+        let _guard = self.try_index_ddl()?;
         let current = self.engine.snapshot(None).map_err(Error::Transaction)?;
         let before = self
             .table_record(&current, name)?
@@ -278,11 +469,11 @@ impl Instance {
         {
             return Err(Error::IndexExists);
         }
-        if Some(table.revision) != expected.schema_version {
-            return Err(Error::Transaction(transaction::Error::StaleSchema));
-        }
         if table.building.is_some() {
             return Err(Error::Transaction(transaction::Error::Conflict));
+        }
+        if Some(table.revision) != expected.schema_version {
+            return Err(Error::Transaction(transaction::Error::StaleSchema));
         }
         let revision = table.next_revision()?;
         let key = build_key(table.tablet);
@@ -314,8 +505,8 @@ impl Instance {
             let target = Index {
                 tablet: roots[0],
                 column: definition.column,
-                name: definition.name,
-                kind: definition.kind,
+                name: definition.name.clone(),
+                kind: definition.kind.clone(),
             };
             let source_id = NonZeroU64::new(tx.id().0).ok_or(Error::InvalidCatalog)?;
             let build = Build {
@@ -424,29 +615,67 @@ impl Instance {
         Ok(())
     }
 
-    fn request_index_build_cancel(&self, base: TabletId, target: TabletId) -> Result<(), Error> {
+    pub(super) fn cancel_index_by_name(
+        &self,
+        table: TableName<'_>,
+        name: &[u8],
+    ) -> Result<bool, Error> {
+        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        let Some(table) = self.find_table(&snapshot, table)? else {
+            return Ok(false);
+        };
+        let Some(target) = table.building else {
+            return Ok(false);
+        };
+        let Some((build, _)) = self.pending_index_build(table.tablet)? else {
+            return Ok(false);
+        };
+        if build.target.tablet != target || !build.target.name.eq_ignore_ascii_case(name) {
+            return Ok(false);
+        }
+        let id = IndexBuildId {
+            base: table.tablet,
+            target,
+        };
+        if !self.cancel_index_build(id)? {
+            return Ok(false);
+        }
+        match self.clean_cancelled_index_build(id.base, id.target) {
+            Err(Error::Transaction(transaction::Error::Conflict)) => (),
+            result => result?,
+        }
+        Ok(true)
+    }
+
+    fn request_index_build_cancel(&self, base: TabletId, target: TabletId) -> Result<bool, Error> {
         let tx = self
             .engine
             .begin(Isolation::ReadCommitted, false)
             .map_err(Error::Transaction)?;
         let staged = (|| {
             let Some((mut build, before)) = self.lock_pending_build(&tx, base)? else {
-                return Ok(());
+                return Ok(false);
             };
-            if build.target.tablet != target || build.cancelled {
-                return Ok(());
+            if build.target.tablet != target {
+                return Ok(false);
+            }
+            if build.cancelled {
+                return Ok(true);
             }
             build.cancelled = true;
-            self.change_catalog_record(&tx, &build_key(base), Some(&before), Some(&build.encode()))
+            self.change_catalog_record(
+                &tx,
+                &build_key(base),
+                Some(&before),
+                Some(&build.encode()),
+            )?;
+            Ok(true)
         })();
         self.finish_catalog(&tx, staged)
     }
 
     fn clean_cancelled_index_build(&self, base: TabletId, target: TabletId) -> Result<(), Error> {
-        let _guard = self.ddl.try_lock().map_err(|error| match error {
-            std::sync::TryLockError::WouldBlock => Error::Transaction(transaction::Error::Conflict),
-            std::sync::TryLockError::Poisoned(_) => Error::InvalidCatalog,
-        })?;
+        let _guard = self.try_index_ddl()?;
         let tx = self
             .engine
             .begin(Isolation::ReadCommitted, false)
@@ -547,7 +776,7 @@ impl Instance {
 
     /// Exclude writers just long enough to seal a fixed set of changes.
     fn seal_index_changes(&self, base: TabletId, target: TabletId) -> Result<(), Error> {
-        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
+        let _guard = self.try_index_ddl()?;
         let (mut build, record) = self
             .pending_index_build(base)?
             .ok_or(Error::IndexNotFound)?;
@@ -599,8 +828,11 @@ impl Instance {
         target: TabletId,
         check: &mut impl FnMut() -> Result<(), E>,
         project: &mut IndexBuildRows<'_, E>,
-    ) -> Result<bool, E> {
-        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
+    ) -> Result<Publish, E> {
+        let _guard = match self.try_index_ddl() {
+            Err(Error::Transaction(transaction::Error::Conflict)) => return Ok(Publish::Retry),
+            result => result?,
+        };
         let (build, record) = self
             .pending_index_build(base)?
             .ok_or(Error::IndexNotFound)?;
@@ -615,10 +847,11 @@ impl Instance {
             .engine
             .begin(Isolation::ReadCommitted, false)
             .map_err(Error::Transaction)?;
-        let staged: Result<bool, E> = (|| {
-            self.engine
-                .reserve_tablet_writes(&tx, &[base])
-                .map_err(Error::Transaction)?;
+        let staged: Result<Publish, E> = (|| {
+            match self.engine.reserve_tablet_writes(&tx, &[base]) {
+                Err(transaction::Error::Conflict) => return Ok(Publish::Retry),
+                result => result.map_err(Error::Transaction)?,
+            }
             if !self
                 .capture_attempts
                 .lock()
@@ -626,7 +859,7 @@ impl Instance {
                 .get(&build.capture)
                 .is_some_and(|attempts| *attempts <= MAX_CUTOVER_MARKERS)
             {
-                return Ok(false);
+                return Ok(Publish::Reconcile);
             }
             let applied = self
                 .engine
@@ -659,7 +892,7 @@ impl Instance {
                 .pin_read(build.capture, &current)
                 .map_err(Error::Tablet)?;
             if !self.stage_index_tail(&tx, &build.target, &old, &new, &capture, check, project)? {
-                return Ok(false);
+                return Ok(Publish::Reconcile);
             }
 
             self.verify_running_build(&tx, base, &record)?;
@@ -683,11 +916,11 @@ impl Instance {
             )?;
             self.change_catalog_record(&tx, &build_key(base), Some(&record), None)?;
             check()?;
-            Ok(true)
+            Ok(Publish::Done)
         })();
-        if matches!(staged, Ok(false)) {
+        if let Ok(Publish::Retry | Publish::Reconcile) = staged {
             self.engine.abort(&tx).map_err(Error::Transaction)?;
-            return Ok(false);
+            return staged;
         }
         let published = self.finish_catalog(&tx, staged)?;
         self.forget_capture(build.capture);
@@ -778,7 +1011,10 @@ impl Instance {
         check: &mut impl FnMut() -> Result<(), E>,
         project: &mut IndexBuildRows<'_, E>,
     ) -> Result<bool, E> {
-        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
+        let _guard = match self.try_index_ddl() {
+            Err(Error::Transaction(transaction::Error::Conflict)) => return Ok(false),
+            result => result?,
+        };
         let (mut build, record) = self
             .pending_index_build(base)?
             .ok_or(Error::IndexNotFound)?;
@@ -906,586 +1142,5 @@ fn row_image(read: &TabletRead, key: &[u8]) -> Result<Option<Arc<[u8]>>, Error> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::IndexBuildWrite;
-    use super::*;
-    use crate::RowWrite;
-
-    const CHILD_DIRECTORY: &str = "SEEKDB_TEST_INDEX_BUILD_DIRECTORY";
-    const CHILD_CHECKPOINT: &str = "SEEKDB_TEST_INDEX_BUILD_CHECKPOINT";
-
-    fn rows<'a>(instance: &Instance, writes: impl IntoIterator<Item = RowWrite<'a>>, commit: bool) {
-        let engine = instance.engine();
-        let current = engine.snapshot(None).unwrap();
-        let table = instance.find_table(&current, "docs").unwrap().unwrap();
-        let target = table.row_write_target();
-        drop(current);
-        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let statement = engine.begin_statement(&tx).unwrap();
-        for write in writes {
-            instance
-                .write_row::<Error>(&tx, &statement, target, write, [])
-                .unwrap();
-        }
-        engine.end_statement(&tx, &statement, false).unwrap();
-        if commit {
-            engine.commit(&tx).unwrap();
-        } else {
-            engine.abort(&tx).unwrap();
-        }
-    }
-
-    #[test]
-    fn index_build_crash_before_page_decision() {
-        let Some(directory) = std::env::var_os(CHILD_DIRECTORY) else {
-            return;
-        };
-        let directory = std::path::Path::new(&directory);
-        let instance = Instance::open(directory).unwrap();
-        let base = instance.create_table("docs", b"schema").unwrap();
-        rows(
-            &instance,
-            [
-                RowWrite::Insert {
-                    key: b"a",
-                    value: b"first",
-                },
-                RowWrite::Insert {
-                    key: b"b",
-                    value: b"second",
-                },
-                RowWrite::Insert {
-                    key: b"c",
-                    value: b"third",
-                },
-            ],
-            true,
-        );
-        let current = instance.engine().snapshot(None).unwrap();
-        let table = instance.find_table(&current, "docs").unwrap().unwrap();
-        drop(current);
-        let build = instance
-            .begin_index_build(
-                "docs".into(),
-                table.write_target(),
-                IndexDefinition {
-                    column: 16,
-                    name: b"words".to_vec(),
-                    kind: IndexKind::Fulltext {
-                        parser: b"space".to_vec(),
-                        properties: Vec::new(),
-                    },
-                },
-            )
-            .unwrap();
-        let engine = instance.engine();
-        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let statement = engine.begin_statement(&tx).unwrap();
-        let stale = instance.write_row::<Error>(
-            &tx,
-            &statement,
-            table.row_write_target(),
-            RowWrite::Update {
-                key: b"a",
-                before: b"first",
-                after: b"stale",
-            },
-            [],
-        );
-        assert!(matches!(
-            stale,
-            Err(Error::Transaction(transaction::Error::StaleSchema))
-        ));
-        engine.end_statement(&tx, &statement, true).unwrap();
-        engine.abort(&tx).unwrap();
-        let held = instance
-            .engine()
-            .open_held_snapshot(build.snapshot)
-            .unwrap()
-            .unwrap();
-        std::fs::write(
-            directory.join("source-version"),
-            held.version().to_le_bytes(),
-        )
-        .unwrap();
-        drop(held);
-
-        let page_size = NonZeroUsize::new(1).unwrap();
-        assert!(!instance
-            .backfill_index_page::<Error>(
-                base,
-                build.target.tablet,
-                page_size,
-                &mut || Ok(()),
-                &mut |key, _, after, write| write(Mutation::put(key, after.unwrap())),
-            )
-            .unwrap());
-        rows(
-            &instance,
-            [
-                RowWrite::Insert {
-                    key: b"0",
-                    value: b"inserted before cursor",
-                },
-                RowWrite::Update {
-                    key: b"b",
-                    before: b"second",
-                    after: b"updated",
-                },
-                RowWrite::Delete {
-                    key: b"c",
-                    before: b"third",
-                },
-            ],
-            true,
-        );
-        rows(
-            &instance,
-            [RowWrite::Delete {
-                key: b"b",
-                before: b"updated",
-            }],
-            true,
-        );
-        rows(
-            &instance,
-            [RowWrite::Insert {
-                key: b"b",
-                value: b"reinserted",
-            }],
-            true,
-        );
-        rows(
-            &instance,
-            [RowWrite::Insert {
-                key: b"rolledback",
-                value: b"uncommitted",
-            }],
-            false,
-        );
-        if std::env::var_os(CHILD_CHECKPOINT).is_some_and(|value| value == "true") {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            for tablet in [base, build.target.tablet, build.capture] {
-                instance
-                    .tablets()
-                    .flush_and_reclaim(instance.engine(), tablet, 0, deadline)
-                    .result
-                    .unwrap();
-            }
-            instance.checkpoint().unwrap();
-        }
-
-        instance.engine().set_memory_budget(0);
-        instance
-            .backfill_index_page::<Error>(
-                base,
-                build.target.tablet,
-                page_size,
-                &mut || Ok(()),
-                &mut |key, _, after, write| {
-                    assert_eq!(key, b"b");
-                    assert_eq!(after, Some(b"second".as_slice()));
-                    write(Mutation::put(key, after.unwrap()))?;
-                    std::process::exit(42);
-                },
-            )
-            .unwrap();
-        panic!("page did not reach the crash boundary");
-    }
-
-    #[test]
-    fn index_build_reopens_the_snapshot_and_committed_cursor_after_crash() {
-        for checkpoint in [false, true] {
-            verify_recovered_index_build(checkpoint);
-        }
-    }
-
-    #[test]
-    fn cancelled_build_is_cleaned_after_restart_without_touching_other_indexes() {
-        let directory = tempfile::tempdir().unwrap();
-        let instance = Instance::open(directory.path()).unwrap();
-        let definition = |name: &[u8]| IndexDefinition {
-            column: 16,
-            name: name.to_vec(),
-            kind: IndexKind::Fulltext {
-                parser: b"space".to_vec(),
-                properties: Vec::new(),
-            },
-        };
-        let base = instance
-            .create_table_with_indexes("docs", b"schema", vec![definition(b"existing")])
-            .unwrap();
-        let engine = instance.engine();
-        let snapshot = engine.snapshot(None).unwrap();
-        let table = instance.find_table(&snapshot, "docs").unwrap().unwrap();
-        let existing = table.indexes[0].tablet;
-        drop(snapshot);
-        let task = instance
-            .begin_index_build("docs".into(), table.write_target(), definition(b"retry"))
-            .unwrap();
-
-        let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let statement = engine.begin_statement(&writer).unwrap();
-        let snapshot = engine.snapshot(None).unwrap();
-        let table = instance.find_table(&snapshot, "docs").unwrap().unwrap();
-        drop(snapshot);
-        instance
-            .write_row::<Error>(
-                &writer,
-                &statement,
-                table.row_write_target(),
-                RowWrite::Insert {
-                    key: b"a",
-                    value: b"committed",
-                },
-                [],
-            )
-            .unwrap();
-        engine.end_statement(&writer, &statement, false).unwrap();
-        {
-            let _unrelated_ddl = instance.ddl.lock().unwrap();
-            instance
-                .request_index_build_cancel(base, task.target.tablet)
-                .unwrap();
-        }
-        assert!(matches!(
-            instance.clean_cancelled_index_build(base, task.target.tablet),
-            Err(Error::Transaction(transaction::Error::Conflict)),
-        ));
-        assert!(matches!(
-            instance.backfill_index_page::<Error>(
-                base,
-                task.target.tablet,
-                NonZeroUsize::MIN,
-                &mut || Ok(()),
-                &mut |_, _, _, _| panic!("cancelled build entered the projector"),
-            ),
-            Err(Error::IndexBuildCancelled),
-        ));
-        engine.commit(&writer).unwrap();
-        drop(instance);
-
-        let instance = Instance::open(directory.path()).unwrap();
-        assert!(
-            instance
-                .pending_index_build(base)
-                .unwrap()
-                .unwrap()
-                .0
-                .cancelled
-        );
-        instance
-            .clean_cancelled_index_build(base, task.target.tablet)
-            .unwrap();
-        assert!(instance.pending_index_build(base).unwrap().is_none());
-        assert!(instance
-            .engine()
-            .open_held_snapshot(task.snapshot)
-            .unwrap()
-            .is_none());
-        let snapshot = instance.engine().snapshot(None).unwrap();
-        let table = instance.find_table(&snapshot, "docs").unwrap().unwrap();
-        assert_eq!(table.indexes.len(), 1);
-        assert_eq!(table.indexes[0].tablet, existing);
-        let read = instance.tablets().pin_read(base, &snapshot).unwrap();
-        assert_eq!(
-            row_image(&read, b"a").unwrap().unwrap().as_ref(),
-            b"committed"
-        );
-
-        let replacement = instance
-            .begin_index_build("docs".into(), table.write_target(), definition(b"retry"))
-            .unwrap();
-        assert_ne!(replacement.target.tablet, task.target.tablet);
-        instance
-            .clean_cancelled_index_build(base, task.target.tablet)
-            .unwrap();
-        let (pending, _) = instance.pending_index_build(base).unwrap().unwrap();
-        assert_eq!(pending.target.tablet, replacement.target.tablet);
-        assert!(!pending.cancelled);
-    }
-
-    fn verify_recovered_index_build(checkpoint: bool) {
-        let directory = tempfile::tempdir().unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "catalog::build::tests::index_build_crash_before_page_decision",
-            ])
-            .env(CHILD_DIRECTORY, directory.path())
-            .env(CHILD_CHECKPOINT, checkpoint.to_string())
-            .status()
-            .unwrap();
-        assert_eq!(status.code(), Some(42));
-
-        let instance = Instance::open(directory.path()).unwrap();
-        let latest = instance.engine().snapshot(None).unwrap();
-        let base = instance.find_table(&latest, "docs").unwrap().unwrap();
-        assert!(base.indexes.is_empty());
-        let (build, _) = instance.pending_index_build(base.tablet).unwrap().unwrap();
-        assert_eq!(
-            build.phase,
-            Phase::Baseline {
-                after: Some(b"a".to_vec())
-            }
-        );
-        let source_scn = u64::from_le_bytes(
-            std::fs::read(directory.path().join("source-version"))
-                .unwrap()
-                .try_into()
-                .unwrap(),
-        );
-        let held = instance
-            .engine()
-            .open_held_snapshot(build.snapshot)
-            .unwrap()
-            .unwrap();
-        assert_eq!(held.version(), source_scn);
-        assert!(held.version() < latest.version());
-        let capture = instance.tablets().pin_read(build.capture, &latest).unwrap();
-        let captured = capture
-            .scan(ScanRange {
-                lower: Unbounded,
-                upper: Unbounded,
-                reverse: false,
-                limit: usize::MAX,
-            })
-            .unwrap()
-            .map(|row| {
-                let (key, _) = row.unwrap();
-                marker_primary(&key).unwrap().to_vec()
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            captured,
-            [b"0", b"b", b"b", b"b", b"c"].map(|key| key.to_vec())
-        );
-        drop(capture);
-        let private = instance
-            .tablets()
-            .pin_read(build.target.tablet, &latest)
-            .unwrap();
-        let values = private.get_many(&[b"a", b"b", b"c"]).unwrap();
-        assert_eq!(values[0].as_ref().unwrap().value.as_ref(), b"first");
-        assert!(values[1].is_none());
-        assert!(values[2].is_none());
-        drop(private);
-        drop(latest);
-        drop(held);
-
-        let mut resumed = Vec::new();
-        assert!(instance
-            .backfill_index_page::<Error>(
-                base.tablet,
-                build.target.tablet,
-                NonZeroUsize::new(4).unwrap(),
-                &mut || Ok(()),
-                &mut |key, _, after, write| {
-                    let value = after.unwrap();
-                    resumed.push((key.to_vec(), value.to_vec()));
-                    write(Mutation::put(key, value))
-                },
-            )
-            .unwrap());
-        assert_eq!(
-            resumed,
-            [
-                (b"b".to_vec(), b"second".to_vec()),
-                (b"c".to_vec(), b"third".to_vec()),
-            ]
-        );
-        assert_eq!(
-            instance
-                .pending_index_build(base.tablet)
-                .unwrap()
-                .unwrap()
-                .0
-                .phase,
-            Phase::Ready,
-        );
-        verify_recovered_reconciliation(
-            instance,
-            directory.path(),
-            base.tablet,
-            build.target.tablet,
-        );
-    }
-
-    fn verify_recovered_reconciliation(
-        instance: Instance,
-        directory: &std::path::Path,
-        base: TabletId,
-        target: TabletId,
-    ) {
-        instance.seal_index_changes(base, target).unwrap();
-        let (build, _) = instance.pending_index_build(base).unwrap().unwrap();
-        let Phase::Reconcile {
-            sealed,
-            through,
-            after: None,
-        } = build.phase
-        else {
-            panic!("expected the sealed capture and its endpoint");
-        };
-        rows(
-            &instance,
-            [RowWrite::Update {
-                key: b"b",
-                before: b"reinserted",
-                after: b"after seal",
-            }],
-            true,
-        );
-        let mut keys = Vec::new();
-        let mut project = |key: &[u8],
-                           before: Option<&[u8]>,
-                           after: Option<&[u8]>,
-                           write: &mut IndexBuildWrite<'_, Error>| {
-            keys.push(key.to_vec());
-            copy_image(key, before, after, write)
-        };
-        assert!(!instance
-            .backfill_index_page(
-                base,
-                target,
-                NonZeroUsize::new(2).unwrap(),
-                &mut || Ok(()),
-                &mut project,
-            )
-            .unwrap());
-        drop(instance);
-
-        let instance = Instance::open(directory).unwrap();
-        let (pending, _) = instance.pending_index_build(base).unwrap().unwrap();
-        assert!(matches!(
-            pending.phase,
-            Phase::Reconcile { sealed: id, through: end, ref after } if id == sealed && end == through
-                && marker_primary(after.as_deref().unwrap()).unwrap() == b"b"
-        ));
-        assert!(instance
-            .backfill_index_page(
-                base,
-                target,
-                NonZeroUsize::new(8).unwrap(),
-                &mut || Ok(()),
-                &mut project,
-            )
-            .unwrap());
-        assert_eq!(keys, [b"0", b"b", b"c"].map(|key| key.to_vec()));
-        assert!(instance
-            .engine()
-            .open_held_snapshot(build.snapshot)
-            .unwrap()
-            .is_none());
-        let (pending, _) = instance.pending_index_build(base).unwrap().unwrap();
-        assert_eq!(pending.snapshot, through);
-        assert_eq!(pending.phase, Phase::Ready);
-
-        let current = instance.engine().snapshot(None).unwrap();
-        let private = instance.tablets().pin_read(target, &current).unwrap();
-        let values = private.get_many(&[b"0", b"a", b"b", b"c"]).unwrap();
-        assert_eq!(
-            values[0].as_ref().unwrap().value.as_ref(),
-            b"inserted before cursor"
-        );
-        assert_eq!(values[1].as_ref().unwrap().value.as_ref(), b"first");
-        assert_eq!(values[2].as_ref().unwrap().value.as_ref(), b"reinserted");
-        assert!(values[3].is_none());
-        let open = instance
-            .tablets()
-            .pin_read(pending.capture, &current)
-            .unwrap();
-        let captures = open
-            .scan(ScanRange {
-                lower: Unbounded,
-                upper: Unbounded,
-                reverse: false,
-                limit: usize::MAX,
-            })
-            .unwrap()
-            .map(|row| marker_primary(&row.unwrap().0).unwrap().to_vec())
-            .collect::<Vec<_>>();
-        assert_eq!(captures, [b"b".to_vec()]);
-        verify_index_publication(&instance, base, target, &current);
-    }
-
-    fn copy_image(
-        key: &[u8],
-        before: Option<&[u8]>,
-        after: Option<&[u8]>,
-        write: &mut IndexBuildWrite<'_, Error>,
-    ) -> Result<(), Error> {
-        match (before, after) {
-            (_, Some(value)) => write(Mutation::put(key, value)),
-            (Some(old), None) => write(Mutation::delete_row(key, Some(key), old)),
-            (None, None) => Ok(()),
-        }
-    }
-
-    fn verify_index_publication(
-        instance: &Instance,
-        base: TabletId,
-        target: TabletId,
-        before: &transaction::Snapshot,
-    ) {
-        assert!(!instance
-            .try_publish_index(base, target, &mut || Ok(()), &mut copy_image)
-            .unwrap());
-        instance.seal_index_changes(base, target).unwrap();
-        rows(
-            instance,
-            std::iter::repeat_with(|| RowWrite::Update {
-                key: b"b",
-                before: b"after seal",
-                after: b"after seal",
-            })
-            .take(MAX_CUTOVER_MARKERS + 1),
-            true,
-        );
-        let page_size = NonZeroUsize::new(8).unwrap();
-        assert!(instance
-            .backfill_index_page(base, target, page_size, &mut || Ok(()), &mut copy_image)
-            .unwrap());
-        assert!(!instance
-            .try_publish_index(base, target, &mut || Ok(()), &mut copy_image)
-            .unwrap());
-        instance.seal_index_changes(base, target).unwrap();
-        assert!(instance
-            .backfill_index_page(base, target, page_size, &mut || Ok(()), &mut copy_image)
-            .unwrap());
-        rows(
-            instance,
-            [RowWrite::Insert {
-                key: b"d",
-                value: b"cutover tail",
-            }],
-            true,
-        );
-        let (pending, _) = instance.pending_index_build(base).unwrap().unwrap();
-        assert!(instance
-            .try_publish_index(base, target, &mut || Ok(()), &mut copy_image)
-            .unwrap());
-
-        assert!(instance
-            .find_table(before, "docs")
-            .unwrap()
-            .unwrap()
-            .indexes
-            .is_empty());
-        let latest = instance.engine().snapshot(None).unwrap();
-        let published = instance.find_table(&latest, "docs").unwrap().unwrap();
-        assert_eq!(published.building, None);
-        assert_eq!(published.indexes[0].tablet, target);
-        assert!(instance.pending_index_build(base).unwrap().is_none());
-        assert!(instance
-            .engine()
-            .open_held_snapshot(pending.snapshot)
-            .unwrap()
-            .is_none());
-        let read = instance.tablets().pin_read(target, &latest).unwrap();
-        let values = read.get_many(&[b"b", b"c", b"d"]).unwrap();
-        assert_eq!(values[0].as_ref().unwrap().value.as_ref(), b"after seal");
-        assert!(values[1].is_none());
-        assert_eq!(values[2].as_ref().unwrap().value.as_ref(), b"cutover tail");
-    }
-}
+#[path = "build_tests.rs"]
+mod tests;

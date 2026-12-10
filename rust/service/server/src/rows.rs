@@ -58,6 +58,37 @@ pub(crate) struct Table {
 }
 
 impl Table {
+    pub(crate) fn from_catalog(table: engine_runtime::Table) -> Result<Self, QueryError> {
+        let parsed = sql_engine::parse_statement(
+            &table.definition,
+            sql_engine::StackBounds { low: 0, high: usize::MAX },
+            Default::default(),
+        ).map_err(|_| QueryError::Unsupported)?;
+        let sql_engine::Statement::Ddl {
+            command: sql_engine::DdlStatement::CreateTable(create),
+            ..
+        } = parsed
+            .classify::<()>()
+            .map_err(|_| QueryError::InvalidRow)?
+        else {
+            return Err(QueryError::InvalidRow);
+        };
+        let columns = create
+            .bind_storage_columns::<()>(true)
+            .map_err(|_| QueryError::InvalidRow)?;
+        let TableLayout { layout, columns, defaults } =
+            Table::layout_for(columns)?;
+        Ok(Self {
+            tablet: table.tablet,
+            write_target: table.row_write_target(),
+            revision: i64::try_from(table.revision.get()).map_err(|_| QueryError::InvalidRow)?,
+            layout,
+            columns,
+            defaults,
+            indexes: table.indexes,
+        })
+    }
+
     pub(crate) fn identity(&self) -> (TabletId, u64) {
         (self.tablet, self.revision as u64)
     }
@@ -396,34 +427,7 @@ impl Access<'_> {
             .find_table(&self.snapshot, table_name(self.database, source)?)
             .map_err(QueryError::storage)?
             .ok_or(QueryError::UnknownTable)?;
-        let parsed = sql_engine::parse_statement(
-            &table.definition,
-            sql_engine::StackBounds { low: 0, high: usize::MAX },
-            Default::default(),
-        ).map_err(|_| QueryError::Unsupported)?;
-        let sql_engine::Statement::Ddl {
-            command: sql_engine::DdlStatement::CreateTable(create),
-            ..
-        } = parsed
-            .classify::<()>()
-            .map_err(|_| QueryError::InvalidRow)?
-        else {
-            return Err(QueryError::InvalidRow);
-        };
-        let columns = create
-            .bind_storage_columns::<()>(true)
-            .map_err(|_| QueryError::InvalidRow)?;
-        let TableLayout { layout, columns, defaults } =
-            Table::layout_for(columns)?;
-        Ok(Table {
-            tablet: table.tablet,
-            write_target: table.row_write_target(),
-            revision: i64::try_from(table.revision.get()).map_err(|_| QueryError::InvalidRow)?,
-            layout,
-            columns,
-            defaults,
-            indexes: table.indexes,
-        })
+        Table::from_catalog(table)
     }
 
     pub(crate) fn write_table(
