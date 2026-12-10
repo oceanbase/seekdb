@@ -393,6 +393,8 @@ impl Session {
                 let tag = match &command {
                     DdlStatement::CreateTable(_) => "CREATE TABLE",
                     DdlStatement::DropTables { .. } => "DROP TABLE",
+                    DdlStatement::RenameTables { alter: true, .. } => "ALTER TABLE",
+                    DdlStatement::RenameTables { .. } => "RENAME TABLE",
                     DdlStatement::CreateFulltextIndex(index) if index.alter => "ALTER TABLE",
                     DdlStatement::CreateIndex(_) | DdlStatement::CreateFulltextIndex(_) => "CREATE INDEX",
                     DdlStatement::DropIndex { .. } => "DROP INDEX",
@@ -632,6 +634,14 @@ impl Session {
                 self.instance
                     .drop_index(table, name)
                     .map_err(QueryError::storage)
+            }
+            DdlStatement::RenameTables { tables, .. } => {
+                self.begin_ddl()?;
+                let database = self.database.as_bytes();
+                let pairs = tables.into_iter().map(|(source, destination)| {
+                    Ok((table_name(database, source)?, table_name(database, destination)?))
+                }).collect::<Result<Vec<_>, QueryError>>()?;
+                self.instance.rename_tables(&pairs).map_err(QueryError::storage)
             }
             DdlStatement::DropTables {
                 relations,

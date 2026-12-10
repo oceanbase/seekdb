@@ -1319,8 +1319,8 @@ impl Node {
 
 pub struct TableRenameSyntax<'a>(&'a [Node]);
 
-impl TableRenameSyntax<'_> {
-    pub fn pairs(&self) -> impl Iterator<Item = (TableNameSyntax<'_>, TableNameSyntax<'_>)> {
+impl<'a> TableRenameSyntax<'a> {
+    pub fn pairs(&self) -> impl Iterator<Item = (TableNameSyntax<'a>, TableNameSyntax<'a>)> + 'a {
         self.0.iter().map(|action| (
             TableNameSyntax::from_relation(rename_source(action)),
             TableNameSyntax::from_relation(rename_destination(action)),
@@ -1401,6 +1401,10 @@ pub struct AlterTableSyntax<'a> {
 }
 
 impl Node {
+    pub fn table_rename_target(&self) -> Option<TableNameSyntax<'_>> {
+        (self.kind == Kind::TableRename).then(|| TableNameSyntax::from_relation(&self.children[0]))
+    }
+
     pub fn alter_table(&self) -> Option<AlterTableSyntax<'_>> {
         (self.kind == Kind::AlterTable).then(|| AlterTableSyntax {
             name: TableNameSyntax::from_relation(alter_table_relation(self)),

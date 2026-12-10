@@ -448,7 +448,9 @@ impl Access<'_> {
             .find_table(&self.snapshot, table_name(self.database, source)?)
             .map_err(QueryError::storage)?
             .ok_or(QueryError::UnknownTable)?;
-        Table::from_catalog(table)
+        let mut table = Table::from_catalog(table)?;
+        table.name = source.name.to_vec();
+        Ok(table)
     }
 
     pub(crate) fn write_table(
