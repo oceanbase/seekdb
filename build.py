@@ -2,6 +2,7 @@
 """Build the SeekDB server or run repository Bazel targets."""
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -12,10 +13,10 @@ import shlex
 import subprocess
 import sys
 import tempfile
-import uuid
+import time
 import urllib.parse
 import urllib.request
-from typing import Dict, List, Tuple
+from typing import BinaryIO, Dict, List, Tuple
 
 
 class BuildError(RuntimeError):
@@ -147,7 +148,7 @@ def _route_options(
     arguments: List[str],
     startup_options: Dict[str, bool],
     command_options: Dict[str, bool],
-) -> Tuple[List[str], List[str], List[str]]:
+) -> Tuple[List[str], List[str], List[str], bool]:
     """Move startup options before the command, keeping option values together."""
     startup, forwarded = [], [command]
     jobs, remote_executor, remote_config = "", "", False
@@ -204,11 +205,22 @@ def _route_options(
         defaults.extend("build --action_env=" + key for key in (
             "HOME", "PATH", "CARGO_HOME", "CARGO_NET_OFFLINE", "CARGO_HTTP_CAINFO",
         ))
-        # Bazel does not know the inputs Cargo discovers in the source workspace.
-        defaults.append("build --action_env=SEEKDB_CARGO_INVOCATION=" + uuid.uuid4().hex)
         if re.fullmatch(r"[1-9][0-9]*", jobs):
             defaults.append("build --action_env=SEEKDB_CARGO_JOBS=" + jobs)
-    return startup, forwarded, defaults
+    return startup, forwarded, defaults, server_requested
+
+
+def _run_with_cargo_progress(command: List[str], root: Path, cargo_log: BinaryIO) -> int:
+    # Bazel buffers action output. Read Cargo's diagnostics while the action runs.
+    with subprocess.Popen(command, cwd=root) as process:
+        while True:
+            status = process.poll()
+            if output := cargo_log.read():
+                sys.stderr.buffer.write(output)
+                sys.stderr.buffer.flush()
+            if status is not None:
+                return status
+            time.sleep(0.05)
 
 
 def main(arguments: List[str]) -> int:
@@ -253,7 +265,7 @@ def main(arguments: List[str]) -> int:
     cache = options.launcher_cache_dir.expanduser().resolve()
     version = (root / ".bazelversion").read_text().strip()
     bazel = _ensure_bazel(root, cache, version)
-    startup_options, bazel_arguments, concurrency_defaults = _route_options(
+    startup_options, bazel_arguments, concurrency_defaults, server_requested = _route_options(
         command, remaining + arguments[separator:], *_bazel_options(bazel, command),
     )
     options, startup_options = parser.parse_known_args(startup_options, namespace=options)
@@ -286,16 +298,30 @@ def main(arguments: List[str]) -> int:
         if not (llvm / "bin" / "clang-cl.exe").is_file():
             raise BuildError("Bundled LLVM is missing; run python build.py init")
         lines.append("build --repo_env=" + _quote("BAZEL_LLVM=" + llvm.resolve().as_posix()))
-    descriptor, name = tempfile.mkstemp(prefix="runtime.", suffix=".bazelrc", dir=cache)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            stream.write("\n".join(lines) + "\n")
-        return subprocess.run([
-            str(bazel), "--output_base=" + str(output_base),
-            "--bazelrc=" + name,
-        ] + startup_options + bazel_arguments, cwd=root).returncode
-    finally:
-        Path(name).unlink()
+    log_context = (
+        tempfile.NamedTemporaryFile(mode="rb", prefix="seekdb-cargo-")
+        if server_requested else nullcontext()
+    )
+    with log_context as cargo_log:
+        if cargo_log is not None:
+            # The unique path also prevents the Bazel action cache from hiding
+            # workspace input changes from Cargo.
+            lines.extend([
+                "build --curses=no",
+                "build --action_env=" + _quote("SEEKDB_CARGO_INVOCATION=" + cargo_log.name),
+            ])
+        descriptor, name = tempfile.mkstemp(prefix="runtime.", suffix=".bazelrc", dir=cache)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                stream.write("\n".join(lines) + "\n")
+            command = [
+                str(bazel), "--output_base=" + str(output_base), "--bazelrc=" + name,
+            ] + startup_options + bazel_arguments
+            if cargo_log is not None:
+                return _run_with_cargo_progress(command, root, cargo_log)
+            return subprocess.run(command, cwd=root).returncode
+        finally:
+            Path(name).unlink()
 
 
 if __name__ == "__main__":

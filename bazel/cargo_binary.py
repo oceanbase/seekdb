@@ -11,7 +11,8 @@ import tempfile
 
 def build(manifest, cargo, rustc, target, profile, line_tables_only, binary, messages):
     environment = dict(os.environ)
-    if not environment.pop("SEEKDB_CARGO_INVOCATION", None):
+    progress_path = environment.pop("SEEKDB_CARGO_INVOCATION", None)
+    if not progress_path:
         raise RuntimeError("Build the service with ./build.py build seekdb")
     manifest = Path(manifest).resolve(strict=True)
     binary = Path(binary).absolute()
@@ -31,7 +32,11 @@ def build(manifest, cargo, rustc, target, profile, line_tables_only, binary, mes
 
     server_manifest = manifest.parent / "rust/service/server/Cargo.toml"
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output:
-        subprocess.run(command, cwd=manifest.parent, env=environment, stdout=output, check=True)
+        with open(progress_path, "wb") as progress:
+            subprocess.run(
+                command, cwd=manifest.parent, env=environment,
+                stdout=output, stderr=progress, check=True,
+            )
         output.seek(0)
         with messages.open("w", encoding="utf-8") as published:
             found = False
@@ -51,4 +56,7 @@ def build(manifest, cargo, rustc, target, profile, line_tables_only, binary, mes
 
 
 if __name__ == "__main__":
-    build(*sys.argv[1:])
+    try:
+        build(*sys.argv[1:])
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)

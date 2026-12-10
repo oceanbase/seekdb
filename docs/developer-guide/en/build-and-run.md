@@ -22,7 +22,7 @@ Build the standalone Rust server on Linux or macOS with the pinned Rust toolchai
 Bazel invokes Cargo with the pinned Rust SDK and publishes the binary at
 `build/bin/rust/service/server/seekdb`. Run `./build.py init` to prepare the
 toolchain and platform dependencies. Use `--offline` after the Cargo registry
-cache has been populated.
+cache has been populated. The build prints Cargo progress and diagnostics as they are produced.
 
 ## Rust build declarations
 
