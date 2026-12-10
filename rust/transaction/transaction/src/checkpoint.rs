@@ -551,7 +551,7 @@ impl Checkpoint {
                 return Err(Error::InvalidCheckpoint);
             }
             last_id = id;
-            let mut entry = TxEntry::default();
+            let mut entry = TxEntry::new(TxId(id));
             entry.part = reader.u64()?;
             entry.sequence = reader.u64()?;
             let tag = reader.take(1)?[0];
@@ -586,7 +586,7 @@ impl Checkpoint {
                 }
                 entry.visibility.undo(after, through);
             }
-            state.transactions.restore(TxId(id), entry);
+            state.transactions.restore(entry);
         }
 
         let min_row_len = if format >= 11 { 42 } else { 41 };
@@ -623,7 +623,7 @@ impl Checkpoint {
                 }
             }
             state.transactions[&tx].visibility.resident_rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            state.rows.install_version(tablet, tx, sequence, key, data, was_present, &state.transactions[&tx].visibility);
+            state.rows.install_version(tablet, sequence, key, data, was_present, &state.transactions[&tx].visibility);
         }
         if format >= 2 {
             let entries = count(&mut reader, 16)?;

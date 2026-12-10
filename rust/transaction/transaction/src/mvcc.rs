@@ -388,7 +388,6 @@ impl VisibleVersion {
 }
 
 pub(crate) struct Version {
-    tx: TxId,
     sequence: u64,
     visibility: Arc<TxVisibility>,
     was_present: Option<bool>,
@@ -400,7 +399,7 @@ pub(crate) struct Version {
 
 impl Version {
     fn from_mutation(
-        tx: TxId, sequence: u64, mutation: &Mutation<'_>, visibility: Arc<TxVisibility>,
+        sequence: u64, mutation: &Mutation<'_>, visibility: Arc<TxVisibility>,
         previous: Option<&mut Version>, retained: Option<&Arc<AtomicUsize>>,
     ) -> Self {
         let data = match (mutation.dml, mutation.data) {
@@ -414,7 +413,7 @@ impl Version {
             _ => ResidentImage::Flat(mutation.data.map(Arc::from)),
         };
         Self {
-            tx, sequence, visibility, data,
+            sequence, visibility, data,
             was_present: mutation.dml.map(|dml| !matches!(dml, Dml::Insert)),
             published_presence: None,
         }
@@ -533,7 +532,7 @@ fn fold_delta<'a>(
 
 fn materialize_visible_delta(delta: &[u8], older: &[Version], view: ReadView) -> Result<Vec<u8>> {
     let data = fold_delta(delta, older.iter().rev(), |version| {
-        version.visibility.visible_version(version.tx, version.sequence, view).is_some()
+        version.visibility.visible_version(version.sequence, view).is_some()
     })?;
     data.value().ok_or(Error::PhysicalMergeRequired)
 }
@@ -547,7 +546,7 @@ fn visible_delta(
     columns: &[u32],
 ) -> Result<(Vec<u8>, Option<DeltaBase>)> {
     let older = older.rev()
-        .filter_map(|row| Some((row, row.visibility.visible_version(row.tx, row.sequence, view)?)))
+        .filter_map(|row| Some((row, row.visibility.visible_version(row.sequence, view)?)))
         .take_while(|(row, version)| row.published_presence.is_none()
             && !coverage.is_some_and(|proof| proof.covers_version(*version)));
     let mut base = DeltaBase::new(version, row.sequence);
@@ -847,7 +846,7 @@ impl BatchChains<'_> {
 
 impl LockedChains<'_> {
     pub(crate) fn stage(
-        &mut self, tx: TxId, first: u64, mutations: &[Mutation<'_>], view: ReadView,
+        &mut self, first: u64, mutations: &[Mutation<'_>], view: ReadView,
         read_version: Option<u64>, base: Option<crate::InsertBase<'_>>, count_affected: bool,
         visibility: &Arc<TxVisibility>, retained: Option<&Arc<AtomicUsize>>,
     ) -> Result<usize> {
@@ -856,7 +855,7 @@ impl LockedChains<'_> {
         for row in mutations {
             let chain = self.versions(row.key);
             if latest_writer(chain).is_some_and(|(owner, outcome)| {
-                owner != tx && !matches!(outcome, Outcome::Committed { version } if version <= view.version)
+                owner != visibility.id() && !matches!(outcome, Outcome::Committed { version } if version <= view.version)
             }) {
                 return Err(Error::Conflict);
             }
@@ -894,7 +893,7 @@ impl LockedChains<'_> {
         }
         for (index, row) in mutations.iter().enumerate() {
             let chain = self.versions(row.key);
-            let version = Version::from_mutation(tx, first + index as u64, row, Arc::clone(visibility),
+            let version = Version::from_mutation(first + index as u64, row, Arc::clone(visibility),
                 chain.last_mut(), retained);
             chain.push(version);
         }
@@ -950,7 +949,6 @@ impl Rows {
     pub(crate) fn install(
         &mut self,
         tablet: TabletId,
-        tx: TxId,
         sequence: u64,
         mutations: &[Mutation<'_>],
         visibility: &Arc<TxVisibility>,
@@ -959,7 +957,7 @@ impl Rows {
             self.ensure_tablet(tablet);
             let chain = self.reserve_version(tablet, mutation.key, reserved_bytes(mutation), false);
             let mut versions = chain.lock().unwrap();
-            let version = Version::from_mutation(tx, sequence + index as u64, mutation, Arc::clone(visibility),
+            let version = Version::from_mutation(sequence + index as u64, mutation, Arc::clone(visibility),
                 versions.last_mut(), Some(&self.retained_bytes));
             versions.push(version);
         }
@@ -969,7 +967,6 @@ impl Rows {
     pub(crate) fn install_version(
         &mut self,
         tablet: TabletId,
-        tx: TxId,
         sequence: u64,
         key: &[u8],
         data: RowData<&[u8]>,
@@ -982,7 +979,7 @@ impl Rows {
         let previous = versions.last_mut().filter(|_| was_present == Some(true));
         let image = ResidentImage::replacement(data, previous.map(|row| &mut row.data), &self.retained_bytes);
         versions.push(Version {
-            tx, sequence, visibility: Arc::clone(visibility), was_present, data: image,
+            sequence, visibility: Arc::clone(visibility), was_present, data: image,
             published_presence: None,
         });
     }
@@ -1072,7 +1069,7 @@ impl Rows {
                 let mut removed = Vec::new();
                 while versions
                     .last()
-                    .is_some_and(|row| row.tx == tx && row.sequence >= first)
+                    .is_some_and(|row| row.visibility.id() == tx && row.sequence >= first)
                 {
                     let version = versions.pop().unwrap();
                     self.retained_bytes.fetch_sub(version_bytes(&version.data), Ordering::Relaxed);
@@ -1163,7 +1160,7 @@ impl Rows {
             chain.reclaim(&mut reclaimed, |row| {
                 let remove = retired || row.visibility.rolled_back(row.sequence);
                 if remove {
-                    transactions[&row.tx].visibility.resident_rows.fetch_sub(1, Ordering::Relaxed);
+                    transactions[&row.visibility.id()].visibility.resident_rows.fetch_sub(1, Ordering::Relaxed);
                 }
                 remove
             });
@@ -1210,7 +1207,7 @@ impl Rows {
             remaining = remaining.saturating_sub(chain.len());
             for row in chain.iter_mut() {
                 if row.published_presence.is_none() && !row.visibility.rolled_back(row.sequence)
-                    && pending.get(&row.tx).is_some_and(|&last| row.sequence <= last)
+                    && pending.get(&row.visibility.id()).is_some_and(|&last| row.sequence <= last)
                 {
                     row.published_presence = Some(row.is_present());
                     let image = std::mem::replace(&mut row.data, ResidentImage::Flat(RowData::Delete(None)));
@@ -1296,7 +1293,7 @@ impl Rows {
                     *discarded_through = (*discarded_through).max(version);
                     let last = row.visibility.resident_rows.fetch_sub(1, Ordering::Relaxed) == 1;
                     if last && no_pending_sstables {
-                        decisions.extend(transactions.take_unreferenced_decision(row.tx));
+                        decisions.extend(transactions.take_unreferenced_decision(row.visibility.id()));
                     }
                     true
                 } else {
@@ -1355,7 +1352,7 @@ impl Rows {
                     if row.published_presence.is_none()
                         && (committed_at(row).is_some_and(|version| version > published_through)
                             || (row.visibility.outcome() == Outcome::Active
-                                && row.sequence <= transactions[&row.tx].checkpoint_sequence()
+                                && row.sequence <= transactions[&row.visibility.id()].checkpoint_sequence()
                                 && !row.visibility.is_undone(row.sequence)))
                     {
                         let charge = key_bytes + size_of::<Version>() + row.data.materialized_bytes();
@@ -1424,7 +1421,7 @@ impl Rows {
                             Outcome::Committed { version: old } => {
                                 lower_exclusive < old && old <= version.unwrap_or(through)
                             }
-                            Outcome::Active => version.is_none() && older.tx == row.tx,
+                            Outcome::Active => version.is_none() && older.visibility.id() == row.visibility.id(),
                             _ => false,
                         }
                     })?;
@@ -1443,13 +1440,13 @@ impl Rows {
                 // appends are applied. The directory excludes private redo.
                 for (index, row) in chain.iter().enumerate().rev().filter(|(_, row)| {
                     row.published_presence.is_none() && row.visibility.outcome() == Outcome::Active
-                        && !installing.is_some_and(|batch| batch.get(&row.tx).is_some_and(|&last| row.sequence <= last))
-                        && row.sequence <= transactions[&row.tx].checkpoint_sequence()
+                        && !installing.is_some_and(|batch| batch.get(&row.visibility.id()).is_some_and(|&last| row.sequence <= last))
+                        && row.sequence <= transactions[&row.visibility.id()].checkpoint_sequence()
                         && !row.visibility.is_undone(row.sequence)
                 }) {
                     let data = frozen_data(index, None, false)?;
                     if matches!(data, FrozenTabletData::Delta(_)) {
-                        incomplete_transactions.insert(row.tx);
+                        incomplete_transactions.insert(row.visibility.id());
                         continue;
                     }
                     export.rows.push(FrozenTabletRow {
@@ -1457,7 +1454,7 @@ impl Rows {
                         data,
                         shadow: None,
                         version: FrozenRowVersion::Pending {
-                            transaction: row.tx,
+                            transaction: row.visibility.id(),
                             sequence: row.sequence,
                         },
                         logical_row_delta: None,
@@ -1521,10 +1518,10 @@ impl Rows {
             if retired.get(&tablet).is_some_and(|&version| held_floor >= version) { continue; }
             for (key, versions) in rows.read().unwrap().range(..) {
                 for row in versions.lock().unwrap().iter() {
-                    if row.published_presence.is_none() && row.sequence <= transactions[&row.tx].checkpoint_sequence()
+                    if row.published_presence.is_none() && row.sequence <= transactions[&row.visibility.id()].checkpoint_sequence()
                         && !row.visibility.rolled_back(row.sequence)
                     {
-                        frozen.push(FrozenRow { tablet, tx: row.tx, sequence: row.sequence,
+                        frozen.push(FrozenRow { tablet, tx: row.visibility.id(), sequence: row.sequence,
                             key: Arc::clone(key), data: row.data.export(), was_present: row.was_present });
                     }
                 }
@@ -1699,7 +1696,7 @@ impl Rows {
             let chain = chain.lock().unwrap();
             version_budget = version_budget.checked_sub(chain.len()).ok_or(Error::PhysicalMergeRequired)?;
             for row in chain.iter() {
-                let Some(version) = row.visibility.visible_version(row.tx, row.sequence, view) else {
+                let Some(version) = row.visibility.visible_version(row.sequence, view) else {
                     continue;
                 };
                 if coverage.covers_version(version) {
@@ -1796,7 +1793,7 @@ fn latest_writer(
 ) -> Option<(TxId, Outcome)> {
     versions.iter().rev().find_map(|row| {
         let outcome = row.visibility.outcome();
-        (outcome != Outcome::Aborted && !row.visibility.is_undone(row.sequence)).then_some((row.tx, outcome))
+        (outcome != Outcome::Aborted && !row.visibility.is_undone(row.sequence)).then_some((row.visibility.id(), outcome))
     })
 }
 
@@ -1817,17 +1814,17 @@ fn visible_row<'a>(
     view: ReadView,
 ) -> Option<(&'a Version, VisibleVersion)> {
     newest_first.find_map(|row| {
-        let version = row.visibility.visible_version(row.tx, row.sequence, view)?;
+        let version = row.visibility.visible_version(row.sequence, view)?;
         Some((row, version))
     })
 }
 
 impl TxVisibility {
     #[inline]
-    pub(crate) fn visible_version(&self, tx: TxId, sequence: u64, view: ReadView) -> Option<VisibleVersion> {
+    pub(crate) fn visible_version(&self, sequence: u64, view: ReadView) -> Option<VisibleVersion> {
         let outcome = self.outcome();
         let version = match view.transaction {
-            Some(own) if own.tx == tx => {
+            Some(own) if own.tx == self.id() => {
                 if sequence > own.sequence || outcome == Outcome::Aborted {
                     return None;
                 }
@@ -1871,20 +1868,20 @@ mod tests {
     fn committed_export_keeps_key_order_and_cutoff_across_pages() {
         let tablet = TabletId(1);
         let mut rows = Rows::default();
-        let first = Arc::new(TxVisibility::default());
+        let first = Arc::new(TxVisibility::new(TxId(1)));
         first.publish(Outcome::Committed { version: 1 });
         for id in (0..1500u32).rev() {
-            rows.install_version(tablet, TxId(1), u64::from(id) + 1, &(2 * id).to_be_bytes(),
+            rows.install_version(tablet, u64::from(id) + 1, &(2 * id).to_be_bytes(),
                 RowData::Value(b"first"), Some(false), &first);
         }
         let mut export = rows.committed_export(tablet).unwrap();
         let first_page = export.next_page(0, 1, false, 1024).unwrap().unwrap();
         assert_eq!(first_page.rows.len(), 1024);
         assert_eq!(first_page.logical_row_delta, Some(1024));
-        let later = Arc::new(TxVisibility::default());
+        let later = Arc::new(TxVisibility::new(TxId(2)));
         later.publish(Outcome::Committed { version: 2 });
         for (i, id) in [1u32, 2048, 2049, 3000].into_iter().enumerate() {
-            rows.install_version(tablet, TxId(2), i as u64 + 1, &id.to_be_bytes(),
+            rows.install_version(tablet, i as u64 + 1, &id.to_be_bytes(),
                 RowData::Value(b"later"), Some(id == 2048), &later);
         }
         let last_page = export.next_page(0, 1, false, 1024).unwrap().unwrap();
@@ -1902,12 +1899,12 @@ mod tests {
         let tablet = TabletId(1);
         let mut rows = Rows::default();
         let mut directory = TransactionDirectory::default();
-        let covered = Arc::new(TxVisibility::default());
-        let later = Arc::new(TxVisibility::default());
+        let covered = Arc::new(TxVisibility::new(TxId(1)));
+        let later = Arc::new(TxVisibility::new(TxId(2)));
         covered.publish(Outcome::Committed { version: 1 });
         later.publish(Outcome::Committed { version: 2 });
         for id in 0..4u8 {
-            rows.install_version(tablet, TxId(1), u64::from(id) + 1, &[id],
+            rows.install_version(tablet, u64::from(id) + 1, &[id],
                 RowData::Value(b"covered"), Some(false), &covered);
         }
         covered.resident_rows.store(4, Ordering::Relaxed);
@@ -1915,7 +1912,7 @@ mod tests {
         for id in 0..4u8 {
             let batch = rows.reclaim_committed(root, 1, NonZeroUsize::MIN, &mut directory, false);
             assert_eq!(batch.removed_versions(), 1);
-            rows.install_version(tablet, TxId(2), u64::from(id) + 1, &[4 + id],
+            rows.install_version(tablet, u64::from(id) + 1, &[4 + id],
                 RowData::Value(b"later"), Some(false), &later);
             assert_eq!(rows.has_pending_committed_reclaim(root), id < 3);
         }
@@ -1930,10 +1927,10 @@ mod tests {
         let mut rows = Rows::default();
         let mut directory = TransactionDirectory::default();
         for id in 1..=3u8 {
-            let visibility = Arc::new(TxVisibility::default());
+            let visibility = Arc::new(TxVisibility::new(TxId(u64::from(id))));
             visibility.publish(Outcome::Committed { version: u64::from(id) });
             visibility.resident_rows.store(1, Ordering::Relaxed);
-            rows.install_version(tablet, TxId(u64::from(id)), 1, &[id], RowData::Value(b"x"), Some(false), &visibility);
+            rows.install_version(tablet, 1, &[id], RowData::Value(b"x"), Some(false), &visibility);
         }
         let first = crate::TabletPublication { tablet, from_exclusive: 0, through: 2, replay_lsn: 2 };
         let next = crate::TabletPublication { through: 3, replay_lsn: 3, ..first };
@@ -1947,12 +1944,12 @@ mod tests {
     fn committed_export_pins_only_its_own_tablet_until_drop() {
         let mut rows = Rows::default();
         let mut directory = TransactionDirectory::default();
-        let visibility = Arc::new(TxVisibility::default());
+        let visibility = Arc::new(TxVisibility::new(TxId(1)));
         visibility.publish(Outcome::Committed { version: 1 });
         let first = TabletId(1);
         let second = TabletId(2);
         for tablet in [first, second] {
-            rows.install_version(tablet, TxId(1), 1, b"key", RowData::Value(b"value"), Some(false), &visibility);
+            rows.install_version(tablet, 1, b"key", RowData::Value(b"value"), Some(false), &visibility);
         }
         visibility.resident_rows.store(2, Ordering::Relaxed);
         let budget = NonZeroUsize::new(1).unwrap();
@@ -1970,9 +1967,8 @@ mod tests {
 
     #[test]
     fn first_version_is_inline_and_reclaim_releases_short_array() {
-        let visibility = Arc::new(TxVisibility::default());
+        let visibility = Arc::new(TxVisibility::new(TxId(1)));
         let version = |sequence| Version {
-            tx: TxId(1),
             sequence,
             visibility: Arc::clone(&visibility),
             was_present: None,

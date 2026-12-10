@@ -652,7 +652,7 @@ impl PhysicalReadLease {
         reader.validate_snapshot(&state, &self.snapshot)?;
         let entry = state.transactions.get(&transaction).ok_or(Error::ReplayIncomplete)?;
         entry.check_physical_sequence(sequence)?;
-        Ok(entry.visibility.visible_version(transaction, sequence, self.snapshot.view_for(self.tablet)))
+        Ok(entry.visibility.visible_version(sequence, self.snapshot.view_for(self.tablet)))
     }
 
     /// Fast path for callers that can skip encoding a key when there are no
@@ -982,6 +982,7 @@ pub(crate) struct TxEntry {
 /// State serializes publication and undo updates. A writer holding a row latch
 /// reads the published outcome atomically and checks undo through the undo lock.
 pub(crate) struct TxVisibility {
+    id: TxId,
     handle_live: AtomicBool,
     state: AtomicU8,
     commit_version: AtomicU64,
@@ -990,9 +991,10 @@ pub(crate) struct TxVisibility {
     undo: OnceLock<Box<RwLock<BTreeMap<u64, u64>>>>,
 }
 
-impl Default for TxVisibility {
-    fn default() -> Self {
+impl TxVisibility {
+    pub(crate) fn new(id: TxId) -> Self {
         Self {
+            id,
             state: AtomicU8::new(0),
             handle_live: AtomicBool::new(false),
             commit_version: AtomicU64::new(0),
@@ -1001,9 +1003,11 @@ impl Default for TxVisibility {
             undo: OnceLock::new(),
         }
     }
-}
 
-impl TxVisibility {
+    pub(crate) fn id(&self) -> TxId {
+        self.id
+    }
+
     const ACTIVE: u8 = 0;
     const ABORTED: u8 = 1;
     const COMMITTED: u8 = 2;
@@ -1082,19 +1086,17 @@ impl TransactionReadState {
     }
 }
 
-impl Default for TxEntry {
-    fn default() -> Self {
+impl TxEntry {
+    pub(crate) fn new(id: TxId) -> Self {
         Self {
-            visibility: Arc::new(TxVisibility::default()),
+            visibility: Arc::new(TxVisibility::new(id)),
             part: 0,
             sequence: 0,
             end_scn: None,
             workspace: OnceLock::new(),
         }
     }
-}
 
-impl TxEntry {
     fn workspace(&self) -> &TransactionWorkspace {
         self.workspace.get_or_init(Box::default)
     }
@@ -2844,7 +2846,7 @@ impl Engine {
                         client_id, explicit, read_only, deadline,
                         ..TransactionWorkspace::default()
                     })),
-                    ..TxEntry::default()
+                    ..TxEntry::new(id)
                 };
                 // Reuse an already published read frontier if it is still current
                 // at the first statement. BEGIN must neither pin nor fix an RC view.
@@ -2863,7 +2865,7 @@ impl Engine {
                 };
                 let tx = self.handle(id, isolation, read_only, deadline, TransactionOperation::Unmodified(reading),
                     Arc::clone(&entry.visibility));
-                state.transactions.admit(id, entry);
+                state.transactions.admit(entry);
                 state.live.undecided.fetch_add(1, Ordering::Relaxed);
                 drop(state);
                 if let Some(deadline) = deadline {
@@ -3583,7 +3585,7 @@ impl Engine {
                 if let Some(hook) = hook { hook(tx.id); }
             }
             let base = match mode { WriteMode::Insert(base) => Some(base), WriteMode::Write => None };
-            let stage = guards.stage(tx.id, first, mutations, view, read_version, base, affected_rows.is_some(), &visibility, retained.as_ref());
+            let stage = guards.stage(first, mutations, view, read_version, base, affected_rows.is_some(), &visibility, retained.as_ref());
             drop(guards);
             drop(chains);
             if let (Some(redo), Ok(count)) = (&buffered, &stage) {

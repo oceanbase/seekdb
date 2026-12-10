@@ -136,12 +136,13 @@ impl TransactionDirectory {
         (previous, closed)
     }
 
-    pub(crate) fn admit(&self, id: TxId, entry: TxEntry) {
-        let i = self.admissions.index(id).expect("transaction ID has a reserved slot");
+    pub(crate) fn admit(&self, entry: TxEntry) {
+        let i = self.admissions.index(entry.visibility.id()).expect("transaction ID has a reserved slot");
         assert!(self.admissions.slots[i].1.set(Box::new(entry)).is_ok());
     }
 
-    pub(crate) fn restore(&mut self, id: TxId, entry: TxEntry) {
+    pub(crate) fn restore(&mut self, entry: TxEntry) {
+        let id = entry.visibility.id();
         let entry = Box::new(entry);
         if entry.outcome() == Outcome::Active {
             assert!(self.active.insert(id, entry).is_none());
@@ -151,12 +152,12 @@ impl TransactionDirectory {
     }
 
     pub(crate) fn replay_entry(&mut self, id: TxId) -> &mut TxEntry {
-        self.decided.get_mut(&id).unwrap_or_else(|| self.active.entry(id).or_default())
+        self.decided.get_mut(&id).unwrap_or_else(|| self.active.entry(id).or_insert_with(|| Box::new(TxEntry::new(id))))
     }
 
     pub(crate) fn decide(&mut self, id: TxId, part: u64, outcome: Outcome, end_scn: Option<NonZeroU64>) {
         let recent = self.admissions.index(id).and_then(|i| self.admissions.slots[i].1.take());
-        let mut entry = recent.or_else(|| self.active.remove(&id)).unwrap_or_default();
+        let mut entry = recent.or_else(|| self.active.remove(&id)).unwrap_or_else(|| Box::new(TxEntry::new(id)));
         entry.part = part;
         entry.end_scn = end_scn;
         entry.visibility.publish(outcome);
@@ -245,10 +246,10 @@ mod tests {
         let last = TxId(u64::MAX);
         let kept = TxId(boundary);
         for id in [last, kept, TxId(boundary - 1), TxId(boundary + 1)] {
-            let entry = TxEntry::default();
+            let entry = TxEntry::new(id);
             entry.visibility.publish(Outcome::Committed { version: 1 });
             entry.visibility.handle_live.store(id == kept, Ordering::Release);
-            directory.restore(id, entry);
+            directory.restore(entry);
         }
 
         let (next, retired) = directory.collect_expired(TxId(boundary - 1), TxId(boundary + 1), None);

@@ -2983,13 +2983,13 @@ fn checkpoint_replays_wal_suffix_across_tablets_and_savepoint_rollback() {
 fn retained_row_bytes_follow_staging_and_reclamation() {
     let mut rows = crate::mvcc::Rows::default();
     let writes = [put(KEY, b"first"), put(KEY, b"second")];
-    let visibility = Arc::new(crate::txn::TxVisibility::default());
-    rows.install(TEST_TABLET, TxId(1), 1, &writes[..1], &visibility);
+    let visibility = Arc::new(crate::txn::TxVisibility::new(TxId(1)));
+    rows.install(TEST_TABLET, 1, &writes[..1], &visibility);
     let first = rows.retained_bytes();
     assert!(first >= KEY.len() + b"first".len());
-    rows.install(TEST_TABLET, TxId(1), 2, &writes[1..], &visibility);
+    rows.install(TEST_TABLET, 2, &writes[1..], &visibility);
     let second_version = rows.retained_bytes() - first;
-    rows.install(TEST_TABLET, TxId(1), 3, &writes[..1], &visibility);
+    rows.install(TEST_TABLET, 3, &writes[..1], &visibility);
     assert_eq!(rows.retained_bytes() - first, 2 * second_version - b"second".len() + b"first".len());
     rows.remove_staged(TEST_TABLET, TxId(1), 2, &writes[1..]);
     assert_eq!(rows.retained_bytes(), first);
@@ -3018,17 +3018,17 @@ fn retained_row_bytes_follow_staging_and_reclamation() {
 #[test]
 fn row_versions_share_one_visibility_state_without_scan_clones() {
     let mut rows = crate::mvcc::Rows::default();
-    let first = Arc::new(crate::txn::TxVisibility::default());
-    rows.install(TEST_TABLET, TxId(1), 1, &[put(b"a", b"a1"), put(KEY, b"v1")], &first);
+    let first = Arc::new(crate::txn::TxVisibility::new(TxId(1)));
+    rows.install(TEST_TABLET, 1, &[put(b"a", b"a1"), put(KEY, b"v1")], &first);
     first.publish(crate::Outcome::Committed { version: 1 });
 
-    let second = Arc::new(crate::txn::TxVisibility::default());
-    rows.install(TEST_TABLET, TxId(2), 1, &[put(b"a", b"undone"), put(KEY, b"v2")], &second);
+    let second = Arc::new(crate::txn::TxVisibility::new(TxId(2)));
+    rows.install(TEST_TABLET, 1, &[put(b"a", b"undone"), put(KEY, b"v2")], &second);
     second.undo(0, 1);
     second.publish(crate::Outcome::Committed { version: 2 });
 
-    let aborted = Arc::new(crate::txn::TxVisibility::default());
-    rows.install(TEST_TABLET, TxId(3), 1, &[put(KEY, b"aborted")], &aborted);
+    let aborted = Arc::new(crate::txn::TxVisibility::new(TxId(3)));
+    rows.install(TEST_TABLET, 1, &[put(KEY, b"aborted")], &aborted);
     aborted.publish(crate::Outcome::Aborted);
 
     let scan = |rows: &crate::mvcc::Rows, version| {

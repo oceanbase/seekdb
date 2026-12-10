@@ -576,7 +576,7 @@ fn apply(state: &mut State, scn: u64, id: TxId, part: u64, event: Decoded<'_>) -
                 .sequence
                 .checked_add(rows.len() as u64)
                 .ok_or(Error::InvalidLog)?;
-            state.rows.install(tablet, id, first, &rows, &entry.visibility);
+            state.rows.install(tablet, first, &rows, &entry.visibility);
             entry.visibility.resident_rows.fetch_add(rows.len(), std::sync::atomic::Ordering::Relaxed);
         }
         Decoded::Undo { after, through }

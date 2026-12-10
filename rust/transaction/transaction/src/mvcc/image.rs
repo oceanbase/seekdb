@@ -305,9 +305,9 @@ mod tests {
             let full = columns(&[(1, Some(&[version])), (2, Some(&pad))]);
             let partial = columns(&[(1, Some(&[version - 1]))]);
             let change = Mutation::update(b"k", &full, &partial);
-            let visibility = Arc::new(TxVisibility::default());
             let id = u64::from(version);
-            rows.install(tablet, TxId(id), 1, &[change], &visibility);
+            let visibility = Arc::new(TxVisibility::new(TxId(id)));
+            rows.install(tablet, 1, &[change], &visibility);
             visibility.publish(Outcome::Committed { version: id });
             if version == 1 { size_after_first = rows.retained_bytes(); }
         }
@@ -330,7 +330,7 @@ mod tests {
         let mut before = columns(&[(1, Some(&pad)), (2, None), (3, Some(&[0]))]);
         let mut samples = Vec::new();
         for version in 1..=22_u64 {
-            let visibility = Arc::new(TxVisibility::default());
+            let visibility = Arc::new(TxVisibility::new(TxId(version)));
             let scalar = [version as u8];
             let after = columns(&[
                 (1, Some(&pad)),
@@ -347,10 +347,9 @@ mod tests {
             } else {
                 Mutation::update_columns(KEY, &delta, &before)
             };
-            rows.install(TABLET, TxId(version), 1, &[row], &visibility);
+            rows.install(TABLET, 1, &[row], &visibility);
             restored.install_version(
                 TABLET,
-                TxId(version),
                 1,
                 KEY,
                 RowData::Value(&after),
