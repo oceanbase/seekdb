@@ -282,13 +282,12 @@ fn scan<C: PlanCatalog>(
             std::mem::take(&mut input.ann_indexes),
         )?);
     }
-    if let Some((position, column, search, expression)) = matched {
+    if let Some((position, expression, matched)) = matched {
         if !input.fulltext {
             return Err(Unsupported.into());
         }
         let access = access::fulltext_search(
-            column,
-            search,
+            matched,
             relation,
             catalog.fulltext(&input.handle)?,
         )?;

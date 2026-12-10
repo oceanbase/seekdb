@@ -120,7 +120,7 @@ pub trait AnnReader: ReadTypes {
 pub trait FulltextReader: ReadTypes {
     /// The executor evaluates MATCH against the analyzed posting streams
     /// from this source. The optimizer removes only a fully represented
-    /// natural-language MATCH predicate when choosing this access path.
+    /// MATCH predicate when choosing this access path.
     /// The reader interprets the query with its source text type and the index collation.
     fn fulltext<'a>(
         &'a self, table: &'a Self::Table, search: &FulltextSearch, query: ValueRef<'_>,

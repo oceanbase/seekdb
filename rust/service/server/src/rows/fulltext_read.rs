@@ -14,16 +14,20 @@
 
 use std::ops::Bound::{self, Excluded, Included, Unbounded};
 use std::ops::Range;
+use std::sync::Arc;
 
 use engine_runtime::IndexKind;
 use executor::{ExecContext, FulltextReader, FulltextSource, MemoryLimit};
 use fulltext::{
     bm25::{AverageLength, CorpusStats, DocumentCount},
-    ranker::{Block, DocId, Error as RankError, Posting, Source, Start},
+    query::{BooleanExpression, QueryError as BooleanError, compile_boolean},
+    ranker::{Block, DocId, Error as RankError, MatchRule, Posting, Source, Start},
 };
 use physical_plan::FulltextSearch;
 use row_data::{Value, ValueRef};
-use sql_types::SqlCollation;
+use sql_types::{CharacterSet, SqlCollation, TextCollation};
+use sql_types::collation::utf8mb4::append_lowercase;
+use sql_types::query::FulltextMode;
 use tablet_storage::TabletRead;
 use transaction::ScanRange;
 
@@ -48,6 +52,7 @@ struct PostingSource<'a> {
     base: TabletRead,
     index: TabletRead,
     streams: Vec<TermStream>,
+    boolean: Option<Arc<BooleanExpression>>,
     blocks: Vec<Block>,
     cache_blocks: bool,
     control: ExecContext<'a>,
@@ -87,20 +92,26 @@ impl FulltextReader for Access<'_> {
             }
             _ => return Err(scalar::Error::TypeMismatch.into()),
         };
-        let terms = analyze(config, bytes, collation, control, &mut *reserve)?.terms;
-        reserve(terms.len().checked_mul(size_of::<TermStream>()).ok_or(MemoryLimit)?)?;
-        let mut streams = Vec::new();
-        streams.try_reserve_exact(terms.len()).map_err(|_| MemoryLimit)?;
-        for term in terms {
-            control.check()?;
-            let prefix = term_prefix(collation, &term.bytes)?;
-            reserve(prefix.capacity().saturating_add(prefix.len()).saturating_add(16))?;
-            let mut upper = Vec::new();
-            upper.try_reserve_exact(prefix.len() + 16).map_err(|_| MemoryLimit)?;
-            upper.extend_from_slice(&prefix);
-            upper.extend_from_slice(&[u8::MAX; 16]);
-            streams.push(TermStream { prefix, upper, last: None, blocks: 0..0 });
-        }
+        let (streams, boolean) = match search.mode {
+            FulltextMode::Natural => {
+                let terms = analyze(config, bytes, collation, control, &mut *reserve)?.terms;
+                (term_streams(terms.iter().map(|term| term.bytes.as_slice()), collation, control, reserve)?, None)
+            }
+            FulltextMode::Boolean => {
+                let lowered = lower_boolean_input(collation, bytes, reserve)?;
+                let query = compile_boolean(&lowered).map_err(|error| match error {
+                    BooleanError::Syntax => QueryError::Syntax,
+                    BooleanError::NoMemory => MemoryLimit.into(),
+                    BooleanError::InvalidBoost => QueryError::Unsupported,
+                })?;
+                if let Some(expression) = &query.boolean {
+                    reserve(expression.heap_bytes().ok_or(MemoryLimit)?)?;
+                }
+                let terms = query.terms.iter().map(|term| &query.bytes[term.bytes.clone()]);
+                (term_streams(terms, collation, control, reserve)?, query.boolean)
+            }
+            _ => return Err(QueryError::Unsupported),
+        };
 
         let tablets = self.instance.tablets();
         let base = tablets
@@ -114,12 +125,49 @@ impl FulltextReader for Access<'_> {
             base,
             index,
             streams,
+            boolean,
             blocks: Vec::new(),
             cache_blocks: false,
             control,
             read_error: None,
         })
     }
+}
+
+fn lower_boolean_input(
+    collation: TextCollation, bytes: &[u8],
+    reserve: &mut impl FnMut(usize) -> Result<(), MemoryLimit>,
+) -> Result<Vec<u8>, QueryError> {
+    if collation.character_set() != CharacterSet::Utf8mb4 {
+        return Err(QueryError::Unsupported);
+    }
+    std::str::from_utf8(bytes).map_err(|_| QueryError::Syntax)?;
+    reserve(bytes.len())?;
+    let mut lowered = Vec::new();
+    lowered.try_reserve_exact(bytes.len()).map_err(|_| MemoryLimit)?;
+    append_lowercase(&mut lowered, bytes);
+    Ok(lowered)
+}
+
+fn term_streams<'a>(
+    terms: impl ExactSizeIterator<Item = &'a [u8]>, collation: TextCollation,
+    control: ExecContext<'_>, reserve: &mut impl FnMut(usize) -> Result<(), MemoryLimit>,
+) -> Result<Vec<TermStream>, QueryError> {
+    reserve(terms.len().checked_mul(size_of::<TermStream>()).ok_or(MemoryLimit)?)?;
+    let mut streams = Vec::new();
+    streams.try_reserve_exact(terms.len()).map_err(|_| MemoryLimit)?;
+    for term in terms {
+        control.check()?;
+        let prefix = term_prefix(collation, term)?;
+        let upper_length = prefix.len().checked_add(16).ok_or(MemoryLimit)?;
+        reserve(prefix.capacity().checked_add(upper_length).ok_or(MemoryLimit)?)?;
+        let mut upper = Vec::new();
+        upper.try_reserve_exact(upper_length).map_err(|_| MemoryLimit)?;
+        upper.extend_from_slice(&prefix);
+        upper.extend_from_slice(&[u8::MAX; 16]);
+        streams.push(TermStream { prefix, upper, last: None, blocks: 0..0 });
+    }
+    Ok(streams)
 }
 
 impl PostingSource<'_> {
@@ -266,6 +314,10 @@ impl FulltextSource for PostingSource<'_> {
 
     fn terms(&self) -> usize {
         self.streams.len()
+    }
+
+    fn match_rule(&self) -> MatchRule {
+        self.boolean.as_ref().map_or(MatchRule::Minimum(1), |query| MatchRule::Boolean(Arc::clone(query)))
     }
 
     fn reserve_block_bounds(&mut self, reserve: &mut dyn FnMut(usize) -> Result<(), MemoryLimit>) {

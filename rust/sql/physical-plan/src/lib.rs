@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use scalar::{InputSlot, PhysicalExpr, RowLayout};
+use sql_types::query::FulltextMode;
 use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -46,6 +47,7 @@ pub struct FulltextSearch {
     pub index_version: i64,
     pub index_name: Vec<u8>,
     pub search: Arc<PhysicalExpr>,
+    pub mode: FulltextMode,
     pub output: FulltextOutput,
 }
 

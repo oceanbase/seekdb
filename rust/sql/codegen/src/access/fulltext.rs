@@ -21,12 +21,18 @@ use catalog_metadata::FulltextIndex;
 use logical_plan::Unsupported;
 use sql_types::CollationCoercibility;
 
-pub(crate) fn fulltext_search<I>(
+pub(crate) struct FulltextMatch<'a> {
     column: ColumnRef,
-    search: &BoundExpr,
+    search: &'a BoundExpr,
+    mode: FulltextMode,
+}
+
+pub(crate) fn fulltext_search<I>(
+    matched: FulltextMatch<'_>,
     relation: RelationId,
     indexes: impl IntoIterator<Item = FulltextIndex>,
 ) -> Result<AccessStrategy<I>, Unsupported> {
+    let FulltextMatch { column, search, mode } = matched;
     if column.relation != relation || column.generated {
         return Err(Unsupported);
     }
@@ -49,30 +55,25 @@ pub(crate) fn fulltext_search<I>(
         }
         search => search.clone(),
     };
-    Ok(AccessStrategy::Fulltext { index, search })
+    Ok(AccessStrategy::Fulltext { index, search, mode })
 }
 
-pub(crate) fn match_predicate(
-    filter: &[BoundPredicate],
-) -> Option<(usize, ColumnRef, &BoundExpr, &BoundExpr)> {
+pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(usize, &BoundExpr, FulltextMatch<'_>)> {
     filter.iter().enumerate().find_map(|(position, predicate)| {
-        let BoundPredicate::Truth(expression @ BoundExpr::MatchAgainst {
-            mode: FulltextMode::Natural,
-            columns,
-            search,
-        }) = predicate else {
-            return None;
-        };
-        let [BoundColumnRef::Column(column)] = columns.as_ref() else {
-            return None;
-        };
-        let search = search.as_ref();
-        match search {
-            BoundExpr::Literal(literal) if literal.form == LiteralForm::Text => {
-                Some((position, *column, search, expression))
-            }
-            BoundExpr::Null | BoundExpr::Parameter(_) => Some((position, *column, search, expression)),
-            _ => None,
-        }
+        let BoundPredicate::Truth(expression) = predicate else { return None };
+        Some((position, expression, match_expression(expression)?))
     })
+}
+
+fn match_expression(expression: &BoundExpr) -> Option<FulltextMatch<'_>> {
+    let BoundExpr::MatchAgainst { mode: mode @ (FulltextMode::Natural | FulltextMode::Boolean), columns, search } = expression
+        else { return None };
+    let [BoundColumnRef::Column(column)] = columns.as_ref() else { return None };
+    let search = search.as_ref();
+    let matched = FulltextMatch { column: *column, search, mode: *mode };
+    match search {
+        BoundExpr::Literal(literal) if literal.form == LiteralForm::Text => Some(matched),
+        BoundExpr::Null | BoundExpr::Parameter(_) => Some(matched),
+        _ => None,
+    }
 }

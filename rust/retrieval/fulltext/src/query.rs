@@ -35,6 +35,18 @@ enum Boolean {
 }
 
 impl Boolean {
+    fn heap_bytes(&self) -> Option<usize> {
+        match self {
+            Self::Term(_) => Some(0),
+            Self::Group(children) => {
+                let entries = children.capacity().checked_mul(size_of::<(Occurrence, Self)>())?;
+                children.iter().try_fold(entries, |bytes, (_, child)| {
+                    bytes.checked_add(child.heap_bytes()?)
+                })
+            }
+        }
+    }
+
     fn matches(&self, scores: &[f64]) -> f64 {
         match self {
             Self::Term(index) => scores[*index],
@@ -78,6 +90,10 @@ pub struct BooleanExpression {
 impl BooleanExpression {
     pub(super) fn matches(&self, scores: &[f64]) -> f64 {
         self.root.matches(scores)
+    }
+
+    pub fn heap_bytes(&self) -> Option<usize> {
+        self.root.heap_bytes()?.checked_add(size_of::<Self>() + 2 * size_of::<usize>())
     }
 
     pub(super) fn term_count(&self) -> usize {

@@ -14,6 +14,7 @@
 
 mod tables;
 
+use super::decode_utf8;
 use super::weights::GENERAL_PAGE_INDEX;
 use tables::{ALPHANUMERIC_PAGE_INDEX, ALPHANUMERIC_PAGES, LOWERCASE_PAGES};
 
@@ -51,4 +52,28 @@ pub fn is_alphanumeric(code: u32) -> bool {
         let low = usize::from(bmp & 0xff);
         ALPHANUMERIC_PAGES[page][low / 64] & (1 << (low % 64)) != 0
     })
+}
+
+/// Append the database lowercase mapping, retaining at most the input's encoded length.
+pub fn append_lowercase(output: &mut Vec<u8>, mut source: &[u8]) {
+    if source.is_ascii() {
+        output.extend(source.iter().map(u8::to_ascii_lowercase));
+        return;
+    }
+
+    let end = output.len() + source.len();
+    while let Some((code, width)) = decode_utf8(source) {
+        let mut buffer = [0; 4];
+        let bytes = if let Some(lowercase) = char::from_u32(lowercase(code)) {
+            lowercase.encode_utf8(&mut buffer).as_bytes()
+        } else {
+            // UTF8MB4 storage permits encoded surrogates. They have no case mapping.
+            &source[..width]
+        };
+        if bytes.len() > end - output.len() {
+            break;
+        }
+        output.extend_from_slice(bytes);
+        source = &source[width..];
+    }
 }
