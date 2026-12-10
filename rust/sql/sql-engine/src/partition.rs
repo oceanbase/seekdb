@@ -170,6 +170,13 @@ pub(crate) fn bind<E>(
                         .ok_or(StatementError::Unsupported)?;
                     layers.push((start, layer));
                 }
+                // Individually named subpartitions share the partition namespace.
+                let names = outer.names.iter()
+                    .chain(layers.iter().flat_map(|(_, layer)| &layer.names))
+                    .map(Vec::as_slice);
+                if !unique_names(names) {
+                    return Err(StatementError::Unsupported);
+                }
                 (Subpartitions::Explicit(layers), count)
             } else {
                 let layer = bind_layer(&sub, sub.elements, columns)?;
@@ -260,18 +267,15 @@ fn bind_layer<E>(
         .iter()
         .map(|node| node.partition_element().ok_or(StatementError::Unsupported))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut names = Vec::<Vec<u8>>::with_capacity(entries.len());
-    for entry in &entries {
-        if names
-            .iter()
-            .any(|name| name_matches(false, name, entry.name))
-            || entry.engine.is_some_and(|engine| {
+    let names = entries.iter().map(|entry| entry.name.to_vec()).collect::<Vec<_>>();
+    if !unique_names(names.iter().map(Vec::as_slice))
+        || entries.iter().any(|entry| {
+            entry.engine.is_some_and(|engine| {
                 !engine.eq_ignore_ascii_case(b"InnoDB") && !engine.eq_ignore_ascii_case(b"MyISAM")
             })
-        {
-            return Err(StatementError::Unsupported);
-        }
-        names.push(entry.name.to_vec());
+        })
+    {
+        return Err(StatementError::Unsupported);
     }
     let route = match syntax.kind {
         PartitionKind::Hash => Route::Hash,
@@ -327,6 +331,14 @@ fn bind_layer<E>(
         names,
         count,
     })
+}
+
+fn unique_names<'a>(names: impl Iterator<Item = &'a [u8]>) -> bool {
+    let mut names = names.collect::<Vec<_>>();
+    names.sort_unstable_by(|left, right| {
+        sql_types::collation::compare_no_pad(TextCollation::Utf8mb4GeneralCi, left, right)
+    });
+    names.windows(2).all(|pair| !name_matches(false, pair[0], pair[1]))
 }
 
 impl Layer {
