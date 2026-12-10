@@ -37,6 +37,8 @@ use engine_runtime::{IndexKeys, IndexKind, Instance, PinnedRows, RowWrite};
 mod fulltext;
 mod fulltext_read;
 
+pub(crate) use fulltext::Backfill as FulltextBackfill;
+
 pub(crate) struct TableLayout {
     layout: RowLayout,
     columns: Vec<Column>,
@@ -173,6 +175,15 @@ impl Table {
             }
         }
         Err(QueryError::Unsupported)
+    }
+
+    pub(crate) fn fulltext_index_column(&self, name: &[u8]) -> Result<u64, QueryError> {
+        self.columns.iter().enumerate().find_map(|(slot, column)| {
+            (column.visibility == ColumnVisibility::Visible
+                && catalog_metadata::name_matches(false, &column.name, name)
+                && matches!(self.layout.column(slot).map(|column| column.ty), Some(SqlType::Varchar(_))))
+                .then_some(column.id)
+        }).ok_or(QueryError::Unsupported)
     }
 
     pub(crate) fn backfill_key(

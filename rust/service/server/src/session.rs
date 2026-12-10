@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::rows::{table_name, Access, Table};
+use crate::rows::{table_name, Access, FulltextBackfill, Table};
 use variables::instance::{Config, Input};
 use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use row_data::Value;
@@ -366,7 +366,8 @@ impl Session {
                 let tag = match &command {
                     DdlStatement::CreateTable(_) => "CREATE TABLE",
                     DdlStatement::DropTables { .. } => "DROP TABLE",
-                    DdlStatement::CreateIndex(_) => "CREATE INDEX",
+                    DdlStatement::CreateFulltextIndex(index) if index.alter => "ALTER TABLE",
+                    DdlStatement::CreateIndex(_) | DdlStatement::CreateFulltextIndex(_) => "CREATE INDEX",
                     DdlStatement::DropIndex { .. } => "DROP INDEX",
                     DdlStatement::CreateDatabase { .. } => "CREATE DATABASE",
                     DdlStatement::DropDatabase { .. } => "DROP DATABASE",
@@ -540,6 +541,52 @@ impl Session {
                     Ok(()) => Ok(()),
                     Err(engine_runtime::Error::IndexExists) if index.if_not_exists => Ok(()),
                     Err(error) => Err(QueryError::storage(error)),
+                }
+            }
+            DdlStatement::CreateFulltextIndex(index) => {
+                self.begin_ddl()?;
+                let control = self.timeout(b"ob_query_timeout")
+                    .and_then(|timeout| Instant::now().checked_add(timeout))
+                    .map(|deadline| executor::ExecContext::new(deadline, None))
+                    .unwrap_or_default();
+                let check = || {
+                    if crate::shutdown::requested() || crate::postgres::closed(&self.socket) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "connection closed during index build",
+                        ).into());
+                    }
+                    control.check().map_err(QueryError::from)
+                };
+                let snapshot = self.instance.engine().snapshot(None)
+                    .map_err(QueryError::Transaction)?;
+                let access = Access {
+                    instance: &self.instance,
+                    snapshot,
+                    database: self.database.as_bytes(),
+                };
+                let table = access.table(index.table)?;
+                let name = table_name(access.database, index.table)?;
+                let definition = engine_runtime::IndexDefinition {
+                    column: table.fulltext_index_column(index.column)?,
+                    name: index.name.to_vec(),
+                    kind: engine_runtime::IndexKind::Fulltext {
+                        parser: index.parser,
+                        properties: index.properties,
+                    },
+                };
+                drop(access);
+                let backfill = FulltextBackfill::new(&table, &definition, control)?;
+                match self.instance.create_index_from_rows(
+                    name,
+                    table.revision(),
+                    definition,
+                    check,
+                    |primary, before, after, write| backfill.project(primary, before, after, write),
+                ) {
+                    Err(QueryError::Storage(error))
+                        if index.if_not_exists && matches!(*error, engine_runtime::Error::IndexExists) => Ok(()),
+                    result => result,
                 }
             }
             DdlStatement::DropIndex { table, name } => {

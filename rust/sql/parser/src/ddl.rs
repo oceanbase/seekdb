@@ -1172,7 +1172,7 @@ impl<'a> CreateIndexSyntax<'a> {
         self.options.iter().any(|option| option.kind == Kind::BlockSize)
     }
 
-    pub fn columns(&self) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'_>> {
+    pub fn columns(&self) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'a>> {
         index_key_parts(self.columns)
     }
 }

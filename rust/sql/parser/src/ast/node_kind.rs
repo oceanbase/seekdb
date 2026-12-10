@@ -368,6 +368,8 @@ pub enum NodeKind {
     SubpartitionTruncate,
     RangePartitions,
     AlterTableActions,
+    AlterTableAlgorithm,
+    AlterTableLock,
     AlterTableOption,
     TableRename,
     AlterColumnOption,

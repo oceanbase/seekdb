@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use engine_runtime::{Index, IndexKind};
+use engine_runtime::{Index, IndexBuildWrite, IndexDefinition, IndexKind};
 use executor::ExecContext;
 use fulltext::ranker::{DocId, Posting};
 use fulltext_analysis::{AnalysisError, AnalyzerConfig, Parser, TermBatch, TextError};
@@ -34,7 +34,16 @@ pub(super) fn settings(
     let IndexKind::Fulltext { parser, properties } = &index.kind else {
         return Err(QueryError::InvalidRow);
     };
-    let slot = table.columns.iter().position(|column| column.id == index.column)
+    settings_for(table, index.column, parser, properties)
+}
+
+fn settings_for(
+    table: &Table,
+    column: u64,
+    parser: &[u8],
+    properties: &[u8],
+) -> Result<(usize, AnalyzerConfig, TextCollation), QueryError> {
+    let slot = table.columns.iter().position(|item| item.id == column)
         .ok_or(QueryError::InvalidRow)?;
     let Some(SqlType::Varchar(column)) = table.layout.column(slot).map(|column| column.ty) else {
         return Err(QueryError::InvalidRow);
@@ -150,28 +159,80 @@ pub(super) fn maintain(
     before: Option<&[Value]>,
     after: Option<&[Value]>,
 ) -> Result<(), QueryError> {
-    let (slot, config, collation) = settings(table, index)?;
+    let mut stage = |mutation: Mutation<'_>| writer.instance
+        .write_index_row(writer.tx, writer.statement, index, mutation)
+        .map_err(QueryError::storage);
+    apply(settings(table, index)?, writer.control, primary, before, after, &mut stage)
+}
+
+pub(crate) struct Backfill<'a> {
+    table: &'a Table,
+    settings: (usize, AnalyzerConfig, TextCollation),
+    control: ExecContext<'a>,
+}
+
+impl<'a> Backfill<'a> {
+    pub(crate) fn new(
+        table: &'a Table,
+        index: &IndexDefinition,
+        control: ExecContext<'a>,
+    ) -> Result<Self, QueryError> {
+        let IndexKind::Fulltext { parser, properties } = &index.kind else {
+            return Err(QueryError::InvalidRow);
+        };
+        Ok(Self {
+            table,
+            settings: settings_for(table, index.column, parser, properties)?,
+            control,
+        })
+    }
+
+    pub(crate) fn project(
+        &self,
+        primary: &[u8],
+        before: Option<&[u8]>,
+        after: Option<&[u8]>,
+        write: &mut IndexBuildWrite<'_, QueryError>,
+    ) -> Result<(), QueryError> {
+        let before = before.map(|row| self.table.decode(row)).transpose()?;
+        let after = after.map(|row| self.table.decode(row)).transpose()?;
+        apply(
+            self.settings,
+            self.control,
+            primary,
+            before.as_ref().map(|row| row.values()),
+            after.as_ref().map(|row| row.values()),
+            write,
+        )
+    }
+}
+
+fn apply(
+    (slot, config, collation): (usize, AnalyzerConfig, TextCollation),
+    control: ExecContext<'_>,
+    primary: &[u8],
+    before: Option<&[Value]>,
+    after: Option<&[Value]>,
+    write: &mut IndexBuildWrite<'_, QueryError>,
+) -> Result<(), QueryError> {
     let before = before.map(|row| row.get(slot).ok_or(QueryError::InvalidRow)).transpose()?;
     let after = after.map(|row| row.get(slot).ok_or(QueryError::InvalidRow)).transpose()?;
     if before == after {
         return Ok(());
     }
-    let old = postings(config, collation, writer.control, primary, before)?;
-    let mut new = postings(config, collation, writer.control, primary, after)?;
-    let stage = |mutation: Mutation<'_>| writer.instance
-        .write_index_row(writer.tx, writer.statement, index, mutation)
-        .map_err(QueryError::storage);
+    let old = postings(config, collation, control, primary, before)?;
+    let mut new = postings(config, collation, control, primary, after)?;
     for (key, old) in old {
-        writer.control.check()?;
+        control.check()?;
         match new.remove(&key) {
-            Some(value) if value != old => stage(Mutation::update(&key, &value, &old))?,
+            Some(value) if value != old => write(Mutation::update(&key, &value, &old))?,
             Some(_) => {}
-            None => stage(Mutation::delete_row(&key, Some(&key), &old))?,
+            None => write(Mutation::delete_row(&key, Some(&key), &old))?,
         }
     }
     for (key, value) in new {
-        writer.control.check()?;
-        stage(Mutation::put(&key, &value))?;
+        control.check()?;
+        write(Mutation::put(&key, &value))?;
     }
     Ok(())
 }
