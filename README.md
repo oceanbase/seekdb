@@ -562,7 +562,7 @@ git clone https://github.com/oceanbase/seekdb.git
 cd seekdb
 ./build.py build seekdb
 mkdir -p ~/seekdb/bin
-cp target/release/seekdb ~/seekdb/bin
+cp build/bin/rust/service/server/seekdb ~/seekdb/bin
 cd ~/seekdb
 ./bin/seekdb init --listen-address=127.0.0.1 --mysql-port=2881
 SEEKDB_ROOT_PASSWORD='change-this-password' ./bin/seekdb

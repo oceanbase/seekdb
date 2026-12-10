@@ -69,3 +69,8 @@ debug = true
 # Abort instead of unwinding: a Rust panic must never unwind into C++.
 # Only set on named profiles so the default `cargo test` harness still works.
 panic = "abort"
+
+[profile.ci]
+inherits = "release"
+opt-level = 1
+lto = "off"

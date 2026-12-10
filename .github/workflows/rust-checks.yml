@@ -65,7 +65,7 @@ jobs:
         run: ./build.py init
 
       - name: Build the Bazel product and check Rust dependencies
-        run: ./build.py build --lockfile_mode=error //:seekdb //bazel:rust_dependency_check
+        run: ./build.py build seekdb --lockfile_mode=error //bazel:rust_dependency_check
 
       - name: Clippy (deny warnings)
         run: cargo clippy --locked --workspace -- -D warnings

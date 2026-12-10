@@ -32,7 +32,7 @@ Install the supported toolchain first, then build the Release target:
 ./build.py build seekdb
 ```
 
-The seekdb binary is generated at `target/release/seekdb`.
+The seekdb binary is generated at `build/bin/rust/service/server/seekdb`.
 
 Build the existing C++ test on Linux without running it:
 

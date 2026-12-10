@@ -10,6 +10,7 @@ rust_dependency_check(
 
 exports_files([
     "build_metadata.py",
+    "cargo_binary.py",
     "parser.bzl",
     "parser_codegen.py",
     "platforms.bzl",

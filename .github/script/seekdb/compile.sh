@@ -28,29 +28,18 @@ install -m 644 "$bazel_java_home/lib/security/cacerts" "$bazel_trust_store"
 args+=(--host_jvm_args="-Djavax.net.ssl.trustStore=$bazel_trust_store")
 flock --close "$CARGO_HOME/.rustup-install.lock" \
   python3 ./build.py init 2>&1 | tee "$task_dir/compile_init.output"
-# Cargo skips its cache locks on NFS. Fetch under a CI lock, then build without it.
+# Cargo skips its cache locks on NFS. Fetch under a CI lock, then build offline.
+host_target=$(rustc -vV | awk '$1 == "host:" {print $2}')
 flock --close "$CARGO_HOME/.seekdb-vendor.lock" \
-  python3 ./build.py fetch "${args[@]}" //:seekdb 2>&1 | tee "$task_dir/compile_fetch.output"
-graph="$task_dir/seekdb_cpp_actions.json"
-legacy="$task_dir/seekdb_legacy_deps.txt"
-python3 ./build.py cquery --nofetch "${args[@]}" --output=label \
-  'filter("^(@@)?//(src/|rust/service/seekdb-rust:|rust:archive$)|cxxbridge", deps(//:seekdb))' > "$legacy"
-if [[ -s "$legacy" ]]; then
-  echo "//:seekdb depends on legacy sources or bridge targets" >&2
-  cat "$legacy" >&2
-  exit 1
-fi
-python3 ./build.py aquery --nofetch "${args[@]}" --output=jsonproto \
-  'mnemonic("Cpp.*|Cxx.*", deps(//:seekdb))' > "$graph"
-python3 - "$graph" <<'PY'
-import json
-import sys
+  cargo fetch --locked --target "$host_target" 2>&1 | tee "$task_dir/compile_fetch.output"
+python3 ./build.py build seekdb --offline --output_groups=+cargo_messages "${args[@]}" \
+  2>&1 | tee "$task_dir/compile.output"
+PYTHONPATH="$workspace/package" python3 - <<'PYCODE'
+from pathlib import Path
 
-with open(sys.argv[1], encoding="utf-8") as graph:
-    actions = json.load(graph).get("actions", [])
-if actions:
-    mnemonics = ", ".join(sorted({action["mnemonic"] for action in actions}))
-    sys.exit(f"//:seekdb has {len(actions)} C++ or CXX actions ({mnemonics})")
-PY
-python3 ./build.py build --nofetch "${args[@]}" //:seekdb 2>&1 | tee "$task_dir/compile.output"
+from native_binary import build_artifacts
+
+binary, _ = build_artifacts(Path("build/bin/rust/service/server/seekdb.cargo.jsonl"))
+print(f"Verified Cargo dependencies for {binary}")
+PYCODE
 echo "[compile.sh] total elapsed=$((SECONDS - started))s"

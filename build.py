@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import uuid
 import urllib.parse
 import urllib.request
 from typing import Dict, List, Tuple
@@ -150,6 +151,7 @@ def _route_options(
     """Move startup options before the command, keeping option values together."""
     startup, forwarded = [], [command]
     jobs, remote_executor, remote_config = "", "", False
+    server_requested = offline = False
     takes_value = {**command_options, **startup_options}
     remaining = iter(arguments)
     for argument in remaining:
@@ -161,6 +163,14 @@ def _route_options(
             argument = "--output_base" + ("=" + suffix if argument[2:] else "")
         elif argument == "-j" or re.fullmatch(r"-j[0-9]+", argument):
             argument = "--jobs" + ("=" + argument[2:] if argument[2:] else "")
+        if command in ("build", "run"):
+            if argument == "seekdb":
+                argument = "//:seekdb"
+            if argument in ("//:seekdb", "//rust/service/server:seekdb"):
+                server_requested = True
+            elif argument == "--offline":
+                offline = True
+                continue
         name, equals, value = argument.partition("=")
         group = [argument]
         if takes_value.get(name) and not equals:
@@ -179,6 +189,9 @@ def _route_options(
                 remote_executor = value
             elif name == "--config" and value == "remote":
                 remote_config = True
+    if offline:
+        # Keep options before any arguments passed to a program under bazel run.
+        forwarded.insert(1, "--action_env=CARGO_NET_OFFLINE=true" if server_requested else "--offline")
     defaults = []
     if (
         command in ("build", "test", "run")
@@ -187,26 +200,15 @@ def _route_options(
         and not remote_config
     ):
         defaults.append("build --local_resources=cpu=" + jobs)
+    if server_requested:
+        defaults.extend("build --action_env=" + key for key in (
+            "HOME", "PATH", "CARGO_HOME", "CARGO_NET_OFFLINE", "CARGO_HTTP_CAINFO",
+        ))
+        # Bazel does not know the inputs Cargo discovers in the source workspace.
+        defaults.append("build --action_env=SEEKDB_CARGO_INVOCATION=" + uuid.uuid4().hex)
+        if re.fullmatch(r"[1-9][0-9]*", jobs):
+            defaults.append("build --action_env=SEEKDB_CARGO_JOBS=" + jobs)
     return startup, forwarded, defaults
-
-
-def _build_server(root: Path, arguments: List[str]) -> int:
-    parser = argparse.ArgumentParser(prog="build.py build")
-    parser.add_argument("-o", "--output_base", type=Path, default=Path("target"))
-    parser.add_argument("-j", "--jobs", type=int)
-    parser.add_argument("--offline", action="store_true")
-    parser.add_argument("target", nargs="?", choices=["seekdb"])
-    options = parser.parse_args(arguments)
-    target_directory = (root / options.output_base.expanduser()).resolve()
-    command = [
-        "cargo", "build", "--locked", "--release", "--bin", "seekdb",
-        "--target-dir", str(target_directory),
-    ]
-    if options.jobs is not None:
-        command.extend(["--jobs", str(options.jobs)])
-    if options.offline:
-        command.append("--offline")
-    return subprocess.run(command, cwd=root).returncode
 
 
 def main(arguments: List[str]) -> int:
@@ -218,10 +220,8 @@ def main(arguments: List[str]) -> int:
     path = os.environ.get("PATH", os.defpath)
     if cargo_bin not in path.split(os.pathsep):
         os.environ["PATH"] = cargo_bin + os.pathsep + path
-    if arguments[:1] == ["build"] and (
-        len(arguments) == 1 or arguments[1] == "seekdb" or arguments[-1] == "seekdb"
-    ):
-        return _build_server(root, arguments[1:])
+    if arguments == ["build"]:
+        arguments = ["build", "seekdb"]
     if arguments and arguments[0] == "init":
         return subprocess.run([
             sys.executable, str(root / "deps/init/prepare.py"), *arguments[1:],
@@ -235,7 +235,7 @@ def main(arguments: List[str]) -> int:
         parents=[bootstrap],
         description=__doc__,
         usage="%(prog)s <command> [-o PATH] [-j N] [Bazel options] [targets]",
-        epilog="Build the server with Cargo using ./build.py build seekdb, or with Bazel using ./build.py build //:seekdb.",
+        epilog="Build the server with ./build.py build seekdb.",
         allow_abbrev=False,
     )
     parser.add_argument("-o", "--output_base", type=Path, default=Path("build"),

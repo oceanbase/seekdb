@@ -1,31 +1,15 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("//bazel:cargo_binary.bzl", "cargo_binary")
 
-rust_binary(
+cargo_binary(
     name = "seekdb",
-    srcs = glob(["src/**/*.rs"]),
-    crate_root = "src/main.rs",
-    edition = "2021",
+    line_tables_only = select({
+        "//bazel:line_tables_only_enabled": True,
+        "//conditions:default": False,
+    }),
     target_compatible_with = select({
         "@platforms//os:linux": [],
         "@platforms//os:macos": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     visibility = ["//visibility:public"],
-    deps = [
-        "//rust/runtime/variables",
-        "//rust/catalog/catalog-metadata:catalog_metadata",
-        "//rust/retrieval/fulltext:fulltext",
-        "//rust/service/mysql-wire:mysql_wire",
-        "//rust/shared/row-data:row_data",
-        "//rust/shared/sql-types:sql_types",
-        "//rust/sql/executor:executor",
-        "//rust/sql/parser:parser",
-        "//rust/sql/physical-plan:physical_plan",
-        "//rust/sql/scalar:scalar",
-        "//rust/sql/sql-engine:sql_engine",
-        "//rust/storage/engine-runtime:engine_runtime",
-        "//rust/storage/tablet-storage:tablet_storage",
-        "//rust/transaction/transaction:transaction",
-        "@rust_crates//:libc",
-    ],
 )

@@ -19,20 +19,18 @@ Build the standalone Rust server on Linux or macOS with the pinned Rust toolchai
 ./build.py build seekdb
 ```
 
-The Cargo build writes `target/release/seekdb`. To build the same server through Bazel, prepare the Bazel dependencies and select the root target.
-
-```bash
-./build.py init
-./build.py build //:seekdb
-```
-
-The Bazel build writes `build/bin/rust/service/server/seekdb`. Put Bazel options after the command. When you change Rust dependencies, commit the updated `Cargo.lock`.
+Bazel invokes Cargo with the pinned Rust SDK and publishes the binary at
+`build/bin/rust/service/server/seekdb`. Run `./build.py init` to prepare the
+toolchain and platform dependencies. Use `--offline` after the Cargo registry
+cache has been populated.
 
 ## Rust build declarations
 
-The Cargo workspace manifest, lockfile, and toolchain pin live at the repository root. Each crate has a BUILD.bazel using standard rules_rust rules. Community dependencies, aliases, and editions come from crate_universe through all_crate_deps, aliases, and crate_edition; local dependencies, source inputs, and enabled features are explicit in BUILD files. Local dependency edges must also be declared in Cargo.toml for Cargo users.
-
-Use rust/service/server/BUILD.bazel and Cargo.toml as the entry points for the standalone server. Declare new server dependencies in both build files. The CXX header definitions in rust/modules.bzl belong to the retired C++ callers.
+The server's Rust dependencies are declared in `rust/service/server/Cargo.toml`.
+Commit the updated `Cargo.lock` when dependencies change. Cargo tracks the
+server's source files, build scripts and cached compilation artifacts. The
+Bazel target publishes the executable and can also publish Cargo's artifact
+messages with `--output_groups=+cargo_messages`.
 
 Edit `rust/runtime/variables/variables.yaml` to define an instance or session variable. Cargo and Bazel run `rust/runtime/variables/build.rs` before compiling the variable registry.
 
@@ -40,13 +38,13 @@ Native targets use the pinned stable Rust SDK. Wasm uses its pinned nightly and 
 
 ## Set build concurrency
 
-Bazel defaults to the available host CPU count. When you explicitly set local build concurrency, `build.py` sets both the job limit and the local CPU scheduling budget:
+Set the concurrency limit for a local server build:
 
 ```bash
 ./build.py build -j32 seekdb
 ```
 
-`-j32`, `-j 32`, and `--jobs=32` are equivalent. Only explicit numeric command-line values are synchronized; omitting the option preserves Bazel's automatic defaults. An explicit `--local_resources=cpu=N` overrides this budget. Memory settings are unaffected.
+`-j32`, `-j 32`, and `--jobs=32` are equivalent. The launcher forwards an explicit limit to both Bazel and Cargo for the server. With local execution it also sets Bazel's CPU scheduling budget. An explicit `--local_resources=cpu=N` overrides that budget.
 
 To pass a job option to another tool, use an equals sign, such as `--test_arg=-j32`. Program arguments after `run --` are forwarded unchanged.
 
@@ -66,7 +64,7 @@ With `--config=remote` or a nonempty `--remote_executor` on the command line, `-
 
 Bazel uses `build/` as its working directory. Its `build/bin` link exposes `rust/service/server/seekdb`.
 
-Use `./build.py build -o build3 seekdb` to write the Cargo binary to `build3/release/seekdb`. Use `./build.py build -o build3 //:seekdb` to write the Bazel binary to `build3/bin/rust/service/server/seekdb`. Relative paths start at the project root.
+Use `./build.py build -o build3 seekdb` to write the server binary to `build3/bin/rust/service/server/seekdb`. Relative paths start at the project root.
 
 Run `./build.py info output_base` to locate the working directory and `./build.py clean --expunge` to remove it. For a custom directory, use `./build.py info -o build3 output_base` or `./build.py clean -o build3 --expunge`. Exclude build directories when searching source files, for example: `find . -path './build' -prune -o -type f -name '*.cpp' -print`.
 
@@ -80,7 +78,7 @@ To share build action results between checkouts, enable the disk cache in your u
 build --disk_cache=/absolute/path/to/bazel-actions
 ```
 
-You can override that path for one invocation with `./build.py build --disk_cache=PATH //:seekdb`. Each checkout can build incrementally using its own output directory. Bazel manages the repository download cache separately. Set `--repository_cache=PATH` to change its location.
+You can override that path for one invocation with `./build.py build --disk_cache=PATH //bazel:rust_dependency_check`. Cargo keeps incremental server artifacts in the build output directory for each checkout. Bazel manages the repository download cache separately. Set `--repository_cache=PATH` to change its location.
 
 To change dependency download settings, use Bazel's `--registry=URL` or `--downloader_config=PATH` after the command.
 
@@ -122,7 +120,7 @@ Install the client package on your development machine. Check that `mysql --vers
 Start the server in a terminal. Use a new data directory for a fresh instance.
 
 ```bash
-seekdb_bin="$PWD/target/release/seekdb"
+seekdb_bin="$PWD/build/bin/rust/service/server/seekdb"
 mkdir -p ./data
 cd ./data
 "$seekdb_bin" init --listen-address=127.0.0.1 --mysql-port=2881

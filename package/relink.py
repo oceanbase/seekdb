@@ -219,7 +219,7 @@ def engine(root, jobs, options):
     manifest = json.loads((root / "manifest.json").read_text())
     configs = ["--config=" + value for value in manifest["relink"]["build_config"].split(",") if value]
     subprocess.run([sys.executable, "build.py", "build", "--lockfile_mode=error",
-                    "-j" + str(jobs), *configs, *options, "//:seekdb"], cwd=source, check=True)
+                    "-j" + str(jobs), *configs, *options, "seekdb"], cwd=source, check=True)
 
 
 def main():

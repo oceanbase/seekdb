@@ -68,15 +68,12 @@ jobs:
         with:
           python-version: '3.11'
       - name: Prepare native tooling
-        run: rustup show active-toolchain
+        run: ./build.py init
       - name: Build the Rust service
-        run: |
-          set -euo pipefail
-          cargo build --release --locked --bin seekdb --message-format=json-render-diagnostics \
-            > "$RUNNER_TEMP/cargo.jsonl"
+        run: ./build.py build seekdb --lockfile_mode=error --output_groups=+cargo_messages
       - name: Export the release and debug archives
         run: |
-          python package/package.py binary --cargo-output "$RUNNER_TEMP/cargo.jsonl" \
+          python package/package.py binary --cargo-output build/bin/rust/service/server/seekdb.cargo.jsonl \
             --source-commit "$GITHUB_SHA" --version "$PACKAGE_VERSION" --output dist
       - name: Run the packaged server over MySQL
         run: |

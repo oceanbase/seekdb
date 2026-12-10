@@ -68,7 +68,7 @@ Use Cargo to build the smallest crate that owns the changed interface. Use the s
 ```sh
 cargo metadata --offline --locked --no-deps --format-version 1
 cargo test --offline --locked -p binding -p rewrite -p optimizer -p logical-plan -p codegen -p executor -p sql-engine --lib
-./build.py build //:seekdb //bazel:rust_dependency_check
+./build.py build seekdb //bazel:rust_dependency_check
 ```
 
 For an entry or transport refactor, compare the MySQL response before and after the change. Include statements with errors, prepared reads, transactions, streamed results, and disconnect cancellation when the change reaches those paths. Keep the measured protocol cases with the build revision.

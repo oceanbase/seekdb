@@ -1,4 +1,4 @@
-exports_files(["Cargo.lock"])
+exports_files(["Cargo.lock", "Cargo.toml"])
 
 alias(
     name = "seekdb",
