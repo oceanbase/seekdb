@@ -50,6 +50,7 @@ pub(crate) enum QueryError {
     NoPartition,
     RowTooLarge,
     UnknownTable,
+    InvalidView,
     UnknownVariable,
     Configuration(Arc<io::Error>),
     ActiveTransaction,
@@ -418,6 +419,8 @@ impl Session {
             Statement::Ddl { command, source } => {
                 let tag = match &command {
                     DdlStatement::CreateTable(_) => "CREATE TABLE",
+                    DdlStatement::CreateUpdatableView { .. } => "CREATE VIEW",
+                    DdlStatement::DropViews { .. } => "DROP VIEW",
                     DdlStatement::DropTables { .. } => "DROP TABLE",
                     DdlStatement::RenameTables { alter: true, .. } => "ALTER TABLE",
                     DdlStatement::RenameTables { .. } => "RENAME TABLE",
@@ -587,6 +590,28 @@ impl Session {
                 self.instance.fork_table(table_name(database, source)?, table_name(database, destination)?,
                     || self.check_ddl(control))
             }
+            DdlStatement::CreateUpdatableView { name, source, replace } => {
+                if !self.supports_relation_destination(name) {
+                    return Err(QueryError::Unsupported);
+                }
+                self.begin_ddl()?;
+                let database = self.database.as_bytes();
+                let name = table_name(database, name)?;
+                let source = table_name(database, source)?;
+                let snapshot = self.instance.engine().snapshot(None).map_err(QueryError::Transaction)?;
+                let stored = self.instance.find_table(&snapshot, source).map_err(QueryError::storage)?
+                    .ok_or(QueryError::UnknownTable)?;
+                let table = Table::from_catalog(stored.clone())?;
+                let columns = table.visible_columns().map(|column| column.name.clone()).collect::<Vec<_>>();
+                self.instance.create_updatable_view(name, source, &stored, &columns, replace)
+                    .map_err(QueryError::storage)
+            }
+            DdlStatement::DropViews { relations, if_exists } => {
+                self.begin_ddl()?;
+                let database = self.database.as_bytes();
+                let names = relations.into_iter().map(|name| table_name(database, name)).collect::<Result<Vec<_>,_>>()?;
+                self.instance.drop_views(&names, if_exists).map_err(QueryError::storage)
+            }
             DdlStatement::CreateTable(table) => {
                 use catalog_metadata::column_history::ColumnKind;
                 use engine_runtime::{IndexDefinition, IndexKind};
@@ -599,10 +624,10 @@ impl Session {
                 for index in elements.indexes {
                     let column = &elements.columns[index.first_slot];
                     let kind = match index.kind {
-                        InlineIndexKind::Ordinary if matches!(column.data_type, ColumnKind::Signed(_)) => {
-                            IndexKind::Secondary { unique: false }
+                        InlineIndexKind::Ordinary { unique } if matches!(column.data_type, ColumnKind::Signed(_)) => {
+                            IndexKind::Secondary { unique }
                         }
-                        InlineIndexKind::Ordinary => return Err(QueryError::Unsupported),
+                        InlineIndexKind::Ordinary { .. } => return Err(QueryError::Unsupported),
                         InlineIndexKind::Fulltext { additional_slots, parser, properties } => IndexKind::Fulltext {
                             additional_columns: additional_slots.into_iter().map(|slot| elements.columns[slot].storage.id).collect(),
                             parser,

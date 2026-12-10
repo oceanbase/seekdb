@@ -43,7 +43,9 @@ impl Instance {
         let source = self
             .find_table(&snapshot, source)?
             .ok_or(Error::TableNotFound)?;
-        if self.table_record(&snapshot, destination)?.is_some() {
+        if self.table_record(&snapshot, destination)?.is_some()
+            || self.find_view(&snapshot, destination)?.is_some()
+        {
             return Err(Error::TableExists.into());
         }
 

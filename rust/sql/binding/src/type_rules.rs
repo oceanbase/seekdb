@@ -190,12 +190,14 @@ fn expression_text_collation(operand: &BoundExpr) -> Option<(u16, Option<u8>)> {
         | BoundExprType::Parameter { expected: Some(ty) } => ty,
         _ => return None,
     };
-    match ty {
-        SqlType::Varchar(ty) | SqlType::Char(ty) => match ty.text.collation {
-            SqlCollation::Supported(collation) => Some((collation.catalog_id(), Some(ty.text.coercibility as u8))),
-            SqlCollation::Other(_) => None,
-        },
-        _ => None,
+    let text = match ty {
+        SqlType::Varchar(ty) | SqlType::Char(ty) => ty.text,
+        SqlType::Text(ty) => ty.text,
+        _ => return None,
+    };
+    match text.collation {
+        SqlCollation::Supported(collation) => Some((collation.catalog_id(), Some(text.coercibility as u8))),
+        SqlCollation::Other(_) => None,
     }
 }
 

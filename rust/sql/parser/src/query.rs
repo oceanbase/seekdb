@@ -713,6 +713,11 @@ impl<'a> Projection<'a> {
         AstExpr(projection_expression(self.0))
     }
 
+    pub fn is_plain_star(self) -> bool {
+        let expression = projection_expression(self.0);
+        expression.is_wildcard() && name_parts(expression).is_empty() && self.alias().is_none()
+    }
+
     pub fn alias(self) -> Option<&'a Node> {
         (projection_alias_form(self.0) != AliasForm::Absent).then(|| projection_alias(self.0))
     }

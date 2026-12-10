@@ -30,6 +30,8 @@ use crate::{Error, Instance, RowWriteTarget};
 mod build;
 mod fork;
 mod rebuild;
+mod view;
+pub use view::View;
 pub use build::{IndexBuildId, IndexBuildJob, IndexBuildProgress, IndexBuildSource};
 
 pub(crate) const TABLET: TabletId = TabletId(1);
@@ -456,6 +458,15 @@ pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Res
             build::validate_root(engine, tablets, &catalog, decode_tablet(tablet)?, &row.value)?;
             continue;
         }
+        if let Some((&view::KEY_TAG, name)) = key.split_first() {
+            let split = name.iter().position(|&byte| byte == 0).ok_or(Error::InvalidCatalog)?;
+            let (database, tail) = name.split_at(split);
+            let table = &tail[1..];
+            check_name(std::str::from_utf8(database).map_err(|_| Error::InvalidCatalog)?)?;
+            check_name(std::str::from_utf8(table).map_err(|_| Error::InvalidCatalog)?)?;
+            View::decode(&row.value)?;
+            continue;
+        }
         let Some((1, name)) = key.split_first() else {
             return Err(Error::InvalidCatalog);
         };
@@ -588,6 +599,9 @@ impl Instance {
             for (key, value) in tables {
                 self.change_catalog_record(&tx, &key, Some(&value), None)?;
             }
+            for (key, before) in view::records(&catalog, database)? {
+                self.change_catalog_record(&tx, &key, Some(&before), None)?;
+            }
             self.change_catalog_record(&tx, &key, Some(DATABASE_MARKER), None)
         })();
         self.finish_catalog(&tx, staged)
@@ -688,7 +702,7 @@ impl Instance {
             if entries[&source_key].table.is_none() {
                 return Err(Error::TableNotFound);
             }
-            if entries[&destination_key].table.is_some() {
+            if entries[&destination_key].table.is_some() || self.find_view(&snapshot, destination)?.is_some() {
                 return Err(Error::TableExists);
             }
             let table = entries.get_mut(&source_key).unwrap().table.take().unwrap();
@@ -1050,6 +1064,9 @@ impl Instance {
         let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
         let before = self.table_record(&snapshot, name)?;
         let table = before.as_deref().map(Table::decode).transpose()?;
+        if matches!(change, Change::Create { .. }) && self.find_view(&snapshot, name)?.is_some() {
+            return Err(Error::TableExists);
+        }
         let tx = self
             .engine
             .begin(Isolation::ReadCommitted, false)

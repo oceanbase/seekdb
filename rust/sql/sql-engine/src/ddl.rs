@@ -14,7 +14,7 @@
 
 use parser::{
     DatabaseDefinitionSyntax, IndexColumnSyntax, IndexKind, IndexMethod, IndexParserPropertyKind, Node, NodeKind,
-    TableIndexSource, TableIndexSyntax, TableMutationSyntax, TableNameSyntax,
+    TableIndexSource, TableMutationSyntax, TableNameSyntax,
 };
 
 pub use binding::ddl::CreateIndex;
@@ -27,6 +27,8 @@ const MAX_FULLTEXT_COLUMNS: usize = 64;
 
 pub enum DdlStatement<'sql> {
     CreateTable(CreateTable<'sql>),
+    CreateUpdatableView { name: TableReference<'sql>, source: TableReference<'sql>, replace: bool },
+    DropViews { relations: Vec<TableReference<'sql>>, if_exists: bool },
     RebuildTable { target: TableReference<'sql>, optimize: bool },
     ForkTable { source: TableReference<'sql>, destination: TableReference<'sql> },
     RenameTables { tables: Vec<(TableReference<'sql>, TableReference<'sql>)>, alter: bool },
@@ -59,6 +61,34 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 elements: syntax.elements,
                 partition: syntax.partition,
             })
+        }
+        NodeKind::CreateView => {
+            let view = node.view_definition().ok_or(StatementError::Unsupported)?;
+            let query = view.query.as_query().ok_or(StatementError::Unsupported)?;
+            let [source] = query.sources() else { return Err(StatementError::Unsupported); };
+            let source = source.as_named_table().ok_or(StatementError::Unsupported)?;
+            let mut projections = query.projections();
+            if view.alter || !view.columns.is_empty() || !view.definer.is_empty()
+                || view.check != parser::ViewCheck::None
+                || !query.has_only_projection_source_filter() || query.filter().is_some()
+                || projections.len() != 1 || !projections.next().is_some_and(|p| p.is_plain_star())
+            {
+                return Err(StatementError::Unsupported);
+            }
+            DdlStatement::CreateUpdatableView {
+                name: table_reference(TableNameSyntax::from_relation(view.relation)),
+                source: TableReference::from(&source),
+                replace: view.replace,
+            }
+        }
+        NodeKind::DropView => {
+            let Some(TableMutationSyntax::Drop { relations, view: true, if_exists, .. }) = node.table_mutation() else {
+                return Err(StatementError::Unsupported);
+            };
+            let relations = relations.iter().map(|relation| {
+                table_reference(TableNameSyntax::from_relation(relation))
+            }).collect();
+            DdlStatement::DropViews { relations, if_exists }
         }
         NodeKind::OptimizeTable => {
             let Some(TableMutationSyntax::Optimize([relation])) = node.table_mutation() else {
@@ -292,7 +322,7 @@ pub struct InlineIndex {
 }
 
 pub enum InlineIndexKind {
-    Ordinary,
+    Ordinary { unique: bool },
     Fulltext { additional_slots: Vec<usize>, parser: Vec<u8>, properties: Vec<u8> },
 }
 
@@ -304,7 +334,7 @@ impl CreateTable<'_> {
 
     pub fn bind_elements_for_storage<E>(&self, allow_lobs: bool) -> Result<CreateTableElements, StatementError<E>> {
         let columns = self.bind_storage_columns(allow_lobs)?;
-        let indexes = bind_inline_indexes(self.declared_indexes(), &columns)?;
+        let indexes = bind_inline_indexes(self.elements, &columns, self.partition.is_some())?;
         let partition = self.bind_partition(&columns)?;
         Ok(CreateTableElements { columns, indexes, partition })
     }
@@ -324,28 +354,33 @@ impl CreateTable<'_> {
         self.partition.map(|node| crate::partition::bind(node, columns)).transpose()
     }
 
-    fn declared_indexes(&self) -> impl Iterator<Item = TableIndexSyntax<'_>> {
-        self.elements.iter().filter_map(|element| match element.table_index_source() {
-            Some(TableIndexSource::Explicit(index)) => Some(index),
-            _ => None,
-        })
-    }
 }
 
 fn bind_inline_indexes<'sql, E>(
-    declarations: impl Iterator<Item = TableIndexSyntax<'sql>>,
+    elements: &'sql [Node],
     columns: &[ColumnDefinition],
+    partitioned: bool,
 ) -> Result<Vec<InlineIndex>, StatementError<E>> {
     use catalog_metadata::name_matches;
 
     let mut indexes = Vec::<InlineIndex>::new();
-    for index in declarations {
-        let indexed = if index.kind == IndexKind::Fulltext {
-            fulltext_columns(index.method, index.partition, index.columns())?
-        } else {
-            vec![index_column(index.method, index.partition, index.columns())?]
+    for element in elements {
+        let (kind, indexed, name, options) = match element.table_index_source() {
+            Some(TableIndexSource::Explicit(index)) => {
+                let indexed = if index.kind == IndexKind::Fulltext {
+                    fulltext_columns(index.method, index.partition, index.columns())?
+                } else {
+                    vec![index_column(index.method, index.partition, index.columns())?]
+                };
+                (index.kind, indexed, index.name, index.options)
+            }
+            Some(TableIndexSource::Column { name, unique: true, .. }) => {
+                (IndexKind::Unique, vec![name.as_text()], Some(name.as_text()), &[][..])
+            }
+            _ => continue,
         };
-        let name = index_name(index.name.or((index.kind == IndexKind::Fulltext).then_some(indexed[0])))?;
+        let default_name = matches!(kind, IndexKind::Fulltext | IndexKind::Unique).then_some(indexed[0]);
+        let name = index_name(name.or(default_name))?;
         if indexes.iter().any(|other| name_matches(false, &other.name, name)) {
             return Err(StatementError::DuplicateIndex);
         }
@@ -355,21 +390,24 @@ fn bind_inline_indexes<'sql, E>(
         }).collect::<Result<Vec<_>, _>>()?;
         let first_slot = slots.remove(0);
         let definition = &columns[first_slot];
-        let kind = match index.kind {
-            IndexKind::Normal
-                if index.options.is_empty()
-                    && columns[0].visible
+        let kind = match kind {
+            IndexKind::Normal | IndexKind::Unique
+                if options.is_empty()
                     && definition.key_position == 0
-                    && definition.data_type.supports_native_index_key() =>
+                    && definition.data_type.supports_native_index_key()
+                    && match kind {
+                        IndexKind::Unique => !partitioned,
+                        _ => columns[0].visible,
+                    } =>
             {
-                InlineIndexKind::Ordinary
+                InlineIndexKind::Ordinary { unique: kind == IndexKind::Unique }
             }
             IndexKind::Fulltext
                 if definition.data_type.supports_native_fulltext()
                     && slots.iter().all(|&slot| columns[slot].data_type.supports_native_fulltext()
                         && columns[slot].text_collation == definition.text_collation) =>
             {
-                let (parser, properties) = bind_fulltext_options(index.options)?;
+                let (parser, properties) = bind_fulltext_options(options)?;
                 InlineIndexKind::Fulltext { additional_slots: slots, parser, properties }
             }
             _ => return Err(StatementError::Unsupported),
