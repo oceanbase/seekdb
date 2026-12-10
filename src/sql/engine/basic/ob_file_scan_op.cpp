@@ -31,7 +31,7 @@ namespace sql
 {
 namespace
 {
-int64_t get_mtime_ns(const struct stat &value)
+int64_t get_file_scan_mtime_ns(const struct stat &value)
 {
 #ifdef __APPLE__
   return static_cast<int64_t>(value.st_mtimespec.tv_sec) * 1000000000L
@@ -105,7 +105,7 @@ int ObFileScanOp::open_directory()
     } else if (0 != fstat(fd, &directory_stat)
                || static_cast<uint64_t>(directory_stat.st_dev) != file_spec().device_
                || static_cast<uint64_t>(directory_stat.st_ino) != file_spec().inode_
-               || get_mtime_ns(directory_stat) != file_spec().modified_time_ns_) {
+               || get_file_scan_mtime_ns(directory_stat) != file_spec().modified_time_ns_) {
       ::close(fd);
       ret = OB_SCHEMA_EAGAIN;
       LOG_WARN("opened directory does not match resolved fingerprint", K(ret));
@@ -240,7 +240,7 @@ int ObFileScanOp::get_next_list_row()
     if (0 != fstat(dirfd(directory_), &directory_stat)
         || static_cast<uint64_t>(directory_stat.st_dev) != file_spec().device_
         || static_cast<uint64_t>(directory_stat.st_ino) != file_spec().inode_
-        || get_mtime_ns(directory_stat) != file_spec().modified_time_ns_) {
+        || get_file_scan_mtime_ns(directory_stat) != file_spec().modified_time_ns_) {
       ret = OB_SCHEMA_EAGAIN;
       LOG_WARN("directory changed while listing", K(ret));
     } else {

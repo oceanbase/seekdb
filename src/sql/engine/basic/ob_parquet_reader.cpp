@@ -40,7 +40,7 @@ namespace sql
 {
 namespace
 {
-int64_t get_mtime_ns(const struct stat &value)
+int64_t get_parquet_mtime_ns(const struct stat &value)
 {
 #ifdef __APPLE__
   return static_cast<int64_t>(value.st_mtimespec.tv_sec) * 1000000000L
@@ -467,7 +467,7 @@ int open_verified(const std::string &path, const uint64_t expected_device,
     fd = -1;
     ret = OB_FILE_NOT_OPENED;
   } else {
-    const int64_t mtime_ns = get_mtime_ns(st);
+    const int64_t mtime_ns = get_parquet_mtime_ns(st);
     if ((0 != expected_device && static_cast<uint64_t>(st.st_dev) != expected_device)
         || (0 != expected_inode && static_cast<uint64_t>(st.st_ino) != expected_inode)
         || (expected_size >= 0 && static_cast<int64_t>(st.st_size) != expected_size)
