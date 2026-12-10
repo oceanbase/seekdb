@@ -728,6 +728,12 @@ fn catalog_revision_fences_old_writers_after_replay() {
 
 #[test]
 fn index_backfill_catches_writes_before_cutover_and_recovers_them() {
+    backfill_catches_writes(false);
+    backfill_catches_writes(true);
+}
+
+fn backfill_catches_writes(fulltext: bool) {
+    use engine_runtime::{Error, IndexDefinition, IndexKind};
     use std::sync::mpsc;
     use std::thread;
 
@@ -760,28 +766,61 @@ fn index_backfill_catches_writes_before_cutover_and_recovers_them() {
         let build = scope.spawn(|| {
             let mut base_paused = false;
             let mut catchup_paused = false;
-            instance.create_index(
-                "events",
-                old.revision,
-                b"idx",
-                16,
-                false,
-                move |key, value| {
-                    if key == b"b" && value == b"removed" && !base_paused {
-                        base_paused = true;
-                        started.send("base").unwrap();
-                        wait.recv_timeout(Duration::from_secs(5)).unwrap();
-                    }
-                    if key == b"a" && value == b"changed" && !catchup_paused {
-                        catchup_paused = true;
-                        started.send("catchup").unwrap();
-                        wait.recv_timeout(Duration::from_secs(5)).unwrap();
-                    }
-                    let mut index = value.to_vec();
-                    index.extend_from_slice(key);
-                    Ok(Some(index))
-                },
-            )
+            let mut pause = move |key: &[u8], value: &[u8]| {
+                if key == b"b" && value == b"removed" && !base_paused {
+                    base_paused = true;
+                    started.send("base").unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                if key == b"a" && value == b"changed" && !catchup_paused {
+                    catchup_paused = true;
+                    started.send("catchup").unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+            };
+            let term_key = |key: &[u8], value: &[u8]| [value, key].concat();
+            if fulltext {
+                instance.create_index_from_rows::<Error>(
+                    "events",
+                    old.revision,
+                    IndexDefinition {
+                        column: 16,
+                        name: b"idx".to_vec(),
+                        kind: IndexKind::Fulltext { parser: b"space".to_vec(), properties: Vec::new() },
+                    },
+                    || Ok(()),
+                    |key, before, after, write| {
+                        if let Some(value) = after {
+                            pause(key, value);
+                        }
+                        if before == after {
+                            return Ok(());
+                        }
+                        let doc = [b"doc:".as_slice(), key].concat();
+                        if let Some(value) = before {
+                            let term = term_key(key, value);
+                            write(Mutation::delete_row(&term, Some(&term), key))?;
+                            match after {
+                                Some(after) => write(Mutation::update(&doc, after, value))?,
+                                None => write(Mutation::delete_row(&doc, Some(&doc), value))?,
+                            }
+                        }
+                        if let Some(value) = after {
+                            let term = term_key(key, value);
+                            write(Mutation::put(&term, key))?;
+                            if before.is_none() {
+                                write(Mutation::put(&doc, value))?;
+                            }
+                        }
+                        Ok(())
+                    },
+                )
+            } else {
+                instance.create_index("events", old.revision, b"idx", 16, false, |key, value| {
+                    pause(key, value);
+                    Ok(Some(term_key(key, value)))
+                })
+            }
         });
         assert_eq!(
             in_backfill.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -836,6 +875,14 @@ fn index_backfill_catches_writes_before_cutover_and_recovers_them() {
     assert_eq!(&*rows[2].as_ref().unwrap().value, b"a");
     assert_eq!(&*rows[3].as_ref().unwrap().value, b"c");
     assert_eq!(&*rows[4].as_ref().unwrap().value, b"d");
+    if fulltext {
+        assert!(matches!(index.kind, IndexKind::Fulltext { .. }));
+        let docs = read.get_many(&[b"doc:a", b"doc:b", b"doc:c", b"doc:d"]).unwrap();
+        assert_eq!(&*docs[0].as_ref().unwrap().value, b"changed");
+        assert!(docs[1].is_none());
+        assert_eq!(&*docs[2].as_ref().unwrap().value, b"inserted");
+        assert_eq!(&*docs[3].as_ref().unwrap().value, b"last");
+    }
 }
 
 #[test]
