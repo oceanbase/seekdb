@@ -155,7 +155,8 @@ impl<'a, S: FulltextSource> FulltextScan<'a, S> {
         self.control.check()?;
         let values = row.get(first..).ok_or_else(|| self.source.rank_error(ranker::Error::Invalid))?;
         let matched = if phrase { self.source.phrase_match(values)? } else { Some(true) };
-        let score = if matched == Some(true) { self.score(values)? } else { 0.0 };
+        // UNKNOWN can still affect a comparison with the natural score.
+        let score = if matched != Some(false) { self.score(values)? } else { 0.0 };
         row.push(Value::Float64(score));
         if phrase {
             row.push(matched.map_or(Value::Null, |matches| Value::Signed(i64::from(matches))));
