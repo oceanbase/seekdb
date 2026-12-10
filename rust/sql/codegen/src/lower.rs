@@ -20,7 +20,7 @@ mod set;
 pub(super) use set::generate_set_values;
 
 use physical_plan::{
-    AggregateExpr, AnnSearch, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey,
+    AggregateExpr, AnnSearch, FulltextOutput, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey,
     PrimaryScan, ScanAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
@@ -30,6 +30,10 @@ mod projection;
 use projection::share_projection;
 use sql_types::SqlType;
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+
+// Keep the ranker's heap small. The ordinary sort handles larger LIMITs.
+const MAX_FULLTEXT_HEAP_ROWS: u64 = 1024;
 
 pub struct LoweredQuery<'sql, T, I> {
     pub plan: PhysicalPlan<T, I>,
@@ -61,7 +65,7 @@ pub(super) fn scan_access<I>(
             index_version: index.version,
             index_name: index.name,
             search: lowering.expression(&search)?,
-            score: false,
+            output: FulltextOutput::Matches,
         }),
         AccessStrategy::Ann { index, order, output } => ScanAccess::Ann(AnnSearch {
             index_id: index.id,
@@ -186,12 +190,33 @@ pub(super) fn project_query<'sql, T, I>(
     }
     let mut has_hidden_columns = false;
     let ordered_ann = matches!(&input, PhysicalNode::Scan { access: ScanAccess::Ann(_), .. });
-    let order_by_relevance = lowering.fulltext.is_some()
-        && query.order.is_empty()
+    let plain_search = lowering.fulltext.is_some()
+        && !query.distinct
         && group_keys.is_empty()
         && aggregates.is_empty()
         && window.is_none();
-    if order_by_relevance {
+    let order_by_relevance = plain_search && query.order.is_empty();
+    let order_by_score_only = match query.order.as_slice() {
+        [key] if key.descending => {
+            let expression = match &key.expression {
+                BoundExpr::OutputColumn { index, .. } => query.projection.get(index.0)
+                    .map(|column| &column.expression),
+                expression => Some(expression),
+            };
+            expression == lowering.fulltext.as_deref()
+        }
+        _ => false,
+    };
+    let top_k = if plain_search
+        && filter.is_empty()
+        && (order_by_relevance || order_by_score_only)
+        && count <= MAX_FULLTEXT_HEAP_ROWS
+    {
+        NonZeroUsize::new(count as usize)
+    } else {
+        None
+    };
+    if top_k.is_none() && order_by_relevance {
         let score = query.projection.iter().position(|column| {
             lowering.fulltext.as_deref() == Some(&column.expression)
         });
@@ -208,7 +233,7 @@ pub(super) fn project_query<'sql, T, I>(
             slot
         };
         ordering = Some(vec![SortKey { slot: scalar::InputSlot(slot), descending: true, nulls_first: false }]);
-    } else if !ordered_ann && (!query.order.is_empty() || query.distinct) {
+    } else if top_k.is_none() && !ordered_ann && (!query.order.is_empty() || query.distinct) {
         let mut keys = Vec::new();
         for order in &query.order {
             let projected = match &order.expression {
@@ -269,7 +294,11 @@ pub(super) fn project_query<'sql, T, I>(
         None
     };
     if let PhysicalNode::Scan { access: ScanAccess::Fulltext(search), .. } = &mut input {
-        search.score = lowering.reads_fulltext_score;
+        search.output = match top_k {
+            Some(count) => FulltextOutput::TopK(count),
+            None if lowering.reads_fulltext_score => FulltextOutput::Scores,
+            None => FulltextOutput::Matches,
+        };
     }
     let mut root = input;
     if !filter.is_empty() {

@@ -15,6 +15,7 @@
 //! Batch operators over candidate indexes and snapshot-bound row lookups.
 
 use fulltext::ranker::{self, DocId, Hit, MatchRule, Mode, Query, Ranker, Source};
+use physical_plan::FulltextOutput;
 use row_data::Value;
 use std::num::NonZeroUsize;
 
@@ -32,6 +33,8 @@ pub trait FulltextSource: Source {
     type Error: From<ReadInterruption> + From<MemoryLimit>;
 
     fn terms(&self) -> usize;
+    /// Reserve optional block bounds after the required ranking state.
+    fn reserve_block_bounds(&mut self, _reserve: &mut dyn FnMut(usize) -> Result<(), MemoryLimit>) {}
     /// Return a base row in the same column order as an ordinary scan.
     fn lookup_document(&mut self, id: DocId) -> Result<Option<Vec<Value>>, Self::Error>;
     fn rank_error(&self, error: ranker::Error) -> Self::Error;
@@ -41,18 +44,34 @@ pub(crate) struct FulltextScan<'a, S> {
     source: S,
     control: ExecContext<'a>,
     ranker: Option<Ranker>,
-    score: bool,
+    output: FulltextOutput,
+    top_hits: Option<Vec<Hit>>,
 }
 
 impl<'a, S: FulltextSource> FulltextScan<'a, S> {
     pub(crate) fn new(
-        source: S, score: bool, control: ExecContext<'a>, memory: &mut Reservation<'_>,
+        mut source: S, output: FulltextOutput, control: ExecContext<'a>, memory: &mut Reservation<'_>,
     ) -> Result<Self, S::Error> {
         let terms = source.terms();
         let ranker = if terms == 0 {
             None
         } else {
+            let score = output != FulltextOutput::Matches;
             memory.grow(Ranker::ordered_bytes(terms, score).ok_or(MemoryLimit)?)?;
+            let mode = match output {
+                FulltextOutput::TopK(count) => {
+                    let count = count.get();
+                    // The heap grows geometrically. The output buffer holds at most K hits.
+                    let heap = count.max(4).checked_next_power_of_two().ok_or(MemoryLimit)?;
+                    let bytes = heap.checked_add(count)
+                        .and_then(|slots| slots.checked_mul(size_of::<Hit>()))
+                        .ok_or(MemoryLimit)?;
+                    memory.grow(bytes)?;
+                    source.reserve_block_bounds(&mut |bytes| memory.grow(bytes));
+                    Mode::TopK(count)
+                }
+                FulltextOutput::Matches | FulltextOutput::Scores => Mode::Ordered,
+            };
             let mut boosts = Vec::new();
             boosts.try_reserve_exact(terms).map_err(|_| MemoryLimit)?;
             boosts.resize(terms, 1.0);
@@ -61,33 +80,53 @@ impl<'a, S: FulltextSource> FulltextScan<'a, S> {
                 field_boost: 1.0,
                 rule: MatchRule::Minimum(1),
                 score,
-                mode: Mode::Ordered,
+                mode,
                 offset: 0,
                 limit: None,
                 lookup: None,
             }).map_err(|error| source.rank_error(error))?)
         };
-        Ok(Self { source, ranker, control, score })
+        Ok(Self { source, ranker, control, output, top_hits: None })
+    }
+
+    fn next_hit(&mut self) -> Result<Option<Hit>, S::Error> {
+        let Some(ranker) = &mut self.ranker else { return Ok(None) };
+        self.control.check()?;
+        let mut hit = Hit { id: [0; 16], score: 0.0 };
+        if let FulltextOutput::TopK(limit) = self.output {
+            if let Some(hits) = &mut self.top_hits {
+                return Ok(hits.pop());
+            }
+            let mut hits = Vec::new();
+            hits.try_reserve_exact(limit.get()).map_err(|_| MemoryLimit)?;
+            hits.resize(limit.get(), hit);
+            let count = ranker.pull(&mut self.source, &mut hits)
+                .map_err(|error| self.source.rank_error(error))?;
+            hits.truncate(count);
+            // Ranker drains its min-heap first. Emit the higher scores first.
+            hits.sort_unstable_by(|left, right| {
+                left.score.total_cmp(&right.score).then_with(|| right.id.cmp(&left.id))
+            });
+            let next = hits.pop();
+            self.top_hits = Some(hits);
+            return Ok(next);
+        }
+        let count = ranker.pull(&mut self.source, std::slice::from_mut(&mut hit))
+            .map_err(|error| self.source.rank_error(error))?;
+        Ok((count != 0).then_some(hit))
     }
 
     pub(crate) fn next(&mut self) -> Result<Option<Vec<Value>>, S::Error> {
-        let Some(ranker) = &mut self.ranker else { return Ok(None) };
-        let mut hit = Hit { id: [0; 16], score: 0.0 };
-        loop {
-            self.control.check()?;
-            let count = ranker.pull(&mut self.source, std::slice::from_mut(&mut hit))
-                .map_err(|error| self.source.rank_error(error))?;
-            if count == 0 {
-                return Ok(None);
-            }
+        while let Some(hit) = self.next_hit()? {
             if let Some(mut row) = self.source.lookup_document(hit.id)? {
-                if self.score {
+                if self.output != FulltextOutput::Matches {
                     row.try_reserve_exact(1).map_err(|_| MemoryLimit)?;
                     row.push(Value::Float64(hit.score));
                 }
                 return Ok(Some(row));
             }
         }
+        Ok(None)
     }
 }
 

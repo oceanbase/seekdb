@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use scalar::{InputSlot, PhysicalExpr, RowLayout};
+use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -45,7 +46,14 @@ pub struct FulltextSearch {
     pub index_version: i64,
     pub index_name: Vec<u8>,
     pub search: Arc<PhysicalExpr>,
-    pub score: bool,
+    pub output: FulltextOutput,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum FulltextOutput {
+    Matches,
+    Scores,
+    TopK(NonZeroUsize),
 }
 
 pub enum ScanAccess<I> {

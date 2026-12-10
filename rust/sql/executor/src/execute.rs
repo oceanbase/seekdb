@@ -376,7 +376,7 @@ fn scan<R: StatementReader>(
             let source = reader.fulltext(table, search, query.as_ref(), control, &mut |bytes| {
                 query_memory.grow(bytes)
             })?;
-            let mut scan = FulltextScan::new(source, search.score, control, &mut query_memory)?;
+            let mut scan = FulltextScan::new(source, search.output, control, &mut query_memory)?;
             run(&mut Scan(|| {
                 while let Some(row) = scan.next()? {
                     if let Some(values) = pipeline.evaluate(RowValues::Owned(row))? {

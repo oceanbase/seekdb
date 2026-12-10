@@ -38,6 +38,30 @@ pub struct Block {
     pub reference_length: u64,
 }
 
+impl Block {
+    pub fn from_posting(posting: Posting) -> Self {
+        Self {
+            first: posting.id,
+            last: posting.id,
+            reference_frequency: posting.frequency,
+            reference_length: posting.length,
+        }
+    }
+
+    /// Extend a block with its next document and retain the strongest pair at average length one.
+    pub fn extend(&mut self, posting: Posting) {
+        use crate::bm25::document_weight;
+        debug_assert!(self.last < posting.id);
+        self.last = posting.id;
+        if document_weight(posting.frequency as f64, posting.length as f64)
+            > document_weight(self.reference_frequency as f64, self.reference_length as f64)
+        {
+            self.reference_frequency = posting.frequency;
+            self.reference_length = posting.length;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Hit {
     pub id: DocId,
