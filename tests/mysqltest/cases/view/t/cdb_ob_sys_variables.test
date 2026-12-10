@@ -1,0 +1,33 @@
+#tags: views
+#description:
+# DBA_OB_SYS_VARIABLES (single runtime)
+
+--disable_abort_on_error
+
+connect (sys,$OBMYSQL_MS0,root,,oceanbase,$OBMYSQL_PORT);
+
+connection sys;
+# case 1: validate the current runtime's system variables
+DESC DBA_OB_SYS_VARIABLES;
+
+# Verify that global variable values are accurate.
+set global autocommit=0;
+--replace_column 1 CREATE_TIME 2 MODIFY_TIME
+select * from DBA_OB_SYS_VARIABLES WHERE name = 'autocommit';
+set global autocommit=1;
+--replace_column 1 CREATE_TIME 2 MODIFY_TIME
+select * from DBA_OB_SYS_VARIABLES WHERE name = 'autocommit';
+
+# case 2: 在其他database下也可以访问
+connection sys;
+USE TEST;
+select count(*) >= 1 from oceanbase.DBA_OB_SYS_VARIABLES;
+
+# case 3: 验证SCOPE
+connection sys;
+# GLOBAL_ONLY
+SELECT SCOPE FROM oceanbase.DBA_OB_SYS_VARIABLES WHERE NAME = 'auto_increment_cache_size';
+# SESSION_ONLY
+SELECT SCOPE FROM oceanbase.DBA_OB_SYS_VARIABLES WHERE NAME = 'debug_sync';
+# GLOBAL | SESSION
+SELECT SCOPE FROM oceanbase.DBA_OB_SYS_VARIABLES WHERE NAME = 'autocommit';
