@@ -134,6 +134,12 @@ impl Table {
             .map_or(b"", |index| index.name.as_slice())
     }
 
+    pub(crate) fn visible_names(&self) -> impl Iterator<Item = &[u8]> {
+        self.columns.iter().filter_map(|column| {
+            (column.visibility == catalog_metadata::ColumnVisibility::Visible).then_some(column.name.as_slice())
+        })
+    }
+
     pub(crate) fn partition_count(&self) -> usize {
         self.base_tablets.len()
     }
@@ -484,11 +490,37 @@ impl Access<'_> {
         Ok(table)
     }
 
+    fn relation(&self, reference: TableReference<'_>) -> Result<Table, QueryError> {
+        let name = table_name(self.database, reference)?;
+        let stored = self.instance.find_table(&self.snapshot, name).map_err(QueryError::storage)?;
+        let mut table = match stored {
+            Some(table) => Table::from_catalog(table)?,
+            None => {
+                let view = self.instance.find_view(&self.snapshot, name).map_err(QueryError::storage)?
+                    .ok_or(QueryError::UnknownTable)?;
+                let stored = match self.instance.find_table(&self.snapshot, view.source()) {
+                    Ok(Some(table)) => table,
+                    Ok(None) | Err(engine_runtime::Error::DatabaseNotFound) => {
+                        return Err(QueryError::InvalidView);
+                    }
+                    Err(error) => return Err(QueryError::storage(error)),
+                };
+                let table = Table::from_catalog(stored)?;
+                if !table.visible_names().eq(view.columns.iter().map(Vec::as_slice)) {
+                    return Err(QueryError::InvalidView);
+                }
+                table
+            }
+        };
+        table.name = reference.name.to_vec();
+        Ok(table)
+    }
+
     pub(crate) fn write_table(
         &self,
         source: TableReference<'_>,
     ) -> Result<WriteTable<Table>, QueryError> {
-        let table = self.table(source)?;
+        let table = self.relation(source)?;
         let columns = table
             .columns
             .iter()
@@ -525,7 +557,7 @@ impl ReadCatalog for Access<'_> {
         source: TableReference<'_>,
     ) -> Result<ReadTable<Table>, sql_engine::StatementError<QueryError>> {
         let table = self
-            .table(source)
+            .relation(source)
             .map_err(sql_engine::StatementError::Catalog)?;
         Ok(ReadTable {
             database: source.database.unwrap_or(self.database).to_vec(),

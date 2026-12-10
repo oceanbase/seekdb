@@ -41,6 +41,7 @@ pub(super) fn query_error(query: QueryError) -> PgWireError {
         QueryError::TooManyIndexColumns => ("54000", "too many index columns"),
         QueryError::Unsupported => ("0A000", "SQL feature is not supported"),
         QueryError::UnknownTable => ("42P01", "table does not exist"),
+        QueryError::InvalidView => ("42P16", "view definition is no longer valid"),
         QueryError::UnknownVariable => ("42704", "unknown configuration parameter"),
         QueryError::RowTooLarge => ("54000", "row exceeds the storage size limit"),
         QueryError::InvalidRow => ("22000", "invalid row value"),

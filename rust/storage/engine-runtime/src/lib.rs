@@ -21,7 +21,7 @@ mod startup;
 
 pub use catalog::{
     Index, IndexBuildId, IndexBuildJob, IndexBuildProgress, IndexBuildSource, IndexBuildWrite,
-    IndexDefinition, IndexKind, Table, TableName, DEFAULT_DATABASE, MAX_PARTITIONS,
+    IndexDefinition, IndexKind, Table, TableName, View, DEFAULT_DATABASE, MAX_PARTITIONS,
 };
 pub use maintenance::{Maintenance, MaintenanceReport};
 pub use replication::{Baseline, Standby};

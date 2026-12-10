@@ -1164,7 +1164,7 @@ impl<'a> TableIndexSyntax<'a> {
 pub enum TableIndexSource<'a> {
     Explicit(TableIndexSyntax<'a>),
     PrimaryKey(&'a [Node]),
-    Column { name: &'a Node, primary: bool },
+    Column { name: &'a Node, primary: bool, unique: bool },
 }
 
 impl<'a> CreateIndexSyntax<'a> {
@@ -1210,7 +1210,8 @@ impl Node {
                 let definition = column_definition(self);
                 let name = crate::query::name_parts(definition.name).last()?;
                 let primary = definition.attributes.iter().any(|attr| attr.kind == Kind::ColumnPrimaryKey);
-                Some(TableIndexSource::Column { name, primary })
+                let unique = definition.attributes.iter().any(|attr| attr.kind == Kind::UniqueKey);
+                Some(TableIndexSource::Column { name, primary, unique })
             }
             _ => None,
         }

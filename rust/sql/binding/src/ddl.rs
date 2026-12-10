@@ -207,6 +207,7 @@ pub fn bind_table_columns<'a>(
             None
         };
         let mut key = false;
+        let mut unique = false;
         let mut nullable = true;
         let mut allow_null = false;
         let mut default = None;
@@ -216,6 +217,7 @@ pub fn bind_table_columns<'a>(
                 NodeKind::NotNull if !allow_null => nullable = false,
                 NodeKind::Nullable if nullable => allow_null = true,
                 NodeKind::ColumnPrimaryKey if !key => key = true,
+                NodeKind::UniqueKey if allow_hidden_key && !unique => unique = true,
                 NodeKind::AutoIncrement if !autoincrement => autoincrement = true,
                 NodeKind::ColumnDefault if default.is_none() => {
                     default = Some(column_default(kind, size, attribute)?);
