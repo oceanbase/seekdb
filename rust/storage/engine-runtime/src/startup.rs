@@ -114,6 +114,7 @@ impl Instance {
             engine: Arc::new(engine),
             ddl: Mutex::new(()),
             capture_attempts: Default::default(),
+            index_cancel_notifier: Default::default(),
             tablets,
             stream,
             wal,

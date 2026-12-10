@@ -83,6 +83,7 @@ impl TableName<'_> {
     }
 }
 
+#[derive(Clone)]
 pub struct Table {
     pub tablet: TabletId,
     pub revision: NonZeroU64,

@@ -72,7 +72,7 @@ fn index_build_crash_before_page_decision() {
     let build = instance
         .begin_index_build(
             "docs".into(),
-            table.write_target(),
+            &table,
             &IndexDefinition {
                 column: 16,
                 name: b"words".to_vec(),
@@ -226,19 +226,19 @@ fn cancelled_build_is_cleaned_after_restart_without_touching_other_indexes() {
     let existing = table.indexes[0].tablet;
     drop(snapshot);
     let task = instance
-        .begin_index_build("docs".into(), table.write_target(), &definition(b"retry"))
+        .begin_index_build("docs".into(), &table, &definition(b"retry"))
         .unwrap();
 
     let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
     let statement = engine.begin_statement(&writer).unwrap();
     let snapshot = engine.snapshot(None).unwrap();
-    let table = instance.find_table(&snapshot, "docs").unwrap().unwrap();
+    let bound_before_cleanup = instance.find_table(&snapshot, "docs").unwrap().unwrap();
     drop(snapshot);
     instance
         .write_row::<Error>(
             &writer,
             &statement,
-            table.row_write_target(),
+            bound_before_cleanup.row_write_target(),
             RowWrite::Insert {
                 key: b"a",
                 value: b"committed",
@@ -297,17 +297,55 @@ fn cancelled_build_is_cleaned_after_restart_without_touching_other_indexes() {
         row_image(&read, b"a").unwrap().unwrap().as_ref(),
         b"committed"
     );
+    let check = &mut || Ok::<_, Error>(());
+    let project = &mut |_: &[u8], _: Option<&[u8]>, _: Option<&[u8]>, _: &mut IndexBuildWrite<'_, Error>| {
+        panic!("cleaned build entered the projector")
+    };
+    assert!(matches!(
+        instance.try_publish_index(base, task.target.tablet, check, project),
+        Err(Error::IndexBuildCancelled),
+    ));
 
     let replacement = instance
-        .begin_index_build("docs".into(), table.write_target(), &definition(b"retry"))
+        .begin_index_build("docs".into(), &bound_before_cleanup, &definition(b"retry"))
         .unwrap();
     assert_ne!(replacement.target.tablet, task.target.tablet);
+    assert!(matches!(
+        instance.backfill_index_page(base, task.target.tablet, NonZeroUsize::MIN, check, project),
+        Err(Error::IndexBuildCancelled),
+    ));
     instance
         .clean_cancelled_index_build(base, task.target.tablet)
         .unwrap();
     let (pending, _) = instance.pending_index_build(base).unwrap().unwrap();
     assert_eq!(pending.target.tablet, replacement.target.tablet);
     assert!(!pending.cancelled);
+}
+
+#[test]
+fn queued_index_build_checks_the_bound_table_and_definition() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    instance.create_table("docs", b"schema").unwrap();
+    let current = instance.engine().snapshot(None).unwrap();
+    let bound = instance.find_table(&current, "docs").unwrap().unwrap();
+    drop(current);
+    let definition = IndexDefinition {
+        column: 16,
+        name: b"words".to_vec(),
+        kind: IndexKind::Fulltext { parser: b"space".to_vec(), properties: Vec::new() },
+    };
+    instance.revise_table("docs", bound.revision, b"updated schema").unwrap();
+    assert!(matches!(
+        instance.begin_index_build("docs".into(), &bound, &definition),
+        Err(Error::Transaction(transaction::Error::StaleSchema)),
+    ));
+    instance.drop_table("docs").unwrap();
+    instance.create_table("docs", &bound.definition).unwrap();
+    assert!(matches!(
+        instance.begin_index_build("docs".into(), &bound, &definition),
+        Err(Error::Transaction(transaction::Error::StaleSchema)),
+    ));
 }
 
 fn verify_recovered_index_build(checkpoint: bool) {

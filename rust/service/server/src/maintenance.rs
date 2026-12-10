@@ -28,17 +28,26 @@ use crate::{
 };
 
 pub(crate) struct Worker {
-    stop: Sender<()>,
+    commands: Sender<Command>,
     thread: Option<JoinHandle<()>>,
+}
+
+enum Command {
+    Stop,
+    Cancelled(IndexBuildId),
 }
 
 impl Worker {
     pub(crate) fn start(instance: Arc<Instance>, config: Arc<variables::instance::Config>) -> io::Result<Self> {
-        let (stop, receiver) = mpsc::channel();
+        let (commands, receiver) = mpsc::channel();
+        let notify = commands.clone();
+        instance.notify_index_cancellations(move |id| {
+            let _ = notify.send(Command::Cancelled(id));
+        }).map_err(|error| io::Error::other(format!("watch index cancellations: {error:?}")))?;
         let mut recovery = IndexRecovery {
             jobs: instance.index_build_jobs()
                 .map_err(|error| io::Error::other(format!("load index builds: {error:?}")))?
-                .into_iter().map(|job| job.id).collect(),
+                .into(),
         };
         let thread = thread::Builder::new()
             .name("storage-maintenance".to_owned())
@@ -49,14 +58,19 @@ impl Worker {
                 let mut next_tick = Instant::now() + interval();
                 loop {
                     let mut delay = next_tick.saturating_duration_since(Instant::now());
-                    if !recovery.jobs.is_empty() {
-                        delay = delay.min(Duration::from_millis(2));
+                    if let Some(job) = recovery.jobs.front() {
+                        let retry = if job.cancelled { 25 } else { 2 };
+                        delay = delay.min(Duration::from_millis(retry));
                     }
-                    if receiver.recv_timeout(delay) != Err(RecvTimeoutError::Timeout)
-                        || crate::shutdown::requested()
-                    {
+                    match receiver.recv_timeout(delay) {
+                        Ok(Command::Cancelled(id)) => recovery.enqueue_cancelled(id),
+                        Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                        Err(RecvTimeoutError::Timeout) => (),
+                    }
+                    if crate::shutdown::requested() {
                         break;
                     }
+                    recovery.step(&instance);
                     if Instant::now() >= next_tick {
                         recovery.enqueue_cancellations(&instance);
                         match tick(&instance, &mut maintenance) {
@@ -69,11 +83,10 @@ impl Worker {
                         }
                         next_tick = Instant::now() + interval();
                     }
-                    recovery.step(&instance);
                 }
             })?;
         Ok(Self {
-            stop,
+            commands,
             thread: Some(thread),
         })
     }
@@ -81,7 +94,7 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
+        let _ = self.commands.send(Command::Stop);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -89,16 +102,24 @@ impl Drop for Worker {
 }
 
 struct IndexRecovery {
-    jobs: VecDeque<IndexBuildId>,
+    jobs: VecDeque<IndexBuildJob>,
 }
 
 impl IndexRecovery {
+    fn enqueue_cancelled(&mut self, id: IndexBuildId) {
+        if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
+            job.cancelled = true;
+        } else {
+            self.jobs.push_back(IndexBuildJob { id, cancelled: true });
+        }
+    }
+
     fn enqueue_cancellations(&mut self, instance: &Instance) {
         match instance.index_build_jobs() {
             Ok(jobs) => {
                 for IndexBuildJob { id, cancelled } in jobs {
-                    if cancelled && !self.jobs.contains(&id) {
-                        self.jobs.push_back(id);
+                    if cancelled {
+                        self.enqueue_cancelled(id);
                     }
                 }
             }
@@ -107,12 +128,17 @@ impl IndexRecovery {
     }
 
     fn step(&mut self, instance: &Instance) {
-        let Some(id) = self.jobs.pop_front() else {
+        let Some(mut job) = self.jobs.pop_front() else {
             return;
         };
+        let id = job.id;
         match Self::advance(instance, id) {
-            Ok(IndexBuildProgress::More | IndexBuildProgress::Cancelling)
-            | Err(QueryError::Transaction(transaction::Error::Conflict)) => self.jobs.push_back(id),
+            Ok(IndexBuildProgress::Cancelling) => {
+                job.cancelled = true;
+                self.jobs.push_back(job);
+            }
+            Ok(IndexBuildProgress::More)
+            | Err(QueryError::Transaction(transaction::Error::Conflict)) => self.jobs.push_back(job),
             Ok(_) => (),
             Err(QueryError::Storage(error)) if matches!(*error, Error::IndexBuildCancelled) => (),
             Err(_) if crate::shutdown::requested() => (),

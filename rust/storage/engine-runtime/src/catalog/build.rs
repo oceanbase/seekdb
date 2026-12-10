@@ -21,7 +21,6 @@ use std::{
 use tablet_storage::{TabletRead, TabletStore};
 use transaction::{
     Engine, Isolation, Mutation, ScanRange, SnapshotId, Statement, TabletId, Transaction,
-    WriteTarget,
 };
 
 use super::{
@@ -284,9 +283,10 @@ impl Instance {
     pub fn create_resumable_index<'a, E: From<Error>>(
         &self,
         name: impl Into<TableName<'a>>,
-        expected: WriteTarget,
+        expected: &Table,
         definition: IndexDefinition,
         mut check: impl FnMut() -> Result<(), E>,
+        suspending: impl FnOnce() -> bool,
         mut project: impl FnMut(
             &[u8],
             Option<&[u8]>,
@@ -317,11 +317,19 @@ impl Instance {
                 IndexBuildProgress::More => std::thread::sleep(std::time::Duration::from_millis(1)),
             }
         })();
-        if result.is_err() && self.cancel_index_build(id).is_ok() {
+        if result.is_err() && !suspending() && self.cancel_index_build(id).is_ok() {
             // A source writer can defer cleanup. Maintenance retries canceled jobs.
             let _ = self.clean_cancelled_index_build(id.base, id.target);
         }
         result
+    }
+
+    /// Notify the running service once a new cancellation intent is committed.
+    pub fn notify_index_cancellations(
+        &self,
+        notify: impl Fn(IndexBuildId) + Send + Sync + 'static,
+    ) -> Result<(), Error> {
+        self.index_cancel_notifier.set(Box::new(notify)).map_err(|_| Error::InvalidCatalog)
     }
 
     pub fn index_build_jobs(&self) -> Result<Vec<IndexBuildJob>, Error> {
@@ -445,7 +453,7 @@ impl Instance {
     fn begin_index_build(
         &self,
         name: TableName<'_>,
-        expected: WriteTarget,
+        expected: &Table,
         definition: &IndexDefinition,
     ) -> Result<Build, Error> {
         definition.validate()?;
@@ -459,7 +467,10 @@ impl Instance {
             .table_record(&current, name)?
             .ok_or(Error::TableNotFound)?;
         let mut table = Table::decode(&before)?;
-        if table.tablet != expected.tablet {
+        // Index publication and cancellation advance the write revision.
+        // A queued build can still use its bound projector if the base tablet
+        // and its row definition have stayed the same.
+        if table.tablet != expected.tablet || table.definition != expected.definition {
             return Err(Error::Transaction(transaction::Error::StaleSchema));
         }
         if table
@@ -471,9 +482,6 @@ impl Instance {
         }
         if table.building.is_some() {
             return Err(Error::Transaction(transaction::Error::Conflict));
-        }
-        if Some(table.revision) != expected.schema_version {
-            return Err(Error::Transaction(transaction::Error::StaleSchema));
         }
         let revision = table.next_revision()?;
         let key = build_key(table.tablet);
@@ -597,16 +605,23 @@ impl Instance {
         self.pending_index_build(base)
     }
 
+    fn running_index_build(&self, base: TabletId, target: TabletId) -> Result<(Build, Arc<[u8]>), Error> {
+        self.pending_index_build(base)?
+            .filter(|(build, _)| build.target.tablet == target && !build.cancelled)
+            .ok_or(Error::IndexBuildCancelled)
+    }
+
     fn verify_running_build(
         &self,
         tx: &Transaction,
         base: TabletId,
+        target: TabletId,
         before: &[u8],
     ) -> Result<(), Error> {
         let (build, current) = self
             .lock_pending_build(tx, base)?
-            .ok_or(Error::IndexNotFound)?;
-        if build.cancelled {
+            .ok_or(Error::IndexBuildCancelled)?;
+        if build.target.tablet != target || build.cancelled {
             return Err(Error::IndexBuildCancelled);
         }
         if before != current.as_ref() {
@@ -654,13 +669,13 @@ impl Instance {
             .map_err(Error::Transaction)?;
         let staged = (|| {
             let Some((mut build, before)) = self.lock_pending_build(&tx, base)? else {
-                return Ok(false);
+                return Ok(None);
             };
             if build.target.tablet != target {
-                return Ok(false);
+                return Ok(None);
             }
             if build.cancelled {
-                return Ok(true);
+                return Ok(Some(false));
             }
             build.cancelled = true;
             self.change_catalog_record(
@@ -669,9 +684,15 @@ impl Instance {
                 Some(&before),
                 Some(&build.encode()),
             )?;
-            Ok(true)
+            Ok(Some(true))
         })();
-        self.finish_catalog(&tx, staged)
+        let changed = self.finish_catalog::<_, Error>(&tx, staged)?;
+        if changed == Some(true) {
+            if let Some(notify) = self.index_cancel_notifier.get() {
+                notify(IndexBuildId { base, target });
+            }
+        }
+        Ok(changed.is_some())
     }
 
     fn clean_cancelled_index_build(&self, base: TabletId, target: TabletId) -> Result<(), Error> {
@@ -777,13 +798,8 @@ impl Instance {
     /// Exclude writers just long enough to seal a fixed set of changes.
     fn seal_index_changes(&self, base: TabletId, target: TabletId) -> Result<(), Error> {
         let _guard = self.try_index_ddl()?;
-        let (mut build, record) = self
-            .pending_index_build(base)?
-            .ok_or(Error::IndexNotFound)?;
-        if build.cancelled {
-            return Err(Error::IndexBuildCancelled.into());
-        }
-        if build.target.tablet != target || build.phase != Phase::Ready {
+        let (mut build, record) = self.running_index_build(base, target)?;
+        if build.phase != Phase::Ready {
             return Err(Error::InvalidCatalog);
         }
         let previous_capture = build.capture;
@@ -795,7 +811,7 @@ impl Instance {
             self.engine
                 .reserve_tablet_writes(&tx, &[base])
                 .map_err(Error::Transaction)?;
-            self.verify_running_build(&tx, base, &record)?;
+            self.verify_running_build(&tx, base, target, &record)?;
             let next_capture = self.stage_create_tablet(&tx)?;
             let through = SnapshotId(NonZeroU64::new(tx.id().0).ok_or(Error::InvalidCatalog)?);
             self.engine
@@ -833,13 +849,8 @@ impl Instance {
             Err(Error::Transaction(transaction::Error::Conflict)) => return Ok(Publish::Retry),
             result => result?,
         };
-        let (build, record) = self
-            .pending_index_build(base)?
-            .ok_or(Error::IndexNotFound)?;
-        if build.cancelled {
-            return Err(Error::IndexBuildCancelled.into());
-        }
-        if build.target.tablet != target || build.phase != Phase::Ready {
+        let (build, record) = self.running_index_build(base, target)?;
+        if build.phase != Phase::Ready {
             return Err(Error::InvalidCatalog.into());
         }
         check()?;
@@ -895,7 +906,7 @@ impl Instance {
                 return Ok(Publish::Reconcile);
             }
 
-            self.verify_running_build(&tx, base, &record)?;
+            self.verify_running_build(&tx, base, target, &record)?;
             table.revision = table.next_revision()?;
             table.building = None;
             table.indexes.push(build.target);
@@ -1015,15 +1026,7 @@ impl Instance {
             Err(Error::Transaction(transaction::Error::Conflict)) => return Ok(false),
             result => result?,
         };
-        let (mut build, record) = self
-            .pending_index_build(base)?
-            .ok_or(Error::IndexNotFound)?;
-        if build.cancelled {
-            return Err(Error::IndexBuildCancelled.into());
-        }
-        if build.target.tablet != target {
-            return Err(Error::InvalidCatalog.into());
-        }
+        let (mut build, record) = self.running_index_build(base, target)?;
         let held = self
             .engine
             .open_held_snapshot(build.snapshot)
@@ -1101,7 +1104,7 @@ impl Instance {
             let end = self.engine.end_statement(&tx, &statement, result.is_err());
             let (last, more) = result?;
             end.map_err(Error::Transaction)?;
-            self.verify_running_build(&tx, base, &record)?;
+            self.verify_running_build(&tx, base, target, &record)?;
 
             if more {
                 match &mut build.phase {
