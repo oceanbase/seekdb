@@ -12,15 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod catalog;
+mod tablet_lifecycle;
 mod checkpoint;
 mod maintenance;
 mod replication;
 mod rows;
 mod startup;
 
-pub use catalog::{Index, RelationId, Table, TableName, DEFAULT_DATABASE};
-pub use maintenance::{Maintenance, MaintenanceReport};
+pub use tablet_lifecycle::METADATA_TABLET;
+pub use maintenance::MaintenanceReport;
 pub use replication::{Baseline, Standby};
 pub use rows::{IndexKeys, PinnedRows, RowWrite};
 
@@ -48,13 +48,7 @@ pub enum Error {
     StandbyRole,
     DemotedRole,
     ReplicationPosition,
-    InvalidCatalog,
-    DatabaseExists,
-    DatabaseNotFound,
-    TableExists,
-    IndexExists,
-    IndexNotFound,
-    TableNotFound,
+    InvalidTabletEffect,
     CommitUnknown(Box<Error>),
 }
 
@@ -64,19 +58,20 @@ impl From<io::Error> for Error {
     }
 }
 
-pub struct Instance {
+pub struct StorageEngine {
     engine: Arc<Engine>,
-    ddl: Mutex<()>,
+    tablet_lifecycle: Mutex<()>,
     tablets: TabletStore,
     stream: Stream,
     wal: Env,
     directory: PathBuf,
     checkpoint: CheckpointStore,
+    maintenance: Mutex<maintenance::Maintenance>,
     _lock: ExclusiveFile,
 }
 
-impl Instance {
-    pub fn engine(&self) -> &Engine {
+impl StorageEngine {
+    pub fn transaction_engine(&self) -> &Engine {
         &self.engine
     }
 
@@ -101,9 +96,26 @@ impl Instance {
     }
 }
 
-impl Drop for Instance {
+impl Drop for StorageEngine {
     fn drop(&mut self) {
         self.engine.retire();
         self.wal.stop();
+    }
+}
+
+
+#[cfg(test)]
+impl StorageEngine {
+    fn allocate_test_tablet(&self) -> transaction::TabletId {
+        let tx = self.engine.begin(transaction::Isolation::ReadCommitted, false).unwrap();
+        let tablet = self.stage_create_tablet(&tx).unwrap();
+        self.commit(&tx).unwrap();
+        tablet
+    }
+
+    fn retire_test_tablet(&self, tablet: transaction::TabletId) {
+        let tx = self.engine.begin(transaction::Isolation::ReadCommitted, false).unwrap();
+        self.engine.stage_tablet_removal(&tx, &[tablet]).unwrap();
+        self.commit(&tx).unwrap();
     }
 }

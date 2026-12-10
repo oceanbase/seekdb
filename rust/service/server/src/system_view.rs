@@ -16,6 +16,7 @@ use std::num::NonZeroUsize;
 use std::sync::LazyLock;
 
 use crate::rows::Access;
+use native_catalog::Catalog;
 
 use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
 use executor::{
@@ -213,10 +214,9 @@ pub(crate) fn select(
             Relation::Class => {
                 let database =
                     std::str::from_utf8(access.database).map_err(|_| QueryError::Syntax)?;
-                access
-                    .instance
+                Catalog::new(access.instance)
                     .list_tables(&access.snapshot, database)
-                    .map_err(QueryError::storage)?
+                    .map_err(QueryError::catalog)?
                     .into_iter()
                     .map(|(name, oid)| {
                         vec![

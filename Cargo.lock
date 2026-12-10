@@ -343,18 +343,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719"
 
 [[package]]
-name = "engine-runtime"
-version = "0.1.0"
-dependencies = [
- "file-io",
- "rustix",
- "tablet-storage",
- "tempfile",
- "transaction",
- "wal",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -922,6 +910,17 @@ name = "multimap"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
+
+[[package]]
+name = "native-catalog"
+version = "0.1.0"
+dependencies = [
+ "storage-engine",
+ "tablet-storage",
+ "tempfile",
+ "transaction",
+ "wal",
+]
 
 [[package]]
 name = "num-bigint"
@@ -1547,11 +1546,11 @@ dependencies = [
  "async-trait",
  "bytes",
  "catalog-metadata",
- "engine-runtime",
  "executor",
  "fulltext",
  "futures-util",
  "libc",
+ "native-catalog",
  "parser",
  "pgwire",
  "physical-plan",
@@ -1561,6 +1560,7 @@ dependencies = [
  "scalar",
  "sql-engine",
  "sql-types",
+ "storage-engine",
  "tablet-storage",
  "tempfile",
  "tokio",
@@ -1683,6 +1683,18 @@ name = "sql-types"
 version = "0.1.0"
 dependencies = [
  "sql-decimal",
+]
+
+[[package]]
+name = "storage-engine"
+version = "0.1.0"
+dependencies = [
+ "file-io",
+ "rustix",
+ "tablet-storage",
+ "tempfile",
+ "transaction",
+ "wal",
 ]
 
 [[package]]

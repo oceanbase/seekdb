@@ -1228,6 +1228,7 @@ pub(crate) struct State {
     pub rows: Rows,
     pub discarded_versions: BTreeMap<TabletId, u64>,
     pub physical_dependencies: BTreeMap<TabletId, crate::TabletPublication>,
+    pub(crate) live_tablets: BTreeSet<TabletId>,
     pub retired_tablets: BTreeMap<TabletId, u64>,
     pub write_schema_versions: BTreeMap<TabletId, NonZeroU64>,
     pub held_snapshots: BTreeMap<SnapshotId, u64>,
@@ -1634,8 +1635,14 @@ impl State {
                 }
                 None => {}
             }
+            if let Some(tablets) = effect.created_tablets() {
+                self.live_tablets.extend(
+                    tablets.filter(|tablet| !self.retired_tablets.contains_key(tablet)),
+                );
+            }
             if let Some(tablets) = effect.removed_tablets() {
                 for tablet in tablets {
+                    self.live_tablets.remove(&tablet);
                     self.live.deferred_evictions.remove(&tablet);
                     self.retired_tablets.entry(tablet).or_insert(version);
                     self.held_write_reservations.remove(&tablet);

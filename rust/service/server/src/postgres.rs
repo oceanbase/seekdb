@@ -22,7 +22,8 @@ use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use engine_runtime::Instance;
+use native_catalog::Catalog;
+use storage_engine::StorageEngine;
 use futures_util::SinkExt;
 use pgwire::api::auth::sasl::scram::{gen_salted_password, ScramAuth, SCRAM_ITERATIONS};
 use pgwire::api::auth::sasl::SASLAuthStartupHandler;
@@ -48,7 +49,7 @@ use variables::instance::Config;
 use crate::session::{PreparedMetadata, Reply, Session};
 
 pub(crate) enum Authentication {
-    Local(Arc<Instance>),
+    Local(Arc<StorageEngine>),
     Scram(SASLAuthStartupHandler<DefaultServerParameterProvider>),
 }
 
@@ -79,7 +80,7 @@ impl StartupHandler for Authentication {
 }
 
 struct RootPassword {
-    instance: Arc<Instance>,
+    instance: Arc<StorageEngine>,
     salt: [u8; 16],
     salted_password: Vec<u8>,
 }
@@ -102,21 +103,21 @@ impl AuthSource for RootPassword {
 }
 
 fn validate_account(
-    instance: &Instance,
+    instance: &StorageEngine,
     user: Option<&str>,
     database: Option<&str>,
 ) -> PgWireResult<()> {
     if user != Some("root") {
         return Err(PgWireError::InvalidPassword(user.unwrap_or("").to_owned()));
     }
-    let database = database.unwrap_or(engine_runtime::DEFAULT_DATABASE);
+    let database = database.unwrap_or(native_catalog::DEFAULT_DATABASE);
     let snapshot = instance
-        .engine()
+        .transaction_engine()
         .snapshot(None)
         .map_err(|e| errors::query_error(crate::session::QueryError::Transaction(e)))?;
-    if !instance
+    if !Catalog::new(instance)
         .database_exists(&snapshot, database)
-        .map_err(|e| errors::query_error(crate::session::QueryError::storage(e)))?
+        .map_err(|e| errors::query_error(crate::session::QueryError::catalog(e)))?
     {
         return Err(PgWireError::UserError(Box::new(
             pgwire::error::ErrorInfo::new(
@@ -131,7 +132,7 @@ fn validate_account(
 
 pub(crate) fn authentication(
     password: Option<&str>,
-    instance: Arc<Instance>,
+    instance: Arc<StorageEngine>,
 ) -> Arc<Authentication> {
     let Some(password) = password else {
         return Arc::new(Authentication::Local(instance));
@@ -152,7 +153,7 @@ pub(crate) fn authentication(
 
 pub(crate) fn serve(
     stream: &TcpStream,
-    instance: Arc<Instance>,
+    instance: Arc<StorageEngine>,
     config: Arc<Config>,
     id: u32,
     authentication: Arc<Authentication>,

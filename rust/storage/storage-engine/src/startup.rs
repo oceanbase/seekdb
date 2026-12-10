@@ -22,14 +22,14 @@ use tablet_storage::TabletStore;
 use transaction::{EffectCommitError, Recovery};
 use wal::{BaseInfo, Env, Next, Stream};
 
-use crate::{Error, Instance, catalog, checkpoint::CheckpointStore, replication};
+use crate::{Error, StorageEngine, checkpoint::CheckpointStore, replication, tablet_lifecycle};
 
 enum OpenMode {
     CreateOrOpen,
     Existing,
 }
 
-impl Instance {
+impl StorageEngine {
     pub fn open(directory: &Path) -> Result<Self, Error> {
         Self::open_directory(directory, OpenMode::CreateOrOpen)
     }
@@ -94,14 +94,14 @@ impl Instance {
             }
             Err(error) => return Err(Error::Wal(error)),
         };
-        match tablets.pin(catalog::TABLET) {
+        match tablets.pin(tablet_lifecycle::METADATA_TABLET) {
             Ok(_) => {}
             Err(tablet_storage::Error::UnregisteredTablet(_))
                 if can_bootstrap
                     && stream.recovery_bounds().map_err(Error::Wal)?.durable_end_lsn == 0
                     && tablets.is_empty().map_err(Error::Tablet)? =>
             {
-                tablets.register(catalog::TABLET).map_err(Error::Tablet)?;
+                tablets.register(tablet_lifecycle::METADATA_TABLET).map_err(Error::Tablet)?;
             }
             Err(error) => return Err(Error::Tablet(error)),
         }
@@ -109,10 +109,10 @@ impl Instance {
         let recovery = replay(&tablets, &stream, checkpoint.as_deref())?;
         let checkpoint_scn = recovery.checkpoint_scn();
         let engine = recovery.promote().map_err(Error::Transaction)?;
-        catalog::validate_live_roots(&engine, &tablets)?;
         Ok(Self {
             engine: Arc::new(engine),
-            ddl: Mutex::new(()),
+            tablet_lifecycle: Mutex::new(()),
+            maintenance: Mutex::new(Default::default()),
             tablets,
             stream,
             wal,
@@ -185,7 +185,7 @@ pub(super) fn replay(
                         cursor.lsn(),
                         cursor.scn(),
                         cursor.payload(),
-                        |pending| catalog::install_effects(tablets, &pending.effects),
+                        |pending| tablet_lifecycle::install_effects(tablets, &pending.effects),
                     )
                     .map_err(|error| match error {
                         EffectCommitError::Install(error) => error,
@@ -197,5 +197,8 @@ pub(super) fn replay(
         }
     }
     recovery.seal(tail.durable_end_lsn).map_err(Error::Transaction)?;
+    for tablet in recovery.live_tablets() {
+        tablets.pin(tablet).map_err(Error::Tablet)?;
+    }
     Ok(recovery)
 }

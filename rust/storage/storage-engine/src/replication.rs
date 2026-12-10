@@ -23,7 +23,7 @@ use transaction::Checkpoint;
 use wal::{BaseInfo, ReadRetention, Stream};
 
 use crate::{
-    Error, Instance,
+    Error, StorageEngine,
     checkpoint::FILE_NAME as CHECKPOINT,
     startup::{lock_instance, replay},
 };
@@ -48,9 +48,9 @@ pub struct Standby {
     _lock: ExclusiveFile,
 }
 
-impl Instance {
+impl StorageEngine {
     pub fn capture_baseline(&self) -> Result<Baseline<'_>, Error> {
-        let _ddl = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
+        let _ddl = self.lock_tablet_lifecycle()?;
         let _checkpoint = self.checkpoint.pin_selection()?;
         // Keep history at the checkpoint available until the physical generation is pinned.
         let _history = self.engine.snapshot(None).map_err(Error::Transaction)?;

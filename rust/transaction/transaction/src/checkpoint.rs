@@ -35,6 +35,7 @@ const MAGIC_WITH_HISTORY_FLOOR: &[u8; 8] = b"TXNCKPT9";
 const MAGIC_WITH_PHYSICAL_DEPENDENCIES: &[u8; 8] = b"TXNCKP10";
 const MAGIC_WITH_ROW_PRESENCE: &[u8; 8] = b"TXNCKP11";
 const MAGIC_WITH_ROW_DELTAS: &[u8; 8] = b"TXNCKP12";
+const MAGIC_WITH_LIVE_TABLETS: &[u8; 8] = b"TXNCKP13";
 const CHECKPOINT_DELETE_FLAG: u64 = 1 << 63;
 
 /// A complete transaction WAL checkpoint for an exclusive stream.
@@ -43,6 +44,7 @@ pub struct Checkpoint {
     pub(crate) owner: Arc<()>,
     pub(crate) generation: u64,
     required_publications: Vec<TabletPublication>,
+    live_tablets: Vec<TabletId>,
     position: BaseInfo,
     image: Vec<u8>,
 }
@@ -264,6 +266,7 @@ struct FrozenState {
     discarded_versions: BTreeMap<TabletId, u64>,
     physical_dependencies: BTreeMap<TabletId, TabletPublication>,
     retired_tablets: BTreeMap<TabletId, u64>,
+    live_tablets: Vec<TabletId>,
     write_schema_versions: BTreeMap<TabletId, NonZeroU64>,
     held_snapshots: BTreeMap<SnapshotId, u64>,
     held_write_reservations: BTreeMap<TabletId, WriteReservationId>,
@@ -320,6 +323,7 @@ impl FrozenCheckpoint {
                 .map(|(&tablet, &coverage)| (tablet, coverage))
                 .collect(),
             retired_tablets: state.retired_tablets.clone(),
+            live_tablets: state.live_tablets.iter().copied().collect(),
             write_schema_versions: state.write_schema_versions.clone(),
             held_snapshots: state.held_snapshots.clone(),
             held_write_reservations: state.held_write_reservations.clone(),
@@ -344,6 +348,10 @@ impl Checkpoint {
         self.position.curr_lsn
     }
 
+    pub fn live_tablets(&self) -> &[TabletId] {
+        &self.live_tablets
+    }
+
     pub fn replay_scn(&self) -> u64 {
         self.position.prev_scn
     }
@@ -355,7 +363,9 @@ impl Checkpoint {
     fn encode(owner: Arc<()>, generation: u64, position: BaseInfo, state: FrozenState) -> Self {
         let required_publications = state.physical_dependencies.values().copied().collect();
         let mut image = Vec::new();
-        let (format, magic) = if state.rows.iter().any(|row| matches!(row.data, RowData::Delta(_))) {
+        let (format, magic) = if !state.live_tablets.is_empty() {
+            (13, MAGIC_WITH_LIVE_TABLETS)
+        } else if state.rows.iter().any(|row| matches!(row.data, RowData::Delta(_))) {
             (12, MAGIC_WITH_ROW_DELTAS)
         } else if state.rows.iter().any(|row| row.was_present.is_some()) {
             (11, MAGIC_WITH_ROW_PRESENCE)
@@ -487,9 +497,18 @@ impl Checkpoint {
                 put_number(&mut image, coverage.replay_lsn);
             }
         }
+        if format >= 13 {
+            put_number(&mut image, state.live_tablets.len() as u64);
+            for tablet in &state.live_tablets {
+                put_number(&mut image, tablet.0);
+            }
+        }
         let checksum = crc64(&image);
         put_number(&mut image, checksum);
-        Self { owner, generation, required_publications, position, image }
+        Self {
+            owner, generation, required_publications, position, image,
+            live_tablets: state.live_tablets,
+        }
     }
 
     pub(crate) fn decode(image: &[u8]) -> Result<(BaseInfo, State)> {
@@ -523,6 +542,7 @@ impl Checkpoint {
             magic if magic == MAGIC_WITH_PHYSICAL_DEPENDENCIES => 10,
             magic if magic == MAGIC_WITH_ROW_PRESENCE => 11,
             magic if magic == MAGIC_WITH_ROW_DELTAS => 12,
+            magic if magic == MAGIC_WITH_LIVE_TABLETS => 13,
             _ => return Err(Error::InvalidCheckpoint),
         };
         let position = BaseInfo {
@@ -768,6 +788,17 @@ impl Checkpoint {
                 version == state.latest_version && !state.physical_dependencies.contains_key(tablet)
             }) {
                 return Err(Error::InvalidCheckpoint);
+            }
+        }
+        if format >= 13 {
+            for _ in 0..count(&mut reader, 8)? {
+                let tablet = TabletId(reader.u64()?);
+                if tablet.0 == 0 || state.retired_tablets.contains_key(&tablet)
+                    || state.live_tablets.last().is_some_and(|&last| tablet <= last)
+                {
+                    return Err(Error::InvalidCheckpoint);
+                }
+                state.live_tablets.insert(tablet);
             }
         }
         if !reader.0.is_empty() {

@@ -137,6 +137,11 @@ impl Recovery {
         self.reader.state.read().unwrap().physical_dependencies.keys().copied().collect()
     }
 
+    /// Native tablets required to exist at the current replay position.
+    pub fn live_tablets(&self) -> Vec<TabletId> {
+        self.reader.state.read().unwrap().live_tablets.iter().copied().collect()
+    }
+
     /// Verify coverage against the destination's durably installed tablet roots.
     /// Restore may retry with a fresh view after more physical data arrives.
     pub fn validate_physical_coverage(&mut self, installed: &[crate::TabletPublication]) -> Result<()> {

@@ -105,7 +105,7 @@ impl Session {
             None => self.begin_transaction(!implicit)?,
         };
         let instance = Arc::clone(&self.instance);
-        let engine = instance.engine();
+        let engine = instance.transaction_engine();
         let mut deadlines = WriteDeadlines {
             transaction: txn.deadline(),
             statement: self

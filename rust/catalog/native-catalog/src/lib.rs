@@ -20,13 +20,31 @@ use std::{
 
 use tablet_storage::TabletStore;
 use transaction::{
-    BaseRow, CommitProgress, EffectCommitError, EffectKind, Engine, InsertBase, Isolation, Mutation, ScanRange,
-    Snapshot, Statement, StorageEffect, TabletId, Transaction,
+    BaseRow, Engine, InsertBase, Isolation, Mutation, ScanRange,
+    Snapshot, Statement, TabletId, Transaction,
 };
 
-use crate::{Error, Instance};
+use storage_engine::{METADATA_TABLET as TABLET, StorageEngine};
 
-pub(crate) const TABLET: TabletId = TabletId(1);
+#[derive(Debug)]
+pub enum Error {
+    Storage(storage_engine::Error),
+    Transaction(transaction::Error),
+    Tablet(tablet_storage::Error),
+    InvalidCatalog,
+    DatabaseExists,
+    DatabaseNotFound,
+    TableExists,
+    IndexExists,
+    IndexNotFound,
+    TableNotFound,
+}
+
+pub struct Catalog<'a> {
+    storage: &'a StorageEngine,
+}
+
+
 pub const DEFAULT_DATABASE: &str = "test";
 const TABLE_FORMAT: &[u8; 4] = b"STB3";
 const TABLE_WITH_IDENTITY: &[u8; 4] = b"STB4";
@@ -110,7 +128,7 @@ enum Change<'a> {
     Drop,
     Truncate,
     AddIndex {
-        expected: NonZeroU64,
+        expected: (RelationId, NonZeroU64),
         name: &'a [u8],
         column: u64,
         unique: bool,
@@ -219,7 +237,7 @@ impl Table {
     }
 }
 
-pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Result<(), Error> {
+fn validate_storage_references(engine: &Engine, tablets: &TabletStore) -> Result<(), Error> {
     let snapshot = engine.snapshot(None).map_err(Error::Transaction)?;
     let catalog = tablets.pin_read(TABLET, &snapshot).map_err(Error::Tablet)?;
     let rows = catalog
@@ -283,10 +301,22 @@ fn has_database(read: &tablet_storage::TabletRead, database: &str) -> Result<boo
     }
 }
 
-impl Instance {
+impl<'a> Catalog<'a> {
+    pub fn new(storage: &'a StorageEngine) -> Self {
+        Self { storage }
+    }
+}
+
+impl Catalog<'_> {
+
+    /// Check SQL references after storage recovery has completed.
+    pub fn validate_storage_references(&self) -> Result<(), Error> {
+        validate_storage_references(self.storage.transaction_engine(), self.storage.tablets())
+    }
+
     pub fn database_exists(&self, snapshot: &Snapshot, database: &str) -> Result<bool, Error> {
-        let read = self
-            .tablets
+        let read = self.storage
+            .tablets()
             .pin_read(TABLET, snapshot)
             .map_err(Error::Tablet)?;
         has_database(&read, database)
@@ -303,10 +333,10 @@ impl Instance {
 
     fn change_database(&self, database: &str, create: bool) -> Result<(), Error> {
         let key = database_key(database)?;
-        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
-        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
-        let catalog = self
-            .tablets
+        let _guard = self.storage.lock_tablet_lifecycle().map_err(Error::Storage)?;
+        let snapshot = self.storage.transaction_engine().snapshot(None).map_err(Error::Transaction)?;
+        let catalog = self.storage
+            .tablets()
             .pin_read(TABLET, &snapshot)
             .map_err(Error::Tablet)?;
         match (create, has_database(&catalog, database)?) {
@@ -317,8 +347,8 @@ impl Instance {
         if !create && database == DEFAULT_DATABASE {
             return Err(Error::InvalidCatalog);
         }
-        let tx = self
-            .engine
+        let tx = self.storage
+            .transaction_engine()
             .begin(Isolation::ReadCommitted, false)
             .map_err(Error::Transaction)?;
         let staged = (|| {
@@ -345,7 +375,7 @@ impl Instance {
                 tables.push((key, row.value));
             }
             if !tablets.is_empty() {
-                self.engine
+                self.storage.transaction_engine()
                     .stage_tablet_removal(&tx, &tablets)
                     .map_err(Error::Transaction)?;
             }
@@ -363,8 +393,8 @@ impl Instance {
         name: impl Into<TableName<'a>>,
     ) -> Result<Option<Table>, Error> {
         let name = name.into();
-        let read = self
-            .tablets
+        let read = self.storage
+            .tablets()
             .pin_read(TABLET, snapshot)
             .map_err(Error::Tablet)?;
         if !has_database(&read, name.database)? {
@@ -384,7 +414,7 @@ impl Instance {
         snapshot: &Snapshot,
         database: &str,
     ) -> Result<Vec<(String, u32)>, Error> {
-        let read = self.tablets.pin_read(TABLET, snapshot).map_err(Error::Tablet)?;
+        let read = self.storage.tablets().pin_read(TABLET, snapshot).map_err(Error::Tablet)?;
         if !has_database(&read, database)? {
             return Err(Error::DatabaseNotFound);
         }
@@ -419,13 +449,13 @@ impl Instance {
         }
         let from_key = from.key()?;
         let to_key = to.key()?;
-        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
-        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        let _guard = self.storage.lock_tablet_lifecycle().map_err(Error::Storage)?;
+        let snapshot = self.storage.transaction_engine().snapshot(None).map_err(Error::Transaction)?;
         let table = self.find_table(&snapshot, from)?.ok_or(Error::TableNotFound)?;
         if self.find_table(&snapshot, to)?.is_some() {
             return Err(Error::TableExists);
         }
-        let tx = self.engine.begin(Isolation::ReadCommitted, false).map_err(Error::Transaction)?;
+        let tx = self.storage.transaction_engine().begin(Isolation::ReadCommitted, false).map_err(Error::Transaction)?;
         let value = table.encode();
         let staged = (|| {
             self.change_catalog_record(&tx, &from_key, Some(&value), None)?;
@@ -479,7 +509,7 @@ impl Instance {
     pub fn create_index<'a>(
         &self,
         table: impl Into<TableName<'a>>,
-        expected: NonZeroU64,
+        expected: (RelationId, NonZeroU64),
         name: &[u8],
         column: u64,
         unique: bool,
@@ -516,7 +546,7 @@ impl Instance {
         tx: &Transaction,
         snapshot: &Snapshot,
     ) -> Result<NonZeroU32, Error> {
-        let read = self.tablets.pin_read(TABLET, snapshot).map_err(Error::Tablet)?;
+        let read = self.storage.tablets().pin_read(TABLET, snapshot).map_err(Error::Tablet)?;
         let [row] = read
             .get_many(&[OID_COUNTER])
             .map_err(Error::Tablet)?
@@ -534,34 +564,6 @@ impl Instance {
         NonZeroU32::new(next).ok_or(Error::InvalidCatalog)
     }
 
-    fn stage_create_tablet(&self, tx: &Transaction) -> Result<TabletId, Error> {
-        Ok(self.stage_create_tablets(tx, 0)?[0])
-    }
-
-    fn stage_create_tablets(
-        &self,
-        tx: &Transaction,
-        additional: usize,
-    ) -> Result<Vec<TabletId>, Error> {
-        let tablet_id = |id: u64| {
-            id.checked_add(TABLET.0)
-                .map(TabletId)
-                .ok_or(Error::InvalidCatalog)
-        };
-        let mut tablets = vec![tablet_id(tx.id().0)?];
-        for _ in 0..additional {
-            let id = self
-                .engine
-                .allocate_object_id()
-                .map_err(Error::Transaction)?;
-            tablets.push(tablet_id(id.get())?);
-        }
-        self.engine
-            .stage_tablet_creation(tx, &tablets)
-            .map_err(Error::Transaction)?;
-        Ok(tablets)
-    }
-
     fn insert_backfill_key(
         &self,
         tx: &Transaction,
@@ -571,7 +573,7 @@ impl Instance {
         primary: &[u8],
     ) -> Result<(), Error> {
         if index.unique {
-            self.engine.insert_statement_batch(
+            self.storage.transaction_engine().insert_statement_batch(
                 tx,
                 statement,
                 index.tablet,
@@ -584,7 +586,7 @@ impl Instance {
                 },
             )
         } else {
-            self.engine.write_statement_batch(
+            self.storage.transaction_engine().write_statement_batch(
                 tx,
                 statement,
                 index.tablet,
@@ -602,9 +604,9 @@ impl Instance {
         index: &Index,
         project: &mut IndexKey<'_>,
     ) -> Result<(), Error> {
-        let initial = self.engine.snapshot(None).map_err(Error::Transaction)?;
-        let source = self
-            .tablets
+        let initial = self.storage.transaction_engine().snapshot(None).map_err(Error::Transaction)?;
+        let source = self.storage
+            .tablets()
             .pin_read(table, &initial)
             .map_err(Error::Tablet)?;
         let rows = source
@@ -615,8 +617,8 @@ impl Instance {
                 limit: usize::MAX,
             })
             .map_err(Error::Tablet)?;
-        let statement = self
-            .engine
+        let statement = self.storage
+            .transaction_engine()
             .begin_statement(tx)
             .map_err(Error::Transaction)?;
         let result: Result<(), Error> = (|| {
@@ -628,20 +630,20 @@ impl Instance {
             }
             Ok(())
         })();
-        let end = self.engine.end_statement(tx, &statement, result.is_err());
+        let end = self.storage.transaction_engine().end_statement(tx, &statement, result.is_err());
         result?;
         end.map_err(Error::Transaction)?;
         drop(source);
 
         // Catch up while the table still accepts writes. Only changes arriving
         // during this pass or while waiting for admission remain at cutover.
-        let caught_up = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        let caught_up = self.storage.transaction_engine().snapshot(None).map_err(Error::Transaction)?;
         self.catch_up_index(tx, table, index, &initial, &caught_up, project)?;
         drop(initial);
 
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            match self.engine.stage_write_schema(tx, &[table], revision) {
+            match self.storage.transaction_engine().stage_write_schema(tx, &[table], revision) {
                 Err(transaction::Error::Conflict) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(2));
                 }
@@ -651,7 +653,7 @@ impl Instance {
                 }
             }
         }
-        let cutover = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        let cutover = self.storage.transaction_engine().snapshot(None).map_err(Error::Transaction)?;
         self.catch_up_index(tx, table, index, &caught_up, &cutover, project)
     }
 
@@ -670,13 +672,13 @@ impl Instance {
         let changes = later
             .committed_rows_since(earlier, table)
             .map_err(Error::Transaction)?;
-        let before = self
-            .tablets
+        let before = self.storage
+            .tablets()
             .pin_read(table, earlier)
             .map_err(Error::Tablet)?;
-        let after = self.tablets.pin_read(table, later).map_err(Error::Tablet)?;
-        let statement = self
-            .engine
+        let after = self.storage.tablets().pin_read(table, later).map_err(Error::Tablet)?;
+        let statement = self.storage
+            .transaction_engine()
             .begin_statement(tx)
             .map_err(Error::Transaction)?;
         let result: Result<(), Error> = (|| {
@@ -700,7 +702,7 @@ impl Instance {
                 let new = key_at(&after)?;
                 if old != new {
                     if let Some(key) = &old {
-                        self.engine
+                        self.storage.transaction_engine()
                             .write_statement_batch(
                                 tx,
                                 &statement,
@@ -725,18 +727,18 @@ impl Instance {
             }
             Ok(())
         })();
-        let end = self.engine.end_statement(tx, &statement, result.is_err());
+        let end = self.storage.transaction_engine().end_statement(tx, &statement, result.is_err());
         result?;
         end.map_err(Error::Transaction)
     }
 
     fn change_table(&self, name: TableName<'_>, change: Change<'_>) -> Result<TabletId, Error> {
         let key = name.key()?;
-        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
-        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        let _guard = self.storage.lock_tablet_lifecycle().map_err(Error::Storage)?;
+        let snapshot = self.storage.transaction_engine().snapshot(None).map_err(Error::Transaction)?;
         let table = self.find_table(&snapshot, name)?;
-        let tx = self
-            .engine
+        let tx = self.storage
+            .transaction_engine()
             .begin(Isolation::ReadCommitted, false)
             .map_err(Error::Transaction)?;
         let staged = (|| {
@@ -752,10 +754,10 @@ impl Instance {
                     None,
                 ) => return Err(Error::TableNotFound),
                 (Change::Create(definition), None) => {
-                    let id = self.engine.allocate_object_id().map_err(Error::Transaction)?
+                    let id = self.storage.transaction_engine().allocate_object_id().map_err(Error::Transaction)?
                         .get().checked_add(TABLET.0).ok_or(Error::InvalidCatalog)?;
                     let oid = self.stage_relation_oid(&tx, &snapshot)?;
-                    let tablet = self.stage_create_tablet(&tx)?;
+                    let tablet = self.storage.stage_create_tablet(&tx).map_err(Error::Storage)?;
                     (
                         Some(Table {
                             id: RelationId(id),
@@ -770,18 +772,18 @@ impl Instance {
                 }
                 (Change::Drop, Some(table)) => {
                     let tablets: Vec<_> = table.tablets().collect();
-                    self.engine
+                    self.storage.transaction_engine()
                         .stage_tablet_removal(&tx, &tablets)
                         .map_err(Error::Transaction)?;
                     (None, table.tablet)
                 }
                 (Change::Truncate, Some(table)) => {
                     let old: Vec<_> = table.tablets().collect();
-                    self.engine
+                    self.storage.transaction_engine()
                         .stage_tablet_removal(&tx, &old)
                         .map_err(Error::Transaction)?;
                     let mut indexes = table.indexes.clone();
-                    let tablets = self.stage_create_tablets(&tx, indexes.len())?;
+                    let tablets = self.storage.stage_create_tablets(&tx, indexes.len()).map_err(Error::Storage)?;
                     let tablet = tablets[0];
                     for (index, id) in indexes.iter_mut().zip(tablets.into_iter().skip(1)) {
                         index.tablet = id;
@@ -807,10 +809,10 @@ impl Instance {
                         .ok_or(Error::IndexNotFound)?;
                     let removed = indexes.remove(position);
                     let revision = table.next_revision()?;
-                    self.engine
+                    self.storage.transaction_engine()
                         .stage_write_schema(&tx, &[table.tablet], revision)
                         .map_err(Error::Transaction)?;
-                    self.engine
+                    self.storage.transaction_engine()
                         .stage_tablet_removal(&tx, &[removed.tablet])
                         .map_err(Error::Transaction)?;
                     (
@@ -837,7 +839,7 @@ impl Instance {
                         return Err(Error::Transaction(transaction::Error::StaleSchema));
                     }
                     let revision = table.next_revision()?;
-                    self.engine
+                    self.storage.transaction_engine()
                         .stage_write_schema(&tx, &[table.tablet], revision)
                         .map_err(Error::Transaction)?;
                     let mut indexes = table.indexes.clone();
@@ -845,7 +847,7 @@ impl Instance {
                         let removed: Vec<_> = indexes.extract_if(.., |index| index.column == column)
                             .map(|index| index.tablet).collect();
                         if !removed.is_empty() {
-                            self.engine.stage_tablet_removal(&tx, &removed)
+                            self.storage.transaction_engine().stage_tablet_removal(&tx, &removed)
                                 .map_err(Error::Transaction)?;
                         }
                     }
@@ -871,7 +873,7 @@ impl Instance {
                     },
                     Some(table),
                 ) => {
-                    if table.revision != expected {
+                    if (table.id, table.revision) != expected {
                         return Err(Error::Transaction(transaction::Error::StaleSchema));
                     }
                     if table
@@ -883,7 +885,7 @@ impl Instance {
                     }
                     let revision = table.next_revision()?;
                     let index = Index {
-                        tablet: self.stage_create_tablet(&tx)?,
+                        tablet: self.storage.stage_create_tablet(&tx).map_err(Error::Storage)?,
                         column,
                         name: name.to_vec(),
                         unique,
@@ -925,20 +927,20 @@ impl Instance {
             (Some(before), None) => Mutation::delete_row(key, Some(key), before),
             (None, None) => return Err(Error::InvalidCatalog),
         };
-        let statement = self
-            .engine
+        let statement = self.storage
+            .transaction_engine()
             .begin_statement(tx)
             .map_err(Error::Transaction)?;
         let write = if before.is_none() {
-            self.tablets
-                .insert_batch(&self.engine, tx, &statement, TABLET.into(), &[mutation])
+            self.storage.tablets()
+                .insert_batch(self.storage.transaction_engine(), tx, &statement, TABLET.into(), &[mutation])
                 .map_err(Error::Tablet)
         } else {
-            self.engine
+            self.storage.transaction_engine()
                 .write_statement_batch(tx, &statement, TABLET, &[mutation])
                 .map_err(Error::Transaction)
         };
-        let end = self.engine.end_statement(tx, &statement, write.is_err());
+        let end = self.storage.transaction_engine().end_statement(tx, &statement, write.is_err());
         write?;
         end.map_err(Error::Transaction)
     }
@@ -947,25 +949,11 @@ impl Instance {
         let value = match staged {
             Ok(value) => value,
             Err(error) => {
-                self.engine.abort(tx).map_err(Error::Transaction)?;
+                self.storage.transaction_engine().abort(tx).map_err(Error::Transaction)?;
                 return Err(error);
             }
         };
-        if let CommitProgress::Install(commit) = self
-            .engine
-            .commit_with_storage(tx)
-            .map_err(Error::Transaction)?
-        {
-            commit
-                .install(|commit| install_effects(&self.tablets, commit.effects()))
-                .map_err(|error| {
-                    let cause = match error {
-                        EffectCommitError::Install(error) => error,
-                        EffectCommitError::Transaction(error) => Error::Transaction(error),
-                    };
-                    Error::CommitUnknown(Box::new(cause))
-                })?;
-        }
+        self.storage.commit(tx).map_err(Error::Storage)?;
         Ok(value)
     }
 }
@@ -986,190 +974,60 @@ fn decode_tablet(payload: &[u8]) -> Result<TabletId, Error> {
     Ok(TabletId(id))
 }
 
-pub(crate) fn install_effects<T: AsRef<[u8]>>(
-    tablets: &TabletStore,
-    effects: &[StorageEffect<T>],
-) -> Result<(), Error> {
-    for effect in effects {
-        match effect.kind {
-            EffectKind::CreateTablets => {
-                let ids = effect
-                    .created_tablets()
-                    .ok_or(Error::InvalidCatalog)?
-                    .collect::<Vec<_>>();
-                if ids.iter().any(|id| id.0 <= TABLET.0) {
-                    return Err(Error::InvalidCatalog);
-                }
-                tablets.register_batch(&ids).map_err(Error::Tablet)?;
-            }
-            // The transaction engine publishes retirement at the commit version.
-            EffectKind::DropTablets => {
-                let ids = effect.removed_tablets().ok_or(Error::InvalidCatalog)?;
-                if ids.into_iter().any(|id| id.0 <= TABLET.0) {
-                    return Err(Error::InvalidCatalog);
-                }
-            }
-            EffectKind::WriteSchema => {}
-            _ => return Err(Error::InvalidCatalog),
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use transaction::Transaction;
+
+    #[test]
+    fn index_build_rejects_a_same_name_replacement_with_the_same_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = StorageEngine::open(dir.path()).unwrap();
+        let catalog = Catalog::new(&storage);
+        catalog.create_table("events", b"original").unwrap();
+        let snapshot = storage.transaction_engine().snapshot(None).unwrap();
+        let original = catalog.find_table(&snapshot, "events").unwrap().unwrap();
+        catalog.drop_table("events").unwrap();
+        catalog.create_table("events", b"replacement").unwrap();
+        let latest = storage.transaction_engine().snapshot(None).unwrap();
+        let replacement = catalog.find_table(&latest, "events").unwrap().unwrap();
+        assert_eq!(replacement.revision, original.revision);
+
+        let expected = (original.id, original.revision);
+        assert!(matches!(
+            catalog.create_index("events", expected, b"idx", 2, false, |_, _| Ok(None)),
+            Err(Error::Transaction(transaction::Error::StaleSchema))
+        ));
+    }
 
     #[test]
     fn replacing_a_tablet_preserves_relation_identity() {
         let dir = tempfile::tempdir().unwrap();
-        let instance = Instance::open(dir.path()).unwrap();
-        let tablet = instance.create_table("events", b"schema").unwrap();
-        let snapshot = instance.engine().snapshot(None).unwrap();
-        let original = instance.find_table(&snapshot, "events").unwrap().unwrap();
+        let instance = StorageEngine::open(dir.path()).unwrap();
+        let tablet = Catalog::new(&instance).create_table("events", b"schema").unwrap();
+        let snapshot = instance.transaction_engine().snapshot(None).unwrap();
+        let original = Catalog::new(&instance).find_table(&snapshot, "events").unwrap().unwrap();
         assert_eq!(original.tablet, tablet);
         assert_ne!(original.id.0, tablet.0);
 
-        let replacement = instance.truncate_table("events").unwrap();
+        let replacement = Catalog::new(&instance).truncate_table("events").unwrap();
         assert_ne!(replacement, tablet);
-        let current = instance.engine().snapshot(None).unwrap();
-        let truncated = instance.find_table(&current, "events").unwrap().unwrap();
+        let current = instance.transaction_engine().snapshot(None).unwrap();
+        let truncated = Catalog::new(&instance).find_table(&current, "events").unwrap().unwrap();
         assert_eq!(truncated.id, original.id);
         assert_eq!(truncated.tablet, replacement);
         assert_eq!(
-            instance.find_table(&snapshot, "events").unwrap().unwrap().tablet,
+            Catalog::new(&instance).find_table(&snapshot, "events").unwrap().unwrap().tablet,
             tablet,
         );
 
         drop(current);
         drop(snapshot);
         drop(instance);
-        let reopened = Instance::open_existing(dir.path()).unwrap();
-        let snapshot = reopened.engine().snapshot(None).unwrap();
-        let recovered = reopened.find_table(&snapshot, "events").unwrap().unwrap();
+        let reopened = StorageEngine::open_existing(dir.path()).unwrap();
+        let snapshot = reopened.transaction_engine().snapshot(None).unwrap();
+        let recovered = Catalog::new(&reopened).find_table(&snapshot, "events").unwrap().unwrap();
         assert_eq!(recovered.id, original.id);
         assert_eq!(recovered.tablet, replacement);
     }
 
-    #[test]
-    fn root_installation_rejects_the_whole_group_when_a_tablet_is_retired() {
-        let dir = tempfile::tempdir().unwrap();
-        let instance = Instance::open(dir.path()).unwrap();
-        let retired = instance.create_table("retired", b"schema").unwrap();
-        let first = TabletId(retired.0 + 64);
-        let engine = instance.engine();
-        let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
-        let statement = engine.begin_statement(&writer).unwrap();
-        engine
-            .write_statement_batch(
-                &writer,
-                &statement,
-                retired,
-                &[Mutation::put(b"a", b"one"), Mutation::put(b"b", b"two")],
-            )
-            .unwrap();
-        engine.end_statement(&writer, &statement, false).unwrap();
-        engine.commit(&writer).unwrap();
-        instance.tablets.flush(engine, retired).unwrap().unwrap();
-        instance.drop_table("retired").unwrap();
-        instance.checkpoint().unwrap();
-        assert!(!instance
-            .tablets
-            .remove_retired_tablet(retired, std::num::NonZeroUsize::MIN)
-            .unwrap());
-
-        let payload = [first, retired]
-            .into_iter()
-            .flat_map(|id| id.0.to_le_bytes())
-            .collect::<Vec<_>>();
-        let effects = [StorageEffect {
-            kind: EffectKind::CreateTablets,
-            payload,
-        }];
-        assert!(matches!(
-            install_effects(&instance.tablets, &effects),
-            Err(Error::Tablet(tablet_storage::Error::StaleRoot))
-        ));
-
-        drop(instance);
-        let instance = Instance::open_existing(dir.path()).unwrap();
-        assert!(matches!(
-            instance.tablets.pin(first),
-            Err(tablet_storage::Error::UnregisteredTablet(id)) if id == first
-        ));
-    }
-
-    #[test]
-    fn restart_installs_root_before_publishing_catalog_row() {
-        let dir = tempfile::tempdir().unwrap();
-        let roots;
-        {
-            let instance = Instance::open(dir.path()).unwrap();
-            let tx = instance
-                .engine
-                .begin(Isolation::ReadCommitted, false)
-                .unwrap();
-            roots = instance.stage_create_tablets(&tx, 1).unwrap();
-            persist_with_one_root(&instance, &tx, &roots);
-            assert!(matches!(
-                instance.tablets.pin(roots[1]),
-                Err(tablet_storage::Error::UnregisteredTablet(id)) if id == roots[1]
-            ));
-        }
-        let instance = Instance::open(dir.path()).unwrap();
-        let snapshot = instance.engine.snapshot(None).unwrap();
-        let table = instance.find_table(&snapshot, "pending").unwrap().unwrap();
-        assert_eq!(table.tablet, roots[0]);
-        assert_eq!(table.indexes[0].tablet, roots[1]);
-        assert!(roots
-            .into_iter()
-            .all(|tablet| instance.tablets.pin(tablet).is_ok()));
-    }
-
-    fn persist_with_one_root(instance: &Instance, tx: &Transaction, roots: &[TabletId]) {
-        let statement = instance.engine.begin_statement(tx).unwrap();
-        instance
-            .tablets
-            .insert_batch(
-                &instance.engine,
-                tx,
-                &statement,
-                TABLET.into(),
-                &[Mutation::insert(
-                    &TableName::from("pending").key().unwrap(),
-                    &Table {
-                        id: RelationId(roots[0].0),
-                        oid: None,
-                        tablet: roots[0],
-                        revision: NonZeroU64::MIN,
-                        definition: vec![],
-                        indexes: vec![Index {
-                            tablet: roots[1],
-                            column: 2,
-                            name: b"by_value".to_vec(),
-                            unique: false,
-                        }],
-                    }
-                    .encode(),
-                )],
-            )
-            .unwrap();
-        instance
-            .engine
-            .end_statement(tx, &statement, false)
-            .unwrap();
-        let CommitProgress::Install(receipt) = instance.engine.commit_with_storage(tx).unwrap()
-        else {
-            panic!("create must wait for tablet installation");
-        };
-        let failed = receipt.install(|_| {
-            instance.tablets.register(roots[0]).map_err(Error::Tablet)?;
-            Err(Error::InvalidCatalog)
-        });
-        assert!(matches!(
-            failed,
-            Err(EffectCommitError::Install(Error::InvalidCatalog))
-        ));
-    }
 }

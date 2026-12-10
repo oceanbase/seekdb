@@ -14,7 +14,7 @@
 
 use std::{collections::VecDeque, sync::Arc};
 
-use engine_runtime::TableName;
+use native_catalog::{Catalog, TableName};
 use row_data::Value;
 use sql_engine::{CompileSettings, QuerySource, Statement};
 use sql_types::{IntegerType, SqlType};
@@ -163,8 +163,7 @@ impl PointReads {
             .position(|entry| entry.matches(access.database, point, settings))
         {
             let entry = &self.0[index];
-            let current = access
-                .instance
+            let current = Catalog::new(access.instance)
                 .find_table(
                     &access.snapshot,
                     TableName {
@@ -173,7 +172,7 @@ impl PointReads {
                         table: std::str::from_utf8(point.table).map_err(|_| QueryError::Syntax)?,
                     },
                 )
-                .map_err(QueryError::storage)?;
+                .map_err(QueryError::catalog)?;
             if current.is_some_and(|table| {
                 table.tablet == entry.tablet && table.revision.get() == entry.revision
             }) {
@@ -293,8 +292,8 @@ mod tests {
     #[test]
     fn point_plan_reuses_parameters_and_follows_table_replacement() {
         let directory = tempfile::tempdir().unwrap();
-        let instance = engine_runtime::Instance::open(directory.path()).unwrap();
-        let tablet = instance
+        let instance = storage_engine::StorageEngine::open(directory.path()).unwrap();
+        let tablet = Catalog::new(&instance)
             .create_table(
                 "items",
                 b"CREATE TABLE items(id INT PRIMARY KEY, c CHAR(60))",
@@ -302,7 +301,7 @@ mod tests {
             .unwrap();
         let access = || Access {
             instance: &instance,
-            snapshot: instance.engine().snapshot(None).unwrap(),
+            snapshot: instance.transaction_engine().snapshot(None).unwrap(),
             database: b"test",
             dependencies: None,
         };
@@ -334,8 +333,8 @@ mod tests {
         let oversized = compile(b"SELECT c FROM items WHERE id=2147483648");
         assert!(matches!(oversized, ReadExecution::Ordinary(_, _)));
 
-        instance.drop_table("items").unwrap();
-        let replacement = instance
+        Catalog::new(&instance).drop_table("items").unwrap();
+        let replacement = Catalog::new(&instance)
             .create_table("items", b"CREATE TABLE items(id BIGINT PRIMARY KEY, c INT)")
             .unwrap();
         let ReadExecution::Point(third, Value::Signed(2)) =

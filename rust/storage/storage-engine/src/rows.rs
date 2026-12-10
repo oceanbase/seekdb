@@ -15,7 +15,7 @@
 use tablet_storage::TabletRead;
 use transaction::{Mutation, Snapshot, Statement, TabletId, Transaction, WriteTarget};
 
-use crate::{Error, Index, Instance};
+use crate::{Error, StorageEngine};
 
 pub struct PinnedRows {
     pub table: TabletRead,
@@ -38,29 +38,30 @@ pub enum RowWrite<'a> {
     },
 }
 
-pub struct IndexKeys<'a> {
-    pub index: &'a Index,
+pub struct IndexKeys {
+    pub tablet: TabletId,
+    pub unique: bool,
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,
 }
 
-impl Instance {
+impl StorageEngine {
     pub fn pin_table(
         &self,
         snapshot: &Snapshot,
         table: TabletId,
-        indexes: &[Index],
+        indexes: impl IntoIterator<Item = TabletId>,
     ) -> Result<PinnedRows, Error> {
         let table = self
             .tablets
             .pin_read(table, snapshot)
             .map_err(Error::Tablet)?;
         let indexes = indexes
-            .iter()
-            .map(|index| {
+            .into_iter()
+            .map(|tablet| {
                 self.tablets
-                    .pin_read(index.tablet, snapshot)
-                    .map(|read| (index.tablet, read))
+                    .pin_read(tablet, snapshot)
+                    .map(|read| (tablet, read))
                     .map_err(Error::Tablet)
             })
             .collect::<Result<_, _>>()?;
@@ -69,13 +70,13 @@ impl Instance {
 
     /// Stage the base row and its index changes in one statement.
     /// The caller rolls back the statement if a write or index key fails.
-    pub fn write_row<'index, E>(
+    pub fn write_row<E>(
         &self,
         tx: &Transaction,
         statement: &Statement,
         target: WriteTarget,
         row: RowWrite<'_>,
-        indexes: impl IntoIterator<Item = Result<IndexKeys<'index>, E>>,
+        indexes: impl IntoIterator<Item = Result<IndexKeys, E>>,
     ) -> Result<(), E>
     where
         E: From<Error>,
@@ -101,13 +102,13 @@ impl Instance {
                 self.stage_row(
                     tx,
                     statement,
-                    keys.index.tablet.into(),
+                    keys.tablet.into(),
                     Mutation::delete_row(key, Some(key), primary),
                     false,
                 )?;
             }
             if let Some(key) = &keys.after {
-                let mutation = if keys.index.unique {
+                let mutation = if keys.unique {
                     Mutation::insert(key, primary)
                 } else {
                     Mutation::put(key, primary)
@@ -115,9 +116,9 @@ impl Instance {
                 self.stage_row(
                     tx,
                     statement,
-                    keys.index.tablet.into(),
+                    keys.tablet.into(),
                     mutation,
-                    keys.index.unique,
+                    keys.unique,
                 )?;
             }
         }

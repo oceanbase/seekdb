@@ -39,7 +39,13 @@ Each crate manifest declares its direct dependencies. The [workspace manifest](.
 - `server/src/session.rs` owns statement dispatch, session variables, and the
   transaction handle. The session supplies catalog and storage access to
   `sql-engine` and pulls typed batches from `CompiledQuery::execute`.
-- `engine-runtime` owns the instance catalog and coordinates storage and WAL.
+- `native-catalog` owns database, table, and index definitions and publishes
+  catalog changes together with tablet lifecycle changes.
+- `storage-engine` opens the storage directory, recovers WAL, and coordinates
+  transactions, tablets, checkpoint publication, and storage maintenance.
+  The transaction checkpoint carries the live tablet IDs, including empty tablets.
+- `server/src/storage_maintenance.rs` schedules maintenance and stops its thread
+  on shutdown. Storage policy and progress belong to `storage-engine`.
 
 The old `mysql-service` and `sql-session` paths are documented in the
 [SQL pipeline history](rust-sql-pipeline.md). Archived C++ BUILD files

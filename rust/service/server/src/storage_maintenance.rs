@@ -19,26 +19,32 @@ use std::thread::{self, JoinHandle};
 
 use std::time::Duration;
 
+use storage_engine::{Error, StorageEngine};
 use variables::Key;
-use engine_runtime::{Error, Instance, Maintenance};
 
-pub(crate) struct Worker {
+pub(crate) struct StorageMaintenanceWorker {
     stop: Sender<()>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl Worker {
-    pub(crate) fn start(instance: Arc<Instance>, config: Arc<variables::instance::Config>) -> io::Result<Self> {
+impl StorageMaintenanceWorker {
+    pub(crate) fn start(
+        instance: Arc<StorageEngine>,
+        config: Arc<variables::instance::Config>,
+    ) -> io::Result<Self> {
         let (stop, receiver) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("storage-maintenance".to_owned())
             .spawn(move || {
-                let mut maintenance = Maintenance::default();
                 let mut last_recycled = 0;
-                while receiver.recv_timeout(Duration::from_millis(config.snapshot().effective.integer(Key::MAINTENANCE_INTERVAL_MS)))
-                    == Err(RecvTimeoutError::Timeout)
+                while receiver.recv_timeout(Duration::from_millis(
+                    config
+                        .snapshot()
+                        .effective
+                        .integer(Key::MAINTENANCE_INTERVAL_MS),
+                )) == Err(RecvTimeoutError::Timeout)
                 {
-                    match tick(&instance, &mut maintenance) {
+                    match tick(&instance) {
                         Ok(Some(report)) if report.recycled_through > last_recycled => {
                             last_recycled = report.recycled_through;
                             eprintln!("recycled WAL through {last_recycled}");
@@ -55,7 +61,7 @@ impl Worker {
     }
 }
 
-impl Drop for Worker {
+impl Drop for StorageMaintenanceWorker {
     fn drop(&mut self) {
         let _ = self.stop.send(());
         if let Some(thread) = self.thread.take() {
@@ -64,16 +70,13 @@ impl Drop for Worker {
     }
 }
 
-fn tick(
-    instance: &Instance,
-    maintenance: &mut Maintenance,
-) -> Result<Option<engine_runtime::MaintenanceReport>, Error> {
+fn tick(instance: &StorageEngine) -> Result<Option<storage_engine::MaintenanceReport>, Error> {
     // The SQL service does not expose historical reads. Active snapshots
     // continue to pin their actual read versions in the transaction engine.
     let floor = instance
-        .engine()
+        .transaction_engine()
         .snapshot(None)
         .map_err(Error::Transaction)?
         .version();
-    maintenance.tick(instance, floor)
+    instance.maintain(floor)
 }

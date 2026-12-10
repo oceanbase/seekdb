@@ -10,7 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 variables = { workspace = true }
-engine-runtime = { workspace = true }
+storage-engine = { workspace = true }
+native-catalog = { workspace = true }
 libc = "0.2"
 parser = { workspace = true }
 async-trait = "0.1"

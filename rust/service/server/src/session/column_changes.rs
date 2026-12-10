@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use catalog_metadata::native_table::{ColumnLifetime, VersionedColumn};
+use native_catalog::Catalog;
 use sql_engine::{ColumnChange, TableReference};
 
 use crate::rows::{table_columns, table_name, Table};
@@ -29,13 +30,12 @@ impl Session {
         let name = table_name(self.database.as_bytes(), table)?;
         let snapshot = self
             .instance
-            .engine()
+            .transaction_engine()
             .snapshot(None)
             .map_err(QueryError::Transaction)?;
-        let table = self
-            .instance
+        let table = Catalog::new(&self.instance)
             .find_table(&snapshot, name)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
             .ok_or(QueryError::UnknownTable)?;
         let mut schema = table_columns(&table.definition)?;
         let generation = schema
@@ -84,9 +84,9 @@ impl Session {
         schema.generation = generation;
         Table::validate_columns(&schema)?;
         let definition = schema.encode().map_err(|_| QueryError::InvalidRow)?;
-        self.instance
+        Catalog::new(&self.instance)
             .revise_table(name, &table, &definition, dropped_column)
-            .map_err(QueryError::storage)
+            .map_err(QueryError::catalog)
     }
 }
 
@@ -96,11 +96,11 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::sync::Arc;
 
-    use engine_runtime::Instance;
+    use storage_engine::StorageEngine;
     use row_data::Value;
     use variables::instance::Config;
 
-    use super::Session;
+    use super::{Catalog, Session};
 
     fn query(session: &mut Session, sql: &str) -> Vec<Vec<Value>> {
         let mut rows = Vec::new();
@@ -116,7 +116,7 @@ mod tests {
     #[test]
     fn mixed_column_layouts_remain_readable_after_storage_rewrites() {
         let dir = tempfile::tempdir().unwrap();
-        let instance = Arc::new(Instance::open(dir.path()).unwrap());
+        let instance = Arc::new(StorageEngine::open(dir.path()).unwrap());
         let config_path = dir.path().join("etc/test.conf");
         Config::install(&config_path, Default::default()).unwrap();
         let config = Arc::new(Config::open(&config_path, Default::default()).unwrap());
@@ -130,9 +130,9 @@ mod tests {
             "CREATE TABLE events (id BIGINT PRIMARY KEY, old_value BIGINT)",
         );
         query(&mut session, "INSERT INTO events VALUES (1, 10), (2, 20)");
-        let engine = instance.engine();
+        let engine = instance.transaction_engine();
         let tablets = instance.tablets();
-        let tablet = instance
+        let tablet = Catalog::new(&instance)
             .find_table(&engine.snapshot(None).unwrap(), "events")
             .unwrap()
             .unwrap()

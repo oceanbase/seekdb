@@ -37,7 +37,8 @@ use tablet_storage::TabletScan;
 use transaction::{ScanRange, Snapshot, TabletId, Transaction};
 
 use crate::session::QueryError;
-use engine_runtime::{IndexKeys, Instance, PinnedRows, RowWrite};
+use native_catalog::Catalog;
+use storage_engine::{IndexKeys, PinnedRows, RowWrite, StorageEngine};
 
 pub(crate) struct TableLayout {
     layout: RowLayout,
@@ -61,11 +62,11 @@ struct RowHistory {
 
 #[derive(Clone)]
 pub(crate) struct Table {
-    relation: engine_runtime::RelationId,
+    relation: native_catalog::RelationId,
     tablet: TabletId,
     write_target: transaction::WriteTarget,
     revision: i64,
-    indexes: Vec<engine_runtime::Index>,
+    indexes: Vec<native_catalog::Index>,
     layout: RowLayout,
     columns: Vec<Column>,
     defaults: Vec<Option<Value>>,
@@ -162,10 +163,9 @@ impl Table {
         })
     }
 
-    pub(crate) fn revision(&self) -> std::num::NonZeroU64 {
-        self.write_target
-            .schema_version
-            .expect("catalog tables have a revision")
+    pub(crate) fn catalog_identity(&self) -> (native_catalog::RelationId, std::num::NonZeroU64) {
+        let revision = self.write_target.schema_version.expect("catalog tables have a revision");
+        (self.relation, revision)
     }
 
     pub(crate) fn index_column(&self, name: &[u8]) -> Result<u64, QueryError> {
@@ -188,12 +188,12 @@ impl Table {
         unique: bool,
         primary: &[u8],
         row: &[u8],
-    ) -> Result<Option<Vec<u8>>, engine_runtime::Error> {
+    ) -> Result<Option<Vec<u8>>, native_catalog::Error> {
         let row = self
             .decode(row)
-            .map_err(|_| engine_runtime::Error::InvalidCatalog)?;
+            .map_err(|_| native_catalog::Error::InvalidCatalog)?;
         self.index_key(column, unique, primary, row.values())
-            .map_err(|_| engine_runtime::Error::InvalidCatalog)
+            .map_err(|_| native_catalog::Error::InvalidCatalog)
     }
 
     fn index_key(
@@ -415,11 +415,11 @@ fn row_key(row: &[Value]) -> Result<[u8; 8], QueryError> {
 pub(crate) struct RelationDependency {
     database: String,
     name: String,
-    id: engine_runtime::RelationId,
+    id: native_catalog::RelationId,
 }
 
 pub(crate) struct Access<'a> {
-    pub instance: &'a Instance,
+    pub instance: &'a StorageEngine,
     pub snapshot: Snapshot,
     pub database: &'a [u8],
     pub dependencies: Option<&'a RefCell<Vec<RelationDependency>>>,
@@ -428,12 +428,12 @@ pub(crate) struct Access<'a> {
 pub(crate) fn table_name<'a>(
     selected: &'a [u8],
     source: TableReference<'a>,
-) -> Result<engine_runtime::TableName<'a>, QueryError> {
+) -> Result<native_catalog::TableName<'a>, QueryError> {
     let qualifier = source.database;
     if qualifier.is_some_and(crate::system_view::reserved_schema) {
         return Err(QueryError::UnknownTable);
     }
-    Ok(engine_runtime::TableName {
+    Ok(native_catalog::TableName {
         database: std::str::from_utf8(qualifier.filter(|schema| !schema.eq_ignore_ascii_case(b"public")).unwrap_or(selected))
             .map_err(|_| QueryError::Syntax)?,
         table: std::str::from_utf8(source.name).map_err(|_| QueryError::Syntax)?,
@@ -469,17 +469,17 @@ fn legacy_columns(definition: &[u8]) -> Result<Vec<ColumnDefinition>, QueryError
 impl Access<'_> {
     pub(crate) fn check_dependencies(&self, dependencies: &[RelationDependency]) -> Result<(), QueryError> {
         for dependency in dependencies {
-            let name = engine_runtime::TableName {
+            let name = native_catalog::TableName {
                 database: &dependency.database,
                 table: &dependency.name,
             };
-            let table = self.instance.find_table(&self.snapshot, name);
+            let table = Catalog::new(self.instance).find_table(&self.snapshot, name);
             match table {
                 Ok(Some(table)) if table.id == dependency.id => {}
-                Ok(_) | Err(engine_runtime::Error::DatabaseNotFound) => {
+                Ok(_) | Err(native_catalog::Error::DatabaseNotFound) => {
                     return Err(QueryError::ChangedRelation);
                 }
-                Err(error) => return Err(QueryError::storage(error)),
+                Err(error) => return Err(QueryError::catalog(error)),
             }
         }
         Ok(())
@@ -487,10 +487,9 @@ impl Access<'_> {
 
     pub(crate) fn table(&self, source: TableReference<'_>) -> Result<Table, QueryError> {
         let name = table_name(self.database, source)?;
-        let table = self
-            .instance
+        let table = Catalog::new(self.instance)
             .find_table(&self.snapshot, name)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
             .ok_or(QueryError::UnknownTable)?;
         if let Some(dependencies) = self.dependencies {
             let dependency = RelationDependency {
@@ -689,7 +688,7 @@ impl ScanReader for Access<'_> {
     fn prepare(&self, table: &Table) -> Result<PinnedTable, QueryError> {
         let rows = self
             .instance
-            .pin_table(&self.snapshot, table.tablet, &table.indexes)
+            .pin_table(&self.snapshot, table.tablet, table.indexes.iter().map(|index| index.tablet))
             .map_err(QueryError::storage)?;
         Ok(PinnedTable {
             table: table.clone(),
@@ -832,13 +831,13 @@ impl FulltextSource for NoIndex {
 }
 
 pub(crate) struct Writer<'a> {
-    pub instance: &'a Instance,
+    pub instance: &'a StorageEngine,
     pub tx: &'a Transaction,
     pub statement: &'a transaction::Statement,
 }
 
-impl From<engine_runtime::Error> for QueryError {
-    fn from(error: engine_runtime::Error) -> Self {
+impl From<storage_engine::Error> for QueryError {
+    fn from(error: storage_engine::Error) -> Self {
         Self::storage(error)
     }
 }
@@ -848,11 +847,12 @@ fn index_keys<'a>(
     primary: &'a [u8],
     before: Option<&'a [Value]>,
     after: Option<&'a [Value]>,
-) -> impl Iterator<Item = Result<IndexKeys<'a>, QueryError>> + 'a {
+) -> impl Iterator<Item = Result<IndexKeys, QueryError>> + 'a {
     table.indexes.iter().map(move |index| {
         let encode = |row| table.index_key(index.column, index.unique, primary, row);
         Ok(IndexKeys {
-            index,
+            tablet: index.tablet,
+            unique: index.unique,
             before: before.map(encode).transpose()?.flatten(),
             after: after.map(encode).transpose()?.flatten(),
         })

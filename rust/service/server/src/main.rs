@@ -13,7 +13,7 @@
 // limitations under the License.
 
 mod postgres;
-mod maintenance;
+mod storage_maintenance;
 mod rows;
 mod session;
 mod system_view;
@@ -27,7 +27,8 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use variables::{instance::{Config, Values}, Key};
-use engine_runtime::{Instance, Standby};
+use native_catalog::Catalog;
+use storage_engine::{StorageEngine, Standby};
 
 const MAX_CONNECTIONS: usize = 128;
 
@@ -38,7 +39,7 @@ fn main() -> io::Result<()> {
             let primary = Path::new(primary);
             let standby = Path::new(standby);
             return match action.to_str() {
-                Some("seed") => Instance::open_existing(primary)
+                Some("seed") => StorageEngine::open_existing(primary)
                     .and_then(|instance| instance.capture_baseline()?.seed(standby)),
                 Some("catch-up") => Standby::open(standby)
                     .and_then(|mut receiver| receiver.catch_up_from(primary))
@@ -76,26 +77,29 @@ fn main() -> io::Result<()> {
     }
     shutdown::install()?;
     let instance = Arc::new(
-        Instance::open(Path::new("."))
+        StorageEngine::open(Path::new("."))
             .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?,
     );
+    Catalog::new(&instance)
+        .validate_storage_references()
+        .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
     let authentication = postgres::authentication(password.as_deref(), Arc::clone(&instance));
     drop(password);
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
-    let maintenance = maintenance::Worker::start(Arc::clone(&instance), Arc::clone(&config))?;
+    let maintenance = storage_maintenance::StorageMaintenanceWorker::start(Arc::clone(&instance), Arc::clone(&config))?;
     eprintln!("listening on {}", listener.local_addr()?);
     let mut connections = Connections(Vec::new());
     let result = connections.accept(&listener, &instance, &config, &authentication);
     drop(listener);
-    let admission = instance.engine().close_admission();
+    let admission = instance.transaction_engine().close_admission();
     drop(connections);
     drop(maintenance);
     result?;
     admission
         .map_err(|error| io::Error::other(format!("close transaction admission: {error:?}")))?;
     let drained = instance
-        .engine()
+        .transaction_engine()
         .transactions_drained()
         .map_err(|error| io::Error::other(format!("drain transactions: {error:?}")))?;
     if !drained {
@@ -138,7 +142,7 @@ impl Connections {
     fn accept(
         &mut self,
         listener: &TcpListener,
-        instance: &Arc<Instance>,
+        instance: &Arc<StorageEngine>,
         config: &Arc<Config>,
         authentication: &Arc<postgres::Authentication>,
     ) -> io::Result<()> {
@@ -182,7 +186,7 @@ impl Connections {
     fn spawn(
         &mut self,
         stream: TcpStream,
-        instance: Arc<Instance>,
+        instance: Arc<StorageEngine>,
         config: Arc<Config>,
         authentication: Arc<postgres::Authentication>,
         id: u32,

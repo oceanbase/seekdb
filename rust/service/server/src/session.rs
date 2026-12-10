@@ -21,7 +21,8 @@ use std::net::TcpStream;
 use std::time::Instant;
 use std::{io, num::NonZeroUsize, sync::Arc};
 
-use engine_runtime::Instance;
+use native_catalog::Catalog;
+use storage_engine::StorageEngine;
 use sql_engine::{
     DdlStatement, SavepointCommand, SessionCommand, Statement,
     TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,
@@ -46,7 +47,8 @@ pub(crate) enum QueryError {
     FailedTransaction,
     TooManyParameters,
     Unsupported,
-    Storage(Arc<engine_runtime::Error>),
+    Storage(Arc<storage_engine::Error>),
+    Catalog(Arc<native_catalog::Error>),
     Tablet(Arc<tablet_storage::Error>),
     InvalidRow,
     RowTooLarge,
@@ -94,14 +96,23 @@ impl From<io::Error> for QueryError {
 }
 
 impl QueryError {
-    pub(crate) fn storage(error: engine_runtime::Error) -> Self {
+    pub(crate) fn storage(error: storage_engine::Error) -> Self {
         match error {
-            engine_runtime::Error::Transaction(error) => Self::Transaction(error),
-            engine_runtime::Error::RowConflict(release) => Self::RowConflict(release),
-            engine_runtime::Error::Tablet(error) => Self::tablet(error),
+            storage_engine::Error::Transaction(error) => Self::Transaction(error),
+            storage_engine::Error::RowConflict(release) => Self::RowConflict(release),
+            storage_engine::Error::Tablet(error) => Self::tablet(error),
             error => Self::Storage(Arc::new(error)),
         }
     }
+    pub(crate) fn catalog(error: native_catalog::Error) -> Self {
+        match error {
+            native_catalog::Error::Storage(error) => Self::storage(error),
+            native_catalog::Error::Transaction(error) => Self::Transaction(error),
+            native_catalog::Error::Tablet(error) => Self::tablet(error),
+            error => Self::Catalog(Arc::new(error)),
+        }
+    }
+
     pub(crate) fn tablet(error: tablet_storage::Error) -> Self {
         match error {
             tablet_storage::Error::Transaction(error) => Self::Transaction(error),
@@ -173,7 +184,7 @@ fn compile_write(access: &Access<'_>, source: sql_engine::WriteSource<'_>, param
 }
 
 pub(crate) struct Session {
-    instance: Arc<Instance>,
+    instance: Arc<StorageEngine>,
     socket: TcpStream,
     client_id: u32,
     database: String,
@@ -192,13 +203,13 @@ struct TransactionOverrides {
 }
 
 impl Session {
-    pub(crate) fn new(instance: Arc<Instance>, config: Arc<Config>, socket: TcpStream, client_id: u32) -> Self {
+    pub(crate) fn new(instance: Arc<StorageEngine>, config: Arc<Config>, socket: TcpStream, client_id: u32) -> Self {
         let snapshot = config.snapshot();
         Self {
             instance,
             socket,
             client_id,
-            database: engine_runtime::DEFAULT_DATABASE.to_owned(),
+            database: native_catalog::DEFAULT_DATABASE.to_owned(),
             started: false,
             config,
             active: None,
@@ -222,15 +233,14 @@ impl Session {
         let database = std::str::from_utf8(database).map_err(|_| QueryError::Syntax)?;
         let snapshot = self
             .instance
-            .engine()
+            .transaction_engine()
             .snapshot(None)
             .map_err(QueryError::Transaction)?;
-        if !self
-            .instance
+        if !Catalog::new(&self.instance)
             .database_exists(&snapshot, database)
-            .map_err(QueryError::storage)?
+            .map_err(QueryError::catalog)?
         {
-            return Err(QueryError::storage(engine_runtime::Error::DatabaseNotFound));
+            return Err(QueryError::catalog(native_catalog::Error::DatabaseNotFound));
         }
         self.database = database.to_owned();
         Ok(())
@@ -296,7 +306,7 @@ impl Session {
         database: &'s [u8],
         dependencies: Option<&'s RefCell<Vec<RelationDependency>>>,
     ) -> Result<Access<'s>, QueryError> {
-        let snapshot = self.instance.engine().snapshot(self.active.as_ref())
+        let snapshot = self.instance.transaction_engine().snapshot(self.active.as_ref())
             .map_err(QueryError::Transaction)?;
         Ok(Access { instance: &self.instance, snapshot, database, dependencies })
     }
@@ -484,7 +494,7 @@ impl Session {
         let result = (|| {
             let access = Access {
                 instance: &self.instance,
-                snapshot: self.instance.engine().snapshot(self.active.as_ref())
+                snapshot: self.instance.transaction_engine().snapshot(self.active.as_ref())
                     .map_err(QueryError::Transaction)?,
                 database,
                 dependencies: None,
@@ -512,22 +522,22 @@ impl Session {
             } => {
                 let database = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
                 self.begin_ddl()?;
-                match self.instance.create_database(database) {
+                match Catalog::new(&self.instance).create_database(database) {
                     Ok(()) => Ok(()),
-                    Err(engine_runtime::Error::DatabaseExists) if if_not_exists => Ok(()),
-                    Err(error) => Err(QueryError::storage(error)),
+                    Err(native_catalog::Error::DatabaseExists) if if_not_exists => Ok(()),
+                    Err(error) => Err(QueryError::catalog(error)),
                 }
             }
             DdlStatement::DropDatabase { name, if_exists } => {
                 let database = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
-                if database == engine_runtime::DEFAULT_DATABASE {
+                if database == native_catalog::DEFAULT_DATABASE {
                     return Err(QueryError::Unsupported);
                 }
                 self.begin_ddl()?;
-                match self.instance.drop_database(database) {
+                match Catalog::new(&self.instance).drop_database(database) {
                     Ok(()) => Ok(()),
-                    Err(engine_runtime::Error::DatabaseNotFound) if if_exists => Ok(()),
-                    Err(error) => Err(QueryError::storage(error)),
+                    Err(native_catalog::Error::DatabaseNotFound) if if_exists => Ok(()),
+                    Err(error) => Err(QueryError::catalog(error)),
                 }
             }
             DdlStatement::CreateTable(table) => {
@@ -542,24 +552,24 @@ impl Session {
                     .map_err(|_| QueryError::InvalidRow)?;
                 self.begin_ddl()?;
                 let name = table_name(self.database.as_bytes(), table.target)?;
-                match self.instance.create_table(name, &definition) {
+                match Catalog::new(&self.instance).create_table(name, &definition) {
                     Ok(_) => Ok(()),
-                    Err(engine_runtime::Error::TableExists) if table.if_not_exists => Ok(()),
-                    Err(error) => Err(QueryError::storage(error)),
+                    Err(native_catalog::Error::TableExists) if table.if_not_exists => Ok(()),
+                    Err(error) => Err(QueryError::catalog(error)),
                 }
             }
             DdlStatement::RenameTable { from, to } => {
                 self.begin_ddl()?;
                 let from = table_name(self.database.as_bytes(), from)?;
                 let to = table_name(self.database.as_bytes(), to)?;
-                self.instance.rename_table(from, to).map_err(QueryError::storage)
+                Catalog::new(&self.instance).rename_table(from, to).map_err(QueryError::catalog)
             }
             DdlStatement::AlterColumn { table, change } => self.alter_column(table, change),
             DdlStatement::CreateIndex(index) => {
                 self.begin_ddl()?;
                 let snapshot = self
                     .instance
-                    .engine()
+                    .transaction_engine()
                     .snapshot(None)
                     .map_err(QueryError::Transaction)?;
                 let access = Access {
@@ -575,25 +585,25 @@ impl Session {
                 let table = access.table(reference)?;
                 let name = table_name(access.database, reference)?;
                 let column = table.index_column(&index.column)?;
-                match self.instance.create_index(
+                match Catalog::new(&self.instance).create_index(
                     name,
-                    table.revision(),
+                    table.catalog_identity(),
                     index.name,
                     column,
                     index.unique,
                     |primary, row| table.backfill_key(column, index.unique, primary, row),
                 ) {
                     Ok(()) => Ok(()),
-                    Err(engine_runtime::Error::IndexExists) if index.if_not_exists => Ok(()),
-                    Err(error) => Err(QueryError::storage(error)),
+                    Err(native_catalog::Error::IndexExists) if index.if_not_exists => Ok(()),
+                    Err(error) => Err(QueryError::catalog(error)),
                 }
             }
             DdlStatement::DropIndex { table, name } => {
                 self.begin_ddl()?;
                 let table = table_name(self.database.as_bytes(), table)?;
-                self.instance
+                Catalog::new(&self.instance)
                     .drop_index(table, name)
-                    .map_err(QueryError::storage)
+                    .map_err(QueryError::catalog)
             }
             DdlStatement::DropTables {
                 relations,
@@ -604,10 +614,10 @@ impl Session {
                 };
                 self.begin_ddl()?;
                 let name = table_name(self.database.as_bytes(), *table)?;
-                match self.instance.drop_table(name) {
+                match Catalog::new(&self.instance).drop_table(name) {
                     Ok(_) => Ok(()),
-                    Err(engine_runtime::Error::TableNotFound) if if_exists => Ok(()),
-                    Err(error) => Err(QueryError::storage(error)),
+                    Err(native_catalog::Error::TableNotFound) if if_exists => Ok(()),
+                    Err(error) => Err(QueryError::catalog(error)),
                 }
             }
         }
@@ -644,7 +654,7 @@ impl Session {
         }
         if let (Key::TRANSACTION_ISOLATION, Setting::Isolation(isolation)) = (key, &value) {
             if let Some(tx) = self.active.as_mut() {
-                self.instance.engine().update_idle_isolation(tx, transaction_isolation(*isolation))
+                self.instance.transaction_engine().update_idle_isolation(tx, transaction_isolation(*isolation))
                     .map_err(QueryError::Transaction)?;
             }
         }
@@ -784,7 +794,7 @@ impl Session {
 
     fn savepoint(&mut self, command: SavepointCommand<'_>) -> Result<(), QueryError> {
         let instance = Arc::clone(&self.instance);
-        let engine = instance.engine();
+        let engine = instance.transaction_engine();
         let result = match command {
             SavepointCommand::Create(name) => {
                 if self.active.is_none() && !self.autocommit() {
@@ -810,7 +820,7 @@ impl Session {
     }
 
     fn transaction(&mut self, command: TransactionCommand) -> Result<(), QueryError> {
-        let engine = self.instance.engine();
+        let engine = self.instance.transaction_engine();
         if let Some(tx) = self.active.take() {
             let result = if matches!(command, TransactionCommand::Rollback) {
                 engine.abort(&tx)
@@ -832,7 +842,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if let Some(tx) = self.active.take() {
-            let _ = self.instance.engine().abort(&tx);
+            let _ = self.instance.transaction_engine().abort(&tx);
         }
     }
 }
