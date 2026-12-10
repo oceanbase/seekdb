@@ -113,6 +113,7 @@ impl Instance {
         Ok(Self {
             engine: Arc::new(engine),
             ddl: Mutex::new(()),
+            capture_attempts: Default::default(),
             tablets,
             stream,
             wal,

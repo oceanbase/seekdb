@@ -24,7 +24,7 @@ pub use maintenance::{Maintenance, MaintenanceReport};
 pub use replication::{Baseline, Standby};
 pub use rows::{IndexKeys, PinnedRows, RowWrite, RowWriteTarget};
 
-use std::io;
+use std::{collections::BTreeMap, io};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -67,6 +67,7 @@ impl From<io::Error> for Error {
 pub struct Instance {
     engine: Arc<Engine>,
     ddl: Mutex<()>,
+    capture_attempts: Mutex<BTreeMap<transaction::TabletId, usize>>,
     tablets: TabletStore,
     stream: Stream,
     wal: Env,

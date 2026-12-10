@@ -25,13 +25,15 @@ use transaction::{
 };
 
 use super::{
-    Index, IndexBuildRows, IndexDefinition, IndexKind, TABLET, Table, TableName, decode_bytes,
-    decode_tablet, encode_bytes,
+    decode_bytes, decode_tablet, encode_bytes, Index, IndexBuildRows, IndexDefinition, IndexKind,
+    Table, TableName, TABLET,
 };
 use crate::{Error, Instance};
 
 pub(super) const KEY_TAG: u8 = 2;
 const FORMAT: &[u8; 4] = b"IDX1";
+const MAX_CUTOVER_MARKERS: usize = 64;
+const MAX_CUTOVER_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Eq, PartialEq)]
 enum Phase {
@@ -328,9 +330,36 @@ impl Instance {
                 Some(&before),
                 Some(&table.encode()),
             )?;
-            Ok(build)
+            Ok((build, roots[1]))
         })();
-        self.finish_catalog(&tx, staged)
+        self.finish_new_capture(&tx, staged)
+    }
+
+    fn finish_new_capture<T>(
+        &self,
+        tx: &Transaction,
+        staged: Result<(T, TabletId), Error>,
+    ) -> Result<T, Error> {
+        let mut registered = None;
+        let staged = staged.and_then(|(result, tablet)| {
+            self.capture_attempts
+                .lock()
+                .map_err(|_| Error::InvalidCatalog)?
+                .insert(tablet, 0);
+            registered = Some(tablet);
+            Ok(result)
+        });
+        let result = self.finish_catalog(tx, staged);
+        if let (Err(_), Some(tablet)) = (&result, registered) {
+            self.forget_capture(tablet);
+        }
+        result
+    }
+
+    fn forget_capture(&self, tablet: TabletId) {
+        if let Ok(mut captures) = self.capture_attempts.lock() {
+            captures.remove(&tablet);
+        }
     }
 
     fn pending_index_build(&self, base: TabletId) -> Result<Option<(Build, Arc<[u8]>)>, Error> {
@@ -372,6 +401,14 @@ impl Instance {
         marker.extend_from_slice(primary);
         // Markers for one primary are adjacent, and separate transactions have separate keys.
         marker.extend_from_slice(&tx.id().0.to_be_bytes());
+        if let Some(attempts) = self
+            .capture_attempts
+            .lock()
+            .map_err(|_| Error::InvalidCatalog)?
+            .get_mut(&build.capture)
+        {
+            *attempts = attempts.saturating_add(1);
+        }
         self.engine
             .write_statement_batch(tx, statement, build.capture, &[Mutation::put(&marker, b"")])
             .map_err(Error::Transaction)
@@ -386,6 +423,7 @@ impl Instance {
         if build.target.tablet != target || build.phase != Phase::Ready {
             return Err(Error::InvalidCatalog);
         }
+        let previous_capture = build.capture;
         let tx = self
             .engine
             .begin(Isolation::ReadCommitted, false)
@@ -405,9 +443,191 @@ impl Instance {
                 after: None,
             };
             build.capture = next_capture;
-            self.change_catalog_record(&tx, &build_key(base), Some(&record), Some(&build.encode()))
+            self.change_catalog_record(
+                &tx,
+                &build_key(base),
+                Some(&record),
+                Some(&build.encode()),
+            )?;
+            Ok(((), next_capture))
         })();
-        self.finish_catalog(&tx, staged)
+        self.finish_new_capture(&tx, staged)?;
+        self.forget_capture(previous_capture);
+        Ok(())
+    }
+
+    /// Publish with a small tail. A larger or unknown capture is sealed and
+    /// reconciled outside the writer reservation.
+    fn try_publish_index<E: From<Error>>(
+        &self,
+        base: TabletId,
+        target: TabletId,
+        check: &mut impl FnMut() -> Result<(), E>,
+        project: &mut IndexBuildRows<'_, E>,
+    ) -> Result<bool, E> {
+        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
+        let (build, record) = self
+            .pending_index_build(base)?
+            .ok_or(Error::IndexNotFound)?;
+        if build.target.tablet != target || build.phase != Phase::Ready {
+            return Err(Error::InvalidCatalog.into());
+        }
+        check()?;
+        let tx = self
+            .engine
+            .begin(Isolation::ReadCommitted, false)
+            .map_err(Error::Transaction)?;
+        let staged: Result<bool, E> = (|| {
+            self.engine
+                .reserve_tablet_writes(&tx, &[base])
+                .map_err(Error::Transaction)?;
+            if !self
+                .capture_attempts
+                .lock()
+                .map_err(|_| Error::InvalidCatalog)?
+                .get(&build.capture)
+                .is_some_and(|attempts| *attempts <= MAX_CUTOVER_MARKERS)
+            {
+                return Ok(false);
+            }
+            let applied = self
+                .engine
+                .open_held_snapshot(build.snapshot)
+                .map_err(Error::Transaction)?
+                .ok_or(Error::InvalidCatalog)?;
+            let current = self.engine.snapshot(None).map_err(Error::Transaction)?;
+            let catalog = self
+                .tablets
+                .pin_read(TABLET, &current)
+                .map_err(Error::Tablet)?;
+            let before = row_image(&catalog, &build.table_key)?.ok_or(Error::InvalidCatalog)?;
+            let mut table = Table::decode(&before)?;
+            if table.tablet != base
+                || table.building != Some(target)
+                || table.revision != build.revision
+            {
+                return Err(Error::Transaction(transaction::Error::StaleSchema).into());
+            }
+            let old = self
+                .tablets
+                .pin_read(base, &applied)
+                .map_err(Error::Tablet)?;
+            let new = self
+                .tablets
+                .pin_read(base, &current)
+                .map_err(Error::Tablet)?;
+            let capture = self
+                .tablets
+                .pin_read(build.capture, &current)
+                .map_err(Error::Tablet)?;
+            if !self.stage_index_tail(&tx, &build.target, &old, &new, &capture, check, project)? {
+                return Ok(false);
+            }
+
+            table.revision = table.next_revision()?;
+            table.building = None;
+            table.indexes.push(build.target);
+            self.engine
+                .stage_write_schema(&tx, &[base], table.revision)
+                .map_err(Error::Transaction)?;
+            self.engine
+                .stage_tablet_removal(&tx, &[build.capture])
+                .map_err(Error::Transaction)?;
+            self.engine
+                .stage_release_snapshot(&tx, build.snapshot)
+                .map_err(Error::Transaction)?;
+            self.change_catalog_record(
+                &tx,
+                &build.table_key,
+                Some(&before),
+                Some(&table.encode()),
+            )?;
+            self.change_catalog_record(&tx, &build_key(base), Some(&record), None)?;
+            check()?;
+            Ok(true)
+        })();
+        if matches!(staged, Ok(false)) {
+            self.engine.abort(&tx).map_err(Error::Transaction)?;
+            return Ok(false);
+        }
+        let published = self.finish_catalog(&tx, staged)?;
+        self.forget_capture(build.capture);
+        Ok(published)
+    }
+
+    fn stage_index_tail<E: From<Error>>(
+        &self,
+        tx: &Transaction,
+        target: &Index,
+        old: &TabletRead,
+        new: &TabletRead,
+        capture: &TabletRead,
+        check: &mut impl FnMut() -> Result<(), E>,
+        project: &mut IndexBuildRows<'_, E>,
+    ) -> Result<bool, E> {
+        let statement = self
+            .engine
+            .begin_statement(tx)
+            .map_err(Error::Transaction)?;
+        let result: Result<_, E> = (|| {
+            let markers = capture
+                .scan(ScanRange {
+                    lower: Unbounded,
+                    upper: Unbounded,
+                    reverse: false,
+                    limit: MAX_CUTOVER_MARKERS + 1,
+                })
+                .map_err(Error::Tablet)?;
+            let mut previous = None;
+            let mut source_bytes = 0_usize;
+            let mut index_bytes = 0_usize;
+            for (position, row) in markers.enumerate() {
+                check()?;
+                if position == MAX_CUTOVER_MARKERS {
+                    return Ok(false);
+                }
+                let (marker, _) = row.map_err(Error::Tablet)?;
+                let primary = marker_primary(&marker)?;
+                if previous.as_deref() == Some(primary) {
+                    continue;
+                }
+                let before = row_image(old, primary)?;
+                let after = row_image(new, primary)?;
+                source_bytes = source_bytes
+                    .saturating_add(before.as_deref().map_or(0, <[u8]>::len))
+                    .saturating_add(after.as_deref().map_or(0, <[u8]>::len));
+                if source_bytes > MAX_CUTOVER_BYTES {
+                    return Ok(false);
+                }
+                let result = project(
+                    primary,
+                    before.as_deref(),
+                    after.as_deref(),
+                    &mut |mutation| {
+                        index_bytes = index_bytes
+                            .saturating_add(mutation.key().len())
+                            .saturating_add(mutation.full_value().map_or(0, <[u8]>::len));
+                        if index_bytes > MAX_CUTOVER_BYTES {
+                            return Err(Error::Transaction(transaction::Error::Conflict).into());
+                        }
+                        self.write_backfill_mutation(tx, &statement, target, mutation)
+                            .map_err(E::from)
+                    },
+                );
+                if index_bytes > MAX_CUTOVER_BYTES {
+                    return Ok(false);
+                }
+                result?;
+                previous = Some(primary.to_vec());
+            }
+            Ok(true)
+        })();
+        let end = self
+            .engine
+            .end_statement(tx, &statement, !matches!(result, Ok(true)));
+        let within_budget = result?;
+        end.map_err(Error::Transaction)?;
+        Ok(within_budget)
     }
 
     /// Commit one page of baseline or captured keys with its exclusive cursor.
@@ -544,6 +764,7 @@ fn row_image(read: &TabletRead, key: &[u8]) -> Result<Option<Arc<[u8]>>, Error> 
 
 #[cfg(test)]
 mod tests {
+    use super::super::IndexBuildWrite;
     use super::*;
     use crate::RowWrite;
 
@@ -647,17 +868,15 @@ mod tests {
         drop(held);
 
         let page_size = NonZeroUsize::new(1).unwrap();
-        assert!(
-            !instance
-                .backfill_index_page::<Error>(
-                    base,
-                    build.target.tablet,
-                    page_size,
-                    &mut || Ok(()),
-                    &mut |key, _, after, write| write(Mutation::put(key, after.unwrap())),
-                )
-                .unwrap()
-        );
+        assert!(!instance
+            .backfill_index_page::<Error>(
+                base,
+                build.target.tablet,
+                page_size,
+                &mut || Ok(()),
+                &mut |key, _, after, write| write(Mutation::put(key, after.unwrap())),
+            )
+            .unwrap());
         rows(
             &instance,
             [
@@ -807,21 +1026,19 @@ mod tests {
         drop(held);
 
         let mut resumed = Vec::new();
-        assert!(
-            instance
-                .backfill_index_page::<Error>(
-                    base.tablet,
-                    build.target.tablet,
-                    NonZeroUsize::new(4).unwrap(),
-                    &mut || Ok(()),
-                    &mut |key, _, after, write| {
-                        let value = after.unwrap();
-                        resumed.push((key.to_vec(), value.to_vec()));
-                        write(Mutation::put(key, value))
-                    },
-                )
-                .unwrap()
-        );
+        assert!(instance
+            .backfill_index_page::<Error>(
+                base.tablet,
+                build.target.tablet,
+                NonZeroUsize::new(4).unwrap(),
+                &mut || Ok(()),
+                &mut |key, _, after, write| {
+                    let value = after.unwrap();
+                    resumed.push((key.to_vec(), value.to_vec()));
+                    write(Mutation::put(key, value))
+                },
+            )
+            .unwrap());
         assert_eq!(
             resumed,
             [
@@ -872,29 +1089,22 @@ mod tests {
             true,
         );
         let mut keys = Vec::new();
-        let mut project =
-            |key: &[u8],
-             before: Option<&[u8]>,
-             after: Option<&[u8]>,
-             write: &mut super::super::IndexBuildWrite<'_, Error>| {
-                keys.push(key.to_vec());
-                match (before, after) {
-                    (_, Some(value)) => write(Mutation::put(key, value)),
-                    (Some(old), None) => write(Mutation::delete_row(key, Some(key), old)),
-                    (None, None) => Ok(()),
-                }
-            };
-        assert!(
-            !instance
-                .backfill_index_page(
-                    base,
-                    target,
-                    NonZeroUsize::new(2).unwrap(),
-                    &mut || Ok(()),
-                    &mut project,
-                )
-                .unwrap()
-        );
+        let mut project = |key: &[u8],
+                           before: Option<&[u8]>,
+                           after: Option<&[u8]>,
+                           write: &mut IndexBuildWrite<'_, Error>| {
+            keys.push(key.to_vec());
+            copy_image(key, before, after, write)
+        };
+        assert!(!instance
+            .backfill_index_page(
+                base,
+                target,
+                NonZeroUsize::new(2).unwrap(),
+                &mut || Ok(()),
+                &mut project,
+            )
+            .unwrap());
         drop(instance);
 
         let instance = Instance::open(directory).unwrap();
@@ -904,25 +1114,21 @@ mod tests {
             Phase::Reconcile { sealed: id, through: end, ref after } if id == sealed && end == through
                 && marker_primary(after.as_deref().unwrap()).unwrap() == b"b"
         ));
-        assert!(
-            instance
-                .backfill_index_page(
-                    base,
-                    target,
-                    NonZeroUsize::new(8).unwrap(),
-                    &mut || Ok(()),
-                    &mut project,
-                )
-                .unwrap()
-        );
+        assert!(instance
+            .backfill_index_page(
+                base,
+                target,
+                NonZeroUsize::new(8).unwrap(),
+                &mut || Ok(()),
+                &mut project,
+            )
+            .unwrap());
         assert_eq!(keys, [b"0", b"b", b"c"].map(|key| key.to_vec()));
-        assert!(
-            instance
-                .engine()
-                .open_held_snapshot(build.snapshot)
-                .unwrap()
-                .is_none()
-        );
+        assert!(instance
+            .engine()
+            .open_held_snapshot(build.snapshot)
+            .unwrap()
+            .is_none());
         let (pending, _) = instance.pending_index_build(base).unwrap().unwrap();
         assert_eq!(pending.snapshot, through);
         assert_eq!(pending.phase, Phase::Ready);
@@ -952,5 +1158,86 @@ mod tests {
             .map(|row| marker_primary(&row.unwrap().0).unwrap().to_vec())
             .collect::<Vec<_>>();
         assert_eq!(captures, [b"b".to_vec()]);
+        verify_index_publication(&instance, base, target, &current);
+    }
+
+    fn copy_image(
+        key: &[u8],
+        before: Option<&[u8]>,
+        after: Option<&[u8]>,
+        write: &mut IndexBuildWrite<'_, Error>,
+    ) -> Result<(), Error> {
+        match (before, after) {
+            (_, Some(value)) => write(Mutation::put(key, value)),
+            (Some(old), None) => write(Mutation::delete_row(key, Some(key), old)),
+            (None, None) => Ok(()),
+        }
+    }
+
+    fn verify_index_publication(
+        instance: &Instance,
+        base: TabletId,
+        target: TabletId,
+        before: &transaction::Snapshot,
+    ) {
+        assert!(!instance
+            .try_publish_index(base, target, &mut || Ok(()), &mut copy_image)
+            .unwrap());
+        instance.seal_index_changes(base, target).unwrap();
+        rows(
+            instance,
+            std::iter::repeat_with(|| RowWrite::Update {
+                key: b"b",
+                before: b"after seal",
+                after: b"after seal",
+            })
+            .take(MAX_CUTOVER_MARKERS + 1),
+            true,
+        );
+        let page_size = NonZeroUsize::new(8).unwrap();
+        assert!(instance
+            .backfill_index_page(base, target, page_size, &mut || Ok(()), &mut copy_image)
+            .unwrap());
+        assert!(!instance
+            .try_publish_index(base, target, &mut || Ok(()), &mut copy_image)
+            .unwrap());
+        instance.seal_index_changes(base, target).unwrap();
+        assert!(instance
+            .backfill_index_page(base, target, page_size, &mut || Ok(()), &mut copy_image)
+            .unwrap());
+        rows(
+            instance,
+            [RowWrite::Insert {
+                key: b"d",
+                value: b"cutover tail",
+            }],
+            true,
+        );
+        let (pending, _) = instance.pending_index_build(base).unwrap().unwrap();
+        assert!(instance
+            .try_publish_index(base, target, &mut || Ok(()), &mut copy_image)
+            .unwrap());
+
+        assert!(instance
+            .find_table(before, "docs")
+            .unwrap()
+            .unwrap()
+            .indexes
+            .is_empty());
+        let latest = instance.engine().snapshot(None).unwrap();
+        let published = instance.find_table(&latest, "docs").unwrap().unwrap();
+        assert_eq!(published.building, None);
+        assert_eq!(published.indexes[0].tablet, target);
+        assert!(instance.pending_index_build(base).unwrap().is_none());
+        assert!(instance
+            .engine()
+            .open_held_snapshot(pending.snapshot)
+            .unwrap()
+            .is_none());
+        let read = instance.tablets().pin_read(target, &latest).unwrap();
+        let values = read.get_many(&[b"b", b"c", b"d"]).unwrap();
+        assert_eq!(values[0].as_ref().unwrap().value.as_ref(), b"after seal");
+        assert!(values[1].is_none());
+        assert_eq!(values[2].as_ref().unwrap().value.as_ref(), b"cutover tail");
     }
 }
