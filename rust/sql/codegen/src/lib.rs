@@ -26,12 +26,12 @@ use bound_statement::BoundWrite;
 use physical_plan::PrimaryKeySelection;
 
 pub fn plan_write(
-    write: BoundWrite, columns: &[WriteColumn], indexes: &[catalog_metadata::FulltextIndex],
+    write: BoundWrite, columns: &[WriteColumn], primary_key: Option<u64>, indexes: &[catalog_metadata::FulltextIndex],
 ) -> Result<LoweredWrite, LoweringError> {
     let selection = match &write {
         BoundWrite::Insert(_) => PrimaryKeySelection::Full,
         BoundWrite::Update { filter, .. } | BoundWrite::Delete { filter } => {
-            access::primary_access(filter, columns.first().map(|column| column.id))
+            access::primary_access(filter, primary_key)
         }
     };
     lower::generate_write(write, columns, selection, indexes)

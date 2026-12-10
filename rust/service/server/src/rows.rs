@@ -36,6 +36,9 @@ use engine_runtime::{IndexKeys, IndexKind, Instance, PinnedRows, RowWrite, RowWr
 
 mod fulltext;
 mod fulltext_read;
+mod keys;
+
+use keys::{PrimaryKey, RowKey, key};
 pub(crate) mod index_metadata;
 
 pub(crate) use fulltext::Backfill as FulltextBackfill;
@@ -43,8 +46,15 @@ pub(crate) use fulltext::refresh_statistics as refresh_fulltext_statistics;
 
 pub(crate) struct TableLayout {
     layout: RowLayout,
+    primary: PrimaryKey,
     columns: Vec<Column>,
     defaults: Vec<Option<Value>>,
+}
+
+impl TableLayout {
+    pub(crate) fn document_column(&self) -> Option<u64> {
+        self.primary.document_slot().map(|slot| self.columns[slot].id)
+    }
 }
 
 #[derive(Clone)]
@@ -54,6 +64,8 @@ pub(crate) struct Table {
     write_target: RowWriteTarget,
     revision: i64,
     indexes: Vec<engine_runtime::Index>,
+    primary: PrimaryKey,
+    document_mapping: Option<TabletId>,
     layout: RowLayout,
     columns: Vec<Column>,
     defaults: Vec<Option<Value>>,
@@ -78,13 +90,20 @@ impl Table {
         let columns = create
             .bind_storage_columns::<()>(true)
             .map_err(|_| QueryError::InvalidRow)?;
-        let TableLayout { layout, columns, defaults } =
-            Table::layout_for(columns)?;
+        let storage = Self::layout_for(columns)?;
+        let document_mapping = table.indexes.iter().find(|index| index.kind == IndexKind::DocumentMapping);
+        if document_mapping.map(|index| index.column) != storage.document_column() {
+            return Err(QueryError::InvalidRow);
+        }
+        let document_mapping = document_mapping.map(|index| index.tablet);
+        let TableLayout { layout, primary, columns, defaults } = storage;
         Ok(Self {
             name: create.target.name.to_vec(),
             tablet: table.tablet,
             write_target: table.row_write_target(),
             revision: i64::try_from(table.revision.get()).map_err(|_| QueryError::InvalidRow)?,
+            primary,
+            document_mapping,
             layout,
             columns,
             defaults,
@@ -106,7 +125,7 @@ impl Table {
     }
 
     pub(crate) fn max_primary_key(&self) -> Option<u64> {
-        match self.layout.column(0)?.ty {
+        match self.layout.column(self.primary.integer_slot()?)?.ty {
             SqlType::Integer(IntegerType::Signed(width)) => Some(width.unsigned_max() >> 1),
             _ => None,
         }
@@ -115,24 +134,15 @@ impl Table {
     pub(crate) fn layout_for(
         columns: Vec<ColumnDefinition>,
     ) -> Result<TableLayout, QueryError> {
-        if columns
-            .first()
-            .is_none_or(|column| column.key_position != 1)
-            || columns
-                .iter()
-                .skip(1)
-                .any(|column| column.key_position != 0)
-        {
-            return Err(QueryError::Unsupported);
-        }
+        let primary = PrimaryKey::bind(&columns)?;
         let mut typed = Vec::new();
         let mut metadata = Vec::new();
         let mut defaults = Vec::new();
         for (slot, c) in columns.into_iter().enumerate() {
-            let hidden_key =
-                slot == 0 && !c.visible && c.data_type == ColumnKind::Varbinary && c.size == 16;
+            let hidden_id = primary.generated_slot() == Some(slot)
+                && !c.visible && c.data_type == ColumnKind::Varbinary && c.size == 16;
             if c.generated
-                || (!c.visible && !hidden_key)
+                || (!c.visible && !hidden_id)
                 || c.storage.autoincrement
                 || c.storage.descending
                 || c.storage.current_default_is_expression
@@ -144,14 +154,14 @@ impl Table {
                 ColumnKind::Signed(width) => {
                     (ScalarType::Integer(IntegerType::Signed(width)), 63, false)
                 }
-                ColumnKind::Varchar if slot != 0 => (ScalarType::Varchar, text_collation()?, true),
-                ColumnKind::Char if slot != 0 => (ScalarType::Character, text_collation()?, true),
-                ColumnKind::Varbinary if slot != 0 || hidden_key => (ScalarType::Varchar, 63, false),
-                ColumnKind::Text(kind) if slot != 0 => (lob_scalar(kind), text_collation()?, false),
-                ColumnKind::Blob(kind) if slot != 0 => (lob_scalar(kind), 63, false),
+                ColumnKind::Varchar => (ScalarType::Varchar, text_collation()?, true),
+                ColumnKind::Char => (ScalarType::Character, text_collation()?, true),
+                ColumnKind::Varbinary => (ScalarType::Varchar, 63, false),
+                ColumnKind::Text(kind) => (lob_scalar(kind), text_collation()?, false),
+                ColumnKind::Blob(kind) => (lob_scalar(kind), 63, false),
                 _ => return Err(QueryError::Unsupported),
             };
-            let nullable = c.nullable && slot != 0;
+            let nullable = c.nullable && !hidden_id && !primary.columns().contains(&slot);
             let ty = ColumnType {
                 scalar,
                 nullable,
@@ -185,7 +195,7 @@ impl Table {
             metadata.push(Column {
                 id: c.storage.id,
                 name: c.name,
-                visibility: if hidden_key { ColumnVisibility::Hidden } else { ColumnVisibility::Visible },
+                visibility: if hidden_id { ColumnVisibility::Hidden } else { ColumnVisibility::Visible },
                 not_null_for_read: !nullable,
                 auto_increment: false,
                 generated: false,
@@ -194,6 +204,7 @@ impl Table {
         }
         Ok(TableLayout {
             layout: RowLayout::new(typed),
+            primary,
             columns: metadata,
             defaults,
         })
@@ -204,11 +215,12 @@ impl Table {
     }
 
     pub(crate) fn index_column(&self, name: &[u8]) -> Result<u64, QueryError> {
-        if self.columns[0].visibility == ColumnVisibility::Hidden {
+        if matches!(self.primary, PrimaryKey::Heap(_)) {
             return Err(QueryError::Unsupported);
         }
-        for (slot, column) in self.columns.iter().enumerate().skip(1) {
-            if catalog_metadata::name_matches(false, &column.name, name)
+        for (slot, column) in self.columns.iter().enumerate() {
+            if !self.primary.columns().contains(&slot)
+                && catalog_metadata::name_matches(false, &column.name, name)
                 && matches!(
                     self.layout.column(slot).map(|column| column.ty),
                     Some(SqlType::Integer(IntegerType::Signed(_)))
@@ -269,6 +281,7 @@ impl Table {
             .ok_or(QueryError::InvalidRow)?;
         match row.get(slot) {
             Some(Value::Null) => Ok(None),
+            Some(Value::Binary(id)) if self.primary.document_slot() == Some(slot) => Ok(Some(id.to_vec())),
             Some(Value::Signed(value)) => {
                 let mut encoded = Vec::with_capacity(16);
                 encoded.extend_from_slice(&key(*value));
@@ -287,6 +300,18 @@ impl Table {
             version: self.revision,
             has_triggers: false,
             columns: self.columns.clone(),
+        }
+    }
+
+    fn primary_key(&self, row: &[Value]) -> Result<RowKey, QueryError> {
+        self.primary.encode(row, &self.layout)
+    }
+
+    fn posting_suffix<'a>(&self, row: &'a [Value], primary: &'a [u8]) -> Result<&'a [u8], QueryError> {
+        let Some(slot) = self.primary.document_slot() else { return Ok(primary) };
+        match row.get(slot) {
+            Some(Value::Binary(id)) if id.len() == 16 => Ok(id),
+            _ => Err(QueryError::InvalidRow),
         }
     }
 
@@ -399,35 +424,6 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], QueryError> {
     Ok(*head)
 }
 
-fn key(value: i64) -> [u8; 8] {
-    ((value as u64) ^ (1 << 63)).to_be_bytes()
-}
-
-enum RowKey {
-    Signed([u8; 8]),
-    Heap([u8; 16]),
-}
-
-impl AsRef<[u8]> for RowKey {
-    fn as_ref(&self) -> &[u8] {
-        match self {
-            Self::Signed(key) => key,
-            Self::Heap(key) => key,
-        }
-    }
-}
-
-fn row_key(row: &[Value]) -> Result<RowKey, QueryError> {
-    match row.first() {
-        Some(Value::Signed(value)) => Ok(RowKey::Signed(key(*value))),
-        Some(Value::Binary(value)) => {
-            let id = value.as_ref().try_into().map_err(|_| QueryError::InvalidRow)?;
-            Ok(RowKey::Heap(id))
-        }
-        _ => Err(QueryError::InvalidRow),
-    }
-}
-
 pub(crate) struct Access<'a> {
     pub instance: &'a Instance,
     pub snapshot: Snapshot,
@@ -474,6 +470,7 @@ impl Access<'_> {
             .collect();
         let fulltext = table.fulltext_indexes();
         Ok(WriteTable {
+            primary_key: table.primary.integer_slot().map(|slot| table.columns[slot].id),
             catalog: table.metadata(),
             handle: table,
             name: source.name.to_vec(),
@@ -502,7 +499,7 @@ impl ReadCatalog for Access<'_> {
             name: source.name.to_vec(),
             columns: table.metadata(),
             slots: table.columns.iter().map(|c| c.id).collect(),
-            primary_key: Some(table.columns[0].id),
+            primary_key: table.primary.integer_slot().map(|slot| table.columns[slot].id),
             ann_indexes: Vec::new(),
             ordinary_columns: true,
             fulltext_columns: table.indexes.iter().any(|index| {
@@ -529,6 +526,9 @@ impl ReadCatalog for Access<'_> {
         allowed: impl Fn(&[u8]) -> bool,
         mut match_column: impl FnMut(u64) -> Option<V>,
     ) -> Result<Option<(TabletId, V)>, QueryError> {
+        if table.primary.integer_slot().is_none() {
+            return Ok(None);
+        }
         Ok(table
             .indexes
             .iter()
@@ -756,6 +756,7 @@ fn index_keys<'a>(
 ) -> impl Iterator<Item = Result<IndexKeys<'a>, QueryError>> + 'a {
     table.indexes.iter().filter_map(|index| match &index.kind {
         IndexKind::Secondary { unique } => Some((index, *unique)),
+        IndexKind::DocumentMapping => Some((index, true)),
         IndexKind::Fulltext { .. } => None,
     }).map(move |(index, unique)| {
         let encode = |row| table.index_key(index.column, unique, primary, row);
@@ -768,6 +769,26 @@ fn index_keys<'a>(
 }
 
 impl Writer<'_> {
+    fn new_row_id(&mut self) -> Result<Value, QueryError> {
+        self.control.check()?;
+        // Transaction IDs are reserved durably before the engine admits writes.
+        *self.next_heap_row = self.next_heap_row.checked_add(1).ok_or(QueryError::InvalidRow)?;
+        let mut id = [0; 16];
+        id[..8].copy_from_slice(&self.tx.id().0.to_be_bytes());
+        id[8..].copy_from_slice(&self.next_heap_row.to_be_bytes());
+        Ok(Value::Binary(id.as_slice().into()))
+    }
+
+    fn insert_row(&self, table: &Table, key: &RowKey, row: &[Value]) -> Result<(), QueryError> {
+        let value = table.encode(row)?;
+        self.mutate(table, RowWrite::Insert { key: key.as_ref(), value: &value }, None, Some(row))
+    }
+
+    fn delete_row(&self, table: &Table, key: &RowKey, row: &[Value]) -> Result<(), QueryError> {
+        let old = table.encode(row)?;
+        self.mutate(table, RowWrite::Delete { key: key.as_ref(), before: &old }, Some(row), None)
+    }
+
     fn mutate(
         &self,
         table: &Table,
@@ -827,46 +848,25 @@ impl StatementWriter for Writer<'_> {
     }
 
     fn insert(&mut self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
+        let table = &storage.table;
         let mut materialized;
-        let row = if storage.table.columns[0].visibility == ColumnVisibility::Hidden {
-            if !matches!(row.first(), Some(Value::Null)) {
+        let row = if let Some(slot) = table.primary.generated_slot() {
+            if !matches!(row.get(slot), Some(Value::Null)) {
                 return Err(QueryError::InvalidRow);
             }
-            self.control.check()?;
-            // The engine reserves transaction IDs durably before admitting the transaction.
-            *self.next_heap_row = self.next_heap_row.checked_add(1).ok_or(QueryError::InvalidRow)?;
-            let mut id = [0; 16];
-            id[..8].copy_from_slice(&self.tx.id().0.to_be_bytes());
-            id[8..].copy_from_slice(&self.next_heap_row.to_be_bytes());
             materialized = row.to_vec();
-            materialized[0] = Value::Binary(id.as_slice().into());
-            materialized.as_slice()
+            materialized[slot] = self.new_row_id()?;
+            &materialized
         } else {
             row
         };
-        let key = row_key(row)?;
-        let value = storage.table.encode(row)?;
-        self.mutate(
-            &storage.table,
-            RowWrite::Insert {
-                key: key.as_ref(),
-                value: &value,
-            },
-            None, Some(row),
-        )
+        let key = table.primary_key(row)?;
+        self.insert_row(table, &key, row)
     }
 
     fn delete(&mut self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
-        let key = row_key(row)?;
-        let old = storage.table.encode(row)?;
-        self.mutate(
-            &storage.table,
-            RowWrite::Delete {
-                key: key.as_ref(),
-                before: &old,
-            },
-            Some(row), None,
-        )
+        let key = storage.table.primary_key(row)?;
+        self.delete_row(&storage.table, &key, row)
     }
 
     fn update(
@@ -876,16 +876,25 @@ impl StatementWriter for Writer<'_> {
         after: &[Value],
         _: &[u64],
     ) -> Result<(), QueryError> {
-        let key = row_key(before)?;
-        let old = storage.table.encode(before)?;
-        let new = storage.table.encode(after)?;
+        let table = &storage.table;
+        let key = table.primary_key(before)?;
+        let new_key = table.primary_key(after)?;
+        if key.as_ref() != new_key.as_ref() {
+            self.delete_row(table, &key, before)?;
+            if let Some(slot) = table.primary.document_slot() {
+                // Online backfill reconciles changes per primary key. Distinct
+                // identities keep the old key's deletion from removing the new posting.
+                let mut materialized = after.to_vec();
+                materialized[slot] = self.new_row_id()?;
+                return self.insert_row(table, &new_key, &materialized);
+            }
+            return self.insert_row(table, &new_key, after);
+        }
+        let old = table.encode(before)?;
+        let new = table.encode(after)?;
         self.mutate(
-            &storage.table,
-            RowWrite::Update {
-                key: key.as_ref(),
-                before: &old,
-                after: &new,
-            },
+            table,
+            RowWrite::Update { key: key.as_ref(), before: &old, after: &new },
             Some(before), Some(after),
         )
     }

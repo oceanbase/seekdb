@@ -107,12 +107,7 @@ pub fn execute_write<W: StatementWriter>(
                 }
                 let (before, after) = (before.values(), after.values());
                 changed += u64::from(before != after);
-                if before[0] == after[0] {
-                    writer.update(storage, before, after, &columns)?;
-                } else {
-                    writer.delete(storage, before)?;
-                    writer.insert(storage, after)?;
-                }
+                writer.update(storage, before, after, &columns)?;
             }
             Ok((matched, changed))
         }

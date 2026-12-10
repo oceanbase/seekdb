@@ -122,8 +122,9 @@ pub fn bind_table_columns<'a>(
     let mut table_primary = None;
     for item in elements {
         if let Some(key) = item.table_primary_key() {
-            let [name] = key.names else { return Err(ColumnError::Unsupported); };
-            if key.hash || key.comment.is_some() || table_primary.replace(name.as_text()).is_some() {
+            if key.names.is_empty() || key.names.len() > 64 || (!allow_hidden_key && key.names.len() != 1)
+                || key.hash || key.comment.is_some() || table_primary.replace(key.names).is_some()
+            {
                 return Err(ColumnError::Unsupported);
             }
             continue;
@@ -250,38 +251,60 @@ pub fn bind_table_columns<'a>(
         }
         columns.push(definition);
     }
-    if let Some(name) = table_primary {
+    if let Some(names) = table_primary {
         if columns.iter().any(|column| column.key_position != 0) {
             return Err(ColumnError::Unsupported);
         }
-        columns.iter_mut().find(|column| catalog_metadata::name_matches(false, &column.name, name))
-            .ok_or(ColumnError::UnknownColumn)?.key_position = 1;
+        for (position, name) in names.iter().enumerate() {
+            let column = columns.iter_mut().find(|column| {
+                catalog_metadata::name_matches(false, &column.name, name.as_text())
+            }).ok_or(ColumnError::UnknownColumn)?;
+            if column.key_position != 0 {
+                return Err(ColumnError::Unsupported);
+            }
+            column.key_position = position as i64 + 1;
+        }
     }
     let key_count = columns.iter().filter(|column| column.key_position != 0).count();
-    let add_hidden_key = key_count == 0 && allow_hidden_key && !columns.is_empty();
-    if key_count != 1 && !add_hidden_key {
+    let add_heap_key = key_count == 0 && allow_hidden_key && !columns.is_empty();
+    if (key_count == 0 && !add_heap_key) || (key_count > 1 && table_primary.is_none()) {
         return Err(ColumnError::Unsupported);
     }
+    let mut add_document_id = key_count > 1;
     for (column, explicit_null) in columns.iter_mut().zip(explicit_nullable) {
         if column.storage.autoincrement && (column.key_position != 1 || column.storage.has_current_default) {
             return Err(ColumnError::Unsupported);
         }
-        if column.key_position != 0 {
-            if explicit_null || !matches!(column.data_type, ColumnKind::Signed(_)) {
-                return Err(ColumnError::Unsupported);
-            }
-            column.nullable = false;
+        if column.key_position == 0 {
+            continue;
         }
+        if explicit_null {
+            return Err(ColumnError::Unsupported);
+        }
+        match column.data_type {
+            ColumnKind::Signed(_) => {}
+            ColumnKind::Char | ColumnKind::Varchar | ColumnKind::Varbinary if allow_hidden_key => {
+                add_document_id = true;
+            }
+            _ => return Err(ColumnError::Unsupported),
+        }
+        column.nullable = false;
     }
-    if add_hidden_key {
-        let name = b"__pk_increment";
+    if add_heap_key || add_document_id {
+        const IDENTIFIER_COLUMN_ID: i64 = 1;
+        let name: &[u8] = if add_heap_key { b"__pk_increment" } else { b"__fts_doc_id" };
         if columns.iter().any(|column| catalog_metadata::name_matches(false, &column.name, name)) {
             return Err(ColumnError::Unsupported);
         }
-        let mut key =
-            ColumnDefinition::for_create(1, name.to_vec(), ColumnKind::Varbinary, None, 16, 1, false);
-        key.visible = false;
-        columns.insert(0, key);
+        let mut identifier = ColumnDefinition::for_create(
+            IDENTIFIER_COLUMN_ID, name.to_vec(), ColumnKind::Varbinary, None, 16, i64::from(add_heap_key), false,
+        );
+        identifier.visible = false;
+        if add_heap_key {
+            columns.insert(0, identifier);
+        } else {
+            columns.push(identifier);
+        }
     }
     Ok(columns)
 }

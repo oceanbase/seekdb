@@ -112,8 +112,10 @@ impl Instance {
 
         for keys in indexes {
             let keys = keys?;
-            let IndexKind::Secondary { unique } = &keys.index.kind else {
-                return Err(Error::InvalidCatalog.into());
+            let unique = match keys.index.kind {
+                IndexKind::Secondary { unique } => unique,
+                IndexKind::DocumentMapping => true,
+                IndexKind::Fulltext { .. } => return Err(Error::InvalidCatalog.into()),
             };
             if keys.before == keys.after {
                 continue;
@@ -128,7 +130,7 @@ impl Instance {
                 )?;
             }
             if let Some(key) = &keys.after {
-                let mutation = if *unique {
+                let mutation = if unique {
                     Mutation::insert(key, primary)
                 } else {
                     Mutation::put(key, primary)
@@ -138,7 +140,7 @@ impl Instance {
                     statement,
                     keys.index.tablet.into(),
                     mutation,
-                    *unique,
+                    unique,
                 )?;
             }
         }

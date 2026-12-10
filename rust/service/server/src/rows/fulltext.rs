@@ -119,13 +119,13 @@ pub(super) fn term_prefix(collation: TextCollation, bytes: &[u8]) -> Result<Vec<
     Ok(key)
 }
 
-pub(super) fn primary_key(id: DocId) -> RowKey {
+pub(super) fn posting_key(id: DocId) -> RowKey {
     if id.starts_with(&[0; 8]) {
         let mut key = [0; 8];
         key.copy_from_slice(&id[8..]);
         RowKey::Signed(key)
     } else {
-        RowKey::Heap(id)
+        RowKey::Identifier(id)
     }
 }
 
@@ -272,7 +272,7 @@ pub(super) fn maintain(
     let mut stage = |mutation: Mutation<'_>| writer.instance
         .write_index_row(writer.tx, writer.statement, index, mutation)
         .map_err(QueryError::storage);
-    apply(&settings(table, index)?, writer.control, primary, before, after, &mut stage)
+    apply(table, &settings(table, index)?, writer.control, primary, before, after, &mut stage)
 }
 
 pub(crate) struct Backfill<'a> {
@@ -304,6 +304,7 @@ impl<'a> Backfill<'a> {
         let before = before.map(|row| self.table.decode(row)).transpose()?;
         let after = after.map(|row| self.table.decode(row)).transpose()?;
         apply(
+            self.table,
             &self.settings,
             self.control,
             primary,
@@ -315,6 +316,7 @@ impl<'a> Backfill<'a> {
 }
 
 fn apply<'a>(
+    table: &Table,
     settings: &IndexSettings,
     control: ExecContext<'_>,
     primary: &[u8],
@@ -322,8 +324,10 @@ fn apply<'a>(
     after: Option<&'a [Value]>,
     write: &mut IndexBuildWrite<'_, QueryError>,
 ) -> Result<(), QueryError> {
+    let before_key = before.map(|row| table.posting_suffix(row, primary)).transpose()?.unwrap_or(primary);
+    let after_key = after.map(|row| table.posting_suffix(row, primary)).transpose()?.unwrap_or(primary);
     if let (Some(before), Some(after)) = (before, after) {
-        if settings.slots.iter().all(|&slot| before.get(slot) == after.get(slot)) {
+        if before_key == after_key && settings.slots.iter().all(|&slot| before.get(slot) == after.get(slot)) {
             return Ok(());
         }
     }
@@ -332,8 +336,8 @@ fn apply<'a>(
             settings.slots.iter().map(|&slot| row.get(slot).ok_or(QueryError::InvalidRow))
         })
     };
-    let old = postings(settings, control, primary, fields(before))?;
-    let mut new = postings(settings, control, primary, fields(after))?;
+    let old = postings(settings, control, before_key, fields(before))?;
+    let mut new = postings(settings, control, after_key, fields(after))?;
     for (key, old) in old {
         control.check()?;
         match new.remove(&key) {
@@ -374,7 +378,7 @@ mod tests {
             let updated = decode_posting(&primary, &after[&key]).unwrap();
             assert_eq!((old.frequency, old.length), (frequency, 3));
             assert_eq!((updated.frequency, updated.length), (1, 2));
-            assert_eq!(primary_key(updated.id).as_ref(), primary);
+            assert_eq!(posting_key(updated.id).as_ref(), primary);
         }
     }
 }
