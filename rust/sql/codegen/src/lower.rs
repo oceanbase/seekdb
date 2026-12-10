@@ -24,7 +24,7 @@ use physical_plan::{
     PrimaryScan, RowLimit, ScanAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
-use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundOrder, BoundPredicate, OutputColumn, WindowFunction};
+use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundOrder, BoundPredicate, FulltextMode, OutputColumn, WindowFunction};
 use super::access::AccessStrategy;
 mod projection;
 use projection::share_projection;
@@ -60,11 +60,12 @@ pub(super) fn scan_access<I>(
         AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(access)),
         AccessStrategy::Index { storage, value } => ScanAccess::Secondary { index: storage, key: value },
         AccessStrategy::ParallelScan => ScanAccess::Table(PrimaryScan::Partitioned(Box::new([i64::MIN..=-1, 0..=i64::MAX]))),
-        AccessStrategy::Fulltext { index, search } => ScanAccess::Fulltext(FulltextSearch {
+        AccessStrategy::Fulltext { index, search, mode } => ScanAccess::Fulltext(FulltextSearch {
             index_id: index.id,
             index_version: index.version,
             index_name: index.name,
             search: lowering.expression(&search)?,
+            mode,
             output: FulltextOutput::Matches,
         }),
         AccessStrategy::Ann { index, order, output } => ScanAccess::Ann(AnnSearch {
@@ -207,7 +208,10 @@ pub(super) fn project_query<'sql, T, I>(
         }
         _ => false,
     };
-    let top_k = if plain_search && filter.is_empty() && (order_by_relevance || order_by_score_only) {
+    let natural_language = matches!(&input, PhysicalNode::Scan {
+        access: ScanAccess::Fulltext(FulltextSearch { mode: FulltextMode::Natural, .. }), ..
+    });
+    let top_k = if natural_language && plain_search && filter.is_empty() && (order_by_relevance || order_by_score_only) {
         limit.filter(|limit| limit.count != 0)
             .map(|limit| limit.count.saturating_add(limit.offset))
             .filter(|rows| *rows <= MAX_FULLTEXT_HEAP_ROWS)

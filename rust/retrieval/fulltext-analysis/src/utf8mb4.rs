@@ -146,7 +146,7 @@ where
         terms.try_reserve(spans.len())?;
         for span in spans {
             let start = bytes.len();
-            append_lowercase(&mut bytes, &text[span.clone()]);
+            utf8mb4::append_lowercase(&mut bytes, &text[span.clone()]);
             if start == bytes.len() {
                 return Err(TextError::InvalidToken);
             }
@@ -167,29 +167,6 @@ where
             });
         }
         Ok(NormalizedBatch { bytes, terms })
-    }
-}
-
-fn append_lowercase(output: &mut Vec<u8>, mut source: &[u8]) {
-    if source.is_ascii() {
-        output.extend(source.iter().map(u8::to_ascii_lowercase));
-        return;
-    }
-
-    let end = output.len() + source.len();
-    while let Some((code, width)) = decode_utf8(source) {
-        let mut buffer = [0; 4];
-        let bytes = if let Some(lowercase) = char::from_u32(utf8mb4::lowercase(code)) {
-            lowercase.encode_utf8(&mut buffer).as_bytes()
-        } else {
-            // UTF8MB4 storage permits encoded surrogates. They have no case mapping.
-            &source[..width]
-        };
-        if bytes.len() > end - output.len() {
-            break;
-        }
-        output.extend_from_slice(bytes);
-        source = &source[width..];
     }
 }
 

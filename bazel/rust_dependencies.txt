@@ -38,7 +38,7 @@ codegen:
     row-data
     scalar
     sql-types
-physical-plan: scalar
+physical-plan: scalar sql-types
 executor: fulltext physical-plan row-data scalar
 scalar: fulltext-analysis json row-data sql-decimal sql-types
 pl-runtime: parser row-data scalar sql-decimal sql-types

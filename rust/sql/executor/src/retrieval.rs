@@ -33,6 +33,7 @@ pub trait FulltextSource: Source {
     type Error: From<ReadInterruption> + From<MemoryLimit>;
 
     fn terms(&self) -> usize;
+    fn match_rule(&self) -> MatchRule { MatchRule::Minimum(1) }
     /// Reserve optional block bounds after the required ranking state.
     fn reserve_block_bounds(&mut self, _reserve: &mut dyn FnMut(usize) -> Result<(), MemoryLimit>) {}
     /// Return a base row in the same column order as an ordinary scan.
@@ -56,8 +57,13 @@ impl<'a, S: FulltextSource> FulltextScan<'a, S> {
         let ranker = if terms == 0 {
             None
         } else {
-            let score = output != FulltextOutput::Matches;
+            let rule = source.match_rule();
+            let boolean = matches!(rule, MatchRule::Boolean(_));
+            let score = output != FulltextOutput::Matches || boolean;
             memory.grow(Ranker::ordered_bytes(terms, score).ok_or(MemoryLimit)?)?;
+            if boolean {
+                memory.grow(terms.checked_mul(size_of::<f64>()).ok_or(MemoryLimit)?)?;
+            }
             let mode = match output {
                 FulltextOutput::TopK(count) => {
                     let count = count.get();
@@ -78,7 +84,7 @@ impl<'a, S: FulltextSource> FulltextScan<'a, S> {
             Some(Ranker::new(Query {
                 boosts,
                 field_boost: 1.0,
-                rule: MatchRule::Minimum(1),
+                rule,
                 score,
                 mode,
                 offset: 0,
