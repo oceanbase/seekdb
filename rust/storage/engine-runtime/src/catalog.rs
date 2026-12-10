@@ -27,6 +27,8 @@ use transaction::{
 
 use crate::{Error, Instance};
 
+mod build;
+
 pub(crate) const TABLET: TabletId = TabletId(1);
 pub const DEFAULT_DATABASE: &str = "test";
 const TABLE_FORMAT: &[u8; 4] = b"STB4";
@@ -100,6 +102,49 @@ pub enum IndexKind {
     Fulltext { parser: Vec<u8>, properties: Vec<u8> },
 }
 
+impl Index {
+    fn encode_into(&self, value: &mut Vec<u8>) {
+        value.extend_from_slice(&self.tablet.0.to_le_bytes());
+        value.extend_from_slice(&self.column.to_le_bytes());
+        let tag = match self.kind {
+            IndexKind::Secondary { unique } => u8::from(unique),
+            IndexKind::Fulltext { .. } => 2,
+        };
+        value.push(tag);
+        encode_bytes(value, &self.name);
+        if let IndexKind::Fulltext { parser, properties } = &self.kind {
+            encode_bytes(value, parser);
+            encode_bytes(value, properties);
+        }
+    }
+
+    fn decode_from(value: &[u8], legacy: bool) -> Result<(Self, &[u8]), Error> {
+        let (tablet, tail) = value.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
+        let (column, tail) = tail.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
+        let (&tag, tail) = tail.split_first().ok_or(Error::InvalidCatalog)?;
+        let (name, mut tail) = decode_bytes(tail)?;
+        let kind = match tag {
+            0 | 1 => IndexKind::Secondary { unique: tag == 1 },
+            2 if !legacy => {
+                let (parser, rest) = decode_bytes(tail)?;
+                let (properties, remaining) = decode_bytes(rest)?;
+                if parser.is_empty() {
+                    return Err(Error::InvalidCatalog);
+                }
+                tail = remaining;
+                IndexKind::Fulltext { parser: parser.to_vec(), properties: properties.to_vec() }
+            }
+            _ => return Err(Error::InvalidCatalog),
+        };
+        Ok((Self {
+            tablet: decode_tablet(tablet)?,
+            column: u64::from_le_bytes(*column),
+            name: name.to_vec(),
+            kind,
+        }, tail))
+    }
+}
+
 /// Index metadata supplied by SQL. The catalog allocates its tablet.
 pub struct IndexDefinition {
     pub column: u64,
@@ -164,18 +209,7 @@ impl Table {
         value.extend_from_slice(&self.revision.get().to_le_bytes());
         value.extend_from_slice(&(self.indexes.len() as u32).to_le_bytes());
         for index in &self.indexes {
-            value.extend_from_slice(&index.tablet.0.to_le_bytes());
-            value.extend_from_slice(&index.column.to_le_bytes());
-            let tag = match index.kind {
-                IndexKind::Secondary { unique } => u8::from(unique),
-                IndexKind::Fulltext { .. } => 2,
-            };
-            value.push(tag);
-            encode_bytes(&mut value, &index.name);
-            if let IndexKind::Fulltext { parser, properties } = &index.kind {
-                encode_bytes(&mut value, parser);
-                encode_bytes(&mut value, properties);
-            }
+            index.encode_into(&mut value);
         }
         value.extend_from_slice(&self.definition);
         value
@@ -197,33 +231,9 @@ impl Table {
         let (count, mut rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
         let mut indexes = Vec::new();
         for _ in 0..u32::from_le_bytes(*count) {
-            let (tablet, tail) = rest.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
-            let (column, tail) = tail.split_first_chunk().ok_or(Error::InvalidCatalog)?;
-            let (&tag, tail) = tail.split_first().ok_or(Error::InvalidCatalog)?;
-            let (name, mut tail) = decode_bytes(tail)?;
-            let kind = match tag {
-                0 | 1 => IndexKind::Secondary { unique: tag == 1 },
-                2 if !legacy => {
-                    let (parser, rest) = decode_bytes(tail)?;
-                    let (properties, remaining) = decode_bytes(rest)?;
-                    if parser.is_empty() {
-                        return Err(Error::InvalidCatalog);
-                    }
-                    tail = remaining;
-                    IndexKind::Fulltext {
-                        parser: parser.to_vec(),
-                        properties: properties.to_vec(),
-                    }
-                }
-                _ => return Err(Error::InvalidCatalog),
-            };
-            indexes.push(Index {
-                tablet: decode_tablet(tablet)?,
-                column: u64::from_le_bytes(*column),
-                name: name.to_vec(),
-                kind,
-            });
-            rest = tail;
+            let (index, remaining) = Index::decode_from(rest, legacy)?;
+            indexes.push(index);
+            rest = remaining;
         }
         Ok(Self {
             tablet: decode_tablet(id)?,
@@ -272,6 +282,10 @@ pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Res
             if row.value.as_ref() != DATABASE_MARKER {
                 return Err(Error::InvalidCatalog);
             }
+            continue;
+        }
+        if let Some((&build::KEY_TAG, tablet)) = key.split_first() {
+            build::validate_root(engine, tablets, &catalog, decode_tablet(tablet)?, &row.value)?;
             continue;
         }
         let Some((1, name)) = key.split_first() else {
@@ -972,7 +986,8 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
                     return Err(Error::InvalidCatalog);
                 }
             }
-            EffectKind::WriteSchema => {}
+            // These effects are applied by the transaction engine when it publishes the decision.
+            EffectKind::WriteSchema | EffectKind::SnapshotRetention => {}
             _ => return Err(Error::InvalidCatalog),
         }
     }
