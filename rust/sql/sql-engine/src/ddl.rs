@@ -185,8 +185,11 @@ fn bind_inline_indexes<'sql, E>(
             {
                 InlineIndexKind::Ordinary
             }
-            IndexKind::Fulltext if definition.data_type == ColumnKind::Utf8mb4 => {
-                bind_fulltext_options(index.options)?
+            IndexKind::Fulltext => {
+                let ColumnKind::Varchar(collation) = definition.data_type else {
+                    return Err(StatementError::Unsupported);
+                };
+                bind_fulltext_options(index.options, collation)?
             }
             _ => return Err(StatementError::Unsupported),
         };
@@ -195,7 +198,9 @@ fn bind_inline_indexes<'sql, E>(
     Ok(indexes)
 }
 
-fn bind_fulltext_options<E>(options: &[Node]) -> Result<InlineIndexKind, StatementError<E>> {
+fn bind_fulltext_options<E>(
+    options: &[Node], collation: sql_types::TextCollation,
+) -> Result<InlineIndexKind, StatementError<E>> {
     let mut parser = None;
     let mut properties = None;
     let mut local = false;
@@ -229,7 +234,7 @@ fn bind_fulltext_options<E>(options: &[Node]) -> Result<InlineIndexKind, Stateme
         };
         values.push((name, ParserPropertyValue::Integer(property.number)));
     }
-    let properties = AnalyzerConfig::ddl_properties(parser, values).map_err(|_| StatementError::InvalidArgument)?;
+    let properties = AnalyzerConfig::ddl_properties(parser, collation, values).map_err(|_| StatementError::InvalidArgument)?;
     Ok(InlineIndexKind::Fulltext {
         parser: parser.name().as_bytes().to_vec(),
         properties: properties.into_bytes(),

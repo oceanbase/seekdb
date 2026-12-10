@@ -72,7 +72,7 @@ impl Hash for TextKey<'_> {
         self.collation.hash(state);
         match self.collation {
             Utf8mb4GeneralCi => hash_utf8mb4_general_ci(self.text, state),
-            collation => hash_utf8mb4(collation, self.text.as_bytes(), state),
+            collation => hash_text(collation, self.text.as_bytes(), state),
         }
     }
 }
@@ -82,8 +82,8 @@ pub fn hash_utf8mb4_general_ci(text: &str, state: &mut impl Hasher) {
     hash_padded_weights(text.chars().map(|character| general_weight(u32::from(character))), general_weight(32), state);
 }
 
-/// Hash valid UTF8MB4 using the same equality as the padded collation comparator.
-pub fn hash_utf8mb4(collation: TextCollation, bytes: &[u8], state: &mut impl Hasher) {
+/// Hash text using the same equality as the padded collation comparator.
+pub fn hash_text(collation: TextCollation, bytes: &[u8], state: &mut impl Hasher) {
     match collation {
         Utf8mb4Bin => without_trailing_spaces(bytes).hash(state),
         Utf8mb4GeneralCi => hash_padded_weights(general_weights(bytes), general_weight(32), state),
@@ -91,8 +91,8 @@ pub fn hash_utf8mb4(collation: TextCollation, bytes: &[u8], state: &mut impl Has
     }
 }
 
-/// Encode the padded equality of valid UTF8MB4, for equality lookups on byte keys.
-pub fn utf8mb4_equality_key(
+/// Encode the padded equality of text, for equality lookups on byte keys.
+pub fn equality_key(
     collation: TextCollation,
     bytes: &[u8],
 ) -> Result<Vec<u8>, TryReserveError> {
@@ -253,16 +253,16 @@ mod tests {
             (Utf8mb4UnicodeCi, "é", "E\u{301}  "),
         ] {
             assert_eq!(
-                utf8mb4_equality_key(collation, left.as_bytes()).unwrap(),
-                utf8mb4_equality_key(collation, right.as_bytes()).unwrap()
+                equality_key(collation, left.as_bytes()).unwrap(),
+                equality_key(collation, right.as_bytes()).unwrap()
             );
             let (left, right) = (TextKey::new(collation, left), TextKey::new(collation, right));
             assert_eq!(left, right);
             assert_eq!(hash(left), hash(right));
         }
         assert_ne!(
-            utf8mb4_equality_key(Utf8mb4Bin, "É".as_bytes()).unwrap(),
-            utf8mb4_equality_key(Utf8mb4Bin, "é".as_bytes()).unwrap()
+            equality_key(Utf8mb4Bin, "É".as_bytes()).unwrap(),
+            equality_key(Utf8mb4Bin, "é".as_bytes()).unwrap()
         );
         assert_ne!(TextKey::new(Utf8mb4Bin, "É"), TextKey::new(Utf8mb4Bin, "é"));
         assert_ne!(TextKey::new(Utf8mb4GeneralCi, "a"), TextKey::new(Utf8mb4UnicodeCi, "a"));

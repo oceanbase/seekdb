@@ -21,7 +21,8 @@ use fulltext::{
     ranker::{DocId, Error as RankError, Posting, Source, Start},
 };
 use physical_plan::FulltextSearch;
-use row_data::Value;
+use row_data::{Value, ValueRef};
+use sql_types::SqlCollation;
 use tablet_storage::TabletRead;
 use transaction::ScanRange;
 
@@ -51,7 +52,7 @@ impl FulltextReader for Access<'_> {
         &'a self,
         table: &'a Table,
         search: &FulltextSearch,
-        query: &[u8],
+        query: ValueRef<'_>,
         control: ExecContext<'a>,
         reserve: &mut impl FnMut(usize) -> Result<(), MemoryLimit>,
     ) -> Result<impl FulltextSource<Error = QueryError> + 'a, QueryError> {
@@ -65,7 +66,21 @@ impl FulltextReader for Access<'_> {
             })
             .ok_or(QueryError::Transaction(transaction::Error::StaleSchema))?;
         let (_, config, collation) = settings(table, index)?;
-        let terms = analyze(config, query, collation, control, &mut *reserve)?.terms;
+        let bytes = match query {
+            ValueRef::Null => &[],
+            ValueRef::Binary(bytes) => bytes,
+            ValueRef::Text(bytes, text) => {
+                let SqlCollation::Supported(source) = text.collation else {
+                    return Err(QueryError::Unsupported);
+                };
+                if source.character_set() != collation.character_set() {
+                    return Err(QueryError::Unsupported);
+                }
+                bytes
+            }
+            _ => return Err(scalar::Error::TypeMismatch.into()),
+        };
+        let terms = analyze(config, bytes, collation, control, &mut *reserve)?.terms;
         reserve(terms.len().checked_mul(size_of::<TermStream>()).ok_or(MemoryLimit)?)?;
         let mut streams = Vec::new();
         streams.try_reserve_exact(terms.len()).map_err(|_| MemoryLimit)?;

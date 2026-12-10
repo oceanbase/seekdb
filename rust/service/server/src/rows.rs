@@ -97,8 +97,8 @@ impl Table {
                 ColumnKind::Signed(width) => {
                     (ScalarType::Integer(IntegerType::Signed(width)), 63, false)
                 }
-                ColumnKind::Utf8mb4 if slot != 0 => (ScalarType::Varchar, 45, true),
-                ColumnKind::Utf8mb4Char if slot != 0 => (ScalarType::Character, 45, true),
+                ColumnKind::Varchar(collation) if slot != 0 => (ScalarType::Varchar, collation.catalog_id(), true),
+                ColumnKind::Char(collation) if slot != 0 => (ScalarType::Character, collation.catalog_id(), true),
                 ColumnKind::Varbinary if slot != 0 || hidden_key => (ScalarType::Varchar, 63, false),
                 ColumnKind::Text(kind) if slot != 0 => (lob_scalar(kind), 45, false),
                 ColumnKind::Blob(kind) if slot != 0 => (lob_scalar(kind), 63, false),

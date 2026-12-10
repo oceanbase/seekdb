@@ -17,8 +17,8 @@
 pub enum ColumnKind {
     Signed(sql_types::IntegerWidth),
     Varbinary,
-    Utf8mb4,
-    Utf8mb4Char,
+    Varchar(sql_types::TextCollation),
+    Char(sql_types::TextCollation),
     Timestamp,
     MysqlDateTime,
     Text(sql_types::LobKind),
@@ -28,7 +28,7 @@ pub enum ColumnKind {
 
 impl ColumnKind {
     pub fn supports_native_index_key(self) -> bool {
-        matches!(self, Self::Signed(_) | Self::Varbinary | Self::Utf8mb4 | Self::Utf8mb4Char)
+        matches!(self, Self::Signed(_) | Self::Varbinary | Self::Varchar(_) | Self::Char(_))
     }
 }
 
@@ -38,8 +38,8 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
     }
     match (column_type, collation) {
         (22, 63) => ColumnKind::Varbinary,
-        (22, 45) => ColumnKind::Utf8mb4,
-        (23, 45) => ColumnKind::Utf8mb4Char,
+        (22, 45) => ColumnKind::Varchar(sql_types::TextCollation::Utf8mb4GeneralCi),
+        (23, 45) => ColumnKind::Char(sql_types::TextCollation::Utf8mb4GeneralCi),
         (18, 63) => ColumnKind::Timestamp,
         (42, 63) => ColumnKind::MysqlDateTime,
         _ => ColumnKind::Other,

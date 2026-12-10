@@ -17,9 +17,9 @@ use std::collections::BTreeMap;
 use engine_runtime::{Index, IndexKind};
 use executor::ExecContext;
 use fulltext::ranker::{DocId, Posting};
-use fulltext_analysis::{AnalysisError, AnalyzerConfig, NativeTextError, Parser, TermBatch};
+use fulltext_analysis::{AnalysisError, AnalyzerConfig, Parser, TermBatch, TextError};
 use row_data::Value;
-use sql_types::{SqlCollation, SqlType, TextCollation, collation::utf8mb4_equality_key};
+use sql_types::{SqlCollation, SqlType, TextCollation, collation::equality_key};
 use transaction::Mutation;
 
 use super::{RowKey, Table, Writer};
@@ -56,16 +56,17 @@ pub(super) fn analyze(
     control: ExecContext<'_>,
     mut reserve: impl FnMut(usize) -> Result<(), executor::MemoryLimit>,
 ) -> Result<TermBatch, QueryError> {
-    config.analyze_utf8mb4_with_limits(
+    config.analyze_text(
         bytes, collation, || control.check().map_err(QueryError::from),
         |bytes| reserve(bytes).map_err(QueryError::from),
     )
         .map_err(|error| match error {
-            AnalysisError::TextSemantics(NativeTextError::Interrupted(error)) => error,
-            AnalysisError::Allocation | AnalysisError::TextSemantics(NativeTextError::Allocation) => {
+            AnalysisError::UnsupportedCharset => QueryError::Unsupported,
+            AnalysisError::TextSemantics(TextError::Interrupted(error)) => error,
+            AnalysisError::Allocation | AnalysisError::TextSemantics(TextError::Allocation) => {
                 QueryError::RowTooLarge
             }
-            AnalysisError::InvalidEncoding | AnalysisError::TextSemantics(NativeTextError::InvalidToken) => {
+            AnalysisError::InvalidEncoding | AnalysisError::TextSemantics(TextError::InvalidToken) => {
                 QueryError::InvalidRow
             }
         })
@@ -74,7 +75,7 @@ pub(super) fn analyze(
 /// Escape the terminator, then append the ordered primary key at the caller.
 /// Equality weights keep distinct spellings of the same word in one prefix.
 pub(super) fn term_prefix(collation: TextCollation, bytes: &[u8]) -> Result<Vec<u8>, QueryError> {
-    let weights = utf8mb4_equality_key(collation, bytes).map_err(|_| QueryError::RowTooLarge)?;
+    let weights = equality_key(collation, bytes).map_err(|_| QueryError::RowTooLarge)?;
     let mut key = Vec::new();
     key.try_reserve(weights.len().saturating_mul(2).saturating_add(18))
         .map_err(|_| QueryError::RowTooLarge)?;

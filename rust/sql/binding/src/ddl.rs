@@ -170,9 +170,9 @@ pub fn bind_table_columns<'a>(
                             if syntax.length > u64::from(CharacterType::MAX_CHAR_WIDTH) {
                                 return Err(ColumnError::Unsupported);
                             }
-                            ColumnKind::Utf8mb4Char
+                            ColumnKind::Char(sql_types::TextCollation::Utf8mb4GeneralCi)
                         } else {
-                            ColumnKind::Utf8mb4
+                            ColumnKind::Varchar(sql_types::TextCollation::Utf8mb4GeneralCi)
                         }
                     }
                     _ => return Err(ColumnError::Unsupported),
@@ -194,7 +194,7 @@ pub fn bind_table_columns<'a>(
                 NodeKind::ColumnDefault if default.is_none() => {
                     default = Some(column_default(kind, size, attribute)?);
                 }
-                NodeKind::Collation if matches!(kind, ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char | ColumnKind::Text(_))
+                NodeKind::Collation if matches!(kind, ColumnKind::Varchar(_) | ColumnKind::Char(_) | ColumnKind::Text(_))
                     && native_collation(attribute.as_text()) => (),
                 _ => return Err(ColumnError::Unsupported),
             }
@@ -285,7 +285,7 @@ fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u
 
     let syntax = parser::default_expression(attribute);
     let literal = syntax.node.literal().ok_or(ColumnError::Unsupported)?;
-    if let ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char = kind {
+    if let ColumnKind::Varchar(_) | ColumnKind::Char(_) = kind {
         if syntax.form != DefaultForm::Literal || literal.kind != LiteralKind::String
             || !literal.charset.is_empty() || literal.concatenated
         {
@@ -345,7 +345,7 @@ mod tests {
         let parsed = parse(sql, SqlMode::default(), ParseMode::Sql,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
         let columns = bind_columns(parsed.root().create_table().unwrap().elements).unwrap();
-        assert!(columns[1].data_type == ColumnKind::Utf8mb4Char);
+        assert!(columns[1].data_type == ColumnKind::Char(sql_types::TextCollation::Utf8mb4GeneralCi));
         assert_eq!(columns[1].size, 120);
         assert!(columns[1].storage.has_current_default);
         assert!(columns[1].storage.current_default.is_empty());

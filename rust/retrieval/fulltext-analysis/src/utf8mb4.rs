@@ -12,74 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::{HashMap, TryReserveError};
-use std::convert::Infallible;
+use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::ops::Range;
 
 use sql_types::TextCollation;
-use sql_types::collation::{compare, decode_utf8, hash_utf8mb4, utf8mb4};
+use sql_types::collation::{compare, decode_utf8, hash_text, utf8mb4};
 
 use crate::{
-    AnalysisError, AnalyzerConfig, Character, NormalizedBatch, NormalizedTerm, TermBatch,
-    TextSemantics,
+    Character, MAX_ASCII_STOP_WORD_BYTES, NormalizedBatch, NormalizedTerm, TextError, TextSemantics,
 };
 
-#[derive(Debug, Eq, PartialEq)]
-pub enum NativeTextError<Interruption = Infallible> {
-    Allocation,
-    InvalidToken,
-    Interrupted(Interruption),
-}
-
-impl<Interruption> From<TryReserveError> for NativeTextError<Interruption> {
-    fn from(_: TryReserveError) -> Self {
-        Self::Allocation
-    }
-}
-
-impl AnalyzerConfig {
-    /// Analyze one document or search string in the index's UTF8MB4 collation.
-    pub fn analyze_utf8mb4(
-        self,
-        input: &[u8],
-        collation: TextCollation,
-    ) -> Result<TermBatch, AnalysisError<NativeTextError>> {
-        self.analyze_utf8mb4_with_check(input, collation, || Ok(()))
-    }
-
-    /// The caller can interrupt character decoding and token normalization between batches.
-    pub fn analyze_utf8mb4_with_check<Interruption>(
-        self,
-        input: &[u8],
-        collation: TextCollation,
-        check: impl FnMut() -> Result<(), Interruption>,
-    ) -> Result<TermBatch, AnalysisError<NativeTextError<Interruption>>> {
-        self.analyze_utf8mb4_with_limits(input, collation, check, |_| Ok(()))
-    }
-
-    /// Charge estimated memory for each retained term before storing it.
-    pub fn analyze_utf8mb4_with_limits<Interruption>(
-        self,
-        input: &[u8],
-        collation: TextCollation,
-        check: impl FnMut() -> Result<(), Interruption>,
-        reserve: impl FnMut(usize) -> Result<(), Interruption>,
-    ) -> Result<TermBatch, AnalysisError<NativeTextError<Interruption>>> {
-        self.analyze(
-            input,
-            &mut Utf8mb4 {
-                collation,
-                check,
-                reserve,
-                by_hash: HashMap::new(),
-                representatives: Vec::new(),
-            },
-        )
-    }
-}
-
-struct Utf8mb4<Check, Reserve> {
+pub(super) struct Utf8mb4<Check, Reserve> {
     collation: TextCollation,
     check: Check,
     reserve: Reserve,
@@ -93,15 +37,25 @@ struct Representative {
 }
 
 impl<Check, Reserve> Utf8mb4<Check, Reserve> {
+    pub(super) fn new(collation: TextCollation, check: Check, reserve: Reserve) -> Self {
+        Self {
+            collation,
+            check,
+            reserve,
+            by_hash: HashMap::new(),
+            representatives: Vec::new(),
+        }
+    }
+
     fn equality_key<Interruption>(
         &mut self,
         bytes: &[u8],
-    ) -> Result<usize, NativeTextError<Interruption>>
+    ) -> Result<usize, TextError<Interruption>>
     where
         Reserve: FnMut(usize) -> Result<(), Interruption>,
     {
         let mut hasher = self.by_hash.hasher().build_hasher();
-        hash_utf8mb4(self.collation, bytes, &mut hasher);
+        hash_text(self.collation, bytes, &mut hasher);
         let hash = hasher.finish();
         let collision = self.by_hash.get(&hash).copied();
         let mut candidate = collision;
@@ -118,7 +72,7 @@ impl<Check, Reserve> Utf8mb4<Check, Reserve> {
         let term_bytes = 2 * (size_of::<Representative>() + size_of::<crate::Term>()
             + size_of::<(u64, usize)>() + size_of::<(usize, usize)>() + 2);
         (self.reserve)(term_bytes.saturating_add(bytes.len().saturating_mul(3)))
-            .map_err(NativeTextError::Interrupted)?;
+            .map_err(TextError::Interrupted)?;
         let mut copy = Vec::new();
         copy.try_reserve_exact(bytes.len())?;
         copy.extend_from_slice(bytes);
@@ -139,15 +93,15 @@ where
     Check: FnMut() -> Result<(), Interruption>,
     Reserve: FnMut(usize) -> Result<(), Interruption>,
 {
-    type Error = NativeTextError<Interruption>;
+    type Error = TextError<Interruption>;
 
     fn reserve_workspace(&mut self, bytes: usize) -> Result<(), Self::Error> {
-        (self.check)().map_err(NativeTextError::Interrupted)?;
-        (self.reserve)(bytes).map_err(NativeTextError::Interrupted)
+        (self.check)().map_err(TextError::Interrupted)?;
+        (self.reserve)(bytes).map_err(TextError::Interrupted)
     }
 
     fn characters(&mut self, text: &[u8], limit: usize) -> Result<Vec<Character>, Self::Error> {
-        (self.check)().map_err(NativeTextError::Interrupted)?;
+        (self.check)().map_err(TextError::Interrupted)?;
         let mut characters = Vec::new();
         characters.try_reserve(text.len().min(limit))?;
         let mut start = 0;
@@ -157,13 +111,7 @@ where
             // The charset obtains width from the leading byte and classifies the
             // decoded code point separately. An incomplete unit consumes its
             // remaining bytes unless the lead byte itself is illegal.
-            let width = match lead {
-                0..=0x7f => 1,
-                0xc2..=0xdf => 2,
-                0xe0..=0xef => 3,
-                0xf0..=0xf7 => 4,
-                _ => 0,
-            };
+            let width = utf8mb4::leading_byte_width(lead);
             let valid = width != 0 && width <= rest.len();
             let consumed = if valid {
                 width
@@ -209,11 +157,11 @@ where
         spans: &[Range<usize>],
         stop_words: &[&[u8]],
     ) -> Result<NormalizedBatch, Self::Error> {
-        (self.check)().map_err(NativeTextError::Interrupted)?;
+        (self.check)().map_err(TextError::Interrupted)?;
         let capacity = spans
             .iter()
             .try_fold(0usize, |total, span| total.checked_add(span.len()))
-            .ok_or(NativeTextError::Allocation)?;
+            .ok_or(TextError::Allocation)?;
         let mut bytes = Vec::new();
         let mut terms = Vec::new();
         bytes.try_reserve(capacity)?;
@@ -222,26 +170,22 @@ where
             let start = bytes.len();
             append_lowercase(&mut bytes, &text[span.clone()]);
             if start == bytes.len() {
-                return Err(NativeTextError::InvalidToken);
+                return Err(TextError::InvalidToken);
             }
             let encoded = start..bytes.len();
             let term = &bytes[encoded.clone()];
-            let stop_key = if stop_words.is_empty() || term.is_ascii() {
-                None
-            } else {
-                Some(
-                    stop_words
-                        .iter()
-                        .position(|stop| {
-                            compare(TextCollation::Utf8mb4GeneralCi, term, stop).is_eq()
-                        })
-                        .unwrap_or(stop_words.len()),
-                )
-            };
+            let is_stopword = !stop_words.is_empty()
+                && if term.is_ascii() {
+                    term.len() <= MAX_ASCII_STOP_WORD_BYTES && stop_words.binary_search(&term).is_ok()
+                } else {
+                    stop_words.iter().any(|stop| {
+                        compare(TextCollation::Utf8mb4GeneralCi, term, stop).is_eq()
+                    })
+                };
             terms.push(NormalizedTerm {
                 span: encoded,
                 equality_key: self.equality_key(term)?,
-                stop_key,
+                is_stopword,
             });
         }
         Ok(NormalizedBatch { bytes, terms })
@@ -274,11 +218,13 @@ fn append_lowercase(output: &mut Vec<u8>, mut source: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{AnalysisError, AnalyzerConfig, TermBatch};
+    use std::convert::Infallible;
 
     #[test]
     fn ik_checks_workspace_budget_before_collecting_terms() {
         let config = AnalyzerConfig::parse(crate::Parser::Ik, b"{}").unwrap();
-        let result = config.analyze_utf8mb4_with_limits(
+        let result = config.analyze_text(
             "中华人民共和国".as_bytes(),
             TextCollation::Utf8mb4GeneralCi,
             || Ok(()),
@@ -286,7 +232,7 @@ mod tests {
         );
         assert!(matches!(
             result,
-            Err(AnalysisError::TextSemantics(NativeTextError::Interrupted("workspace limit")))
+            Err(AnalysisError::TextSemantics(TextError::Interrupted("workspace limit")))
         ));
     }
     use crate::{Parser, Term};
@@ -297,7 +243,7 @@ mod tests {
         let document = "database engine ".repeat(1024);
         let config = AnalyzerConfig::parse(Parser::Space, b"").unwrap();
         let mut batches = 0;
-        let result = config.analyze_utf8mb4_with_check(
+        let result = config.analyze_text(
             document.as_bytes(),
             TextCollation::Utf8mb4GeneralCi,
             || {
@@ -308,10 +254,11 @@ mod tests {
                     Err("cancelled")
                 }
             },
+            |_| Ok(()),
         );
         assert!(matches!(
             result,
-            Err(AnalysisError::TextSemantics(NativeTextError::Interrupted(
+            Err(AnalysisError::TextSemantics(TextError::Interrupted(
                 "cancelled"
             )))
         ));
@@ -321,7 +268,7 @@ mod tests {
     fn analyze(parser: Parser, collation: TextCollation, text: &str, props: &[u8]) -> TermBatch {
         AnalyzerConfig::parse(parser, props)
             .unwrap()
-            .analyze_utf8mb4(text.as_bytes(), collation)
+            .analyze_text(text.as_bytes(), collation, || Ok::<_, Infallible>(()), |_| Ok(()))
             .unwrap()
     }
 

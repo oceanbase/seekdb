@@ -20,6 +20,19 @@ use tables::{ALPHANUMERIC_PAGE_INDEX, ALPHANUMERIC_PAGES, BYTE_CLASSES, LOWERCAS
 const ALPHANUMERIC: u8 = 0o007;
 const SPACE_CONTROL_OR_PUNCTUATION: u8 = 0o070;
 
+/// Return the width indicated by the leading byte. Zero denotes an invalid lead.
+/// Decoding the entire unit is a separate operation.
+#[inline]
+pub fn leading_byte_width(lead: u8) -> usize {
+    match lead {
+        0..=0x7f => 1,
+        0xc2..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf7 => 4,
+        _ => 0,
+    }
+}
+
 pub fn lowercase(code: u32) -> u32 {
     if code < 0x80 {
         return u32::from((code as u8).to_ascii_lowercase());

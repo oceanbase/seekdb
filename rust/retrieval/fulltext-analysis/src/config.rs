@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use serde_json::{Map, Value};
+use sql_types::{CharacterSet, TextCollation};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Parser {
@@ -63,13 +64,6 @@ impl Parser {
             Self::NgramRange => "ngram2",
             Self::Ik => "ik",
         }
-    }
-
-    pub fn validate_charset(self, is_utf8mb4: bool) -> Result<(), ConfigError> {
-        if self == Self::Ik && !is_utf8mb4 {
-            return Err(ConfigError::IkCharset);
-        }
-        Ok(())
     }
 }
 
@@ -163,6 +157,7 @@ impl AnalyzerConfig {
 
     pub fn ddl_properties<'a>(
         parser: Parser,
+        collation: TextCollation,
         values: impl IntoIterator<Item = (&'static str, ParserPropertyValue<'a>)>,
     ) -> Result<String, ConfigError> {
         let mut options = Map::new();
@@ -175,7 +170,16 @@ impl AnalyzerConfig {
                 return Err(ConfigError::InvalidOptions);
             }
         }
-        Ok(Self::read_options(parser, &options)?.properties(parser))
+        let config = Self::read_options(parser, &options)?;
+        config.validate_charset(collation.character_set())?;
+        Ok(config.properties(parser))
+    }
+
+    pub(super) fn validate_charset(self, charset: CharacterSet) -> Result<(), ConfigError> {
+        if matches!(self.kind, AnalyzerKind::Ik { .. }) && charset != CharacterSet::Utf8mb4 {
+            return Err(ConfigError::IkCharset);
+        }
+        Ok(())
     }
 
     fn properties(self, parser: Parser) -> String {

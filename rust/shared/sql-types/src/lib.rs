@@ -367,6 +367,12 @@ pub enum TextCollation {
 }
 
 impl TextCollation {
+    pub const fn character_set(self) -> CharacterSet {
+        match self {
+            Self::Utf8mb4Bin | Self::Utf8mb4GeneralCi | Self::Utf8mb4UnicodeCi => CharacterSet::Utf8mb4,
+        }
+    }
+
     pub const fn sql_name(self) -> &'static str {
         match self {
             Self::Utf8mb4Bin => "utf8mb4_bin",

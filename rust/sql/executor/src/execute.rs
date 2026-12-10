@@ -372,13 +372,8 @@ fn scan<R: StatementReader>(
     match access {
         ScanAccess::Fulltext(search) => {
             let query = search.search.evaluate_without_row(pipeline.parameters, pipeline.eval)?;
-            let bytes = match &query {
-                Value::Text(bytes, _) | Value::Binary(bytes) => bytes.as_ref(),
-                Value::Null => &[],
-                _ => return Err(scalar::Error::TypeMismatch.into()),
-            };
             let mut query_memory = memory.reserve();
-            let source = reader.fulltext(table, search, bytes, control, &mut |bytes| {
+            let source = reader.fulltext(table, search, query.as_ref(), control, &mut |bytes| {
                 query_memory.grow(bytes)
             })?;
             let mut scan = FulltextScan::new(source, control, &mut query_memory)?;

@@ -19,18 +19,30 @@ mod segment;
 mod utf8mb4;
 
 pub use config::{AnalyzerConfig, ConfigError, Parser, ParserPropertyValue};
-pub use utf8mb4::NativeTextError;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, TryReserveError};
 use std::ops::Range;
 
 use config::AnalyzerKind;
+use sql_types::{CharacterSet, TextCollation};
 
 const STOP_WORDS: &[&[u8]] = &[
     b"a", b"about", b"an", b"are", b"as", b"at", b"be", b"by", b"com", b"de", b"en", b"for",
     b"from", b"how", b"i", b"in", b"is", b"it", b"la", b"of", b"on", b"or", b"that", b"the",
     b"this", b"to", b"und", b"was", b"what", b"when", b"where", b"who", b"will", b"with", b"www",
 ];
+
+const MAX_ASCII_STOP_WORD_BYTES: usize = {
+    let mut words = STOP_WORDS;
+    let mut longest = 0;
+    while let Some((word, rest)) = words.split_first() {
+        if word.len() > longest {
+            longest = word.len();
+        }
+        words = rest;
+    }
+    longest
+};
 
 #[derive(Clone, Copy)]
 pub struct Character {
@@ -47,9 +59,7 @@ pub struct NormalizedTerm {
     pub span: Range<usize>,
     /// Keys remain stable across all batches of this document.
     pub equality_key: usize,
-    /// An index into the supplied stopword list, or its length on a miss.
-    /// None means these bytes are ASCII under the stopword collation.
-    pub stop_key: Option<usize>,
+    pub is_stopword: bool,
 }
 
 pub struct NormalizedBatch {
@@ -59,9 +69,23 @@ pub struct NormalizedBatch {
 
 #[derive(Debug)]
 pub enum AnalysisError<E> {
+    UnsupportedCharset,
     InvalidEncoding,
     Allocation,
     TextSemantics(E),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum TextError<Interruption> {
+    Allocation,
+    InvalidToken,
+    Interrupted(Interruption),
+}
+
+impl<Interruption> From<TryReserveError> for TextError<Interruption> {
+    fn from(_: TryReserveError) -> Self {
+        Self::Allocation
+    }
 }
 
 /// Supplies database character and collation semantics for one document.
@@ -141,11 +165,7 @@ impl<T: TextSemantics> Terms<'_, T> {
                 .english_length
                 .as_ref()
                 .is_some_and(|range| !range.contains(&bytes.len()))
-                || !self.stop_words.is_empty()
-                    && match term.stop_key {
-                        Some(key) => key < self.stop_words.len(),
-                        None => is_ascii_stopword(bytes),
-                    }
+                || term.is_stopword
             {
                 continue;
             }
@@ -193,6 +213,25 @@ impl<T: TextSemantics> Terms<'_, T> {
 }
 
 impl AnalyzerConfig {
+    /// Analyze text encoded in the character set of the supplied collation.
+    pub fn analyze_text<Interruption>(
+        self,
+        input: &[u8],
+        collation: TextCollation,
+        check: impl FnMut() -> Result<(), Interruption>,
+        reserve: impl FnMut(usize) -> Result<(), Interruption>,
+    ) -> Result<TermBatch, AnalysisError<TextError<Interruption>>> {
+        let charset = collation.character_set();
+        self.validate_charset(charset)
+            .map_err(|_| AnalysisError::UnsupportedCharset)?;
+        match charset {
+            CharacterSet::Utf8mb4 => {
+                self.analyze(input, &mut utf8mb4::Utf8mb4::new(collation, check, reserve))
+            }
+            CharacterSet::Binary => Err(AnalysisError::UnsupportedCharset),
+        }
+    }
+
     pub fn analyze<T: TextSemantics>(
         self,
         input: &[u8],
@@ -254,17 +293,6 @@ impl AnalyzerConfig {
     }
 }
 
-fn is_ascii_stopword(bytes: &[u8]) -> bool {
-    let mut lowercase = [0; 5];
-    if bytes.len() > lowercase.len() {
-        return false;
-    }
-    let word = &mut lowercase[..bytes.len()];
-    word.copy_from_slice(bytes);
-    word.make_ascii_lowercase();
-    STOP_WORDS.binary_search(&&*word).is_ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,7 +335,7 @@ mod tests {
             &mut self,
             text: &[u8],
             spans: &[Range<usize>],
-            _stop_words: &[&[u8]],
+            stop_words: &[&[u8]],
         ) -> Result<NormalizedBatch, Self::Error> {
             let mut bytes = Vec::new();
             self.longest_normalization = self.longest_normalization.max(spans.len());
@@ -326,7 +354,7 @@ mod tests {
                     NormalizedTerm {
                         span: start..bytes.len(),
                         equality_key: *self.keys.entry(key).or_insert(new_id),
-                        stop_key: None,
+                        is_stopword: stop_words.binary_search(&word.as_slice()).is_ok(),
                     }
                 })
                 .collect();

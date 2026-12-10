@@ -15,7 +15,7 @@
 //! Read capabilities of one SQL statement snapshot.
 
 use physical_plan::{AnnSearch, FulltextSearch};
-use row_data::{Row, RowLayout, Value};
+use row_data::{Row, RowLayout, Value, ValueRef};
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -121,8 +121,9 @@ pub trait FulltextReader: ReadTypes {
     /// The executor evaluates MATCH against the analyzed posting streams
     /// from this source. The optimizer removes only a fully represented
     /// natural-language MATCH predicate when choosing this access path.
+    /// The reader interprets the query with its source text type and the index collation.
     fn fulltext<'a>(
-        &'a self, table: &'a Self::Table, search: &FulltextSearch, query: &[u8],
+        &'a self, table: &'a Self::Table, search: &FulltextSearch, query: ValueRef<'_>,
         control: ExecContext<'a>,
         reserve: &mut impl FnMut(usize) -> Result<(), MemoryLimit>,
     ) -> Result<impl FulltextSource<Error = Self::Error> + 'a, Self::Error>;

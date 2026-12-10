@@ -280,7 +280,7 @@ impl FulltextReader for View {
         &'a self,
         _: &'a (),
         _: &FulltextSearch,
-        _: &[u8],
+        _: row_data::ValueRef<'_>,
         _: ExecContext<'a>,
         _: &mut impl FnMut(usize) -> Result<(), executor::MemoryLimit>,
     ) -> Result<impl FulltextSource<Error = QueryError> + 'a, QueryError> {

@@ -176,7 +176,7 @@ impl AnnReader for PointReader {
 
 impl FulltextReader for PointReader {
     fn fulltext<'a>(
-        &'a self, _: &'a (), _: &FulltextSearch, _: &[u8], _: ExecContext<'a>,
+        &'a self, _: &'a (), _: &FulltextSearch, _: row_data::ValueRef<'_>, _: ExecContext<'a>,
         _: &mut impl FnMut(usize) -> Result<(), executor::MemoryLimit>,
     ) -> Result<impl FulltextSource<Error = StorageError> + 'a, StorageError> {
         Err::<Self, _>(StorageError::Storage)

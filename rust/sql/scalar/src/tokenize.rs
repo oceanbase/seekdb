@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 
 use fulltext_analysis::{
-    AnalysisError, AnalyzerConfig, ConfigError, NativeTextError, Parser, TermBatch,
+    AnalysisError, AnalyzerConfig, ConfigError, Parser, TermBatch, TextError,
 };
 use json::construction::{BuildError, ContainerBuilder, Scalar};
 use json::{BinaryDocument, BinaryError, BinaryValue, DuplicatePolicy, JsonType, ParseOptions};
@@ -81,17 +81,18 @@ pub(super) fn evaluate(
             other => TokenizeError::ParserConfig(other),
         })?;
     let words = analyzer
-        .analyze_utf8mb4_with_check(text, collation, || control.check())
+        .analyze_text(text, collation, || control.check(), |_| Ok(()))
         .map_err(|error| match error {
+            AnalysisError::UnsupportedCharset => Error::Tokenize(TokenizeError::UnsupportedCharset),
             AnalysisError::Allocation
-            | AnalysisError::TextSemantics(NativeTextError::Allocation) => {
+            | AnalysisError::TextSemantics(TextError::Allocation) => {
                 Error::Tokenize(TokenizeError::Allocation)
             }
             AnalysisError::InvalidEncoding
-            | AnalysisError::TextSemantics(NativeTextError::InvalidToken) => {
+            | AnalysisError::TextSemantics(TextError::InvalidToken) => {
                 Error::Tokenize(TokenizeError::InvalidEncoding)
             }
-            AnalysisError::TextSemantics(NativeTextError::Interrupted(reason)) => {
+            AnalysisError::TextSemantics(TextError::Interrupted(reason)) => {
                 Error::Interrupted(reason)
             }
         })?;
