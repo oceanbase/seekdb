@@ -23,7 +23,7 @@ use sql_types::column::{ColumnType, ScalarType, BINARY_COLLATION};
 use sql_types::{
     IntegerType::{Signed, Unsigned},
     IntegerWidth::{Bits32, Bits64, Bits8},
-    CollationCoercibility, DecimalType, FractionalSecondsPrecision, SqlType, TextCollation,
+    CollationCoercibility, DecimalType, FloatingType, FloatingWidth, FractionalSecondsPrecision, SqlType, TextCollation,
 };
 
 use crate::{BoundLiteral, ColumnRef, BoundColumnRef};
@@ -786,6 +786,10 @@ impl BoundExpr {
             {
                 Resolved { ty: SqlType::Null, nullable: true }
             }
+            Self::Round { ty: Some(ty), .. } if ty.scalar == ScalarType::Float64 => Resolved {
+                ty: SqlType::Floating(FloatingType::computed(FloatingWidth::Double, u8::try_from(ty.scale).ok())),
+                nullable: ty.nullable,
+            },
             Self::StringLength { kind: StringLengthKind::Characters, operands, ty: None, .. }
                 if matches!(operands.as_ref(), [input]
                     if matches!(input.result_type(), Resolved { ty: SqlType::Null, .. })) =>
