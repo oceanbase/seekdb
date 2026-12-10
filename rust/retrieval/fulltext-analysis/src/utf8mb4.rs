@@ -118,27 +118,10 @@ where
             let end = start + consumed;
             let decoded_alnum =
                 decode_utf8(rest).is_some_and(|(code, _)| utf8mb4::is_alphanumeric(code));
-            let (first_alnum, last_alnum) = if valid {
-                let mut positions =
-                    text[start..end]
-                        .iter()
-                        .copied()
-                        .enumerate()
-                        .filter_map(|(index, byte)| {
-                            utf8mb4::byte_is_alphanumeric(byte).then_some(start + index)
-                        });
-                let first = positions.next();
-                (first, positions.next_back().or(first))
-            } else {
-                (None, None)
-            };
             characters.push(Character {
                 start,
                 end,
                 word: decoded_alnum || lead == b'_',
-                english_delimiter: utf8mb4::byte_is_space_control_or_punctuation(lead),
-                first_alnum,
-                last_alnum,
                 valid,
             });
             start = end;
@@ -286,16 +269,6 @@ mod tests {
             assert_eq!(batch.terms, vec![term("istanbul", 1), term("database", 1)]);
             assert_eq!(batch.document_length, 2);
         }
-    }
-
-    #[test]
-    fn english_splits_ascii_underscore_and_keeps_multibyte_words() {
-        let batch = analyze(Parser::English, Utf8mb4GeneralCi, "FoO_bar Café FOO", b"");
-        assert_eq!(
-            batch.terms,
-            vec![term("foo", 2), term("bar", 1), term("café", 1)]
-        );
-        assert_eq!(batch.document_length, 4);
     }
 
     #[test]

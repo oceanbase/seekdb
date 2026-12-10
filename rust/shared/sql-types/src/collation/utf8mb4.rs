@@ -15,10 +15,7 @@
 mod tables;
 
 use super::weights::GENERAL_PAGE_INDEX;
-use tables::{ALPHANUMERIC_PAGE_INDEX, ALPHANUMERIC_PAGES, BYTE_CLASSES, LOWERCASE_PAGES};
-
-const ALPHANUMERIC: u8 = 0o007;
-const SPACE_CONTROL_OR_PUNCTUATION: u8 = 0o070;
+use tables::{ALPHANUMERIC_PAGE_INDEX, ALPHANUMERIC_PAGES, LOWERCASE_PAGES};
 
 /// Return the width indicated by the leading byte. Zero denotes an invalid lead.
 /// Decoding the entire unit is a separate operation.
@@ -54,12 +51,4 @@ pub fn is_alphanumeric(code: u32) -> bool {
         let low = usize::from(bmp & 0xff);
         ALPHANUMERIC_PAGES[page][low / 64] & (1 << (low % 64)) != 0
     })
-}
-
-pub fn byte_is_alphanumeric(byte: u8) -> bool {
-    BYTE_CLASSES[usize::from(byte)] & ALPHANUMERIC != 0
-}
-
-pub fn byte_is_space_control_or_punctuation(byte: u8) -> bool {
-    BYTE_CLASSES[usize::from(byte)] & SPACE_CONTROL_OR_PUNCTUATION != 0
 }

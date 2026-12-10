@@ -47,9 +47,6 @@ pub struct Character {
     pub start: usize,
     pub end: usize,
     pub word: bool,
-    pub english_delimiter: bool,
-    pub first_alnum: Option<usize>,
-    pub last_alnum: Option<usize>,
     pub valid: bool,
 }
 
@@ -122,7 +119,6 @@ struct Terms<'a, T> {
     input: &'a [u8],
     text: &'a mut T,
     stop_words: &'static [&'static [u8]],
-    english_length: Option<std::ops::RangeInclusive<usize>>,
     spans: Vec<Range<usize>>,
     span_bytes: usize,
     indices: HashMap<usize, usize>,
@@ -154,12 +150,7 @@ impl<T: TextSemantics> Terms<'_, T> {
             .map_err(AnalysisError::TextSemantics)?;
         for term in normalized.terms {
             let bytes = &normalized.bytes[term.span];
-            if self
-                .english_length
-                .as_ref()
-                .is_some_and(|range| !range.contains(&bytes.len()))
-                || term.is_stopword
-            {
+            if term.is_stopword {
                 continue;
             }
             let index = if let Some(&index) = self.indices.get(&term.equality_key) {
@@ -231,16 +222,14 @@ impl AnalyzerConfig {
             return Ok(TermBatch::default());
         }
 
-        let (english_length, stop_words) = match self.kind {
-            AnalyzerKind::English { min, max } => (Some(min..=max), STOP_WORDS),
-            AnalyzerKind::Space { .. } => (None, STOP_WORDS),
-            AnalyzerKind::Ngram { .. } => (None, &[][..]),
+        let stop_words = match self.kind {
+            AnalyzerKind::Space { .. } => STOP_WORDS,
+            AnalyzerKind::Ngram { .. } => &[],
         };
         let mut terms = Terms {
             input,
             text,
             stop_words,
-            english_length,
             spans: Vec::new(),
             span_bytes: 0,
             indices: HashMap::new(),
@@ -296,18 +285,11 @@ mod tests {
                 .iter()
                 .copied()
                 .enumerate()
-                .map(|(start, byte)| {
-                    let alnum = byte.is_ascii_alphanumeric().then_some(start);
-                    Character {
-                        start,
-                        end: start + 1,
-                        word: alnum.is_some() || byte == b'_' || byte == 0x80,
-                        english_delimiter: byte.is_ascii_whitespace()
-                            || byte.is_ascii_punctuation(),
-                        first_alnum: alnum,
-                        last_alnum: alnum,
-                        valid: true,
-                    }
+                .map(|(start, byte)| Character {
+                    start,
+                    end: start + 1,
+                    word: byte.is_ascii_alphanumeric() || byte == b'_' || byte == 0x80,
+                    valid: true,
                 })
                 .collect())
         }

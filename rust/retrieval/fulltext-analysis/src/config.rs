@@ -17,7 +17,6 @@ use serde_json::{Map, Value};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Parser {
     Space,
-    English,
     Ngram,
 }
 
@@ -36,7 +35,7 @@ pub enum ConfigError {
 
 impl Parser {
     pub fn parse(name: &[u8]) -> Result<Self, ConfigError> {
-        for parser in [Self::Space, Self::English, Self::Ngram] {
+        for parser in [Self::Space, Self::Ngram] {
             if name.eq_ignore_ascii_case(parser.name().as_bytes()) {
                 return Ok(parser);
             }
@@ -47,7 +46,6 @@ impl Parser {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Space => "space",
-            Self::English => "english",
             Self::Ngram => "ngram",
         }
     }
@@ -61,7 +59,6 @@ pub struct AnalyzerConfig {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AnalyzerKind {
     Space { min: usize, max: usize },
-    English { min: usize, max: usize },
     Ngram { min: usize, max: usize },
 }
 
@@ -144,7 +141,7 @@ impl AnalyzerConfig {
 
     fn properties(self) -> String {
         let options = match self.kind {
-            AnalyzerKind::Space { min, max } | AnalyzerKind::English { min, max } => {
+            AnalyzerKind::Space { min, max } => {
                 serde_json::json!({ "min_token_size": min, "max_token_size": max })
             }
             AnalyzerKind::Ngram { min, max } => {
@@ -156,7 +153,7 @@ impl AnalyzerConfig {
 
     fn read_options(parser: Parser, options: &Map<String, Value>) -> Result<Self, ConfigError> {
         let allowed: &[&str] = match parser {
-            Parser::Space | Parser::English => &["min_token_size", "max_token_size"],
+            Parser::Space => &["min_token_size", "max_token_size"],
             Parser::Ngram => &["min_ngram_size", "max_ngram_size"],
         };
         if options.keys().any(|key| !allowed.contains(&key.as_str())) {
@@ -164,17 +161,13 @@ impl AnalyzerConfig {
         }
 
         let kind = match parser {
-            Parser::Space | Parser::English => {
+            Parser::Space => {
                 let min = MIN_TOKEN_SIZE.read(options)?;
                 let max = MAX_TOKEN_SIZE.read(options)?;
                 if min > max {
                     return Err(ConfigError::TokenSizeRange);
                 }
-                if parser == Parser::Space {
-                    AnalyzerKind::Space { min, max }
-                } else {
-                    AnalyzerKind::English { min, max }
-                }
+                AnalyzerKind::Space { min, max }
             }
             Parser::Ngram => {
                 let min = MIN_NGRAM_SIZE.read(options)?;
