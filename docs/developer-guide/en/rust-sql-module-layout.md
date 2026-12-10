@@ -55,6 +55,25 @@ The old `mysql-service` and `sql-session` paths are documented in the
 [SQL pipeline history](rust-sql-pipeline.md). Archived C++ BUILD files
 reference incompatible bridge targets.
 
+## MVCC reclamation diagnostics TODO
+
+Add a read-only diagnostic that answers these questions:
+
+- What sets the instance read floor? Show the latest committed SCN, the
+  configured history floor, the oldest live snapshot, and the oldest durable
+  snapshot holds. Identify every constraint at the effective floor and show the
+  holder ID where available.
+- Has history compaction reached the target for this tablet? Show the published
+  cutoff, the installed history floor, and the last compaction outcome and
+  number of row versions removed.
+- What happened to the storage space after compaction? Show which superseded
+  blocks are still referenced and distinguish reusable space from disk space
+  returned to the filesystem.
+
+Use the same cutoff calculations as reclamation. A read-only WAL viewer can
+help trace the hold and release records for a snapshot ID. The live floor and
+active holds come from the engine's current state.
+
 ## Where to make a change
 
 - Add grammar and syntax details in `parser`. Return written facts through the existing AST accessors.
