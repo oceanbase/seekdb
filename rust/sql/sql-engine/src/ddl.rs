@@ -27,6 +27,7 @@ const MAX_FULLTEXT_COLUMNS: usize = 64;
 
 pub enum DdlStatement<'sql> {
     CreateTable(CreateTable<'sql>),
+    ForkTable { source: TableReference<'sql>, destination: TableReference<'sql> },
     RenameTables { tables: Vec<(TableReference<'sql>, TableReference<'sql>)>, alter: bool },
     DropTables { relations: Vec<TableReference<'sql>>, if_exists: bool },
     CreateIndex(CreateIndex<'sql>),
@@ -57,6 +58,13 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 elements: syntax.elements,
                 partition: syntax.partition,
             })
+        }
+        NodeKind::ForkTable => {
+            let copy = node.table_copy().ok_or(StatementError::Unsupported)?;
+            DdlStatement::ForkTable {
+                source: table_reference(copy.source),
+                destination: table_reference(copy.destination),
+            }
         }
         NodeKind::DropTable => {
             let Some(TableMutationSyntax::Drop { relations, view: false, temporary: false, if_exists }) =
