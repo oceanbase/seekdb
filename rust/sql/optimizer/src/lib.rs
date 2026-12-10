@@ -14,7 +14,7 @@
 
 //! Construct the initial logical operator tree from a rewritten bound query.
 
-use bound_statement::{BoundExpr, BoundQuery, BoundRelation, JoinKind, RelationId, SetInput, Source};
+use bound_statement::{BoundExpr, BoundQuery, BoundRelation, JoinKind, LimitValue, RelationId, SetInput, Source};
 use logical_plan::{LogicalPlan, Unsupported};
 use sql_types::query::SetOperator;
 
@@ -114,20 +114,21 @@ pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupporte
         };
     }
     if let Some(limit) = query.limit {
-        if limit.offset.is_some() {
-            return Err(Unsupported);
-        }
-        let count = match limit.count.expression {
-            BoundExpr::SignedInteger { value, .. } => u64::try_from(value).map_err(|_| Unsupported)?,
-            BoundExpr::UnsignedInteger { value, .. } => value,
-            _ => return Err(Unsupported),
-        };
         root = LogicalPlan::Limit {
             input: Box::new(root),
-            count,
+            count: limit_literal(limit.count)?,
+            offset: limit.offset.map(limit_literal).transpose()?.unwrap_or_default(),
         };
     }
     Ok(root)
+}
+
+fn limit_literal(limit: LimitValue) -> Result<u64, Unsupported> {
+    match limit.expression {
+        BoundExpr::SignedInteger { value, .. } => u64::try_from(value).map_err(|_| Unsupported),
+        BoundExpr::UnsignedInteger { value, .. } => Ok(value),
+        _ => Err(Unsupported),
+    }
 }
 
 fn singleton(query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupported> {

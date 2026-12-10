@@ -69,6 +69,7 @@ pub enum LogicalPlan<'sql> {
     Limit {
         input: Box<Self>,
         count: u64,
+        offset: u64,
     },
 }
 

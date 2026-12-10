@@ -109,6 +109,12 @@ pub struct PhysicalPlan<T, I> {
     pub output: RowLayout,
 }
 
+#[derive(Clone, Copy)]
+pub struct RowLimit {
+    pub count: u64,
+    pub offset: u64,
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
@@ -120,7 +126,7 @@ pub enum PhysicalNode<T, I> {
     Distinct { input: Box<Self>, keys: Vec<SortKey> },
     Aggregate { input: Box<Self>, keys: Vec<SortKey>, expressions: Vec<AggregateExpr> },
     RowNumber { input: Box<Self>, partition: Vec<SortKey>, output: InputSlot },
-    Limit { input: Box<Self>, count: u64 },
+    Limit { input: Box<Self>, limit: RowLimit },
     IndexNestedLoopJoin(IndexNestedLoopJoin<T, I>),
 }
 

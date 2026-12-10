@@ -49,6 +49,7 @@ pub(crate) struct TableLayout {
 
 #[derive(Clone)]
 pub(crate) struct Table {
+    name: Vec<u8>,
     tablet: TabletId,
     write_target: RowWriteTarget,
     revision: i64,
@@ -80,6 +81,7 @@ impl Table {
         let TableLayout { layout, columns, defaults } =
             Table::layout_for(columns)?;
         Ok(Self {
+            name: create.target.name.to_vec(),
             tablet: table.tablet,
             write_target: table.row_write_target(),
             revision: i64::try_from(table.revision.get()).map_err(|_| QueryError::InvalidRow)?,
@@ -88,6 +90,15 @@ impl Table {
             defaults,
             indexes: table.indexes,
         })
+    }
+
+    pub(crate) fn name(&self) -> &[u8] {
+        &self.name
+    }
+
+    pub(crate) fn index_name(&self, tablet: &TabletId) -> &[u8] {
+        self.indexes.iter().find(|index| index.tablet == *tablet)
+            .map_or(b"", |index| index.name.as_slice())
     }
 
     pub(crate) fn identity(&self) -> (TabletId, u64) {

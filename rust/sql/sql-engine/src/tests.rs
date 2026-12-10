@@ -428,7 +428,7 @@ fn extended_explain_describes_the_physical_operators() {
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let access = plan.explain(|_| b"the_index").unwrap();
     assert_eq!((access.access, access.key), (b"PRIMARY KEY LOOKUP".as_slice(), Some(b"PRIMARY".as_slice())));
-    let description = plan.explain_extended(|_| b"sample", |_| b"the_index");
+    let description = plan.explain_extended(|_| b"sample", |_, _| b"the_index");
     let lines = description.lines().collect::<Vec<_>>();
     assert!(matches!(lines.as_slice(), [projection, filter, scan]
         if projection.starts_with("Projection") && projection.contains("AddSigned")

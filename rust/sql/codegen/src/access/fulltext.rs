@@ -52,21 +52,27 @@ pub(crate) fn fulltext_search<I>(
     Ok(AccessStrategy::Fulltext { index, search })
 }
 
-pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(ColumnRef, &BoundExpr, &BoundExpr)> {
-    let [BoundPredicate::Truth(expression @ BoundExpr::MatchAgainst {
-        mode: FulltextMode::Natural,
-        columns,
-        search,
-    })] = filter
-    else {
-        return None;
-    };
-    let [BoundColumnRef::Column(column)] = columns.as_ref() else {
-        return None;
-    };
-    match search.as_ref() {
-        BoundExpr::Literal(literal) if literal.form == LiteralForm::Text => Some((*column, search, expression)),
-        BoundExpr::Null | BoundExpr::Parameter(_) => Some((*column, search, expression)),
-        _ => None,
-    }
+pub(crate) fn match_predicate(
+    filter: &[BoundPredicate],
+) -> Option<(usize, ColumnRef, &BoundExpr, &BoundExpr)> {
+    filter.iter().enumerate().find_map(|(position, predicate)| {
+        let BoundPredicate::Truth(expression @ BoundExpr::MatchAgainst {
+            mode: FulltextMode::Natural,
+            columns,
+            search,
+        }) = predicate else {
+            return None;
+        };
+        let [BoundColumnRef::Column(column)] = columns.as_ref() else {
+            return None;
+        };
+        let search = search.as_ref();
+        match search {
+            BoundExpr::Literal(literal) if literal.form == LiteralForm::Text => {
+                Some((position, *column, search, expression))
+            }
+            BoundExpr::Null | BoundExpr::Parameter(_) => Some((position, *column, search, expression)),
+            _ => None,
+        }
+    })
 }

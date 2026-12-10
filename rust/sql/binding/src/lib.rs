@@ -360,14 +360,20 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
             return None;
         }
     }
-    let limit = match query.limit() {
-        None => None,
-        Some(limit) if limit.offset.is_none() => Some(limit.count.literal()
-            .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?
-            .integer),
-        _ => return None,
-    };
-    if query.is_approximate() && (parallel || !limit.is_some_and(|count| count <= u64::from(u32::MAX))) {
+    if let Some(limit) = query.limit() {
+        let integer = |value: &parser::Node| value.literal().filter(|literal| {
+            matches!(literal.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned)
+        }).map(|literal| literal.integer);
+        let count = integer(limit.count)?;
+        if let Some(offset) = limit.offset {
+            integer(offset)?;
+        }
+        if query.is_approximate()
+            && (parallel || limit.offset.is_some() || count > u64::from(u32::MAX))
+        {
+            return None;
+        }
+    } else if query.is_approximate() {
         return None;
     }
     Some((parallel, timeout))
