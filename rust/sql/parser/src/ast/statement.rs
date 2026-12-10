@@ -523,13 +523,11 @@ pub struct ColumnDefinition<'a> {
 pub enum IndexParserPropertyKind {
     MinTokenSize,
     MaxTokenSize,
-    NgramTokenSize,
     MinNgramSize,
     MaxNgramSize,
     StopwordTable,
     DictTable,
     QuantifierTable,
-    IkMode,
 }
 
 pub struct IndexParserProperty<'a> {

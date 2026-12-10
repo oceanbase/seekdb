@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn all_mode_uses_configured_ngram_size_and_counts_document_words() {
-        let options = text(r#"[{"output":"ALL"}, {"additional_args":[{"ngram_token_size":3}]}]"#);
+        let options = text(r#"[{"output":"ALL"}, {"additional_args":[{"min_ngram_size":3}, {"max_ngram_size":3}]}]"#);
         assert_eq!(
             json_text(evaluate(text("ab abc ABC"), Some(text(" Ngram ")), Some(options)).unwrap()),
             br#"{"tokens": [{"abc": 2}], "doc_len": 2}"#,
@@ -331,10 +331,10 @@ mod tests {
             evaluate(
                 input,
                 Some(text("ngram")),
-                Some(text(r#"[{"additional_args":[{"ngram_token_size":11}]}]"#))
+                Some(text(r#"[{"additional_args":[{"min_ngram_size":17}]}]"#))
             ),
             Err(Error::Tokenize(TokenizeError::ParserConfig(
-                ConfigError::NgramTokenSize
+                ConfigError::MinNgramSize
             ))),
         );
     }

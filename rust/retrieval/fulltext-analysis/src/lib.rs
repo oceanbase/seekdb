@@ -13,12 +13,10 @@
 // limitations under the License.
 
 mod config;
-mod dictionary;
-mod ik;
 mod segment;
 mod utf8mb4;
 
-pub use config::{AnalyzerConfig, ConfigError, Parser, ParserPropertyValue};
+pub use config::{AnalyzerConfig, ConfigError, Parser};
 
 use std::collections::{HashMap, TryReserveError};
 use std::ops::Range;
@@ -91,11 +89,6 @@ impl<Interruption> From<TryReserveError> for TextError<Interruption> {
 /// Supplies database character and collation semantics for one document.
 pub trait TextSemantics {
     type Error;
-
-    /// Reserve temporary segmentation memory and check for interruption.
-    fn reserve_workspace(&mut self, _bytes: usize) -> Result<(), Self::Error> {
-        Ok(())
-    }
 
     /// Decode at most `limit` complete units, starting at a character boundary.
     /// Offsets are relative to the given slice.
@@ -221,10 +214,7 @@ impl AnalyzerConfig {
         check: impl FnMut() -> Result<(), Interruption>,
         reserve: impl FnMut(usize) -> Result<(), Interruption>,
     ) -> Result<TermBatch, AnalysisError<TextError<Interruption>>> {
-        let charset = collation.character_set();
-        self.validate_charset(charset)
-            .map_err(|_| AnalysisError::UnsupportedCharset)?;
-        match charset {
+        match collation.character_set() {
             CharacterSet::Utf8mb4 => {
                 self.analyze(input, &mut utf8mb4::Utf8mb4::new(collation, check, reserve))
             }
@@ -244,7 +234,7 @@ impl AnalyzerConfig {
         let (english_length, stop_words) = match self.kind {
             AnalyzerKind::English { min, max } => (Some(min..=max), STOP_WORDS),
             AnalyzerKind::Space { .. } => (None, STOP_WORDS),
-            _ => (None, &[][..]),
+            AnalyzerKind::Ngram { .. } => (None, &[][..]),
         };
         let mut terms = Terms {
             input,
@@ -260,34 +250,25 @@ impl AnalyzerConfig {
             .spans
             .try_reserve(input.len().min(TERM_BATCH))
             .map_err(|_| AnalysisError::Allocation)?;
-        if let AnalyzerKind::Ik { smart } = self.kind {
-            let input = std::str::from_utf8(input).map_err(|_| AnalysisError::InvalidEncoding)?;
-            ik::segment(input, smart, |step| match step {
-                ik::Step::Workspace(bytes) => terms.text.reserve_workspace(bytes)
-                    .map_err(AnalysisError::TextSemantics),
-                ik::Step::Token(span) => terms.add(span),
-            })?;
-        } else {
-            let mut segmenter = segment::Segmenter::new(self.kind);
-            let mut offset = 0;
-            'document: while offset < input.len() {
-                let characters = terms
-                    .text
-                    .characters(&input[offset..], CHARACTER_BATCH)
-                    .map_err(AnalysisError::TextSemantics)?;
-                let consumed = characters.last().map_or(0, |unit| unit.end);
-                if consumed == 0 {
-                    return Err(AnalysisError::InvalidEncoding);
-                }
-                for unit in characters {
-                    if !segmenter.push(unit, offset, &mut |span| terms.add(span))? {
-                        break 'document;
-                    }
-                }
-                offset += consumed;
+        let mut segmenter = segment::Segmenter::new(self.kind);
+        let mut offset = 0;
+        'document: while offset < input.len() {
+            let characters = terms
+                .text
+                .characters(&input[offset..], CHARACTER_BATCH)
+                .map_err(AnalysisError::TextSemantics)?;
+            let consumed = characters.last().map_or(0, |unit| unit.end);
+            if consumed == 0 {
+                return Err(AnalysisError::InvalidEncoding);
             }
-            segmenter.finish(&mut |span| terms.add(span))?;
+            for unit in characters {
+                if !segmenter.push(unit, offset, &mut |span| terms.add(span))? {
+                    break 'document;
+                }
+            }
+            offset += consumed;
         }
+        segmenter.finish(&mut |span| terms.add(span))?;
         terms.flush()?;
         Ok(terms.batch)
     }
@@ -395,7 +376,7 @@ mod tests {
 
     #[test]
     fn ngram_range_emits_overlapping_terms_without_crossing_delimiters() {
-        let config = AnalyzerConfig::parse(Parser::NgramRange, b"").unwrap();
+        let config = AnalyzerConfig::parse(Parser::Ngram, b"").unwrap();
         let batch = config.analyze(b"Abab ab", &mut Ascii::default()).unwrap();
         assert_eq!(
             batch,
@@ -426,7 +407,7 @@ mod tests {
     #[test]
     fn long_ngram_range_keeps_bounded_batches_and_latest_representative() {
         let config = AnalyzerConfig::parse(
-            Parser::NgramRange,
+            Parser::Ngram,
             br#"{"min_ngram_size":1,"max_ngram_size":16}"#,
         )
         .unwrap();
@@ -449,13 +430,13 @@ mod tests {
     }
 
     #[test]
-    fn index_and_tokenize_configuration_reject_inert_dictionary_tables() {
+    fn ngram_rejects_legacy_options_and_inverted_sizes() {
         assert_eq!(
-            AnalyzerConfig::parse(Parser::Ik, br#"{"dict_table":"unread_terms"}"#),
+            AnalyzerConfig::parse(Parser::Ngram, br#"{"ngram_token_size":3}"#),
             Err(ConfigError::UnsupportedOptions),
         );
         assert_eq!(
-            AnalyzerConfig::parse(Parser::NgramRange, br#"{"min_ngram_size":5}"#),
+            AnalyzerConfig::parse(Parser::Ngram, br#"{"min_ngram_size":5}"#),
             Err(ConfigError::NgramSizeRange),
         );
     }

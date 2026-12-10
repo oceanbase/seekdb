@@ -95,11 +95,6 @@ where
 {
     type Error = TextError<Interruption>;
 
-    fn reserve_workspace(&mut self, bytes: usize) -> Result<(), Self::Error> {
-        (self.check)().map_err(TextError::Interrupted)?;
-        (self.reserve)(bytes).map_err(TextError::Interrupted)
-    }
-
     fn characters(&mut self, text: &[u8], limit: usize) -> Result<Vec<Character>, Self::Error> {
         (self.check)().map_err(TextError::Interrupted)?;
         let mut characters = Vec::new();
@@ -218,25 +213,9 @@ fn append_lowercase(output: &mut Vec<u8>, mut source: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AnalysisError, AnalyzerConfig, TermBatch};
-    use std::convert::Infallible;
-
-    #[test]
-    fn ik_checks_workspace_budget_before_collecting_terms() {
-        let config = AnalyzerConfig::parse(crate::Parser::Ik, b"{}").unwrap();
-        let result = config.analyze_text(
-            "中华人民共和国".as_bytes(),
-            TextCollation::Utf8mb4GeneralCi,
-            || Ok(()),
-            |bytes| if bytes > 128 { Err("workspace limit") } else { Ok(()) },
-        );
-        assert!(matches!(
-            result,
-            Err(AnalysisError::TextSemantics(TextError::Interrupted("workspace limit")))
-        ));
-    }
-    use crate::{Parser, Term};
     use TextCollation::{Utf8mb4Bin, Utf8mb4GeneralCi, Utf8mb4UnicodeCi};
+    use crate::{AnalysisError, AnalyzerConfig, Parser, Term, TermBatch};
+    use std::convert::Infallible;
 
     #[test]
     fn interrupt_tokenization_between_batches() {
@@ -310,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn beng_splits_ascii_underscore_and_keeps_multibyte_words() {
+    fn english_splits_ascii_underscore_and_keeps_multibyte_words() {
         let batch = analyze(Parser::English, Utf8mb4GeneralCi, "FoO_bar Café FOO", b"");
         assert_eq!(
             batch.terms,
@@ -321,35 +300,12 @@ mod tests {
 
     #[test]
     fn ngram_range_keeps_frequency_and_cjk_boundaries() {
-        let batch = analyze(Parser::NgramRange, Utf8mb4GeneralCi, "数据库，数据", b"");
+        let batch = analyze(Parser::Ngram, Utf8mb4GeneralCi, "数据库，数据", b"");
         assert_eq!(
             batch.terms,
             vec![term("数据", 2), term("数据库", 1), term("据库", 1)]
         );
         assert_eq!(batch.document_length, 4);
-    }
-
-    #[test]
-    fn ik_smart_and_max_word_use_the_existing_dictionaries() {
-        let input = "中华人民共和国人民大会堂";
-        let smart = analyze(Parser::Ik, Utf8mb4GeneralCi, input, b"");
-        let mut words = smart.terms;
-        words.sort_unstable_by(|left, right| left.bytes.cmp(&right.bytes));
-        assert_eq!(
-            words,
-            vec![term("中华人民共和国", 1), term("人民大会堂", 1)]
-        );
-        assert_eq!(smart.document_length, 2);
-
-        let max_word = analyze(
-            Parser::Ik,
-            Utf8mb4GeneralCi,
-            input,
-            br#"{"ik_mode":"max_word"}"#,
-        );
-        assert_eq!(max_word.terms.len(), 14);
-        assert!(max_word.terms.contains(&term("大会堂", 1)));
-        assert!(max_word.terms.contains(&term("中华人民共和国", 1)));
     }
 
     #[test]

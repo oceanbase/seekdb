@@ -19,7 +19,7 @@ use parser::{
 
 pub use binding::ddl::CreateIndex;
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
-use fulltext_analysis::{AnalyzerConfig, Parser, ParserPropertyValue};
+use fulltext_analysis::{AnalyzerConfig, Parser};
 
 use crate::{StatementError, TableReference};
 
@@ -185,11 +185,8 @@ fn bind_inline_indexes<'sql, E>(
             {
                 InlineIndexKind::Ordinary
             }
-            IndexKind::Fulltext => {
-                let ColumnKind::Varchar(collation) = definition.data_type else {
-                    return Err(StatementError::Unsupported);
-                };
-                bind_fulltext_options(index.options, collation)?
+            IndexKind::Fulltext if matches!(definition.data_type, ColumnKind::Varchar(_)) => {
+                bind_fulltext_options(index.options)?
             }
             _ => return Err(StatementError::Unsupported),
         };
@@ -199,7 +196,7 @@ fn bind_inline_indexes<'sql, E>(
 }
 
 fn bind_fulltext_options<E>(
-    options: &[Node], collation: sql_types::TextCollation,
+    options: &[Node],
 ) -> Result<InlineIndexKind, StatementError<E>> {
     let mut parser = None;
     let mut properties = None;
@@ -222,19 +219,14 @@ fn bind_fulltext_options<E>(
         let name = match property.kind {
             MinTokenSize => "min_token_size",
             MaxTokenSize => "max_token_size",
-            NgramTokenSize => "ngram_token_size",
             MinNgramSize => "min_ngram_size",
             MaxNgramSize => "max_ngram_size",
-            IkMode => {
-                let text = std::str::from_utf8(property.text).map_err(|_| StatementError::InvalidArgument)?;
-                values.push(("ik_mode", ParserPropertyValue::Text(text)));
-                continue;
-            }
             StopwordTable | DictTable | QuantifierTable => return Err(StatementError::Unsupported),
         };
-        values.push((name, ParserPropertyValue::Integer(property.number)));
+        values.push((name, property.number));
     }
-    let properties = AnalyzerConfig::ddl_properties(parser, collation, values).map_err(|_| StatementError::InvalidArgument)?;
+    let properties = AnalyzerConfig::ddl_properties(parser, values)
+        .map_err(|_| StatementError::InvalidArgument)?;
     Ok(InlineIndexKind::Fulltext {
         parser: parser.name().as_bytes().to_vec(),
         properties: properties.into_bytes(),

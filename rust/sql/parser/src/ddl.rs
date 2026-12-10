@@ -897,13 +897,11 @@ impl Node {
             let kind = match node.kind {
                 Kind::ParserMinTokenSize => Property::MinTokenSize,
                 Kind::ParserMaxTokenSize => Property::MaxTokenSize,
-                Kind::ParserNgramTokenSize => Property::NgramTokenSize,
                 Kind::ParserMinNgramSize => Property::MinNgramSize,
                 Kind::ParserMaxNgramSize => Property::MaxNgramSize,
                 Kind::ParserStopwordTable => Property::StopwordTable,
                 Kind::ParserDictTable => Property::DictTable,
                 Kind::ParserQuantifierTable => Property::QuantifierTable,
-                Kind::ParserIkMode => Property::IkMode,
                 _ => unreachable!("parser property"),
             };
             crate::IndexParserProperty {

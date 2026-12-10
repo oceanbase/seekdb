@@ -54,7 +54,6 @@ impl Segmenter {
                 count: 0,
                 window: [(0, 0); 16],
             },
-            AnalyzerKind::Ik { .. } => unreachable!("IK uses separate arbitration"),
         }
     }
 
