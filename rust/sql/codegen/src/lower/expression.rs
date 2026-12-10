@@ -369,7 +369,10 @@ impl<'a> Lowering<'a> {
                     fixed_scales: Vec::new(),
                     negated: *negated,
                 };
-                return self.phrase_predicate(node, std::iter::once(subject).chain(values.iter()));
+                if let [value] = values.as_slice() {
+                    return self.phrase_predicate(node, [subject, value]);
+                }
+                return self.phrase_predicate(node, [subject]);
             }
             BoundPredicate::NullTest { operand, negated } => {
                 let input = self.expression(operand)?;
