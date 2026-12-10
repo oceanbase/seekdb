@@ -357,6 +357,13 @@ impl CharacterSet {
             Self::Binary => None,
         }
     }
+
+    pub const fn binary_collation(self) -> Option<TextCollation> {
+        match self {
+            Self::Utf8mb4 => Some(TextCollation::Utf8mb4Bin),
+            Self::Binary => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

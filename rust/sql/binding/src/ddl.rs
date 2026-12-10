@@ -172,8 +172,8 @@ pub fn bind_table_columns<'a>(
                 }
                 let kind = match syntax.name {
                     TypeName::VarBinary => ColumnKind::Varbinary,
-                    TypeName::VarChar | TypeName::Char if !syntax.binary
-                        && (!syntax.has_charset || CharacterSet::from_sql_name(syntax.charset) == Some(CharacterSet::Utf8mb4)) => {
+                    TypeName::VarChar | TypeName::Char
+                        if !syntax.has_charset || CharacterSet::from_sql_name(syntax.charset) == Some(CharacterSet::Utf8mb4) => {
                         if syntax.name == TypeName::Char {
                             if syntax.length > u64::from(CharacterType::MAX_CHAR_WIDTH) {
                                 return Err(ColumnError::Unsupported);
@@ -191,6 +191,10 @@ pub fn bind_table_columns<'a>(
         let mut text_collation = if kind.supports_native_fulltext() {
             Some(if syntax.has_collation {
                 TextCollation::from_sql_name(syntax.collation).ok_or(ColumnError::Unsupported)?
+            } else if syntax.has_charset {
+                CharacterSet::from_sql_name(syntax.charset)
+                    .and_then(CharacterSet::default_collation)
+                    .ok_or(ColumnError::Unsupported)?
             } else {
                 default_collation
             })
@@ -220,6 +224,10 @@ pub fn bind_table_columns<'a>(
                 }
                 _ => return Err(ColumnError::Unsupported),
             }
+        }
+        if let Some(collation) = text_collation.filter(|_| syntax.binary) {
+            text_collation = Some(collation.character_set().binary_collation()
+                .ok_or(ColumnError::Unsupported)?);
         }
         if kind == ColumnKind::Timestamp && !allow_null {
             return Err(ColumnError::Unsupported);
@@ -279,7 +287,7 @@ pub fn bind_table_columns<'a>(
 }
 
 fn lob_kind(syntax: &parser::TypeSyntax<'_>) -> Option<(ColumnKind, u32)> {
-    if syntax.argument_count != 0 || syntax.binary {
+    if syntax.argument_count != 0 {
         return None;
     }
     let (tier, binary) = match syntax.name {
@@ -294,7 +302,8 @@ fn lob_kind(syntax: &parser::TypeSyntax<'_>) -> Option<(ColumnKind, u32)> {
         _ => return None,
     };
     if binary {
-        (!syntax.has_charset && !syntax.has_collation).then_some((ColumnKind::Blob(tier), tier.max_bytes()))
+        (!syntax.binary && !syntax.has_charset && !syntax.has_collation)
+            .then_some((ColumnKind::Blob(tier), tier.max_bytes()))
     } else {
         (!syntax.has_charset || CharacterSet::from_sql_name(syntax.charset) == Some(CharacterSet::Utf8mb4))
             .then_some((ColumnKind::Text(tier), tier.max_bytes()))
