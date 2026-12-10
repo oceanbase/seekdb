@@ -54,9 +54,12 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     })
 }
 
+use sql_types::{CharacterSet, TextCollation};
+
 pub struct CreateTable<'a> {
     pub syntax: parser::CreateTableSyntax<'a>,
     pub ignored_engines: Vec<&'a [u8]>,
+    pub default_collation: TextCollation,
 }
 
 pub enum CreateTableError {
@@ -66,17 +69,18 @@ pub enum CreateTableError {
 
 pub fn create_table(node: &Node) -> Result<CreateTable<'_>, CreateTableError> {
     let syntax = node.create_table().ok_or(CreateTableError::Unsupported)?;
-    let ignored_engines = validate_table_options(&syntax)?;
-    Ok(CreateTable { syntax, ignored_engines })
+    let (ignored_engines, default_collation) = validate_table_options(&syntax)?;
+    Ok(CreateTable { syntax, ignored_engines, default_collation })
 }
 
 fn validate_table_options<'a>(
     ddl: &parser::CreateTableSyntax<'a>,
-) -> Result<Vec<&'a [u8]>, CreateTableError> {
+) -> Result<(Vec<&'a [u8]>, TextCollation), CreateTableError> {
     if ddl.temporary || ddl.partition.is_some() || ddl.query.is_some() || !ddl.hints.is_empty() {
         return Err(CreateTableError::Unsupported);
     }
     let mut ignored_engines = Vec::new();
+    let mut collation = TextCollation::Utf8mb4GeneralCi;
     for option in ddl.options {
         if let Some(engine) = option.table_option_engine() {
             let name = engine.as_text();
@@ -84,15 +88,19 @@ fn validate_table_options<'a>(
                 return Err(CreateTableError::InvalidEngine);
             }
             ignored_engines.push(name);
-        } else if !matches!(option.table_encoding_option(),
-            Some(DatabaseOption::Charset(name)) if name.as_text().eq_ignore_ascii_case(b"utf8mb4"))
-            && !matches!(option.table_encoding_option(),
-                Some(DatabaseOption::Collation(name)) if native_collation(name.as_text()))
-        {
-            return Err(CreateTableError::Unsupported);
+        } else {
+            match option.table_encoding_option() {
+                Some(DatabaseOption::Charset(name))
+                    if CharacterSet::from_sql_name(name.as_text()) == Some(CharacterSet::Utf8mb4) => {}
+                Some(DatabaseOption::Collation(name)) => {
+                    collation = TextCollation::from_sql_name(name.as_text())
+                        .ok_or(CreateTableError::Unsupported)?;
+                }
+                _ => return Err(CreateTableError::Unsupported),
+            }
         }
     }
-    Ok(ignored_engines)
+    Ok((ignored_engines, collation))
 }
 
 pub fn bind_columns(elements: &[Node]) -> Result<Vec<ColumnDefinition>, ColumnError> {
@@ -100,13 +108,14 @@ pub fn bind_columns(elements: &[Node]) -> Result<Vec<ColumnDefinition>, ColumnEr
 }
 
 pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) -> Result<Vec<ColumnDefinition>, ColumnError> {
-    bind_table_columns(elements, false, false)
+    bind_table_columns(elements, false, false, TextCollation::Utf8mb4GeneralCi)
 }
 
 pub fn bind_table_columns<'a>(
     elements: impl IntoIterator<Item = &'a Node>,
     allow_lobs: bool,
     allow_hidden_key: bool,
+    default_collation: TextCollation,
 ) -> Result<Vec<ColumnDefinition>, ColumnError> {
     let mut columns: Vec<ColumnDefinition> = Vec::new();
     let mut explicit_nullable = Vec::new();
@@ -163,22 +172,37 @@ pub fn bind_table_columns<'a>(
                 }
                 let kind = match syntax.name {
                     TypeName::VarBinary => ColumnKind::Varbinary,
-                    TypeName::VarChar | TypeName::Char if !syntax.binary
-                        && (!syntax.has_charset || syntax.charset.eq_ignore_ascii_case(b"utf8mb4"))
-                        && (!syntax.has_collation || native_collation(syntax.collation)) => {
+                    TypeName::VarChar | TypeName::Char
+                        if !syntax.has_charset || CharacterSet::from_sql_name(syntax.charset) == Some(CharacterSet::Utf8mb4) => {
                         if syntax.name == TypeName::Char {
                             if syntax.length > u64::from(CharacterType::MAX_CHAR_WIDTH) {
                                 return Err(ColumnError::Unsupported);
                             }
-                            ColumnKind::Char(sql_types::TextCollation::Utf8mb4GeneralCi)
+                            ColumnKind::Char
                         } else {
-                            ColumnKind::Varchar(sql_types::TextCollation::Utf8mb4GeneralCi)
+                            ColumnKind::Varchar
                         }
                     }
                     _ => return Err(ColumnError::Unsupported),
                 };
                 (kind, syntax.length as u32)
             }
+        };
+        let mut text_collation = if kind.supports_native_fulltext() {
+            Some(if syntax.has_collation {
+                TextCollation::from_sql_name(syntax.collation).ok_or(ColumnError::Unsupported)?
+            } else if syntax.has_charset {
+                CharacterSet::from_sql_name(syntax.charset)
+                    .and_then(CharacterSet::default_collation)
+                    .ok_or(ColumnError::Unsupported)?
+            } else {
+                default_collation
+            })
+        } else {
+            if syntax.has_collation {
+                return Err(ColumnError::Unsupported);
+            }
+            None
         };
         let mut key = false;
         let mut nullable = true;
@@ -194,10 +218,16 @@ pub fn bind_table_columns<'a>(
                 NodeKind::ColumnDefault if default.is_none() => {
                     default = Some(column_default(kind, size, attribute)?);
                 }
-                NodeKind::Collation if matches!(kind, ColumnKind::Varchar(_) | ColumnKind::Char(_) | ColumnKind::Text(_))
-                    && native_collation(attribute.as_text()) => (),
+                NodeKind::Collation if text_collation.is_some() => {
+                    text_collation = Some(TextCollation::from_sql_name(attribute.as_text())
+                        .ok_or(ColumnError::Unsupported)?);
+                }
                 _ => return Err(ColumnError::Unsupported),
             }
+        }
+        if let Some(collation) = text_collation.filter(|_| syntax.binary) {
+            text_collation = Some(collation.character_set().binary_collation()
+                .ok_or(ColumnError::Unsupported)?);
         }
         if kind == ColumnKind::Timestamp && !allow_null {
             return Err(ColumnError::Unsupported);
@@ -205,7 +235,7 @@ pub fn bind_table_columns<'a>(
         explicit_nullable.push(allow_null);
         let mut definition = ColumnDefinition::for_create(
             FIRST_USER_COLUMN_ID + columns.len() as i64,
-            name.to_vec(), kind, size, i64::from(key), nullable,
+            name.to_vec(), kind, text_collation, size, i64::from(key), nullable,
         );
         definition.storage.autoincrement = autoincrement;
         if let Some((_, precision)) = temporal {
@@ -249,7 +279,7 @@ pub fn bind_table_columns<'a>(
             return Err(ColumnError::Unsupported);
         }
         let mut key =
-            ColumnDefinition::for_create(1, name.to_vec(), ColumnKind::Varbinary, 16, 1, false);
+            ColumnDefinition::for_create(1, name.to_vec(), ColumnKind::Varbinary, None, 16, 1, false);
         key.visible = false;
         columns.insert(0, key);
     }
@@ -257,7 +287,7 @@ pub fn bind_table_columns<'a>(
 }
 
 fn lob_kind(syntax: &parser::TypeSyntax<'_>) -> Option<(ColumnKind, u32)> {
-    if syntax.argument_count != 0 || syntax.binary {
+    if syntax.argument_count != 0 {
         return None;
     }
     let (tier, binary) = match syntax.name {
@@ -272,10 +302,10 @@ fn lob_kind(syntax: &parser::TypeSyntax<'_>) -> Option<(ColumnKind, u32)> {
         _ => return None,
     };
     if binary {
-        (!syntax.has_charset && !syntax.has_collation).then_some((ColumnKind::Blob(tier), tier.max_bytes()))
+        (!syntax.binary && !syntax.has_charset && !syntax.has_collation)
+            .then_some((ColumnKind::Blob(tier), tier.max_bytes()))
     } else {
-        ((!syntax.has_charset || syntax.charset.eq_ignore_ascii_case(b"utf8mb4"))
-            && (!syntax.has_collation || native_collation(syntax.collation)))
+        (!syntax.has_charset || CharacterSet::from_sql_name(syntax.charset) == Some(CharacterSet::Utf8mb4))
             .then_some((ColumnKind::Text(tier), tier.max_bytes()))
     }
 }
@@ -285,7 +315,7 @@ fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u
 
     let syntax = parser::default_expression(attribute);
     let literal = syntax.node.literal().ok_or(ColumnError::Unsupported)?;
-    if let ColumnKind::Varchar(_) | ColumnKind::Char(_) = kind {
+    if let ColumnKind::Varchar | ColumnKind::Char = kind {
         if syntax.form != DefaultForm::Literal || literal.kind != LiteralKind::String
             || !literal.charset.is_empty() || literal.concatenated
         {
@@ -330,10 +360,6 @@ fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u
     Ok(value.to_string().into_bytes())
 }
 
-fn native_collation(name: &[u8]) -> bool {
-    name.eq_ignore_ascii_case(b"utf8mb4_general_ci")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,7 +371,8 @@ mod tests {
         let parsed = parse(sql, SqlMode::default(), ParseMode::Sql,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
         let columns = bind_columns(parsed.root().create_table().unwrap().elements).unwrap();
-        assert!(columns[1].data_type == ColumnKind::Char(sql_types::TextCollation::Utf8mb4GeneralCi));
+        assert!(columns[1].data_type == ColumnKind::Char);
+        assert_eq!(columns[1].text_collation, Some(TextCollation::Utf8mb4GeneralCi));
         assert_eq!(columns[1].size, 120);
         assert!(columns[1].storage.has_current_default);
         assert!(columns[1].storage.current_default.is_empty());
