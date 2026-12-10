@@ -108,6 +108,8 @@ pub fn prepare_joined_write<T, E>(
         }
         _ => return Err(StatementError::Unsupported),
     };
+    // An omitted WHERE binds to an empty list. None signals an unbound predicate.
+    let filter = filter.ok_or(StatementError::Unsupported)?;
     if tail.is_some_and(|tail| !tail.order.is_empty() || tail.limit.is_some()) {
         return Err(StatementError::Unsupported);
     }
@@ -139,7 +141,7 @@ pub fn prepare_joined_write<T, E>(
         [&left.columns, &right.columns],
         [&left.fulltext, &right.fulltext],
         on,
-        filter.as_deref().unwrap_or_default(),
+        &filter,
         right.primary_key,
         left_join,
         targets,
