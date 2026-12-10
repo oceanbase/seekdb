@@ -181,6 +181,13 @@ fn compile_insert_select(
     })).map_err(QueryError::plan)
 }
 
+fn compile_joined_write(
+    access: &Access<'_>, source: sql_engine::WriteSource<'_>, parameters: bool,
+) -> Result<sql_engine::CompiledJoinedWrite<Table>, QueryError> {
+    sql_engine::prepare_joined_write(access.database, source, parameters, |table| access.write_table(table))
+        .map_err(QueryError::plan)
+}
+
 fn compile_write(access: &Access<'_>, source: sql_engine::WriteSource<'_>, parameters: bool)
     -> Result<sql_engine::CompiledWrite<Table>, QueryError>
 {
@@ -313,6 +320,8 @@ impl Session {
                 let access = self.read_access(self.database.as_bytes())?;
                 let types = if let Some(source) = write.insert_select() {
                     compile_insert_select(&access, source, true)?.parameter_types(count)
+                } else if write.is_joined_write() {
+                    compile_joined_write(&access, write, true)?.parameter_types(count)
                 } else {
                     compile_write(&access, write, true)?.parameter_types(count)
                 };

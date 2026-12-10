@@ -48,3 +48,18 @@ pub enum DuplicateAction {
     Replace,
     Update(Vec<Assignment>),
 }
+
+pub struct JoinedWrite {
+    pub on: Vec<Arc<PhysicalExpr>>,
+    pub filter: Vec<Arc<PhysicalExpr>>,
+    pub right_key_from_left: Option<usize>,
+    pub left_join: bool,
+    pub targets: [JoinedTarget; 2],
+    pub lookups: Vec<crate::FulltextLookup<usize>>,
+}
+
+pub enum JoinedTarget {
+    Keep,
+    Delete,
+    Update(Vec<Assignment>),
+}

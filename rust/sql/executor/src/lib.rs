@@ -178,4 +178,6 @@ mod tests {
 }
 
 mod write;
+mod joined_write;
+pub use joined_write::execute_joined_write;
 pub use write::{execute_write, insert_projected_row, StatementWriter};

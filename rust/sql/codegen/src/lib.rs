@@ -18,7 +18,7 @@ mod access;
 mod lower;
 mod query;
 
-pub use lower::{generate_insert_select, ColumnDefault, LoweredInsertSelect, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
+pub use lower::{generate_insert_select, generate_joined_write, BoundJoinedTarget, ColumnDefault, LoweredInsertSelect, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
 pub use query::{generate, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 pub use logical_plan::Unsupported;
 

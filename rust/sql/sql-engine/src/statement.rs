@@ -116,6 +116,19 @@ pub struct InsertSelectSource<'sql> {
 }
 
 impl<'sql> WriteSource<'sql> {
+    pub fn is_joined_write(self) -> bool {
+        fn two_sources(sources: &[Node]) -> bool {
+            matches!(sources, [left, right] if left.as_named_table().is_some() && right.as_named_table().is_some())
+                || matches!(sources, [source] if source.as_joined_table().is_some())
+        }
+        self.node.as_update().is_some_and(|update| {
+            update.has_only_source_assignments_filter() && two_sources(update.sources())
+        }) || self.node.as_delete().is_some_and(|delete| {
+            delete.targets().len() != 0 && delete.order().len() == 0
+                && delete.limit().is_none() && two_sources(delete.sources())
+        })
+    }
+
     pub fn insert_select(self) -> Option<InsertSelectSource<'sql>> {
         let (table, columns, query, replace) = self.node.native_select_insert_target()?;
         Some(InsertSelectSource {
