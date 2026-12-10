@@ -17,7 +17,8 @@ use crate::{
         CacheKind, TransactionAccess, TransactionIsolation,
         TransactionSetting, VariableScope,
     },
-    node::{Kind, Node},
+    ddl::TableNameSyntax,
+    node::{Kind, Name, Node, Select},
 };
 
 pub struct TableLockInput<'a> {
@@ -418,7 +419,49 @@ pub enum ShowWarnings {
     Rows { offset: u64, count: u64 },
 }
 
+pub struct ShowIndexes<'a> {
+    pub table: TableNameSyntax<'a>,
+    pub extended: bool,
+    filter: Option<&'a Node>,
+}
+
+impl ShowIndexes<'_> {
+    /// Apply the original WHERE clause to the index metadata rows via SELECT.
+    pub fn select_from(&self, database: &str, table: &str) -> Result<Node, &'static str> {
+        let names = [database, table].into_iter().map(|name| Name {
+            text: name.to_owned(),
+            quoted: true,
+            start: 0,
+            end: 0,
+        }).collect();
+        Node::select(Box::new(Select {
+            from: vec![Node::table(Node::relation(names)?, None)?],
+            projection: vec![Node::projection(Node::new(Kind::Star, vec![]), None)],
+            filter: self.filter.map(Node::copy_subtree),
+            ..Select::default()
+        }))
+    }
+}
+
 impl Node {
+    pub fn show_indexes(&self) -> Option<ShowIndexes<'_>> {
+        if self.kind != Kind::ShowIndexes {
+            return None;
+        }
+        let [relation, database, filter, extended] = self.children.as_slice() else {
+            return None;
+        };
+        let mut table = TableNameSyntax::from_relation(relation);
+        if let [database] = database.children.as_slice() {
+            table.database = Some(database);
+        }
+        Some(ShowIndexes {
+            table,
+            extended: extended.value != 0,
+            filter: filter.children.first(),
+        })
+    }
+
     pub fn show_warnings(&self) -> Option<ShowWarnings> {
         if self.kind != Kind::ShowWarnings {
             return None;

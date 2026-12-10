@@ -14,6 +14,7 @@
 
 mod postgres;
 mod maintenance;
+mod metadata_rows;
 mod rows;
 mod session;
 mod settings_view;
