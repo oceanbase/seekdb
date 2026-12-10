@@ -560,7 +560,13 @@ impl Session {
                     .map(|deadline| executor::ExecContext::new(deadline, None))
                     .unwrap_or_default();
                 let check = || {
-                    if crate::shutdown::requested() || crate::postgres::closed(&self.socket) {
+                    if crate::shutdown::requested() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "pausing index build during shutdown",
+                        ).into());
+                    }
+                    if crate::postgres::closed(&self.socket) {
                         return Err(io::Error::new(
                             io::ErrorKind::BrokenPipe,
                             "connection closed during index build",
@@ -570,13 +576,12 @@ impl Session {
                 };
                 let snapshot = self.instance.engine().snapshot(None)
                     .map_err(QueryError::Transaction)?;
-                let access = Access {
-                    instance: &self.instance,
-                    snapshot,
-                    database: self.database.as_bytes(),
-                };
-                let table = access.table(index.table)?;
-                let name = table_name(access.database, index.table)?;
+                let name = table_name(self.database.as_bytes(), index.table)?;
+                let catalog_table = self.instance.find_table(&snapshot, name)
+                    .map_err(QueryError::storage)?
+                    .ok_or(QueryError::UnknownTable)?;
+                drop(snapshot);
+                let table = Table::from_catalog(catalog_table.clone())?;
                 let definition = engine_runtime::IndexDefinition {
                     column: table.fulltext_index_column(index.column)?,
                     name: index.name.to_vec(),
@@ -585,13 +590,13 @@ impl Session {
                         properties: index.properties,
                     },
                 };
-                drop(access);
                 let backfill = FulltextBackfill::new(&table, &definition, control)?;
-                match self.instance.create_index_from_rows(
+                match self.instance.create_resumable_index(
                     name,
-                    table.write_target(),
+                    &catalog_table,
                     definition,
                     check,
+                    crate::shutdown::requested,
                     |primary, before, after, write| backfill.project(primary, before, after, write),
                 ) {
                     Err(QueryError::Storage(error))

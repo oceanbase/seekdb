@@ -25,11 +25,15 @@ use transaction::{
     Snapshot, Statement, StorageEffect, TabletId, Transaction, WriteTarget,
 };
 
-use crate::{Error, Instance};
+use crate::{Error, Instance, RowWriteTarget};
+
+mod build;
+pub use build::{IndexBuildId, IndexBuildJob, IndexBuildProgress, IndexBuildSource};
 
 pub(crate) const TABLET: TabletId = TabletId(1);
 pub const DEFAULT_DATABASE: &str = "test";
 const TABLE_FORMAT: &[u8; 4] = b"STB4";
+const TABLE_WITH_BUILD_FORMAT: &[u8; 4] = b"STB5";
 const LEGACY_TABLE_FORMAT: &[u8; 4] = b"STB3";
 const DATABASE_MARKER: &[u8] = b"SDB1";
 
@@ -79,11 +83,13 @@ impl TableName<'_> {
     }
 }
 
+#[derive(Clone)]
 pub struct Table {
     pub tablet: TabletId,
     pub revision: NonZeroU64,
     pub definition: Vec<u8>,
     pub indexes: Vec<Index>,
+    building: Option<TabletId>,
 }
 
 #[derive(Clone)]
@@ -98,6 +104,49 @@ pub struct Index {
 pub enum IndexKind {
     Secondary { unique: bool },
     Fulltext { parser: Vec<u8>, properties: Vec<u8> },
+}
+
+impl Index {
+    fn encode_into(&self, value: &mut Vec<u8>) {
+        value.extend_from_slice(&self.tablet.0.to_le_bytes());
+        value.extend_from_slice(&self.column.to_le_bytes());
+        let tag = match self.kind {
+            IndexKind::Secondary { unique } => u8::from(unique),
+            IndexKind::Fulltext { .. } => 2,
+        };
+        value.push(tag);
+        encode_bytes(value, &self.name);
+        if let IndexKind::Fulltext { parser, properties } = &self.kind {
+            encode_bytes(value, parser);
+            encode_bytes(value, properties);
+        }
+    }
+
+    fn decode_from(value: &[u8], legacy: bool) -> Result<(Self, &[u8]), Error> {
+        let (tablet, tail) = value.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
+        let (column, tail) = tail.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
+        let (&tag, tail) = tail.split_first().ok_or(Error::InvalidCatalog)?;
+        let (name, mut tail) = decode_bytes(tail)?;
+        let kind = match tag {
+            0 | 1 => IndexKind::Secondary { unique: tag == 1 },
+            2 if !legacy => {
+                let (parser, rest) = decode_bytes(tail)?;
+                let (properties, remaining) = decode_bytes(rest)?;
+                if parser.is_empty() {
+                    return Err(Error::InvalidCatalog);
+                }
+                tail = remaining;
+                IndexKind::Fulltext { parser: parser.to_vec(), properties: properties.to_vec() }
+            }
+            _ => return Err(Error::InvalidCatalog),
+        };
+        Ok((Self {
+            tablet: decode_tablet(tablet)?,
+            column: u64::from_le_bytes(*column),
+            name: name.to_vec(),
+            kind,
+        }, tail))
+    }
 }
 
 /// Index metadata supplied by SQL. The catalog allocates its tablet.
@@ -159,71 +208,42 @@ impl Table {
 
     fn encode(&self) -> Vec<u8> {
         let mut value = Vec::with_capacity(TABLE_FORMAT.len() + 20 + self.definition.len());
-        value.extend_from_slice(TABLE_FORMAT);
+        let format = if self.building.is_some() { TABLE_WITH_BUILD_FORMAT } else { TABLE_FORMAT };
+        value.extend_from_slice(format);
         value.extend_from_slice(&self.tablet.0.to_le_bytes());
         value.extend_from_slice(&self.revision.get().to_le_bytes());
+        if let Some(building) = self.building {
+            value.extend_from_slice(&building.0.to_le_bytes());
+        }
         value.extend_from_slice(&(self.indexes.len() as u32).to_le_bytes());
         for index in &self.indexes {
-            value.extend_from_slice(&index.tablet.0.to_le_bytes());
-            value.extend_from_slice(&index.column.to_le_bytes());
-            let tag = match index.kind {
-                IndexKind::Secondary { unique } => u8::from(unique),
-                IndexKind::Fulltext { .. } => 2,
-            };
-            value.push(tag);
-            encode_bytes(&mut value, &index.name);
-            if let IndexKind::Fulltext { parser, properties } = &index.kind {
-                encode_bytes(&mut value, parser);
-                encode_bytes(&mut value, properties);
-            }
+            index.encode_into(&mut value);
         }
         value.extend_from_slice(&self.definition);
         value
     }
 
     fn decode(value: &[u8]) -> Result<Self, Error> {
-        let (value, legacy) = if let Some(value) = value.strip_prefix(TABLE_FORMAT) {
-            (value, false)
-        } else {
-            (
-                value.strip_prefix(LEGACY_TABLE_FORMAT).ok_or(Error::InvalidCatalog)?,
-                true,
-            )
+        let (format, value) = value.split_first_chunk::<4>().ok_or(Error::InvalidCatalog)?;
+        let has_build = match format {
+            TABLE_WITH_BUILD_FORMAT => true,
+            TABLE_FORMAT | LEGACY_TABLE_FORMAT => false,
+            _ => return Err(Error::InvalidCatalog),
         };
-        let (id, rest) = value
-            .split_first_chunk::<8>()
-            .ok_or(Error::InvalidCatalog)?;
+        let (id, rest) = value.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
         let (revision, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+        let (building, rest) = if has_build {
+            let (tablet, rest) = rest.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
+            (Some(decode_tablet(tablet)?), rest)
+        } else {
+            (None, rest)
+        };
         let (count, mut rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
         let mut indexes = Vec::new();
         for _ in 0..u32::from_le_bytes(*count) {
-            let (tablet, tail) = rest.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
-            let (column, tail) = tail.split_first_chunk().ok_or(Error::InvalidCatalog)?;
-            let (&tag, tail) = tail.split_first().ok_or(Error::InvalidCatalog)?;
-            let (name, mut tail) = decode_bytes(tail)?;
-            let kind = match tag {
-                0 | 1 => IndexKind::Secondary { unique: tag == 1 },
-                2 if !legacy => {
-                    let (parser, rest) = decode_bytes(tail)?;
-                    let (properties, remaining) = decode_bytes(rest)?;
-                    if parser.is_empty() {
-                        return Err(Error::InvalidCatalog);
-                    }
-                    tail = remaining;
-                    IndexKind::Fulltext {
-                        parser: parser.to_vec(),
-                        properties: properties.to_vec(),
-                    }
-                }
-                _ => return Err(Error::InvalidCatalog),
-            };
-            indexes.push(Index {
-                tablet: decode_tablet(tablet)?,
-                column: u64::from_le_bytes(*column),
-                name: name.to_vec(),
-                kind,
-            });
-            rest = tail;
+            let (index, remaining) = Index::decode_from(rest, format == LEGACY_TABLE_FORMAT)?;
+            indexes.push(index);
+            rest = remaining;
         }
         Ok(Self {
             tablet: decode_tablet(id)?,
@@ -231,7 +251,12 @@ impl Table {
                 .ok_or(Error::InvalidCatalog)?,
             definition: rest.to_vec(),
             indexes,
+            building,
         })
+    }
+
+    pub fn row_write_target(&self) -> RowWriteTarget {
+        RowWriteTarget { target: self.write_target(), building: self.building }
     }
 
     pub fn write_target(&self) -> transaction::WriteTarget {
@@ -274,6 +299,10 @@ pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Res
             }
             continue;
         }
+        if let Some((&build::KEY_TAG, tablet)) = key.split_first() {
+            build::validate_root(engine, tablets, &catalog, decode_tablet(tablet)?, &row.value)?;
+            continue;
+        }
         let Some((1, name)) = key.split_first() else {
             return Err(Error::InvalidCatalog);
         };
@@ -289,6 +318,7 @@ pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Res
             return Err(Error::InvalidCatalog);
         }
         let table = Table::decode(&row.value)?;
+        build::validate_table_build(&catalog, &table)?;
         for tablet in table.tablets() {
             tablets.pin(tablet).map_err(Error::Tablet)?;
         }
@@ -371,6 +401,9 @@ impl Instance {
             for row in rows {
                 let (key, row) = row.map_err(Error::Tablet)?;
                 let table = Table::decode(&row.value)?;
+                if table.building.is_some() {
+                    return Err(Error::Transaction(transaction::Error::Conflict));
+                }
                 tablets.extend(table.tablets());
                 tables.push((key, row.value));
             }
@@ -552,6 +585,9 @@ impl Instance {
         if Some(table.revision) != expected.schema_version {
             return Err(Error::Transaction(transaction::Error::StaleSchema).into());
         }
+        if table.building.is_some() {
+            return Err(Error::Transaction(transaction::Error::Conflict).into());
+        }
 
         let revision = table.next_revision()?;
         let tx = self.engine.begin(Isolation::ReadCommitted, false).map_err(Error::Transaction)?;
@@ -578,8 +614,17 @@ impl Instance {
         table: impl Into<TableName<'a>>,
         name: &[u8],
     ) -> Result<(), Error> {
-        self.change_table(table.into(), Change::DropIndex(name))
-            .map(|_| ())
+        let table = table.into();
+        if self.cancel_index_by_name(table, name)? {
+            return Ok(());
+        }
+        let dropped = self.change_table(table, Change::DropIndex(name));
+        if matches!(dropped, Err(Error::Transaction(transaction::Error::Conflict)))
+            && self.cancel_index_by_name(table, name)?
+        {
+            return Ok(());
+        }
+        dropped.map(|_| ())
     }
 
     fn stage_create_tablet(&self, tx: &Transaction) -> Result<TabletId, Error> {
@@ -766,6 +811,11 @@ impl Instance {
             .map_err(Error::Transaction)?;
         let staged = (|| {
             let key = key.as_slice();
+            if !matches!(change, Change::Create { .. })
+                && table.as_ref().is_some_and(|table| table.building.is_some())
+            {
+                return Err(Error::Transaction(transaction::Error::Conflict));
+            }
             let (next, tablet) = match (change, table.as_ref()) {
                 (Change::Create { .. }, Some(_)) => return Err(Error::TableExists),
                 (
@@ -794,6 +844,7 @@ impl Instance {
                             revision: NonZeroU64::MIN,
                             definition: definition.to_vec(),
                             indexes,
+                            building: None,
                         }),
                         tablet,
                     )
@@ -823,6 +874,7 @@ impl Instance {
                             revision,
                             definition: table.definition.clone(),
                             indexes,
+                            building: None,
                         }),
                         tablet,
                     )
@@ -847,6 +899,7 @@ impl Instance {
                             revision,
                             definition: table.definition.clone(),
                             indexes,
+                            building: None,
                         }),
                         table.tablet,
                     )
@@ -871,6 +924,7 @@ impl Instance {
                             revision,
                             definition: definition.to_vec(),
                             indexes: table.indexes.clone(),
+                            building: None,
                         }),
                         table.tablet,
                     )
@@ -972,7 +1026,8 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
                     return Err(Error::InvalidCatalog);
                 }
             }
-            EffectKind::WriteSchema => {}
+            // These effects are applied by the transaction engine when it publishes the decision.
+            EffectKind::WriteSchema | EffectKind::SnapshotRetention => {}
             _ => return Err(Error::InvalidCatalog),
         }
     }
@@ -1117,6 +1172,7 @@ mod tests {
                         tablet: roots[0],
                         revision: NonZeroU64::MIN,
                         definition: vec![],
+                        building: None,
                         indexes: vec![Index {
                             tablet: roots[1],
                             column: 2,
