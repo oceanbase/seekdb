@@ -28,6 +28,7 @@ use transaction::{
 use crate::{Error, Instance, RowWriteTarget};
 
 mod build;
+mod fork;
 pub use build::{IndexBuildId, IndexBuildJob, IndexBuildProgress, IndexBuildSource};
 
 pub(crate) const TABLET: TabletId = TabletId(1);
@@ -281,6 +282,24 @@ impl Table {
 
     fn user_index_count(&self) -> usize {
         self.indexes.iter().filter(|index| index.kind != IndexKind::DocumentMapping).count()
+    }
+
+    fn relocate(&self, roots: Vec<TabletId>, revision: NonZeroU64) -> Self {
+        let partition_count = self.partition_count();
+        let tablet = roots[0];
+        let partitions = roots[1..partition_count].to_vec();
+        let mut indexes = self.indexes.clone();
+        for (index, root) in indexes.iter_mut().zip(roots.into_iter().skip(partition_count)) {
+            index.tablet = root;
+        }
+        Self {
+            tablet,
+            partitions,
+            revision,
+            indexes,
+            definition: self.definition.clone(),
+            building: None,
+        }
     }
 
     fn next_revision(&self) -> Result<NonZeroU64, Error> {
@@ -1088,26 +1107,10 @@ impl Instance {
                     self.engine
                         .stage_tablet_removal(&tx, &old)
                         .map_err(Error::Transaction)?;
-                    let mut indexes = table.indexes.clone();
-                    let partition_count = table.partition_count();
-                    let tablets = self.stage_create_tablets(&tx, partition_count - 1 + indexes.len())?;
-                    let tablet = tablets[0];
-                    let partitions = tablets[1..partition_count].to_vec();
-                    for (index, id) in indexes.iter_mut().zip(tablets.into_iter().skip(partition_count)) {
-                        index.tablet = id;
-                    }
-                    let revision = table.next_revision()?;
-                    (
-                        Some(Table {
-                            tablet,
-                            partitions,
-                            revision,
-                            definition: table.definition.clone(),
-                            indexes,
-                            building: None,
-                        }),
-                        tablet,
-                    )
+                    let roots = self.stage_create_tablets(&tx, table.partition_count() - 1 + table.indexes.len())?;
+                    let table = table.relocate(roots, table.next_revision()?);
+                    let tablet = table.tablet;
+                    (Some(table), tablet)
                 }
                 (Change::DropIndex(name), Some(table)) => {
                     let mut indexes = table.indexes.clone();

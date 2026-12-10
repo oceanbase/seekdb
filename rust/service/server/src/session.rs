@@ -236,6 +236,15 @@ impl Session {
         Ok(())
     }
 
+    fn supports_relation_destination(&self, destination: sql_engine::TableReference<'_>) -> bool {
+        let database = destination.database.unwrap_or(self.database.as_bytes());
+        sql_engine::supports_table_reference(database, destination.name)
+            && !settings_view::matches(sql_engine::TableReference {
+                database: Some(database),
+                name: destination.name,
+            })
+    }
+
     fn select_database(&mut self, database: &[u8]) -> Result<(), QueryError> {
         let database = std::str::from_utf8(database).map_err(|_| QueryError::Syntax)?;
         let snapshot = self
@@ -417,6 +426,7 @@ impl Session {
                     DdlStatement::DropIndex { .. } => "DROP INDEX",
                     DdlStatement::CreateDatabase { .. } => "CREATE DATABASE",
                     DdlStatement::DropDatabase { .. } => "DROP DATABASE",
+                    DdlStatement::ForkTable { .. } => "FORK TABLE",
                     DdlStatement::Freeze { .. } => "ALTER SYSTEM",
                 };
                 self.ddl(command, source).map(|()| Reply::Command(tag, None))
@@ -541,6 +551,16 @@ impl Session {
                     Err(error) => Err(QueryError::storage(error)),
                 }
             }
+            DdlStatement::ForkTable { source, destination } => {
+                if !self.supports_relation_destination(destination) {
+                    return Err(QueryError::Unsupported);
+                }
+                self.begin_ddl()?;
+                let control = self.ddl_control();
+                let database = self.database.as_bytes();
+                self.instance.fork_table(table_name(database, source)?, table_name(database, destination)?,
+                    || self.check_ddl(control))
+            }
             DdlStatement::CreateTable(table) => {
                 use catalog_metadata::column_history::ColumnKind;
                 use engine_runtime::{IndexDefinition, IndexKind};
@@ -660,14 +680,7 @@ impl Session {
                     .map_err(QueryError::storage)
             }
             DdlStatement::RenameTables { tables, .. } => {
-                if tables.iter().any(|(_, destination)| {
-                    let database = destination.database.unwrap_or(self.database.as_bytes());
-                    !sql_engine::supports_table_reference(database, destination.name)
-                        || settings_view::matches(sql_engine::TableReference {
-                            database: Some(database),
-                            name: destination.name,
-                        })
-                }) {
+                if tables.iter().any(|(_, destination)| !self.supports_relation_destination(*destination)) {
                     return Err(QueryError::Unsupported);
                 }
                 self.begin_ddl()?;
