@@ -1914,8 +1914,8 @@ peg::parser! {
             / kw("set")? options:table_option()+ {
                 Node::new(Kind::TableOptions,options.into_iter().filter(|option| option.kind!=Kind::Missing).collect())
             }
-            / kw("algorithm") ("=" _)? (kw("default") / kw("inplace") / kw("copy") / kw("instant")) { Node::missing() }
-            / kw("lock") ("=" _)? (kw("default") / kw("none") / kw("shared") / kw("exclusive")) { Node::missing() }
+            / kw("algorithm") ("=" _)? (kw("default") / kw("inplace") / kw("copy") / kw("instant")) { Node::new(Kind::AlterTableAlgorithm, vec![]) }
+            / kw("lock") ("=" _)? (kw("default") / kw("none") / kw("shared") / kw("exclusive")) { Node::new(Kind::AlterTableLock, vec![]) }
         rule view_definition() -> Node = view_mode:(keyword("create") hint_slot() replace:(kw("or") kw("replace"))? { (false,replace.is_some()) }
                 / keyword("alter") hint_slot() { (true,false) })
             (kw("algorithm") "=" _ (kw("undefined") / kw("merge") / kw("temptable")))?

@@ -15,14 +15,14 @@
 use std::{
     num::NonZeroU64,
     ops::Bound::{Excluded, Included, Unbounded},
-    sync::Arc,
+    sync::{Arc, TryLockError},
     time::{Duration, Instant},
 };
 
 use tablet_storage::TabletStore;
 use transaction::{
     BaseRow, CommitProgress, EffectCommitError, EffectKind, Engine, InsertBase, Isolation, Mutation, ScanRange,
-    Snapshot, Statement, StorageEffect, TabletId, Transaction,
+    Snapshot, Statement, StorageEffect, TabletId, Transaction, WriteTarget,
 };
 
 use crate::{Error, Instance};
@@ -100,14 +100,39 @@ pub enum IndexKind {
     Fulltext { parser: Vec<u8>, properties: Vec<u8> },
 }
 
-/// Index metadata supplied when creating a table. The catalog allocates its tablet.
+/// Index metadata supplied by SQL. The catalog allocates its tablet.
 pub struct IndexDefinition {
     pub column: u64,
     pub name: Vec<u8>,
     pub kind: IndexKind,
 }
 
-type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error> + 'a;
+impl IndexDefinition {
+    fn validate(&self) -> Result<(), Error> {
+        if self.name.is_empty() || self.name.len() > u32::MAX as usize {
+            return Err(Error::InvalidCatalog);
+        }
+        if matches!(
+            &self.kind,
+            IndexKind::Fulltext { parser, properties }
+                if parser.is_empty() || parser.len() > u32::MAX as usize
+                    || properties.len() > u32::MAX as usize
+        ) {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(())
+    }
+}
+
+/// Writes one projected index mutation while its key and value are still borrowed.
+pub type IndexBuildWrite<'a, E> = dyn FnMut(Mutation<'_>) -> Result<(), E> + 'a;
+
+type IndexBuildRows<'a, E> = dyn FnMut(
+    &[u8],
+    Option<&[u8]>,
+    Option<&[u8]>,
+    &mut IndexBuildWrite<'_, E>,
+) -> Result<(), E> + 'a;
 
 enum Change<'a> {
     Create {
@@ -116,13 +141,6 @@ enum Change<'a> {
     },
     Drop,
     Truncate,
-    AddIndex {
-        expected: NonZeroU64,
-        name: &'a [u8],
-        column: u64,
-        unique: bool,
-        key: &'a mut IndexKey<'a>,
-    },
     DropIndex(&'a [u8]),
     Revise {
         expected: NonZeroU64,
@@ -417,17 +435,7 @@ impl Instance {
         indexes: Vec<IndexDefinition>,
     ) -> Result<TabletId, Error> {
         for (position, index) in indexes.iter().enumerate() {
-            if index.name.is_empty() || index.name.len() > u32::MAX as usize {
-                return Err(Error::InvalidCatalog);
-            }
-            if matches!(
-                &index.kind,
-                IndexKind::Fulltext { parser, properties }
-                    if parser.is_empty() || parser.len() > u32::MAX as usize
-                        || properties.len() > u32::MAX as usize
-            ) {
-                return Err(Error::InvalidCatalog);
-            }
+            index.validate()?;
             if indexes[..position]
                 .iter()
                 .any(|other| other.name.eq_ignore_ascii_case(&index.name))
@@ -471,26 +479,97 @@ impl Instance {
     pub fn create_index<'a>(
         &self,
         table: impl Into<TableName<'a>>,
-        expected: NonZeroU64,
+        expected: WriteTarget,
         name: &[u8],
         column: u64,
         unique: bool,
         mut key: impl FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error>,
     ) -> Result<(), Error> {
-        if name.is_empty() || name.len() > u32::MAX as usize {
-            return Err(Error::InvalidCatalog);
-        }
-        self.change_table(
-            table.into(),
-            Change::AddIndex {
-                expected,
-                name,
+        self.create_index_from_rows(
+            table,
+            expected,
+            IndexDefinition {
                 column,
-                unique,
-                key: &mut key,
+                name: name.to_vec(),
+                kind: IndexKind::Secondary { unique },
+            },
+            || Ok(()),
+            |primary, before, after, write| {
+                let old = before.map(|row| key(primary, row)).transpose()?.flatten();
+                let new = after.map(|row| key(primary, row)).transpose()?.flatten();
+                if old != new {
+                    if let Some(key) = &old {
+                        write(Mutation::delete_row(key, Some(key), primary))?;
+                    }
+                    if let Some(key) = &new {
+                        write(Mutation::put(key, primary))?;
+                    }
+                }
+                Ok(())
             },
         )
-        .map(|_| ())
+    }
+
+    /// Build a private index from row images and publish it at cutover.
+    /// The projector receives the base row key and the before and after images
+    /// of that row. For the initial scan only the after image is present.
+    pub fn create_index_from_rows<'a, E: From<Error>>(
+        &self,
+        name: impl Into<TableName<'a>>,
+        expected: WriteTarget,
+        definition: IndexDefinition,
+        mut check: impl FnMut() -> Result<(), E>,
+        mut project: impl FnMut(
+            &[u8],
+            Option<&[u8]>,
+            Option<&[u8]>,
+            &mut IndexBuildWrite<'_, E>,
+        ) -> Result<(), E>,
+    ) -> Result<(), E> {
+        definition.validate()?;
+        let name = name.into();
+        let key = name.key()?;
+        let _guard = loop {
+            check()?;
+            match self.ddl.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::Poisoned(_)) => return Err(Error::InvalidCatalog.into()),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(2)),
+            }
+        };
+        check()?;
+
+        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        let before = self.table_record(&snapshot, name)?.ok_or(Error::TableNotFound)?;
+        let mut table = Table::decode(&before)?;
+        drop(snapshot);
+        if table.tablet != expected.tablet {
+            return Err(Error::Transaction(transaction::Error::StaleSchema).into());
+        }
+        if table.indexes.iter().any(|index| index.name.eq_ignore_ascii_case(&definition.name)) {
+            return Err(Error::IndexExists.into());
+        }
+        if Some(table.revision) != expected.schema_version {
+            return Err(Error::Transaction(transaction::Error::StaleSchema).into());
+        }
+
+        let revision = table.next_revision()?;
+        let tx = self.engine.begin(Isolation::ReadCommitted, false).map_err(Error::Transaction)?;
+        let staged = (|| {
+            let index = Index {
+                tablet: self.stage_create_tablet(&tx)?,
+                column: definition.column,
+                name: definition.name,
+                kind: definition.kind,
+            };
+            self.backfill_index(&tx, table.tablet, revision, &index, &mut check, &mut project)?;
+            check()?;
+            table.revision = revision;
+            table.indexes.push(index);
+            self.change_catalog_record(&tx, &key, Some(&before), Some(&table.encode()))?;
+            Ok(())
+        })();
+        self.finish_catalog(&tx, staged)
     }
 
     /// Remove the index from the published schema and retire its tablet at the same version.
@@ -531,20 +610,20 @@ impl Instance {
         Ok(tablets)
     }
 
-    fn insert_backfill_key(
+    fn write_backfill_mutation(
         &self,
         tx: &Transaction,
         statement: &Statement,
         index: &Index,
-        key: &[u8],
-        primary: &[u8],
+        mutation: Mutation<'_>,
     ) -> Result<(), Error> {
-        if matches!(index.kind, IndexKind::Secondary { unique: true }) {
+        let unique = matches!(index.kind, IndexKind::Secondary { unique: true });
+        let write = if let (true, Some(value)) = (unique, mutation.full_value()) {
             self.engine.insert_statement_batch(
                 tx,
                 statement,
                 index.tablet,
-                &[Mutation::insert(key, primary)],
+                &[Mutation::insert(mutation.key(), value)],
                 InsertBase {
                     upper_version: 0,
                     physical_after: 0,
@@ -553,29 +632,22 @@ impl Instance {
                 },
             )
         } else {
-            self.engine.write_statement_batch(
-                tx,
-                statement,
-                index.tablet,
-                &[Mutation::put(key, primary)],
-            )
-        }
-        .map_err(Error::Transaction)
+            self.engine.write_statement_batch(tx, statement, index.tablet, &[mutation])
+        };
+        write.map_err(Error::Transaction)
     }
 
-    fn backfill_index(
+    fn backfill_index<E: From<Error>>(
         &self,
         tx: &Transaction,
         table: TabletId,
         revision: NonZeroU64,
         index: &Index,
-        project: &mut IndexKey<'_>,
-    ) -> Result<(), Error> {
+        check: &mut dyn FnMut() -> Result<(), E>,
+        project: &mut IndexBuildRows<'_, E>,
+    ) -> Result<(), E> {
         let initial = self.engine.snapshot(None).map_err(Error::Transaction)?;
-        let source = self
-            .tablets
-            .pin_read(table, &initial)
-            .map_err(Error::Tablet)?;
+        let source = self.tablets.pin_read(table, &initial).map_err(Error::Tablet)?;
         let rows = source
             .scan(ScanRange {
                 lower: Unbounded,
@@ -584,16 +656,15 @@ impl Instance {
                 limit: usize::MAX,
             })
             .map_err(Error::Tablet)?;
-        let statement = self
-            .engine
-            .begin_statement(tx)
-            .map_err(Error::Transaction)?;
-        let result: Result<(), Error> = (|| {
+        let statement = self.engine.begin_statement(tx).map_err(Error::Transaction)?;
+        let result: Result<(), E> = (|| {
+            let mut write = |mutation: Mutation<'_>| {
+                self.write_backfill_mutation(tx, &statement, index, mutation).map_err(E::from)
+            };
             for row in rows {
+                check()?;
                 let (primary, row) = row.map_err(Error::Tablet)?;
-                if let Some(key) = project(&primary, &row.value)? {
-                    self.insert_backfill_key(tx, &statement, index, &key, &primary)?;
-                }
+                project(&primary, None, Some(&row.value), &mut write)?;
             }
             Ok(())
         })();
@@ -605,11 +676,12 @@ impl Instance {
         // Catch up while the table still accepts writes. Only changes arriving
         // during this pass or while waiting for admission remain at cutover.
         let caught_up = self.engine.snapshot(None).map_err(Error::Transaction)?;
-        self.catch_up_index(tx, table, index, &initial, &caught_up, project)?;
+        self.catch_up_index(tx, table, index, &initial, &caught_up, check, project)?;
         drop(initial);
 
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
+            check()?;
             match self.engine.stage_write_schema(tx, &[table], revision) {
                 Err(transaction::Error::Conflict) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(2));
@@ -621,82 +693,65 @@ impl Instance {
             }
         }
         let cutover = self.engine.snapshot(None).map_err(Error::Transaction)?;
-        self.catch_up_index(tx, table, index, &caught_up, &cutover, project)
+        self.catch_up_index(tx, table, index, &caught_up, &cutover, check, project)
     }
 
-    fn catch_up_index(
+    fn catch_up_index<E: From<Error>>(
         &self,
         tx: &Transaction,
         table: TabletId,
         index: &Index,
         earlier: &Snapshot,
         later: &Snapshot,
-        project: &mut IndexKey<'_>,
-    ) -> Result<(), Error> {
+        check: &mut dyn FnMut() -> Result<(), E>,
+        project: &mut IndexBuildRows<'_, E>,
+    ) -> Result<(), E> {
         if earlier.version() == later.version() {
             return Ok(());
         }
-        let changes = later
-            .committed_rows_since(earlier, table)
-            .map_err(Error::Transaction)?;
-        let before = self
-            .tablets
-            .pin_read(table, earlier)
-            .map_err(Error::Tablet)?;
+        let changes = later.committed_rows_since(earlier, table).map_err(Error::Transaction)?;
+        let before = self.tablets.pin_read(table, earlier).map_err(Error::Tablet)?;
         let after = self.tablets.pin_read(table, later).map_err(Error::Tablet)?;
-        let statement = self
-            .engine
-            .begin_statement(tx)
-            .map_err(Error::Transaction)?;
-        let result: Result<(), Error> = (|| {
+        let statement = self.engine.begin_statement(tx).map_err(Error::Transaction)?;
+        let result: Result<(), E> = (|| {
             let mut previous = None;
             let mut unique_insertions = Vec::new();
             for change in changes {
+                check()?;
                 let primary = change.map_err(Error::Transaction)?.key;
                 if previous.as_ref() == Some(&primary) {
                     continue;
                 }
-                let mut key_at = |read: &tablet_storage::TabletRead| {
-                    read.get_many(&[&primary])
-                        .map_err(Error::Tablet)?
-                        .pop()
-                        .flatten()
-                        .map(|row| project(&primary, &row.value))
-                        .transpose()
-                        .map(Option::flatten)
-                };
-                let old = key_at(&before)?;
-                let new = key_at(&after)?;
-                if old != new {
-                    if let Some(key) = &old {
-                        self.engine
-                            .write_statement_batch(
-                                tx,
-                                &statement,
-                                index.tablet,
-                                &[Mutation::delete_row(key, Some(key), &primary)],
-                            )
-                            .map_err(Error::Transaction)?;
-                    }
-                    if let Some(key) = new {
-                        if matches!(index.kind, IndexKind::Secondary { unique: true }) {
-                            unique_insertions.push((key, primary.clone()));
+
+                let old = before.get_many(&[&primary]).map_err(Error::Tablet)?.pop().flatten();
+                let new = after.get_many(&[&primary]).map_err(Error::Tablet)?.pop().flatten();
+                project(
+                    &primary,
+                    old.as_ref().map(|row| row.value.as_ref()),
+                    new.as_ref().map(|row| row.value.as_ref()),
+                    &mut |mutation| {
+                        let unique = matches!(index.kind, IndexKind::Secondary { unique: true });
+                        if let (true, Some(value)) = (unique, mutation.full_value()) {
+                            unique_insertions.push((mutation.key().to_vec(), value.to_vec()));
                         } else {
-                            self.insert_backfill_key(tx, &statement, index, &key, &primary)?;
+                            self.write_backfill_mutation(tx, &statement, index, mutation)?;
                         }
-                    }
-                }
+                        Ok(())
+                    },
+                )?;
                 previous = Some(primary);
             }
             // A value may move to a different primary key within this WAL window.
-            for (key, primary) in unique_insertions {
-                self.insert_backfill_key(tx, &statement, index, &key, &primary)?;
+            for (key, value) in unique_insertions {
+                check()?;
+                self.write_backfill_mutation(tx, &statement, index, Mutation::put(&key, &value))?;
             }
             Ok(())
         })();
         let end = self.engine.end_statement(tx, &statement, result.is_err());
         result?;
-        end.map_err(Error::Transaction)
+        end.map_err(Error::Transaction)?;
+        Ok(())
     }
 
     fn change_table(&self, name: TableName<'_>, change: Change<'_>) -> Result<TabletId, Error> {
@@ -717,7 +772,6 @@ impl Instance {
                     Change::Drop
                     | Change::Truncate
                     | Change::Revise { .. }
-                    | Change::AddIndex { .. }
                     | Change::DropIndex(_),
                     None,
                 ) => return Err(Error::TableNotFound),
@@ -821,46 +875,6 @@ impl Instance {
                         table.tablet,
                     )
                 }
-                (
-                    Change::AddIndex {
-                        expected,
-                        name,
-                        column,
-                        unique,
-                        key,
-                    },
-                    Some(table),
-                ) => {
-                    if table.revision != expected {
-                        return Err(Error::Transaction(transaction::Error::StaleSchema));
-                    }
-                    if table
-                        .indexes
-                        .iter()
-                        .any(|index| index.name.eq_ignore_ascii_case(name))
-                    {
-                        return Err(Error::IndexExists);
-                    }
-                    let revision = table.next_revision()?;
-                    let index = Index {
-                        tablet: self.stage_create_tablet(&tx)?,
-                        column,
-                        name: name.to_vec(),
-                        kind: IndexKind::Secondary { unique },
-                    };
-                    self.backfill_index(&tx, table.tablet, revision, &index, key)?;
-                    let mut indexes = table.indexes.clone();
-                    indexes.push(index);
-                    (
-                        Some(Table {
-                            tablet: table.tablet,
-                            revision,
-                            definition: table.definition.clone(),
-                            indexes,
-                        }),
-                        table.tablet,
-                    )
-                }
             };
             let after = next.as_ref().map(Table::encode);
             self.change_catalog_record(&tx, key, before.as_deref(), after.as_deref())?;
@@ -900,7 +914,7 @@ impl Instance {
         end.map_err(Error::Transaction)
     }
 
-    fn finish_catalog<T>(&self, tx: &Transaction, staged: Result<T, Error>) -> Result<T, Error> {
+    fn finish_catalog<T, E: From<Error>>(&self, tx: &Transaction, staged: Result<T, E>) -> Result<T, E> {
         let value = match staged {
             Ok(value) => value,
             Err(error) => {

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use parser::{
-    DatabaseDefinitionSyntax, IndexKind, IndexMethod, IndexParserPropertyKind, Node, NodeKind,
+    DatabaseDefinitionSyntax, IndexColumnSyntax, IndexKind, IndexMethod, IndexParserPropertyKind, Node, NodeKind,
     TableIndexSource, TableIndexSyntax, TableMutationSyntax, TableNameSyntax,
 };
 
@@ -27,6 +27,7 @@ pub enum DdlStatement<'sql> {
     CreateTable(CreateTable<'sql>),
     DropTables { relations: Vec<TableReference<'sql>>, if_exists: bool },
     CreateIndex(CreateIndex<'sql>),
+    CreateFulltextIndex(CreateFulltextIndex<'sql>),
     DropIndex { table: TableReference<'sql>, name: &'sql [u8] },
     CreateDatabase { name: &'sql [u8], if_not_exists: bool },
     DropDatabase { name: &'sql [u8], if_exists: bool },
@@ -63,9 +64,50 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
             }).collect();
             DdlStatement::DropTables { relations, if_exists }
         }
-        NodeKind::CreateIndex => DdlStatement::CreateIndex(
-            binding::ddl::create_index(node).ok_or(StatementError::Unsupported)?,
-        ),
+        NodeKind::CreateIndex => {
+            let index = node.create_index().ok_or(StatementError::Unsupported)?;
+            if index.kind == IndexKind::Fulltext {
+                if !index.hints.is_empty() || index.name.database.is_some() {
+                    return Err(StatementError::Unsupported);
+                }
+                let keys = index.columns();
+                let options = index.options();
+                DdlStatement::CreateFulltextIndex(bind_fulltext_index(
+                    index.table,
+                    Some(index.name.table.as_text()),
+                    index.method,
+                    index.partition,
+                    keys,
+                    options,
+                    index.if_not_exists,
+                )?)
+            } else {
+                DdlStatement::CreateIndex(
+                    binding::ddl::create_index(node).ok_or(StatementError::Unsupported)?,
+                )
+            }
+        }
+        NodeKind::AlterTable => {
+            let alter = node.alter_table().ok_or(StatementError::Unsupported)?;
+            let [action] = alter.actions else {
+                return Err(StatementError::Unsupported);
+            };
+            let index = action.index_addition().ok_or(StatementError::Unsupported)?;
+            if index.kind != IndexKind::Fulltext || !alter.hints.is_empty() {
+                return Err(StatementError::Unsupported);
+            }
+            let mut build = bind_fulltext_index(
+                alter.name,
+                index.name,
+                index.method,
+                index.partition,
+                index.columns(),
+                index.options,
+                false,
+            )?;
+            build.alter = true;
+            DdlStatement::CreateFulltextIndex(build)
+        }
         NodeKind::DropIndex => {
             let syntax = node.drop_index().ok_or(StatementError::Unsupported)?;
             DdlStatement::DropIndex {
@@ -94,6 +136,61 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
         _ => return Ok(None),
     };
     Ok(Some(ddl))
+}
+
+pub struct CreateFulltextIndex<'sql> {
+    pub table: TableReference<'sql>,
+    pub name: &'sql [u8],
+    pub column: &'sql [u8],
+    pub parser: Vec<u8>,
+    pub properties: Vec<u8>,
+    pub if_not_exists: bool,
+    pub alter: bool,
+}
+
+fn index_column<'sql, E>(
+    method: IndexMethod,
+    partition: Option<&Node>,
+    mut keys: impl ExactSizeIterator<Item = IndexColumnSyntax<'sql>>,
+) -> Result<&'sql [u8], StatementError<E>> {
+    let key = keys.next().ok_or(StatementError::Unsupported)?;
+    if method != IndexMethod::Default || partition.is_some() || keys.len() != 0
+        || key.prefix.is_some() || key.explicit_direction
+    {
+        return Err(StatementError::Unsupported);
+    }
+    key.plain_name.ok_or(StatementError::Unsupported)
+}
+
+fn bind_fulltext_index<'sql, E>(
+    table: TableNameSyntax<'sql>,
+    name: Option<&'sql [u8]>,
+    method: IndexMethod,
+    partition: Option<&Node>,
+    keys: impl ExactSizeIterator<Item = IndexColumnSyntax<'sql>>,
+    options: &[Node],
+    if_not_exists: bool,
+) -> Result<CreateFulltextIndex<'sql>, StatementError<E>> {
+    let column = index_column(method, partition, keys)?;
+    let name = index_name(Some(name.unwrap_or(column)))?;
+    let (parser, properties) = bind_fulltext_options(options)?;
+    Ok(CreateFulltextIndex {
+        table: TableReference {
+            database: table.database.map(Node::as_text),
+            name: table.table.as_text(),
+        },
+        name,
+        column,
+        parser,
+        properties,
+        if_not_exists,
+        alter: false,
+    })
+}
+
+fn index_name<E>(name: Option<&[u8]>) -> Result<&[u8], StatementError<E>> {
+    name.filter(|name| !name.is_empty() && name.len() <= 64 && !name.contains(&0))
+        .ok_or(StatementError::Unsupported)
 }
 
 pub struct CreateTable<'sql> {
@@ -136,8 +233,7 @@ impl CreateTable<'_> {
     pub fn bind_storage_columns<E>(&self, allow_lobs: bool) -> Result<Vec<ColumnDefinition>, StatementError<E>> {
         let columns = self.elements.iter()
             .filter(|element| !matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
-        let allow_hidden_key = self.declared_indexes().any(|index| index.kind == IndexKind::Fulltext);
-        binding::ddl::bind_table_columns(columns, allow_lobs, allow_hidden_key).map_err(|error| match error {
+        binding::ddl::bind_table_columns(columns, allow_lobs, true).map_err(|error| match error {
             binding::ddl::ColumnError::Unsupported => StatementError::Unsupported,
             binding::ddl::ColumnError::UnknownColumn => StatementError::UnknownColumn,
         })
@@ -159,17 +255,8 @@ fn bind_inline_indexes<'sql, E>(
 
     let mut indexes = Vec::<InlineIndex>::new();
     for index in declarations {
-        let mut keys = index.columns();
-        let key = keys.next().ok_or(StatementError::Unsupported)?;
-        if index.method != IndexMethod::Default || index.partition.is_some() || keys.len() != 0
-            || key.prefix.is_some() || key.explicit_direction
-        {
-            return Err(StatementError::Unsupported);
-        }
-        let column = key.plain_name.ok_or(StatementError::Unsupported)?;
-        let name = index.name.or((index.kind == IndexKind::Fulltext).then_some(column))
-            .filter(|name| !name.is_empty() && name.len() <= 64 && !name.contains(&0))
-            .ok_or(StatementError::Unsupported)?;
+        let column = index_column(index.method, index.partition, index.columns())?;
+        let name = index_name(index.name.or((index.kind == IndexKind::Fulltext).then_some(column)))?;
         if indexes.iter().any(|other| name_matches(false, &other.name, name)) {
             return Err(StatementError::DuplicateIndex);
         }
@@ -186,7 +273,8 @@ fn bind_inline_indexes<'sql, E>(
                 InlineIndexKind::Ordinary
             }
             IndexKind::Fulltext if matches!(definition.data_type, ColumnKind::Varchar(_)) => {
-                bind_fulltext_options(index.options)?
+                let (parser, properties) = bind_fulltext_options(index.options)?;
+                InlineIndexKind::Fulltext { parser, properties }
             }
             _ => return Err(StatementError::Unsupported),
         };
@@ -197,7 +285,7 @@ fn bind_inline_indexes<'sql, E>(
 
 fn bind_fulltext_options<E>(
     options: &[Node],
-) -> Result<InlineIndexKind, StatementError<E>> {
+) -> Result<(Vec<u8>, Vec<u8>), StatementError<E>> {
     let mut parser = None;
     let mut properties = None;
     let mut local = false;
@@ -227,8 +315,5 @@ fn bind_fulltext_options<E>(
     }
     let properties = AnalyzerConfig::ddl_properties(parser, values)
         .map_err(|_| StatementError::InvalidArgument)?;
-    Ok(InlineIndexKind::Fulltext {
-        parser: parser.name().as_bytes().to_vec(),
-        properties: properties.into_bytes(),
-    })
+    Ok((parser.name().as_bytes().to_vec(), properties.into_bytes()))
 }
