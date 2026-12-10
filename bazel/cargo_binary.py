@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -11,9 +12,10 @@ import tempfile
 
 def build(manifest, cargo, rustc, target, profile, line_tables_only, binary, messages):
     environment = dict(os.environ)
-    progress_path = environment.pop("SEEKDB_CARGO_INVOCATION", None)
-    if not progress_path:
+    endpoint = environment.pop("SEEKDB_CARGO_INVOCATION", None)
+    if not endpoint:
         raise RuntimeError("Build the service with ./build.py build seekdb")
+    port, token = endpoint.split(":")
     manifest = Path(manifest).resolve(strict=True)
     binary = Path(binary).absolute()
     messages = Path(messages).absolute()
@@ -32,11 +34,20 @@ def build(manifest, cargo, rustc, target, profile, line_tables_only, binary, mes
 
     server_manifest = manifest.parent / "rust/service/server/Cargo.toml"
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output:
-        with open(progress_path, "wb") as progress:
-            subprocess.run(
+        with socket.create_connection(("127.0.0.1", int(port))) as progress:
+            progress.sendall(bytes.fromhex(token))
+            with subprocess.Popen(
                 command, cwd=manifest.parent, env=environment,
-                stdout=output, stderr=progress, check=True,
-            )
+                stdout=output, stderr=subprocess.PIPE,
+            ) as process:
+                try:
+                    while chunk := process.stderr.read1(65536):
+                        progress.sendall(chunk)
+                except BaseException:
+                    process.terminate()
+                    raise
+                if status := process.wait():
+                    raise subprocess.CalledProcessError(status, command)
         output.seek(0)
         with messages.open("w", encoding="utf-8") as published:
             found = False
