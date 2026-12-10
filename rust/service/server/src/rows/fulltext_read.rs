@@ -13,12 +13,13 @@
 // limitations under the License.
 
 use std::ops::Bound::{self, Excluded, Included, Unbounded};
+use std::ops::Range;
 
 use engine_runtime::IndexKind;
 use executor::{ExecContext, FulltextReader, FulltextSource, MemoryLimit};
 use fulltext::{
     bm25::{AverageLength, CorpusStats, DocumentCount},
-    ranker::{DocId, Error as RankError, Posting, Source, Start},
+    ranker::{Block, DocId, Error as RankError, Posting, Source, Start},
 };
 use physical_plan::FulltextSearch;
 use row_data::{Value, ValueRef};
@@ -27,7 +28,7 @@ use tablet_storage::TabletRead;
 use transaction::ScanRange;
 
 use super::{
-    fulltext::{analyze, decode_posting, primary_key, settings, term_prefix},
+    fulltext::{analyze, corpus_length, decode_posting, primary_key, settings, term_prefix},
     Access, NoIndex, Table,
 };
 use crate::session::QueryError;
@@ -36,13 +37,19 @@ struct TermStream {
     prefix: Vec<u8>,
     upper: Vec<u8>,
     last: Option<DocId>,
+    blocks: Range<usize>,
 }
+
+const POSTINGS_PER_BLOCK: u64 = 256;
+const MAX_CACHED_BLOCKS: usize = 512;
 
 struct PostingSource<'a> {
     table: &'a Table,
     base: TabletRead,
     index: TabletRead,
     streams: Vec<TermStream>,
+    blocks: Vec<Block>,
+    cache_blocks: bool,
     control: ExecContext<'a>,
     read_error: Option<QueryError>,
 }
@@ -92,7 +99,7 @@ impl FulltextReader for Access<'_> {
             upper.try_reserve_exact(prefix.len() + 16).map_err(|_| MemoryLimit)?;
             upper.extend_from_slice(&prefix);
             upper.extend_from_slice(&[u8::MAX; 16]);
-            streams.push(TermStream { prefix, upper, last: None });
+            streams.push(TermStream { prefix, upper, last: None, blocks: 0..0 });
         }
 
         let tablets = self.instance.tablets();
@@ -107,6 +114,8 @@ impl FulltextReader for Access<'_> {
             base,
             index,
             streams,
+            blocks: Vec::new(),
+            cache_blocks: false,
             control,
             read_error: None,
         })
@@ -117,6 +126,42 @@ impl PostingSource<'_> {
     fn source_error(&mut self, error: QueryError) -> RankError {
         self.read_error = Some(error);
         RankError::Source(-1)
+    }
+
+    fn count_term(&mut self, term: usize) -> Result<DocumentCount, QueryError> {
+        let stream = self.streams.get_mut(term).ok_or(QueryError::InvalidRow)?;
+        if !self.cache_blocks || self.blocks.len() == MAX_CACHED_BLOCKS {
+            return count_documents(&self.index, Included(&stream.prefix), Included(&stream.upper), self.control);
+        }
+        let range = ScanRange {
+            lower: Included(&stream.prefix),
+            upper: Included(&stream.upper),
+            reverse: false,
+            limit: usize::MAX,
+        };
+        let mut count = 0;
+        let first = self.blocks.len();
+        let mut summary: Option<Block> = None;
+        for row in self.index.scan(range)? {
+            self.control.check()?;
+            let (key, row) = row?;
+            count += 1;
+            if self.blocks.len() < MAX_CACHED_BLOCKS {
+                let key = key.strip_prefix(stream.prefix.as_slice()).ok_or(QueryError::InvalidRow)?;
+                let posting = decode_posting(key, &row.value)?;
+                if let Some(block) = &mut summary {
+                    block.extend(posting);
+                } else {
+                    summary = Some(Block::from_posting(posting));
+                }
+                if count % POSTINGS_PER_BLOCK == 0 {
+                    self.blocks.extend(summary.take());
+                }
+            }
+        }
+        self.blocks.extend(summary);
+        stream.blocks = first..self.blocks.len();
+        Ok(DocumentCount::Exact(count))
     }
 
     fn read_postings(
@@ -184,14 +229,26 @@ impl Source for PostingSource<'_> {
     fn corpus_stats(&mut self) -> Result<CorpusStats, RankError> {
         let document_count = count_documents(&self.base, Unbounded, Unbounded, self.control)
             .map_err(|error| self.source_error(error))?;
-        // Use the BM25 default length for native posting tablets.
-        Ok(CorpusStats { document_count, average_length: AverageLength::Default })
+        let average_length = match document_count.value() {
+            0 => AverageLength::Default,
+            count => corpus_length(&self.index)
+                .map_err(|error| self.source_error(error))?
+                .map_or(AverageLength::Default, |(_, tokens)| {
+                    AverageLength::Estimated(tokens as f64 / count as f64)
+                }),
+        };
+        Ok(CorpusStats { document_count, average_length })
     }
 
     fn document_frequency(&mut self, term: usize) -> Result<DocumentCount, RankError> {
+        self.count_term(term).map_err(|error| self.source_error(error))
+    }
+
+    fn block(&mut self, term: usize, id: DocId) -> Result<Option<Block>, RankError> {
         let stream = self.streams.get(term).ok_or(RankError::Invalid)?;
-        count_documents(&self.index, Included(&stream.prefix), Included(&stream.upper), self.control)
-            .map_err(|error| self.source_error(error))
+        let blocks = &self.blocks[stream.blocks.clone()];
+        let block = blocks.partition_point(|block| block.last < id);
+        Ok(blocks.get(block).filter(|block| block.first <= id).copied())
     }
 
     fn postings(
@@ -209,6 +266,11 @@ impl FulltextSource for PostingSource<'_> {
 
     fn terms(&self) -> usize {
         self.streams.len()
+    }
+
+    fn reserve_block_bounds(&mut self, reserve: &mut dyn FnMut(usize) -> Result<(), MemoryLimit>) {
+        self.cache_blocks = reserve(MAX_CACHED_BLOCKS * size_of::<Block>()).is_ok()
+            && self.blocks.try_reserve_exact(MAX_CACHED_BLOCKS).is_ok();
     }
 
     fn lookup_document(&mut self, id: DocId) -> Result<Option<Vec<Value>>, QueryError> {

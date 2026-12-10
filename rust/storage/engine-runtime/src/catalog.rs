@@ -32,6 +32,7 @@ pub use build::{IndexBuildId, IndexBuildJob, IndexBuildProgress, IndexBuildSourc
 
 pub(crate) const TABLET: TabletId = TabletId(1);
 pub const DEFAULT_DATABASE: &str = "test";
+const TABLE_KEY_TAG: u8 = 1;
 const TABLE_FORMAT: &[u8; 4] = b"STB4";
 const TABLE_WITH_BUILD_FORMAT: &[u8; 4] = b"STB5";
 const LEGACY_TABLE_FORMAT: &[u8; 4] = b"STB3";
@@ -68,7 +69,7 @@ fn database_key(database: &str) -> Result<Vec<u8>, Error> {
 
 fn table_prefix(database: &str) -> Result<Vec<u8>, Error> {
     check_name(database)?;
-    let mut key = vec![1];
+    let mut key = vec![TABLE_KEY_TAG];
     key.extend_from_slice(database.as_bytes());
     key.push(0);
     Ok(key)
@@ -344,6 +345,25 @@ fn has_database(read: &tablet_storage::TabletRead, database: &str) -> Result<boo
 }
 
 impl Instance {
+    pub fn fulltext_index_tablets(&self, snapshot: &Snapshot) -> Result<Vec<TabletId>, Error> {
+        let catalog = self.tablets.pin_read(TABLET, snapshot).map_err(Error::Tablet)?;
+        let tables = catalog.scan(ScanRange {
+            lower: Included(&[TABLE_KEY_TAG]),
+            upper: Excluded(&[build::KEY_TAG]),
+            reverse: false,
+            limit: usize::MAX,
+        }).map_err(Error::Tablet)?;
+        let mut indexes = Vec::new();
+        for row in tables {
+            let (_, row) = row.map_err(Error::Tablet)?;
+            let table = Table::decode(&row.value)?;
+            indexes.extend(table.indexes.into_iter().filter_map(|index| {
+                matches!(index.kind, IndexKind::Fulltext { .. }).then_some(index.tablet)
+            }));
+        }
+        Ok(indexes)
+    }
+
     pub fn database_exists(&self, snapshot: &Snapshot, database: &str) -> Result<bool, Error> {
         let read = self
             .tablets

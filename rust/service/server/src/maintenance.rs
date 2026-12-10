@@ -23,9 +23,22 @@ use variables::Key;
 use engine_runtime::{Error, IndexBuildId, IndexBuildJob, IndexBuildProgress, Instance, Maintenance};
 
 use crate::{
-    rows::{FulltextBackfill, Table},
+    rows::{FulltextBackfill, Table, refresh_fulltext_statistics},
     session::QueryError,
 };
+
+pub(crate) fn freeze(
+    instance: &Instance, major: bool, check: impl Fn() -> Result<(), QueryError>,
+) -> Result<(), QueryError> {
+    check()?;
+    let snapshot = instance.engine().snapshot(None).map_err(QueryError::Transaction)?;
+    Maintenance::default().tick(instance, snapshot.version()).map_err(QueryError::storage)?;
+    check()?;
+    if major {
+        refresh_fulltext_statistics(instance, &snapshot, &check)?;
+    }
+    Ok(())
+}
 
 pub(crate) struct Worker {
     commands: Sender<Command>,
