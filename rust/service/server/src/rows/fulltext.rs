@@ -31,6 +31,7 @@ type PostingValue = [u8; 16];
 
 // Posting keys always include a terminated term prefix and a document key.
 const STATISTICS_KEY: &[u8] = &[0];
+const STATISTICS_CHECK_ROWS: usize = 256;
 
 pub(super) fn settings(
     table: &Table,
@@ -149,12 +150,12 @@ pub(super) fn corpus_length(read: &TabletRead) -> Result<Option<(u64, u128)>, Qu
 pub(crate) fn refresh_statistics(
     instance: &Instance,
     source: &Snapshot,
-    control: ExecContext<'_>,
+    check: &impl Fn() -> Result<(), QueryError>,
 ) -> Result<(), QueryError> {
     let engine = instance.engine();
     let tablets = instance.tablets();
     for index in instance.fulltext_index_tablets(source).map_err(QueryError::storage)? {
-        control.check()?;
+        check()?;
         let read = tablets.pin_read(index, source)?;
         let rows = read.scan(ScanRange {
             lower: Excluded(STATISTICS_KEY),
@@ -164,8 +165,11 @@ pub(crate) fn refresh_statistics(
         })?;
         // Sum the frequency of each term once for each visible posting.
         let mut tokens = 0u128;
-        for row in rows {
-            control.check()?;
+        for (position, row) in rows.enumerate() {
+            // Poll the connection between bounded groups of postings.
+            if position.is_multiple_of(STATISTICS_CHECK_ROWS) {
+                check()?;
+            }
             let (_, row) = row?;
             let (frequency, _) = posting_counts(&row.value)?;
             tokens = tokens.checked_add(u128::from(frequency)).ok_or(QueryError::InvalidRow)?;
@@ -173,7 +177,7 @@ pub(crate) fn refresh_statistics(
         let mut value = [0; 24];
         value[..8].copy_from_slice(&source.version().to_le_bytes());
         value[8..].copy_from_slice(&tokens.to_le_bytes());
-        control.check()?;
+        check()?;
         let tx = engine.begin(Isolation::ReadCommitted, false).map_err(QueryError::Transaction)?;
         let staged = (|| {
             let statement = engine.begin_statement(&tx).map_err(QueryError::Transaction)?;
@@ -193,7 +197,7 @@ pub(crate) fn refresh_statistics(
             write?;
             end.map_err(QueryError::Transaction)
         })();
-        if let Err(error) = staged {
+        if let Err(error) = staged.and_then(|()| check()) {
             engine.abort(&tx).map_err(QueryError::Transaction)?;
             return Err(error);
         }

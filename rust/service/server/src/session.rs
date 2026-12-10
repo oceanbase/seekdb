@@ -477,7 +477,8 @@ impl Session {
         match command {
             DdlStatement::Freeze { major } => {
                 self.begin_ddl()?;
-                crate::maintenance::freeze(&self.instance, major, self.ddl_control())
+                let control = self.ddl_control();
+                crate::maintenance::freeze(&self.instance, major, || self.check_ddl(control))
             }
             DdlStatement::CreateDatabase {
                 name,
@@ -567,21 +568,6 @@ impl Session {
             DdlStatement::CreateFulltextIndex(index) => {
                 self.begin_ddl()?;
                 let control = self.ddl_control();
-                let check = || {
-                    if crate::shutdown::requested() {
-                        return Err(io::Error::new(
-                            io::ErrorKind::Interrupted,
-                            "pausing index build during shutdown",
-                        ).into());
-                    }
-                    if crate::postgres::closed(&self.socket) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::BrokenPipe,
-                            "connection closed during index build",
-                        ).into());
-                    }
-                    control.check().map_err(QueryError::from)
-                };
                 let snapshot = self.instance.engine().snapshot(None)
                     .map_err(QueryError::Transaction)?;
                 let name = table_name(self.database.as_bytes(), index.table)?;
@@ -603,7 +589,7 @@ impl Session {
                     name,
                     &catalog_table,
                     definition,
-                    check,
+                    || self.check_ddl(control),
                     crate::shutdown::requested,
                     |primary, before, after, write| backfill.project(primary, before, after, write),
                 ) {
@@ -642,6 +628,16 @@ impl Session {
             .and_then(|timeout| Instant::now().checked_add(timeout))
             .map(|deadline| executor::ExecContext::new(deadline, None))
             .unwrap_or_default()
+    }
+
+    fn check_ddl(&self, control: executor::ExecContext<'_>) -> Result<(), QueryError> {
+        if crate::shutdown::requested() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "stopping DDL during shutdown").into());
+        }
+        if crate::postgres::closed(&self.socket) {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "connection closed during DDL").into());
+        }
+        control.check().map_err(QueryError::from)
     }
 
     fn begin_ddl(&mut self) -> Result<(), QueryError> {
