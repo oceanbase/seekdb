@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Unbounded};
 
-use engine_runtime::{Index, IndexBuildWrite, IndexDefinition, IndexKind, Instance};
+use engine_runtime::{Index, IndexBuildWrite, IndexKind, Instance};
 use executor::ExecContext;
 use fulltext::ranker::{DocId, Posting};
 use fulltext_analysis::{AnalysisError, AnalyzerConfig, Parser, TermBatch, TextError};
@@ -30,7 +30,7 @@ use crate::session::QueryError;
 type PostingValue = [u8; 16];
 
 // Posting keys always include a terminated term prefix and a document key.
-const STATISTICS_KEY: &[u8] = &[0];
+pub(crate) const STATISTICS_KEY: &[u8] = &[0];
 const STATISTICS_CHECK_ROWS: usize = 256;
 
 pub(super) fn text_type(ty: SqlType) -> Option<TextType> {
@@ -306,12 +306,13 @@ pub(crate) struct Backfill<'a> {
 impl<'a> Backfill<'a> {
     pub(crate) fn new(
         table: &'a Table,
-        index: &IndexDefinition,
+        column: u64,
+        kind: &IndexKind,
         control: ExecContext<'a>,
     ) -> Result<Self, QueryError> {
         Ok(Self {
             table,
-            settings: settings_for(table, index.column, &index.kind)?,
+            settings: settings_for(table, column, kind)?,
             control,
         })
     }

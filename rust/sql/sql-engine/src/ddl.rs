@@ -27,6 +27,7 @@ const MAX_FULLTEXT_COLUMNS: usize = 64;
 
 pub enum DdlStatement<'sql> {
     CreateTable(CreateTable<'sql>),
+    RebuildTable { target: TableReference<'sql>, optimize: bool },
     ForkTable { source: TableReference<'sql>, destination: TableReference<'sql> },
     RenameTables { tables: Vec<(TableReference<'sql>, TableReference<'sql>)>, alter: bool },
     DropTables { relations: Vec<TableReference<'sql>>, if_exists: bool },
@@ -58,6 +59,15 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 elements: syntax.elements,
                 partition: syntax.partition,
             })
+        }
+        NodeKind::OptimizeTable => {
+            let Some(TableMutationSyntax::Optimize([relation])) = node.table_mutation() else {
+                return Err(StatementError::Unsupported);
+            };
+            DdlStatement::RebuildTable {
+                target: table_reference(TableNameSyntax::from_relation(relation)),
+                optimize: true,
+            }
         }
         NodeKind::ForkTable => {
             let copy = node.table_copy().ok_or(StatementError::Unsupported)?;
@@ -115,6 +125,9 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
             let [action] = alter.actions else {
                 return Err(StatementError::Unsupported);
             };
+            if action.kind() == NodeKind::TableForce && alter.hints.is_empty() {
+                return Ok(Some(DdlStatement::RebuildTable { target: table_reference(alter.name), optimize: false }));
+            }
             if let Some(destination) = action.table_rename_target() {
                 if !alter.hints.is_empty() {
                     return Err(StatementError::Unsupported);

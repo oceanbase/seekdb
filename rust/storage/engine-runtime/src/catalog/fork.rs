@@ -55,7 +55,9 @@ impl Instance {
             let roots = self
                 .stage_create_tablets(&tx, source.partition_count() - 1 + source.indexes.len())?;
             for (from, to) in source.tablets().zip(roots.iter().copied()) {
-                self.copy_fork_rows(&tx, &snapshot, from, to, &mut check)?;
+                self.populate_tablet(&tx, &snapshot, from, to, &mut check, |key, value, write| {
+                    write(Mutation::put(key, value))
+                })?;
             }
             check()?;
             let table = source.relocate(roots, NonZeroU64::MIN);
@@ -65,13 +67,14 @@ impl Instance {
         self.finish_catalog(&tx, staged)
     }
 
-    fn copy_fork_rows<E: From<Error>>(
+    pub(super) fn populate_tablet<E: From<Error>>(
         &self,
         tx: &Transaction,
         snapshot: &Snapshot,
         source: TabletId,
         target: TabletId,
         check: &mut impl FnMut() -> Result<(), E>,
+        mut project: impl FnMut(&[u8], &[u8], &mut super::IndexBuildWrite<'_, E>) -> Result<(), E>,
     ) -> Result<(), E> {
         check()?;
         let read = self
@@ -92,17 +95,15 @@ impl Instance {
             .begin_statement(tx)
             .map_err(Error::Transaction)?;
         let copy: Result<(), E> = (|| {
+            let mut write = |mutation: Mutation<'_>| {
+                self.engine
+                    .write_statement_batch(tx, &statement, target, &[mutation])
+                    .map_err(|error| Error::Transaction(error).into())
+            };
             for row in rows {
                 check()?;
                 let (key, row) = row.map_err(Error::Tablet)?;
-                self.engine
-                    .write_statement_batch(
-                        tx,
-                        &statement,
-                        target,
-                        &[Mutation::put(&key, &row.value)],
-                    )
-                    .map_err(Error::Transaction)?;
+                project(&key, &row.value, &mut write)?;
             }
             Ok(())
         })();

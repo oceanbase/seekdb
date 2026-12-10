@@ -42,7 +42,7 @@ use keys::{PrimaryKey, RowKey, key};
 pub(crate) mod index_metadata;
 
 pub(crate) use fulltext::Backfill as FulltextBackfill;
-pub(crate) use fulltext::refresh_statistics as refresh_fulltext_statistics;
+pub(crate) use fulltext::{refresh_statistics as refresh_fulltext_statistics, STATISTICS_KEY as FULLTEXT_STATISTICS_KEY};
 
 pub(crate) struct TableLayout {
     layout: RowLayout,
