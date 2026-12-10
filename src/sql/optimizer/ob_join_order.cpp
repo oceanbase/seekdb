@@ -9846,6 +9846,41 @@ int ObJoinOrder::generate_nl_paths(const EqualSets &equal_sets,
         } else { /*do nothing*/ }
       }
     }
+    // A pushed-down anti-join lookup may probe every partition for each left row.
+    // Keep a materialized NL alternative so that costing can choose a single scan.
+    const bool can_generate_normal_nl = LEFT_ANTI_JOIN == path_info.join_type_ &&
+                                        SUBQUERY == right_tree->get_type() &&
+                                        !has_non_nl_path &&
+                                        !path_info.force_inner_nl_;
+    bool need_normal_nl = false;
+    for (int64_t i = 0; can_generate_normal_nl && i < best_paths.count(); ++i) {
+      if (OB_ISNULL(best_paths.at(i))) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (best_paths.at(i)->is_distributed()) {
+        need_normal_nl = true;
+      }
+    }
+    if (OB_SUCC(ret) && need_normal_nl) {
+      best_paths.reuse();
+      if (OB_FAIL(find_minimal_cost_path(right_paths, best_paths))) {
+      } else {
+        for (int64_t i = 0; OB_SUCC(ret) && i < left_paths.count(); ++i) {
+          for (int64_t j = 0; OB_SUCC(ret) && j < best_paths.count(); ++j) {
+            if (OB_FAIL(generate_normal_nl_paths(equal_sets,
+                                                 left_paths.at(i),
+                                                 best_paths.at(j),
+                                                 left_join_keys,
+                                                 right_join_keys,
+                                                 null_safe_info,
+                                                 on_conditions,
+                                                 where_conditions,
+                                                 path_info,
+                                                 has_equal_cond))) {
+            }
+          }
+        }
+      }
+    }
   } else if ((has_non_nl_path && !left_tree->get_is_at_most_one_row()) || path_info.force_inner_nl_) {
     /*do nothing*/
     OPT_TRACE("ignore normal NL join");
