@@ -32,8 +32,8 @@ use tablet_storage::TabletRead;
 use transaction::ScanRange;
 
 use super::{
-    fulltext::{analyze, corpus_length, decode_posting, primary_key, settings, term_prefix},
-    Access, NoIndex, Table,
+    fulltext::{analyze, corpus_length, decode_posting, document_id, primary_key, settings, term_prefix},
+    Access, NoIndex, Table, row_key,
 };
 use crate::session::QueryError;
 
@@ -292,6 +292,22 @@ impl Source for PostingSource<'_> {
         self.count_term(term).map_err(|error| self.source_error(error))
     }
 
+    fn posting(&mut self, term: usize, id: DocId) -> Result<Option<Posting>, RankError> {
+        let read = (|| -> Result<_, QueryError> {
+            self.control.check()?;
+            let stream = self.streams.get(term).ok_or(QueryError::InvalidRow)?;
+            let primary = primary_key(id);
+            let primary = primary.as_ref();
+            let mut key = Vec::new();
+            key.try_reserve_exact(stream.prefix.len() + primary.len()).map_err(|_| MemoryLimit)?;
+            key.extend_from_slice(&stream.prefix);
+            key.extend_from_slice(primary);
+            let row = self.index.get_many(&[&key])?.pop().flatten();
+            row.map(|row| decode_posting(primary, &row.value)).transpose()
+        })();
+        read.map_err(|error| self.source_error(error))
+    }
+
     fn block(&mut self, term: usize, id: DocId) -> Result<Option<Block>, RankError> {
         let stream = self.streams.get(term).ok_or(RankError::Invalid)?;
         let blocks = &self.blocks[stream.blocks.clone()];
@@ -323,6 +339,13 @@ impl FulltextSource for PostingSource<'_> {
     fn reserve_block_bounds(&mut self, reserve: &mut dyn FnMut(usize) -> Result<(), MemoryLimit>) {
         self.cache_blocks = reserve(MAX_CACHED_BLOCKS * size_of::<Block>()).is_ok()
             && self.blocks.try_reserve_exact(MAX_CACHED_BLOCKS).is_ok();
+    }
+
+    fn row_document_id(&self, row: &[Value]) -> Result<Option<DocId>, QueryError> {
+        if matches!(row.first(), Some(Value::Null)) {
+            return Ok(None);
+        }
+        Ok(Some(document_id(row_key(row)?.as_ref())?))
     }
 
     fn lookup_document(&mut self, id: DocId) -> Result<Option<Vec<Value>>, QueryError> {

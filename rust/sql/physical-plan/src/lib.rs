@@ -58,6 +58,12 @@ pub enum FulltextOutput {
     TopK(NonZeroUsize),
 }
 
+pub struct FulltextLookup<T> {
+    pub table: T,
+    pub search: FulltextSearch,
+    pub first_table_slot: usize,
+}
+
 pub enum ScanAccess<I> {
     Table(PrimaryScan),
     Secondary { index: I, key: scalar::Value },
@@ -85,6 +91,7 @@ pub enum AggregateExpr {
     CountAll,
     Count(InputSlot),
     Sum { slot: InputSlot, ty: scalar::DecimalType },
+    DoubleExtremum { slot: InputSlot, maximum: bool },
 }
 
 /// The inner child of an index nested loop is a correlated scan. Its key
@@ -123,6 +130,7 @@ pub enum PhysicalNode<T, I> {
     ScalarSubquery { input: Box<Self> },
     Scan { table: T, access: ScanAccess<I> },
     Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
+    FulltextLookup { input: Box<Self>, searches: Vec<FulltextLookup<T>> },
     Projection { input: Box<Self>, expressions: Projection, output: RowLayout },
     Sort { input: Box<Self>, keys: Vec<SortKey> },
     Distinct { input: Box<Self>, keys: Vec<SortKey> },
@@ -138,6 +146,7 @@ impl<T, I> PhysicalNode<T, I> {
             Self::Filter { input, .. } | Self::Projection { input, .. } |
             Self::Sort { input, .. } | Self::Distinct { input, .. } |
             Self::Aggregate { input, .. } | Self::Limit { input, .. } | Self::ScalarSubquery { input }
+            | Self::FulltextLookup { input, .. }
             | Self::RowNumber { input, .. } => Some(input),
             Self::OneRow | Self::Values { .. } | Self::Scan { .. } | Self::IndexNestedLoopJoin(_) => None,
         }

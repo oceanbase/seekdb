@@ -16,7 +16,7 @@
 
 mod ann;
 mod fulltext;
-pub(super) use fulltext::{fulltext_search, match_predicate};
+pub(super) use fulltext::{fulltext_search, match_expression, match_predicate};
 pub(super) use ann::ann_search;
 use logical_plan::Unsupported;
 use catalog_metadata::{AnnIndex, FulltextIndex};

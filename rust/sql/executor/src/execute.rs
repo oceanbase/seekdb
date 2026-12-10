@@ -26,7 +26,7 @@ use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
 use crate::retrieval::{AnnScan, FulltextScan};
 use crate::{Cursor, IndexReader, PartitionReader, ExecContext, ReadInterruption, ScanBounds, StatementReader};
 use crate::operators::{Aggregate, Distinct, RowNumber, Sort};
-use crate::memory::{MemoryBudget, row_bytes};
+use crate::memory::{MemoryBudget, MemoryLimit, row_bytes};
 use scalar::{EvalContext, PhysicalExpr};
 use crate::{with_partitions, BatchSource, FilterProject, IndexNestedLoop, Limit, Scan};
 
@@ -302,6 +302,32 @@ fn instantiate<R: StatementReader>(
             }
             PhysicalNode::IndexNestedLoopJoin(join) => {
                 return join_rows(join, &pipeline, reader, control, memory, run);
+            }
+            PhysicalNode::FulltextLookup { input, searches } => {
+                let mut query_memory = memory.reserve();
+                let mut lookups = Vec::new();
+                lookups.try_reserve_exact(searches.len()).map_err(|_| MemoryLimit)?;
+                for lookup in searches {
+                    let query = lookup.search.search.evaluate_without_row(parameters, eval)?;
+                    let source = reader.fulltext(&lookup.table, &lookup.search, query.as_ref(), control, &mut |bytes| {
+                        query_memory.grow(bytes)
+                    })?;
+                    let scorer = FulltextScan::new(source, physical_plan::FulltextOutput::Scores, control, &mut query_memory)?;
+                    lookups.push((lookup.first_table_slot, scorer));
+                }
+                return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
+                    pipeline.batches(&mut FilterProject {
+                        input: child,
+                        evaluate: |mut row: Vec<Value>| {
+                            row.try_reserve_exact(lookups.len()).map_err(|_| MemoryLimit)?;
+                            for (first, lookup) in &mut lookups {
+                                let score = lookup.score(row.get(*first..).ok_or(scalar::Error::InvalidRow)?)?;
+                                row.push(score);
+                            }
+                            Ok::<_, R::Error>(Some(row))
+                        },
+                    }, run)
+                });
             }
             PhysicalNode::Sort { input, keys } => {
                 return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {

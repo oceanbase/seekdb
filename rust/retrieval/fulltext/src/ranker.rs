@@ -94,6 +94,11 @@ pub trait Source {
         start: Start,
         out: &mut [Posting],
     ) -> Result<(usize, bool), Error>;
+    fn posting(&mut self, term: usize, id: DocId) -> Result<Option<Posting>, Error> {
+        let mut single = [EMPTY_POSTING];
+        let (read, _) = self.postings(term, Start::Restart(Some(id)), &mut single)?;
+        Ok((read != 0 && single[0].id == id).then_some(single[0]))
+    }
     fn block(&mut self, _term: usize, _id: DocId) -> Result<Option<Block>, Error> {
         Ok(None)
     }
@@ -780,6 +785,43 @@ impl Ranker {
             }
         }
         Ok(())
+    }
+
+    /// Evaluate one known document against the same query and snapshot.
+    pub fn score_document(&mut self, source: &mut impl Source, id: DocId) -> Result<f64, Error> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        let result = self.score_document_inner(source, id);
+        if let Err(error) = result {
+            self.failure = Some(error);
+        }
+        result
+    }
+
+    fn score_document_inner(&mut self, source: &mut impl Source, id: DocId) -> Result<f64, Error> {
+        if !self.need_score {
+            return Err(Error::Invalid);
+        }
+        self.stats(source)?;
+        let mut failure = None;
+        let postings = (0..self.scoring.boosts.len()).map_while(|term| {
+            match source.posting(term, id) {
+                Ok(posting) => Some(posting.map(|posting| (term, posting))),
+                Err(error) => {
+                    failure = Some(error);
+                    None
+                }
+            }
+        });
+        let score = self.scoring.collect(postings.flatten());
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        if !score.is_finite() {
+            return Err(Error::Invalid);
+        }
+        Ok(score.max(0.0))
     }
 
     pub fn pull(&mut self, source: &mut impl Source, out: &mut [Hit]) -> Result<usize, Error> {

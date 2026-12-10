@@ -23,7 +23,7 @@ use physical_plan::{
 use scalar::InputSlot;
 
 use crate::access::{self, AccessStrategy, IndexPolicy};
-use crate::lower::{self, LoweredQuery, Lowering, LoweringError, ProjectionSpec};
+use crate::lower::{self, FulltextTables, LoweredQuery, Lowering, LoweringError, ProjectionSpec};
 
 #[derive(Clone, Default)]
 pub struct ColumnOrigin {
@@ -57,7 +57,7 @@ pub struct ScanTable<T> {
 }
 
 pub trait PlanCatalog {
-    type Table;
+    type Table: Clone;
     type Index;
     type Error: From<Unsupported> + From<LoweringError>;
 
@@ -141,13 +141,14 @@ pub fn generate<'sql, C: PlanCatalog>(
                 }
                 _ => &input.slots[..],
             };
+            spec.fulltext_tables = FulltextTables::Scan(relation);
             let mut lowering = Lowering::new(ids);
             let root = PhysicalNode::Scan {
                 table: input.handle,
                 access: lower::scan_access(access, limit.map_or(u64::MAX, |limit| limit.count), &mut lowering)?,
             };
             Ok((
-                lower::project_query(spec, lowering, root, limit)?,
+                lower::project_query(spec, lowering, root, limit, catalog)?,
                 ColumnOrigins::SingleTable(input.origin),
             ))
         }
@@ -157,11 +158,8 @@ pub fn generate<'sql, C: PlanCatalog>(
             conditions,
             ..
         } => {
-            if access::match_predicate(&spec.filter).is_some() {
-                return Err(Unsupported.into());
-            }
-            let (LogicalPlan::Scan { table: outer, .. }, LogicalPlan::Scan { table: inner, .. }) =
-                (*left, *right)
+            let (LogicalPlan::Scan { table: outer, relation: outer_relation },
+                LogicalPlan::Scan { table: inner, relation: inner_relation }) = (*left, *right)
             else {
                 return Err(Unsupported.into());
             };
@@ -207,18 +205,20 @@ pub fn generate<'sql, C: PlanCatalog>(
             let mut predicates = conditions;
             predicates.append(&mut spec.filter);
             spec.filter = predicates;
+            spec.fulltext_tables = FulltextTables::Join { outer: outer_relation, inner: inner_relation };
             Ok((
                 lower::project_query(
                     spec,
                     Lowering::join(&outer.slots, &inner.slots),
                     root,
                     limit,
+                    catalog,
                 )?,
                 ColumnOrigins::Relations(vec![outer.origin, inner.origin]),
             ))
         }
         LogicalPlan::OneRow => Ok((
-            lower::project_query(spec, Lowering::new(&[]), PhysicalNode::OneRow, limit)?,
+            lower::project_query(spec, Lowering::new(&[]), PhysicalNode::OneRow, limit, catalog)?,
             ColumnOrigins::Relations(vec![]),
         )),
         LogicalPlan::Values { cells } => Ok((
@@ -232,6 +232,7 @@ pub fn generate<'sql, C: PlanCatalog>(
                 Lowering::inline(child.plan.output.len()),
                 child.plan.root,
                 limit,
+                catalog,
             )?;
             plan.parameter_types.extend(child.parameter_types);
             Ok((
@@ -268,7 +269,9 @@ fn scan<C: PlanCatalog>(
         return Err(Unsupported.into());
     }
     let matched = access::match_predicate(&spec.filter);
-    if (ann.is_some() || matched.is_some()) && (hint.is_some() || parallel || spec.distinct) {
+    if ((ann.is_some() || matched.is_some()) && (hint.is_some() || parallel))
+        || (ann.is_some() && spec.distinct)
+    {
         return Err(Unsupported.into());
     }
     if let Some(order) = ann {

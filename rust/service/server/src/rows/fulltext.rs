@@ -114,13 +114,18 @@ pub(super) fn primary_key(id: DocId) -> RowKey {
     }
 }
 
-pub(super) fn decode_posting(key_tail: &[u8], value: &[u8]) -> Result<Posting, QueryError> {
+pub(super) fn document_id(key_tail: &[u8]) -> Result<DocId, QueryError> {
     let mut id = [0; 16];
     match key_tail.len() {
         8 => id[8..].copy_from_slice(key_tail),
         16 if !key_tail.starts_with(&[0; 8]) => id.copy_from_slice(key_tail),
         _ => return Err(QueryError::InvalidRow),
     }
+    Ok(id)
+}
+
+pub(super) fn decode_posting(key_tail: &[u8], value: &[u8]) -> Result<Posting, QueryError> {
+    let id = document_id(key_tail)?;
     let (frequency, length) = posting_counts(value)?;
     Ok(Posting { id, frequency, length })
 }

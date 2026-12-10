@@ -81,11 +81,25 @@ fn compare_with_collation(
     right: ValueRef<'_>,
     collation: Option<TextCollation>,
 ) -> Result<Ordering, Error> {
-    match collation {
-        None => Ok(left.compare(right)?),
-        Some(collation) => match (left, right) {
-            (ValueRef::Text(left, _), ValueRef::Text(right, _)) => Ok(collation::compare(collation, left, right)),
-            _ => Err(Error::TypeMismatch),
+    use ValueRef::{Bit, Decimal as DecimalValue, Float32, Float64, Signed, Unsigned};
+    match (left, right) {
+        (Float32(_) | Float64(_), _) | (_, Float32(_) | Float64(_)) => {
+            Ok(Float64(left.to_double()?).compare(Float64(right.to_double()?))?)
+        }
+        (Signed(value), DecimalValue(decimal)) => Ok(Decimal::from_integer(i128::from(value)).compare(decimal)),
+        (DecimalValue(decimal), Signed(value)) => Ok(decimal.compare(&Decimal::from_integer(i128::from(value)))),
+        (Unsigned(value) | Bit(value), DecimalValue(decimal)) => {
+            Ok(Decimal::from_integer(i128::from(value)).compare(decimal))
+        }
+        (DecimalValue(decimal), Unsigned(value) | Bit(value)) => {
+            Ok(decimal.compare(&Decimal::from_integer(i128::from(value))))
+        }
+        _ => match collation {
+            None => Ok(left.compare(right)?),
+            Some(collation) => match (left, right) {
+                (ValueRef::Text(left, _), ValueRef::Text(right, _)) => Ok(collation::compare(collation, left, right)),
+                _ => Err(Error::TypeMismatch),
+            },
         },
     }
 }
@@ -100,18 +114,7 @@ fn equals_in_choice(
     if let Some(scale) = fixed_scale {
         return Ok(compare_fixed_double(left, right, scale)?.is_eq());
     }
-    use ValueRef::{Bit, Decimal as DecimalValue, Float32, Float64, Signed, Unsigned};
     Ok(match (left, right) {
-        (Float32(_) | Float64(_), _) | (_, Float32(_) | Float64(_)) => {
-            ValueRef::Float64(left.to_double()?).compare(ValueRef::Float64(right.to_double()?))?.is_eq()
-        }
-        (Signed(value), DecimalValue(decimal)) | (DecimalValue(decimal), Signed(value)) => {
-            Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
-        }
-        (Unsigned(value) | Bit(value), DecimalValue(decimal))
-        | (DecimalValue(decimal), Unsigned(value) | Bit(value)) => {
-            Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
-        }
         (ValueRef::Temporal(left), ValueRef::Temporal(right)) => compare_temporal_in_choice(left, right, zone)?.is_eq(),
         _ => compare_with_collation(left, right, collation)?.is_eq(),
     })
@@ -574,7 +577,7 @@ impl BinaryOp {
         let order = match self {
             Self::CompareText(_, collation) => compare_with_collation(left, right, Some(collation))?,
             Self::CompareFixedDouble(_, scale) => compare_fixed_double(left, right, scale)?,
-            _ => left.compare(right)?,
+            _ => compare_with_collation(left, right, None)?,
         };
         Ok(Truth::from(operator.test(order)).into())
     }
