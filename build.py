@@ -206,6 +206,7 @@ def _route_options(
     if server_requested:
         defaults.extend("build --action_env=" + key for key in (
             "HOME", "PATH", "CARGO_HOME", "CARGO_NET_OFFLINE", "CARGO_HTTP_CAINFO",
+            "TERM", "NO_COLOR", "CLICOLOR", "CLICOLOR_FORCE", "CARGO_TERM_COLOR",
         ))
         if re.fullmatch(r"[1-9][0-9]*", jobs):
             defaults.append("build --action_env=SEEKDB_CARGO_JOBS=" + jobs)
@@ -331,6 +332,15 @@ def main(arguments: List[str]) -> int:
             # The token also prevents Bazel from skipping Cargo's input checks
             # if the OS reuses a port on a later invocation.
             endpoint = f"{listener.getsockname()[1]}:{token.hex()}"
+            # Cargo sees a pipe. Restore its automatic color on a real terminal
+            # while letting Cargo's explicit color settings take precedence.
+            if (
+                sys.stderr.isatty()
+                and os.environ.get("TERM") != "dumb"
+                and os.environ.get("CLICOLOR") != "0"
+                and "CLICOLOR_FORCE" not in os.environ
+            ):
+                lines.append("build --action_env=CLICOLOR_FORCE=1")
             lines.extend([
                 "build --curses=no",
                 "build --action_env=SEEKDB_CARGO_INVOCATION=" + endpoint,
