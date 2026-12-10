@@ -565,6 +565,60 @@ impl Instance {
         self.change_table(name.into(), Change::Create { definition, indexes })
     }
 
+    /// Publish all name changes together while retaining each table's roots.
+    pub fn rename_tables(&self, pairs: &[(TableName<'_>, TableName<'_>)]) -> Result<(), Error> {
+        struct Entry {
+            before: Option<Arc<[u8]>>,
+            table: Option<Table>,
+        }
+
+        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
+        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        let mut entries = std::collections::BTreeMap::new();
+        for &(source, destination) in pairs {
+            let source_key = source.key()?;
+            let destination_key = destination.key()?;
+            for (key, name) in [(&source_key, source), (&destination_key, destination)] {
+                if let std::collections::btree_map::Entry::Vacant(entry) = entries.entry(key.clone()) {
+                    let before = self.table_record(&snapshot, name)?;
+                    let table = before.as_deref().map(Table::decode).transpose()?;
+                    entry.insert(Entry { before, table });
+                }
+            }
+            if entries[&source_key].table.is_none() {
+                return Err(Error::TableNotFound);
+            }
+            if entries[&destination_key].table.is_some() {
+                return Err(Error::TableExists);
+            }
+            let table = entries.get_mut(&source_key).unwrap().table.take().unwrap();
+            if table.building.is_some() {
+                return Err(Error::Transaction(transaction::Error::Conflict));
+            }
+            entries.get_mut(&destination_key).unwrap().table = Some(table);
+        }
+        drop(snapshot);
+
+        let tx = self.engine.begin(Isolation::ReadCommitted, false).map_err(Error::Transaction)?;
+        let staged = (|| {
+            for (key, entry) in entries {
+                let after = if let Some(mut table) = entry.table {
+                    table.revision = table.next_revision()?;
+                    self.engine.stage_write_schema(&tx, &[table.tablet], table.revision)
+                        .map_err(Error::Transaction)?;
+                    Some(table.encode())
+                } else {
+                    None
+                };
+                if entry.before.is_some() || after.is_some() {
+                    self.change_catalog_record(&tx, &key, entry.before.as_deref(), after.as_deref())?;
+                }
+            }
+            Ok(())
+        })();
+        self.finish_catalog(&tx, staged)
+    }
+
     /// Retire the tablet and remove the name. Pinned readers retain the old view.
     pub fn drop_table<'a>(&self, name: impl Into<TableName<'a>>) -> Result<TabletId, Error> {
         self.change_table(name.into(), Change::Drop)

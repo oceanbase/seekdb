@@ -14,6 +14,8 @@
 
 //! SQL statement planning and execution over caller-provided catalog and transaction access.
 
+pub use binding::supports_table_reference;
+
 mod catalog;
 mod ddl;
 mod select;

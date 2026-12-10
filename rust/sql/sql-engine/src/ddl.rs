@@ -27,6 +27,7 @@ const MAX_FULLTEXT_COLUMNS: usize = 64;
 
 pub enum DdlStatement<'sql> {
     CreateTable(CreateTable<'sql>),
+    RenameTables { tables: Vec<(TableReference<'sql>, TableReference<'sql>)>, alter: bool },
     DropTables { relations: Vec<TableReference<'sql>>, if_exists: bool },
     CreateIndex(CreateIndex<'sql>),
     CreateFulltextIndex(CreateFulltextIndex<'sql>),
@@ -68,6 +69,15 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
             }).collect();
             DdlStatement::DropTables { relations, if_exists }
         }
+        NodeKind::RenameTables => {
+            let Some(parser::TableMutationSyntax::Rename(rename)) = node.table_mutation() else {
+                return Err(StatementError::Unsupported);
+            };
+            let tables = rename.pairs().map(|(source, destination)| {
+                (table_reference(source), table_reference(destination))
+            }).collect();
+            DdlStatement::RenameTables { tables, alter: false }
+        }
         NodeKind::CreateIndex => {
             let index = node.create_index().ok_or(StatementError::Unsupported)?;
             if index.kind == IndexKind::Fulltext {
@@ -96,6 +106,13 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
             let [action] = alter.actions else {
                 return Err(StatementError::Unsupported);
             };
+            if let Some(destination) = action.table_rename_target() {
+                if !alter.hints.is_empty() {
+                    return Err(StatementError::Unsupported);
+                }
+                let tables = vec![(table_reference(alter.name), table_reference(destination))];
+                return Ok(Some(DdlStatement::RenameTables { tables, alter: true }));
+            }
             let index = action.index_addition().ok_or(StatementError::Unsupported)?;
             if index.kind != IndexKind::Fulltext || !alter.hints.is_empty() {
                 return Err(StatementError::Unsupported);
@@ -156,6 +173,10 @@ pub struct CreateFulltextIndex<'sql> {
     pub properties: Vec<u8>,
     pub if_not_exists: bool,
     pub alter: bool,
+}
+
+fn table_reference(table: parser::TableNameSyntax<'_>) -> TableReference<'_> {
+    TableReference { database: table.database.map(Node::as_text), name: table.table.as_text() }
 }
 
 fn index_column<'sql, E>(
