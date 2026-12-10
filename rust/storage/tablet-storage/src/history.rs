@@ -68,8 +68,8 @@ impl TabletStore {
         Ok(tablet)
     }
 
-    /// The catalog owner has durably retired this tablet after checking the
-    /// selected transaction checkpoint and all readable snapshots.
+    /// The caller has verified that the selected transaction checkpoint includes
+    /// the retirement and that readable snapshots no longer need this tablet.
     /// A published empty shell keeps retries discoverable until this finishes.
     pub fn remove_retired_tablet(
         &self,

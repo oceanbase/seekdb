@@ -291,9 +291,11 @@ mod tests {
 
     #[test]
     fn point_plan_reuses_parameters_and_follows_table_replacement() {
+        use super::super::ddl::Ddl;
+
         let directory = tempfile::tempdir().unwrap();
         let instance = storage_engine::StorageEngine::open(directory.path()).unwrap();
-        let tablet = Catalog::new(&instance)
+        let tablet = Ddl::new(&instance)
             .create_table(
                 "items",
                 b"CREATE TABLE items(id INT PRIMARY KEY, c CHAR(60))",
@@ -333,8 +335,8 @@ mod tests {
         let oversized = compile(b"SELECT c FROM items WHERE id=2147483648");
         assert!(matches!(oversized, ReadExecution::Ordinary(_, _)));
 
-        Catalog::new(&instance).drop_table("items").unwrap();
-        let replacement = Catalog::new(&instance)
+        Ddl::new(&instance).drop_table("items").unwrap();
+        let replacement = Ddl::new(&instance)
             .create_table("items", b"CREATE TABLE items(id BIGINT PRIMARY KEY, c INT)")
             .unwrap();
         let ReadExecution::Point(third, Value::Signed(2)) =

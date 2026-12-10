@@ -34,3 +34,4 @@ tablet-storage = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+wal = { workspace = true }

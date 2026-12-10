@@ -49,7 +49,7 @@ sql-types: sql-decimal
 
 # Catalog (rust/catalog)
 catalog-metadata: sql-types
-native-catalog: dev/wal storage-engine tablet-storage transaction
+native-catalog: storage-engine tablet-storage transaction
 
 # Storage (rust/storage)
 storage-engine: file-io tablet-storage transaction wal
@@ -78,7 +78,7 @@ local: dev/file-io kv
 path-utils:
 
 # Services (rust/service)
-server: catalog-metadata executor fulltext native-catalog parser physical-plan row-data scalar sql-engine sql-types storage-engine tablet-storage transaction variables
+server: catalog-metadata dev/wal executor fulltext native-catalog parser physical-plan row-data scalar sql-engine sql-types storage-engine tablet-storage transaction variables
 
 # Libraries (rust/libraries)
 uuid-generator:

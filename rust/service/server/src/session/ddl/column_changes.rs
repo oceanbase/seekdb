@@ -18,7 +18,7 @@ use sql_engine::{ColumnChange, TableReference};
 
 use crate::rows::{table_columns, table_name, Table};
 
-use super::{QueryError, Session};
+use super::{Ddl, QueryError, Session};
 
 impl Session {
     pub(super) fn alter_column(
@@ -84,9 +84,8 @@ impl Session {
         schema.generation = generation;
         Table::validate_columns(&schema)?;
         let definition = schema.encode().map_err(|_| QueryError::InvalidRow)?;
-        Catalog::new(&self.instance)
+        Ddl::new(&self.instance)
             .revise_table(name, &table, &definition, dropped_column)
-            .map_err(QueryError::catalog)
     }
 }
 

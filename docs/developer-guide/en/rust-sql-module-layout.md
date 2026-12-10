@@ -39,11 +39,15 @@ Each crate manifest declares its direct dependencies. The [workspace manifest](.
 - `server/src/session.rs` owns statement dispatch, session variables, and the
   transaction handle. The session supplies catalog and storage access to
   `sql-engine` and pulls typed batches from `CompiledQuery::execute`.
-- `native-catalog` owns database, table, and index definitions and publishes
-  catalog changes together with tablet lifecycle changes.
+- `server/src/session/ddl.rs` owns DDL execution and its transaction boundary,
+  including the lifecycle lock and online index backfill. It stages SQL
+  metadata changes and storage effects in the same transaction.
+- `native-catalog` owns database, table, and index definitions, relation
+  identity and revision checks, and staging catalog records.
 - `storage-engine` opens the storage directory, recovers WAL, and coordinates
-  transactions, tablets, checkpoint publication, and storage maintenance.
-  The transaction checkpoint carries the live tablet IDs, including empty tablets.
+  tablet creation, retirement, and write fences. It installs storage effects
+  before publishing commits and reclaims retired tablets after the selected
+  checkpoint and snapshot floor cover the retirement.
 - `server/src/storage_maintenance.rs` schedules maintenance and stops its thread
   on shutdown. Storage policy and progress belong to `storage-engine`.
 

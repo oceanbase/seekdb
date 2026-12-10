@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::MutexGuard;
+use std::{num::NonZeroU64, sync::MutexGuard};
 
 use tablet_storage::TabletStore;
 use transaction::{
@@ -58,6 +58,32 @@ impl StorageEngine {
             .stage_tablet_creation(tx, &tablets)
             .map_err(Error::Transaction)?;
         Ok(tablets)
+    }
+
+    /// Reserve the tablets against writes and retire them at the commit version.
+    pub fn stage_retire_tablets(
+        &self,
+        tx: &Transaction,
+        tablets: &[TabletId],
+    ) -> Result<(), Error> {
+        if tablets.is_empty() {
+            return Ok(());
+        }
+        self.engine
+            .stage_tablet_removal(tx, tablets)
+            .map_err(Error::Transaction)
+    }
+
+    /// Reserve a tablet against writers and fence older write revisions at commit.
+    pub fn stage_tablet_write_revision(
+        &self,
+        tx: &Transaction,
+        tablet: TabletId,
+        revision: NonZeroU64,
+    ) -> Result<(), Error> {
+        self.engine
+            .stage_write_schema(tx, &[tablet], revision)
+            .map_err(Error::Transaction)
     }
 
     /// Commit a transaction and install its durable storage effects before visibility.

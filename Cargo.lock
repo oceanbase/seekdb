@@ -917,9 +917,7 @@ version = "0.1.0"
 dependencies = [
  "storage-engine",
  "tablet-storage",
- "tempfile",
  "transaction",
- "wal",
 ]
 
 [[package]]
@@ -1566,6 +1564,7 @@ dependencies = [
  "tokio",
  "transaction",
  "variables",
+ "wal",
 ]
 
 [[package]]

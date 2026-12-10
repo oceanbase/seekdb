@@ -188,12 +188,12 @@ impl Table {
         unique: bool,
         primary: &[u8],
         row: &[u8],
-    ) -> Result<Option<Vec<u8>>, native_catalog::Error> {
+    ) -> Result<Option<Vec<u8>>, QueryError> {
         let row = self
             .decode(row)
-            .map_err(|_| native_catalog::Error::InvalidCatalog)?;
+            .map_err(|_| QueryError::catalog(native_catalog::Error::InvalidCatalog))?;
         self.index_key(column, unique, primary, row.values())
-            .map_err(|_| native_catalog::Error::InvalidCatalog)
+            .map_err(|_| QueryError::catalog(native_catalog::Error::InvalidCatalog))
     }
 
     fn index_key(
