@@ -16,9 +16,10 @@ mod config;
 mod dictionary;
 mod ik;
 mod segment;
+mod utf8mb4;
 
-
-pub use config::{AnalyzerConfig, ConfigError, Parser};
+pub use config::{AnalyzerConfig, ConfigError, Parser, ParserPropertyValue};
+pub use utf8mb4::NativeTextError;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -66,6 +67,11 @@ pub enum AnalysisError<E> {
 /// Supplies database character and collation semantics for one document.
 pub trait TextSemantics {
     type Error;
+
+    /// Reserve temporary segmentation memory and check for interruption.
+    fn reserve_workspace(&mut self, _bytes: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
 
     /// Decode at most `limit` complete units, starting at a character boundary.
     /// Offsets are relative to the given slice.
@@ -217,7 +223,11 @@ impl AnalyzerConfig {
             .map_err(|_| AnalysisError::Allocation)?;
         if let AnalyzerKind::Ik { smart } = self.kind {
             let input = std::str::from_utf8(input).map_err(|_| AnalysisError::InvalidEncoding)?;
-            ik::segment(input, smart, |span| terms.add(span))?;
+            ik::segment(input, smart, |step| match step {
+                ik::Step::Workspace(bytes) => terms.text.reserve_workspace(bytes)
+                    .map_err(AnalysisError::TextSemantics),
+                ik::Step::Token(span) => terms.add(span),
+            })?;
         } else {
             let mut segmenter = segment::Segmenter::new(self.kind);
             let mut offset = 0;

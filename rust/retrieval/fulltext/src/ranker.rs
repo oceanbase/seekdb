@@ -546,6 +546,16 @@ pub struct Ranker {
 }
 
 impl Ranker {
+    /// Heap bytes reserved by an ordered query with scoring and point lookup disabled.
+    pub fn unscored_ordered_bytes(terms: usize) -> Option<usize> {
+        let per_term = size_of::<Cursor>()
+            + size_of::<Reverse<(DocId, usize)>>()
+            + size_of::<usize>()
+            + size_of::<f64>()
+            + POSTING_ROWS * size_of::<Posting>();
+        terms.checked_mul(per_term)?.checked_add(FILTER_ROWS * size_of::<Hit>())
+    }
+
     pub fn new(query: Query) -> Result<Self, Error> {
         let terms = query.boosts.len();
         let is_boolean = matches!(query.rule, MatchRule::Boolean(_));

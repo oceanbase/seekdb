@@ -137,6 +137,8 @@ impl Session {
                     instance: &instance,
                     tx: &txn,
                     statement: &statement,
+                    next_heap_row: &mut self.next_heap_row,
+                    control,
                 };
                 operation(&mut access, &mut writer, control)
             })();

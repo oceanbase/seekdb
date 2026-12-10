@@ -1,0 +1,205 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::collections::BTreeMap;
+
+use engine_runtime::{Index, IndexKind};
+use executor::ExecContext;
+use fulltext::ranker::{DocId, Posting};
+use fulltext_analysis::{AnalysisError, AnalyzerConfig, NativeTextError, Parser, TermBatch};
+use row_data::Value;
+use sql_types::{SqlCollation, SqlType, TextCollation, collation::utf8mb4_equality_key};
+use transaction::Mutation;
+
+use super::{RowKey, Table, Writer};
+use crate::session::QueryError;
+
+type PostingValue = [u8; 16];
+
+pub(super) fn settings(
+    table: &Table,
+    index: &Index,
+) -> Result<(usize, AnalyzerConfig, TextCollation), QueryError> {
+    let IndexKind::Fulltext { parser, properties } = &index.kind else {
+        return Err(QueryError::InvalidRow);
+    };
+    let slot = table.columns.iter().position(|column| column.id == index.column)
+        .ok_or(QueryError::InvalidRow)?;
+    let Some(SqlType::Varchar(column)) = table.layout.column(slot).map(|column| column.ty) else {
+        return Err(QueryError::InvalidRow);
+    };
+    let SqlCollation::Supported(collation) = column.text.collation else {
+        return Err(QueryError::Unsupported);
+    };
+    let parser = if parser.is_empty() { Parser::Space } else {
+        Parser::parse(parser).map_err(|_| QueryError::InvalidRow)?
+    };
+    let config = AnalyzerConfig::parse(parser, properties).map_err(|_| QueryError::InvalidRow)?;
+    Ok((slot, config, collation))
+}
+
+pub(super) fn analyze(
+    config: AnalyzerConfig,
+    bytes: &[u8],
+    collation: TextCollation,
+    control: ExecContext<'_>,
+    mut reserve: impl FnMut(usize) -> Result<(), executor::MemoryLimit>,
+) -> Result<TermBatch, QueryError> {
+    config.analyze_utf8mb4_with_limits(
+        bytes, collation, || control.check().map_err(QueryError::from),
+        |bytes| reserve(bytes).map_err(QueryError::from),
+    )
+        .map_err(|error| match error {
+            AnalysisError::TextSemantics(NativeTextError::Interrupted(error)) => error,
+            AnalysisError::Allocation | AnalysisError::TextSemantics(NativeTextError::Allocation) => {
+                QueryError::RowTooLarge
+            }
+            AnalysisError::InvalidEncoding | AnalysisError::TextSemantics(NativeTextError::InvalidToken) => {
+                QueryError::InvalidRow
+            }
+        })
+}
+
+/// Escape the terminator, then append the ordered primary key at the caller.
+/// Equality weights keep distinct spellings of the same word in one prefix.
+pub(super) fn term_prefix(collation: TextCollation, bytes: &[u8]) -> Result<Vec<u8>, QueryError> {
+    let weights = utf8mb4_equality_key(collation, bytes).map_err(|_| QueryError::RowTooLarge)?;
+    let mut key = Vec::new();
+    key.try_reserve(weights.len().saturating_mul(2).saturating_add(18))
+        .map_err(|_| QueryError::RowTooLarge)?;
+    for byte in weights {
+        key.push(byte);
+        if byte == 0 {
+            key.push(u8::MAX);
+        }
+    }
+    key.extend_from_slice(&[0, 0]);
+    Ok(key)
+}
+
+pub(super) fn primary_key(id: DocId) -> RowKey {
+    if id.starts_with(&[0; 8]) {
+        let mut key = [0; 8];
+        key.copy_from_slice(&id[8..]);
+        RowKey::Signed(key)
+    } else {
+        RowKey::Heap(id)
+    }
+}
+
+pub(super) fn decode_posting(key_tail: &[u8], mut value: &[u8]) -> Result<Posting, QueryError> {
+    let mut id = [0; 16];
+    match key_tail.len() {
+        8 => id[8..].copy_from_slice(key_tail),
+        16 if !key_tail.starts_with(&[0; 8]) => id.copy_from_slice(key_tail),
+        _ => return Err(QueryError::InvalidRow),
+    }
+    let frequency = u64::from_le_bytes(super::take(&mut value)?);
+    let length = u64::from_le_bytes(super::take(&mut value)?);
+    if !value.is_empty() || frequency == 0 || frequency > length {
+        return Err(QueryError::InvalidRow);
+    }
+    Ok(Posting { id, frequency, length })
+}
+
+fn postings(
+    config: AnalyzerConfig,
+    collation: TextCollation,
+    control: ExecContext<'_>,
+    primary: &[u8],
+    field: Option<&Value>,
+) -> Result<BTreeMap<Vec<u8>, PostingValue>, QueryError> {
+    let mut postings = BTreeMap::new();
+    let bytes = match field {
+        None | Some(Value::Null) => return Ok(postings),
+        Some(Value::Text(bytes, _)) => bytes,
+        Some(_) => return Err(QueryError::InvalidRow),
+    };
+    let batch = analyze(config, bytes, collation, control, |_| Ok(()))?;
+    let length = u64::try_from(batch.document_length).map_err(|_| QueryError::RowTooLarge)?;
+    for term in batch.terms {
+        control.check()?;
+        let mut key = term_prefix(collation, &term.bytes)?;
+        key.extend_from_slice(primary);
+        let count = u64::try_from(term.frequency).map_err(|_| QueryError::RowTooLarge)?;
+        let mut value: PostingValue = [0; 16];
+        value[..8].copy_from_slice(&count.to_le_bytes());
+        value[8..].copy_from_slice(&length.to_le_bytes());
+        postings.insert(key, value);
+    }
+    Ok(postings)
+}
+
+pub(super) fn maintain(
+    writer: &Writer<'_>,
+    table: &Table,
+    index: &Index,
+    primary: &[u8],
+    before: Option<&[Value]>,
+    after: Option<&[Value]>,
+) -> Result<(), QueryError> {
+    let (slot, config, collation) = settings(table, index)?;
+    let before = before.map(|row| row.get(slot).ok_or(QueryError::InvalidRow)).transpose()?;
+    let after = after.map(|row| row.get(slot).ok_or(QueryError::InvalidRow)).transpose()?;
+    if before == after {
+        return Ok(());
+    }
+    let old = postings(config, collation, writer.control, primary, before)?;
+    let mut new = postings(config, collation, writer.control, primary, after)?;
+    let stage = |mutation: Mutation<'_>| writer.instance
+        .write_index_row(writer.tx, writer.statement, index, mutation)
+        .map_err(QueryError::storage);
+    for (key, old) in old {
+        writer.control.check()?;
+        match new.remove(&key) {
+            Some(value) if value != old => stage(Mutation::update(&key, &value, &old))?,
+            Some(_) => {}
+            None => stage(Mutation::delete_row(&key, Some(&key), &old))?,
+        }
+    }
+    for (key, value) in new {
+        writer.control.check()?;
+        stage(Mutation::put(&key, &value))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sql_types::{CollationCoercibility, TextType};
+
+    #[test]
+    fn posting_storage_keeps_frequency_and_document_length_after_an_edit() {
+        let parser = AnalyzerConfig::parse(Parser::Space, b"{}").unwrap();
+        let collation = TextCollation::Utf8mb4GeneralCi;
+        let text_type = TextType::utf8mb4(collation, CollationCoercibility::Implicit);
+        let primary = super::super::key(-51);
+        let words = |text: &[u8]| {
+            let field = Value::Text(text.into(), text_type);
+            postings(parser, collation, ExecContext::default(), &primary, Some(&field)).unwrap()
+        };
+        let before = words(b"database database engine");
+        let after = words(b"database engine");
+        for (word, frequency) in [(b"database".as_slice(), 2), (b"engine".as_slice(), 1)] {
+            let mut key = term_prefix(collation, word).unwrap();
+            key.extend_from_slice(&primary);
+            let old = decode_posting(&primary, &before[&key]).unwrap();
+            let updated = decode_posting(&primary, &after[&key]).unwrap();
+            assert_eq!((old.frequency, old.length), (frequency, 3));
+            assert_eq!((updated.frequency, updated.length), (1, 2));
+            assert_eq!(primary_key(updated.id).as_ref(), primary);
+        }
+    }
+}

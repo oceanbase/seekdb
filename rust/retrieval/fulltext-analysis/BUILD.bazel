@@ -8,7 +8,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     compile_data = glob(["data/*.txt"]),
     edition = "2024",
-    deps = ["@rust_crates//:serde_json"],
+    deps = ["//rust/shared/sql-types:sql_types", "@rust_crates//:serde_json"],
     version = "0.1.0",
     tags = ["no-remote"],
 )

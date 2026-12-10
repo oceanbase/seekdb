@@ -11,6 +11,8 @@ rust_test(
 native_rust_library(
     crate_name = "scalar",
     deps = [
+        "//rust/libraries/json",
+        "//rust/retrieval/fulltext-analysis:fulltext_analysis",
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-decimal:sql_decimal",
         "//rust/shared/sql-types:sql_types",

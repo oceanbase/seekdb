@@ -202,7 +202,18 @@ impl Hits {
     }
 }
 
-fn candidates(symbols: &[Symbol]) -> Candidates {
+fn candidates<E>(
+    symbols: &[Symbol], mut reserve: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Candidates, E> {
+    // Include tree entries, token chains, and the work vectors for overlap resolution.
+    const CANDIDATE_BYTES: usize = 3 * size_of::<(usize, Reverse<usize>, Token)>()
+        + 6 * size_of::<Token>() + 2 * size_of::<usize>();
+    let mut charged = 0;
+    let mut charge = |count| {
+        reserve((count - charged) * CANDIDATE_BYTES)?;
+        charged = count;
+        Ok(())
+    };
     let dictionaries = dictionary::built_in();
     let mut candidates = BTreeMap::new();
     let mut letters = LetterRuns::default();
@@ -210,6 +221,9 @@ fn candidates(symbols: &[Symbol]) -> Candidates {
     let mut counts = Hits::default();
     let mut words = Hits::default();
     for (i, &symbol) in symbols.iter().enumerate() {
+        if i % 1024 == 0 {
+            charge(candidates.len())?;
+        }
         let last = i + 1 == symbols.len();
         letters.push(i, symbol, last, &mut candidates);
         let chinese_number = symbol.chinese_number();
@@ -257,7 +271,8 @@ fn candidates(symbols: &[Symbol]) -> Candidates {
             );
         }
     }
-    candidates
+    charge(candidates.len())?;
+    Ok(candidates)
 }
 
 fn ranking(tokens: &[Token], offsets: &[usize]) -> (usize, Reverse<usize>, usize, usize, i64, i64) {
@@ -367,21 +382,28 @@ fn resolve(symbols: &[Symbol], mut chains: BTreeMap<usize, Vec<Token>>) -> Vec<T
     output
 }
 
+pub(super) enum Step {
+    Workspace(usize),
+    Token(Range<usize>),
+}
+
 pub(super) fn segment<E>(
     input: &str,
     smart: bool,
-    mut emit: impl FnMut(Range<usize>) -> Result<(), E>,
+    mut emit: impl FnMut(Step) -> Result<(), E>,
 ) -> Result<(), E> {
-    let symbols: Vec<_> = input
-        .char_indices()
-        .map(|(i, c)| Symbol::new(c, i))
-        .collect();
-    let offsets: Vec<_> = symbols
-        .iter()
-        .map(|symbol| symbol.start)
-        .chain(std::iter::once(input.len()))
-        .collect();
-    let chains = chains(candidates(&symbols), &offsets, smart);
+    let characters = input.chars().count();
+    // Include symbols, offsets, and the output vector's fallback single-character tokens.
+    let per_character = size_of::<Symbol>() + size_of::<usize>() + 2 * size_of::<Token>();
+    emit(Step::Workspace(characters.saturating_mul(per_character)
+        .saturating_add(size_of::<usize>())))?;
+    let mut symbols = Vec::with_capacity(characters);
+    symbols.extend(input.char_indices().map(|(i, c)| Symbol::new(c, i)));
+    let mut offsets = Vec::with_capacity(characters + 1);
+    offsets.extend(symbols.iter().map(|symbol| symbol.start));
+    offsets.push(input.len());
+    let candidates = candidates(&symbols, |bytes| emit(Step::Workspace(bytes)))?;
+    let chains = chains(candidates, &offsets, smart);
     let mut words = resolve(&symbols, chains).into_iter().peekable();
     while let Some(mut token) = words.next() {
         if smart {
@@ -400,7 +422,7 @@ pub(super) fn segment<E>(
                 token.end = words.next().unwrap().end;
             }
         }
-        emit(offsets[token.start]..offsets[token.end])?;
+        emit(Step::Token(offsets[token.start]..offsets[token.end]))?;
     }
     Ok(())
 }
@@ -411,8 +433,10 @@ mod tests {
 
     fn analyze(input: &str, smart: bool) -> Vec<&str> {
         let mut spans = Vec::new();
-        segment(input, smart, |span| {
-            spans.push(span);
+        segment(input, smart, |step| {
+            if let Step::Token(span) = step {
+                spans.push(span);
+            }
             Ok::<_, ()>(())
         })
         .unwrap();

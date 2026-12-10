@@ -14,7 +14,7 @@
 
 //! Lower a logical query block against the statement's authorized storage handles.
 
-use bound_statement::{AnnOrder, BoundTable, FulltextMatch, RelationId};
+use bound_statement::{AnnOrder, BoundTable, RelationId};
 use catalog_metadata::{AnnIndex, FulltextIndex, name_matches};
 use logical_plan::{LogicalPlan, Unsupported};
 use physical_plan::{
@@ -138,16 +138,16 @@ pub fn generate<'sql, C: PlanCatalog>(
             )?;
             let lookup_column;
             let ids = match &access {
-                AccessStrategy::Ann { output, .. } | AccessStrategy::Fulltext { output, .. } => {
+                AccessStrategy::Ann { output, .. } => {
                     lookup_column = [*output];
                     &lookup_column[..]
                 }
                 _ => &input.slots[..],
             };
-            let lowering = Lowering::new(ids);
+            let mut lowering = Lowering::new(ids);
             let root = PhysicalNode::Scan {
                 table: input.handle,
-                access: lower::scan_access(access, count),
+                access: lower::scan_access(access, count, &mut lowering)?,
             };
             Ok((
                 lower::project_query(spec, lowering, root, count)?,
@@ -289,13 +289,9 @@ fn scan<C: PlanCatalog>(
         if !input.fulltext {
             return Err(Unsupported.into());
         }
-        let matched = FulltextMatch {
-            column,
-            search: search.into(),
-        };
         let access = access::fulltext_search(
-            matched,
-            &spec.projection,
+            column,
+            search,
             relation,
             catalog.fulltext(&input.handle)?,
         )?;

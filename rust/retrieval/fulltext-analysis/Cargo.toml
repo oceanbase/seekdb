@@ -6,3 +6,4 @@ publish = false
 
 [dependencies]
 serde_json = { version = "=1.0.151" }
+sql-types = { workspace = true }

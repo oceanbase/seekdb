@@ -46,17 +46,20 @@ pub(super) struct ProjectionSpec<'sql> {
     pub distinct: bool,
 }
 
-pub(super) fn scan_access<I>(access: AccessStrategy<I>, count: u64) -> ScanAccess<I> {
-    match access {
+pub(super) fn scan_access<I>(
+    access: AccessStrategy<I>,
+    count: u64,
+    lowering: &mut Lowering<'_>,
+) -> Result<ScanAccess<I>, LoweringError> {
+    Ok(match access {
         AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(access)),
         AccessStrategy::Index { storage, value } => ScanAccess::Secondary { index: storage, key: value },
         AccessStrategy::ParallelScan => ScanAccess::Table(PrimaryScan::Partitioned(Box::new([i64::MIN..=-1, 0..=i64::MAX]))),
-        AccessStrategy::Fulltext { index, matched, output } => ScanAccess::Fulltext(FulltextSearch {
+        AccessStrategy::Fulltext { index, search } => ScanAccess::Fulltext(FulltextSearch {
             index_id: index.id,
             index_version: index.version,
-            output_column: output,
             index_name: index.name,
-            search: matched.search,
+            search: lowering.expression(&search)?,
         }),
         AccessStrategy::Ann { index, order, output } => ScanAccess::Ann(AnnSearch {
             index_id: index.id,
@@ -67,7 +70,7 @@ pub(super) fn scan_access<I>(access: AccessStrategy<I>, count: u64) -> ScanAcces
             ef_search: order.ef_search,
             count,
         }),
-    }
+    })
 }
 
 pub(super) fn generate_scalar_subquery<'sql, T, I>(

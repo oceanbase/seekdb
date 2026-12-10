@@ -26,7 +26,10 @@ use sql_types::collation;
 
 mod enumset;
 mod control;
+mod tokenize;
 pub use control::{ExecControl, ExecutionInterruption};
+pub use tokenize::TokenizeError;
+pub use fulltext_analysis::ConfigError as TokenizeConfigError;
 pub use row_data::{
     CalendarDate, CalendarDateTime, ColumnDesc, DateRepresentation, EnumSetInner, FractionalSecondsMode,
     NullOrder, OverflowPolicy, OwnedRow, Row, RowLayout, Temporal, TimestampTimeZone,
@@ -184,6 +187,7 @@ pub enum Error {
     InvalidRow,
     TypeMismatch,
     InvalidTemporal,
+    Tokenize(TokenizeError),
     Assignment(AssignmentDiagnostic),
     SpillMemory,
     SpillLimit,
@@ -884,6 +888,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision, dates: DateRepresentation },
     FromUnixTime { seconds: T, precision: FractionalSecondsPrecision },
     UnixTimestamp { local: Option<T>, decimal: Option<DecimalType> },
+    Tokenize { input: T, parser: Option<T>, options: Option<T> },
     Binary(BinaryOp, T, T),
     /// A reached procedural WHEN evaluates its expression even for a NULL selector.
     CaseWhenEqual {
@@ -1040,6 +1045,11 @@ impl<T> PhysicalExprKind<T> {
                 local: local.map(&mut map).transpose()?,
                 decimal,
             },
+            Self::Tokenize { input, parser, options } => PhysicalExprKind::Tokenize {
+                input: map(input)?,
+                parser: parser.map(&mut map).transpose()?,
+                options: options.map(&mut map).transpose()?,
+            },
             Self::Binary(op, left, right) => PhysicalExprKind::Binary(op, map(left)?, map(right)?),
             Self::CaseWhenEqual { selector, candidate, operator } => PhysicalExprKind::CaseWhenEqual {
                 selector: map(selector)?,
@@ -1179,6 +1189,11 @@ impl<T> PhysicalExprKind<T> {
 
     fn visit_children(&self, mut visit: impl FnMut(&T)) {
         match self {
+            Self::Tokenize { input, parser, options } => {
+                visit(input);
+                parser.iter().for_each(&mut visit);
+                options.iter().for_each(&mut visit);
+            }
             Self::UnixTimestamp { local, .. } => {
                 if let Some(value) = local {
                     visit(value);
@@ -1490,6 +1505,17 @@ impl PhysicalExpr {
         match kind {
             PhysicalExprKind::Input(_) | PhysicalExprKind::Parameter { .. } | PhysicalExprKind::Constant(_) =>
                 Ok(self.operand(input, parameters, context, memo)?.into_owned()),
+            PhysicalExprKind::Tokenize { input, parser, options } => {
+                let input = operand(input)?;
+                let parser = parser.as_ref().map(operand).transpose()?;
+                let options = options.as_ref().map(operand).transpose()?;
+                tokenize::evaluate(
+                    input.as_ref(),
+                    parser.as_ref().map(EvalValue::as_ref),
+                    options.as_ref().map(EvalValue::as_ref),
+                    context.control,
+                )
+            }
             PhysicalExprKind::FromUnixTime { seconds, precision } => {
                 const MICROS_PER_SECOND: i64 = 1_000_000;
                 let seconds = operand(seconds)?;

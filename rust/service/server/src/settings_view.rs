@@ -17,7 +17,7 @@ use std::sync::LazyLock;
 
 use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
 use variables::{instance::Snapshot, Key};
-use executor::{CandidateLookup, Cursor, FulltextSource, PartitionReader, AnnReader, FulltextReader, IndexReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader};
+use executor::{CandidateLookup, Cursor, ExecContext, FulltextSource, PartitionReader, AnnReader, FulltextReader, IndexReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader};
 use physical_plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use sql_engine::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
@@ -276,11 +276,14 @@ impl AnnReader for View {
  }
 
 impl FulltextReader for View {
-    fn fulltext(
-        &self,
-        _: &(),
+    fn fulltext<'a>(
+        &'a self,
+        _: &'a (),
         _: &FulltextSearch,
-    ) -> Result<impl FulltextSource<Error = QueryError>, QueryError> {
+        _: &[u8],
+        _: ExecContext<'a>,
+        _: &mut impl FnMut(usize) -> Result<(), executor::MemoryLimit>,
+    ) -> Result<impl FulltextSource<Error = QueryError> + 'a, QueryError> {
         Err::<NoIndex, _>(QueryError::Unsupported)
     }
  }

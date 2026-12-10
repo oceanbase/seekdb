@@ -298,7 +298,7 @@ fn instantiate<R: StatementReader>(
                 });
             }
             PhysicalNode::Scan { table, access } => {
-                return scan(table, access, &pipeline, reader, control, run);
+                return scan(table, access, &pipeline, reader, control, memory, run);
             }
             PhysicalNode::IndexNestedLoopJoin(join) => {
                 return join_rows(join, &pipeline, reader, control, memory, run);
@@ -364,15 +364,32 @@ fn scan<R: StatementReader>(
     pipeline: &RowPipeline<'_>,
     reader: &R,
     control: ExecContext<'_>,
+    memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
     control.check()?;
     let storage;
     match access {
         ScanAccess::Fulltext(search) => {
-            let source = reader.fulltext(table, search)?;
-            let mut scan = FulltextScan::new(source, control)?;
-            retrieval_rows(&mut scan, pipeline, run)
+            let query = search.search.evaluate_without_row(pipeline.parameters, pipeline.eval)?;
+            let bytes = match &query {
+                Value::Text(bytes, _) | Value::Binary(bytes) => bytes.as_ref(),
+                Value::Null => &[],
+                _ => return Err(scalar::Error::TypeMismatch.into()),
+            };
+            let mut query_memory = memory.reserve();
+            let source = reader.fulltext(table, search, bytes, control, &mut |bytes| {
+                query_memory.grow(bytes)
+            })?;
+            let mut scan = FulltextScan::new(source, control, &mut query_memory)?;
+            run(&mut Scan(|| {
+                while let Some(row) = scan.next()? {
+                    if let Some(values) = pipeline.evaluate(RowValues::Owned(row))? {
+                        return Ok(Some(values));
+                    }
+                }
+                Ok(None)
+            }))
         }
         ScanAccess::Ann(search) => {
             let (candidates, source) = reader.ann(table, search)?;

@@ -404,6 +404,11 @@ impl<'sql> OperandInput<'sql> {
             return Some(Self::JsonDocument(JsonDocumentFunction::Value(target), "json_value", operands, charset));
         }
         if let Some((function, name, arguments)) = node.scalar_function() {
+            if matches!(function, ScalarFunction::JsonDocument(JsonDocumentFunction::Tokenize))
+                && !(1..=3).contains(&arguments.len())
+            {
+                return Some(Self::JsonDocument(JsonDocumentFunction::Tokenize, name, Box::new([]), &[]));
+            }
             let operands = arguments.iter()
                 .map(|arg| match function {
                     ScalarFunction::Round => Self::read_array_operand(arg, context, depth + 1),
@@ -1040,6 +1045,11 @@ impl<'sql> OperandInput<'sql> {
                         }
                     }
                     Self::JsonDocument(function, name, ..) => {
+                        if *function == JsonDocumentFunction::Tokenize {
+                            for value in &mut values {
+                                crate::type_rules::bind_string_parameter(value, context.connection_collation);
+                            }
+                        }
                         let operands = values.into_boxed_slice();
                         let result = match function {
                             JsonDocumentFunction::Query(_) | JsonDocumentFunction::Value(_) =>
@@ -1708,9 +1718,10 @@ pub(crate) fn json_document(
         | JsonDocumentFunction::Keys | JsonDocumentFunction::Array | JsonDocumentFunction::Object
         | JsonDocumentFunction::ArrayAppend | JsonDocumentFunction::ArrayInsert
         | JsonDocumentFunction::Merge | JsonDocumentFunction::MergePatch
-        | JsonDocumentFunction::MergePreserve | JsonDocumentFunction::Search => Some(ColumnType {
+        | JsonDocumentFunction::MergePreserve | JsonDocumentFunction::Search
+        | JsonDocumentFunction::Tokenize => Some(ColumnType {
             scalar: ScalarType::Json,
-            nullable: true, precision: -1, scale: -1, length: MAX_LONG_TEXT_LENGTH,
+            nullable: function != JsonDocumentFunction::Tokenize, precision: -1, scale: -1, length: MAX_LONG_TEXT_LENGTH,
             length_in_characters: false, collation: UTF8MB4_BIN_COLLATION,
         }),
         JsonDocumentFunction::Query(_) | JsonDocumentFunction::Value(_) => return None,

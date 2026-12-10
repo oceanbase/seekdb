@@ -10,6 +10,7 @@ rewrite = { workspace = true }
 binding = { workspace = true }
 catalog-metadata = { workspace = true }
 executor = { workspace = true }
+fulltext-analysis = { workspace = true }
 bound-statement = { workspace = true }
 codegen = { workspace = true }
 parser = { workspace = true }

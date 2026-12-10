@@ -12,10 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource, TableMutationSyntax, TableNameSyntax};
+use parser::{
+    DatabaseDefinitionSyntax, IndexKind, IndexMethod, IndexParserPropertyKind, Node, NodeKind,
+    TableIndexSource, TableIndexSyntax, TableMutationSyntax, TableNameSyntax,
+};
 
 pub use binding::ddl::CreateIndex;
-use catalog_metadata::column_history::ColumnDefinition;
+use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
+use fulltext_analysis::{AnalyzerConfig, Parser, ParserPropertyValue};
 
 use crate::{StatementError, TableReference};
 
@@ -107,6 +111,12 @@ pub struct CreateTableElements {
 pub struct InlineIndex {
     pub name: Vec<u8>,
     pub slot: usize,
+    pub kind: InlineIndexKind,
+}
+
+pub enum InlineIndexKind {
+    Ordinary,
+    Fulltext { parser: Vec<u8>, properties: Vec<u8> },
 }
 
 impl CreateTable<'_> {
@@ -116,45 +126,112 @@ impl CreateTable<'_> {
     }
 
     pub fn bind_elements_for_storage<E>(&self, allow_lobs: bool) -> Result<CreateTableElements, StatementError<E>> {
-        let (indexes, columns): (Vec<_>, Vec<_>) = self.elements.iter()
-            .partition(|element| matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
-        let columns = binding::ddl::bind_columns_with_lobs(columns, allow_lobs).map_err(|error| match error {
+        let columns = self.bind_storage_columns(allow_lobs)?;
+        let indexes = bind_inline_indexes(self.declared_indexes(), &columns)?;
+        Ok(CreateTableElements { columns, indexes })
+    }
+
+    /// Rebuild the row layout from a stored CREATE TABLE statement.
+    /// The catalog supplies the current set of indexes independently.
+    pub fn bind_storage_columns<E>(&self, allow_lobs: bool) -> Result<Vec<ColumnDefinition>, StatementError<E>> {
+        let columns = self.elements.iter()
+            .filter(|element| !matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
+        let allow_hidden_key = self.declared_indexes().any(|index| index.kind == IndexKind::Fulltext);
+        binding::ddl::bind_table_columns(columns, allow_lobs, allow_hidden_key).map_err(|error| match error {
             binding::ddl::ColumnError::Unsupported => StatementError::Unsupported,
             binding::ddl::ColumnError::UnknownColumn => StatementError::UnknownColumn,
-        })?;
-        let indexes = bind_inline_indexes(&indexes, &columns)?;
-        Ok(CreateTableElements { columns, indexes })
+        })
+    }
+
+    fn declared_indexes(&self) -> impl Iterator<Item = TableIndexSyntax<'_>> {
+        self.elements.iter().filter_map(|element| match element.table_index_source() {
+            Some(TableIndexSource::Explicit(index)) => Some(index),
+            _ => None,
+        })
     }
 }
 
-fn bind_inline_indexes<E>(elements: &[&Node], columns: &[ColumnDefinition]) -> Result<Vec<InlineIndex>, StatementError<E>> {
+fn bind_inline_indexes<'sql, E>(
+    declarations: impl Iterator<Item = TableIndexSyntax<'sql>>,
+    columns: &[ColumnDefinition],
+) -> Result<Vec<InlineIndex>, StatementError<E>> {
     use catalog_metadata::name_matches;
 
     let mut indexes = Vec::<InlineIndex>::new();
-    for element in elements {
-        let Some(TableIndexSource::Explicit(index)) = element.table_index_source() else {
-            return Err(StatementError::Unsupported);
-        };
-        let name = index.name.filter(|name| !name.is_empty() && name.len() <= 64 && !name.contains(&0))
-            .ok_or(StatementError::Unsupported)?;
+    for index in declarations {
         let mut keys = index.columns();
         let key = keys.next().ok_or(StatementError::Unsupported)?;
-        if index.kind != IndexKind::Normal || index.method != IndexMethod::Default
-            || index.partition.is_some() || !index.options.is_empty() || keys.len() != 0
+        if index.method != IndexMethod::Default || index.partition.is_some() || keys.len() != 0
             || key.prefix.is_some() || key.explicit_direction
         {
             return Err(StatementError::Unsupported);
         }
+        let column = key.plain_name.ok_or(StatementError::Unsupported)?;
+        let name = index.name.or((index.kind == IndexKind::Fulltext).then_some(column))
+            .filter(|name| !name.is_empty() && name.len() <= 64 && !name.contains(&0))
+            .ok_or(StatementError::Unsupported)?;
         if indexes.iter().any(|other| name_matches(false, &other.name, name)) {
             return Err(StatementError::DuplicateIndex);
         }
-        let column = key.plain_name.ok_or(StatementError::Unsupported)?;
-        let slot = columns.iter().position(|item| name_matches(false, &item.name, column))
+        let slot = columns.iter().position(|item| item.visible && name_matches(false, &item.name, column))
             .ok_or(StatementError::UnknownColumn)?;
-        if columns[slot].key_position != 0 || !columns[slot].data_type.supports_native_index_key() {
-            return Err(StatementError::Unsupported);
-        }
-        indexes.push(InlineIndex { name: name.to_vec(), slot });
+        let definition = &columns[slot];
+        let kind = match index.kind {
+            IndexKind::Normal
+                if index.options.is_empty()
+                    && columns[0].visible
+                    && definition.key_position == 0
+                    && definition.data_type.supports_native_index_key() =>
+            {
+                InlineIndexKind::Ordinary
+            }
+            IndexKind::Fulltext if definition.data_type == ColumnKind::Utf8mb4 => {
+                bind_fulltext_options(index.options)?
+            }
+            _ => return Err(StatementError::Unsupported),
+        };
+        indexes.push(InlineIndex { name: name.to_vec(), slot, kind });
     }
     Ok(indexes)
+}
+
+fn bind_fulltext_options<E>(options: &[Node]) -> Result<InlineIndexKind, StatementError<E>> {
+    let mut parser = None;
+    let mut properties = None;
+    let mut local = false;
+    for option in options {
+        match option.kind() {
+            NodeKind::ParserName if parser.is_none() => {
+                parser = Some(Parser::parse(option.index_parser_name())
+                    .map_err(|_| StatementError::InvalidArgument)?);
+            }
+            NodeKind::ParserProperties if properties.is_none() => properties = Some(option),
+            NodeKind::IndexScope if !local && !option.index_option_global() => local = true,
+            _ => return Err(StatementError::Unsupported),
+        }
+    }
+    let parser = parser.unwrap_or(Parser::Space);
+    let mut values = Vec::new();
+    for property in properties.into_iter().flat_map(Node::index_parser_properties) {
+        use IndexParserPropertyKind::*;
+        let name = match property.kind {
+            MinTokenSize => "min_token_size",
+            MaxTokenSize => "max_token_size",
+            NgramTokenSize => "ngram_token_size",
+            MinNgramSize => "min_ngram_size",
+            MaxNgramSize => "max_ngram_size",
+            IkMode => {
+                let text = std::str::from_utf8(property.text).map_err(|_| StatementError::InvalidArgument)?;
+                values.push(("ik_mode", ParserPropertyValue::Text(text)));
+                continue;
+            }
+            StopwordTable | DictTable | QuantifierTable => return Err(StatementError::Unsupported),
+        };
+        values.push((name, ParserPropertyValue::Integer(property.number)));
+    }
+    let properties = AnalyzerConfig::ddl_properties(parser, values).map_err(|_| StatementError::InvalidArgument)?;
+    Ok(InlineIndexKind::Fulltext {
+        parser: parser.name().as_bytes().to_vec(),
+        properties: properties.into_bytes(),
+    })
 }

@@ -39,6 +39,7 @@ impl ColumnType {
     /// Translate a declaration when its value type is representable by `SqlType`.
     pub fn sql_type(self, coercibility: CollationCoercibility) -> Option<SqlType> {
         Some(match self.scalar {
+            ScalarType::Json => SqlType::Json,
             ScalarType::Integer(ty) => SqlType::Integer(ty),
             ScalarType::Decimal => SqlType::Decimal(DecimalType::new(
                 u8::try_from(self.precision).ok()?,

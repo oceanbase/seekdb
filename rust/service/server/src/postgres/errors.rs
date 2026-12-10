@@ -13,7 +13,7 @@
 // limitations under the License.
 use engine_runtime::Error as Storage;
 use pgwire::error::{ErrorInfo, PgWireError};
-use scalar::{Error as Eval, ExecutionInterruption};
+use scalar::{Error as Eval, ExecutionInterruption, TokenizeConfigError, TokenizeError};
 use transaction::Error as Tx;
 
 use crate::session::QueryError;
@@ -71,6 +71,7 @@ pub(super) fn query_error(query: QueryError) -> PgWireError {
             ("57014", "statement timeout")
         }
         QueryError::Evaluation(Eval::Interrupted(_)) => ("57014", "query canceled"),
+        QueryError::Evaluation(Eval::Tokenize(failure)) => return tokenize_error(failure),
         QueryError::Evaluation(Eval::DivisionByZero) => ("22012", "division by zero"),
         QueryError::Evaluation(
             Eval::Overflow { .. }
@@ -87,6 +88,42 @@ pub(super) fn query_error(query: QueryError) -> PgWireError {
         }
         QueryError::Tablet(failure) => return worker_error(format_args!("{failure:?}")),
         failure => return worker_error(format_args!("{failure:?}")),
+    };
+    error(code, message)
+}
+
+fn tokenize_error(failure: TokenizeError) -> PgWireError {
+    let (code, message) = match failure {
+        TokenizeError::ArgumentCount => ("22023", "TOKENIZE expects one to three arguments"),
+        TokenizeError::InvalidArgument => ("22023", "invalid TOKENIZE argument"),
+        TokenizeError::UnknownParser => ("42704", "unknown full-text parser"),
+        TokenizeError::InvalidEncoding => ("22021", "invalid UTF-8 input to TOKENIZE"),
+        TokenizeError::UnsupportedCharset => ("0A000", "unsupported TOKENIZE input character set"),
+        TokenizeError::InvalidJson => ("22032", "invalid TOKENIZE JSON options"),
+        TokenizeError::JsonDepth => ("54001", "TOKENIZE JSON options are nested too deeply"),
+        TokenizeError::OptionsArray => ("22023", "TOKENIZE options must be an array of objects"),
+        TokenizeError::UnknownOption => ("22023", "unknown TOKENIZE option"),
+        TokenizeError::OutputMode => ("22023", "TOKENIZE output must be default or all"),
+        TokenizeError::Case => ("0A000", "TOKENIZE does not support the case option"),
+        TokenizeError::Stopwords => ("0A000", "TOKENIZE does not support the stopwords option"),
+        TokenizeError::ParserArguments => (
+            "22023",
+            "TOKENIZE additional_args must be an array of single-property objects",
+        ),
+        TokenizeError::UnsupportedParserOptions(parser) => {
+            return error("0A000", format!("unsupported {} parser options", parser.name()));
+        }
+        TokenizeError::ParserConfig(config) => ("22023", match config {
+            TokenizeConfigError::MinTokenSize => "min_token_size must be between 1 and 16",
+            TokenizeConfigError::MaxTokenSize => "max_token_size must be between 10 and 84",
+            TokenizeConfigError::TokenSizeRange => "max_token_size must be at least min_token_size",
+            TokenizeConfigError::MinNgramSize => "min_ngram_size must be between 1 and 16",
+            TokenizeConfigError::MaxNgramSize => "max_ngram_size must be between 1 and 16",
+            TokenizeConfigError::NgramSizeRange => "max_ngram_size must be at least min_ngram_size",
+            _ => "invalid TOKENIZE parser properties",
+        }),
+        TokenizeError::Allocation => ("53200", "TOKENIZE allocation failed"),
+        TokenizeError::JsonConstruction => ("XX000", "could not build TOKENIZE result"),
     };
     error(code, message)
 }

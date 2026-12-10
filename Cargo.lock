@@ -444,6 +444,7 @@ name = "fulltext-analysis"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "sql-types",
 ]
 
 [[package]]
@@ -1473,6 +1474,8 @@ dependencies = [
 name = "scalar"
 version = "0.1.0"
 dependencies = [
+ "fulltext-analysis",
+ "json",
  "row-data",
  "sql-decimal",
  "sql-types",
@@ -1550,7 +1553,9 @@ dependencies = [
  "engine-runtime",
  "executor",
  "fulltext",
+ "fulltext-analysis",
  "futures-util",
+ "json",
  "libc",
  "parser",
  "pgwire",
@@ -1669,6 +1674,7 @@ dependencies = [
  "codegen",
  "executor",
  "fulltext",
+ "fulltext-analysis",
  "optimizer",
  "parser",
  "physical-plan",

@@ -15,7 +15,7 @@
 use tablet_storage::TabletRead;
 use transaction::{Mutation, Snapshot, Statement, TabletId, Transaction, WriteTarget};
 
-use crate::{Error, Index, Instance};
+use crate::{Error, Index, IndexKind, Instance};
 
 pub struct PinnedRows {
     pub table: TabletRead,
@@ -45,6 +45,7 @@ pub struct IndexKeys<'a> {
 }
 
 impl Instance {
+    /// Pin the base and ordinary secondary indexes for row access.
     pub fn pin_table(
         &self,
         snapshot: &Snapshot,
@@ -57,6 +58,7 @@ impl Instance {
             .map_err(Error::Tablet)?;
         let indexes = indexes
             .iter()
+            .filter(|index| matches!(&index.kind, IndexKind::Secondary { .. }))
             .map(|index| {
                 self.tablets
                     .pin_read(index.tablet, snapshot)
@@ -94,6 +96,9 @@ impl Instance {
 
         for keys in indexes {
             let keys = keys?;
+            let IndexKind::Secondary { unique } = &keys.index.kind else {
+                return Err(Error::InvalidCatalog.into());
+            };
             if keys.before == keys.after {
                 continue;
             }
@@ -107,7 +112,7 @@ impl Instance {
                 )?;
             }
             if let Some(key) = &keys.after {
-                let mutation = if keys.index.unique {
+                let mutation = if *unique {
                     Mutation::insert(key, primary)
                 } else {
                     Mutation::put(key, primary)
@@ -117,11 +122,22 @@ impl Instance {
                     statement,
                     keys.index.tablet.into(),
                     mutation,
-                    keys.index.unique,
+                    *unique,
                 )?;
             }
         }
         Ok(())
+    }
+
+    /// Stage a derived index record in the same statement as its base row.
+    pub fn write_index_row(
+        &self,
+        tx: &Transaction,
+        statement: &Statement,
+        index: &Index,
+        mutation: Mutation<'_>,
+    ) -> Result<(), Error> {
+        self.stage_row(tx, statement, index.tablet.into(), mutation, false)
     }
 
     fn stage_row(

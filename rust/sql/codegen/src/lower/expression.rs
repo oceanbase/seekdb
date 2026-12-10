@@ -27,7 +27,7 @@ use bound_statement::{
     BoundPredicate, RelationId, BoundColumnRef,
 };
 use sql_types::column::{ScalarType, BINARY_COLLATION};
-use sql_types::expression::{NumericFunction, StringEditFunction, StringLengthKind};
+use sql_types::expression::{JsonDocumentFunction, NumericFunction, StringEditFunction, StringLengthKind};
 
 #[derive(Debug)]
 pub enum LoweringError {
@@ -90,6 +90,19 @@ impl<'a> Lowering<'a> {
                 local: local.as_deref().map(|value| self.expression(value)).transpose()?,
                 decimal: *decimal,
             },
+            BoundExpr::JsonDocument { function: JsonDocumentFunction::Tokenize, operands, .. } => {
+                let [input, rest @ ..] = operands.as_ref() else {
+                    return Err(scalar::Error::Tokenize(scalar::TokenizeError::ArgumentCount).into());
+                };
+                if rest.len() > 2 {
+                    return Err(scalar::Error::Tokenize(scalar::TokenizeError::ArgumentCount).into());
+                }
+                PhysicalExprKind::Tokenize {
+                    input: self.expression(input)?,
+                    parser: rest.first().map(|value| self.expression(value)).transpose()?,
+                    options: rest.get(1).map(|value| self.expression(value)).transpose()?,
+                }
+            }
             BoundExpr::TemporalLiteral(literal) if matches!(literal.kind, bound_statement::TemporalKind::DateTime) => {
                 let bound_statement::TemporalLiteralValue::Encoded(value) = literal.value else {
                     return Err(LoweringError::Unsupported);

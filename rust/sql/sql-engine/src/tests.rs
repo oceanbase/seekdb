@@ -175,7 +175,10 @@ impl AnnReader for PointReader {
 }
 
 impl FulltextReader for PointReader {
-    fn fulltext(&self, _: &(), _: &FulltextSearch) -> Result<impl FulltextSource<Error = StorageError>, StorageError> {
+    fn fulltext<'a>(
+        &'a self, _: &'a (), _: &FulltextSearch, _: &[u8], _: ExecContext<'a>,
+        _: &mut impl FnMut(usize) -> Result<(), executor::MemoryLimit>,
+    ) -> Result<impl FulltextSource<Error = StorageError> + 'a, StorageError> {
         Err::<Self, _>(StorageError::Storage)
     }
 }
@@ -213,7 +216,7 @@ impl Source for PointReader {
 impl FulltextSource for PointReader {
     type Error = StorageError;
     fn terms(&self) -> usize { panic!("unexpected fulltext read") }
-    fn lookup_document(&mut self, _: DocId) -> Result<Option<Value>, StorageError> { Err(StorageError::Storage) }
+    fn lookup_document(&mut self, _: DocId) -> Result<Option<Vec<Value>>, StorageError> { Err(StorageError::Storage) }
     fn rank_error(&self, _: RankError) -> StorageError { StorageError::Storage }
 }
 

@@ -25,6 +25,8 @@ transaction = { workspace = true }
 catalog-metadata = { workspace = true }
 executor = { workspace = true }
 fulltext = { workspace = true }
+fulltext-analysis = { workspace = true }
+json = { workspace = true }
 physical-plan = { workspace = true }
 row-data = { workspace = true }
 scalar = { workspace = true }

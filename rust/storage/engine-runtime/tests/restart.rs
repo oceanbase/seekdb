@@ -1016,7 +1016,7 @@ fn unique_backfill_replays_key_transfers_in_both_catchup_passes() {
     let [index] = table.indexes.as_slice() else {
         panic!("expected the committed unique index");
     };
-    assert!(index.unique);
+    assert_eq!(index.kind, engine_runtime::IndexKind::Secondary { unique: true });
     let read = instance
         .tablets()
         .pin_read(index.tablet, &snapshot)

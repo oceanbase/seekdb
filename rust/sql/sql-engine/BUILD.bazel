@@ -6,6 +6,7 @@ native_rust_library(
     crate_name = "sql_engine",
     deps = [
         "//rust/catalog/catalog-metadata:catalog_metadata",
+        "//rust/retrieval/fulltext-analysis:fulltext_analysis",
         "//rust/shared/row-data:row_data",
         "//rust/shared/sql-types:sql_types",
         "//rust/sql/binding:binding",

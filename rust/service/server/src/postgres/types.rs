@@ -11,16 +11,21 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+use std::error::Error;
+
+use bytes::BytesMut;
 use pgwire::api::portal::{Format, Portal};
 use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo};
 use pgwire::api::Type;
 use pgwire::error::PgWireResult;
 use pgwire::messages::data::DataRow;
+use pgwire::types::{format::FormatOptions, ToSqlText};
+use postgres_types::{to_sql_checked, IsNull, ToSql};
 use row_data::Value;
 use sql_engine::SelectColumn;
 use sql_types::{
-    CollationCoercibility, FloatingWidth, IntegerType, IntegerWidth, SqlType, TextCollation,
-    TextType,
+    CollationCoercibility, FloatingWidth, IntegerType, IntegerWidth, SqlCollation, SqlType,
+    TextCollation, TextType,
 };
 
 use crate::session::QueryError;
@@ -54,6 +59,7 @@ fn data_type(ty: SqlType) -> Option<Type> {
         SqlType::Floating(_) => Type::FLOAT8,
         SqlType::Null | SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Text(_) => Type::TEXT,
         SqlType::Binary(_) | SqlType::Varbinary(_) | SqlType::Blob(_) => Type::BYTEA,
+        SqlType::Json => Type::JSON,
         _ => return None,
     })
 }
@@ -111,11 +117,46 @@ pub(super) fn encode(
                 encoder.encode_field(&text)
             }
             Value::Binary(bytes) => encoder.encode_field(&bytes.as_ref()),
+            Value::Json(bytes) => {
+                let document = json::BinaryDocument::new(&bytes).map_err(|_| QueryError::InvalidRow)?;
+                let root = document.root().map_err(|_| QueryError::InvalidRow)?;
+                let text = json::format::format(root, Default::default(), &mut |_, _| Err(()))
+                    .map_err(|_| QueryError::InvalidRow)?;
+                encoder.encode_field(&JsonText(&text))
+            }
             _ => return Err(QueryError::Unsupported),
         };
         result.map_err(|_| QueryError::InvalidRow)?;
     }
     Ok(encoder.take_row())
+}
+
+// PostgreSQL JSON fields carry the same UTF-8 JSON in text and binary formats.
+#[derive(Debug)]
+struct JsonText<'a>(&'a [u8]);
+
+impl ToSql for JsonText<'_> {
+    fn to_sql(&self, _: &Type, output: &mut BytesMut) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        output.extend_from_slice(self.0);
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::JSON
+    }
+
+    to_sql_checked!();
+}
+
+impl ToSqlText for JsonText<'_> {
+    fn to_sql_text(
+        &self,
+        ty: &Type,
+        output: &mut BytesMut,
+        _: &FormatOptions,
+    ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        self.to_sql(ty, output)
+    }
 }
 
 fn encode_integer(
@@ -181,17 +222,30 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                     .parameter::<Vec<u8>>(i, &pg_type)?
                     .map(|bytes| Value::Binary(bytes.into())),
                 Type::TEXT | Type::VARCHAR | Type::BPCHAR => {
+                    let wire_collation = TextCollation::Utf8mb4Bin;
+                    let wire_text = TextType::utf8mb4(wire_collation, CollationCoercibility::Coercible);
                     let text = match ty {
                         Some(SqlType::Char(ty) | SqlType::Varchar(ty)) => ty.text,
                         Some(SqlType::Text(ty)) => ty.text,
-                        _ => TextType::utf8mb4(
-                            TextCollation::Utf8mb4Bin,
-                            CollationCoercibility::Coercible,
-                        ),
+                        _ => wire_text,
+                    };
+                    let text = match text.collation {
+                        SqlCollation::Supported(collation)
+                            if collation.character_set() != wire_collation.character_set() =>
+                        {
+                            wire_text
+                        }
+                        _ => text,
                     };
                     portal
                         .parameter::<String>(i, &pg_type)?
                         .map(|s| Value::Text(s.into_bytes().into(), text))
+                }
+                Type::JSON => {
+                    let bytes = portal.parameters[i].as_ref().unwrap();
+                    let value = json::parse_binary(bytes, json::ParseOptions::default())
+                        .map_err(|failure| error("22032", failure.message))?;
+                    Some(Value::Json(value.into()))
                 }
                 Type::NUMERIC => {
                     let bytes = portal.parameters[i].as_ref().unwrap();

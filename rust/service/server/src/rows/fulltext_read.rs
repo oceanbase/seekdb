@@ -1,0 +1,229 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::ops::Bound::{Excluded, Included};
+
+use engine_runtime::IndexKind;
+use executor::{ExecContext, FulltextReader, FulltextSource, MemoryLimit};
+use fulltext::{
+    bm25::{CorpusStats, DocumentCount},
+    ranker::{DocId, Error as RankError, Posting, Source, Start},
+};
+use physical_plan::FulltextSearch;
+use row_data::Value;
+use tablet_storage::TabletRead;
+use transaction::ScanRange;
+
+use super::{
+    fulltext::{analyze, decode_posting, primary_key, settings, term_prefix},
+    Access, NoIndex, Table,
+};
+use crate::session::QueryError;
+
+struct TermStream {
+    prefix: Vec<u8>,
+    upper: Vec<u8>,
+    last: Option<DocId>,
+}
+
+struct PostingSource<'a> {
+    table: &'a Table,
+    base: TabletRead,
+    index: TabletRead,
+    streams: Vec<TermStream>,
+    control: ExecContext<'a>,
+    read_error: Option<QueryError>,
+}
+
+impl FulltextReader for Access<'_> {
+    fn fulltext<'a>(
+        &'a self,
+        table: &'a Table,
+        search: &FulltextSearch,
+        query: &[u8],
+        control: ExecContext<'a>,
+        reserve: &mut impl FnMut(usize) -> Result<(), MemoryLimit>,
+    ) -> Result<impl FulltextSource<Error = QueryError> + 'a, QueryError> {
+        let index = table
+            .indexes
+            .iter()
+            .find(|index| {
+                index.tablet.0 == search.index_id
+                    && table.revision == search.index_version
+                    && matches!(index.kind, IndexKind::Fulltext { .. })
+            })
+            .ok_or(QueryError::Transaction(transaction::Error::StaleSchema))?;
+        let (_, config, collation) = settings(table, index)?;
+        let terms = analyze(config, query, collation, control, &mut *reserve)?.terms;
+        reserve(terms.len().checked_mul(size_of::<TermStream>()).ok_or(MemoryLimit)?)?;
+        let mut streams = Vec::new();
+        streams.try_reserve_exact(terms.len()).map_err(|_| MemoryLimit)?;
+        for term in terms {
+            control.check()?;
+            let prefix = term_prefix(collation, &term.bytes)?;
+            reserve(prefix.capacity().saturating_add(prefix.len()).saturating_add(16))?;
+            let mut upper = Vec::new();
+            upper.try_reserve_exact(prefix.len() + 16).map_err(|_| MemoryLimit)?;
+            upper.extend_from_slice(&prefix);
+            upper.extend_from_slice(&[u8::MAX; 16]);
+            streams.push(TermStream { prefix, upper, last: None });
+        }
+
+        let tablets = self.instance.tablets();
+        let base = tablets
+            .pin_read(table.tablet, &self.snapshot)
+            .map_err(QueryError::tablet)?;
+        let index = tablets
+            .pin_read(index.tablet, &self.snapshot)
+            .map_err(QueryError::tablet)?;
+        Ok(PostingSource {
+            table,
+            base,
+            index,
+            streams,
+            control,
+            read_error: None,
+        })
+    }
+}
+
+impl PostingSource<'_> {
+    fn read_postings(
+        &mut self,
+        term: usize,
+        start: Start,
+        out: &mut [Posting],
+    ) -> Result<(usize, bool), QueryError> {
+        let stream = self.streams.get_mut(term).ok_or(QueryError::InvalidRow)?;
+        let after = match start {
+            Start::Continue => stream.last,
+            Start::Restart(after) => after,
+            Start::After(id) => Some(id),
+        };
+        let lower_key;
+        let lower = if let Some(id) = after {
+            lower_key = [stream.prefix.as_slice(), primary_key(id).as_ref()].concat();
+            Excluded(lower_key.as_slice())
+        } else {
+            Included(stream.prefix.as_slice())
+        };
+        self.control.check()?;
+        let mut scan = self
+            .index
+            .scan(ScanRange {
+                lower,
+                upper: Included(&stream.upper),
+                reverse: false,
+                limit: out.len(),
+            })
+            .map_err(QueryError::tablet)?;
+
+        stream.last = after;
+        for (count, posting) in out.iter_mut().enumerate() {
+            self.control.check()?;
+            let Some((key, row)) = scan.next().transpose().map_err(QueryError::tablet)? else {
+                return Ok((count, true));
+            };
+            let key_tail = key
+                .strip_prefix(stream.prefix.as_slice())
+                .ok_or(QueryError::InvalidRow)?;
+            *posting = decode_posting(key_tail, &row.value)?;
+            stream.last = Some(posting.id);
+        }
+        Ok((out.len(), false))
+    }
+}
+
+impl Source for PostingSource<'_> {
+    fn corpus_stats(&mut self) -> Result<CorpusStats, RankError> {
+        Err(RankError::Invalid)
+    }
+
+    fn document_frequency(&mut self, _: usize) -> Result<DocumentCount, RankError> {
+        Err(RankError::Invalid)
+    }
+
+    fn postings(
+        &mut self,
+        term: usize,
+        start: Start,
+        out: &mut [Posting],
+    ) -> Result<(usize, bool), RankError> {
+        self.read_postings(term, start, out).map_err(|error| {
+            self.read_error = Some(error);
+            RankError::Source(-1)
+        })
+    }
+}
+
+impl FulltextSource for PostingSource<'_> {
+    type Error = QueryError;
+
+    fn terms(&self) -> usize {
+        self.streams.len()
+    }
+
+    fn lookup_document(&mut self, id: DocId) -> Result<Option<Vec<Value>>, QueryError> {
+        self.control.check()?;
+        let key = primary_key(id);
+        let mut rows = self.base.get_many(&[key.as_ref()]).map_err(QueryError::tablet)?;
+        rows.pop()
+            .flatten()
+            .map(|row| self.table.decode(&row.value).map(|row| row.into_values()))
+            .transpose()
+    }
+
+    fn rank_error(&self, error: RankError) -> QueryError {
+        match error {
+            RankError::Source(_) => self.read_error.clone().unwrap_or(QueryError::InvalidRow),
+            RankError::NoMemory => MemoryLimit.into(),
+            _ => QueryError::InvalidRow,
+        }
+    }
+}
+
+impl Source for NoIndex {
+    fn corpus_stats(&mut self) -> Result<CorpusStats, RankError> {
+        Err(RankError::Invalid)
+    }
+
+    fn document_frequency(&mut self, _: usize) -> Result<DocumentCount, RankError> {
+        Err(RankError::Invalid)
+    }
+
+    fn postings(
+        &mut self,
+        _: usize,
+        _: Start,
+        _: &mut [Posting],
+    ) -> Result<(usize, bool), RankError> {
+        Err(RankError::Invalid)
+    }
+}
+
+impl FulltextSource for NoIndex {
+    type Error = QueryError;
+
+    fn terms(&self) -> usize {
+        0
+    }
+
+    fn lookup_document(&mut self, _: DocId) -> Result<Option<Vec<Value>>, QueryError> {
+        Err(QueryError::Unsupported)
+    }
+
+    fn rank_error(&self, _: RankError) -> QueryError {
+        QueryError::Unsupported
+    }
+}

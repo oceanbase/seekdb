@@ -21,13 +21,10 @@ use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex};
 use executor::{
-    CandidateLookup, Cursor, FulltextSource, PartitionReader, AnnReader, FulltextReader, IndexReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader, StatementWriter,
+    AnnReader, CandidateLookup, Cursor, IndexReader, PartitionReader, PartitionedReader, ReadTypes,
+    ScanBounds, ScanReader, StatementWriter,
 };
-use fulltext::{
-    bm25::{CorpusStats, DocumentCount},
-    ranker::{DocId, Error as RankError, Posting, Source, Start},
-};
-use physical_plan::{AnnSearch, FulltextSearch};
+use physical_plan::AnnSearch;
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use sql_engine::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, LobKind, SqlType};
@@ -35,7 +32,10 @@ use tablet_storage::TabletScan;
 use transaction::{ScanRange, Snapshot, TabletId, Transaction};
 
 use crate::session::QueryError;
-use engine_runtime::{IndexKeys, Instance, PinnedRows, RowWrite};
+use engine_runtime::{IndexKeys, IndexKind, Instance, PinnedRows, RowWrite};
+
+mod fulltext;
+mod fulltext_read;
 
 pub(crate) struct TableLayout {
     layout: RowLayout,
@@ -83,8 +83,10 @@ impl Table {
         let mut metadata = Vec::new();
         let mut defaults = Vec::new();
         for (slot, c) in columns.into_iter().enumerate() {
+            let hidden_key =
+                slot == 0 && !c.visible && c.data_type == ColumnKind::Varbinary && c.size == 16;
             if c.generated
-                || !c.visible
+                || (!c.visible && !hidden_key)
                 || c.storage.autoincrement
                 || c.storage.descending
                 || c.storage.current_default_is_expression
@@ -97,7 +99,7 @@ impl Table {
                 }
                 ColumnKind::Utf8mb4 if slot != 0 => (ScalarType::Varchar, 45, true),
                 ColumnKind::Utf8mb4Char if slot != 0 => (ScalarType::Character, 45, true),
-                ColumnKind::Varbinary if slot != 0 => (ScalarType::Varchar, 63, false),
+                ColumnKind::Varbinary if slot != 0 || hidden_key => (ScalarType::Varchar, 63, false),
                 ColumnKind::Text(kind) if slot != 0 => (lob_scalar(kind), 45, false),
                 ColumnKind::Blob(kind) if slot != 0 => (lob_scalar(kind), 63, false),
                 _ => return Err(QueryError::Unsupported),
@@ -136,7 +138,7 @@ impl Table {
             metadata.push(Column {
                 id: c.storage.id,
                 name: c.name,
-                visibility: ColumnVisibility::Visible,
+                visibility: if hidden_key { ColumnVisibility::Hidden } else { ColumnVisibility::Visible },
                 not_null_for_read: !nullable,
                 auto_increment: false,
                 generated: false,
@@ -157,6 +159,9 @@ impl Table {
     }
 
     pub(crate) fn index_column(&self, name: &[u8]) -> Result<u64, QueryError> {
+        if self.columns[0].visibility == ColumnVisibility::Hidden {
+            return Err(QueryError::Unsupported);
+        }
         for (slot, column) in self.columns.iter().enumerate().skip(1) {
             if catalog_metadata::name_matches(false, &column.name, name)
                 && matches!(
@@ -332,9 +337,27 @@ fn key(value: i64) -> [u8; 8] {
     ((value as u64) ^ (1 << 63)).to_be_bytes()
 }
 
-fn row_key(row: &[Value]) -> Result<[u8; 8], QueryError> {
+enum RowKey {
+    Signed([u8; 8]),
+    Heap([u8; 16]),
+}
+
+impl AsRef<[u8]> for RowKey {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Signed(key) => key,
+            Self::Heap(key) => key,
+        }
+    }
+}
+
+fn row_key(row: &[Value]) -> Result<RowKey, QueryError> {
     match row.first() {
-        Some(Value::Signed(value)) => Ok(key(*value)),
+        Some(Value::Signed(value)) => Ok(RowKey::Signed(key(*value))),
+        Some(Value::Binary(value)) => {
+            let id = value.as_ref().try_into().map_err(|_| QueryError::InvalidRow)?;
+            Ok(RowKey::Heap(id))
+        }
         _ => Err(QueryError::InvalidRow),
     }
 }
@@ -378,10 +401,10 @@ impl Access<'_> {
             return Err(QueryError::InvalidRow);
         };
         let columns = create
-            .bind_elements_for_storage::<()>(true)
+            .bind_storage_columns::<()>(true)
             .map_err(|_| QueryError::InvalidRow)?;
         let TableLayout { layout, columns, defaults } =
-            Table::layout_for(columns.columns)?;
+            Table::layout_for(columns)?;
         Ok(Table {
             tablet: table.tablet,
             write_target: table.write_target(),
@@ -441,7 +464,9 @@ impl ReadCatalog for Access<'_> {
             primary_key: Some(table.columns[0].id),
             ann_indexes: Vec::new(),
             ordinary_columns: true,
-            fulltext_columns: false,
+            fulltext_columns: table.indexes.iter().any(|index| {
+                matches!(index.kind, IndexKind::Fulltext { .. })
+            }),
             handle: table,
         })
     }
@@ -453,8 +478,16 @@ impl ReadCatalog for Access<'_> {
     fn require_base_storage(&mut self, _: &Table) -> Result<(), QueryError> {
         Ok(())
     }
-    fn fulltext_indexes(&mut self, _: &Table) -> Result<Vec<FulltextIndex>, QueryError> {
-        Ok(Vec::new())
+    fn fulltext_indexes(&mut self, table: &Table) -> Result<Vec<FulltextIndex>, QueryError> {
+        Ok(table.indexes.iter()
+            .filter(|index| matches!(index.kind, IndexKind::Fulltext { .. }))
+            .map(|index| FulltextIndex {
+                id: index.tablet.0,
+                version: table.revision,
+                name: index.name.clone(),
+                column: index.column,
+            })
+            .collect())
     }
     fn find_index<V>(
         &mut self,
@@ -466,7 +499,10 @@ impl ReadCatalog for Access<'_> {
         Ok(table
             .indexes
             .iter()
-            .filter(|index| allowed(&index.name))
+            .filter(|index| {
+                matches!(index.kind, IndexKind::Secondary { .. })
+                    && allowed(&index.name)
+            })
             .find_map(|index| match_column(index.column).map(|value| (index.tablet, value))))
     }
 }
@@ -632,17 +668,6 @@ impl AnnReader for Access<'_> {
 
  }
 
-impl FulltextReader for Access<'_> {
-    fn fulltext(
-        &self,
-        _: &Table,
-        _: &FulltextSearch,
-    ) -> Result<impl FulltextSource<Error = QueryError>, QueryError> {
-        Err::<NoIndex, _>(QueryError::Unsupported)
-    }
-
- }
-
 impl PartitionedReader for Access<'_> {
     const WORKER_UNAVAILABLE: QueryError = QueryError::Unsupported;
 
@@ -676,40 +701,12 @@ impl CandidateLookup for NoIndex {
     }
 }
 
-impl Source for NoIndex {
-    fn corpus_stats(&mut self) -> Result<CorpusStats, RankError> {
-        Err(RankError::Invalid)
-    }
-    fn document_frequency(&mut self, _: usize) -> Result<DocumentCount, RankError> {
-        Err(RankError::Invalid)
-    }
-    fn postings(
-        &mut self,
-        _: usize,
-        _: Start,
-        _: &mut [Posting],
-    ) -> Result<(usize, bool), RankError> {
-        Err(RankError::Invalid)
-    }
-}
-
-impl FulltextSource for NoIndex {
-    type Error = QueryError;
-    fn terms(&self) -> usize {
-        0
-    }
-    fn lookup_document(&mut self, _: DocId) -> Result<Option<Value>, QueryError> {
-        Err(QueryError::Unsupported)
-    }
-    fn rank_error(&self, _: RankError) -> QueryError {
-        QueryError::Unsupported
-    }
-}
-
 pub(crate) struct Writer<'a> {
     pub instance: &'a Instance,
     pub tx: &'a Transaction,
     pub statement: &'a transaction::Statement,
+    pub next_heap_row: &'a mut u64,
+    pub control: executor::ExecContext<'a>,
 }
 
 impl From<engine_runtime::Error> for QueryError {
@@ -724,14 +721,41 @@ fn index_keys<'a>(
     before: Option<&'a [Value]>,
     after: Option<&'a [Value]>,
 ) -> impl Iterator<Item = Result<IndexKeys<'a>, QueryError>> + 'a {
-    table.indexes.iter().map(move |index| {
-        let encode = |row| table.index_key(index.column, index.unique, primary, row);
+    table.indexes.iter().filter_map(|index| match &index.kind {
+        IndexKind::Secondary { unique } => Some((index, *unique)),
+        IndexKind::Fulltext { .. } => None,
+    }).map(move |(index, unique)| {
+        let encode = |row| table.index_key(index.column, unique, primary, row);
         Ok(IndexKeys {
             index,
             before: before.map(encode).transpose()?.flatten(),
             after: after.map(encode).transpose()?.flatten(),
         })
     })
+}
+
+impl Writer<'_> {
+    fn mutate(
+        &self,
+        table: &Table,
+        change: RowWrite<'_>,
+        before: Option<&[Value]>,
+        after: Option<&[Value]>,
+    ) -> Result<(), QueryError> {
+        let primary = match &change {
+            RowWrite::Insert { key, .. } | RowWrite::Update { key, .. } | RowWrite::Delete { key, .. } => *key,
+        };
+        self.instance.write_row(
+            self.tx, self.statement, table.write_target, change,
+            index_keys(table, primary, before, after),
+        )?;
+        for index in &table.indexes {
+            if matches!(&index.kind, IndexKind::Fulltext { .. }) {
+                fulltext::maintain(self, table, index, primary, before, after)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl StatementWriter for Writer<'_> {
@@ -760,32 +784,45 @@ impl StatementWriter for Writer<'_> {
     }
 
     fn insert(&mut self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
+        let mut materialized;
+        let row = if storage.table.columns[0].visibility == ColumnVisibility::Hidden {
+            if !matches!(row.first(), Some(Value::Null)) {
+                return Err(QueryError::InvalidRow);
+            }
+            self.control.check()?;
+            // The engine reserves transaction IDs durably before admitting the transaction.
+            *self.next_heap_row = self.next_heap_row.checked_add(1).ok_or(QueryError::InvalidRow)?;
+            let mut id = [0; 16];
+            id[..8].copy_from_slice(&self.tx.id().0.to_be_bytes());
+            id[8..].copy_from_slice(&self.next_heap_row.to_be_bytes());
+            materialized = row.to_vec();
+            materialized[0] = Value::Binary(id.as_slice().into());
+            materialized.as_slice()
+        } else {
+            row
+        };
         let key = row_key(row)?;
         let value = storage.table.encode(row)?;
-        self.instance.write_row(
-            self.tx,
-            self.statement,
-            storage.table.write_target,
+        self.mutate(
+            &storage.table,
             RowWrite::Insert {
-                key: &key,
+                key: key.as_ref(),
                 value: &value,
             },
-            index_keys(&storage.table, &key, None, Some(row)),
+            None, Some(row),
         )
     }
 
     fn delete(&mut self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
         let key = row_key(row)?;
         let old = storage.table.encode(row)?;
-        self.instance.write_row(
-            self.tx,
-            self.statement,
-            storage.table.write_target,
+        self.mutate(
+            &storage.table,
             RowWrite::Delete {
-                key: &key,
+                key: key.as_ref(),
                 before: &old,
             },
-            index_keys(&storage.table, &key, Some(row), None),
+            Some(row), None,
         )
     }
 
@@ -799,16 +836,14 @@ impl StatementWriter for Writer<'_> {
         let key = row_key(before)?;
         let old = storage.table.encode(before)?;
         let new = storage.table.encode(after)?;
-        self.instance.write_row(
-            self.tx,
-            self.statement,
-            storage.table.write_target,
+        self.mutate(
+            &storage.table,
             RowWrite::Update {
-                key: &key,
+                key: key.as_ref(),
                 before: &old,
                 after: &new,
             },
-            index_keys(&storage.table, &key, Some(before), Some(after)),
+            Some(before), Some(after),
         )
     }
 }

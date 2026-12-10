@@ -172,6 +172,7 @@ pub(crate) struct Session {
     started: bool,
     config: Arc<Config>,
     active: Option<Transaction>,
+    next_heap_row: u64,
     settings: SessionSettings,
     next: TransactionOverrides,
     point_reads: PointReads,
@@ -194,6 +195,7 @@ impl Session {
             started: false,
             config,
             active: None,
+            next_heap_row: 0,
             settings: SessionSettings::inherit(Arc::clone(&snapshot.effective)),
             next: TransactionOverrides::default(),
             point_reads: PointReads::default(),
@@ -480,16 +482,29 @@ impl Session {
                 }
             }
             DdlStatement::CreateTable(table) => {
-                let columns = table
+                use catalog_metadata::column_history::ColumnKind;
+                use engine_runtime::{IndexDefinition, IndexKind};
+                use sql_engine::InlineIndexKind;
+
+                let elements = table
                     .bind_elements_for_storage::<()>(true)
                     .map_err(|_| QueryError::Unsupported)?;
-                if !columns.indexes.is_empty() {
-                    return Err(QueryError::Unsupported);
+                let mut indexes = Vec::with_capacity(elements.indexes.len());
+                for index in elements.indexes {
+                    let column = &elements.columns[index.slot];
+                    let kind = match index.kind {
+                        InlineIndexKind::Ordinary if matches!(column.data_type, ColumnKind::Signed(_)) => {
+                            IndexKind::Secondary { unique: false }
+                        }
+                        InlineIndexKind::Ordinary => return Err(QueryError::Unsupported),
+                        InlineIndexKind::Fulltext { parser, properties } => IndexKind::Fulltext { parser, properties },
+                    };
+                    indexes.push(IndexDefinition { column: column.storage.id, name: index.name, kind });
                 }
-                Table::layout_for(columns.columns)?;
+                Table::layout_for(elements.columns)?;
                 self.begin_ddl()?;
                 let name = table_name(self.database.as_bytes(), table.target)?;
-                match self.instance.create_table(name, source) {
+                match self.instance.create_table_with_indexes(name, source, indexes) {
                     Ok(_) => Ok(()),
                     Err(engine_runtime::Error::TableExists) if table.if_not_exists => Ok(()),
                     Err(error) => Err(QueryError::storage(error)),

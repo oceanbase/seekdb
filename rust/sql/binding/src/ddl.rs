@@ -15,7 +15,7 @@
 //! Bind the table and index syntax accepted by the native SQL service.
 
 use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node, NodeKind, TypeName};
-use sql_types::{declaration::IntegerDeclarationInput, BinaryStringType, CharacterType, FractionalSecondsPrecision, IntegerType, LobKind, TemporalDeclaration};
+use sql_types::{declaration::IntegerDeclarationInput, BinaryStringType, CharacterType, FractionalSecondsPrecision, IntegerType, IntegerWidth, LobKind, TemporalDeclaration};
 use catalog_metadata::change::FIRST_USER_COLUMN_ID;
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
@@ -100,11 +100,13 @@ pub fn bind_columns(elements: &[Node]) -> Result<Vec<ColumnDefinition>, ColumnEr
 }
 
 pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) -> Result<Vec<ColumnDefinition>, ColumnError> {
-    bind_columns_with_lobs(elements, false)
+    bind_table_columns(elements, false, false)
 }
 
-pub fn bind_columns_with_lobs<'a>(
-    elements: impl IntoIterator<Item = &'a Node>, allow_lobs: bool,
+pub fn bind_table_columns<'a>(
+    elements: impl IntoIterator<Item = &'a Node>,
+    allow_lobs: bool,
+    allow_hidden_key: bool,
 ) -> Result<Vec<ColumnDefinition>, ColumnError> {
     let mut columns: Vec<ColumnDefinition> = Vec::new();
     let mut explicit_nullable = Vec::new();
@@ -225,7 +227,9 @@ pub fn bind_columns_with_lobs<'a>(
         columns.iter_mut().find(|column| catalog_metadata::name_matches(false, &column.name, name))
             .ok_or(ColumnError::UnknownColumn)?.key_position = 1;
     }
-    if columns.iter().filter(|column| column.key_position != 0).count() != 1 {
+    let key_count = columns.iter().filter(|column| column.key_position != 0).count();
+    let add_hidden_key = key_count == 0 && allow_hidden_key && !columns.is_empty();
+    if key_count != 1 && !add_hidden_key {
         return Err(ColumnError::Unsupported);
     }
     for (column, explicit_null) in columns.iter_mut().zip(explicit_nullable) {
@@ -238,6 +242,16 @@ pub fn bind_columns_with_lobs<'a>(
             }
             column.nullable = false;
         }
+    }
+    if add_hidden_key {
+        let name = b"__pk_increment";
+        if columns.iter().any(|column| catalog_metadata::name_matches(false, &column.name, name)) {
+            return Err(ColumnError::Unsupported);
+        }
+        let mut key =
+            ColumnDefinition::for_create(1, name.to_vec(), ColumnKind::Varbinary, 16, 1, false);
+        key.visible = false;
+        columns.insert(0, key);
     }
     Ok(columns)
 }
