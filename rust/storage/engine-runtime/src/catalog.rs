@@ -25,13 +25,14 @@ use transaction::{
     Snapshot, Statement, StorageEffect, TabletId, Transaction, WriteTarget,
 };
 
-use crate::{Error, Instance};
+use crate::{Error, Instance, RowWriteTarget};
 
 mod build;
 
 pub(crate) const TABLET: TabletId = TabletId(1);
 pub const DEFAULT_DATABASE: &str = "test";
 const TABLE_FORMAT: &[u8; 4] = b"STB4";
+const TABLE_WITH_BUILD_FORMAT: &[u8; 4] = b"STB5";
 const LEGACY_TABLE_FORMAT: &[u8; 4] = b"STB3";
 const DATABASE_MARKER: &[u8] = b"SDB1";
 
@@ -86,6 +87,7 @@ pub struct Table {
     pub revision: NonZeroU64,
     pub definition: Vec<u8>,
     pub indexes: Vec<Index>,
+    building: Option<TabletId>,
 }
 
 #[derive(Clone)]
@@ -204,9 +206,13 @@ impl Table {
 
     fn encode(&self) -> Vec<u8> {
         let mut value = Vec::with_capacity(TABLE_FORMAT.len() + 20 + self.definition.len());
-        value.extend_from_slice(TABLE_FORMAT);
+        let format = if self.building.is_some() { TABLE_WITH_BUILD_FORMAT } else { TABLE_FORMAT };
+        value.extend_from_slice(format);
         value.extend_from_slice(&self.tablet.0.to_le_bytes());
         value.extend_from_slice(&self.revision.get().to_le_bytes());
+        if let Some(building) = self.building {
+            value.extend_from_slice(&building.0.to_le_bytes());
+        }
         value.extend_from_slice(&(self.indexes.len() as u32).to_le_bytes());
         for index in &self.indexes {
             index.encode_into(&mut value);
@@ -216,22 +222,24 @@ impl Table {
     }
 
     fn decode(value: &[u8]) -> Result<Self, Error> {
-        let (value, legacy) = if let Some(value) = value.strip_prefix(TABLE_FORMAT) {
-            (value, false)
-        } else {
-            (
-                value.strip_prefix(LEGACY_TABLE_FORMAT).ok_or(Error::InvalidCatalog)?,
-                true,
-            )
+        let (format, value) = value.split_first_chunk::<4>().ok_or(Error::InvalidCatalog)?;
+        let has_build = match format {
+            TABLE_WITH_BUILD_FORMAT => true,
+            TABLE_FORMAT | LEGACY_TABLE_FORMAT => false,
+            _ => return Err(Error::InvalidCatalog),
         };
-        let (id, rest) = value
-            .split_first_chunk::<8>()
-            .ok_or(Error::InvalidCatalog)?;
+        let (id, rest) = value.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
         let (revision, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+        let (building, rest) = if has_build {
+            let (tablet, rest) = rest.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
+            (Some(decode_tablet(tablet)?), rest)
+        } else {
+            (None, rest)
+        };
         let (count, mut rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
         let mut indexes = Vec::new();
         for _ in 0..u32::from_le_bytes(*count) {
-            let (index, remaining) = Index::decode_from(rest, legacy)?;
+            let (index, remaining) = Index::decode_from(rest, format == LEGACY_TABLE_FORMAT)?;
             indexes.push(index);
             rest = remaining;
         }
@@ -241,7 +249,12 @@ impl Table {
                 .ok_or(Error::InvalidCatalog)?,
             definition: rest.to_vec(),
             indexes,
+            building,
         })
+    }
+
+    pub fn row_write_target(&self) -> RowWriteTarget {
+        RowWriteTarget { target: self.write_target(), building: self.building }
     }
 
     pub fn write_target(&self) -> transaction::WriteTarget {
@@ -303,6 +316,7 @@ pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Res
             return Err(Error::InvalidCatalog);
         }
         let table = Table::decode(&row.value)?;
+        build::validate_table_build(&catalog, &table)?;
         for tablet in table.tablets() {
             tablets.pin(tablet).map_err(Error::Tablet)?;
         }
@@ -385,6 +399,9 @@ impl Instance {
             for row in rows {
                 let (key, row) = row.map_err(Error::Tablet)?;
                 let table = Table::decode(&row.value)?;
+                if table.building.is_some() {
+                    return Err(Error::Transaction(transaction::Error::Conflict));
+                }
                 tablets.extend(table.tablets());
                 tables.push((key, row.value));
             }
@@ -565,6 +582,9 @@ impl Instance {
         }
         if Some(table.revision) != expected.schema_version {
             return Err(Error::Transaction(transaction::Error::StaleSchema).into());
+        }
+        if table.building.is_some() {
+            return Err(Error::Transaction(transaction::Error::Conflict).into());
         }
 
         let revision = table.next_revision()?;
@@ -780,6 +800,11 @@ impl Instance {
             .map_err(Error::Transaction)?;
         let staged = (|| {
             let key = key.as_slice();
+            if !matches!(change, Change::Create { .. })
+                && table.as_ref().is_some_and(|table| table.building.is_some())
+            {
+                return Err(Error::Transaction(transaction::Error::Conflict));
+            }
             let (next, tablet) = match (change, table.as_ref()) {
                 (Change::Create { .. }, Some(_)) => return Err(Error::TableExists),
                 (
@@ -808,6 +833,7 @@ impl Instance {
                             revision: NonZeroU64::MIN,
                             definition: definition.to_vec(),
                             indexes,
+                            building: None,
                         }),
                         tablet,
                     )
@@ -837,6 +863,7 @@ impl Instance {
                             revision,
                             definition: table.definition.clone(),
                             indexes,
+                            building: None,
                         }),
                         tablet,
                     )
@@ -861,6 +888,7 @@ impl Instance {
                             revision,
                             definition: table.definition.clone(),
                             indexes,
+                            building: None,
                         }),
                         table.tablet,
                     )
@@ -885,6 +913,7 @@ impl Instance {
                             revision,
                             definition: definition.to_vec(),
                             indexes: table.indexes.clone(),
+                            building: None,
                         }),
                         table.tablet,
                     )
@@ -1132,6 +1161,7 @@ mod tests {
                         tablet: roots[0],
                         revision: NonZeroU64::MIN,
                         definition: vec![],
+                        building: None,
                         indexes: vec![Index {
                             tablet: roots[1],
                             column: 2,

@@ -32,7 +32,7 @@ use tablet_storage::TabletScan;
 use transaction::{ScanRange, Snapshot, TabletId, Transaction};
 
 use crate::session::QueryError;
-use engine_runtime::{IndexKeys, IndexKind, Instance, PinnedRows, RowWrite};
+use engine_runtime::{IndexKeys, IndexKind, Instance, PinnedRows, RowWrite, RowWriteTarget};
 
 mod fulltext;
 mod fulltext_read;
@@ -49,7 +49,7 @@ pub(crate) struct TableLayout {
 #[derive(Clone)]
 pub(crate) struct Table {
     tablet: TabletId,
-    write_target: transaction::WriteTarget,
+    write_target: RowWriteTarget,
     revision: i64,
     indexes: Vec<engine_runtime::Index>,
     layout: RowLayout,
@@ -156,7 +156,7 @@ impl Table {
     }
 
     pub(crate) fn write_target(&self) -> transaction::WriteTarget {
-        self.write_target
+        self.write_target.write_target()
     }
 
     pub(crate) fn index_column(&self, name: &[u8]) -> Result<u64, QueryError> {
@@ -417,7 +417,7 @@ impl Access<'_> {
             Table::layout_for(columns)?;
         Ok(Table {
             tablet: table.tablet,
-            write_target: table.write_target(),
+            write_target: table.row_write_target(),
             revision: i64::try_from(table.revision.get()).map_err(|_| QueryError::InvalidRow)?,
             layout,
             columns,

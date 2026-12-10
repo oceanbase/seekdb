@@ -22,7 +22,7 @@ mod startup;
 pub use catalog::{Index, IndexBuildWrite, IndexDefinition, IndexKind, Table, TableName, DEFAULT_DATABASE};
 pub use maintenance::{Maintenance, MaintenanceReport};
 pub use replication::{Baseline, Standby};
-pub use rows::{IndexKeys, PinnedRows, RowWrite};
+pub use rows::{IndexKeys, PinnedRows, RowWrite, RowWriteTarget};
 
 use std::io;
 use std::path::PathBuf;

@@ -22,6 +22,18 @@ pub struct PinnedRows {
     pub indexes: Vec<(TabletId, TabletRead)>,
 }
 
+#[derive(Clone, Copy)]
+pub struct RowWriteTarget {
+    pub(crate) target: WriteTarget,
+    pub(crate) building: Option<TabletId>,
+}
+
+impl RowWriteTarget {
+    pub fn write_target(self) -> WriteTarget {
+        self.target
+    }
+}
+
 pub enum RowWrite<'a> {
     Insert {
         key: &'a [u8],
@@ -75,7 +87,7 @@ impl Instance {
         &self,
         tx: &Transaction,
         statement: &Statement,
-        target: WriteTarget,
+        target: RowWriteTarget,
         row: RowWrite<'_>,
         indexes: impl IntoIterator<Item = Result<IndexKeys<'index>, E>>,
     ) -> Result<(), E>
@@ -91,8 +103,12 @@ impl Instance {
                 (Mutation::delete_row(key, Some(key), before), false)
             }
         };
-        self.stage_row(tx, statement, target, mutation, check_absent)?;
+        self.stage_row(tx, statement, target.target, mutation, check_absent)?;
         let primary = mutation.key();
+
+        if let Some(building) = target.building {
+            self.capture_index_change(tx, statement, target.target.tablet, building, primary)?;
+        }
 
         for keys in indexes {
             let keys = keys?;

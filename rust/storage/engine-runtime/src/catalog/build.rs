@@ -19,11 +19,14 @@ use std::{
 };
 
 use tablet_storage::{TabletRead, TabletStore};
-use transaction::{Engine, Isolation, Mutation, ScanRange, SnapshotId, TabletId, WriteTarget};
+use transaction::{
+    Engine, Isolation, Mutation, ScanRange, SnapshotId, Statement, TabletId, Transaction,
+    WriteTarget,
+};
 
 use super::{
     Index, IndexBuildRows, IndexDefinition, IndexKind, TABLET, Table, TableName, decode_bytes,
-    encode_bytes,
+    decode_tablet, encode_bytes,
 };
 use crate::{Error, Instance};
 
@@ -40,6 +43,7 @@ struct Build {
     revision: NonZeroU64,
     table_key: Vec<u8>,
     target: Index,
+    capture: TabletId,
     snapshot: SnapshotId,
     baseline: Baseline,
 }
@@ -55,6 +59,7 @@ impl Build {
         let mut value = Vec::from(FORMAT.as_slice());
         value.extend_from_slice(&self.revision.get().to_le_bytes());
         value.extend_from_slice(&self.snapshot.0.get().to_le_bytes());
+        value.extend_from_slice(&self.capture.0.to_le_bytes());
         encode_bytes(&mut value, &self.table_key);
         self.target.encode_into(&mut value);
         match &self.baseline {
@@ -72,6 +77,8 @@ impl Build {
         let value = value.strip_prefix(FORMAT).ok_or(Error::InvalidCatalog)?;
         let (revision, rest) = value.split_first_chunk().ok_or(Error::InvalidCatalog)?;
         let (snapshot, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+        let (capture, rest) = rest.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
+        let capture = decode_tablet(capture)?;
         let (table_key, rest) = decode_bytes(rest)?;
         let (target, rest) = Index::decode_from(rest, false)?;
         let baseline = match rest {
@@ -90,6 +97,8 @@ impl Build {
         };
         if !table_key.starts_with(&[1])
             || base == target.tablet
+            || base == capture
+            || target.tablet == capture
             || !matches!(target.kind, IndexKind::Fulltext { .. })
         {
             return Err(Error::InvalidCatalog);
@@ -102,6 +111,7 @@ impl Build {
             revision,
             table_key: table_key.to_vec(),
             target,
+            capture,
             snapshot: SnapshotId(snapshot),
             baseline,
         })
@@ -125,6 +135,7 @@ pub(super) fn validate_root(
     let table = Table::decode(&source.value)?;
     if table.tablet != base
         || table.revision != build.revision
+        || table.building != Some(build.target.tablet)
         || table.indexes.iter().any(|index| {
             index.tablet == build.target.tablet
                 || index.name.eq_ignore_ascii_case(&build.target.name)
@@ -133,10 +144,28 @@ pub(super) fn validate_root(
         return Err(Error::InvalidCatalog);
     }
     tablets.pin(build.target.tablet).map_err(Error::Tablet)?;
+    tablets.pin(build.capture).map_err(Error::Tablet)?;
     engine
         .open_held_snapshot(build.snapshot)
         .map_err(Error::Transaction)?
         .ok_or(Error::InvalidCatalog)?;
+    Ok(())
+}
+
+pub(super) fn validate_table_build(catalog: &TabletRead, table: &Table) -> Result<(), Error> {
+    let Some(target) = table.building else {
+        return Ok(());
+    };
+    let row = catalog
+        .get_many(&[&build_key(table.tablet)])
+        .map_err(Error::Tablet)?
+        .pop()
+        .flatten()
+        .ok_or(Error::InvalidCatalog)?;
+    let build = Build::decode(table.tablet, &row.value)?;
+    if build.target.tablet != target {
+        return Err(Error::InvalidCatalog);
+    }
     Ok(())
 }
 
@@ -155,9 +184,10 @@ impl Instance {
         let table_key = name.key()?;
         let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
         let current = self.engine.snapshot(None).map_err(Error::Transaction)?;
-        let table = self
-            .find_table(&current, name)?
+        let before = self
+            .table_record(&current, name)?
             .ok_or(Error::TableNotFound)?;
+        let mut table = Table::decode(&before)?;
         if table.tablet != expected.tablet {
             return Err(Error::Transaction(transaction::Error::StaleSchema));
         }
@@ -171,6 +201,10 @@ impl Instance {
         if Some(table.revision) != expected.schema_version {
             return Err(Error::Transaction(transaction::Error::StaleSchema));
         }
+        if table.building.is_some() {
+            return Err(Error::Transaction(transaction::Error::Conflict));
+        }
+        let revision = table.next_revision()?;
         let key = build_key(table.tablet);
         let catalog = self
             .tablets
@@ -194,19 +228,21 @@ impl Instance {
             .map_err(Error::Transaction)?;
         let staged = (|| {
             self.engine
-                .reserve_tablet_writes(&tx, &[table.tablet])
+                .stage_write_schema(&tx, &[table.tablet], revision)
                 .map_err(Error::Transaction)?;
+            let roots = self.stage_create_tablets(&tx, 1)?;
             let target = Index {
-                tablet: self.stage_create_tablet(&tx)?,
+                tablet: roots[0],
                 column: definition.column,
                 name: definition.name,
                 kind: definition.kind,
             };
             let source_id = NonZeroU64::new(tx.id().0).ok_or(Error::InvalidCatalog)?;
             let build = Build {
-                revision: table.revision,
+                revision,
                 table_key,
                 target,
+                capture: roots[1],
                 snapshot: SnapshotId(source_id),
                 baseline: Baseline::Scan { after: None },
             };
@@ -214,6 +250,14 @@ impl Instance {
                 .stage_hold_snapshot(&tx, build.snapshot)
                 .map_err(Error::Transaction)?;
             self.change_catalog_record(&tx, &key, None, Some(&build.encode()))?;
+            table.revision = revision;
+            table.building = Some(build.target.tablet);
+            self.change_catalog_record(
+                &tx,
+                &build.table_key,
+                Some(&before),
+                Some(&table.encode()),
+            )?;
             Ok(build)
         })();
         self.finish_catalog(&tx, staged)
@@ -234,6 +278,33 @@ impl Instance {
             return Ok(None);
         };
         Ok(Some((Build::decode(base, &row.value)?, row.value)))
+    }
+
+    pub(crate) fn capture_index_change(
+        &self,
+        tx: &Transaction,
+        statement: &Statement,
+        base: TabletId,
+        target: TabletId,
+        primary: &[u8],
+    ) -> Result<(), Error> {
+        // The base write already enrolled this transaction. The capture tablet
+        // cannot rotate until its source writers have finished.
+        let (build, _) = self
+            .pending_index_build(base)?
+            .ok_or(Error::InvalidCatalog)?;
+        if build.target.tablet != target {
+            return Err(Error::InvalidCatalog);
+        }
+        let length = u32::try_from(primary.len()).map_err(|_| Error::InvalidCatalog)?;
+        let mut marker = Vec::with_capacity(4 + primary.len() + 8);
+        marker.extend_from_slice(&length.to_be_bytes());
+        marker.extend_from_slice(primary);
+        // Markers for one primary are adjacent, and separate transactions have separate keys.
+        marker.extend_from_slice(&tx.id().0.to_be_bytes());
+        self.engine
+            .write_statement_batch(tx, statement, build.capture, &[Mutation::put(&marker, b"")])
+            .map_err(Error::Transaction)
     }
 
     /// Commit one page and its exclusive primary-key cursor as one transaction.
@@ -323,21 +394,25 @@ mod tests {
     const CHILD_DIRECTORY: &str = "SEEKDB_TEST_INDEX_BUILD_DIRECTORY";
     const CHILD_CHECKPOINT: &str = "SEEKDB_TEST_INDEX_BUILD_CHECKPOINT";
 
-    fn rows<'a>(
-        instance: &Instance,
-        tablet: TabletId,
-        writes: impl IntoIterator<Item = RowWrite<'a>>,
-    ) {
+    fn rows<'a>(instance: &Instance, writes: impl IntoIterator<Item = RowWrite<'a>>, commit: bool) {
         let engine = instance.engine();
+        let current = engine.snapshot(None).unwrap();
+        let table = instance.find_table(&current, "docs").unwrap().unwrap();
+        let target = table.row_write_target();
+        drop(current);
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
         let statement = engine.begin_statement(&tx).unwrap();
         for write in writes {
             instance
-                .write_row::<Error>(&tx, &statement, tablet.into(), write, [])
+                .write_row::<Error>(&tx, &statement, target, write, [])
                 .unwrap();
         }
         engine.end_statement(&tx, &statement, false).unwrap();
-        engine.commit(&tx).unwrap();
+        if commit {
+            engine.commit(&tx).unwrap();
+        } else {
+            engine.abort(&tx).unwrap();
+        }
     }
 
     #[test]
@@ -350,7 +425,6 @@ mod tests {
         let base = instance.create_table("docs", b"schema").unwrap();
         rows(
             &instance,
-            base,
             [
                 RowWrite::Insert {
                     key: b"a",
@@ -365,6 +439,7 @@ mod tests {
                     value: b"third",
                 },
             ],
+            true,
         );
         let current = instance.engine().snapshot(None).unwrap();
         let table = instance.find_table(&current, "docs").unwrap().unwrap();
@@ -383,6 +458,26 @@ mod tests {
                 },
             )
             .unwrap();
+        let engine = instance.engine();
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&tx).unwrap();
+        let stale = instance.write_row::<Error>(
+            &tx,
+            &statement,
+            table.row_write_target(),
+            RowWrite::Update {
+                key: b"a",
+                before: b"first",
+                after: b"stale",
+            },
+            [],
+        );
+        assert!(matches!(
+            stale,
+            Err(Error::Transaction(transaction::Error::StaleSchema))
+        ));
+        engine.end_statement(&tx, &statement, true).unwrap();
+        engine.abort(&tx).unwrap();
         let held = instance
             .engine()
             .open_held_snapshot(build.snapshot)
@@ -409,7 +504,6 @@ mod tests {
         );
         rows(
             &instance,
-            base,
             [
                 RowWrite::Insert {
                     key: b"0",
@@ -425,10 +519,35 @@ mod tests {
                     before: b"third",
                 },
             ],
+            true,
+        );
+        rows(
+            &instance,
+            [RowWrite::Delete {
+                key: b"b",
+                before: b"updated",
+            }],
+            true,
+        );
+        rows(
+            &instance,
+            [RowWrite::Insert {
+                key: b"b",
+                value: b"reinserted",
+            }],
+            true,
+        );
+        rows(
+            &instance,
+            [RowWrite::Insert {
+                key: b"rolledback",
+                value: b"uncommitted",
+            }],
+            false,
         );
         if std::env::var_os(CHILD_CHECKPOINT).is_some_and(|value| value == "true") {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            for tablet in [base, build.target.tablet] {
+            for tablet in [base, build.target.tablet, build.capture] {
                 instance
                     .tablets()
                     .flush_and_reclaim(instance.engine(), tablet, 0, deadline)
@@ -500,6 +619,25 @@ mod tests {
             .unwrap();
         assert_eq!(held.version(), source_scn);
         assert!(held.version() < latest.version());
+        let capture = instance.tablets().pin_read(build.capture, &latest).unwrap();
+        let captured = capture
+            .scan(ScanRange {
+                lower: Unbounded,
+                upper: Unbounded,
+                reverse: false,
+                limit: usize::MAX,
+            })
+            .unwrap()
+            .map(|row| {
+                let (key, _) = row.unwrap();
+                key[4..key.len() - 8].to_vec()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            captured,
+            [b"0", b"b", b"b", b"b", b"c"].map(|key| key.to_vec())
+        );
+        drop(capture);
         let private = instance
             .tablets()
             .pin_read(build.target.tablet, &latest)
