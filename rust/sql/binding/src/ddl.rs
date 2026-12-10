@@ -76,7 +76,7 @@ pub fn create_table(node: &Node) -> Result<CreateTable<'_>, CreateTableError> {
 fn validate_table_options<'a>(
     ddl: &parser::CreateTableSyntax<'a>,
 ) -> Result<(Vec<&'a [u8]>, TextCollation), CreateTableError> {
-    if ddl.temporary || ddl.partition.is_some() || ddl.query.is_some() || !ddl.hints.is_empty() {
+    if ddl.temporary || ddl.query.is_some() || !ddl.hints.is_empty() {
         return Err(CreateTableError::Unsupported);
     }
     let mut ignored_engines = Vec::new();
@@ -108,13 +108,14 @@ pub fn bind_columns(elements: &[Node]) -> Result<Vec<ColumnDefinition>, ColumnEr
 }
 
 pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) -> Result<Vec<ColumnDefinition>, ColumnError> {
-    bind_table_columns(elements, false, false, TextCollation::Utf8mb4GeneralCi)
+    bind_table_columns(elements, false, false, false, TextCollation::Utf8mb4GeneralCi)
 }
 
 pub fn bind_table_columns<'a>(
     elements: impl IntoIterator<Item = &'a Node>,
     allow_lobs: bool,
     allow_hidden_key: bool,
+    force_document_id: bool,
     default_collation: TextCollation,
 ) -> Result<Vec<ColumnDefinition>, ColumnError> {
     let mut columns: Vec<ColumnDefinition> = Vec::new();
@@ -270,7 +271,7 @@ pub fn bind_table_columns<'a>(
     if (key_count == 0 && !add_heap_key) || (key_count > 1 && table_primary.is_none()) {
         return Err(ColumnError::Unsupported);
     }
-    let mut add_document_id = key_count > 1;
+    let mut add_document_id = key_count > 1 || (force_document_id && !add_heap_key);
     for (column, explicit_null) in columns.iter_mut().zip(explicit_nullable) {
         if column.storage.autoincrement && (column.key_position != 1 || column.storage.has_current_default) {
             return Err(ColumnError::Unsupported);

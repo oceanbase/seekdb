@@ -653,10 +653,18 @@ pub struct PartitionSyntax<'a> {
     pub span: crate::Span,
 }
 
-impl PartitionSyntax<'_> {
+impl<'a> PartitionSyntax<'a> {
+    pub fn expressions(&self) -> &'a [Node] {
+        match self.kind {
+            PartitionKind::Hash | PartitionKind::Key => {
+                crate::expression::call_arguments(self.expression)
+            }
+            _ => &self.expression.children,
+        }
+    }
+
     pub fn implicit_key(&self) -> bool {
-        matches!(self.kind, PartitionKind::Key)
-            && crate::expression::call_arguments(self.expression).is_empty()
+        matches!(self.kind, PartitionKind::Key) && self.expressions().is_empty()
     }
 }
 

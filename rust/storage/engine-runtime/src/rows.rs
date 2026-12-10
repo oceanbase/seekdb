@@ -25,7 +25,14 @@ pub struct PinnedRows {
 #[derive(Clone, Copy)]
 pub struct RowWriteTarget {
     pub(crate) target: WriteTarget,
-    pub(crate) building: Option<TabletId>,
+    pub(crate) capture: Option<IndexCapture>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct IndexCapture {
+    pub base: TabletId,
+    pub target: TabletId,
+    pub partition: Option<u16>,
 }
 
 impl RowWriteTarget {
@@ -106,8 +113,8 @@ impl Instance {
         self.stage_row(tx, statement, target.target, mutation, check_absent)?;
         let primary = mutation.key();
 
-        if let Some(building) = target.building {
-            self.capture_index_change(tx, statement, target.target.tablet, building, primary)?;
+        if let Some(capture) = target.capture {
+            self.capture_index_change(tx, statement, capture, primary)?;
         }
 
         for keys in indexes {

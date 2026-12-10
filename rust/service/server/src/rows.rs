@@ -26,9 +26,9 @@ use executor::{
 };
 use physical_plan::AnnSearch;
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
-use sql_engine::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
+use sql_engine::{ColumnDefault, Partitioning, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, LobKind, SqlType};
-use tablet_storage::TabletScan;
+use tablet_storage::{TabletRead, TabletScan};
 use transaction::{ScanRange, Snapshot, TabletId, Transaction};
 
 use crate::session::QueryError;
@@ -61,7 +61,10 @@ impl TableLayout {
 pub(crate) struct Table {
     name: Vec<u8>,
     tablet: TabletId,
-    write_target: RowWriteTarget,
+    write_targets: Vec<RowWriteTarget>,
+    base_tablets: Vec<TabletId>,
+    partition: Option<Partitioning>,
+    selected_leaves: Option<Vec<usize>>,
     revision: i64,
     indexes: Vec<engine_runtime::Index>,
     primary: PrimaryKey,
@@ -90,6 +93,14 @@ impl Table {
         let columns = create
             .bind_storage_columns::<()>(true)
             .map_err(|_| QueryError::InvalidRow)?;
+        let partition = create.bind_partition::<()>(&columns).map_err(|_| QueryError::InvalidRow)?;
+        if partition.as_ref().map_or(1, Partitioning::count) != table.partition_count() {
+            return Err(QueryError::InvalidRow);
+        }
+        let base_tablets = table.base_tablets().collect::<Vec<_>>();
+        let write_targets = (0..base_tablets.len()).map(|ordinal| {
+            table.partition_write_target(ordinal).ok_or(QueryError::InvalidRow)
+        }).collect::<Result<_, _>>()?;
         let storage = Self::layout_for(columns)?;
         let document_mapping = table.indexes.iter().find(|index| index.kind == IndexKind::DocumentMapping);
         if document_mapping.map(|index| index.column) != storage.document_column() {
@@ -100,7 +111,10 @@ impl Table {
         Ok(Self {
             name: create.target.name.to_vec(),
             tablet: table.tablet,
-            write_target: table.row_write_target(),
+            write_targets,
+            base_tablets,
+            partition,
+            selected_leaves: None,
             revision: i64::try_from(table.revision.get()).map_err(|_| QueryError::InvalidRow)?,
             primary,
             document_mapping,
@@ -118,6 +132,14 @@ impl Table {
     pub(crate) fn index_name(&self, tablet: &TabletId) -> &[u8] {
         self.indexes.iter().find(|index| index.tablet == *tablet)
             .map_or(b"", |index| index.name.as_slice())
+    }
+
+    pub(crate) fn partition_count(&self) -> usize {
+        self.base_tablets.len()
+    }
+
+    fn leaf_selected(&self, ordinal: usize) -> bool {
+        self.selected_leaves.as_ref().is_none_or(|selected| selected.binary_search(&ordinal).is_ok())
     }
 
     pub(crate) fn identity(&self) -> (TabletId, u64) {
@@ -211,7 +233,7 @@ impl Table {
     }
 
     pub(crate) fn write_target(&self) -> transaction::WriteTarget {
-        self.write_target.write_target()
+        self.write_targets[0].write_target()
     }
 
     pub(crate) fn index_column(&self, name: &[u8]) -> Result<u64, QueryError> {
@@ -301,6 +323,15 @@ impl Table {
             has_triggers: false,
             columns: self.columns.clone(),
         }
+    }
+
+    fn partition_of(&self, row: &[Value]) -> Result<usize, QueryError> {
+        let Some(partition) = &self.partition else { return Ok(0) };
+        partition.locate(row)?.ok_or(QueryError::NoPartition)
+    }
+
+    fn partition_of_document(&self, document: ::fulltext::ranker::DocId) -> Result<usize, QueryError> {
+        fulltext::document_partition(document, self.partition_count())
     }
 
     fn primary_key(&self, row: &[Value]) -> Result<RowKey, QueryError> {
@@ -515,6 +546,23 @@ impl ReadCatalog for Access<'_> {
         Ok(table)
     }
 
+    fn partition_ids(&self, table: &Table, name: &[u8]) -> Option<Vec<u64>> {
+        let leaves = table.partition.as_ref()?.leaves(name)?;
+        table.base_tablets.get(leaves).map(|tablets| tablets.iter().map(|id| id.0).collect())
+    }
+
+    fn select_partitions(&mut self, table: &mut Table, ids: &[u64]) -> Result<(), sql_engine::StatementError<QueryError>> {
+        let ids = ids.iter().copied().collect::<std::collections::BTreeSet<_>>();
+        let leaves = table.base_tablets.iter().enumerate().filter_map(|(ordinal, id)| {
+            ids.contains(&id.0).then_some(ordinal)
+        }).collect::<Vec<_>>();
+        if leaves.is_empty() || leaves.len() != ids.len() {
+            return Err(sql_engine::StatementError::Catalog(QueryError::InvalidRow));
+        }
+        table.selected_leaves = Some(leaves);
+        Ok(())
+    }
+
     fn require_base_storage(&mut self, _: &Table) -> Result<(), QueryError> {
         Ok(())
     }
@@ -545,39 +593,33 @@ impl ReadCatalog for Access<'_> {
 pub(crate) struct PinnedTable {
     table: Table,
     rows: PinnedRows,
+    partitions: Vec<TabletRead>,
 }
 
 impl PinnedTable {
     fn scan(&self, selection: ScanBounds) -> Result<RowCursor<'_>, QueryError> {
-        let (first, last) = match selection {
-            ScanBounds::Full => (None, None),
-            ScanBounds::PrimaryKey(key) => (Some(key), Some(key)),
-            ScanBounds::PrimaryRange { first, last } => (Some(first), Some(last)),
-        };
-        let first = first.map(key);
-        let last = last.map(key);
-        let lower = first
-            .as_ref()
-            .map_or(Unbounded, |key| Included(key.as_slice()));
-        let upper = last
-            .as_ref()
-            .map_or(Unbounded, |key| Included(key.as_slice()));
-        let rows = self
-            .rows
-            .table
-            .scan(ScanRange {
-                lower,
-                upper,
-                reverse: false,
-                limit: usize::MAX,
-            })
-            .map_err(QueryError::tablet)?;
         Ok(RowCursor {
             table: &self.table,
-            rows,
+            rows: scan_tablet(&self.rows.table, selection)?,
+            remaining: self.partitions.iter(),
+            selection,
             index_key: None,
         })
     }
+}
+
+fn scan_tablet(tablet: &TabletRead, selection: ScanBounds) -> Result<TabletScan<'_>, QueryError> {
+    let (first, last) = match selection {
+        ScanBounds::Full => (None, None),
+        ScanBounds::PrimaryKey(key) => (Some(key), Some(key)),
+        ScanBounds::PrimaryRange { first, last } => (Some(first), Some(last)),
+    };
+    let first = first.map(key);
+    let last = last.map(key);
+    let lower = first.as_ref().map_or(Unbounded, |key| Included(key.as_slice()));
+    let upper = last.as_ref().map_or(Unbounded, |key| Included(key.as_slice()));
+    tablet.scan(ScanRange { lower, upper, reverse: false, limit: usize::MAX })
+        .map_err(QueryError::tablet)
 }
 
 static INDEX_LAYOUT: std::sync::LazyLock<RowLayout> = std::sync::LazyLock::new(|| {
@@ -593,18 +635,30 @@ static INDEX_LAYOUT: std::sync::LazyLock<RowLayout> = std::sync::LazyLock::new(|
 pub(crate) struct RowCursor<'a> {
     table: &'a Table,
     rows: TabletScan<'a>,
+    remaining: std::slice::Iter<'a, TabletRead>,
+    selection: ScanBounds,
     index_key: Option<i64>,
+}
+
+impl RowCursor<'_> {
+    fn next_value(&mut self) -> Result<Option<std::sync::Arc<[u8]>>, QueryError> {
+        loop {
+            if let Some((_, row)) = self.rows.next().transpose().map_err(QueryError::tablet)? {
+                return Ok(Some(row.value));
+            }
+            let Some(partition) = self.remaining.next() else { return Ok(None) };
+            self.rows = scan_tablet(partition, self.selection)?;
+        }
+    }
 }
 
 impl Cursor for RowCursor<'_> {
     type Error = QueryError;
     fn advance(&mut self) -> Result<Option<impl Row + '_>, QueryError> {
-        let Some((_, row)) = self.rows.next().transpose().map_err(QueryError::tablet)? else {
-            return Ok(None);
-        };
+        let Some(value) = self.next_value()? else { return Ok(None) };
         if let Some(secondary) = self.index_key {
             let primary = u64::from_be_bytes(
-                row.value
+                value
                     .as_ref()
                     .try_into()
                     .map_err(|_| QueryError::InvalidRow)?,
@@ -619,7 +673,7 @@ impl Cursor for RowCursor<'_> {
             .map(Some)
             .map_err(|_| QueryError::InvalidRow);
         }
-        self.table.decode(&row.value).map(Some)
+        self.table.decode(&value).map(Some)
     }
 }
 
@@ -633,14 +687,15 @@ impl ScanReader for Access<'_> {
     type Cursor<'a> = RowCursor<'a> where Self: 'a;
 
     fn prepare(&self, table: &Table) -> Result<PinnedTable, QueryError> {
-        let rows = self
-            .instance
-            .pin_table(&self.snapshot, table.tablet, &table.indexes)
+        let mut selected = table.base_tablets.iter().copied().enumerate()
+            .filter_map(|(ordinal, id)| table.leaf_selected(ordinal).then_some(id));
+        let first = selected.next().ok_or(QueryError::InvalidRow)?;
+        let rows = self.instance.pin_table(&self.snapshot, first, &table.indexes)
             .map_err(QueryError::storage)?;
-        Ok(PinnedTable {
-            table: table.clone(),
-            rows,
-        })
+        let partitions = selected.map(|id| {
+            self.instance.tablets().pin_read(id, &self.snapshot)
+        }).collect::<Result<_, _>>().map_err(QueryError::tablet)?;
+        Ok(PinnedTable { table: table.clone(), rows, partitions })
     }
 
     fn scan<'a>(
@@ -686,6 +741,8 @@ impl IndexReader for Access<'_> {
         Ok(RowCursor {
             table: &table.table,
             rows,
+            remaining: [].iter(),
+            selection: ScanBounds::Full,
             index_key: Some(*value),
         })
     }
@@ -785,13 +842,18 @@ impl Writer<'_> {
         }
     }
 
-    fn new_row_id(&mut self) -> Result<Value, QueryError> {
+    fn new_row_id(&mut self, ordinal: Option<usize>) -> Result<Value, QueryError> {
         self.control.check()?;
         // Transaction IDs are reserved durably before the engine admits writes.
         *self.next_heap_row = self.next_heap_row.checked_add(1).ok_or(QueryError::InvalidRow)?;
         let mut id = [0; 16];
         id[..8].copy_from_slice(&self.tx.id().0.to_be_bytes());
-        id[8..].copy_from_slice(&self.next_heap_row.to_be_bytes());
+        let sequence = match ordinal {
+            Some(ordinal) => self.next_heap_row.checked_mul(engine_runtime::MAX_PARTITIONS as u64)
+                .and_then(|seq| seq.checked_add(ordinal as u64)).ok_or(QueryError::InvalidRow)?,
+            None => *self.next_heap_row,
+        };
+        id[8..].copy_from_slice(&sequence.to_be_bytes());
         Ok(Value::Binary(id.as_slice().into()))
     }
 
@@ -815,8 +877,9 @@ impl Writer<'_> {
         let primary = match &change {
             RowWrite::Insert { key, .. } | RowWrite::Update { key, .. } | RowWrite::Delete { key, .. } => *key,
         };
+        let ordinal = table.partition_of(before.or(after).ok_or(QueryError::InvalidRow)?)?;
         self.instance.write_row(
-            self.tx, self.statement, table.write_target, change,
+            self.tx, self.statement, table.write_targets[ordinal], change,
             index_keys(table, primary, before, after),
         )?;
         for index in &table.indexes {
@@ -856,9 +919,8 @@ impl StatementWriter for Writer<'_> {
         mut consume: impl FnMut(Self::Row<'_>) -> Result<(), QueryError>,
     ) -> Result<(), QueryError> {
         let mut rows = storage.scan(selection)?;
-        for item in &mut rows.rows {
-            let (_, row) = item.map_err(QueryError::tablet)?;
-            consume(storage.table.decode(&row.value)?)?;
+        while let Some(value) = rows.next_value()? {
+            consume(storage.table.decode(&value)?)?;
         }
         Ok(())
     }
@@ -866,18 +928,20 @@ impl StatementWriter for Writer<'_> {
     fn lock_row(&self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
         let table = &storage.table;
         let key = table.primary_key(row)?;
-        self.lock_insert_key(table.write_target(), key.as_ref())
+        let ordinal = table.partition_of(row)?;
+        self.lock_insert_key(table.write_targets[ordinal].write_target(), key.as_ref())
     }
 
     fn conflicting_rows<'row>(
         &self, storage: &'row PinnedTable, row: &[Value],
     ) -> Result<Vec<OwnedRow<'row>>, QueryError> {
         let table = &storage.table;
+        let ordinal = table.partition_of(row)?;
         let primary = if matches!(table.primary, PrimaryKey::Heap(_)) {
             None
         } else {
             let key = table.primary_key(row)?;
-            self.lock_insert_key(table.write_target(), key.as_ref())?;
+            self.lock_insert_key(table.write_targets[ordinal].write_target(), key.as_ref())?;
             Some(key)
         };
         let mut secondary = Vec::new();
@@ -895,7 +959,7 @@ impl StatementWriter for Writer<'_> {
         let snapshot = self.instance.engine().statement_current_snapshot(self.tx, self.statement)
             .map_err(QueryError::Transaction)?;
         let tablets = self.instance.tablets();
-        let base = tablets.pin_read(table.tablet, &snapshot)?;
+        let base = tablets.pin_read(table.base_tablets[ordinal], &snapshot)?;
         let mut conflicts = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         if let Some(key) = &primary {
@@ -923,7 +987,8 @@ impl StatementWriter for Writer<'_> {
                 return Err(QueryError::InvalidRow);
             }
             materialized = row.to_vec();
-            materialized[slot] = self.new_row_id()?;
+            let ordinal = table.partition_of(row)?;
+            materialized[slot] = self.new_row_id(table.partition.is_some().then_some(ordinal))?;
             &materialized
         } else {
             row
@@ -947,14 +1012,16 @@ impl StatementWriter for Writer<'_> {
         let table = &storage.table;
         let key = table.primary_key(before)?;
         let new_key = table.primary_key(after)?;
-        if key.as_ref() != new_key.as_ref() {
+        let ordinal = table.partition_of(after)?;
+        let moved = table.partition_of(before)? != ordinal;
+        if key.as_ref() != new_key.as_ref() || moved {
             self.delete_row(table, &key, before)?;
-            if let Some(slot) = table.primary.document_slot() {
-                // Online backfill reconciles changes per primary key. Distinct
-                // identities keep the old key's deletion from removing the new posting.
+            if let Some(slot) = table.primary.generated_slot() {
+                // A row that moves has a separate document identity from the old key.
                 let mut materialized = after.to_vec();
-                materialized[slot] = self.new_row_id()?;
-                return self.insert_row(table, &new_key, &materialized);
+                materialized[slot] = self.new_row_id(table.partition.is_some().then_some(ordinal))?;
+                let key = table.primary_key(&materialized)?;
+                return self.insert_row(table, &key, &materialized);
             }
             return self.insert_row(table, &new_key, after);
         }

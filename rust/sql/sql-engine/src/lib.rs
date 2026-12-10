@@ -18,6 +18,8 @@ pub use binding::supports_table_reference;
 
 mod catalog;
 mod ddl;
+mod partition;
+pub use partition::Partitioning;
 mod select;
 mod settings;
 mod temporal;

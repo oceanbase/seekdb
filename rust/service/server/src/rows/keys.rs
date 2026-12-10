@@ -37,15 +37,15 @@ impl PrimaryKey {
             }
             Ok(slot)
         }).collect::<Result<Vec<_>, _>>()?;
+        let document = columns.iter().position(|column| !column.visible && column.key_position == 0);
         if let [slot] = key_slots.as_slice() {
             match (columns[*slot].visible, columns[*slot].data_type) {
-                (true, ColumnKind::Signed(_)) => return Ok(Self::Integer(*slot)),
+                (true, ColumnKind::Signed(_)) if document.is_none() => return Ok(Self::Integer(*slot)),
                 (false, ColumnKind::Varbinary) => return Ok(Self::Heap(*slot)),
                 _ => {}
             }
         }
-        let document = columns.iter().position(|column| !column.visible && column.key_position == 0)
-            .ok_or(QueryError::InvalidRow)?;
+        let document = document.ok_or(QueryError::InvalidRow)?;
         if key_slots.is_empty() {
             return Err(QueryError::InvalidRow);
         }

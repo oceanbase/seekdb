@@ -222,7 +222,7 @@ fn scan(id: RelationId, relation: BoundRelation<'_>) -> Result<LogicalPlan<'_>, 
     let BoundRelation::Table(table) = relation else {
         return Err(Unsupported);
     };
-    if table.snapshot.is_some() || table.sampling.is_some() || table.partitions.is_some() {
+    if table.snapshot.is_some() || table.sampling.is_some() {
         return Err(Unsupported);
     }
     Ok(LogicalPlan::Scan { relation: id, table })

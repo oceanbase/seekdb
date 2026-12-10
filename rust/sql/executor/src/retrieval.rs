@@ -81,6 +81,9 @@ impl<'a, S: FulltextSource> FulltextScan<'a, S> {
             let boolean = matches!(rule, MatchRule::Boolean(_));
             let score = output != FulltextOutput::Matches || boolean;
             memory.grow(Ranker::ordered_bytes(terms, score).ok_or(MemoryLimit)?)?;
+            if score {
+                memory.grow(Ranker::grouped_score_bytes(terms, source.scoring_groups()).ok_or(MemoryLimit)?)?;
+            }
             if boolean {
                 memory.grow(terms.checked_mul(size_of::<f64>()).ok_or(MemoryLimit)?)?;
             }
