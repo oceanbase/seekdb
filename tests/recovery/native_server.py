@@ -334,6 +334,64 @@ def run_databases(binary, work):
             cursor.execute("INSERT INTO events VALUES (1)")
 
 
+def run_catalog(binary, work):
+    directory = work / "catalog"
+    log = work / "catalog.log"
+    lookup = "SELECT oid, relnamespace, relkind FROM pg_class WHERE relname = %s"
+    query = "SELECT payload FROM public.renamed_events WHERE id = %s"
+    update = "UPDATE public.renamed_events SET payload = 'stale' WHERE id = %s"
+    with server(binary, directory, None, log) as (_, port):
+        with closing(connect(port, "")) as client:
+            client.prepare_threshold = 5
+            client.execute(
+                "CREATE TABLE public.events (id BIGINT PRIMARY KEY, payload VARCHAR(30) DEFAULT 'kept')"
+            )
+            client.execute("INSERT INTO public.events (id) VALUES (1)")
+            assert client.execute(
+                "SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = 'public'"
+            ).fetchone() == (2200,)
+            relation = client.execute(lookup, ("events",), prepare=True).fetchone()
+            assert relation is not None and relation[1:] == (2200, "r")
+            client.execute("CREATE TABLE public.taken (id BIGINT PRIMARY KEY)")
+            with client.cursor() as cursor:
+                expect_error(cursor, "ALTER TABLE public.events RENAME TO taken", "42P07")
+            assert client.execute(lookup, ("events",), prepare=True).fetchone() == relation
+            with closing(connect(port, "")) as reader:
+                reader.execute("SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ")
+                reader.execute("START TRANSACTION")
+                assert reader.execute(lookup, ("events",)).fetchone() == relation
+                client.execute("ALTER TABLE public.events RENAME TO renamed_events")
+                assert reader.execute(lookup, ("events",)).fetchone() == relation
+                assert reader.execute("SELECT payload FROM public.events").fetchone() == ("kept",)
+                reader.execute("ROLLBACK")
+                assert reader.execute(lookup, ("events",)).fetchone() is None
+            assert client.execute(lookup, ("events",), prepare=True).fetchone() is None
+            assert client.execute(lookup, ("renamed_events",), prepare=True).fetchone() == relation
+            assert client.execute(query, (1,)).fetchone() == ("kept",)
+
+    with server(binary, directory, None, log, stop=signal.SIGTERM) as (_, port):
+        with closing(connect(port, "")) as client, closing(connect(port, "")) as ddl:
+            client.prepare_threshold = 5
+            assert client.execute(lookup, ("renamed_events",)).fetchone() == relation
+            assert client.execute(query, (1,), prepare=True).fetchone() == ("kept",)
+            client.execute(update, (99,), prepare=True)
+            ddl.execute("DROP TABLE public.renamed_events")
+            ddl.execute(
+                "CREATE TABLE public.renamed_events (id BIGINT PRIMARY KEY, payload VARCHAR(30))"
+            )
+            ddl.execute("INSERT INTO public.renamed_events VALUES (1, 'replacement')")
+            new_relation = client.execute(lookup, ("renamed_events",)).fetchone()
+            assert new_relation is not None and new_relation[0] > relation[0]
+            for statement in (query, update):
+                try:
+                    client.execute(statement, (1,), prepare=True)
+                except psycopg.Error as error:
+                    assert error.sqlstate == "0A000" and "changed relation" in str(error), error
+                else:
+                    raise AssertionError(f"prepared statement reused a replaced relation: {statement}")
+            assert ddl.execute(query, (1,)).fetchone() == ("replacement",)
+
+
 def run_prepared_statements(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "prepared", password, work / "prepared.log", stop=signal.SIGTERM) as (_, port):
@@ -783,6 +841,7 @@ def main():
         run_streamed_lobs(binary, Path(directory))
         run_lob_after_recycling(binary, Path(directory))
         run_databases(binary, Path(directory))
+        run_catalog(binary, Path(directory))
         run_transaction_modes(binary, Path(directory))
         run_row_lock_waits(binary, Path(directory))
         run_prepared_statements(binary, Path(directory))
@@ -792,7 +851,7 @@ def main():
         run(binary, Path(directory), options.single_node)
     recovery = "single-node recovery" if options.single_node else "switchover"
     print("Native PostgreSQL startup validation, open-transaction crash, streamed LOBs, database "
-          "namespaces, transaction modes, row lock waits, prepared statements, index lifecycle, savepoints, concurrent writes, "
+          "namespaces, catalog identity, transaction modes, row lock waits, prepared statements, index lifecycle, savepoints, concurrent writes, "
           f"WAL recycling with a near-limit LOB, {recovery}, and shutdown passed")
 
 

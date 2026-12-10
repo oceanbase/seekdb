@@ -34,6 +34,7 @@ pub(super) fn worker_error(error: impl std::fmt::Display) -> PgWireError {
 pub(super) fn query_error(query: QueryError) -> PgWireError {
     let (code, message) = match query {
         QueryError::Syntax => ("42601", "invalid SQL"),
+        QueryError::ChangedRelation => ("0A000", "cached statement references a changed relation"),
         QueryError::ChangedResultType => ("0A000", "cached statement cannot change result type"),
         QueryError::InvalidParameters => ("08P01", "incorrect statement parameters"),
         QueryError::FailedTransaction => ("25P02", "current transaction is aborted"),

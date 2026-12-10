@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::RefCell;
 use std::ops::{
     Bound::{Included, Unbounded},
     RangeInclusive,
@@ -45,6 +46,7 @@ pub(crate) struct TableLayout {
 
 #[derive(Clone)]
 pub(crate) struct Table {
+    relation: engine_runtime::RelationId,
     tablet: TabletId,
     write_target: transaction::WriteTarget,
     revision: i64,
@@ -67,7 +69,7 @@ impl Table {
     }
 
     pub(crate) fn layout_for(
-        columns: Vec<ColumnDefinition>,
+        columns: &[ColumnDefinition],
     ) -> Result<TableLayout, QueryError> {
         if columns
             .first()
@@ -82,7 +84,7 @@ impl Table {
         let mut typed = Vec::new();
         let mut metadata = Vec::new();
         let mut defaults = Vec::new();
-        for (slot, c) in columns.into_iter().enumerate() {
+        for (slot, c) in columns.iter().enumerate() {
             if c.generated
                 || !c.visible
                 || c.storage.autoincrement
@@ -135,7 +137,7 @@ impl Table {
             defaults.push(default);
             metadata.push(Column {
                 id: c.storage.id,
-                name: c.name,
+                name: c.name.clone(),
                 visibility: ColumnVisibility::Visible,
                 not_null_for_read: !nullable,
                 auto_increment: false,
@@ -212,7 +214,7 @@ impl Table {
 
     fn metadata(&self) -> catalog_metadata::Table {
         catalog_metadata::Table {
-            id: self.tablet.0,
+            id: self.relation.0,
             version: self.revision,
             has_triggers: false,
             columns: self.columns.clone(),
@@ -339,50 +341,100 @@ fn row_key(row: &[Value]) -> Result<[u8; 8], QueryError> {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct RelationDependency {
+    database: String,
+    name: String,
+    id: engine_runtime::RelationId,
+}
+
 pub(crate) struct Access<'a> {
     pub instance: &'a Instance,
     pub snapshot: Snapshot,
     pub database: &'a [u8],
+    pub dependencies: Option<&'a RefCell<Vec<RelationDependency>>>,
 }
 
 pub(crate) fn table_name<'a>(
     selected: &'a [u8],
     source: TableReference<'a>,
 ) -> Result<engine_runtime::TableName<'a>, QueryError> {
+    let qualifier = source.database;
+    if qualifier.is_some_and(crate::system_view::reserved_schema) {
+        return Err(QueryError::UnknownTable);
+    }
     Ok(engine_runtime::TableName {
-        database: std::str::from_utf8(source.database.unwrap_or(selected))
+        database: std::str::from_utf8(qualifier.filter(|schema| !schema.eq_ignore_ascii_case(b"public")).unwrap_or(selected))
             .map_err(|_| QueryError::Syntax)?,
         table: std::str::from_utf8(source.name).map_err(|_| QueryError::Syntax)?,
     })
 }
 
+// Instances created before typed definitions stored their CREATE TABLE SQL.
+fn legacy_columns(definition: &[u8]) -> Result<Vec<ColumnDefinition>, QueryError> {
+    let parsed = sql_engine::parse_statement(
+        definition,
+        sql_engine::StackBounds { low: 0, high: usize::MAX },
+        Default::default(),
+    ).map_err(|_| QueryError::Unsupported)?;
+    let sql_engine::Statement::Ddl(sql_engine::DdlStatement::CreateTable(create)) = parsed
+        .classify::<()>()
+        .map_err(|_| QueryError::InvalidRow)?
+    else {
+        return Err(QueryError::InvalidRow);
+    };
+    let elements = create
+        .bind_elements_for_storage::<()>(true)
+        .map_err(|_| QueryError::InvalidRow)?;
+    Ok(elements.columns)
+}
+
 impl Access<'_> {
+    pub(crate) fn check_dependencies(&self, dependencies: &[RelationDependency]) -> Result<(), QueryError> {
+        for dependency in dependencies {
+            let name = engine_runtime::TableName {
+                database: &dependency.database,
+                table: &dependency.name,
+            };
+            let table = self.instance.find_table(&self.snapshot, name);
+            match table {
+                Ok(Some(table)) if table.id == dependency.id => {}
+                Ok(_) | Err(engine_runtime::Error::DatabaseNotFound) => {
+                    return Err(QueryError::ChangedRelation);
+                }
+                Err(error) => return Err(QueryError::storage(error)),
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn table(&self, source: TableReference<'_>) -> Result<Table, QueryError> {
+        let name = table_name(self.database, source)?;
         let table = self
             .instance
-            .find_table(&self.snapshot, table_name(self.database, source)?)
+            .find_table(&self.snapshot, name)
             .map_err(QueryError::storage)?
             .ok_or(QueryError::UnknownTable)?;
-        let parsed = sql_engine::parse_statement(
-            &table.definition,
-            sql_engine::StackBounds { low: 0, high: usize::MAX },
-            Default::default(),
-        ).map_err(|_| QueryError::Unsupported)?;
-        let sql_engine::Statement::Ddl {
-            command: sql_engine::DdlStatement::CreateTable(create),
-            ..
-        } = parsed
-            .classify::<()>()
-            .map_err(|_| QueryError::InvalidRow)?
-        else {
-            return Err(QueryError::InvalidRow);
-        };
-        let columns = create
-            .bind_elements_for_storage::<()>(true)
+        if let Some(dependencies) = self.dependencies {
+            let dependency = RelationDependency {
+                database: name.database.into(),
+                name: name.table.into(),
+                id: table.id,
+            };
+            let mut dependencies = dependencies.borrow_mut();
+            if !dependencies.contains(&dependency) {
+                dependencies.push(dependency);
+            }
+        }
+        let definitions = catalog_metadata::native_table::decode(&table.definition)
             .map_err(|_| QueryError::InvalidRow)?;
-        let TableLayout { layout, columns, defaults } =
-            Table::layout_for(columns.columns)?;
+        let definitions = match definitions {
+            Some(columns) => columns,
+            None => legacy_columns(&table.definition)?,
+        };
+        let TableLayout { layout, columns, defaults } = Table::layout_for(&definitions)?;
         Ok(Table {
+            relation: table.id,
             tablet: table.tablet,
             write_target: table.write_target(),
             revision: i64::try_from(table.revision.get()).map_err(|_| QueryError::InvalidRow)?,

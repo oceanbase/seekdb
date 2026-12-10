@@ -304,6 +304,7 @@ mod tests {
             instance: &instance,
             snapshot: instance.engine().snapshot(None).unwrap(),
             database: b"test",
+            dependencies: None,
         };
         let settings = CompileSettings::default();
         let mut cache = PointReads::default();

@@ -1,0 +1,146 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use sql_types::{IntegerWidth, LobKind};
+
+use crate::column_history::{ColumnDefinition, ColumnKind};
+
+const FORMAT: &[u8] = b"NTB1";
+
+#[derive(Debug)]
+pub struct InvalidDefinition;
+
+/// Persist the columns accepted by the native row layout.
+pub fn encode(columns: &[ColumnDefinition]) -> Result<Vec<u8>, InvalidDefinition> {
+    let mut output = FORMAT.to_vec();
+    for column in columns {
+        output.extend_from_slice(&column.storage.id.to_le_bytes());
+        output.extend_from_slice(&column.size.to_le_bytes());
+        output.extend_from_slice(&column.storage.precision.to_le_bytes());
+        output.extend_from_slice(&column.storage.scale.to_le_bytes());
+        output.push(encode_kind(column.data_type)?);
+        output.push(u8::try_from(column.key_position).map_err(|_| InvalidDefinition)?);
+        output.push(u8::from(column.nullable));
+        put_bytes(&mut output, &column.name)?;
+        if column.storage.has_current_default {
+            output.push(1);
+            put_bytes(&mut output, &column.storage.current_default)?;
+        } else {
+            output.push(0);
+        }
+    }
+    Ok(output)
+}
+
+pub fn decode(bytes: &[u8]) -> Result<Option<Vec<ColumnDefinition>>, InvalidDefinition> {
+    let Some(mut input) = bytes.strip_prefix(FORMAT) else {
+        return Ok(None);
+    };
+    let mut columns = Vec::new();
+    while !input.is_empty() {
+        let id = i64::from_le_bytes(take(&mut input)?);
+        let size = u32::from_le_bytes(take(&mut input)?);
+        let precision = i16::from_le_bytes(take(&mut input)?);
+        let scale = i16::from_le_bytes(take(&mut input)?);
+        let [kind, key_position, nullable] = take(&mut input)?;
+        let name = bytes_field(&mut input)?.to_vec();
+        let mut column = ColumnDefinition::for_create(
+            id,
+            name,
+            decode_kind(kind)?,
+            size,
+            i64::from(key_position),
+            flag(nullable)?,
+        );
+        column.storage.precision = precision;
+        column.storage.scale = scale;
+        let [has_default] = take(&mut input)?;
+        if flag(has_default)? {
+            column.storage.has_current_default = true;
+            column.storage.current_default = bytes_field(&mut input)?.to_vec();
+        }
+        columns.push(column);
+    }
+    Ok(Some(columns))
+}
+
+fn encode_kind(kind: ColumnKind) -> Result<u8, InvalidDefinition> {
+    Ok(match kind {
+        ColumnKind::Signed(width) => width as u8,
+        ColumnKind::Varbinary => 1,
+        ColumnKind::Utf8mb4 => 2,
+        ColumnKind::Utf8mb4Char => 3,
+        ColumnKind::Text(tier) => 40 + lob_code(tier),
+        ColumnKind::Blob(tier) => 44 + lob_code(tier),
+        _ => return Err(InvalidDefinition),
+    })
+}
+
+fn decode_kind(code: u8) -> Result<ColumnKind, InvalidDefinition> {
+    Ok(match code {
+        1 => ColumnKind::Varbinary,
+        2 => ColumnKind::Utf8mb4,
+        3 => ColumnKind::Utf8mb4Char,
+        40..=43 => ColumnKind::Text(lob_kind(code - 40)?),
+        44..=47 => ColumnKind::Blob(lob_kind(code - 44)?),
+        _ => ColumnKind::Signed(IntegerWidth::from_bits(code).ok_or(InvalidDefinition)?),
+    })
+}
+
+fn lob_code(kind: LobKind) -> u8 {
+    match kind {
+        LobKind::Tiny => 0,
+        LobKind::Regular => 1,
+        LobKind::Medium => 2,
+        LobKind::Long => 3,
+    }
+}
+
+fn lob_kind(code: u8) -> Result<LobKind, InvalidDefinition> {
+    match code {
+        0 => Ok(LobKind::Tiny),
+        1 => Ok(LobKind::Regular),
+        2 => Ok(LobKind::Medium),
+        3 => Ok(LobKind::Long),
+        _ => Err(InvalidDefinition),
+    }
+}
+
+fn flag(value: u8) -> Result<bool, InvalidDefinition> {
+    match value {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(InvalidDefinition),
+    }
+}
+
+fn put_bytes(output: &mut Vec<u8>, value: &[u8]) -> Result<(), InvalidDefinition> {
+    let len = u32::try_from(value.len()).map_err(|_| InvalidDefinition)?;
+    output.extend_from_slice(&len.to_le_bytes());
+    output.extend_from_slice(value);
+    Ok(())
+}
+
+fn bytes_field<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], InvalidDefinition> {
+    let len = u32::from_le_bytes(take(input)?) as usize;
+    let (value, rest) = input.split_at_checked(len).ok_or(InvalidDefinition)?;
+    *input = rest;
+    Ok(value)
+}
+
+fn take<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], InvalidDefinition> {
+    let (value, rest) = input.split_first_chunk().ok_or(InvalidDefinition)?;
+    *input = rest;
+    Ok(*value)
+}

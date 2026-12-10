@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::{
-    num::NonZeroU64,
+    num::{NonZeroU32, NonZeroU64},
     ops::Bound::{Excluded, Included, Unbounded},
     time::{Duration, Instant},
 };
@@ -29,7 +29,12 @@ use crate::{Error, Instance};
 pub(crate) const TABLET: TabletId = TabletId(1);
 pub const DEFAULT_DATABASE: &str = "test";
 const TABLE_FORMAT: &[u8; 4] = b"STB3";
+const TABLE_WITH_IDENTITY: &[u8; 4] = b"STB4";
 const DATABASE_MARKER: &[u8] = b"SDB1";
+const OID_COUNTER: &[u8] = &[2];
+const FIRST_USER_OID: u32 = 16384;
+// Reserve the upper half for projecting table identities in STB3 records.
+const LEGACY_OID_START: u32 = 1 << 31;
 
 #[derive(Clone, Copy)]
 pub struct TableName<'a> {
@@ -77,7 +82,13 @@ impl TableName<'_> {
     }
 }
 
+/// Identity of a catalog relation, retained when its physical tablet changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelationId(pub u64);
+
 pub struct Table {
+    pub id: RelationId,
+    oid: Option<NonZeroU32>,
     pub tablet: TabletId,
     pub revision: NonZeroU64,
     pub definition: Vec<u8>,
@@ -123,7 +134,13 @@ impl Table {
 
     fn encode(&self) -> Vec<u8> {
         let mut value = Vec::with_capacity(TABLE_FORMAT.len() + 16 + self.definition.len());
-        value.extend_from_slice(TABLE_FORMAT);
+        if self.oid.is_none() && self.id.0 == self.tablet.0 {
+            value.extend_from_slice(TABLE_FORMAT);
+        } else {
+            value.extend_from_slice(TABLE_WITH_IDENTITY);
+            value.extend_from_slice(&self.id.0.to_le_bytes());
+            value.extend_from_slice(&self.oid.map_or(0, NonZeroU32::get).to_le_bytes());
+        }
         value.extend_from_slice(&self.tablet.0.to_le_bytes());
         value.extend_from_slice(&self.revision.get().to_le_bytes());
         value.extend_from_slice(&(self.indexes.len() as u32).to_le_bytes());
@@ -138,13 +155,27 @@ impl Table {
         value
     }
 
+    fn decode_identity(
+        value: &[u8],
+    ) -> Result<(RelationId, Option<NonZeroU32>, TabletId, &[u8]), Error> {
+        let (relation_id, oid, value) = if let Some(bytes) = value.strip_prefix(TABLE_WITH_IDENTITY) {
+            let (id, rest) = bytes.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
+            let (oid, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+            let oid = NonZeroU32::new(u32::from_le_bytes(*oid));
+            if oid.is_some_and(|oid| !(FIRST_USER_OID..LEGACY_OID_START).contains(&oid.get())) {
+                return Err(Error::InvalidCatalog);
+            }
+            (Some(RelationId(decode_tablet(id)?.0)), oid, rest)
+        } else {
+            (None, None, value.strip_prefix(TABLE_FORMAT).ok_or(Error::InvalidCatalog)?)
+        };
+        let (tablet, rest) = value.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
+        let tablet = decode_tablet(tablet)?;
+        Ok((relation_id.unwrap_or(RelationId(tablet.0)), oid, tablet, rest))
+    }
+
     fn decode(value: &[u8]) -> Result<Self, Error> {
-        let value = value
-            .strip_prefix(TABLE_FORMAT)
-            .ok_or(Error::InvalidCatalog)?;
-        let (id, rest) = value
-            .split_first_chunk::<8>()
-            .ok_or(Error::InvalidCatalog)?;
+        let (id, oid, tablet, rest) = Self::decode_identity(value)?;
         let (revision, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
         let (count, mut rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
         let mut indexes = Vec::new();
@@ -169,7 +200,9 @@ impl Table {
             rest = tail;
         }
         Ok(Self {
-            tablet: decode_tablet(id)?,
+            id,
+            oid,
+            tablet,
             revision: NonZeroU64::new(u64::from_le_bytes(*revision))
                 .ok_or(Error::InvalidCatalog)?,
             definition: rest.to_vec(),
@@ -198,6 +231,10 @@ pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Res
         .map_err(Error::Tablet)?;
     for row in rows {
         let (key, row) = row.map_err(Error::Tablet)?;
+        if key.as_slice() == OID_COUNTER {
+            decode_oid_counter(&row.value)?;
+            continue;
+        }
         if let Some((0, name)) = key.split_first() {
             check_name(std::str::from_utf8(name).map_err(|_| Error::InvalidCatalog)?)?;
             if row.value.as_ref() != DATABASE_MARKER {
@@ -340,6 +377,62 @@ impl Instance {
         row.map(|row| Table::decode(&row.value)).transpose()
     }
 
+    /// List relation names and OIDs visible in the supplied catalog snapshot.
+    pub fn list_tables(
+        &self,
+        snapshot: &Snapshot,
+        database: &str,
+    ) -> Result<Vec<(String, u32)>, Error> {
+        let read = self.tablets.pin_read(TABLET, snapshot).map_err(Error::Tablet)?;
+        if !has_database(&read, database)? {
+            return Err(Error::DatabaseNotFound);
+        }
+        let prefix = table_prefix(database)?;
+        let mut upper = prefix.clone();
+        *upper.last_mut().unwrap() = 1;
+        let scan = read.scan(ScanRange {
+            lower: Included(&prefix),
+            upper: Excluded(&upper),
+            reverse: false,
+            limit: usize::MAX,
+        }).map_err(Error::Tablet)?;
+        scan.map(|row| {
+            let (key, row) = row.map_err(Error::Tablet)?;
+            let name = String::from_utf8(key[prefix.len()..].to_vec())
+                .map_err(|_| Error::InvalidCatalog)?;
+            let (id, oid, _, _) = Table::decode_identity(&row.value)?;
+            let oid = match oid {
+                Some(oid) => oid.get(),
+                None => u32::try_from(id.0).ok()
+                    .and_then(|id| id.checked_add(LEGACY_OID_START))
+                    .ok_or(Error::InvalidCatalog)?,
+            };
+            Ok((name, oid))
+        }).collect()
+    }
+
+    /// Move the catalog name in one commit while retaining the relation and tablet.
+    pub fn rename_table(&self, from: TableName<'_>, to: TableName<'_>) -> Result<(), Error> {
+        if from.database != to.database {
+            return Err(Error::InvalidCatalog);
+        }
+        let from_key = from.key()?;
+        let to_key = to.key()?;
+        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
+        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        let table = self.find_table(&snapshot, from)?.ok_or(Error::TableNotFound)?;
+        if self.find_table(&snapshot, to)?.is_some() {
+            return Err(Error::TableExists);
+        }
+        let tx = self.engine.begin(Isolation::ReadCommitted, false).map_err(Error::Transaction)?;
+        let value = table.encode();
+        let staged = (|| {
+            self.change_catalog_record(&tx, &from_key, Some(&value), None)?;
+            self.change_catalog_record(&tx, &to_key, None, Some(&value))
+        })();
+        self.finish_catalog(&tx, staged)
+    }
+
     /// Publish the table definition and its tablet at the same commit version.
     pub fn create_table<'a>(
         &self,
@@ -412,6 +505,29 @@ impl Instance {
     ) -> Result<(), Error> {
         self.change_table(table.into(), Change::DropIndex(name))
             .map(|_| ())
+    }
+
+    fn stage_relation_oid(
+        &self,
+        tx: &Transaction,
+        snapshot: &Snapshot,
+    ) -> Result<NonZeroU32, Error> {
+        let read = self.tablets.pin_read(TABLET, snapshot).map_err(Error::Tablet)?;
+        let [row] = read
+            .get_many(&[OID_COUNTER])
+            .map_err(Error::Tablet)?
+            .try_into()
+            .map_err(|_| Error::InvalidCatalog)?;
+        let before = row.as_ref().map(|row| row.value.as_ref());
+        let next = match before {
+            None => FIRST_USER_OID,
+            Some(value) => decode_oid_counter(value)? + 1,
+        };
+        if next >= LEGACY_OID_START {
+            return Err(Error::InvalidCatalog);
+        }
+        self.change_catalog_record(tx, OID_COUNTER, before, Some(&next.to_le_bytes()))?;
+        NonZeroU32::new(next).ok_or(Error::InvalidCatalog)
     }
 
     fn stage_create_tablet(&self, tx: &Transaction) -> Result<TabletId, Error> {
@@ -632,9 +748,14 @@ impl Instance {
                     None,
                 ) => return Err(Error::TableNotFound),
                 (Change::Create(definition), None) => {
+                    let id = self.engine.allocate_object_id().map_err(Error::Transaction)?
+                        .get().checked_add(TABLET.0).ok_or(Error::InvalidCatalog)?;
+                    let oid = self.stage_relation_oid(&tx, &snapshot)?;
                     let tablet = self.stage_create_tablet(&tx)?;
                     (
                         Some(Table {
+                            id: RelationId(id),
+                            oid: Some(oid),
                             tablet,
                             revision: NonZeroU64::MIN,
                             definition: definition.to_vec(),
@@ -664,6 +785,8 @@ impl Instance {
                     let revision = table.next_revision()?;
                     (
                         Some(Table {
+                            id: table.id,
+                            oid: table.oid,
                             tablet,
                             revision,
                             definition: table.definition.clone(),
@@ -688,6 +811,8 @@ impl Instance {
                         .map_err(Error::Transaction)?;
                     (
                         Some(Table {
+                            id: table.id,
+                            oid: table.oid,
                             tablet: table.tablet,
                             revision,
                             definition: table.definition.clone(),
@@ -712,6 +837,8 @@ impl Instance {
                         .map_err(Error::Transaction)?;
                     (
                         Some(Table {
+                            id: table.id,
+                            oid: table.oid,
                             tablet: table.tablet,
                             revision,
                             definition: definition.to_vec(),
@@ -752,6 +879,8 @@ impl Instance {
                     indexes.push(index);
                     (
                         Some(Table {
+                            id: table.id,
+                            oid: table.oid,
                             tablet: table.tablet,
                             revision,
                             definition: table.definition.clone(),
@@ -827,6 +956,14 @@ impl Instance {
     }
 }
 
+fn decode_oid_counter(value: &[u8]) -> Result<u32, Error> {
+    let oid = u32::from_le_bytes(value.try_into().map_err(|_| Error::InvalidCatalog)?);
+    if !(FIRST_USER_OID..LEGACY_OID_START).contains(&oid) {
+        return Err(Error::InvalidCatalog);
+    }
+    Ok(oid)
+}
+
 fn decode_tablet(payload: &[u8]) -> Result<TabletId, Error> {
     let id = u64::from_le_bytes(payload.try_into().map_err(|_| Error::InvalidCatalog)?);
     if id <= TABLET.0 {
@@ -869,6 +1006,37 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
 mod tests {
     use super::*;
     use transaction::Transaction;
+
+    #[test]
+    fn replacing_a_tablet_preserves_relation_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let instance = Instance::open(dir.path()).unwrap();
+        let tablet = instance.create_table("events", b"schema").unwrap();
+        let snapshot = instance.engine().snapshot(None).unwrap();
+        let original = instance.find_table(&snapshot, "events").unwrap().unwrap();
+        assert_eq!(original.tablet, tablet);
+        assert_ne!(original.id.0, tablet.0);
+
+        let replacement = instance.truncate_table("events").unwrap();
+        assert_ne!(replacement, tablet);
+        let current = instance.engine().snapshot(None).unwrap();
+        let truncated = instance.find_table(&current, "events").unwrap().unwrap();
+        assert_eq!(truncated.id, original.id);
+        assert_eq!(truncated.tablet, replacement);
+        assert_eq!(
+            instance.find_table(&snapshot, "events").unwrap().unwrap().tablet,
+            tablet,
+        );
+
+        drop(current);
+        drop(snapshot);
+        drop(instance);
+        let reopened = Instance::open_existing(dir.path()).unwrap();
+        let snapshot = reopened.engine().snapshot(None).unwrap();
+        let recovered = reopened.find_table(&snapshot, "events").unwrap().unwrap();
+        assert_eq!(recovered.id, original.id);
+        assert_eq!(recovered.tablet, replacement);
+    }
 
     #[test]
     fn root_installation_rejects_the_whole_group_when_a_tablet_is_retired() {
@@ -957,6 +1125,8 @@ mod tests {
                 &[Mutation::insert(
                     &TableName::from("pending").key().unwrap(),
                     &Table {
+                        id: RelationId(roots[0].0),
+                        oid: None,
                         tablet: roots[0],
                         revision: NonZeroU64::MIN,
                         definition: vec![],

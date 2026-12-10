@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource, TableMutationSyntax, TableNameSyntax};
+use parser::{AlterTableOptionSyntax, DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource, TableMutationSyntax, TableNameSyntax};
 
 pub use binding::ddl::CreateIndex;
 use catalog_metadata::column_history::ColumnDefinition;
@@ -21,6 +21,7 @@ use crate::{StatementError, TableReference};
 
 pub enum DdlStatement<'sql> {
     CreateTable(CreateTable<'sql>),
+    RenameTable { from: TableReference<'sql>, to: TableReference<'sql> },
     DropTables { relations: Vec<TableReference<'sql>>, if_exists: bool },
     CreateIndex(CreateIndex<'sql>),
     DropIndex { table: TableReference<'sql>, name: &'sql [u8] },
@@ -46,6 +47,23 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 ignored_engines: ddl.ignored_engines,
                 elements: syntax.elements,
             })
+        }
+        NodeKind::AlterTable => {
+            let alter = node.alter_table().ok_or(StatementError::Unsupported)?;
+            let [action] = alter.actions else {
+                return Err(StatementError::Unsupported);
+            };
+            let Some(AlterTableOptionSyntax::Rename(to)) = action.alter_table_option() else {
+                return Err(StatementError::Unsupported);
+            };
+            if !alter.hints.is_empty() || to.database.is_some() {
+                return Err(StatementError::Unsupported);
+            }
+            let database = alter.name.database.map(Node::as_text);
+            DdlStatement::RenameTable {
+                from: TableReference { database, name: alter.name.table.as_text() },
+                to: TableReference { database, name: to.table.as_text() },
+            }
         }
         NodeKind::DropTable => {
             let Some(TableMutationSyntax::Drop { relations, view: false, temporary: false, if_exists }) =

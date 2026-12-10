@@ -16,7 +16,7 @@ mod postgres;
 mod maintenance;
 mod rows;
 mod session;
-mod settings_view;
+mod system_view;
 mod shutdown;
 
 use std::env;

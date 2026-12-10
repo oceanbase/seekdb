@@ -243,7 +243,7 @@ impl QueryHandler {
         let mut session = self.session.lock().unwrap();
         session.start(database).map_err(errors::query_error)?;
         let parameters =
-            prepared.map(|(statement, values)| (statement.metadata.database.as_str(), values));
+            prepared.map(|(statement, values)| (&statement.metadata, values));
         match session.query(sql.as_bytes(), parameters, failed, |columns, batch| {
             output.write(columns, batch)
         }) {

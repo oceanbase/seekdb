@@ -18,6 +18,7 @@ pub mod change;
 pub mod column_history;
 pub mod grants;
 pub mod integer_defaults;
+pub mod native_table;
 pub mod revision;
 
 pub use sql_types::column::ColumnType;
