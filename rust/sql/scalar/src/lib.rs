@@ -778,6 +778,18 @@ fn numeric_function(value: Value, result: SqlType, places: Option<i64>) -> Resul
             })?;
             Ok(Value::Decimal(Arc::new(result)))
         }
+        (value @ (Value::Float32(_) | Value::Float64(_)), SqlType::Floating(ty)) => {
+            let Some(places) = places else { return Err(Error::TypeMismatch) };
+            let value = value.as_ref().to_double()?;
+            let factor = 10.0_f64.powf(places.unsigned_abs() as f64);
+            let number = if places < 0 {
+                if factor.is_infinite() { 0.0 } else { (value / factor).round_ties_even() * factor }
+            } else {
+                let units = value * factor;
+                if units.is_finite() { units.round_ties_even() / factor } else { value }
+            };
+            assign_floating(Value::Float64(number), ty, OverflowPolicy::Error)
+        }
         _ => Err(Error::TypeMismatch),
     }
 }

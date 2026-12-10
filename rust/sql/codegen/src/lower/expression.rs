@@ -46,6 +46,8 @@ pub struct Lowering<'a> {
     right_columns: &'a [u64],
     inline_width: Option<usize>,
     parameter_types: BTreeMap<usize, SqlType>,
+    pub(super) fulltext: Option<Box<BoundExpr>>,
+    pub(super) reads_fulltext_score: bool,
 }
 
 impl<'a> Lowering<'a> {
@@ -59,6 +61,8 @@ impl<'a> Lowering<'a> {
             right_columns,
             inline_width: None,
             parameter_types: BTreeMap::new(),
+            fulltext: None,
+            reads_fulltext_score: false,
         }
     }
 
@@ -70,6 +74,11 @@ impl<'a> Lowering<'a> {
         self.parameter_types
     }
 
+    pub(super) fn fulltext_input(&mut self) -> PhysicalExprKind {
+        self.reads_fulltext_score = true;
+        PhysicalExprKind::Input(scalar::InputSlot(self.columns.len() + self.right_columns.len()))
+    }
+
     fn build(&mut self, kind: PhysicalExprKind) -> Result<Arc<PhysicalExpr>, LoweringError> {
         if let PhysicalExprKind::Parameter { slot, expected: Some(ty) } = &kind {
             self.parameter_types.insert(*slot, *ty);
@@ -79,6 +88,9 @@ impl<'a> Lowering<'a> {
 
     pub fn expression(&mut self, expression: &BoundExpr) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let node = match expression {
+            BoundExpr::MatchAgainst { .. } if self.fulltext.as_deref() == Some(expression) => {
+                self.fulltext_input()
+            }
             BoundExpr::Null => PhysicalExprKind::Constant(Value::Null),
             BoundExpr::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp {
                 utc: *utc, precision: *precision, dates: scalar::DateRepresentation::Epoch,

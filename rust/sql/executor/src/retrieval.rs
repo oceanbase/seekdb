@@ -41,17 +41,18 @@ pub(crate) struct FulltextScan<'a, S> {
     source: S,
     control: ExecContext<'a>,
     ranker: Option<Ranker>,
+    score: bool,
 }
 
 impl<'a, S: FulltextSource> FulltextScan<'a, S> {
     pub(crate) fn new(
-        source: S, control: ExecContext<'a>, memory: &mut Reservation<'_>,
+        source: S, score: bool, control: ExecContext<'a>, memory: &mut Reservation<'_>,
     ) -> Result<Self, S::Error> {
         let terms = source.terms();
         let ranker = if terms == 0 {
             None
         } else {
-            memory.grow(Ranker::unscored_ordered_bytes(terms).ok_or(MemoryLimit)?)?;
+            memory.grow(Ranker::ordered_bytes(terms, score).ok_or(MemoryLimit)?)?;
             let mut boosts = Vec::new();
             boosts.try_reserve_exact(terms).map_err(|_| MemoryLimit)?;
             boosts.resize(terms, 1.0);
@@ -59,14 +60,14 @@ impl<'a, S: FulltextSource> FulltextScan<'a, S> {
                 boosts,
                 field_boost: 1.0,
                 rule: MatchRule::Minimum(1),
-                score: false,
+                score,
                 mode: Mode::Ordered,
                 offset: 0,
                 limit: None,
                 lookup: None,
             }).map_err(|error| source.rank_error(error))?)
         };
-        Ok(Self { source, ranker, control })
+        Ok(Self { source, ranker, control, score })
     }
 
     pub(crate) fn next(&mut self) -> Result<Option<Vec<Value>>, S::Error> {
@@ -79,7 +80,11 @@ impl<'a, S: FulltextSource> FulltextScan<'a, S> {
             if count == 0 {
                 return Ok(None);
             }
-            if let Some(row) = self.source.lookup_document(hit.id)? {
+            if let Some(mut row) = self.source.lookup_document(hit.id)? {
+                if self.score {
+                    row.try_reserve_exact(1).map_err(|_| MemoryLimit)?;
+                    row.push(Value::Float64(hit.score));
+                }
                 return Ok(Some(row));
             }
         }

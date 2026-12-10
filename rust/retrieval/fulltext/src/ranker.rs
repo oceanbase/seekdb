@@ -546,12 +546,14 @@ pub struct Ranker {
 }
 
 impl Ranker {
-    /// Heap bytes reserved by an ordered query with scoring and point lookup disabled.
-    pub fn unscored_ordered_bytes(terms: usize) -> Option<usize> {
+    /// Heap bytes reserved by an ordered natural-language query without point lookup.
+    pub fn ordered_bytes(terms: usize, score: bool) -> Option<usize> {
+        let scoring_bytes = if score { size_of::<TermScorer>() } else { 0 };
         let per_term = size_of::<Cursor>()
             + size_of::<Reverse<(DocId, usize)>>()
             + size_of::<usize>()
             + size_of::<f64>()
+            + scoring_bytes
             + POSTING_ROWS * size_of::<Posting>();
         terms.checked_mul(per_term)?.checked_add(FILTER_ROWS * size_of::<Hit>())
     }
