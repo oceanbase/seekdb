@@ -20,6 +20,7 @@ use std::ops::{
 
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
+use catalog_metadata::native_table::{ColumnLifetime, VersionedColumns};
 use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex};
 use executor::{
     CandidateLookup, Cursor, FulltextSource, PartitionReader, AnnReader, FulltextReader, IndexReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader, StatementWriter,
@@ -29,7 +30,7 @@ use fulltext::{
     ranker::{DocId, Error as RankError, Posting, Source, Start},
 };
 use physical_plan::{AnnSearch, FulltextSearch};
-use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
+use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value, ValueRef};
 use sql_engine::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, LobKind, SqlType};
 use tablet_storage::TabletScan;
@@ -44,6 +45,20 @@ pub(crate) struct TableLayout {
     defaults: Vec<Option<Value>>,
 }
 
+// Unversioned rows begin with the first column's null/present tag (0 or 1).
+const VERSIONED_ROW: u8 = 2;
+
+struct StoredColumn {
+    descriptor: ColumnDesc,
+    lifetime: ColumnLifetime,
+    visible: bool,
+}
+
+struct RowHistory {
+    generation: u32,
+    stored: Vec<StoredColumn>,
+}
+
 #[derive(Clone)]
 pub(crate) struct Table {
     relation: engine_runtime::RelationId,
@@ -54,6 +69,7 @@ pub(crate) struct Table {
     layout: RowLayout,
     columns: Vec<Column>,
     defaults: Vec<Option<Value>>,
+    history: Option<std::sync::Arc<RowHistory>>,
 }
 
 impl Table {
@@ -68,24 +84,15 @@ impl Table {
         }
     }
 
-    pub(crate) fn layout_for(
-        columns: &[ColumnDefinition],
+    pub(crate) fn layout_for<'a>(
+        columns: impl IntoIterator<Item = &'a ColumnDefinition>,
     ) -> Result<TableLayout, QueryError> {
-        if columns
-            .first()
-            .is_none_or(|column| column.key_position != 1)
-            || columns
-                .iter()
-                .skip(1)
-                .any(|column| column.key_position != 0)
-        {
-            return Err(QueryError::Unsupported);
-        }
         let mut typed = Vec::new();
         let mut metadata = Vec::new();
         let mut defaults = Vec::new();
-        for (slot, c) in columns.iter().enumerate() {
-            if c.generated
+        for (slot, c) in columns.into_iter().enumerate() {
+            if c.key_position != i64::from(slot == 0)
+                || c.generated
                 || !c.visible
                 || c.storage.autoincrement
                 || c.storage.descending
@@ -144,6 +151,9 @@ impl Table {
                 generated: false,
                 ty,
             });
+        }
+        if typed.is_empty() {
+            return Err(QueryError::Unsupported);
         }
         Ok(TableLayout {
             layout: RowLayout::new(typed),
@@ -223,6 +233,10 @@ impl Table {
 
     fn encode(&self, values: &[Value]) -> Result<Vec<u8>, QueryError> {
         let mut encoded = Vec::new();
+        if let Some(history) = &self.history {
+            encoded.push(VERSIONED_ROW);
+            encoded.extend_from_slice(&history.generation.to_le_bytes());
+        }
         for (slot, value) in values.iter().enumerate() {
             let column = self.layout.column(slot).ok_or(QueryError::InvalidRow)?;
             if matches!(value, Value::Null) && column.nullable {
@@ -274,28 +288,84 @@ impl Table {
     }
 
     fn decode(&self, mut bytes: &[u8]) -> Result<OwnedRow<'_>, QueryError> {
+        let generation = match bytes.strip_prefix(&[VERSIONED_ROW]) {
+            Some(rest) => {
+                bytes = rest;
+                u32::from_le_bytes(take(&mut bytes)?)
+            }
+            None => 0,
+        };
         let mut values = Vec::with_capacity(self.layout.len());
-        for slot in 0..self.layout.len() {
-            let column = self.layout.column(slot).ok_or(QueryError::InvalidRow)?;
-            let (&tag, rest) = bytes.split_first().ok_or(QueryError::InvalidRow)?;
-            bytes = rest;
-            let value = match (tag, column.ty) {
-                (0, _) if column.nullable => Value::Null,
-                (1, SqlType::Integer(_)) => Value::Signed(i64::from_le_bytes(take(&mut bytes)?)),
-                (1, SqlType::Varchar(ty) | SqlType::Char(ty)) => Value::Text(read_bytes(&mut bytes)?.into(), ty.text),
-                (1, SqlType::Text(ty)) => Value::Text(read_bytes(&mut bytes)?.into(), ty.text),
-                (1, SqlType::Blob(_) | SqlType::Varbinary(_)) => {
-                    Value::Binary(read_bytes(&mut bytes)?.into())
+        let current = self.history.as_ref().map_or(0, |history| history.generation);
+        if generation == current {
+            for slot in 0..self.layout.len() {
+                let column = self.layout.column(slot).ok_or(QueryError::InvalidRow)?;
+                values.push(decode_value(&mut bytes, column)?.into_owned());
+            }
+        } else {
+            let history = self.history.as_ref().filter(|history| generation < history.generation)
+                .ok_or(QueryError::InvalidRow)?;
+            for column in &history.stored {
+                if column.lifetime.contains(generation) {
+                    let value = decode_value(&mut bytes, &column.descriptor)?;
+                    if column.visible {
+                        values.push(value.into_owned());
+                    }
+                } else if column.visible {
+                    values.push(self.defaults[values.len()].clone().unwrap_or(Value::Null));
                 }
-                _ => return Err(QueryError::InvalidRow),
-            };
-            values.push(value);
+            }
         }
+
         if !bytes.is_empty() {
             return Err(QueryError::InvalidRow);
         }
         OwnedRow::new(&self.layout, values).map_err(|_| QueryError::InvalidRow)
     }
+
+    pub(crate) fn validate_columns(schema: &VersionedColumns) -> Result<(), QueryError> {
+        Self::layout_for(schema.columns.iter().map(|column| &column.definition)).map(|_| ())
+    }
+
+    fn versioned_layout(schema: VersionedColumns) -> Result<(TableLayout, Option<RowHistory>), QueryError> {
+        let full = Self::layout_for(schema.columns.iter().map(|column| &column.definition))?;
+        if schema.generation == 0 {
+            return Ok((full, None));
+        }
+        let mut descriptors = Vec::new();
+        let mut columns = Vec::new();
+        let mut defaults = Vec::new();
+        let mut stored = Vec::new();
+        for (slot, ((metadata, default), lifetime)) in full.columns.into_iter()
+            .zip(full.defaults).zip(schema.columns.into_iter().map(|column| column.lifetime)).enumerate()
+        {
+            let descriptor = *full.layout.column(slot).ok_or(QueryError::InvalidRow)?;
+            let visible = lifetime.contains(schema.generation);
+            stored.push(StoredColumn { descriptor, lifetime, visible });
+            if visible {
+                descriptors.push(descriptor);
+                columns.push(metadata);
+                defaults.push(default);
+            }
+        }
+        Ok((
+            TableLayout { layout: RowLayout::new(descriptors), columns, defaults },
+            Some(RowHistory { generation: schema.generation, stored }),
+        ))
+    }
+}
+
+fn decode_value<'a>(bytes: &mut &'a [u8], column: &ColumnDesc) -> Result<ValueRef<'a>, QueryError> {
+    let (&tag, rest) = bytes.split_first().ok_or(QueryError::InvalidRow)?;
+    *bytes = rest;
+    Ok(match (tag, column.ty) {
+        (0, _) if column.nullable => ValueRef::Null,
+        (1, SqlType::Integer(_)) => ValueRef::Signed(i64::from_le_bytes(take(bytes)?)),
+        (1, SqlType::Varchar(ty) | SqlType::Char(ty)) => ValueRef::Text(read_bytes(bytes)?, ty.text),
+        (1, SqlType::Text(ty)) => ValueRef::Text(read_bytes(bytes)?, ty.text),
+        (1, SqlType::Blob(_) | SqlType::Varbinary(_)) => ValueRef::Binary(read_bytes(bytes)?),
+        _ => return Err(QueryError::InvalidRow),
+    })
 }
 
 fn lob_scalar(kind: LobKind) -> ScalarType {
@@ -370,6 +440,13 @@ pub(crate) fn table_name<'a>(
     })
 }
 
+pub(crate) fn table_columns(definition: &[u8]) -> Result<VersionedColumns, QueryError> {
+    match VersionedColumns::decode(definition).map_err(|_| QueryError::InvalidRow)? {
+        Some(columns) => Ok(columns),
+        None => Ok(VersionedColumns::initial(legacy_columns(definition)?)),
+    }
+}
+
 // Instances created before typed definitions stored their CREATE TABLE SQL.
 fn legacy_columns(definition: &[u8]) -> Result<Vec<ColumnDefinition>, QueryError> {
     let parsed = sql_engine::parse_statement(
@@ -426,13 +503,8 @@ impl Access<'_> {
                 dependencies.push(dependency);
             }
         }
-        let definitions = catalog_metadata::native_table::decode(&table.definition)
-            .map_err(|_| QueryError::InvalidRow)?;
-        let definitions = match definitions {
-            Some(columns) => columns,
-            None => legacy_columns(&table.definition)?,
-        };
-        let TableLayout { layout, columns, defaults } = Table::layout_for(&definitions)?;
+        let schema = table_columns(&table.definition)?;
+        let (TableLayout { layout, columns, defaults }, history) = Table::versioned_layout(schema)?;
         Ok(Table {
             relation: table.id,
             tablet: table.tablet,
@@ -442,6 +514,7 @@ impl Access<'_> {
             columns,
             defaults,
             indexes: table.indexes,
+            history: history.map(std::sync::Arc::new),
         })
     }
 

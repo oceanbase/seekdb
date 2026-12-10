@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{AlterTableOptionSyntax, DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource, TableMutationSyntax, TableNameSyntax};
+use parser::{AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterTableOptionSyntax, DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource, TableMutationSyntax, TableNameSyntax};
 
 pub use binding::ddl::CreateIndex;
 use catalog_metadata::column_history::ColumnDefinition;
@@ -22,11 +22,17 @@ use crate::{StatementError, TableReference};
 pub enum DdlStatement<'sql> {
     CreateTable(CreateTable<'sql>),
     RenameTable { from: TableReference<'sql>, to: TableReference<'sql> },
+    AlterColumn { table: TableReference<'sql>, change: ColumnChange<'sql> },
     DropTables { relations: Vec<TableReference<'sql>>, if_exists: bool },
     CreateIndex(CreateIndex<'sql>),
     DropIndex { table: TableReference<'sql>, name: &'sql [u8] },
     CreateDatabase { name: &'sql [u8], if_not_exists: bool },
     DropDatabase { name: &'sql [u8], if_exists: bool },
+}
+
+pub enum ColumnChange<'sql> {
+    Add(ColumnDefinition),
+    Drop(&'sql [u8]),
 }
 
 /// Resolve the native DDL shape before invoking the catalog publisher.
@@ -53,16 +59,32 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
             let [action] = alter.actions else {
                 return Err(StatementError::Unsupported);
             };
-            let Some(AlterTableOptionSyntax::Rename(to)) = action.alter_table_option() else {
-                return Err(StatementError::Unsupported);
-            };
-            if !alter.hints.is_empty() || to.database.is_some() {
+            if !alter.hints.is_empty() {
                 return Err(StatementError::Unsupported);
             }
             let database = alter.name.database.map(Node::as_text);
-            DdlStatement::RenameTable {
-                from: TableReference { database, name: alter.name.table.as_text() },
-                to: TableReference { database, name: to.table.as_text() },
+            let table = TableReference { database, name: alter.name.table.as_text() };
+            if let Some(AlterTableOptionSyntax::Rename(to)) = action.alter_table_option() {
+                if to.database.is_some() {
+                    return Err(StatementError::Unsupported);
+                }
+                DdlStatement::RenameTable {
+                    from: table,
+                    to: TableReference { database, name: to.table.as_text() },
+                }
+            } else if let Some(AlterColumnDeclarationSyntax::Add {
+                definitions: [definition], json_storage: None,
+            }) = action.alter_column_declarations() {
+                let column = binding::ddl::bind_added_column(definition)
+                    .map_err(|_| StatementError::Unsupported)?;
+                DdlStatement::AlterColumn { table, change: ColumnChange::Add(column) }
+            } else if let Some(AlterColumnMutationSyntax::Drop { column, cascade: false }) = action.alter_column_mutation() {
+                let [name] = parser::name_parts(column) else {
+                    return Err(StatementError::Unsupported);
+                };
+                DdlStatement::AlterColumn { table, change: ColumnChange::Drop(name.as_text()) }
+            } else {
+                return Err(StatementError::Unsupported);
             }
         }
         NodeKind::DropTable => {

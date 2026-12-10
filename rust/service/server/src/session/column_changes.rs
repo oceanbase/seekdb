@@ -1,0 +1,175 @@
+// Copyright (c) 2025 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use catalog_metadata::native_table::{ColumnLifetime, VersionedColumn};
+use sql_engine::{ColumnChange, TableReference};
+
+use crate::rows::{table_columns, table_name, Table};
+
+use super::{QueryError, Session};
+
+impl Session {
+    pub(super) fn alter_column(
+        &mut self,
+        table: TableReference<'_>,
+        change: ColumnChange<'_>,
+    ) -> Result<(), QueryError> {
+        self.begin_ddl()?;
+        let name = table_name(self.database.as_bytes(), table)?;
+        let snapshot = self
+            .instance
+            .engine()
+            .snapshot(None)
+            .map_err(QueryError::Transaction)?;
+        let table = self
+            .instance
+            .find_table(&snapshot, name)
+            .map_err(QueryError::storage)?
+            .ok_or(QueryError::UnknownTable)?;
+        let mut schema = table_columns(&table.definition)?;
+        let generation = schema
+            .generation
+            .checked_add(1)
+            .ok_or(QueryError::Unsupported)?;
+        let column_name = match &change {
+            ColumnChange::Add(column) => &column.name,
+            ColumnChange::Drop(name) => *name,
+        };
+        let found = schema.columns.iter_mut().find(|column| {
+            column.lifetime.contains(schema.generation)
+                && catalog_metadata::name_matches(false, &column.definition.name, column_name)
+        });
+        let dropped_column = match (change, found) {
+            (ColumnChange::Add(_), Some(_)) => return Err(QueryError::DuplicateColumn),
+            (ColumnChange::Drop(_), None) => return Err(QueryError::UnknownColumn),
+            (ColumnChange::Drop(_), Some(column)) => {
+                if column.definition.key_position != 0 {
+                    return Err(QueryError::Unsupported);
+                }
+                column.lifetime.dropped = Some(generation);
+                Some(column.definition.storage.id)
+            }
+            (ColumnChange::Add(mut column), None) => {
+                if !column.nullable && !column.storage.has_current_default {
+                    return Err(QueryError::Unsupported);
+                }
+                let previous = schema.columns.last().ok_or(QueryError::InvalidRow)?;
+                column.id = previous
+                    .definition
+                    .id
+                    .checked_add(1)
+                    .ok_or(QueryError::Unsupported)?;
+                column.storage.id = column.id as u64;
+                schema.columns.push(VersionedColumn {
+                    definition: column,
+                    lifetime: ColumnLifetime {
+                        added: generation,
+                        dropped: None,
+                    },
+                });
+                None
+            }
+        };
+        schema.generation = generation;
+        Table::validate_columns(&schema)?;
+        let definition = schema.encode().map_err(|_| QueryError::InvalidRow)?;
+        self.instance
+            .revise_table(name, &table, &definition, dropped_column)
+            .map_err(QueryError::storage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{TcpListener, TcpStream};
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use engine_runtime::Instance;
+    use row_data::Value;
+    use variables::instance::Config;
+
+    use super::Session;
+
+    fn query(session: &mut Session, sql: &str) -> Vec<Vec<Value>> {
+        let mut rows = Vec::new();
+        session
+            .query(sql.as_bytes(), None, false, |_, batch| {
+                rows.extend(batch);
+                Ok(())
+            })
+            .unwrap();
+        rows
+    }
+
+    #[test]
+    fn mixed_column_layouts_remain_readable_after_storage_rewrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let instance = Arc::new(Instance::open(dir.path()).unwrap());
+        let config_path = dir.path().join("etc/test.conf");
+        Config::install(&config_path, Default::default()).unwrap();
+        let config = Arc::new(Config::open(&config_path, Default::default()).unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        let mut session = Session::new(Arc::clone(&instance), config, socket, 1);
+
+        query(
+            &mut session,
+            "CREATE TABLE events (id BIGINT PRIMARY KEY, old_value BIGINT)",
+        );
+        query(&mut session, "INSERT INTO events VALUES (1, 10), (2, 20)");
+        let engine = instance.engine();
+        let tablets = instance.tablets();
+        let tablet = instance
+            .find_table(&engine.snapshot(None).unwrap(), "events")
+            .unwrap()
+            .unwrap()
+            .tablet;
+        let flush = || {
+            let installed = tablets.flush(engine, tablet).unwrap().unwrap();
+            assert!(
+                installed
+                    .evict(engine, NonZeroUsize::new(128).unwrap())
+                    .unwrap()
+                    .0
+                    > 0
+            );
+        };
+        flush();
+
+        query(
+            &mut session,
+            "ALTER TABLE events ADD COLUMN score BIGINT NOT NULL DEFAULT 7",
+        );
+        query(&mut session, "INSERT INTO events VALUES (3, 30, 13)");
+        flush();
+
+        query(&mut session, "ALTER TABLE events DROP COLUMN old_value");
+        query(&mut session, "UPDATE events SET score = 9 WHERE id = 2");
+        flush();
+
+        let floor = engine.snapshot(None).unwrap().version();
+        engine.advance_history_floor(floor).unwrap();
+        assert!(tablets.compact_history(engine.reader(), tablet).unwrap() > 0);
+        assert_eq!(
+            query(&mut session, "SELECT id, score FROM events ORDER BY id"),
+            [
+                vec![Value::Signed(1), Value::Signed(7)],
+                vec![Value::Signed(2), Value::Signed(9)],
+                vec![Value::Signed(3), Value::Signed(13)],
+            ]
+        );
+    }
+}

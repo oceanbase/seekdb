@@ -392,6 +392,64 @@ def run_catalog(binary, work):
             assert ddl.execute(query, (1,)).fetchone() == ("replacement",)
 
 
+def run_column_changes(binary, work):
+    directory = work / "column-changes"
+    log = work / "column-changes.log"
+    select = "SELECT id, payload, score FROM public.events ORDER BY id"
+    with server(binary, directory, None, log) as (_, port):
+        with closing(connect(port, "")) as client, closing(connect(port, "")) as old:
+            client.execute("CREATE TABLE public.events (id BIGINT PRIMARY KEY, payload VARCHAR(30) NOT NULL)")
+            client.execute("INSERT INTO public.events VALUES (1, 'old')")
+            point_read = "SELECT payload FROM events WHERE id=1"
+            assert client.execute(point_read).fetchone() == ("old",)
+            old.execute("SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ")
+            old.execute("START TRANSACTION")
+            assert old.execute("SELECT * FROM public.events").fetchall() == [(1, "old")]
+
+            client.execute("ALTER TABLE public.events ADD COLUMN score BIGINT NOT NULL DEFAULT 7")
+            assert client.execute(select).fetchall() == [(1, "old", 7)]
+            client.execute("INSERT INTO public.events VALUES (2, 'new', 19)")
+            client.execute("INSERT INTO public.events (id, payload) VALUES (3, 'default')")
+            assert client.execute(select).fetchall() == [
+                (1, "old", 7), (2, "new", 19), (3, "default", 7),
+            ]
+            client.execute("CREATE INDEX by_score ON public.events(score)")
+            with client.cursor() as cursor:
+                expect_error(cursor, "ALTER TABLE public.events ADD COLUMN score BIGINT", "42701")
+                expect_error(cursor, "ALTER TABLE public.events DROP COLUMN missing", "42703")
+                expect_error(cursor, "ALTER TABLE public.events DROP COLUMN id", "0A000")
+                expect_error(cursor, "ALTER TABLE public.events ADD COLUMN invalid BIGINT NOT NULL", "0A000")
+            client.execute("ALTER TABLE public.events ADD COLUMN indexed BIGINT DEFAULT 12")
+            client.execute("CREATE INDEX by_indexed ON public.events(indexed)")
+            client.execute("ALTER TABLE public.events DROP COLUMN indexed")
+            with client.cursor() as cursor:
+                expect_error(cursor, "DROP INDEX by_indexed ON public.events", "42704")
+            client.execute("ALTER TABLE public.events DROP COLUMN payload")
+            assert client.execute("SELECT * FROM public.events ORDER BY id").fetchall() == [
+                (1, 7), (2, 19), (3, 7),
+            ]
+            with client.cursor() as cursor:
+                expect_error(cursor, point_read, "42703")
+            client.execute("ALTER TABLE public.events ADD COLUMN payload BIGINT")
+            client.execute("INSERT INTO public.events VALUES (4, 8, 44)")
+            client.execute("UPDATE public.events SET score = 9 WHERE id = 1")
+            assert old.execute(point_read).fetchone() == ("old",)
+            old.execute("ROLLBACK")
+            assert client.execute(point_read).fetchone() == (None,)
+            assert client.execute("SELECT id FROM public.events WHERE score = 19").fetchall() == [(2,)]
+            assert client.execute(select).fetchall() == [
+                (1, None, 9), (2, None, 19), (3, None, 7), (4, 44, 8),
+            ]
+
+    with server(binary, directory, None, log, stop=signal.SIGTERM) as (_, port):
+        with closing(connect(port, "")) as client:
+            assert client.execute(select).fetchall() == [
+                (1, None, 9), (2, None, 19), (3, None, 7), (4, 44, 8),
+            ]
+            client.execute("DELETE FROM public.events WHERE id = 2")
+            assert client.execute("SELECT id FROM public.events WHERE score = 19").fetchall() == []
+
+
 def run_prepared_statements(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "prepared", password, work / "prepared.log", stop=signal.SIGTERM) as (_, port):
@@ -842,6 +900,7 @@ def main():
         run_lob_after_recycling(binary, Path(directory))
         run_databases(binary, Path(directory))
         run_catalog(binary, Path(directory))
+        run_column_changes(binary, Path(directory))
         run_transaction_modes(binary, Path(directory))
         run_row_lock_waits(binary, Path(directory))
         run_prepared_statements(binary, Path(directory))
@@ -851,7 +910,7 @@ def main():
         run(binary, Path(directory), options.single_node)
     recovery = "single-node recovery" if options.single_node else "switchover"
     print("Native PostgreSQL startup validation, open-transaction crash, streamed LOBs, database "
-          "namespaces, catalog identity, transaction modes, row lock waits, prepared statements, index lifecycle, savepoints, concurrent writes, "
+          "namespaces, catalog identity, column changes, transaction modes, row lock waits, prepared statements, index lifecycle, savepoints, concurrent writes, "
           f"WAL recycling with a near-limit LOB, {recovery}, and shutdown passed")
 
 

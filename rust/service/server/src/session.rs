@@ -31,6 +31,7 @@ use transaction::{Isolation, Transaction};
 
 use crate::system_view;
 
+mod column_changes;
 mod point_reads;
 mod write;
 
@@ -50,6 +51,8 @@ pub(crate) enum QueryError {
     InvalidRow,
     RowTooLarge,
     UnknownTable,
+    UnknownColumn,
+    DuplicateColumn,
     UnknownVariable,
     Configuration(Arc<io::Error>),
     ActiveTransaction,
@@ -111,6 +114,7 @@ impl QueryError {
             sql_engine::StatementError::Catalog(error) => error,
             sql_engine::StatementError::Evaluation(error) => Self::Evaluation(error),
             sql_engine::StatementError::Syntax => Self::Syntax,
+            sql_engine::StatementError::UnknownColumn => Self::UnknownColumn,
             _ => Self::Unsupported,
         }
     }
@@ -385,7 +389,7 @@ impl Session {
             Statement::Ddl(command) => {
                 let tag = match &command {
                     DdlStatement::CreateTable(_) => "CREATE TABLE",
-                    DdlStatement::RenameTable { .. } => "ALTER TABLE",
+                    DdlStatement::RenameTable { .. } | DdlStatement::AlterColumn { .. } => "ALTER TABLE",
                     DdlStatement::DropTables { .. } => "DROP TABLE",
                     DdlStatement::CreateIndex(_) => "CREATE INDEX",
                     DdlStatement::DropIndex { .. } => "DROP INDEX",
@@ -550,6 +554,7 @@ impl Session {
                 let to = table_name(self.database.as_bytes(), to)?;
                 self.instance.rename_table(from, to).map_err(QueryError::storage)
             }
+            DdlStatement::AlterColumn { table, change } => self.alter_column(table, change),
             DdlStatement::CreateIndex(index) => {
                 self.begin_ddl()?;
                 let snapshot = self

@@ -1437,7 +1437,7 @@ impl Node {
 }
 
 pub enum AlterColumnMutationSyntax<'a> {
-    Drop(&'a Node),
+    Drop { column: &'a Node, cascade: bool },
     Rename { original: &'a Node, replacement: &'a Node },
     Default { column: &'a Node, value: Option<&'a Node> },
     Force,
@@ -1447,7 +1447,7 @@ impl Node {
     pub fn alter_column_mutation(&self) -> Option<AlterColumnMutationSyntax<'_>> {
         use AlterColumnMutationSyntax::*;
         match (self.kind, self.children.as_slice()) {
-            (Kind::ColumnDrop, [column]) => Some(Drop(column)),
+            (Kind::ColumnDrop, [column]) => Some(Drop { column, cascade: self.value == 2 }),
             (Kind::ColumnRename, [original, replacement]) => Some(Rename { original, replacement }),
             (Kind::ColumnAlter, [column, value]) => Some(Default {
                 column,

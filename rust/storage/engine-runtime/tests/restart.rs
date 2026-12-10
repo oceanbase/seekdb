@@ -683,19 +683,19 @@ fn catalog_revision_fences_old_writers_after_replay() {
             .unwrap();
         engine.end_statement(&active, &statement, false).unwrap();
         assert!(matches!(
-            instance.revise_table("events", old.revision, b"new metadata"),
+            instance.revise_table("events", &old, b"new metadata", None),
             Err(Error::Transaction(TxError::Conflict))
         ));
         engine.commit(&active).unwrap();
         instance.checkpoint().unwrap();
         instance
-            .revise_table("events", old.revision, b"new metadata")
+            .revise_table("events", &old, b"new metadata", None)
             .unwrap();
         let previous = instance.find_table(&old_view, "events").unwrap().unwrap();
         assert_eq!(previous.definition, b"old layout");
         assert_eq!(previous.revision, old.revision);
         assert!(matches!(
-            instance.revise_table("events", old.revision, b"lost update"),
+            instance.revise_table("events", &old, b"lost update", None),
             Err(Error::Transaction(TxError::StaleSchema))
         ));
         verify_stale(&instance, previous.write_target());

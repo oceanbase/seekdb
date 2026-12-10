@@ -17,13 +17,115 @@ use sql_types::{IntegerWidth, LobKind};
 use crate::column_history::{ColumnDefinition, ColumnKind};
 
 const FORMAT: &[u8] = b"NTB1";
+const VERSIONED_FORMAT: &[u8] = b"NTB2";
+
+#[derive(Clone, Copy)]
+pub struct ColumnLifetime {
+    pub added: u32,
+    pub dropped: Option<u32>,
+}
+
+impl ColumnLifetime {
+    pub fn contains(self, generation: u32) -> bool {
+        self.added <= generation && self.dropped.is_none_or(|dropped| generation < dropped)
+    }
+}
+
+/// Retains the encoding and missing-value default from the column's addition.
+/// Dropping a column closes its lifetime and leaves the definition intact.
+pub struct VersionedColumn {
+    pub definition: ColumnDefinition,
+    pub lifetime: ColumnLifetime,
+}
+
+pub struct VersionedColumns {
+    pub generation: u32,
+    pub columns: Vec<VersionedColumn>,
+}
+
+impl VersionedColumns {
+    pub fn initial(columns: Vec<ColumnDefinition>) -> Self {
+        Self {
+            generation: 0,
+            columns: columns
+                .into_iter()
+                .map(|definition| VersionedColumn {
+                    definition,
+                    lifetime: ColumnLifetime {
+                        added: 0,
+                        dropped: None,
+                    },
+                })
+                .collect(),
+        }
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, InvalidDefinition> {
+        let count = u32::try_from(self.columns.len()).map_err(|_| InvalidDefinition)?;
+        let mut output = VERSIONED_FORMAT.to_vec();
+        output.extend_from_slice(&self.generation.to_le_bytes());
+        output.extend_from_slice(&count.to_le_bytes());
+        for column in &self.columns {
+            output.extend_from_slice(&column.lifetime.added.to_le_bytes());
+            output.extend_from_slice(&column.lifetime.dropped.unwrap_or(0).to_le_bytes());
+        }
+        encode_columns(
+            &mut output,
+            self.columns.iter().map(|column| &column.definition),
+        )?;
+        Ok(output)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Option<Self>, InvalidDefinition> {
+        let Some(mut input) = bytes.strip_prefix(VERSIONED_FORMAT) else {
+            return Ok(decode(bytes)?.map(Self::initial));
+        };
+        let generation = u32::from_le_bytes(take(&mut input)?);
+        let count = u32::from_le_bytes(take(&mut input)?) as usize;
+        let length = count.checked_mul(8).ok_or(InvalidDefinition)?;
+        let (mut lifetimes, definitions) =
+            input.split_at_checked(length).ok_or(InvalidDefinition)?;
+        let definitions = decode(definitions)?.ok_or(InvalidDefinition)?;
+        if definitions.len() != count || generation == 0 {
+            return Err(InvalidDefinition);
+        }
+        let mut columns = Vec::with_capacity(count);
+        for definition in definitions {
+            let added = u32::from_le_bytes(take(&mut lifetimes)?);
+            let dropped = std::num::NonZeroU32::new(u32::from_le_bytes(take(&mut lifetimes)?))
+                .map(std::num::NonZeroU32::get);
+            if added > generation
+                || dropped.is_some_and(|dropped| dropped <= added || dropped > generation)
+            {
+                return Err(InvalidDefinition);
+            }
+            columns.push(VersionedColumn {
+                definition,
+                lifetime: ColumnLifetime { added, dropped },
+            });
+        }
+        Ok(Some(Self {
+            generation,
+            columns,
+        }))
+    }
+}
 
 #[derive(Debug)]
 pub struct InvalidDefinition;
 
 /// Persist the columns accepted by the native row layout.
 pub fn encode(columns: &[ColumnDefinition]) -> Result<Vec<u8>, InvalidDefinition> {
-    let mut output = FORMAT.to_vec();
+    let mut output = Vec::new();
+    encode_columns(&mut output, columns)?;
+    Ok(output)
+}
+
+fn encode_columns<'a>(
+    output: &mut Vec<u8>,
+    columns: impl IntoIterator<Item = &'a ColumnDefinition>,
+) -> Result<(), InvalidDefinition> {
+    output.extend_from_slice(FORMAT);
     for column in columns {
         output.extend_from_slice(&column.storage.id.to_le_bytes());
         output.extend_from_slice(&column.size.to_le_bytes());
@@ -32,15 +134,15 @@ pub fn encode(columns: &[ColumnDefinition]) -> Result<Vec<u8>, InvalidDefinition
         output.push(encode_kind(column.data_type)?);
         output.push(u8::try_from(column.key_position).map_err(|_| InvalidDefinition)?);
         output.push(u8::from(column.nullable));
-        put_bytes(&mut output, &column.name)?;
+        put_bytes(output, &column.name)?;
         if column.storage.has_current_default {
             output.push(1);
-            put_bytes(&mut output, &column.storage.current_default)?;
+            put_bytes(output, &column.storage.current_default)?;
         } else {
             output.push(0);
         }
     }
-    Ok(output)
+    Ok(())
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Option<Vec<ColumnDefinition>>, InvalidDefinition> {

@@ -118,8 +118,9 @@ enum Change<'a> {
     },
     DropIndex(&'a [u8]),
     Revise {
-        expected: NonZeroU64,
+        expected: (RelationId, NonZeroU64),
         definition: &'a [u8],
+        dropped_column: Option<u64>,
     },
 }
 
@@ -452,19 +453,22 @@ impl Instance {
         self.change_table(name.into(), Change::Truncate)
     }
 
-    /// Publish metadata for the same physical layout. The expected revision
-    /// protects a caller that prepared the new metadata before acquiring DDL admission.
+    /// Publish a new table definition and fence writers using the previous revision.
+    /// The new definition must retain a way to read every existing row in this tablet.
+    /// Secondary indexes on a dropped column retire in the same commit.
     pub fn revise_table<'a>(
         &self,
         name: impl Into<TableName<'a>>,
-        expected: NonZeroU64,
+        expected: &Table,
         definition: &[u8],
+        dropped_column: Option<u64>,
     ) -> Result<(), Error> {
         self.change_table(
             name.into(),
             Change::Revise {
-                expected,
+                expected: (expected.id, expected.revision),
                 definition,
+                dropped_column,
             },
         )
         .map(|_| ())
@@ -825,16 +829,26 @@ impl Instance {
                     Change::Revise {
                         expected,
                         definition,
+                        dropped_column,
                     },
                     Some(table),
                 ) => {
-                    if table.revision != expected {
+                    if (table.id, table.revision) != expected {
                         return Err(Error::Transaction(transaction::Error::StaleSchema));
                     }
                     let revision = table.next_revision()?;
                     self.engine
                         .stage_write_schema(&tx, &[table.tablet], revision)
                         .map_err(Error::Transaction)?;
+                    let mut indexes = table.indexes.clone();
+                    if let Some(column) = dropped_column {
+                        let removed: Vec<_> = indexes.extract_if(.., |index| index.column == column)
+                            .map(|index| index.tablet).collect();
+                        if !removed.is_empty() {
+                            self.engine.stage_tablet_removal(&tx, &removed)
+                                .map_err(Error::Transaction)?;
+                        }
+                    }
                     (
                         Some(Table {
                             id: table.id,
@@ -842,7 +856,7 @@ impl Instance {
                             tablet: table.tablet,
                             revision,
                             definition: definition.to_vec(),
-                            indexes: table.indexes.clone(),
+                            indexes,
                         }),
                         table.tablet,
                     )

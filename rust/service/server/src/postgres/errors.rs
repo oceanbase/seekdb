@@ -40,6 +40,8 @@ pub(super) fn query_error(query: QueryError) -> PgWireError {
         QueryError::FailedTransaction => ("25P02", "current transaction is aborted"),
         QueryError::TooManyParameters => ("54000", "too many statement parameters"),
         QueryError::Unsupported => ("0A000", "SQL feature is not supported"),
+        QueryError::UnknownColumn => ("42703", "column does not exist"),
+        QueryError::DuplicateColumn => ("42701", "column already exists"),
         QueryError::UnknownTable => ("42P01", "table does not exist"),
         QueryError::UnknownVariable => ("42704", "unknown configuration parameter"),
         QueryError::RowTooLarge => ("54000", "row exceeds the storage size limit"),
