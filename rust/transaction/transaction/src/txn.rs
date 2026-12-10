@@ -782,6 +782,21 @@ impl PhysicalReadLease {
         }).collect())
     }
 
+    /// Scan overlay keys with live/deleted status and physical predecessor bounds.
+    pub fn scan_point_presence(&self, range: ScanRange<'_>) -> Result<Vec<(Vec<u8>, PointChange<()>)>> {
+        let reader = &self.snapshot.handles.reader;
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, &self.snapshot)?;
+        if state.tablet_retired_at(self.tablet, self.snapshot.version()) {
+            return Ok(Vec::new());
+        }
+        state.require_physical_coverage(self.tablet, self.coverage)?;
+        if range.is_empty()? {
+            return Ok(Vec::new());
+        }
+        state.rows.scan_presence(self.tablet, self.snapshot.view_for(self.tablet), range, self.coverage)
+    }
+
     pub(crate) fn scan_page(&self, range: ScanRange<'_>) -> Result<ScanPage> {
         self.snapshot.handles.reader.scan_page(&self.snapshot, self.tablet, range, self.coverage)
     }

@@ -15,9 +15,10 @@
 use std::iter::Peekable;
 
 use crate::{Error, PhysicalRow, TabletView, sstable};
+use transaction::FrozenTabletData;
 
-pub(crate) struct Rows<'a> {
-    streams: Vec<Peekable<sstable::Rows<'a>>>,
+pub(crate) struct Rows<'a, D = FrozenTabletData> {
+    streams: Vec<Peekable<sstable::Rows<'a, D>>>,
     reverse: bool,
 }
 
@@ -27,19 +28,32 @@ impl TabletView {
     }
 
     pub(crate) fn disk_rows(&self, range: kv::Range, reverse: bool) -> Rows<'_> {
+        self.disk_scan(range, reverse, sstable::Sstable::rows)
+    }
+
+    pub(crate) fn disk_presence(&self, range: kv::Range, reverse: bool) -> Rows<'_, bool> {
+        self.disk_scan(range, reverse, sstable::Sstable::row_presence)
+    }
+
+    fn disk_scan<'a, D>(
+        &'a self,
+        range: kv::Range,
+        reverse: bool,
+        scan: impl Fn(&'a sstable::Sstable, kv::Range, bool) -> sstable::Rows<'a, D>,
+    ) -> Rows<'a, D> {
         Rows {
             streams: self
                 .tables
                 .iter()
-                .map(|table| table.rows(range.clone(), reverse).peekable())
+                .map(|table| scan(table, range.clone(), reverse).peekable())
                 .collect(),
             reverse,
         }
     }
 }
 
-impl Iterator for Rows<'_> {
-    type Item = Result<PhysicalRow, Error>;
+impl<D> Iterator for Rows<'_, D> {
+    type Item = Result<PhysicalRow<D>, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let mut selected = None;
@@ -52,7 +66,7 @@ impl Iterator for Rows<'_> {
             };
             if selected
                 .as_ref()
-                .is_none_or(|(_, prior): &(usize, &PhysicalRow)| {
+                .is_none_or(|(_, prior): &(usize, &PhysicalRow<D>)| {
                     let order = row
                         .key
                         .cmp(&prior.key)
