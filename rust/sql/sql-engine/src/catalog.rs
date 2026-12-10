@@ -18,20 +18,30 @@ use binding::{catalog::CatalogSnapshot, ParameterFacts, ParameterLookup, Project
 use catalog_metadata::{RelationLookup, TableName};
 use parser::Node;
 
-pub(crate) struct Snapshot<F> {
+type NoPartitionLookup = fn(u64, &[u8]) -> Option<Vec<u64>>;
+
+pub(crate) struct Snapshot<F, P = NoPartitionLookup> {
     lookup: RefCell<F>,
+    partitions: P,
     parameters: bool,
 }
 
 impl<F> Snapshot<F> {
     pub(crate) fn new(lookup: F, parameters: bool) -> Self {
-        Self { lookup: RefCell::new(lookup), parameters }
+        Self::with_partitions(lookup, |_, _| None, parameters)
     }
 }
 
-impl<F, E> CatalogSnapshot for Snapshot<F>
+impl<F, P> Snapshot<F, P> {
+    pub(crate) fn with_partitions(lookup: F, partitions: P, parameters: bool) -> Self {
+        Self { lookup: RefCell::new(lookup), partitions, parameters }
+    }
+}
+
+impl<F, P, E> CatalogSnapshot for Snapshot<F, P>
 where
     F: FnMut(&TableName<'_>) -> Result<RelationLookup, E>,
+    P: Fn(u64, &[u8]) -> Option<Vec<u64>>,
 {
     type Error = E;
 
@@ -54,13 +64,17 @@ where
         TextCollation::from_sql_name(name).map(TextCollation::catalog_id)
     }
 
+    fn read_partition_ids(&self, table: u64, name: &[u8]) -> Option<Vec<u64>> {
+        (self.partitions)(table, name)
+    }
+
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, E>> {
         let mut lookup = self.lookup.borrow_mut();
         names.iter().map(&mut *lookup).collect()
     }
 }
 
-impl<F> ParameterFacts for Snapshot<F> {
+impl<F, P> ParameterFacts for Snapshot<F, P> {
     fn parameter(&self, _: usize) -> ParameterLookup {
         if self.parameters { ParameterLookup::Prepare } else { ParameterLookup::Missing }
     }

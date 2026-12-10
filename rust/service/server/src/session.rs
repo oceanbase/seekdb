@@ -47,6 +47,7 @@ pub(crate) enum QueryError {
     Storage(Arc<engine_runtime::Error>),
     Tablet(Arc<tablet_storage::Error>),
     InvalidRow,
+    NoPartition,
     RowTooLarge,
     UnknownTable,
     UnknownVariable,
@@ -564,13 +565,17 @@ impl Session {
                     };
                     indexes.push(IndexDefinition { column: column.storage.id, name: index.name, kind });
                 }
+                let partition_count = elements.partition.map_or(1, |partition| partition.count());
+                if partition_count > engine_runtime::MAX_PARTITIONS {
+                    return Err(QueryError::Unsupported);
+                }
                 let storage = Table::layout_for(elements.columns)?;
                 if let Some(column) = storage.document_column() {
                     indexes.push(IndexDefinition::document_mapping(column));
                 }
                 self.begin_ddl()?;
                 let name = table_name(self.database.as_bytes(), table.target)?;
-                match self.instance.create_table_with_indexes(name, source, indexes) {
+                match self.instance.create_partitioned_table(name, source, indexes, partition_count) {
                     Ok(_) => Ok(()),
                     Err(engine_runtime::Error::TableExists) if table.if_not_exists => Ok(()),
                     Err(error) => Err(QueryError::storage(error)),
@@ -594,6 +599,9 @@ impl Session {
                 };
                 let table = access.table(reference)?;
                 let name = table_name(access.database, reference)?;
+                if table.partition_count() != 1 {
+                    return Err(QueryError::Unsupported);
+                }
                 let column = table.index_column(&index.column)?;
                 match self.instance.create_index(
                     name,

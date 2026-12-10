@@ -32,7 +32,7 @@ use tablet_storage::TabletRead;
 use transaction::{ScanRange, Snapshot};
 
 use super::{
-    fulltext::{IndexSettings, analyze, corpus_length, decode_posting, document_id, posting_key, settings, term_prefix},
+    fulltext::{IndexSettings, analyze, corpus_lengths, decode_posting, document_partition, document_id, posting_key, settings, term_prefix},
     Access, NoIndex, Table,
 };
 use crate::session::QueryError;
@@ -54,7 +54,7 @@ struct PhraseFilter {
 
 pub(super) struct PostingSource<'a> {
     table: &'a Table,
-    base: TabletRead,
+    base: Vec<TabletRead>,
     documents: Option<TabletRead>,
     index: TabletRead,
     streams: Vec<TermStream>,
@@ -157,9 +157,8 @@ pub(super) fn open_source<'a>(
         None
     };
     let tablets = instance.tablets();
-    let base = tablets
-        .pin_read(table.tablet, snapshot)
-        .map_err(QueryError::tablet)?;
+    let base = table.base_tablets.iter().map(|&id| tablets.pin_read(id, snapshot))
+        .collect::<Result<_, _>>().map_err(QueryError::tablet)?;
     let documents = table.document_mapping.map(|tablet| tablets.pin_read(tablet, snapshot))
         .transpose().map_err(QueryError::tablet)?;
     let index = tablets
@@ -222,9 +221,13 @@ impl PostingSource<'_> {
         RankError::Source(-1)
     }
 
-    fn count_term(&mut self, term: usize) -> Result<DocumentCount, QueryError> {
+    fn count_term(&mut self, term: usize, mut groups: Option<&mut [DocumentCount]>) -> Result<DocumentCount, QueryError> {
+        if let Some(counts) = &mut groups {
+            counts.fill(DocumentCount::Exact(0));
+        }
         let stream = self.streams.get_mut(term).ok_or(QueryError::InvalidRow)?;
-        if !self.cache_blocks || self.blocks.len() == MAX_CACHED_BLOCKS {
+        let cached_bounds = self.cache_blocks && self.blocks.len() < MAX_CACHED_BLOCKS;
+        if groups.is_none() && !cached_bounds {
             return count_documents(&self.index, Included(&stream.prefix), Included(&stream.upper), self.control);
         }
         let range = ScanRange {
@@ -240,9 +243,15 @@ impl PostingSource<'_> {
             self.control.check()?;
             let (key, row) = row?;
             count += 1;
-            if self.blocks.len() < MAX_CACHED_BLOCKS {
-                let key = key.strip_prefix(stream.prefix.as_slice()).ok_or(QueryError::InvalidRow)?;
-                let posting = decode_posting(key, &row.value)?;
+            let use_bound = cached_bounds && self.blocks.len() < MAX_CACHED_BLOCKS;
+            if groups.is_none() && !use_bound { continue; }
+            let key = key.strip_prefix(stream.prefix.as_slice()).ok_or(QueryError::InvalidRow)?;
+            let posting = decode_posting(key, &row.value)?;
+            if let Some(counts) = &mut groups {
+                let group = document_partition(posting.id, counts.len())?;
+                counts[group] = DocumentCount::Exact(counts[group].value() + 1);
+            }
+            if use_bound {
                 if let Some(block) = &mut summary {
                     block.extend(posting);
                 } else {
@@ -284,21 +293,29 @@ impl PostingSource<'_> {
                 lower,
                 upper: Included(&stream.upper),
                 reverse: false,
-                limit: out.len(),
+                limit: if self.table.selected_leaves.is_some() { usize::MAX } else { out.len() },
             })
             .map_err(QueryError::tablet)?;
 
         stream.last = after;
         for (count, posting) in out.iter_mut().enumerate() {
-            self.control.check()?;
-            let Some((key, row)) = scan.next().transpose().map_err(QueryError::tablet)? else {
-                return Ok((count, true));
-            };
-            let key_tail = key
-                .strip_prefix(stream.prefix.as_slice())
-                .ok_or(QueryError::InvalidRow)?;
-            *posting = decode_posting(key_tail, &row.value)?;
-            stream.last = Some(posting.id);
+            loop {
+                self.control.check()?;
+                let Some((key, row)) = scan.next().transpose().map_err(QueryError::tablet)? else {
+                    return Ok((count, true));
+                };
+                let key_tail = key
+                    .strip_prefix(stream.prefix.as_slice())
+                    .ok_or(QueryError::InvalidRow)?;
+                let candidate = decode_posting(key_tail, &row.value)?;
+                stream.last = Some(candidate.id);
+                if self.table.selected_leaves.is_none()
+                    || self.table.leaf_selected(self.table.partition_of_document(candidate.id)?)
+                {
+                    *posting = candidate;
+                    break;
+                }
+            }
         }
         Ok((out.len(), false))
     }
@@ -321,21 +338,52 @@ fn count_documents(
 
 impl Source for PostingSource<'_> {
     fn corpus_stats(&mut self) -> Result<CorpusStats, RankError> {
-        let document_count = count_documents(&self.base, Unbounded, Unbounded, self.control)
-            .map_err(|error| self.source_error(error))?;
-        let average_length = match document_count.value() {
-            0 => AverageLength::Default,
-            count => corpus_length(&self.index)
-                .map_err(|error| self.source_error(error))?
-                .map_or(AverageLength::Default, |(_, tokens)| {
-                    AverageLength::Estimated(tokens as f64 / count as f64)
-                }),
-        };
-        Ok(CorpusStats { document_count, average_length })
+        let mut out = [CorpusStats {
+            document_count: DocumentCount::Exact(0),
+            average_length: AverageLength::Default,
+        }];
+        self.group_statistics(&mut out)?;
+        Ok(out[0])
     }
 
     fn document_frequency(&mut self, term: usize) -> Result<DocumentCount, RankError> {
-        self.count_term(term).map_err(|error| self.source_error(error))
+        self.count_term(term, None).map_err(|error| self.source_error(error))
+    }
+
+    fn scoring_groups(&self) -> usize {
+        self.base.len()
+    }
+
+    fn scoring_group(&self, id: DocId) -> Result<usize, RankError> {
+        self.table.partition_of_document(id).map_err(|_| RankError::Invalid)
+    }
+
+    fn group_statistics(&mut self, out: &mut [CorpusStats]) -> Result<(), RankError> {
+        let result = (|| {
+            if out.len() != self.base.len() {
+                return Err(QueryError::InvalidRow);
+            }
+            let lengths = corpus_lengths(&self.index, self.base.len())?;
+            for (ordinal, (stats, base)) in out.iter_mut().zip(&self.base).enumerate() {
+                let document_count = count_documents(base, Unbounded, Unbounded, self.control)?;
+                let average_length = match (&lengths, document_count.value()) {
+                    (Some(lengths), count) if count != 0 => {
+                        AverageLength::Estimated(lengths.tokens(ordinal) as f64 / count as f64)
+                    }
+                    _ => AverageLength::Default,
+                };
+                *stats = CorpusStats { document_count, average_length };
+            }
+            Ok(())
+        })();
+        result.map_err(|error| self.source_error(error))
+    }
+
+    fn group_frequencies(&mut self, term: usize, out: &mut [DocumentCount]) -> Result<(), RankError> {
+        if out.len() != self.base.len() {
+            return Err(RankError::Invalid);
+        }
+        self.count_term(term, Some(out)).map(|_| ()).map_err(|error| self.source_error(error))
     }
 
     fn block(&mut self, term: usize, id: DocId) -> Result<Option<Block>, RankError> {
@@ -432,7 +480,12 @@ impl FulltextSource for PostingSource<'_> {
         } else {
             posting.as_ref()
         };
-        let mut rows = self.base.get_many(&[primary]).map_err(QueryError::tablet)?;
+        let ordinal = self.table.partition_of_document(id)?;
+        if !self.table.leaf_selected(ordinal) {
+            return Ok(None);
+        }
+        let base = self.base.get(ordinal).ok_or(QueryError::InvalidRow)?;
+        let mut rows = base.get_many(&[primary]).map_err(QueryError::tablet)?;
         let Some(row) = rows.pop().flatten() else { return Ok(None) };
         let row = self.table.decode(&row.value)?;
         Ok((self.phrase_match(row.values())? == Some(true)).then(|| row.into_values()))

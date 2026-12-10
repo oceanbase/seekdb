@@ -44,6 +44,7 @@ pub(super) fn query_error(query: QueryError) -> PgWireError {
         QueryError::UnknownVariable => ("42704", "unknown configuration parameter"),
         QueryError::RowTooLarge => ("54000", "row exceeds the storage size limit"),
         QueryError::InvalidRow => ("22000", "invalid row value"),
+        QueryError::NoPartition => ("23514", "no partition accepts the row"),
         QueryError::ActiveTransaction => ("25001", "transaction is in progress"),
         QueryError::Storage(ref failure) => match **failure {
             Storage::IndexExists => ("42P07", "index already exists"),

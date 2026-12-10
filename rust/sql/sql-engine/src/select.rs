@@ -21,7 +21,7 @@ use codegen::{ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use physical_plan::{FulltextOutput, FulltextSearch, PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use row_data::{ColumnDesc, Value};
 use sql_types::SqlType;
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 use std::fmt::Write;
 
 use crate::{catalog::Snapshot, StatementError, QuerySource, TableReference};
@@ -36,6 +36,12 @@ pub trait ReadCatalog {
     fn lookup_table(&mut self, source: TableReference<'_>) -> Result<ReadTable<Self::Metadata>, StatementError<Self::Error>>;
     fn authorize_select(&mut self, metadata: Self::Metadata) -> Result<Self::Table, Self::Error>;
     fn require_base_storage(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
+    fn partition_ids(&self, _table: &Self::Metadata, _name: &[u8]) -> Option<Vec<u64>> {
+        None
+    }
+    fn select_partitions(&mut self, _table: &mut Self::Table, _ids: &[u64]) -> Result<(), StatementError<Self::Error>> {
+        Err(StatementError::Unsupported)
+    }
     fn fulltext_indexes(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
     fn find_index<V>(
         &mut self, table: &Self::Table, primary: u64,
@@ -234,14 +240,24 @@ pub fn prepare_select<C: ReadCatalog>(
     let mut catalog = catalog().map_err(StatementError::Catalog)?;
     let mut tables = Vec::new();
     let bound = {
-        let snapshot = Snapshot::new(|name: &catalog_metadata::TableName<'_>| {
-            let table = catalog.lookup_table(TableReference {
-                database: (!name.database.is_empty()).then_some(name.database), name: name.name,
-            })?;
-            let schema = table.columns.clone();
-            tables.push(table);
-            Ok(catalog_metadata::RelationLookup::Table(schema))
-        }, parameters);
+        let catalog = RefCell::new(&mut catalog);
+        let tables = RefCell::new(&mut tables);
+        let snapshot = Snapshot::with_partitions(
+            |name: &catalog_metadata::TableName<'_>| {
+                let table = catalog.borrow_mut().lookup_table(TableReference {
+                    database: (!name.database.is_empty()).then_some(name.database), name: name.name,
+                })?;
+                let schema = table.columns.clone();
+                tables.borrow_mut().push(table);
+                Ok(catalog_metadata::RelationLookup::Table(schema))
+            },
+            |id: u64, name: &[u8]| {
+                let tables = tables.borrow();
+                let table = tables.iter().find(|table| table.columns.id == id)?;
+                catalog.borrow().partition_ids(&table.handle, name)
+            },
+            parameters,
+        );
         binding::bind_native_read(node, sql, context, &snapshot)
     };
     // Check privilege even when binding rejected a column on a table it resolved.
@@ -272,7 +288,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn take_table(&mut self, source: &BoundTable<'_>) -> Result<ScanTable<C::Table>, Self::Error> {
         let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)
             .ok_or(StatementError::Unsupported)?;
-        let table = self.tables.remove(index);
+        let mut table = self.tables.remove(index);
+        if let Some(partitions) = &source.partitions {
+            self.catalog.select_partitions(&mut table.handle, &partitions.ids)?;
+        }
         Ok(ScanTable {
             handle: table.handle, slots: table.slots, ordinary: table.ordinary_columns,
             fulltext: table.fulltext_columns, ann_indexes: table.ann_indexes,

@@ -17,7 +17,7 @@ use std::{
     collections::{BinaryHeap, HashMap, VecDeque},
 };
 
-use crate::bm25::{CorpusStats, DocumentCount, TermScorer};
+use crate::bm25::{AverageLength, CorpusStats, DocumentCount, TermScorer};
 use crate::query::BooleanExpression;
 
 /// An order-preserving, reversible key within one storage layout.
@@ -88,6 +88,15 @@ pub enum Error {
 pub trait Source {
     fn corpus_stats(&mut self) -> Result<CorpusStats, Error>;
     fn document_frequency(&mut self, term: usize) -> Result<DocumentCount, Error>;
+
+    /// A source may rank documents against independent corpora and merge the hits.
+    fn scoring_groups(&self) -> usize { 1 }
+    fn scoring_group(&self, _document: DocId) -> Result<usize, Error> { Ok(0) }
+    fn group_statistics(&mut self, _out: &mut [CorpusStats]) -> Result<(), Error> { Err(Error::Invalid) }
+    fn group_frequencies(&mut self, _term: usize, _out: &mut [DocumentCount]) -> Result<(), Error> {
+        Err(Error::Invalid)
+    }
+
     fn postings(
         &mut self,
         term: usize,
@@ -357,13 +366,14 @@ impl Ordered {
             self.heap.pop();
             self.matching.push(term);
         }
+        let group = scoring.group(source, id)?;
         let values = self
             .matching
             .iter()
             .filter_map(|&term| self.cursors[term].current().map(|row| (term, row)));
         Ok(Some(Hit {
             id,
-            score: scoring.collect(values),
+            score: scoring.collect(group, values),
         }))
     }
 }
@@ -371,31 +381,43 @@ impl Ordered {
 struct Scoring {
     rule: MatchRule,
     scorers: Vec<TermScorer>,
+    groups: usize,
     boosts: Vec<f64>,
     field_boost: f64,
     boolean_scores: Vec<f64>,
 }
 
 impl Scoring {
-    fn contribution(&self, term: usize, frequency: u64, length: u64) -> f64 {
+    fn group(&self, source: &impl Source, document: DocId) -> Result<usize, Error> {
+        if self.groups == 1 { return Ok(0); }
+        let group = source.scoring_group(document)?;
+        if group < self.groups { Ok(group) } else { Err(Error::Invalid) }
+    }
+
+    fn term_scorers(&self, term: usize) -> &[TermScorer] {
+        let offset = term * self.groups;
+        &self.scorers[offset..offset + self.groups]
+    }
+
+    fn contribution(&self, group: usize, term: usize, frequency: u64, length: u64) -> f64 {
         if self.scorers.is_empty() {
             1.0
         } else {
-            self.scorers[term].score(frequency, length) * self.field_boost * self.boosts[term]
+            self.term_scorers(term)[group].score(frequency, length) * self.field_boost * self.boosts[term]
         }
     }
 
     fn block_upper_bound(&self, term: usize, block: Block) -> f64 {
-        self.scorers[term].block_upper_bound(block.reference_frequency, block.reference_length)
-            * self.field_boost
-            * self.boosts[term]
+        self.term_scorers(term).iter().map(|scorer| {
+            scorer.block_upper_bound(block.reference_frequency, block.reference_length)
+        }).fold(0.0, f64::max) * self.field_boost * self.boosts[term]
     }
 
-    fn collect(&mut self, rows: impl Iterator<Item = (usize, Posting)>) -> f64 {
+    fn collect(&mut self, group: usize, rows: impl Iterator<Item = (usize, Posting)>) -> f64 {
         let mut sum = 0.0;
         let mut count = 0;
         for (term, posting) in rows {
-            let score = self.contribution(term, posting.frequency, posting.length);
+            let score = self.contribution(group, term, posting.frequency, posting.length);
             sum += score;
             count += 1;
             if !self.boolean_scores.is_empty() {
@@ -459,7 +481,8 @@ impl Accumulate {
                         later = true;
                     }
                 }
-                let contribution = scoring.contribution(term, posting.frequency, posting.length);
+                let group = scoring.group(source, posting.id)?;
+                let contribution = scoring.contribution(group, term, posting.frequency, posting.length);
                 if let Some(score) = self.scores.get_mut(&posting.id) {
                     score.0 += contribution;
                     score.1 += 1;
@@ -605,6 +628,13 @@ impl Ranker {
         terms.checked_mul(per_term)?.checked_add(FILTER_ROWS * size_of::<Hit>())
     }
 
+    /// Temporary statistics and additional term scorers for multiple corpora.
+    pub fn grouped_score_bytes(terms: usize, groups: usize) -> Option<usize> {
+        if groups <= 1 { return Some(0); }
+        let extra = terms.checked_mul(groups - 1)?.checked_mul(size_of::<TermScorer>())?;
+        extra.checked_add(groups.checked_mul(size_of::<CorpusStats>() + size_of::<DocumentCount>())?)
+    }
+
     pub fn new(query: Query) -> Result<Self, Error> {
         let terms = query.boosts.len();
         let is_boolean = matches!(query.rule, MatchRule::Boolean(_));
@@ -641,6 +671,7 @@ impl Ranker {
             scoring: Scoring {
                 rule: query.rule,
                 scorers: Vec::new(),
+                groups: 1,
                 boosts: query.boosts,
                 field_boost: query.field_boost,
                 boolean_scores,
@@ -667,14 +698,32 @@ impl Ranker {
     fn stats(&mut self, source: &mut impl Source) -> Result<(), Error> {
         if !self.stats_ready {
             if self.need_score && !self.scoring.boosts.is_empty() {
-                let corpus = source.corpus_stats()?;
-                let mut scorers = Vec::new();
-                scorers
-                    .try_reserve_exact(self.scoring.boosts.len())
-                    .map_err(|_| Error::NoMemory)?;
-                for term in 0..self.scoring.boosts.len() {
-                    scorers.push(corpus.term(source.document_frequency(term)?));
+                let groups = source.scoring_groups();
+                if groups == 0 { return Err(Error::Invalid); }
+                let terms = self.scoring.boosts.len();
+                let mut scorers = reserved(terms.checked_mul(groups).ok_or(Error::NoMemory)?)?;
+                if groups == 1 {
+                    let corpus = source.corpus_stats()?;
+                    for term in 0..terms {
+                        scorers.push(corpus.term(source.document_frequency(term)?));
+                    }
+                } else {
+                    let mut corpora = reserved(groups)?;
+                    let mut frequencies = reserved(groups)?;
+                    corpora.resize(groups, CorpusStats {
+                        document_count: DocumentCount::Exact(0),
+                        average_length: AverageLength::Default,
+                    });
+                    frequencies.resize(groups, DocumentCount::Exact(0));
+                    source.group_statistics(&mut corpora)?;
+                    for term in 0..terms {
+                        source.group_frequencies(term, &mut frequencies)?;
+                        scorers.extend(corpora.iter().zip(&frequencies).map(|(corpus, frequency)| {
+                            corpus.term(*frequency)
+                        }));
+                    }
                 }
+                self.scoring.groups = groups;
                 self.scoring.scorers = scorers;
             }
             self.stats_ready = true;
@@ -690,13 +739,12 @@ impl Ranker {
             self.failure = Some(error);
             return Err(error);
         }
-        Ok(self
-            .scoring
-            .scorers
-            .iter()
+        Ok(self.scoring.scorers.chunks_exact(self.scoring.groups)
             .zip(&self.scoring.boosts)
-            .map(|(scorer, boost)| scorer.max_score() * self.scoring.field_boost * boost)
-            .sum())
+            .map(|(scorers, boost)| {
+                scorers.iter().map(|scorer| scorer.max_score()).fold(0.0, f64::max)
+                    * self.scoring.field_boost * boost
+            }).sum())
     }
 
     fn stage(
@@ -805,6 +853,7 @@ impl Ranker {
             return Err(Error::Invalid);
         }
         self.stats(source)?;
+        let group = self.scoring.group(source, id)?;
         let mut failure = None;
         let postings = (0..self.scoring.boosts.len()).map_while(|term| {
             match source.posting(term, id) {
@@ -815,7 +864,7 @@ impl Ranker {
                 }
             }
         });
-        let score = self.scoring.collect(postings.flatten());
+        let score = self.scoring.collect(group, postings.flatten());
         if let Some(error) = failure {
             return Err(error);
         }

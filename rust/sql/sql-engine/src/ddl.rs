@@ -55,6 +55,7 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 ignored_engines: ddl.ignored_engines,
                 default_collation: ddl.default_collation,
                 elements: syntax.elements,
+                partition: syntax.partition,
             })
         }
         NodeKind::DropTable => {
@@ -254,11 +255,13 @@ pub struct CreateTable<'sql> {
     pub ignored_engines: Vec<&'sql [u8]>,
     default_collation: sql_types::TextCollation,
     elements: &'sql [Node],
+    partition: Option<&'sql Node>,
 }
 
 pub struct CreateTableElements {
     pub columns: Vec<ColumnDefinition>,
     pub indexes: Vec<InlineIndex>,
+    pub partition: Option<crate::Partitioning>,
 }
 
 pub struct InlineIndex {
@@ -281,7 +284,8 @@ impl CreateTable<'_> {
     pub fn bind_elements_for_storage<E>(&self, allow_lobs: bool) -> Result<CreateTableElements, StatementError<E>> {
         let columns = self.bind_storage_columns(allow_lobs)?;
         let indexes = bind_inline_indexes(self.declared_indexes(), &columns)?;
-        Ok(CreateTableElements { columns, indexes })
+        let partition = self.bind_partition(&columns)?;
+        Ok(CreateTableElements { columns, indexes, partition })
     }
 
     /// Rebuild the row layout from a stored CREATE TABLE statement.
@@ -289,10 +293,14 @@ impl CreateTable<'_> {
     pub fn bind_storage_columns<E>(&self, allow_lobs: bool) -> Result<Vec<ColumnDefinition>, StatementError<E>> {
         let columns = self.elements.iter()
             .filter(|element| !matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
-        binding::ddl::bind_table_columns(columns, allow_lobs, true, self.default_collation).map_err(|error| match error {
+        binding::ddl::bind_table_columns(columns, allow_lobs, true, self.partition.is_some(), self.default_collation).map_err(|error| match error {
             binding::ddl::ColumnError::Unsupported => StatementError::Unsupported,
             binding::ddl::ColumnError::UnknownColumn => StatementError::UnknownColumn,
         })
+    }
+
+    pub fn bind_partition<E>(&self, columns: &[ColumnDefinition]) -> Result<Option<crate::Partitioning>, StatementError<E>> {
+        self.partition.map(|node| crate::partition::bind(node, columns)).transpose()
     }
 
     fn declared_indexes(&self) -> impl Iterator<Item = TableIndexSyntax<'_>> {

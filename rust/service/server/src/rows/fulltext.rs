@@ -154,17 +154,35 @@ fn posting_counts(mut value: &[u8]) -> Result<(u64, u64), QueryError> {
     Ok((frequency, length))
 }
 
-pub(super) fn corpus_length(read: &TabletRead) -> Result<Option<(u64, u128)>, QueryError> {
+pub(super) fn document_partition(id: DocId, leaves: usize) -> Result<usize, QueryError> {
+    if leaves == 1 { return Ok(0); }
+    let sequence = u64::from_be_bytes(id[8..].try_into().unwrap());
+    let ordinal = (sequence % engine_runtime::MAX_PARTITIONS as u64) as usize;
+    if ordinal < leaves { Ok(ordinal) } else { Err(QueryError::InvalidRow) }
+}
+
+pub(super) struct CorpusLengths {
+    version: u64,
+    row: std::sync::Arc<[u8]>,
+}
+
+impl CorpusLengths {
+    pub(super) fn tokens(&self, ordinal: usize) -> u128 {
+        let offset = 8 + ordinal * size_of::<u128>();
+        u128::from_le_bytes(self.row[offset..offset + size_of::<u128>()].try_into().unwrap())
+    }
+}
+
+pub(super) fn corpus_lengths(read: &TabletRead, leaves: usize) -> Result<Option<CorpusLengths>, QueryError> {
     let Some(row) = read.get_many(&[STATISTICS_KEY])?.pop().flatten() else {
         return Ok(None);
     };
-    let mut value = row.value.as_ref();
-    let version = u64::from_le_bytes(super::take(&mut value)?);
-    let tokens = u128::from_le_bytes(super::take(&mut value)?);
-    if !value.is_empty() || version == 0 {
+    let mut bytes = row.value.as_ref();
+    let version = u64::from_le_bytes(super::take(&mut bytes)?);
+    if bytes.len() != leaves * size_of::<u128>() || version == 0 {
         return Err(QueryError::InvalidRow);
     }
-    Ok(Some((version, tokens)))
+    Ok(Some(CorpusLengths { version, row: row.value }))
 }
 
 pub(crate) fn refresh_statistics(
@@ -174,7 +192,7 @@ pub(crate) fn refresh_statistics(
 ) -> Result<(), QueryError> {
     let engine = instance.engine();
     let tablets = instance.tablets();
-    for index in instance.fulltext_index_tablets(source).map_err(QueryError::storage)? {
+    for (index, leaves) in instance.fulltext_index_tablets(source).map_err(QueryError::storage)? {
         check()?;
         let read = tablets.pin_read(index, source)?;
         let rows = read.scan(ScanRange {
@@ -184,19 +202,23 @@ pub(crate) fn refresh_statistics(
             limit: usize::MAX,
         })?;
         // Sum the frequency of each term once for each visible posting.
-        let mut tokens = 0u128;
+        let mut tokens = vec![0u128; leaves];
         for (position, row) in rows.enumerate() {
             // Poll the connection between bounded groups of postings.
             if position.is_multiple_of(STATISTICS_CHECK_ROWS) {
                 check()?;
             }
-            let (_, row) = row?;
+            let (key, row) = row?;
+            let ordinal = if leaves > 1 {
+                let (_, document) = key.split_last_chunk::<16>().ok_or(QueryError::InvalidRow)?;
+                document_partition(*document, leaves)?
+            } else { 0 };
             let (frequency, _) = posting_counts(&row.value)?;
-            tokens = tokens.checked_add(u128::from(frequency)).ok_or(QueryError::InvalidRow)?;
+            tokens[ordinal] = tokens[ordinal].checked_add(u128::from(frequency)).ok_or(QueryError::InvalidRow)?;
         }
-        let mut value = [0; 24];
-        value[..8].copy_from_slice(&source.version().to_le_bytes());
-        value[8..].copy_from_slice(&tokens.to_le_bytes());
+        let mut value = Vec::with_capacity(8 + leaves * size_of::<u128>());
+        value.extend_from_slice(&source.version().to_le_bytes());
+        for tokens in tokens { value.extend_from_slice(&tokens.to_le_bytes()); }
         check()?;
         let tx = engine.begin(Isolation::ReadCommitted, false).map_err(QueryError::Transaction)?;
         let staged = (|| {
@@ -206,7 +228,7 @@ pub(crate) fn refresh_statistics(
                     .map_err(QueryError::Transaction)?;
                 let current = engine.statement_snapshot(&statement).map_err(QueryError::Transaction)?;
                 let read = tablets.pin_read(index, &current)?;
-                if corpus_length(&read)?.is_some_and(|(version, _)| version >= source.version()) {
+                if corpus_lengths(&read, leaves)?.is_some_and(|lengths| lengths.version >= source.version()) {
                     return Ok(());
                 }
                 let mutation = Mutation::put(STATISTICS_KEY, &value);
