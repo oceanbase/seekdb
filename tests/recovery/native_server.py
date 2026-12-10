@@ -1,22 +1,21 @@
-"""Exercise the release server over the MySQL protocol and across SIGKILL."""
+"""Exercise the release server over the PostgreSQL protocol and across SIGKILL."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import ExitStack, closing, contextmanager
+from decimal import Decimal
 from pathlib import Path
 import os
 import re
 import secrets
 import signal
 import socket
-import struct
 import subprocess
 import tempfile
 import time
 
-import pymysql
-from pymysql.constants import COMMAND, FIELD_TYPE
-from pymysql.protocol import FieldDescriptorPacket, OKPacketWrapper
+import psycopg
+from psycopg.pq import TransactionStatus
 
 
 def wait_for_log(process, log, pattern):
@@ -35,7 +34,7 @@ def initialize(binary, directory):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
-        subprocess.run([binary, "init", f"--mysql-port={port}"], cwd=directory,
+        subprocess.run([binary, "init", f"--pg-port={port}"], cwd=directory,
                        capture_output=True, text=True, check=True, timeout=10)
 
 
@@ -65,9 +64,9 @@ def server(binary, directory, password, log, stop=signal.SIGKILL):
 
 
 def connect(port, password, database=None):
-    return pymysql.connect(host="127.0.0.1", port=port, user="root", password=password,
-                           database=database,
-                           autocommit=True, connect_timeout=3, read_timeout=30, write_timeout=30)
+    return psycopg.connect(host="127.0.0.1", port=port, user="root", password=password,
+                           dbname=database or "test", sslmode="disable",
+                           autocommit=True, connect_timeout=3, prepare_threshold=None)
 
 
 def reject_start(binary, directory, password, reason):
@@ -84,7 +83,15 @@ def run_startup_validation(binary, work):
     directory = work / "startup-validation"
     log = work / "startup-validation.log"
     with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+        try:
+            connect(port, "wrong-password").close()
+        except psycopg.OperationalError as error:
+            assert "authentication failed" in str(error), error
+        else:
+            raise AssertionError("invalid PostgreSQL password was accepted")
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            assert cursor.fetchone() == (1,)
             cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT)")
             cursor.execute("INSERT INTO events VALUES (1, 10)")
 
@@ -112,7 +119,7 @@ def run_startup_validation(binary, work):
     with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT value FROM events WHERE id=1")
-            assert cursor.fetchall() == ((10,),)
+            assert cursor.fetchall() == [(10,),]
 
 
 def run_crash_with_open_transaction(binary, work):
@@ -130,19 +137,19 @@ def run_crash_with_open_transaction(binary, work):
                 payload = "ab" * (4 * 1024 * 1024)
                 cursor.execute(f"INSERT INTO recovery VALUES (2, X'{payload}')")
                 cursor.execute("SELECT id FROM recovery WHERE id=2")
-                assert cursor.fetchall() == ((2,),)
+                assert cursor.fetchall() == [(2,),]
 
     select = "SELECT id, data FROM recovery ORDER BY id"
     with server(binary, directory, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute(select)
-            assert cursor.fetchall() == ((1, b"\x01"),)
+            assert cursor.fetchall() == [(1, b"\x01"),]
             cursor.execute("INSERT INTO recovery VALUES (2, X'02')")
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute(select)
-            assert cursor.fetchall() == ((1, b"\x01"), (2, b"\x02"))
+            assert cursor.fetchall() == [(1, b"\x01"), (2, b"\x02")]
 
 
 def run_lob_after_recycling(binary, work):
@@ -168,7 +175,7 @@ def run_lob_after_recycling(binary, work):
     with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, data FROM payloads ORDER BY id")
-            assert cursor.fetchall() == ((1, payload), (2, b"B"))
+            assert cursor.fetchall() == [(1, payload), (2, b"B")]
 
 
 def run_streamed_lobs(binary, work):
@@ -186,37 +193,34 @@ def run_streamed_lobs(binary, work):
     with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
         read = "SELECT id, data, data FROM payloads"
         with closing(connect(port, password)) as client:
-            with client.cursor(pymysql.cursors.SSCursor) as stream:
-                stream.execute(read)
+            with client.cursor() as stream:
+                rows = stream.stream(read, binary=True)
                 for number in range(1, 4):
-                    assert stream.fetchone() == (number, payload, payload)
-                assert stream.fetchone() is None
-                stream.execute("SELECT data FROM payloads WHERE id=99")
-                assert stream.fetchone() is None
+                    assert next(rows) == (number, payload, payload)
+                assert list(rows) == []
+                assert list(stream.stream("SELECT data FROM payloads WHERE id=99")) == []
 
-                stream.execute("SELECT id+9223372036854775806 FROM payloads")
-                assert stream.fetchone() == (9223372036854775807,)
+                rows = stream.stream("SELECT id+9223372036854775806 FROM payloads")
+                assert next(rows) == (9223372036854775807,)
                 try:
-                    stream.fetchone()
-                except pymysql.MySQLError as error:
-                    assert error.args[0] == 1105 and "Overflow" in error.args[1], error
+                    next(rows)
+                except psycopg.Error as error:
+                    assert error.sqlstate == "22003", error
                 else:
                     raise AssertionError("arithmetic error did not terminate the result stream")
-                stream.execute("SELECT 1")
-                assert stream.fetchone() == (1,)
-                assert stream.fetchone() is None
+                assert list(stream.stream("SELECT 1")) == [(1,)]
 
             with closing(connect(port, password)) as abandoned:
-                abandoned.begin()
-                with abandoned.cursor() as cursor:
-                    cursor.execute("INSERT INTO payloads VALUES (4, X'01')")
-                # Read only the field count so the client cannot drain the result on close.
-                abandoned._execute_command(COMMAND.COM_QUERY, read)
-                assert abandoned._read_packet().read_length_encoded_integer() == 3
+                abandoned.execute("BEGIN")
+                abandoned.execute("INSERT INTO payloads VALUES (4, X'01')")
+                # Send the statement and disconnect without draining the result.
+                abandoned.pgconn.send_query(read.encode())
+                with socket.fromfd(abandoned.pgconn.socket, socket.AF_INET, socket.SOCK_STREAM) as fd:
+                    fd.shutdown(socket.SHUT_RDWR)
             with client.cursor() as cursor:
                 cursor.execute("INSERT INTO payloads VALUES (4, X'02')")
                 cursor.execute("SELECT data FROM payloads WHERE id=4")
-                assert cursor.fetchall() == ((b"\x02",),)
+                assert cursor.fetchall() == [(b"\x02",),]
 
 
 def replica(binary, action, primary, standby):
@@ -227,12 +231,12 @@ def replica(binary, action, primary, standby):
 def expect_error(cursor, sql, code, message=None):
     try:
         cursor.execute(sql)
-    except pymysql.MySQLError as error:
-        assert error.args[0] == code, error
+    except psycopg.Error as error:
+        assert error.sqlstate == code, error
         if message is not None:
-            assert error.args[1] == message, error
+            assert error.diag.message_primary == message, error
     else:
-        raise AssertionError(f"expected MySQL error {code} executing {sql}")
+        raise AssertionError(f"expected PostgreSQL SQLSTATE {code} executing {sql}")
 
 
 def run_databases(binary, work):
@@ -243,7 +247,7 @@ def run_databases(binary, work):
         with closing(connect(port, password)) as admin, admin.cursor() as ddl:
             ddl.execute("CREATE DATABASE app")
             ddl.execute("CREATE DATABASE app_next")
-            expect_error(ddl, "CREATE DATABASE app", 1007)
+            expect_error(ddl, "CREATE DATABASE app", '42P04')
             ddl.execute("CREATE DATABASE IF NOT EXISTS app")
             ddl.execute("CREATE TABLE app.events(id BIGINT PRIMARY KEY, value BIGINT)")
             ddl.execute("CREATE TABLE app.archive(id BIGINT PRIMARY KEY)")
@@ -255,155 +259,114 @@ def run_databases(binary, work):
             ddl.execute("INSERT INTO archive VALUES (7)")
             with closing(connect(port, password, "app")) as app, app.cursor() as reader:
                 reader.execute("SELECT value FROM events WHERE id=1")
-                assert reader.fetchall() == ((10,),)
-                app.select_db("app_next")
+                assert reader.fetchall() == [(10,),]
+                reader.execute("USE app_next")
                 reader.execute("SELECT value FROM events WHERE id=1")
-                assert reader.fetchall() == ((20,),)
+                assert reader.fetchall() == [(20,),]
 
                 reader.execute("USE app")
                 reader.execute("START TRANSACTION")
                 reader.execute("UPDATE events SET value=11 WHERE id=1")
-                expect_error(ddl, "DROP DATABASE app", 1205)
+                expect_error(ddl, "DROP DATABASE app", '55P03')
                 reader.execute("ROLLBACK")
 
                 reader.execute("START TRANSACTION")
                 reader.execute("SELECT id FROM events WHERE value=10")
-                assert reader.fetchall() == ((1,),)
+                assert reader.fetchall() == [(1,),]
                 ddl.execute("DROP DATABASE app")
-                expect_error(ddl, "USE app", 1049)
+                expect_error(ddl, "USE app", '3D000')
                 reader.execute("SELECT id FROM archive WHERE id=7")
-                assert reader.fetchall() == ((7,),)
+                assert reader.fetchall() == [(7,),]
                 reader.execute("SELECT id FROM events WHERE value=10")
-                assert reader.fetchall() == ((1,),)
+                assert reader.fetchall() == [(1,),]
                 reader.execute("ROLLBACK")
-                expect_error(reader, "SELECT id FROM events", 1049)
+                expect_error(reader, "SELECT id FROM events", '3D000')
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
         try:
             connect(port, password, "app").close()
-        except pymysql.MySQLError as error:
-            assert error.args[0] == 1049, error
+        except psycopg.Error as error:
+            assert 'does not exist' in str(error), error
         else:
             raise AssertionError("a dropped database was accepted at login")
         with closing(connect(port, password, "app_next")) as client, client.cursor() as cursor:
             cursor.execute("SELECT value FROM events WHERE id=1")
-            assert cursor.fetchall() == ((20,),)
+            assert cursor.fetchall() == [(20,),]
             cursor.execute("CREATE DATABASE app")
             cursor.execute("USE app")
-            expect_error(cursor, "SELECT id FROM events", 1146)
+            expect_error(cursor, "SELECT id FROM events", '42P01')
             cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY)")
             cursor.execute("INSERT INTO events VALUES (1)")
-
-
-def prepare_statement(connection, sql, parameters, columns):
-    connection._execute_command(COMMAND.COM_STMT_PREPARE, sql)
-    status, statement, actual_columns, actual_parameters, _, warnings = struct.unpack(
-        "<BIHHBH", connection._read_packet()._data
-    )
-    assert (status, actual_columns, actual_parameters, warnings) == (0, columns, parameters, 0)
-    fields = []
-    for count in (parameters, columns):
-        fields.append([connection._read_packet(FieldDescriptorPacket) for _ in range(count)])
-        if count:
-            assert connection._read_packet().is_eof_packet()
-    return statement, fields[1]
-
-
-def execute_statement(connection, statement, payload=b""):
-    connection._execute_command(COMMAND.COM_STMT_EXECUTE, struct.pack("<IBI", statement, 0, 1) + payload)
-    header = connection._read_packet()
-    if header.is_ok_packet():
-        reply = OKPacketWrapper(header)
-        return reply.affected_rows, reply.server_status
-    count = header.read_length_encoded_integer()
-    fields = [connection._read_packet(FieldDescriptorPacket) for _ in range(count)]
-    assert connection._read_packet().is_eof_packet()
-    rows = []
-    while True:
-        packet = connection._read_packet()
-        if packet.is_eof_packet():
-            return fields, rows
-        assert packet.read_uint8() == 0
-        nulls = int.from_bytes(packet.read((count + 9) // 8), "little")
-        values = []
-        for slot, field in enumerate(fields):
-            if nulls & (1 << (slot + 2)):
-                value = None
-            elif field.type_code == FIELD_TYPE.LONGLONG:
-                value = int.from_bytes(packet.read(8), "little", signed=not field.flags & 32)
-            else:
-                value = packet.read_length_coded_string()
-            values.append(value)
-        rows.append(tuple(values))
 
 
 def run_prepared_statements(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "prepared", password, work / "prepared.log", stop=signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as connection, closing(connect(port, password)) as observer:
-            with connection.cursor() as sql, observer.cursor() as read:
-                sql.execute("CREATE TABLE prepared_rows(id BIGINT PRIMARY KEY, payload LONGBLOB)")
-                sql.execute("INSERT INTO prepared_rows VALUES (1, NULL)")
-                query, fields = prepare_statement(
-                    connection, b"SELECT p.id, p.payload FROM prepared_rows AS p WHERE p.id=?", 1, 2
-                )
-                assert [(f.name, f.table_name, f.type_code) for f in fields] == [
-                    ("id", "p", FIELD_TYPE.LONGLONG), ("payload", "p", FIELD_TYPE.BLOB)
+            with connection.cursor(binary=True) as prepared, observer.cursor() as read:
+                connection.execute("CREATE TABLE prepared_rows(id BIGINT PRIMARY KEY, payload LONGBLOB)")
+                connection.execute("INSERT INTO prepared_rows VALUES (1, NULL)")
+                query = "SELECT p.id, p.payload FROM prepared_rows AS p WHERE p.id=%s"
+                prepared.execute(query, (1,), prepare=True)
+                assert [(field.name, field.type_code) for field in prepared.description] == [
+                    ("id", 20), ("payload", 17)
                 ]
-                value = struct.pack("<i", 1)
-                new_types = bytes((0, 1, FIELD_TYPE.LONG, 0))
-                actual_fields, rows = execute_statement(connection, query, new_types + value)
-                assert [(f.name, f.type_code) for f in actual_fields] == [(f.name, f.type_code) for f in fields]
-                assert rows == [(1, None)]
-                assert execute_statement(connection, query, b"\x00\x00" + value)[1] == [(1, None)]
-                assert execute_statement(connection, query, b"\x01\x00")[1] == []
-                for payload in (b"", b"\x00\x00" + value + b"extra"):
-                    try:
-                        execute_statement(connection, query, payload)
-                    except pymysql.MySQLError as error:
-                        assert error.args[0] == 1210, error
-                    else:
-                        raise AssertionError("malformed execute packet was accepted")
-                assert execute_statement(connection, query, b"\x00\x00" + value)[1] == [(1, None)]
+                assert prepared.fetchall() == [(1, None)]
+                prepared.execute(query, (1,), prepare=True)
+                assert prepared.fetchall() == [(1, None)]
+                prepared.execute(query, (None,), prepare=True)
+                assert prepared.fetchall() == []
 
-                sql.execute("CREATE DATABASE another_db")
-                sql.execute("USE another_db")
-                sql.execute("CREATE TABLE prepared_rows(id BIGINT PRIMARY KEY, payload LONGBLOB)")
-                sql.execute("INSERT INTO prepared_rows VALUES (1, X'6F74686572')")
-                assert execute_statement(connection, query, b"\x00\x00" + value)[1] == [(1, None)]
-                sql.execute("USE test")
-
-                begin, _ = prepare_statement(connection, b"START TRANSACTION", 0, 0)
-                commit, _ = prepare_statement(connection, b"COMMIT", 0, 0)
-                rollback, _ = prepare_statement(connection, b"ROLLBACK", 0, 0)
-                insert, _ = prepare_statement(connection, b"INSERT INTO prepared_rows VALUES (?, ?)", 2, 0)
-                insert_types = bytes((0, 1, FIELD_TYPE.LONG, 0, FIELD_TYPE.BLOB, 0))
-                assert execute_statement(connection, begin)[1] & 1
-                assert execute_statement(connection, insert, insert_types + struct.pack("<i", 2) + b"\x01x")[0] == 1
+                begin = "BEGIN"
+                insert = "INSERT INTO prepared_rows VALUES (%s, %s)"
+                prepared.execute(begin, prepare=True)
+                assert connection.info.transaction_status == TransactionStatus.INTRANS
+                prepared.execute(insert, (2, b"x"), prepare=True)
+                assert prepared.rowcount == 1
                 read.execute("SELECT payload FROM prepared_rows WHERE id=2")
-                assert read.fetchall() == ()
-                assert not execute_statement(connection, rollback)[1] & 1
-                assert execute_statement(connection, begin)[1] & 1
-                for chunk in (b"a\x00", b"b"):
-                    connection._execute_command(COMMAND.COM_STMT_SEND_LONG_DATA, struct.pack("<IH", insert, 1) + chunk)
-                assert execute_statement(connection, insert, b"\x00\x00" + struct.pack("<i", 2))[0] == 1
-                assert not execute_statement(connection, commit)[1] & 1
-                read.execute("SELECT payload FROM prepared_rows WHERE id=2")
-                assert read.fetchall() == ((b"a\x00b",),)
+                assert read.fetchall() == []
+                prepared.execute("ROLLBACK", prepare=True)
+                assert connection.info.transaction_status == TransactionStatus.IDLE
 
-                connection._execute_command(COMMAND.COM_STMT_SEND_LONG_DATA, struct.pack("<IH", insert, 1) + b"discard")
-                connection._execute_command(COMMAND.COM_STMT_RESET, struct.pack("<I", insert))
-                assert connection._read_packet().is_ok_packet()
-                assert execute_statement(connection, insert, b"\x00\x00" + struct.pack("<i", 3) + b"\x04keep")[0] == 1
-                read.execute("SELECT payload FROM prepared_rows WHERE id=3")
-                assert read.fetchall() == ((b"keep",),)
-                connection._execute_command(COMMAND.COM_STMT_CLOSE, struct.pack("<I", query))
-                try:
-                    execute_statement(connection, query)
-                except pymysql.MySQLError as error:
-                    assert error.args[0] == 1243, error
-                else:
-                    raise AssertionError("closed statement remained executable")
+                prepared.execute(begin, prepare=True)
+                prepared.execute(insert, (2, b"a\x00b"), prepare=True)
+                assert prepared.rowcount == 1
+                prepared.execute("COMMIT", prepare=True)
+                assert connection.info.transaction_status == TransactionStatus.IDLE
+                read.execute("SELECT payload FROM prepared_rows WHERE id=2")
+                assert read.fetchall() == [(b"a\x00b",)]
+
+                prepared.execute("SELECT -123456789012345678901234567890.00001230", prepare=True)
+                assert prepared.fetchone() == (Decimal("-123456789012345678901234567890.00001230"),)
+
+                # libpq sends these "$n" slots directly, including repeated and reordered slots.
+                connection.pgconn.send_query_params(
+                    b"SELECT id FROM prepared_rows WHERE id=$2 OR id=$1 OR id=$2 ORDER BY id",
+                    [b"2", b"1"], [20, 20],
+                )
+                results = connection.wait(psycopg.generators.execute(connection.pgconn))
+                assert results[0].ntuples == 2
+                assert [results[0].get_value(i, 0) for i in range(2)] == [b"1", b"2"]
+
+
+def run_char_defaults(binary, work):
+    password = secrets.token_hex(16)
+    with server(binary, work / "char-defaults", password, work / "char-defaults.log") as (_, port):
+        with closing(connect(port, password)) as connection, connection.cursor(binary=True) as cursor:
+            connection.execute(
+                "CREATE TABLE fixed_defaults (id INT NOT NULL, k INT DEFAULT '0' NOT NULL, "
+                "c CHAR(8) DEFAULT 'default' NOT NULL, PRIMARY KEY (id))"
+            )
+            connection.execute("CREATE INDEX k_1 ON fixed_defaults (k)")
+            connection.execute("INSERT INTO fixed_defaults (id) VALUES (1)")
+            cursor.execute("INSERT INTO fixed_defaults VALUES (2, DEFAULT, DEFAULT)", prepare=True)
+            cursor.execute("INSERT INTO fixed_defaults VALUES (3, 7, 'abc  ')", prepare=True)
+            cursor.execute("SELECT id, k, c, LENGTH(c) FROM fixed_defaults ORDER BY id", prepare=True)
+            assert cursor.fetchall() == [(1, 0, "default", 7), (2, 0, "default", 7), (3, 7, "abc", 3)]
+            cursor.execute("UPDATE fixed_defaults SET c = 'z  ' WHERE id = 2", prepare=True)
+            cursor.execute("SELECT id, c, LENGTH(c) FROM fixed_defaults WHERE id = 2", prepare=True)
+            assert cursor.fetchall() == [(2, "z", 1)]
+            connection.execute("DROP TABLE fixed_defaults")
 
 
 def run_transaction_modes(binary, work):
@@ -423,50 +386,56 @@ def run_transaction_modes(binary, work):
             read.execute("SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ")
             read.execute("START TRANSACTION")
             read.execute(select)
-            assert read.fetchall() == ((10,),)
+            assert read.fetchall() == [(10,),]
             write.execute("UPDATE events SET amount=20 WHERE id=1")
             read.execute(select)
-            assert read.fetchall() == ((10,),)
-            expect_error(read, "SET TRANSACTION READ WRITE", 1568)
-            expect_error(read, "UPDATE events SET amount=0 WHERE id=99", 1792)
-            expect_error(read, "INSERT INTO events VALUES (2, 20)", 1792)
+            assert read.fetchall() == [(10,),]
+            expect_error(read, "SET TRANSACTION READ WRITE", '25001')
+            expect_error(read, "SELECT 1", "25P02")
+            read.execute("ROLLBACK")
+            read.execute("SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ")
+            read.execute("BEGIN")
+            read.execute("SAVEPOINT read_only")
+            expect_error(read, "UPDATE events SET amount=0 WHERE id=99", '25006')
+            read.execute("ROLLBACK TO SAVEPOINT read_only")
+            expect_error(read, "INSERT INTO events VALUES (2, 20)", '25006')
             read.execute("ROLLBACK")
 
             read.execute("SET SESSION TRANSACTION READ ONLY, ISOLATION LEVEL READ COMMITTED")
             read.execute("START TRANSACTION")
             read.execute(select)
-            assert read.fetchall() == ((20,),)
+            assert read.fetchall() == [(20,),]
             write.execute("START TRANSACTION")
             write.execute("UPDATE events SET amount=30 WHERE id=1")
             read.execute(select)
-            assert read.fetchall() == ((20,),)
+            assert read.fetchall() == [(20,),]
             write.execute("COMMIT")
             read.execute(select)
-            assert read.fetchall() == ((30,),)
+            assert read.fetchall() == [(30,),]
             read.execute("SET SESSION TRANSACTION READ WRITE")
-            expect_error(read, "DELETE FROM events WHERE id=99", 1792)
+            expect_error(read, "DELETE FROM events WHERE id=99", '25006')
             read.execute("COMMIT")
             read.execute("INSERT INTO events VALUES (2, 20)")
 
             read.execute("SET SESSION TRANSACTION READ ONLY")
             read.execute("SET TRANSACTION READ WRITE")
             read.execute("INSERT INTO events VALUES (3, 30)")
-            expect_error(read, "INSERT INTO events VALUES (4, 40)", 1792)
-            expect_error(read, "DROP TABLE events", 1792)
+            expect_error(read, "INSERT INTO events VALUES (4, 40)", '25006')
+            expect_error(read, "DROP TABLE events", '25006')
             read.execute("SELECT id, amount FROM events ORDER BY id")
-            assert read.fetchall() == ((1, 30), (2, 20), (3, 30))
+            assert read.fetchall() == [(1, 30), (2, 20), (3, 30)]
 
             read.execute("SET SESSION TRANSACTION READ WRITE")
             read.execute("SET TRANSACTION READ ONLY")
-            expect_error(read, "DELETE FROM events WHERE id=3", 1792)
+            expect_error(read, "DELETE FROM events WHERE id=3", '25006')
             read.execute("DELETE FROM events WHERE id=3")
             assert read.rowcount == 1
 
             read.execute("SET autocommit=0")
             read.execute("SET SESSION TRANSACTION READ ONLY")
-            expect_error(read, "DELETE FROM events WHERE id=2", 1792)
+            expect_error(read, "DELETE FROM events WHERE id=2", '25006')
             read.execute("SET SESSION TRANSACTION READ WRITE")
-            expect_error(read, "CREATE TABLE blocked(id BIGINT PRIMARY KEY)", 1792)
+            expect_error(read, "CREATE TABLE blocked(id BIGINT PRIMARY KEY)", '25006')
             read.execute("CREATE TABLE allowed(id BIGINT PRIMARY KEY)")
 
 
@@ -492,59 +461,62 @@ def run_row_lock_waits(binary, work):
             holder.execute("UPDATE locked_rows SET value=15 WHERE id=1")
             waiter.execute("BEGIN")
             waiter.execute("UPDATE locked_rows SET value=25 WHERE id=2")
-            update_id, _ = prepare_statement(
-                connections[1], b"UPDATE locked_rows SET value=value+1 WHERE id=?", 1, 0
-            )
-            parameter = bytes((0, 1, FIELD_TYPE.LONG, 0)) + struct.pack("<i", 1)
-            update = pool.submit(execute_statement, connections[1], update_id, parameter)
+            def update_waiting_row():
+                waiter.execute("UPDATE locked_rows SET value=value+1 WHERE id=%s", (1,), prepare=True)
+                return waiter.rowcount
+
+            update = pool.submit(update_waiting_row)
             waiting(update)
             holder.execute("COMMIT")
-            affected, status = update.result(timeout=5)
-            assert affected == 1 and status & 1
+            assert update.result(timeout=5) == 1
+            assert connections[1].info.transaction_status == TransactionStatus.INTRANS
             observer.execute("SELECT value FROM locked_rows ORDER BY id")
-            assert observer.fetchall() == ((15,), (20,))
+            assert observer.fetchall() == [(15,), (20,)]
             waiter.execute("SELECT value FROM locked_rows ORDER BY id")
-            assert waiter.fetchall() == ((16,), (25,))
+            assert waiter.fetchall() == [(16,), (25,)]
             waiter.execute("COMMIT")
             observer.execute("SELECT value FROM locked_rows ORDER BY id")
-            assert observer.fetchall() == ((16,), (25,))
+            assert observer.fetchall() == [(16,), (25,)]
 
             holder.execute("BEGIN")
             holder.execute("UPDATE locked_rows SET value=19 WHERE id=1")
             waiter.execute("SET ob_trx_lock_timeout=160000")
             waiter.execute("BEGIN")
             waiter.execute("UPDATE locked_rows SET value=26 WHERE id=2")
+            waiter.execute("SAVEPOINT before_wait")
             started = time.monotonic()
-            expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", 1205)
+            expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", '55P03')
             assert time.monotonic() - started >= 0.12
+            waiter.execute("ROLLBACK TO SAVEPOINT before_wait")
             waiter.execute("COMMIT")
             observer.execute("SELECT value FROM locked_rows WHERE id=2")
-            assert observer.fetchall() == ((26,),)
+            assert observer.fetchall() == [(26,),]
 
             waiter.execute("SET ob_trx_lock_timeout=-1")
             waiter.execute("SET ob_query_timeout=160000")
-            expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", 4012, "Statement timeout")
+            expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", '57014', "statement timeout")
             waiter.execute("SET ob_query_timeout=10000000")
             waiter.execute("SET ob_trx_timeout=500000")
             waiter.execute("BEGIN")
             waiter.execute("UPDATE locked_rows SET value=29 WHERE id=2")
-            expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", 4012, "Transaction timeout")
+            expect_error(waiter, "UPDATE locked_rows SET value=30 WHERE id=1", '57014', "transaction timeout")
+            waiter.execute("ROLLBACK")
             waiter.execute("SET ob_trx_timeout=86400000000")
             observer.execute("SELECT value FROM locked_rows WHERE id=2")
-            assert observer.fetchall() == ((26,),)
+            assert observer.fetchall() == [(26,),]
             holder.execute("ROLLBACK")
 
             holder.execute("CREATE UNIQUE INDEX locked_value ON locked_rows(value)")
             holder.execute("BEGIN")
             holder.execute("INSERT INTO locked_rows VALUES (3,30)")
             duplicate = pool.submit(
-                expect_error, waiter, "INSERT INTO locked_rows VALUES (4,40),(5,30)", 1062
+                expect_error, waiter, "INSERT INTO locked_rows VALUES (4,40),(5,30)", '23505'
             )
             waiting(duplicate)
             holder.execute("COMMIT")
             duplicate.result(timeout=5)
             observer.execute("SELECT id FROM locked_rows ORDER BY id")
-            assert observer.fetchall() == ((1,), (2,), (3,))
+            assert observer.fetchall() == [(1,), (2,), (3,)]
 
             holder.execute("BEGIN")
             holder.execute("UPDATE locked_rows SET value=17 WHERE id=1")
@@ -552,11 +524,13 @@ def run_row_lock_waits(binary, work):
             waiter.execute("UPDATE locked_rows SET value=27 WHERE id=2")
             older = pool.submit(holder.execute, "UPDATE locked_rows SET value=28 WHERE id=2")
             waiting(older)
-            expect_error(waiter, "UPDATE locked_rows SET value=18 WHERE id=1", 1213)
-            assert older.result(timeout=5) == 1
+            expect_error(waiter, "UPDATE locked_rows SET value=18 WHERE id=1", '40P01')
+            older.result(timeout=5)
+            assert holder.rowcount == 1
+            waiter.execute("ROLLBACK")
             holder.execute("COMMIT")
             observer.execute("SELECT value FROM locked_rows ORDER BY id")
-            assert observer.fetchall() == ((17,), (28,), (30,))
+            assert observer.fetchall() == [(17,), (28,), (30,)]
 
             holder.execute("BEGIN")
             holder.execute("UPDATE locked_rows SET value=18 WHERE id=1")
@@ -564,17 +538,18 @@ def run_row_lock_waits(binary, work):
             waiter.execute("UPDATE locked_rows SET value=40 WHERE id=2")
             disconnected = pool.submit(waiter.execute, "UPDATE locked_rows SET value=19 WHERE id=1")
             waiting(disconnected)
-            connections[1]._sock.shutdown(socket.SHUT_RDWR)
+            with socket.fromfd(connections[1].pgconn.socket, socket.AF_INET, socket.SOCK_STREAM) as fd:
+                fd.shutdown(socket.SHUT_RDWR)
             try:
                 disconnected.result(timeout=5)
-            except pymysql.MySQLError as error:
-                assert error.args[0] == 2013, error
+            except psycopg.OperationalError:
+                pass
             else:
                 raise AssertionError("closed connection returned a result")
             observer.execute("SET ob_trx_lock_timeout=2000000")
             observer.execute("UPDATE locked_rows SET value=value+1 WHERE id=2")
             observer.execute("SELECT value FROM locked_rows WHERE id=2")
-            assert observer.fetchall() == ((29,),)
+            assert observer.fetchall() == [(29,),]
             holder.execute("ROLLBACK")
 
 
@@ -590,19 +565,19 @@ def run_index_lifecycle(binary, work):
             with closing(connect(port, password)) as other, other.cursor() as writer:
                 writer.execute("START TRANSACTION")
                 writer.execute("UPDATE events SET value=11 WHERE id=1")
-                expect_error(cursor, "DROP INDEX by_value ON events", 1205)
+                expect_error(cursor, "DROP INDEX by_value ON events", '55P03')
                 writer.execute("ROLLBACK")
             cursor.execute("DROP INDEX BY_VALUE ON events")
-            expect_error(cursor, "DROP INDEX by_value ON events", 1091)
+            expect_error(cursor, "DROP INDEX by_value ON events", '42704')
             cursor.execute("UPDATE events SET value=30 WHERE id=2")
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("CREATE INDEX by_value ON events(value)")
             cursor.execute("SELECT id FROM events WHERE value=30")
-            assert cursor.fetchall() == ((2,),)
+            assert cursor.fetchall() == [(2,),]
             cursor.execute("SELECT id FROM events WHERE value=20")
-            assert cursor.fetchall() == ()
+            assert cursor.fetchall() == []
 
 
 def run_unique_index(binary, work):
@@ -614,22 +589,22 @@ def run_unique_index(binary, work):
             cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT)")
             cursor.execute("INSERT INTO events VALUES (1, 10), (2, 10), (3, NULL), (4, NULL)")
             ddl = "CREATE UNIQUE INDEX by_value ON events(value)"
-            expect_error(cursor, ddl, 1062)
+            expect_error(cursor, ddl, '23505')
             cursor.execute("UPDATE events SET value=20 WHERE id=2")
             cursor.execute(ddl)
-            expect_error(cursor, "UPDATE events SET value=10 WHERE id=2", 1062)
-            expect_error(cursor, "INSERT INTO events VALUES (5, 50), (6, 10)", 1062)
+            expect_error(cursor, "UPDATE events SET value=10 WHERE id=2", '23505')
+            expect_error(cursor, "INSERT INTO events VALUES (5, 50), (6, 10)", '23505')
             cursor.execute("SELECT id FROM events WHERE value=20")
-            assert cursor.fetchall() == ((2,),)
+            assert cursor.fetchall() == [(2,),]
             cursor.execute("SELECT id FROM events WHERE value=50")
-            assert cursor.fetchall() == ()
+            assert cursor.fetchall() == []
 
         def claim(number):
             with closing(connect(port, password)) as client, client.cursor() as cursor:
                 try:
                     cursor.execute("INSERT INTO events VALUES (%s, 30)", (number,))
-                except pymysql.MySQLError as error:
-                    assert error.args[0] == 1062, error
+                except psycopg.Error as error:
+                    assert error.sqlstate == '23505', error
                     return None
                 return number
 
@@ -640,8 +615,8 @@ def run_unique_index(binary, work):
     with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id FROM events WHERE value=30")
-            assert cursor.fetchall() == ((winners[0],),)
-            expect_error(cursor, "INSERT INTO events VALUES (9, 30)", 1062)
+            assert cursor.fetchall() == [(winners[0],),]
+            expect_error(cursor, "INSERT INTO events VALUES (9, 30)", '23505')
             cursor.execute("START TRANSACTION")
             cursor.execute("SAVEPOINT before_transfer")
             cursor.execute("DELETE FROM events WHERE value=30")
@@ -649,7 +624,7 @@ def run_unique_index(binary, work):
             cursor.execute("ROLLBACK TO SAVEPOINT before_transfer")
             cursor.execute("COMMIT")
             cursor.execute("SELECT id FROM events WHERE value=30")
-            assert cursor.fetchall() == ((winners[0],),)
+            assert cursor.fetchall() == [(winners[0],),]
             cursor.execute("DROP INDEX by_value ON events")
             cursor.execute("INSERT INTO events VALUES (9, 30)")
 
@@ -659,10 +634,10 @@ def increment_with_retry(cursor):
     while True:
         try:
             cursor.execute("UPDATE events SET amount=amount+1 WHERE id=1")
-        except pymysql.OperationalError as error:
+        except psycopg.OperationalError as error:
             # The implicit transaction rolled back on these conflicts.
             # A disconnect or uncertain commit must fail the test.
-            if error.args[0] not in (1205, 1213) or time.monotonic() >= deadline:
+            if error.sqlstate not in ('55P03', '40P01', '40001') or time.monotonic() >= deadline:
                 raise
         else:
             assert cursor.rowcount == 1, cursor.rowcount
@@ -693,21 +668,24 @@ def run(binary, work, single_node):
             cursor.execute("CREATE TABLE payloads(id BIGINT PRIMARY KEY, data LONGBLOB)")
             old.execute("START TRANSACTION")
             old.execute("SELECT amount FROM events WHERE id=1")
-            assert old.fetchall() == ((10,),)
+            assert old.fetchall() == [(10,),]
             cursor.execute("UPDATE events SET amount=11 WHERE id=1")
             literal = "X'" + payload.hex() + "'"
             for number in range(1, 21):
                 cursor.execute(f"INSERT INTO payloads VALUES ({number}, {literal})")
             wait_for_log(process, log, r"recycled WAL through [1-9]\d*")
             old.execute("SELECT id FROM events WHERE amount=10")
-            assert old.fetchall() == ((1,),)
+            assert old.fetchall() == [(1,),]
             old.execute("INSERT INTO events VALUES (90, 900)")
-            expect_error(old, "INSERT INTO events VALUES (91, 200)", 1062)
+            old.execute("SAVEPOINT before_duplicate")
+            expect_error(old, "INSERT INTO events VALUES (91, 200)", '23505')
+            old.execute("ROLLBACK TO SAVEPOINT before_duplicate")
             old.execute("SELECT id FROM events WHERE amount=900")
-            assert old.fetchall() == ((90,),)
-            expect_error(old, "UPDATE events SET amount=100 WHERE id=1", 1213)
+            assert old.fetchall() == [(90,),]
+            expect_error(old, "UPDATE events SET amount=100 WHERE id=1", '40001')
+            old.execute("ROLLBACK")
             old.execute("SELECT id, amount FROM events ORDER BY id")
-            assert old.fetchall() == ((1, 11), (2, 200))
+            assert old.fetchall() == [(1, 11), (2, 200)]
 
     if not single_node:
         for action in ("seed", "catch-up"):
@@ -736,12 +714,12 @@ def run(binary, work, single_node):
     with server(binary, active, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
-            assert cursor.fetchall() == ((1, 171), (2, 200))
+            assert cursor.fetchall() == [(1, 171), (2, 200)]
             cursor.execute("SELECT id FROM events WHERE amount=200")
-            assert cursor.fetchall() == ((2,),)
-            expect_error(cursor, "INSERT INTO events VALUES (7, 200)", 1062)
+            assert cursor.fetchall() == [(2,),]
+            expect_error(cursor, "INSERT INTO events VALUES (7, 200)", '23505')
             cursor.execute("SELECT data FROM payloads WHERE id=20")
-            assert cursor.fetchall() == ((payload,),)
+            assert cursor.fetchall() == [(payload,),]
             cursor.execute("INSERT INTO events VALUES (3, 30)")
 
     with ExitStack() as sessions:
@@ -754,7 +732,7 @@ def run(binary, work, single_node):
     with server(binary, active, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
-            assert cursor.fetchall() == ((1, 171), (2, 200), (3, 30))
+            assert cursor.fetchall() == [(1, 171), (2, 200), (3, 30)]
 
 
 def main():
@@ -772,11 +750,12 @@ def main():
         run_transaction_modes(binary, Path(directory))
         run_row_lock_waits(binary, Path(directory))
         run_prepared_statements(binary, Path(directory))
+        run_char_defaults(binary, Path(directory))
         run_index_lifecycle(binary, Path(directory))
         run_unique_index(binary, Path(directory))
         run(binary, Path(directory), options.single_node)
     recovery = "single-node recovery" if options.single_node else "switchover"
-    print("Native MySQL startup validation, open-transaction crash, streamed LOBs, database "
+    print("Native PostgreSQL startup validation, open-transaction crash, streamed LOBs, database "
           "namespaces, transaction modes, row lock waits, prepared statements, index lifecycle, savepoints, concurrent writes, "
           f"WAL recycling with a near-limit LOB, {recovery}, and shutdown passed")
 

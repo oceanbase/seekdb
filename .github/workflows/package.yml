@@ -75,12 +75,12 @@ jobs:
         run: |
           python package/package.py binary --cargo-output build/bin/rust/service/server/seekdb.cargo.jsonl \
             --source-commit "$GITHUB_SHA" --version "$PACKAGE_VERSION" --output dist
-      - name: Run the packaged server over MySQL
+      - name: Run the packaged server over PostgreSQL
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/seekdb"
           tar -xzf dist/seekdb-binary-*.tar.gz -C "$RUNNER_TEMP/seekdb"
-          python -m pip install PyMySQL==1.1.1
+          python -m pip install 'psycopg[binary]==3.2.10'
           python tests/recovery/native_server.py "$RUNNER_TEMP/seekdb/bin/seekdb"
       - name: Upload the release and debug archives
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

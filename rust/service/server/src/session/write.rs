@@ -13,14 +13,16 @@
 // limitations under the License.
 
 use std::io;
+use std::sync::Arc;
+
+use row_data::Value;
 use std::time::{Duration, Instant};
 
 use executor::{ExecContext, ScanReader};
-use mysql_wire::prepared::Parameter;
 use transaction::Isolation;
 use variables::{Key, Value as Setting};
 
-use super::{bind_parameters, compile_write, QueryError, Reply, Session};
+use super::{compile_write, QueryError, Reply, Session};
 use crate::rows::{Access, Writer};
 
 #[derive(Clone, Copy)]
@@ -59,12 +61,12 @@ impl WriteDeadlines {
     }
 }
 
-impl Session<'_> {
+impl Session {
     pub(super) fn write(
         &mut self,
         database: &[u8],
         write: sql_engine::WriteSource<'_>,
-        parameters: Option<&[Parameter<'_>]>,
+        parameters: Option<&[Value]>,
     ) -> Result<Reply, QueryError> {
         self.with_statement(database, |access, writer, control| {
             let plan = compile_write(access, write, parameters.is_some())?;
@@ -72,10 +74,15 @@ impl Session<'_> {
                 return Err(QueryError::Transaction(transaction::Error::ReadOnly));
             }
             let storage = access.prepare(&plan.table)?;
-            let parameters = bind_parameters(parameters, |count| plan.parameter_types(count))?;
+            let parameters = parameters.unwrap_or_default();
             let (_, changed) =
-                plan.execute(writer, &storage, &parameters, Default::default(), control)?;
-            Ok(Reply::Ok(changed))
+                plan.execute(writer, &storage, parameters, Default::default(), control)?;
+            let tag = match plan.kind {
+                sql_engine::WriteKind::Insert => "INSERT",
+                sql_engine::WriteKind::Update => "UPDATE",
+                sql_engine::WriteKind::Delete => "DELETE",
+            };
+            Ok(Reply::Command(tag, Some(changed)))
         })
     }
 
@@ -95,7 +102,7 @@ impl Session<'_> {
             Some(txn) => txn,
             None => self.begin_transaction(!implicit)?,
         };
-        let instance = self.instance;
+        let instance = Arc::clone(&self.instance);
         let engine = instance.engine();
         let mut deadlines = WriteDeadlines {
             transaction: txn.deadline(),
@@ -122,12 +129,12 @@ impl Session<'_> {
                     .statement_snapshot(&statement)
                     .map_err(QueryError::Transaction)?;
                 let mut access = Access {
-                    instance,
+                    instance: &instance,
                     snapshot,
                     database,
                 };
                 let mut writer = Writer {
-                    instance,
+                    instance: &instance,
                     tx: &txn,
                     statement: &statement,
                 };
@@ -237,7 +244,7 @@ impl Session<'_> {
         &self,
         deadlines: &WriteDeadlines,
     ) -> Result<Option<(Instant, WriteTimeout)>, QueryError> {
-        if crate::shutdown::requested() || crate::connection::closed(&self.socket) {
+        if crate::shutdown::requested() || crate::postgres::closed(&self.socket) {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "connection closed during write",

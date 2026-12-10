@@ -30,11 +30,12 @@ Each crate manifest declares its direct dependencies. The [workspace manifest](.
 
 ## Service dependencies
 
-- `mysql-wire` defines packet codecs and the MySQL authentication exchange.
-- `server/src/connection.rs` owns command dispatch and writes MySQL responses.
-  The prepared statement handler owns statement IDs, wire parameter types, and
-  buffered parameter data. Prepare returns parameter and result metadata.
-  Execute passes SQL and decoded parameters to the same session entry as text SQL.
+- `server/src/main.rs` accepts TCP connections and starts one worker thread per
+  admitted connection. The worker runs a single-threaded Tokio runtime for
+  `pgwire` and executes SQL on the same thread.
+- `server/src/postgres.rs` integrates `pgwire` authentication, query dispatch,
+  and prepared statements. The adapter converts PostgreSQL parameters to SQL
+  values and encodes rows while the session produces them.
 - `server/src/session.rs` owns statement dispatch, session variables, and the
   transaction handle. The session supplies catalog and storage access to
   `sql-engine` and pulls typed batches from `CompiledQuery::execute`.
@@ -50,8 +51,8 @@ reference incompatible bridge targets.
 - Resolve business rules in the binding code or the command that owns them. Put declaration validation shared with PL in `sql-types`.
 - Normalize bound predicates in `rewrite`. Construct relational operators in `optimizer`. Select access paths and compile physical operators in `codegen`.
 - Change row processing in `executor` and scalar evaluation in `scalar`. Keep filtering and projection incremental.
-- Change packet codecs in `mysql-wire` and command dispatch or response delivery in `server/src/connection.rs`.
-- Keep session state and statement execution in `server/src/session.rs`. Keep prepared packet handling in `server/src/connection/statements.rs`.
+- Change PostgreSQL authentication, prepared statement handling, and result encoding in the `server/src/postgres.rs` module.
+- Keep session state and statement execution in `server/src/session.rs`.
 
 Introduce a crate dependency when the caller needs the dependency's public interface. Use `pub(crate)` for implementation shared inside a crate. Import plan types from their defining crate. Place a test that exercises several stages at the entry that composes them.
 
@@ -71,4 +72,7 @@ cargo test --offline --locked -p binding -p rewrite -p optimizer -p logical-plan
 ./build.py build seekdb //bazel:rust_dependency_check
 ```
 
-For an entry or transport refactor, compare the MySQL response before and after the change. Include statements with errors, prepared reads, transactions, streamed results, and disconnect cancellation when the change reaches those paths. Keep the measured protocol cases with the build revision.
+For an entry or transport refactor, run the PostgreSQL client tests in
+`tests/recovery/native_server.py` against the standalone binary. The tests
+cover authentication, error responses, prepared statements, transactions,
+streamed results, disconnects, and recovery.

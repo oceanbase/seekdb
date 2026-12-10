@@ -54,8 +54,8 @@ catalog-metadata: sql-types
 engine-runtime: file-io tablet-storage transaction wal
 file-io:
 kv: file-io
-micro-block:
-storage-io: file-io
+micro-block: checksum
+storage-io: checksum file-io
 tmp-file: file-io
 tablet-storage: dev/wal file-io kv micro-block storage-io transaction
 
@@ -77,8 +77,7 @@ local: dev/file-io kv
 path-utils:
 
 # Services (rust/service)
-mysql-wire:
-server: catalog-metadata engine-runtime executor fulltext mysql-wire parser physical-plan row-data scalar sql-engine sql-types tablet-storage transaction variables
+server: catalog-metadata engine-runtime executor fulltext parser physical-plan row-data scalar sql-engine sql-types tablet-storage transaction variables
 
 # Libraries (rust/libraries)
 uuid-generator:
@@ -88,6 +87,7 @@ xml-parser:
 number-parser:
 vector-kernels:
 compression:
+checksum:
 json:
 
 # Build tooling (bazel/prost-codegen)

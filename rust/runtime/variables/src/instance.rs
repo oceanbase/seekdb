@@ -326,7 +326,7 @@ mod tests {
 
         let changes = [
             (Key::AUTOCOMMIT, Some(Input::Text("off".to_owned()))),
-            (Key::MYSQL_PORT, Some(Input::Text("70000".to_owned()))),
+            (Key::PG_PORT, Some(Input::Text("70000".to_owned()))),
         ];
         assert!(config.update(&changes).is_err());
         assert!(config.snapshot().effective.boolean(Key::AUTOCOMMIT));
@@ -337,25 +337,25 @@ mod tests {
     fn startup_override_never_replaces_the_saved_value() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
-        Config::install(&path, Values::from([(Key::MYSQL_PORT, "2881".to_owned())])).unwrap();
+        Config::install(&path, Values::from([(Key::PG_PORT, "2881".to_owned())])).unwrap();
         let config =
-            Config::open(&path, Values::from([(Key::MYSQL_PORT, "2882".to_owned())])).unwrap();
+            Config::open(&path, Values::from([(Key::PG_PORT, "2882".to_owned())])).unwrap();
 
         config
-            .update(&[(Key::MYSQL_PORT, Some(Input::Text("2883".to_owned())))])
+            .update(&[(Key::PG_PORT, Some(Input::Text("2883".to_owned())))])
             .unwrap();
         let current = config.snapshot();
         assert_eq!(current.effective.port(), 2882);
         assert_eq!(
-            current.file_value(Key::MYSQL_PORT),
+            current.file_value(Key::PG_PORT),
             Some(&Value::Integer(2883))
         );
-        assert_eq!(current.source(Key::MYSQL_PORT), "COMMAND_LINE");
-        assert!(current.pending_restart(Key::MYSQL_PORT));
+        assert_eq!(current.source(Key::PG_PORT), "COMMAND_LINE");
+        assert!(current.pending_restart(Key::PG_PORT));
 
         let restarted = Config::open(&path, Values::new()).unwrap().snapshot();
         assert_eq!(restarted.effective.port(), 2883);
-        assert!(!restarted.pending_restart(Key::MYSQL_PORT));
+        assert!(!restarted.pending_restart(Key::PG_PORT));
     }
     #[test]
     fn persisted_null_is_distinct_from_quoted_text_and_default() {

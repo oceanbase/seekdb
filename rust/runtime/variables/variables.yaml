@@ -571,8 +571,7 @@
 - {name: "mysql_firewall_mode", type: "boolean", scope: "global", default: false}
 - {name: "mysql_firewall_trace", type: "boolean", scope: "global", default: false}
 - {name: "mysql_native_password_proxy_users", type: "boolean", scope: "global", default: false}
-- {name: "mysql_port", type: "unsigned", scope: "global", default: 2881, min: 1, max: 65535, restart: true, description: "port number for mysql connection. Range: (1024, 65536) in integer"}
-- {name: "mysql_port_mode", type: "text", scope: "global", default: "specified", description: "port mode for mysql connection: specified, random, or disabled"}
+- {name: "pg_port", type: "unsigned", scope: "global", default: 5432, min: 1, max: 65535, restart: true, description: "PostgreSQL listener port"}
 - {name: "mysqlx_bind_address", type: "text", scope: "global", default: "*", access: "read_only"}
 - {name: "mysqlx_connect_timeout", type: "signed", scope: "global", default: 30}
 - {name: "mysqlx_idle_worker_thread_timeout", type: "signed", scope: "global", default: 60}

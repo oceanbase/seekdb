@@ -192,6 +192,17 @@ fn number_parameters(node: &mut Node) -> Parameters {
             pending.extend(node.children.iter_mut().rev());
         }
     }
+    if parameters.iter().any(|parameter| parameter.text.as_str().starts_with('$')) {
+        bindings.ordinal = true;
+        for parameter in parameters {
+            if parameter.text.as_str().starts_with('$') {
+                bindings.count = bindings.count.max(parameter.value as usize + 1);
+            } else {
+                bindings.named = true;
+            }
+        }
+        return bindings;
+    }
     parameters.sort_by_key(|parameter| parameter.start);
     for node in parameters {
         if node.text.is_empty() {

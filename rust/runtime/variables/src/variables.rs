@@ -25,7 +25,7 @@ pub use sql_decimal::Decimal;
 pub struct Key(&'static str);
 
 impl Key {
-    pub const MYSQL_PORT: Self = Self("mysql_port");
+    pub const PG_PORT: Self = Self("pg_port");
     pub const VERSION: Self = Self("version");
     pub const VERSION_COMMENT: Self = Self("version_comment");
     pub const LISTEN_ADDRESS: Self = Self("listen_address");
@@ -389,7 +389,7 @@ impl Settings {
     }
 
     pub fn port(&self) -> u16 {
-        self.integer(Key::MYSQL_PORT)
+        self.integer(Key::PG_PORT)
             .try_into()
             .expect("validated port")
     }
@@ -464,6 +464,6 @@ mod tests {
         first.set(key, key.parse("+05:30").unwrap());
         assert_eq!(first.get(key).unwrap().to_string(), "+05:30");
         assert_eq!(second.get(key).unwrap().to_string(), "+00:00");
-        assert!(first.get(Key::MYSQL_PORT).is_none());
+        assert!(first.get(Key::PG_PORT).is_none());
     }
 }

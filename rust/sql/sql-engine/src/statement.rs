@@ -258,7 +258,6 @@ pub struct VariableProjection<'sql> {
 pub enum SessionValue<'sql> {
     Variable(&'sql [u8], VariableScope),
     GlobalVariable(&'sql [u8]),
-    MysqlPort,
     Version,
     VersionComment,
 }
@@ -320,16 +319,14 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         || query.filter().is_some()
         || !query.projections().any(|projection| {
             let expression = projection.expression().as_node();
-            expression.kind() == NodeKind::SystemVariable || is_mysql_port(expression)
+            expression.kind() == NodeKind::SystemVariable
         })
     {
         return None;
     }
     let projections = query.projections().map(|projection| {
         let expression = projection.expression().as_node();
-        let value = if is_mysql_port(expression) {
-            Some(SessionValue::MysqlPort)
-        } else if expression.kind() == NodeKind::SystemVariable {
+        let value = if expression.kind() == NodeKind::SystemVariable {
             let name = parser::expression::variable_name(expression).as_bytes();
             if name.eq_ignore_ascii_case(b"version_comment") {
                 Some(SessionValue::VersionComment)
@@ -406,9 +403,4 @@ fn numeric_value(kind: LiteralKind, integer: u64, text: &[u8], negative: bool) -
         LiteralKind::Decimal => VariableValue::Decimal { text, negative },
         _ => VariableValue::Invalid,
     }
-}
-
-fn is_mysql_port(expression: &Node) -> bool {
-    expression.unqualified_function()
-        .is_some_and(|(name, args)| name.eq_ignore_ascii_case("mysql_port") && args.is_empty())
 }

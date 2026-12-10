@@ -546,8 +546,14 @@ cd seekdb
 mkdir -p ~/seekdb/bin
 cp build/bin/rust/service/server/seekdb ~/seekdb/bin
 cd ~/seekdb
-./bin/seekdb init --listen-address=127.0.0.1 --mysql-port=2881
+./bin/seekdb init --listen-address=127.0.0.1 --pg-port=5432
 SEEKDB_ROOT_PASSWORD='change-this-password' ./bin/seekdb
+```
+
+別のターミナルから PostgreSQL クライアントの `psql` を使ってソースビルドしたインスタンスに接続します。
+
+```bash
+psql 'postgresql://root@127.0.0.1:5432/test?sslmode=disable' -W -c 'SELECT 1;'
 ```
 
 この例では作業ディレクトリとして $HOME/seekdb を使用しています。テストには新しい空のディレクトリを使用してください。詳細は[開発者ガイド](docs/developer-guide/en/README.md)を参照してください。

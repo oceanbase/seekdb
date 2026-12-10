@@ -13,7 +13,13 @@ variables = { workspace = true }
 engine-runtime = { workspace = true }
 libc = "0.2"
 parser = { workspace = true }
-mysql-wire = { workspace = true, features = ["native-password"] }
+async-trait = "0.1"
+bytes = "1"
+futures-util = "0.3"
+pgwire = { version = "=0.42.2", default-features = false, features = ["server-api-ring"] }
+postgres-types = "0.2"
+rand = "0.10"
+tokio = { version = "1", features = ["net", "rt", "time"] }
 sql-engine = { workspace = true }
 transaction = { workspace = true }
 catalog-metadata = { workspace = true }

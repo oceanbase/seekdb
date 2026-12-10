@@ -108,13 +108,8 @@ Build the affected target with `./build.py build //package:target`. Existing mod
 
 ## Run a local instance
 
-### Install the MySQL client
-
-Install the client package on your development machine. Check that `mysql --version` works on your path.
-
-- On Ubuntu, install the client with `sudo apt install mysql-client`. See the [Ubuntu package details](https://packages.ubuntu.com/noble/mysql-client).
-- On macOS, run `brew install mysql-client@8.4`, then run `export PATH="$(brew --prefix mysql-client@8.4)/bin:$PATH"`. See the [Homebrew formula](https://formulae.brew.sh/formula/mysql-client@8.4).
-- On RPM-based Linux, configure the MySQL Yum repository for your distribution. Then install the `mysql-community-client` package. See the [MySQL Yum repository guide](https://dev.mysql.com/doc/refman/8.4/en/linux-installation-yum-repo.html).
+The standalone server uses the PostgreSQL wire protocol. Install a PostgreSQL
+client and check that `psql --version` works.
 
 ### Start and connect
 
@@ -124,16 +119,23 @@ Start the server in a terminal. Use a new data directory for a fresh instance.
 seekdb_bin="$PWD/build/bin/rust/service/server/seekdb"
 mkdir -p ./data
 cd ./data
-"$seekdb_bin" init --listen-address=127.0.0.1 --mysql-port=2881
+"$seekdb_bin" init --listen-address=127.0.0.1 --pg-port=5432
 SEEKDB_ROOT_PASSWORD='change-this-password' "$seekdb_bin"
 ```
 
-Initialization saves the instance settings in `etc/seekdb.conf`. To restart, run the server from the same instance directory. A start option such as `--mysql-port=2882` overrides the file for that run only. To save a new port, run `SET GLOBAL mysql_port = 2882`, then restart without a port override.
+Initialization saves the instance settings in `etc/seekdb.conf`. A startup
+option such as `--pg-port=5433` overrides the file for that run. Set
+`pg_port` in the instance configuration to change the port on subsequent starts.
 
-Connect from another terminal with the password you supplied to the server.
+Connect from another terminal. Enter the password you supplied to the server
+when prompted. The listener uses SCRAM-SHA-256 authentication over TCP.
 
 ```bash
-mysql --protocol=TCP -h127.0.0.1 -P2881 -uroot -p
+psql 'host=127.0.0.1 port=5432 user=root dbname=test sslmode=disable' -W
+```
+
+```sql
+SELECT 1;
 ```
 
 ## Stop the local instance

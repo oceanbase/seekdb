@@ -335,6 +335,10 @@ peg::parser! {
             }
         rule parameter() -> Node
             = start:position!() "?" end:position!() _ {? Node::new(Kind::Parameter, vec![]).expression(start, end) }
+            / start:position!() "$" digits:syntax_text(<$([b'0'..=b'9']+)>) !cont() end:position!() _ {?
+                let slot = digits.parse::<u16>().ok().filter(|slot| *slot > 0).ok_or("valid parameter number")?;
+                Node::new(Kind::Parameter, vec![]).text(format!("${slot}").into()).value(u64::from(slot - 1)).expression(start, end)
+            }
             / start:position!() text:syntax_text(<$(":" ([b'0'..=b'9']+ !cont()
                 / word() ("." word())?))>) end:position!() _ {?
                 if let Some((name,_))=text[1..].split_once('.') {

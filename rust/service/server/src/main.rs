@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod connection;
+mod postgres;
 mod maintenance;
 mod rows;
 mod session;
@@ -28,7 +28,6 @@ use std::thread::{self, JoinHandle};
 
 use variables::{instance::{Config, Values}, Key};
 use engine_runtime::{Instance, Standby};
-use mysql_wire::native_password::password_verifier;
 
 const MAX_CONNECTIONS: usize = 128;
 
@@ -68,20 +67,19 @@ fn main() -> io::Result<()> {
         .ok()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| io::Error::other("set SEEKDB_ROOT_PASSWORD to a nonempty password"))?;
-    let verifier: Arc<[u8]> = password_verifier(password.as_bytes()).into();
-    drop(password);
-
     shutdown::install()?;
     let instance = Arc::new(
         Instance::open(Path::new("."))
             .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?,
     );
+    let authentication = postgres::authentication(&password, Arc::clone(&instance));
+    drop(password);
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
     let maintenance = maintenance::Worker::start(Arc::clone(&instance), Arc::clone(&config))?;
     eprintln!("listening on {}", listener.local_addr()?);
     let mut connections = Connections(Vec::new());
-    let result = connections.accept(&listener, &instance, &config, &verifier);
+    let result = connections.accept(&listener, &instance, &config, &authentication);
     drop(listener);
     let admission = instance.engine().close_admission();
     drop(connections);
@@ -118,7 +116,7 @@ fn parse_options(args: &[std::ffi::OsString]) -> io::Result<Values> {
 
 fn usage() -> io::Error {
     io::Error::other(
-        "usage: seekdb [--mysql-port PORT] [--listen-address IP]\n       seekdb init [--mysql-port PORT] [--listen-address IP]\n       seekdb replica <seed|catch-up|switchover> STOPPED_PRIMARY_DIR STANDBY_DIR",
+        "usage: seekdb [--pg-port PORT] [--listen-address IP]\n       seekdb init [--pg-port PORT] [--listen-address IP]\n       seekdb replica <seed|catch-up|switchover> STOPPED_PRIMARY_DIR STANDBY_DIR",
     )
 }
 
@@ -135,7 +133,7 @@ impl Connections {
         listener: &TcpListener,
         instance: &Arc<Instance>,
         config: &Arc<Config>,
-        verifier: &Arc<[u8]>,
+        authentication: &Arc<postgres::Authentication>,
     ) -> io::Result<()> {
         let mut next_id = 1_u32;
         while !shutdown::requested() {
@@ -159,9 +157,13 @@ impl Connections {
                 Err(error) => return Err(error),
             };
             if self.0.len() < MAX_CONNECTIONS {
-                if let Err(error) =
-                    self.spawn(stream, Arc::clone(instance), Arc::clone(config), Arc::clone(verifier), next_id)
-                {
+                if let Err(error) = self.spawn(
+                    stream,
+                    Arc::clone(instance),
+                    Arc::clone(config),
+                    Arc::clone(authentication),
+                    next_id,
+                ) {
                     eprintln!("start connection {next_id}: {error}");
                 }
                 next_id = next_id.wrapping_add(1).max(1);
@@ -172,16 +174,15 @@ impl Connections {
 
     fn spawn(
         &mut self,
-        mut stream: TcpStream,
+        stream: TcpStream,
         instance: Arc<Instance>,
         config: Arc<Config>,
-        verifier: Arc<[u8]>,
+        authentication: Arc<postgres::Authentication>,
         id: u32,
     ) -> io::Result<()> {
-        stream.set_nonblocking(false)?;
         let socket = stream.try_clone()?;
-        let worker = thread::Builder::new().spawn(move || {
-            let result = connection::serve(&mut stream, &instance, &config, id, &verifier);
+        let worker = thread::Builder::new().name("seekdb-client".into()).spawn(move || {
+            let result = postgres::serve(&stream, instance, config, id, authentication);
             // The cancellation descriptor can still be open until the accept loop reaps it.
             let _ = stream.shutdown(Shutdown::Both);
             if let Err(error) = result {
