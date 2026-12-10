@@ -599,7 +599,7 @@ mod tests {
     use super::{
         FlatDatum, FlatFinishOptions, FlatWriter, FlatWriterConfig, FAIL_NEXT_ROW_RESERVE,
     };
-    use crate::checksum::crc32c;
+    use checksum::crc32c;
     use crate::format::{header_checksum, parse_flat_header, write_u16, write_u32, write_u64};
     use crate::{AppendOutcome, Error, FlatAppendOptions, FlatBlock, FlatRowInfo, Result};
 

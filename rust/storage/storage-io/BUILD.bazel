@@ -5,6 +5,7 @@ package(default_visibility = ["//rust:__subpackages__"])
 native_rust_library(
     crate_name = "storage_io",
     deps = [
+        "//rust/libraries/checksum",
         "//rust/storage/file-io:file_io",
         "@rust_crates//:tokio",
     ],

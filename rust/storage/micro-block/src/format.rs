@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::checksum::{crc32c, fold_u32, fold_u64};
+use crate::checksum::{fold_u32, fold_u64};
 use crate::hash_index::Buckets;
 use crate::{Error, Result};
+use checksum::crc32c;
 
 pub(crate) const MICRO_BLOCK_MAGIC: u16 = 0x03ed;
 pub(crate) const MICRO_BLOCK_VERSION: u16 = 3;

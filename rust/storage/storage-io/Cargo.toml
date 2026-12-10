@@ -9,6 +9,7 @@ description = "Storage requests, resource accounting, and physical block files"
 ownership-test-support = ["file-io/ownership-test-support"]
 
 [dependencies]
+checksum = { workspace = true }
 tokio = { version = "=1.52.3", default-features = false, features = ["rt"] }
 file-io = { workspace = true }
 

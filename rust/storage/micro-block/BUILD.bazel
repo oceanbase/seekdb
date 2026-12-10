@@ -5,7 +5,10 @@ package(default_visibility = ["//rust:__subpackages__"])
 
 native_rust_library(
     crate_name = "micro_block",
-    deps = ["@rust_crates//:smallvec"],
+    deps = [
+        "//rust/libraries/checksum",
+        "@rust_crates//:smallvec",
+    ],
 )
 
 rust_test(

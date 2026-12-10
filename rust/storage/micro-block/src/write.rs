@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::checksum::crc32c;
 use crate::format::{
     integer_store_size, is_signed_store_type, record_header_size, prepare_record_header, PendingRecord, write_u16,
     write_u32, ColumnHeader, Header, ALL_LOB_IN_ROW, COLUMN_BIT_PACKING, COLUMN_FIX_LENGTH,
@@ -20,6 +19,7 @@ use crate::format::{
     HAS_COLUMN_CHECKSUM, SELECTIVE_ENCODING_ROW_STORE,
 };
 use crate::{Error, Result};
+use checksum::crc32c;
 
 const RAW: u8 = 0;
 const DICT: u8 = 1;

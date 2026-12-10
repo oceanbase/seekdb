@@ -11,6 +11,7 @@ binding = { path = "rust/sql/binding" }
 bound-statement = { path = "rust/sql/bound-statement" }
 catalog = { path = "rust/catalog/catalog" }
 catalog-metadata = { path = "rust/catalog/catalog-metadata" }
+checksum = { path = "rust/libraries/checksum" }
 compression = { path = "rust/libraries/compression" }
 variables = { path = "rust/runtime/variables" }
 crypto = { path = "rust/libraries/crypto" }

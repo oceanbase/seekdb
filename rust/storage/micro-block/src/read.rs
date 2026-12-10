@@ -2285,7 +2285,7 @@ fn read_bits(bytes: &[u8], bit_offset: usize, width: usize) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::{Block, Cell, RowRange, RLE};
-    use crate::checksum::crc32c;
+    use checksum::crc32c;
     use crate::format::{
         header_checksum, parse_column_header, parse_header, write_u16, write_u32, write_u64,
         COLUMN_HEADER_SIZE,

@@ -20,11 +20,11 @@ use std::sync::Arc;
 
 use file_io::AlignedBuffer;
 
-use crate::header::raw_crc32c;
 use crate::{
     BlockError, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion, GrowthPolicy,
     SpaceBudget, UnmarkedBlockFile, HEADER_PAGE_SIZE,
 };
+use checksum::crc32c;
 
 const MAGIC: [u8; 8] = *b"BLKOBJ01";
 const HEADER: usize = 48;
@@ -169,7 +169,7 @@ impl<'a> BlockObjectWriter<'a> {
         bytes[40..HEADER].copy_from_slice(&(position as u64).to_le_bytes());
         let checksum_at = bytes.len() - CHECKSUM;
         bytes[HEADER + self.used..checksum_at].fill(0);
-        let checksum = raw_crc32c(&bytes[..HEADER + self.used]);
+        let checksum = crc32c(0, &bytes[..HEADER + self.used]);
         bytes[checksum_at..].copy_from_slice(&checksum.to_le_bytes());
         self.file
             .region(id, 0..bytes.len() as u64)?
@@ -323,7 +323,7 @@ fn read_fragment(
     {
         return Err(BlockError::InvalidHeader);
     }
-    if number(&bytes[bytes.len() - CHECKSUM..]) != raw_crc32c(&bytes[..HEADER + payload_size]) {
+    if number(&bytes[bytes.len() - CHECKSUM..]) != crc32c(0, &bytes[..HEADER + payload_size]) {
         return Err(BlockError::ChecksumMismatch);
     }
     decode_id(&bytes[24..40])

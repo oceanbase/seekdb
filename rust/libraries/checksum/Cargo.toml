@@ -1,0 +1,6 @@
+[package]
+name = "checksum"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Portable checksums with hardware acceleration"
