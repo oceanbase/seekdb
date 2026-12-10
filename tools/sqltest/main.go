@@ -29,13 +29,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "pgtest:", err)
+		fmt.Fprintln(os.Stderr, "sqltest:", err)
 		os.Exit(1)
 	}
 }
 
 func run(ctx context.Context, args []string) error {
-	flags := flag.NewFlagSet("pgtest", flag.ContinueOnError)
+	flags := flag.NewFlagSet("sqltest", flag.ContinueOnError)
 	root := flags.String("test-root", "tests/pgtest", "directory containing cases")
 	list := flags.String("case-list", "", "read case selectors from a file")
 	listOnly := flags.Bool("list-cases", false, "list selected cases")
@@ -82,7 +82,7 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	work, err := os.MkdirTemp(*runBase, "pgtest-")
+	work, err := os.MkdirTemp(*runBase, "sqltest-")
 	if err != nil {
 		return err
 	}
