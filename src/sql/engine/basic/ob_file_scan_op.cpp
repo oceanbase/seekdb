@@ -29,6 +29,20 @@ namespace oceanbase
 using namespace common;
 namespace sql
 {
+namespace
+{
+int64_t get_mtime_ns(const struct stat &value)
+{
+#ifdef __APPLE__
+  return static_cast<int64_t>(value.st_mtimespec.tv_sec) * 1000000000L
+       + static_cast<int64_t>(value.st_mtimespec.tv_nsec);
+#else
+  return static_cast<int64_t>(value.st_mtim.tv_sec) * 1000000000L
+       + static_cast<int64_t>(value.st_mtim.tv_nsec);
+#endif
+}
+}
+
 OB_SERIALIZE_MEMBER((ObFileScanSpec, ObOpSpec), kind_, file_path_, file_pattern_, secure_file_priv_, file_format_,
                     csv_delimiter_, csv_quote_, csv_escape_, csv_header_, all_varchar_, nullstr_,
                     device_, inode_, file_size_, modified_time_ns_,
@@ -91,9 +105,7 @@ int ObFileScanOp::open_directory()
     } else if (0 != fstat(fd, &directory_stat)
                || static_cast<uint64_t>(directory_stat.st_dev) != file_spec().device_
                || static_cast<uint64_t>(directory_stat.st_ino) != file_spec().inode_
-               || (static_cast<int64_t>(directory_stat.st_mtim.tv_sec) * 1000000000L
-                   + static_cast<int64_t>(directory_stat.st_mtim.tv_nsec))
-                  != file_spec().modified_time_ns_) {
+               || get_mtime_ns(directory_stat) != file_spec().modified_time_ns_) {
       ::close(fd);
       ret = OB_SCHEMA_EAGAIN;
       LOG_WARN("opened directory does not match resolved fingerprint", K(ret));
@@ -228,9 +240,7 @@ int ObFileScanOp::get_next_list_row()
     if (0 != fstat(dirfd(directory_), &directory_stat)
         || static_cast<uint64_t>(directory_stat.st_dev) != file_spec().device_
         || static_cast<uint64_t>(directory_stat.st_ino) != file_spec().inode_
-        || (static_cast<int64_t>(directory_stat.st_mtim.tv_sec) * 1000000000L
-            + static_cast<int64_t>(directory_stat.st_mtim.tv_nsec))
-           != file_spec().modified_time_ns_) {
+        || get_mtime_ns(directory_stat) != file_spec().modified_time_ns_) {
       ret = OB_SCHEMA_EAGAIN;
       LOG_WARN("directory changed while listing", K(ret));
     } else {
