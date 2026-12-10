@@ -104,21 +104,26 @@ fn select_rows(
     selection: PrimaryKeySelection,
     indexes: &[FulltextIndex],
 ) -> Result<WriteRows, LoweringError> {
-    let indexed = if matches!(selection, PrimaryKeySelection::Point(_)) {
-        None
-    } else {
-        match_predicate(&filter)
-    };
-    let mut selected = if let Some((position, expression, matched)) = indexed {
+    let mut access = WriteAccess::Primary(selection);
+    if let Some((position, expression, matched)) = match_predicate(&filter) {
         let plan = fulltext_search(matched, matched.column.relation, indexes)
             .map_err(|_| LoweringError::Unsupported)?;
-        let scan = compile_fulltext_scan(plan, lowering)?;
-        lowering.fulltext = Some(Box::new(expression.clone()));
-        filter.remove(position);
-        Some(scan)
-    } else {
-        None
-    };
+        match selection {
+            PrimaryKeySelection::Point(key) => {
+                use sql_types::query::FulltextMode;
+                if matches!(plan.mode, FulltextMode::Natural | FulltextMode::Phrase) {
+                    let search = compile_fulltext_scan(plan, lowering)?;
+                    access = WriteAccess::PrimaryMatch { key, search };
+                    filter.remove(position);
+                }
+            }
+            _ => {
+                access = WriteAccess::Fulltext(compile_fulltext_scan(plan, lowering)?);
+                lowering.fulltext = Some(Box::new(expression.clone()));
+                filter.remove(position);
+            }
+        }
+    }
     lowering.allow_fulltext_lookup = true;
     let condition = filter.iter().map(|test| lowering.predicate(test)).collect::<Result<_, _>>()?;
     lowering.allow_fulltext_lookup = false;
@@ -131,11 +136,10 @@ fn select_rows(
         lookups.push(compile_fulltext_scan(plan, lowering)?);
     }
     if lowering.reads_fulltext_score {
-        if let Some(selected) = &mut selected {
+        if let WriteAccess::Fulltext(selected) = &mut access {
             selected.output = FulltextOutput::Scores;
         }
     }
-    let access = selected.map_or(WriteAccess::Primary(selection), WriteAccess::Fulltext);
     Ok(WriteRows { access, condition, lookups })
 }
 

@@ -15,7 +15,7 @@
 use scalar::{InputSlot, PhysicalExpr};
 use std::sync::Arc;
 
-use crate::{FulltextSearch, PrimaryKeySelection};
+use crate::{FulltextSearch, PrimaryKeyOperand, PrimaryKeySelection};
 
 pub struct Assignment {
     pub slot: InputSlot,
@@ -30,6 +30,7 @@ pub struct WriteRows {
 
 pub enum WriteAccess {
     Primary(PrimaryKeySelection),
+    PrimaryMatch { key: PrimaryKeyOperand, search: FulltextSearch },
     Fulltext(FulltextSearch),
 }
 

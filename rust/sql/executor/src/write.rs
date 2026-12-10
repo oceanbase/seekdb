@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use physical_plan::{
-    FulltextOutput, FulltextSearch,
+    FulltextOutput, FulltextSearch, PrimaryKeySelection,
     write::{WriteAccess, WriteOperation, WriteRows},
 };
 use crate::{ExecContext, FulltextSource, MemoryLimit, ReadInterruption, ScanBounds};
@@ -180,6 +180,22 @@ fn read_images<'a, W: StatementWriter>(
             if let Some(selection) = crate::access::resolve(*selection, parameters)? {
                 writer.visit(storage, selection, |row| {
                     consume(OwnedRow::materialize(layout, &row).map_err(Error::from)?.into_values())
+                })?;
+            }
+        }
+        WriteAccess::PrimaryMatch { key, search } => {
+            if let Some(bounds) = crate::access::resolve(PrimaryKeySelection::Point(*key), parameters)? {
+                let query = search.search.evaluate_without_row(parameters, eval)?;
+                let mut source = writer.fulltext(storage, search, query.as_ref(), control, &mut |bytes| {
+                    query_memory.grow(bytes)
+                })?;
+                writer.visit(storage, bounds, |row| {
+                    control.check()?;
+                    let row = OwnedRow::materialize(layout, &row).map_err(Error::from)?;
+                    if source.matches_document(row.values(), search.has_phrase_filter())? {
+                        consume(row.into_values())?;
+                    }
+                    Ok(())
                 })?;
             }
         }
