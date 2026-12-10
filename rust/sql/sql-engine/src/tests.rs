@@ -24,7 +24,7 @@ use executor::{
     AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
     PartitionReader, PartitionedReader, ExecContext, ReadInterruption, ReadTypes, ScanBounds, ScanReader,
 };
-use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as RankError, Posting, Source, Start}};
+use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as RankError, PointSource, Posting, Source, Start}};
 use physical_plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use sql_types::{IntegerType, IntegerWidth, SqlType, column::{BINARY_COLLATION, ScalarType}};
@@ -209,6 +209,12 @@ impl Source for PointReader {
     fn corpus_stats(&mut self) -> Result<CorpusStats, RankError> { panic!("unexpected fulltext read") }
     fn document_frequency(&mut self, _: usize) -> Result<DocumentCount, RankError> { panic!("unexpected fulltext read") }
     fn postings(&mut self, _: usize, _: Start, _: &mut [Posting]) -> Result<(usize, bool), RankError> {
+        panic!("unexpected fulltext read")
+    }
+}
+
+impl PointSource for PointReader {
+    fn posting(&mut self, _: usize, _: DocId) -> Result<Option<Posting>, RankError> {
         panic!("unexpected fulltext read")
     }
 }

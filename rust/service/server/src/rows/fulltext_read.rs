@@ -21,7 +21,7 @@ use executor::{ExecContext, FulltextReader, FulltextSource, MemoryLimit};
 use fulltext::{
     bm25::{AverageLength, CorpusStats, DocumentCount},
     query::{BooleanExpression, QueryError as BooleanError, compile_boolean},
-    ranker::{Block, DocId, Error as RankError, MatchRule, Posting, Source, Start},
+    ranker::{Block, DocId, Error as RankError, MatchRule, PointSource, Posting, Source, Start},
 };
 use physical_plan::FulltextSearch;
 use row_data::{Value, ValueRef};
@@ -292,22 +292,6 @@ impl Source for PostingSource<'_> {
         self.count_term(term).map_err(|error| self.source_error(error))
     }
 
-    fn posting(&mut self, term: usize, id: DocId) -> Result<Option<Posting>, RankError> {
-        let read = (|| -> Result<_, QueryError> {
-            self.control.check()?;
-            let stream = self.streams.get(term).ok_or(QueryError::InvalidRow)?;
-            let primary = primary_key(id);
-            let primary = primary.as_ref();
-            let mut key = Vec::new();
-            key.try_reserve_exact(stream.prefix.len() + primary.len()).map_err(|_| MemoryLimit)?;
-            key.extend_from_slice(&stream.prefix);
-            key.extend_from_slice(primary);
-            let row = self.index.get_many(&[&key])?.pop().flatten();
-            row.map(|row| decode_posting(primary, &row.value)).transpose()
-        })();
-        read.map_err(|error| self.source_error(error))
-    }
-
     fn block(&mut self, term: usize, id: DocId) -> Result<Option<Block>, RankError> {
         let stream = self.streams.get(term).ok_or(RankError::Invalid)?;
         let blocks = &self.blocks[stream.blocks.clone()];
@@ -322,6 +306,24 @@ impl Source for PostingSource<'_> {
         out: &mut [Posting],
     ) -> Result<(usize, bool), RankError> {
         self.read_postings(term, start, out).map_err(|error| self.source_error(error))
+    }
+}
+
+impl PointSource for PostingSource<'_> {
+    fn posting(&mut self, term: usize, id: DocId) -> Result<Option<Posting>, RankError> {
+        let read = (|| -> Result<_, QueryError> {
+            self.control.check()?;
+            let stream = self.streams.get(term).ok_or(QueryError::InvalidRow)?;
+            let primary = primary_key(id);
+            let primary = primary.as_ref();
+            let mut key = Vec::new();
+            key.try_reserve_exact(stream.prefix.len() + primary.len()).map_err(|_| MemoryLimit)?;
+            key.extend_from_slice(&stream.prefix);
+            key.extend_from_slice(primary);
+            let row = self.index.get_many(&[&key])?.pop().flatten();
+            row.map(|row| decode_posting(primary, &row.value)).transpose()
+        })();
+        read.map_err(|error| self.source_error(error))
     }
 }
 
@@ -382,6 +384,12 @@ impl Source for NoIndex {
         _: Start,
         _: &mut [Posting],
     ) -> Result<(usize, bool), RankError> {
+        Err(RankError::Invalid)
+    }
+}
+
+impl PointSource for NoIndex {
+    fn posting(&mut self, _: usize, _: DocId) -> Result<Option<Posting>, RankError> {
         Err(RankError::Invalid)
     }
 }

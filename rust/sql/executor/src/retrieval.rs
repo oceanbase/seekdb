@@ -14,7 +14,7 @@
 
 //! Batch operators over candidate indexes and snapshot-bound row lookups.
 
-use fulltext::ranker::{self, DocId, Hit, MatchRule, Mode, Query, Ranker, Source};
+use fulltext::ranker::{self, DocId, Hit, MatchRule, Mode, PointSource, Query, Ranker};
 use physical_plan::FulltextOutput;
 use row_data::Value;
 use std::num::NonZeroUsize;
@@ -29,7 +29,7 @@ pub trait CandidateLookup {
 }
 
 /// An analyzed query and its physical posting streams on one snapshot.
-pub trait FulltextSource: Source {
+pub trait FulltextSource: PointSource {
     type Error: From<ReadInterruption> + From<MemoryLimit>;
 
     fn terms(&self) -> usize;
