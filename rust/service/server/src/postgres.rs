@@ -34,18 +34,49 @@ use pgwire::api::query::{ExtendedQueryHandler, SimpleQueryHandler};
 use pgwire::api::results::{FieldInfo, Response, Tag};
 use pgwire::api::stmt::QueryParser;
 use pgwire::api::store::{Entry, PortalStore};
-use pgwire::api::{ClientInfo, ClientPortalStore, PgWireServerHandlers, Type, DEFAULT_NAME};
+use pgwire::api::{
+    ClientInfo, ClientPortalStore, NoopHandler, PgWireServerHandlers, Type, DEFAULT_NAME,
+};
 use pgwire::error::{PgWireError, PgWireResult};
 use pgwire::messages::extendedquery::Execute;
 use pgwire::messages::response::TransactionStatus;
 use pgwire::messages::simplequery::Query;
-use pgwire::messages::PgWireBackendMessage;
+use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
 use row_data::Value;
 use variables::instance::Config;
 
 use crate::session::{PreparedMetadata, Reply, Session};
 
-pub(crate) type Authentication = SASLAuthStartupHandler<DefaultServerParameterProvider>;
+pub(crate) enum Authentication {
+    Local(Arc<Instance>),
+    Scram(SASLAuthStartupHandler<DefaultServerParameterProvider>),
+}
+
+#[async_trait]
+impl StartupHandler for Authentication {
+    async fn on_startup<C>(
+        &self,
+        client: &mut C,
+        message: PgWireFrontendMessage,
+    ) -> PgWireResult<()>
+    where
+        C: ClientInfo + futures_util::Sink<PgWireBackendMessage> + Unpin + Send + Sync,
+        C::Error: std::fmt::Debug,
+        PgWireError: From<C::Error>,
+    {
+        match self {
+            Self::Scram(handler) => handler.on_startup(client, message).await,
+            Self::Local(instance) => {
+                if let PgWireFrontendMessage::Startup(startup) = &message {
+                    let user = startup.parameters.get("user").map(String::as_str);
+                    let database = startup.parameters.get("database").map(String::as_str);
+                    validate_account(instance, user, database)?;
+                }
+                NoopHandler.on_startup(client, message).await
+            }
+        }
+    }
+}
 
 struct RootPassword {
     instance: Arc<Instance>,
@@ -62,30 +93,7 @@ impl std::fmt::Debug for RootPassword {
 #[async_trait]
 impl AuthSource for RootPassword {
     async fn get_password(&self, login: &LoginInfo) -> PgWireResult<Password> {
-        if login.user() != Some("root") {
-            return Err(PgWireError::InvalidPassword(
-                login.user().unwrap_or("").to_owned(),
-            ));
-        }
-        let database = login.database().unwrap_or(engine_runtime::DEFAULT_DATABASE);
-        let snapshot = self
-            .instance
-            .engine()
-            .snapshot(None)
-            .map_err(|e| errors::query_error(crate::session::QueryError::Transaction(e)))?;
-        if !self
-            .instance
-            .database_exists(&snapshot, database)
-            .map_err(|e| errors::query_error(crate::session::QueryError::storage(e)))?
-        {
-            return Err(PgWireError::UserError(Box::new(
-                pgwire::error::ErrorInfo::new(
-                    "FATAL".into(),
-                    "3D000".into(),
-                    format!("database {database:?} does not exist"),
-                ),
-            )));
-        }
+        validate_account(&self.instance, login.user(), login.database())?;
         Ok(Password::new(
             Some(self.salt.to_vec()),
             self.salted_password.clone(),
@@ -93,7 +101,41 @@ impl AuthSource for RootPassword {
     }
 }
 
-pub(crate) fn authentication(password: &str, instance: Arc<Instance>) -> Arc<Authentication> {
+fn validate_account(
+    instance: &Instance,
+    user: Option<&str>,
+    database: Option<&str>,
+) -> PgWireResult<()> {
+    if user != Some("root") {
+        return Err(PgWireError::InvalidPassword(user.unwrap_or("").to_owned()));
+    }
+    let database = database.unwrap_or(engine_runtime::DEFAULT_DATABASE);
+    let snapshot = instance
+        .engine()
+        .snapshot(None)
+        .map_err(|e| errors::query_error(crate::session::QueryError::Transaction(e)))?;
+    if !instance
+        .database_exists(&snapshot, database)
+        .map_err(|e| errors::query_error(crate::session::QueryError::storage(e)))?
+    {
+        return Err(PgWireError::UserError(Box::new(
+            pgwire::error::ErrorInfo::new(
+                "FATAL".into(),
+                "3D000".into(),
+                format!("database {database:?} does not exist"),
+            ),
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn authentication(
+    password: Option<&str>,
+    instance: Arc<Instance>,
+) -> Arc<Authentication> {
+    let Some(password) = password else {
+        return Arc::new(Authentication::Local(instance));
+    };
     let salt = rand::random::<[u8; 16]>();
     let password = RootPassword {
         instance,
@@ -102,9 +144,10 @@ pub(crate) fn authentication(password: &str, instance: Arc<Instance>) -> Arc<Aut
     };
     let mut parameters = DefaultServerParameterProvider::default();
     parameters.server_version = "16.6 (seekdb)".into();
-    Arc::new(
-        Authentication::new(Arc::new(parameters)).with_scram(ScramAuth::new(Arc::new(password))),
-    )
+    Arc::new(Authentication::Scram(
+        SASLAuthStartupHandler::new(Arc::new(parameters))
+            .with_scram(ScramAuth::new(Arc::new(password))),
+    ))
 }
 
 pub(crate) fn serve(

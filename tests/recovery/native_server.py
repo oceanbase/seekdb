@@ -41,10 +41,15 @@ def initialize(binary, directory):
 @contextmanager
 def server(binary, directory, password, log, stop=signal.SIGKILL):
     initialize(binary, directory)
+    environment = os.environ.copy()
+    if password is None:
+        environment.pop("SEEKDB_ROOT_PASSWORD", None)
+    else:
+        environment["SEEKDB_ROOT_PASSWORD"] = password
     with log.open("w") as stderr:
         process = subprocess.Popen(
             [binary], cwd=directory, stderr=stderr,
-            env={**os.environ, "SEEKDB_ROOT_PASSWORD": password},
+            env=environment,
         )
         try:
             match = wait_for_log(process, log, r"listening on 127\.0\.0\.1:(\d+)")
@@ -76,6 +81,36 @@ def reject_start(binary, directory, password, reason):
         capture_output=True, text=True, timeout=10,
     )
     assert rejected.returncode and reason in rejected.stderr, rejected
+
+
+def run_local_login(binary, work):
+    directory = work / "local-login"
+    log = work / "local-login.log"
+    for password in (None, ""):
+        with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+            with closing(connect(port, "")) as client:
+                assert client.execute("SELECT 1").fetchone() == (1,)
+            try:
+                connect(port, "", "missing").close()
+            except psycopg.OperationalError as error:
+                assert 'database "missing" does not exist' in str(error), error
+            else:
+                raise AssertionError("unknown database was accepted at login")
+            try:
+                psycopg.connect(host="127.0.0.1", port=port, user="unknown", dbname="test",
+                                sslmode="disable", connect_timeout=3).close()
+            except psycopg.OperationalError as error:
+                assert "authentication failed" in str(error), error
+            else:
+                raise AssertionError("unknown user was accepted at login")
+
+    environment = os.environ.copy()
+    environment.pop("SEEKDB_ROOT_PASSWORD", None)
+    rejected = subprocess.run(
+        [binary, "--listen-address=0.0.0.0"], cwd=directory, env=environment,
+        capture_output=True, text=True, timeout=10,
+    )
+    assert rejected.returncode and "non-loopback address" in rejected.stderr, rejected
 
 
 def run_startup_validation(binary, work):
@@ -742,6 +777,7 @@ def main():
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
         binary = options.binary.resolve(strict=True)
+        run_local_login(binary, Path(directory))
         run_startup_validation(binary, Path(directory))
         run_crash_with_open_transaction(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))

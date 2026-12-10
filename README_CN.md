@@ -547,13 +547,13 @@ mkdir -p ~/seekdb/bin
 cp build/bin/rust/service/server/seekdb ~/seekdb/bin
 cd ~/seekdb
 ./bin/seekdb init --listen-address=127.0.0.1 --pg-port=5432
-SEEKDB_ROOT_PASSWORD='change-this-password' ./bin/seekdb
+./bin/seekdb
 ```
 
 通过 PostgreSQL 客户端 `psql` 从另一个终端连接源码构建的实例。
 
 ```bash
-psql 'postgresql://root@127.0.0.1:5432/test?sslmode=disable' -W -c 'SELECT 1;'
+psql 'postgresql://root@127.0.0.1:5432/test?sslmode=disable' -w -c 'SELECT 1;'
 ```
 
 本例中工作目录为 $HOME/seekdb，请使用一个全新的空目录进行测试。详细说明请参见[开发者指南](docs/developer-guide/en/README.md)。

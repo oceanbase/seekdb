@@ -120,23 +120,26 @@ seekdb_bin="$PWD/build/bin/rust/service/server/seekdb"
 mkdir -p ./data
 cd ./data
 "$seekdb_bin" init --listen-address=127.0.0.1 --pg-port=5432
-SEEKDB_ROOT_PASSWORD='change-this-password' "$seekdb_bin"
+"$seekdb_bin"
 ```
 
 Initialization saves the instance settings in `etc/seekdb.conf`. A startup
 option such as `--pg-port=5433` overrides the file for that run. Set
 `pg_port` in the instance configuration to change the port on subsequent starts.
 
-Connect from another terminal. Enter the password you supplied to the server
-when prompted. The listener uses SCRAM-SHA-256 authentication over TCP.
+Connect from another terminal. On a loopback address, `root` can connect
+without a password by default.
 
 ```bash
-psql 'host=127.0.0.1 port=5432 user=root dbname=test sslmode=disable' -W
+psql 'host=127.0.0.1 port=5432 user=root dbname=test sslmode=disable' -w
 ```
 
 ```sql
 SELECT 1;
 ```
+
+To require a password, set `SEEKDB_ROOT_PASSWORD` when starting the server and
+use `psql -W` to enter it. A non-loopback listener requires this setting.
 
 ## Stop the local instance
 

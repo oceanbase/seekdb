@@ -63,16 +63,23 @@ fn main() -> io::Result<()> {
     }
     let config = Arc::new(Config::open(configuration, values).map_err(config_error)?);
     let address = config.snapshot().effective.socket_address();
-    let password = env::var("SEEKDB_ROOT_PASSWORD")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| io::Error::other("set SEEKDB_ROOT_PASSWORD to a nonempty password"))?;
+    let password = match env::var("SEEKDB_ROOT_PASSWORD") {
+        Ok(value) => Some(value).filter(|value| !value.is_empty()),
+        Err(env::VarError::NotPresent) => None,
+        Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidInput, error)),
+    };
+    if password.is_none() && !address.ip().is_loopback() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "set SEEKDB_ROOT_PASSWORD to listen on a non-loopback address",
+        ));
+    }
     shutdown::install()?;
     let instance = Arc::new(
         Instance::open(Path::new("."))
             .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?,
     );
-    let authentication = postgres::authentication(&password, Arc::clone(&instance));
+    let authentication = postgres::authentication(password.as_deref(), Arc::clone(&instance));
     drop(password);
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
