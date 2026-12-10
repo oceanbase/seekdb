@@ -51,6 +51,12 @@ pub struct FulltextSearch {
     pub output: FulltextOutput,
 }
 
+impl FulltextSearch {
+    pub fn has_phrase_filter(&self) -> bool {
+        self.mode == FulltextMode::Phrase
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum FulltextOutput {
     Matches,

@@ -27,6 +27,7 @@ use bound_statement::{
     BoundPredicate, RelationId, BoundColumnRef,
 };
 use sql_types::column::{ScalarType, BINARY_COLLATION};
+use sql_types::query::FulltextMode;
 use sql_types::expression::{JsonDocumentFunction, NumericFunction, StringEditFunction, StringLengthKind};
 
 #[derive(Debug)]
@@ -88,16 +89,40 @@ impl<'a> Lowering<'a> {
     }
 
     fn fulltext_lookup(&mut self, expression: &BoundExpr) -> PhysicalExprKind {
+        PhysicalExprKind::Input(scalar::InputSlot(self.fulltext_slot(expression)))
+    }
+
+    fn fulltext_slot(&mut self, expression: &BoundExpr) -> usize {
         // A filtering scan emits its score before the additional expression slots.
         let selected = self.fulltext.is_some();
         self.reads_fulltext_score |= selected;
-        let index = self.fulltext_lookups.iter().position(|existing| existing == expression)
-            .unwrap_or_else(|| {
-                self.fulltext_lookups.push(expression.clone());
-                self.fulltext_lookups.len() - 1
-            });
-        let slot = self.columns.len() + self.right_columns.len() + usize::from(selected) + index;
-        PhysicalExprKind::Input(scalar::InputSlot(slot))
+        let mut slot = self.columns.len() + self.right_columns.len() + usize::from(selected);
+        for lookup in &self.fulltext_lookups {
+            if lookup == expression {
+                return slot;
+            }
+            slot += 1 + usize::from(phrase(lookup));
+        }
+        self.fulltext_lookups.push(expression.clone());
+        slot
+    }
+
+    fn phrase_predicate<'expr>(
+        &mut self, predicate: PhysicalExprKind, operands: impl IntoIterator<Item = &'expr BoundExpr>,
+    ) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        let mut guards = Vec::new();
+        for operand in operands {
+            if phrase(operand) && self.fulltext.as_deref() != Some(operand) {
+                let slot = self.fulltext_slot(operand) + 1;
+                guards.push(self.build(PhysicalExprKind::Input(scalar::InputSlot(slot)))?);
+            }
+        }
+        let predicate = self.build(predicate)?;
+        if guards.is_empty() {
+            return Ok(predicate);
+        }
+        guards.push(predicate);
+        self.build(PhysicalExprKind::And(guards))
     }
 
     fn build(&mut self, kind: PhysicalExprKind) -> Result<Arc<PhysicalExpr>, LoweringError> {
@@ -318,36 +343,42 @@ impl<'a> Lowering<'a> {
                     BoundComparison::Greater => Comparison::Gt,
                     BoundComparison::GreaterEqual => Comparison::Ge,
                 };
-                let left = self.expression(left)?;
-                let right = self.expression(right)?;
                 let operation = match comparison_type {
                     ComparisonType::Value => BinaryOp::Compare(operator),
                     ComparisonType::Text(collation) => BinaryOp::CompareText(operator, *collation),
                 };
-                PhysicalExprKind::Binary(operation, left, right)
+                let node = PhysicalExprKind::Binary(operation, self.expression(left)?, self.expression(right)?);
+                return self.phrase_predicate(node, [left, right]);
             }
-            BoundPredicate::Between { subject, lower, upper, comparison_types, negated } => PhysicalExprKind::Between {
-                input: self.expression(subject)?,
-                lower: self.expression(lower)?,
-                upper: self.expression(upper)?,
-                collations: comparison_types.map(ComparisonType::collation),
-                fixed_scales: [None, None],
-                negated: *negated,
-            },
-            BoundPredicate::Membership { subject, values, comparison_type, negated } => PhysicalExprKind::In {
-                input: self.expression(subject)?,
-                members: values.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?,
-                collation: comparison_type.collation(),
-                fixed_scales: Vec::new(),
-                negated: *negated,
-            },
+            BoundPredicate::Between { subject, lower, upper, comparison_types, negated } => {
+                let node = PhysicalExprKind::Between {
+                    input: self.expression(subject)?,
+                    lower: self.expression(lower)?,
+                    upper: self.expression(upper)?,
+                    collations: comparison_types.map(ComparisonType::collation),
+                    fixed_scales: [None, None],
+                    negated: *negated,
+                };
+                return self.phrase_predicate(node, [subject, lower, upper]);
+            }
+            BoundPredicate::Membership { subject, values, comparison_type, negated } => {
+                let node = PhysicalExprKind::In {
+                    input: self.expression(subject)?,
+                    members: values.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?,
+                    collation: comparison_type.collation(),
+                    fixed_scales: Vec::new(),
+                    negated: *negated,
+                };
+                return self.phrase_predicate(node, std::iter::once(subject).chain(values.iter()));
+            }
             BoundPredicate::NullTest { operand, negated } => {
                 let input = self.expression(operand)?;
-                if *negated {
+                let node = if *negated {
                     PhysicalExprKind::IsNotNull(input)
                 } else {
                     PhysicalExprKind::IsNull(input)
-                }
+                };
+                return self.phrase_predicate(node, [operand]);
             }
             BoundPredicate::Logical { operator, operands } => {
                 let inputs = operands
@@ -398,6 +429,10 @@ impl<'a> Lowering<'a> {
             .ok_or(LoweringError::Unsupported)?;
         self.build(assignment)
     }
+}
+
+fn phrase(expression: &BoundExpr) -> bool {
+    matches!(expression, BoundExpr::MatchAgainst { mode: FulltextMode::Phrase, .. })
 }
 
 fn resolved_type(expression: &BoundExpr) -> Result<SqlType, LoweringError> {

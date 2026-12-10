@@ -16,11 +16,14 @@ use std::cmp::Ordering;
 use std::collections::TryReserveError;
 use std::hash::{Hash, Hasher};
 
+mod like;
 mod unicode;
 pub mod utf8mb4;
 mod weights;
 
 use weights::{GENERAL_PAGE_INDEX, GENERAL_PAGES};
+
+pub use like::{LikeError, LikePattern};
 
 use crate::TextCollation::{self, Utf8mb4Bin, Utf8mb4GeneralCi, Utf8mb4UnicodeCi};
 

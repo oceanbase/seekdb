@@ -66,7 +66,7 @@ pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(usize, &Boun
 }
 
 pub(crate) fn match_expression(expression: &BoundExpr) -> Option<FulltextMatch<'_>> {
-    let BoundExpr::MatchAgainst { mode: mode @ (FulltextMode::Natural | FulltextMode::Boolean), columns, search } = expression
+    let BoundExpr::MatchAgainst { mode: mode @ (FulltextMode::Natural | FulltextMode::Boolean | FulltextMode::Phrase), columns, search } = expression
         else { return None };
     let [BoundColumnRef::Column(column)] = columns.as_ref() else { return None };
     let search = search.as_ref();
