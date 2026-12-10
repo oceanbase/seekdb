@@ -55,6 +55,7 @@ struct Build {
     capture: TabletId,
     snapshot: SnapshotId,
     phase: Phase,
+    cancelled: bool,
 }
 
 fn build_key(base: TabletId) -> [u8; 9] {
@@ -87,6 +88,7 @@ fn decode_cursor(value: &[u8]) -> Result<Option<Vec<u8>>, Error> {
 impl Build {
     fn encode(&self) -> Vec<u8> {
         let mut value = Vec::from(FORMAT.as_slice());
+        value.push(u8::from(self.cancelled));
         value.extend_from_slice(&self.revision.get().to_le_bytes());
         value.extend_from_slice(&self.snapshot.0.get().to_le_bytes());
         value.extend_from_slice(&self.capture.0.to_le_bytes());
@@ -114,6 +116,11 @@ impl Build {
 
     fn decode(base: TabletId, value: &[u8]) -> Result<Self, Error> {
         let value = value.strip_prefix(FORMAT).ok_or(Error::InvalidCatalog)?;
+        let (cancelled, value) = match value {
+            [0, rest @ ..] => (false, rest),
+            [1, rest @ ..] => (true, rest),
+            _ => return Err(Error::InvalidCatalog),
+        };
         let (revision, rest) = value.split_first_chunk().ok_or(Error::InvalidCatalog)?;
         let (snapshot, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
         let (capture, rest) = rest.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
@@ -165,6 +172,7 @@ impl Build {
             capture,
             snapshot: SnapshotId(snapshot),
             phase,
+            cancelled,
         })
     }
 }
@@ -317,6 +325,7 @@ impl Instance {
                 capture: roots[1],
                 snapshot: SnapshotId(source_id),
                 phase: Phase::Baseline { after: None },
+                cancelled: false,
             };
             self.engine
                 .stage_hold_snapshot(&tx, build.snapshot)
@@ -379,6 +388,125 @@ impl Instance {
         Ok(Some((Build::decode(base, &row.value)?, row.value)))
     }
 
+    fn lock_pending_build(
+        &self,
+        tx: &Transaction,
+        base: TabletId,
+    ) -> Result<Option<(Build, Arc<[u8]>)>, Error> {
+        let statement = self
+            .engine
+            .begin_statement(tx)
+            .map_err(Error::Transaction)?;
+        let lock = self
+            .engine
+            .lock_statement_batch(tx, &statement, TABLET, &[&build_key(base)]);
+        let end = self.engine.end_statement(tx, &statement, lock.is_err());
+        lock.map_err(Error::Transaction)?;
+        end.map_err(Error::Transaction)?;
+        self.pending_index_build(base)
+    }
+
+    fn verify_running_build(
+        &self,
+        tx: &Transaction,
+        base: TabletId,
+        before: &[u8],
+    ) -> Result<(), Error> {
+        let (build, current) = self
+            .lock_pending_build(tx, base)?
+            .ok_or(Error::IndexNotFound)?;
+        if build.cancelled {
+            return Err(Error::IndexBuildCancelled);
+        }
+        if before != current.as_ref() {
+            return Err(Error::Transaction(transaction::Error::Conflict));
+        }
+        Ok(())
+    }
+
+    fn request_index_build_cancel(&self, base: TabletId, target: TabletId) -> Result<(), Error> {
+        let tx = self
+            .engine
+            .begin(Isolation::ReadCommitted, false)
+            .map_err(Error::Transaction)?;
+        let staged = (|| {
+            let Some((mut build, before)) = self.lock_pending_build(&tx, base)? else {
+                return Ok(());
+            };
+            if build.target.tablet != target || build.cancelled {
+                return Ok(());
+            }
+            build.cancelled = true;
+            self.change_catalog_record(&tx, &build_key(base), Some(&before), Some(&build.encode()))
+        })();
+        self.finish_catalog(&tx, staged)
+    }
+
+    fn clean_cancelled_index_build(&self, base: TabletId, target: TabletId) -> Result<(), Error> {
+        let _guard = self.ddl.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => Error::Transaction(transaction::Error::Conflict),
+            std::sync::TryLockError::Poisoned(_) => Error::InvalidCatalog,
+        })?;
+        let tx = self
+            .engine
+            .begin(Isolation::ReadCommitted, false)
+            .map_err(Error::Transaction)?;
+        let staged = (|| {
+            let Some((build, before)) = self.lock_pending_build(&tx, base)? else {
+                return Ok(None);
+            };
+            if build.target.tablet != target || !build.cancelled {
+                return Ok(None);
+            }
+            let current = self.engine.snapshot(None).map_err(Error::Transaction)?;
+            let catalog = self
+                .tablets
+                .pin_read(TABLET, &current)
+                .map_err(Error::Tablet)?;
+            let original = row_image(&catalog, &build.table_key)?.ok_or(Error::InvalidCatalog)?;
+            let mut table = Table::decode(&original)?;
+            if table.tablet != base
+                || table.building != Some(target)
+                || table.revision != build.revision
+            {
+                return Err(Error::InvalidCatalog);
+            }
+            table.revision = table.next_revision()?;
+            table.building = None;
+            self.engine
+                .stage_write_schema(&tx, &[base], table.revision)
+                .map_err(Error::Transaction)?;
+            let mut retired = vec![target, build.capture];
+            if let Phase::Reconcile {
+                sealed, through, ..
+            } = build.phase
+            {
+                retired.push(sealed);
+                self.engine
+                    .stage_release_snapshot(&tx, through)
+                    .map_err(Error::Transaction)?;
+            }
+            self.engine
+                .stage_tablet_removal(&tx, &retired)
+                .map_err(Error::Transaction)?;
+            self.engine
+                .stage_release_snapshot(&tx, build.snapshot)
+                .map_err(Error::Transaction)?;
+            self.change_catalog_record(
+                &tx,
+                &build.table_key,
+                Some(&original),
+                Some(&table.encode()),
+            )?;
+            self.change_catalog_record(&tx, &build_key(base), Some(&before), None)?;
+            Ok(Some(build.capture))
+        })();
+        if let Some(capture) = self.finish_catalog(&tx, staged)? {
+            self.forget_capture(capture);
+        }
+        Ok(())
+    }
+
     pub(crate) fn capture_index_change(
         &self,
         tx: &Transaction,
@@ -394,6 +522,9 @@ impl Instance {
             .ok_or(Error::InvalidCatalog)?;
         if build.target.tablet != target {
             return Err(Error::InvalidCatalog);
+        }
+        if build.cancelled {
+            return Ok(());
         }
         let length = u32::try_from(primary.len()).map_err(|_| Error::InvalidCatalog)?;
         let mut marker = Vec::with_capacity(4 + primary.len() + 8);
@@ -420,6 +551,9 @@ impl Instance {
         let (mut build, record) = self
             .pending_index_build(base)?
             .ok_or(Error::IndexNotFound)?;
+        if build.cancelled {
+            return Err(Error::IndexBuildCancelled.into());
+        }
         if build.target.tablet != target || build.phase != Phase::Ready {
             return Err(Error::InvalidCatalog);
         }
@@ -432,6 +566,7 @@ impl Instance {
             self.engine
                 .reserve_tablet_writes(&tx, &[base])
                 .map_err(Error::Transaction)?;
+            self.verify_running_build(&tx, base, &record)?;
             let next_capture = self.stage_create_tablet(&tx)?;
             let through = SnapshotId(NonZeroU64::new(tx.id().0).ok_or(Error::InvalidCatalog)?);
             self.engine
@@ -469,6 +604,9 @@ impl Instance {
         let (build, record) = self
             .pending_index_build(base)?
             .ok_or(Error::IndexNotFound)?;
+        if build.cancelled {
+            return Err(Error::IndexBuildCancelled.into());
+        }
         if build.target.tablet != target || build.phase != Phase::Ready {
             return Err(Error::InvalidCatalog.into());
         }
@@ -524,6 +662,7 @@ impl Instance {
                 return Ok(false);
             }
 
+            self.verify_running_build(&tx, base, &record)?;
             table.revision = table.next_revision()?;
             table.building = None;
             table.indexes.push(build.target);
@@ -643,6 +782,9 @@ impl Instance {
         let (mut build, record) = self
             .pending_index_build(base)?
             .ok_or(Error::IndexNotFound)?;
+        if build.cancelled {
+            return Err(Error::IndexBuildCancelled.into());
+        }
         if build.target.tablet != target {
             return Err(Error::InvalidCatalog.into());
         }
@@ -723,6 +865,7 @@ impl Instance {
             let end = self.engine.end_statement(&tx, &statement, result.is_err());
             let (last, more) = result?;
             end.map_err(Error::Transaction)?;
+            self.verify_running_build(&tx, base, &record)?;
 
             if more {
                 match &mut build.phase {
@@ -955,6 +1098,111 @@ mod tests {
         for checkpoint in [false, true] {
             verify_recovered_index_build(checkpoint);
         }
+    }
+
+    #[test]
+    fn cancelled_build_is_cleaned_after_restart_without_touching_other_indexes() {
+        let directory = tempfile::tempdir().unwrap();
+        let instance = Instance::open(directory.path()).unwrap();
+        let definition = |name: &[u8]| IndexDefinition {
+            column: 16,
+            name: name.to_vec(),
+            kind: IndexKind::Fulltext {
+                parser: b"space".to_vec(),
+                properties: Vec::new(),
+            },
+        };
+        let base = instance
+            .create_table_with_indexes("docs", b"schema", vec![definition(b"existing")])
+            .unwrap();
+        let engine = instance.engine();
+        let snapshot = engine.snapshot(None).unwrap();
+        let table = instance.find_table(&snapshot, "docs").unwrap().unwrap();
+        let existing = table.indexes[0].tablet;
+        drop(snapshot);
+        let task = instance
+            .begin_index_build("docs".into(), table.write_target(), definition(b"retry"))
+            .unwrap();
+
+        let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&writer).unwrap();
+        let snapshot = engine.snapshot(None).unwrap();
+        let table = instance.find_table(&snapshot, "docs").unwrap().unwrap();
+        drop(snapshot);
+        instance
+            .write_row::<Error>(
+                &writer,
+                &statement,
+                table.row_write_target(),
+                RowWrite::Insert {
+                    key: b"a",
+                    value: b"committed",
+                },
+                [],
+            )
+            .unwrap();
+        engine.end_statement(&writer, &statement, false).unwrap();
+        {
+            let _unrelated_ddl = instance.ddl.lock().unwrap();
+            instance
+                .request_index_build_cancel(base, task.target.tablet)
+                .unwrap();
+        }
+        assert!(matches!(
+            instance.clean_cancelled_index_build(base, task.target.tablet),
+            Err(Error::Transaction(transaction::Error::Conflict)),
+        ));
+        assert!(matches!(
+            instance.backfill_index_page::<Error>(
+                base,
+                task.target.tablet,
+                NonZeroUsize::MIN,
+                &mut || Ok(()),
+                &mut |_, _, _, _| panic!("cancelled build entered the projector"),
+            ),
+            Err(Error::IndexBuildCancelled),
+        ));
+        engine.commit(&writer).unwrap();
+        drop(instance);
+
+        let instance = Instance::open(directory.path()).unwrap();
+        assert!(
+            instance
+                .pending_index_build(base)
+                .unwrap()
+                .unwrap()
+                .0
+                .cancelled
+        );
+        instance
+            .clean_cancelled_index_build(base, task.target.tablet)
+            .unwrap();
+        assert!(instance.pending_index_build(base).unwrap().is_none());
+        assert!(instance
+            .engine()
+            .open_held_snapshot(task.snapshot)
+            .unwrap()
+            .is_none());
+        let snapshot = instance.engine().snapshot(None).unwrap();
+        let table = instance.find_table(&snapshot, "docs").unwrap().unwrap();
+        assert_eq!(table.indexes.len(), 1);
+        assert_eq!(table.indexes[0].tablet, existing);
+        let read = instance.tablets().pin_read(base, &snapshot).unwrap();
+        assert_eq!(
+            row_image(&read, b"a").unwrap().unwrap().as_ref(),
+            b"committed"
+        );
+
+        let replacement = instance
+            .begin_index_build("docs".into(), table.write_target(), definition(b"retry"))
+            .unwrap();
+        assert_ne!(replacement.target.tablet, task.target.tablet);
+        instance
+            .clean_cancelled_index_build(base, task.target.tablet)
+            .unwrap();
+        let (pending, _) = instance.pending_index_build(base).unwrap().unwrap();
+        assert_eq!(pending.target.tablet, replacement.target.tablet);
+        assert!(!pending.cancelled);
     }
 
     fn verify_recovered_index_build(checkpoint: bool) {

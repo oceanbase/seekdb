@@ -54,6 +54,7 @@ pub enum Error {
     TableExists,
     IndexExists,
     IndexNotFound,
+    IndexBuildCancelled,
     TableNotFound,
     CommitUnknown(Box<Error>),
 }

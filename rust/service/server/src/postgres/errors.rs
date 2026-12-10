@@ -47,6 +47,7 @@ pub(super) fn query_error(query: QueryError) -> PgWireError {
         QueryError::Storage(ref failure) => match **failure {
             Storage::IndexExists => ("42P07", "index already exists"),
             Storage::IndexNotFound => ("42704", "index does not exist"),
+            Storage::IndexBuildCancelled => ("57014", "index build canceled"),
             Storage::TableExists => ("42P07", "table already exists"),
             Storage::TableNotFound => ("42P01", "table does not exist"),
             Storage::DatabaseExists => ("42P04", "database already exists"),
