@@ -480,6 +480,9 @@ impl Instance {
         {
             return Err(Error::IndexExists);
         }
+        if table.indexes.len() >= super::MAX_INDEXES_PER_TABLE {
+            return Err(Error::TooManyIndexes);
+        }
         if table.building.is_some() {
             return Err(Error::Transaction(transaction::Error::Conflict));
         }

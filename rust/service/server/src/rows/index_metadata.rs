@@ -70,20 +70,19 @@ pub(crate) fn show(
     let mut rows = Vec::with_capacity(table.indexes.len() + 1);
     let primary = table.columns.first().ok_or(QueryError::InvalidRow)?;
     if visible(primary) {
-        rows.push(index_row(name.name, b"PRIMARY", primary, true, b"BTREE"));
+        rows.push(index_row(name.name, b"PRIMARY", primary, 1, true, b"BTREE"));
     }
     for index in &table.indexes {
-        let column = table
-            .columns
-            .iter()
-            .find(|column| column.id == index.column)
-            .ok_or(QueryError::InvalidRow)?;
-        if visible(column) {
-            let (unique, kind) = match index.kind {
-                IndexKind::Secondary { unique } => (unique, b"BTREE".as_slice()),
-                IndexKind::Fulltext { .. } => (false, b"FULLTEXT".as_slice()),
-            };
-            rows.push(index_row(name.name, &index.name, column, unique, kind));
+        let (unique, kind) = match index.kind {
+            IndexKind::Secondary { unique } => (unique, b"BTREE".as_slice()),
+            IndexKind::Fulltext { .. } => (false, b"FULLTEXT".as_slice()),
+        };
+        for (position, id) in index.columns().enumerate() {
+            let column = table.columns.iter().find(|column| column.id == id)
+                .ok_or(QueryError::InvalidRow)?;
+            if visible(column) {
+                rows.push(index_row(name.name, &index.name, column, position as i64 + 1, unique, kind));
+            }
         }
     }
     view(rows).execute(
@@ -92,12 +91,12 @@ pub(crate) fn show(
     )
 }
 
-fn index_row(table: &[u8], index: &[u8], column: &Column, unique: bool, kind: &[u8]) -> Vec<Value> {
+fn index_row(table: &[u8], index: &[u8], column: &Column, position: i64, unique: bool, kind: &[u8]) -> Vec<Value> {
     vec![
         text(table),
         Value::Signed(i64::from(!unique)),
         text(index),
-        Value::Signed(1),
+        Value::Signed(position),
         text(&column.name),
         text("A"),
         Value::Null,

@@ -37,6 +37,8 @@ const TABLE_FORMAT: &[u8; 4] = b"STB4";
 const TABLE_WITH_BUILD_FORMAT: &[u8; 4] = b"STB5";
 const LEGACY_TABLE_FORMAT: &[u8; 4] = b"STB3";
 const DATABASE_MARKER: &[u8] = b"SDB1";
+const MAX_INDEXES_PER_TABLE: usize = 128;
+const MAX_FULLTEXT_COLUMNS: usize = 64;
 
 #[derive(Clone, Copy)]
 pub struct TableName<'a> {
@@ -104,46 +106,85 @@ pub struct Index {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IndexKind {
     Secondary { unique: bool },
-    Fulltext { parser: Vec<u8>, properties: Vec<u8> },
+    Fulltext { additional_columns: Vec<u64>, parser: Vec<u8>, properties: Vec<u8> },
 }
 
 impl Index {
+    pub fn columns(&self) -> impl Iterator<Item = u64> + '_ {
+        let additional = match &self.kind {
+            IndexKind::Secondary { .. } => &[][..],
+            IndexKind::Fulltext { additional_columns, .. } => &additional_columns[..],
+        };
+        std::iter::once(self.column).chain(additional.iter().copied())
+    }
+
     fn encode_into(&self, value: &mut Vec<u8>) {
         value.extend_from_slice(&self.tablet.0.to_le_bytes());
         value.extend_from_slice(&self.column.to_le_bytes());
-        let tag = match self.kind {
-            IndexKind::Secondary { unique } => u8::from(unique),
-            IndexKind::Fulltext { .. } => 2,
+        let tag = match &self.kind {
+            IndexKind::Secondary { unique } => u8::from(*unique),
+            IndexKind::Fulltext { additional_columns, .. } if additional_columns.is_empty() => 2,
+            IndexKind::Fulltext { .. } => 3,
         };
         value.push(tag);
         encode_bytes(value, &self.name);
-        if let IndexKind::Fulltext { parser, properties } = &self.kind {
+        if let IndexKind::Fulltext { additional_columns, parser, properties } = &self.kind {
             encode_bytes(value, parser);
             encode_bytes(value, properties);
+            if !additional_columns.is_empty() {
+                let size = (additional_columns.len() * size_of::<u64>()) as u32;
+                value.extend_from_slice(&size.to_le_bytes());
+                for column in additional_columns {
+                    value.extend_from_slice(&column.to_le_bytes());
+                }
+            }
         }
     }
 
     fn decode_from(value: &[u8], legacy: bool) -> Result<(Self, &[u8]), Error> {
         let (tablet, tail) = value.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
         let (column, tail) = tail.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
+        let column = u64::from_le_bytes(*column);
         let (&tag, tail) = tail.split_first().ok_or(Error::InvalidCatalog)?;
         let (name, mut tail) = decode_bytes(tail)?;
         let kind = match tag {
             0 | 1 => IndexKind::Secondary { unique: tag == 1 },
-            2 if !legacy => {
+            2 | 3 if !legacy => {
                 let (parser, rest) = decode_bytes(tail)?;
                 let (properties, remaining) = decode_bytes(rest)?;
                 if parser.is_empty() {
                     return Err(Error::InvalidCatalog);
                 }
                 tail = remaining;
-                IndexKind::Fulltext { parser: parser.to_vec(), properties: properties.to_vec() }
+                let additional_columns = if tag == 3 {
+                    let (bytes, remaining) = decode_bytes(tail)?;
+                    if bytes.is_empty() || !bytes.len().is_multiple_of(size_of::<u64>())
+                        || bytes.len() / size_of::<u64>() >= MAX_FULLTEXT_COLUMNS
+                    {
+                        return Err(Error::InvalidCatalog);
+                    }
+                    let columns = bytes.chunks_exact(size_of::<u64>()).map(|bytes| {
+                        u64::from_le_bytes(bytes.try_into().unwrap())
+                    }).collect::<Vec<_>>();
+                    if !valid_fulltext_columns(column, &columns) {
+                        return Err(Error::InvalidCatalog);
+                    }
+                    tail = remaining;
+                    columns
+                } else {
+                    Vec::new()
+                };
+                IndexKind::Fulltext {
+                    additional_columns,
+                    parser: parser.to_vec(),
+                    properties: properties.to_vec(),
+                }
             }
             _ => return Err(Error::InvalidCatalog),
         };
         Ok((Self {
             tablet: decode_tablet(tablet)?,
-            column: u64::from_le_bytes(*column),
+            column,
             name: name.to_vec(),
             kind,
         }, tail))
@@ -164,14 +205,21 @@ impl IndexDefinition {
         }
         if matches!(
             &self.kind,
-            IndexKind::Fulltext { parser, properties }
+            IndexKind::Fulltext { additional_columns, parser, properties }
                 if parser.is_empty() || parser.len() > u32::MAX as usize
                     || properties.len() > u32::MAX as usize
+                    || !valid_fulltext_columns(self.column, additional_columns)
         ) {
             return Err(Error::InvalidCatalog);
         }
         Ok(())
     }
+}
+
+fn valid_fulltext_columns(first: u64, additional: &[u64]) -> bool {
+    additional.len() < MAX_FULLTEXT_COLUMNS && additional.iter().enumerate().all(|(pos, column)| {
+        *column != first && !additional[..pos].contains(column)
+    })
 }
 
 /// Writes one projected index mutation while its key and value are still borrowed.
@@ -487,6 +535,9 @@ impl Instance {
         definition: &[u8],
         indexes: Vec<IndexDefinition>,
     ) -> Result<TabletId, Error> {
+        if indexes.len() > MAX_INDEXES_PER_TABLE {
+            return Err(Error::TooManyIndexes);
+        }
         for (position, index) in indexes.iter().enumerate() {
             index.validate()?;
             if indexes[..position]
@@ -601,6 +652,9 @@ impl Instance {
         }
         if table.indexes.iter().any(|index| index.name.eq_ignore_ascii_case(&definition.name)) {
             return Err(Error::IndexExists.into());
+        }
+        if table.indexes.len() >= MAX_INDEXES_PER_TABLE {
+            return Err(Error::TooManyIndexes.into());
         }
         if Some(table.revision) != expected.schema_version {
             return Err(Error::Transaction(transaction::Error::StaleSchema).into());

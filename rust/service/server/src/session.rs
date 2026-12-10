@@ -42,6 +42,7 @@ pub(crate) enum QueryError {
     ChangedResultType,
     FailedTransaction,
     TooManyParameters,
+    TooManyIndexColumns,
     Unsupported,
     Storage(Arc<engine_runtime::Error>),
     Tablet(Arc<tablet_storage::Error>),
@@ -115,6 +116,7 @@ impl QueryError {
             sql_engine::StatementError::Catalog(error) => error,
             sql_engine::StatementError::Evaluation(error) => Self::Evaluation(error),
             sql_engine::StatementError::Syntax => Self::Syntax,
+            sql_engine::StatementError::TooManyIndexColumns => Self::TooManyIndexColumns,
             _ => Self::Unsupported,
         }
     }
@@ -526,17 +528,21 @@ impl Session {
                 use sql_engine::InlineIndexKind;
 
                 let elements = table
-                    .bind_elements_for_storage::<()>(true)
-                    .map_err(|_| QueryError::Unsupported)?;
+                    .bind_elements_for_storage::<QueryError>(true)
+                    .map_err(QueryError::plan)?;
                 let mut indexes = Vec::with_capacity(elements.indexes.len());
                 for index in elements.indexes {
-                    let column = &elements.columns[index.slot];
+                    let column = &elements.columns[index.first_slot];
                     let kind = match index.kind {
                         InlineIndexKind::Ordinary if matches!(column.data_type, ColumnKind::Signed(_)) => {
                             IndexKind::Secondary { unique: false }
                         }
                         InlineIndexKind::Ordinary => return Err(QueryError::Unsupported),
-                        InlineIndexKind::Fulltext { parser, properties } => IndexKind::Fulltext { parser, properties },
+                        InlineIndexKind::Fulltext { additional_slots, parser, properties } => IndexKind::Fulltext {
+                            additional_columns: additional_slots.into_iter().map(|slot| elements.columns[slot].storage.id).collect(),
+                            parser,
+                            properties,
+                        },
                     };
                     indexes.push(IndexDefinition { column: column.storage.id, name: index.name, kind });
                 }
@@ -592,10 +598,13 @@ impl Session {
                     .ok_or(QueryError::UnknownTable)?;
                 drop(snapshot);
                 let table = Table::from_catalog(catalog_table.clone())?;
+                let mut columns = index.columns.into_iter().map(|column| table.fulltext_index_column(column));
+                let column = columns.next().ok_or(QueryError::InvalidRow)??;
                 let definition = engine_runtime::IndexDefinition {
-                    column: table.fulltext_index_column(index.column)?,
+                    column,
                     name: index.name.to_vec(),
                     kind: engine_runtime::IndexKind::Fulltext {
+                        additional_columns: columns.collect::<Result<_, _>>()?,
                         parser: index.parser,
                         properties: index.properties,
                     },

@@ -23,6 +23,8 @@ use fulltext_analysis::{AnalyzerConfig, Parser};
 
 use crate::{StatementError, TableReference};
 
+const MAX_FULLTEXT_COLUMNS: usize = 64;
+
 pub enum DdlStatement<'sql> {
     CreateTable(CreateTable<'sql>),
     DropTables { relations: Vec<TableReference<'sql>>, if_exists: bool },
@@ -149,7 +151,7 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
 pub struct CreateFulltextIndex<'sql> {
     pub table: TableReference<'sql>,
     pub name: &'sql [u8],
-    pub column: &'sql [u8],
+    pub columns: Vec<&'sql [u8]>,
     pub parser: Vec<u8>,
     pub properties: Vec<u8>,
     pub if_not_exists: bool,
@@ -179,8 +181,8 @@ fn bind_fulltext_index<'sql, E>(
     options: &[Node],
     if_not_exists: bool,
 ) -> Result<CreateFulltextIndex<'sql>, StatementError<E>> {
-    let column = index_column(method, partition, keys)?;
-    let name = index_name(Some(name.unwrap_or(column)))?;
+    let columns = fulltext_columns(method, partition, keys)?;
+    let name = index_name(Some(name.unwrap_or(columns[0])))?;
     let (parser, properties) = bind_fulltext_options(options)?;
     Ok(CreateFulltextIndex {
         table: TableReference {
@@ -188,12 +190,36 @@ fn bind_fulltext_index<'sql, E>(
             name: table.table.as_text(),
         },
         name,
-        column,
+        columns,
         parser,
         properties,
         if_not_exists,
         alter: false,
     })
+}
+
+fn fulltext_columns<'sql, E>(
+    method: IndexMethod,
+    partition: Option<&Node>,
+    keys: impl ExactSizeIterator<Item = IndexColumnSyntax<'sql>>,
+) -> Result<Vec<&'sql [u8]>, StatementError<E>> {
+    if method != IndexMethod::Default || partition.is_some() || keys.len() == 0 {
+        return Err(StatementError::Unsupported);
+    }
+    if keys.len() > MAX_FULLTEXT_COLUMNS {
+        return Err(StatementError::TooManyIndexColumns);
+    }
+    let mut columns: Vec<&[u8]> = Vec::with_capacity(keys.len());
+    for key in keys {
+        let column = key.plain_name.ok_or(StatementError::Unsupported)?;
+        if key.prefix.is_some() || key.explicit_direction
+            || columns.iter().any(|name| catalog_metadata::name_matches(false, name, column))
+        {
+            return Err(StatementError::Unsupported);
+        }
+        columns.push(column);
+    }
+    Ok(columns)
 }
 
 fn index_name<E>(name: Option<&[u8]>) -> Result<&[u8], StatementError<E>> {
@@ -216,13 +242,13 @@ pub struct CreateTableElements {
 
 pub struct InlineIndex {
     pub name: Vec<u8>,
-    pub slot: usize,
+    pub first_slot: usize,
     pub kind: InlineIndexKind,
 }
 
 pub enum InlineIndexKind {
     Ordinary,
-    Fulltext { parser: Vec<u8>, properties: Vec<u8> },
+    Fulltext { additional_slots: Vec<usize>, parser: Vec<u8>, properties: Vec<u8> },
 }
 
 impl CreateTable<'_> {
@@ -264,14 +290,21 @@ fn bind_inline_indexes<'sql, E>(
 
     let mut indexes = Vec::<InlineIndex>::new();
     for index in declarations {
-        let column = index_column(index.method, index.partition, index.columns())?;
-        let name = index_name(index.name.or((index.kind == IndexKind::Fulltext).then_some(column)))?;
+        let indexed = if index.kind == IndexKind::Fulltext {
+            fulltext_columns(index.method, index.partition, index.columns())?
+        } else {
+            vec![index_column(index.method, index.partition, index.columns())?]
+        };
+        let name = index_name(index.name.or((index.kind == IndexKind::Fulltext).then_some(indexed[0])))?;
         if indexes.iter().any(|other| name_matches(false, &other.name, name)) {
             return Err(StatementError::DuplicateIndex);
         }
-        let slot = columns.iter().position(|item| item.visible && name_matches(false, &item.name, column))
-            .ok_or(StatementError::UnknownColumn)?;
-        let definition = &columns[slot];
+        let mut slots = indexed.iter().map(|column| {
+            columns.iter().position(|item| item.visible && name_matches(false, &item.name, column))
+                .ok_or(StatementError::UnknownColumn)
+        }).collect::<Result<Vec<_>, _>>()?;
+        let first_slot = slots.remove(0);
+        let definition = &columns[first_slot];
         let kind = match index.kind {
             IndexKind::Normal
                 if index.options.is_empty()
@@ -281,13 +314,17 @@ fn bind_inline_indexes<'sql, E>(
             {
                 InlineIndexKind::Ordinary
             }
-            IndexKind::Fulltext if definition.data_type.supports_native_fulltext() => {
+            IndexKind::Fulltext
+                if definition.data_type.supports_native_fulltext()
+                    && slots.iter().all(|&slot| columns[slot].data_type.supports_native_fulltext()
+                        && columns[slot].text_collation == definition.text_collation) =>
+            {
                 let (parser, properties) = bind_fulltext_options(index.options)?;
-                InlineIndexKind::Fulltext { parser, properties }
+                InlineIndexKind::Fulltext { additional_slots: slots, parser, properties }
             }
             _ => return Err(StatementError::Unsupported),
         };
-        indexes.push(InlineIndex { name: name.to_vec(), slot, kind });
+        indexes.push(InlineIndex { name: name.to_vec(), first_slot, kind });
     }
     Ok(indexes)
 }

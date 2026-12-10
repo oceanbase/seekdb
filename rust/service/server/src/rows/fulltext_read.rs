@@ -32,7 +32,7 @@ use tablet_storage::TabletRead;
 use transaction::{ScanRange, Snapshot};
 
 use super::{
-    fulltext::{analyze, corpus_length, decode_posting, document_id, primary_key, settings, term_prefix},
+    fulltext::{IndexSettings, analyze, corpus_length, decode_posting, document_id, primary_key, settings, term_prefix},
     Access, NoIndex, Table, row_key,
 };
 use crate::session::QueryError;
@@ -48,7 +48,7 @@ const POSTINGS_PER_BLOCK: u64 = 256;
 const MAX_CACHED_BLOCKS: usize = 512;
 
 struct PhraseFilter {
-    slot: usize,
+    slots: Vec<usize>,
     pattern: Option<LikePattern>,
 }
 
@@ -96,7 +96,7 @@ pub(super) fn open_source<'a>(
                 && matches!(index.kind, IndexKind::Fulltext { .. })
         })
         .ok_or(QueryError::Transaction(transaction::Error::StaleSchema))?;
-    let (slot, config, collation) = settings(table, index)?;
+    let IndexSettings { slots, config, collation } = settings(table, index)?;
     let bytes = match query {
         ValueRef::Null => &[],
         ValueRef::Binary(bytes) => bytes,
@@ -151,7 +151,7 @@ pub(super) fn open_source<'a>(
                 })?;
             Some(pattern)
         };
-        Some(PhraseFilter { slot, pattern })
+        Some(PhraseFilter { slots, pattern })
     } else {
         None
     };
@@ -388,13 +388,19 @@ impl FulltextSource for PostingSource<'_> {
     fn phrase_match(&self, row: &[Value]) -> Result<Option<bool>, QueryError> {
         let Some(phrase) = &self.phrase else { return Ok(Some(true)) };
         let Some(pattern) = &phrase.pattern else { return Ok(None) };
-        match row.get(phrase.slot) {
-            Some(Value::Null) => Ok(None),
-            Some(Value::Text(bytes, _)) => pattern.matches(bytes, || {
-                self.control.check().map_err(QueryError::from)
-            }).map(Some),
-            _ => Err(QueryError::InvalidRow),
+        let mut has_null = false;
+        for &slot in &phrase.slots {
+            match row.get(slot) {
+                Some(Value::Null) => has_null = true,
+                Some(Value::Text(bytes, _)) => {
+                    if pattern.matches(bytes, || self.control.check().map_err(QueryError::from))? {
+                        return Ok(Some(true));
+                    }
+                }
+                _ => return Err(QueryError::InvalidRow),
+            }
         }
+        Ok((!has_null).then_some(false))
     }
 
     fn row_document_id(&self, row: &[Value]) -> Result<Option<DocId>, QueryError> {

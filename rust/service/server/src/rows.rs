@@ -227,7 +227,7 @@ impl Table {
                 id: index.tablet.0,
                 version: self.revision,
                 name: index.name.clone(),
-                column: index.column,
+                columns: index.columns().collect(),
             })
             .collect()
     }
