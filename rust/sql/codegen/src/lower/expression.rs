@@ -49,6 +49,7 @@ pub struct Lowering<'a> {
     parameter_types: BTreeMap<usize, SqlType>,
     pub(super) fulltext: Option<Box<BoundExpr>>,
     pub(super) allow_fulltext_lookup: bool,
+    pub(super) allow_inserted_value: bool,
     pub(super) fulltext_lookups: Vec<BoundExpr>,
     pub(super) reads_fulltext_score: bool,
 }
@@ -66,6 +67,7 @@ impl<'a> Lowering<'a> {
             parameter_types: BTreeMap::new(),
             fulltext: None,
             allow_fulltext_lookup: false,
+            allow_inserted_value: false,
             fulltext_lookups: Vec::new(),
             reads_fulltext_score: false,
         }
@@ -161,6 +163,12 @@ impl<'a> Lowering<'a> {
 
     pub fn expression(&mut self, expression: &BoundExpr) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let node = match expression {
+            BoundExpr::InsertedValue(column) if self.allow_inserted_value => {
+                let id = column.catalog_id().ok_or(LoweringError::Unsupported)?.0;
+                let slot = self.columns.iter().position(|column| *column == id)
+                    .ok_or(LoweringError::Unsupported)?;
+                PhysicalExprKind::Input(scalar::InputSlot(self.columns.len() + slot))
+            }
             BoundExpr::MatchAgainst { .. } if self.fulltext.as_deref() == Some(expression) => {
                 self.fulltext_input()
             }
@@ -464,7 +472,7 @@ impl<'a> Lowering<'a> {
         self.assign_input(input, target)
     }
 
-    fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: SqlType) -> Result<Arc<PhysicalExpr>, LoweringError> {
+    pub(super) fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: SqlType) -> Result<Arc<PhysicalExpr>, LoweringError> {
         if matches!(target, SqlType::Varbinary(_)) {
             input = PhysicalExpr::try_new(PhysicalExprKind::ToBinary(input))?;
         }

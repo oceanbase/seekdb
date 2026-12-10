@@ -13,10 +13,10 @@
 // limitations under the License.
 
 use physical_plan::{
-    write::{Assignment, WriteAccess, WriteOperation, WriteRows},
+    write::{Assignment, DuplicateAction, WriteAccess, WriteOperation, WriteRows},
     FulltextOutput, PrimaryKeySelection,
 };
-use bound_statement::{AssignmentValue, BoundWrite};
+use bound_statement::{AssignmentValue, BoundWrite, DuplicateAction as BoundDuplicate};
 use catalog_metadata::FulltextIndex;
 use crate::access::{fulltext_search, match_expression, match_predicate};
 use scalar::{PhysicalExpr, Value};
@@ -51,7 +51,7 @@ pub fn generate_write(
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut lowering = Lowering::new(&ids);
     let operation = match write {
-        BoundWrite::Insert(rows) => {
+        BoundWrite::Insert { rows, duplicate } => {
             let mut compiled = Vec::with_capacity(rows.len());
             for row in rows {
                 let mut row = row
@@ -67,26 +67,16 @@ pub fn generate_write(
                 }
                 compiled.push(row);
             }
-            WriteOperation::Insert(compiled)
+            let duplicate = lower_duplicate(&mut lowering, columns, duplicate)?;
+            WriteOperation::Insert { rows: compiled, duplicate }
         }
         BoundWrite::Update {
             filter,
             assignments,
         } => {
             let rows = select_rows(&mut lowering, filter, selection, indexes)?;
-            let mut seen = std::collections::HashSet::new();
-            let mut updates = Vec::with_capacity(assignments.len());
-            for assignment in assignments {
-                let assignment = lower(&mut lowering, columns, assignment)?;
-                if !seen.insert(assignment.slot.0) {
-                    return Err(LoweringError::Unsupported);
-                }
-                updates.push(assignment);
-            }
-            WriteOperation::Update {
-                rows,
-                assignments: updates,
-            }
+            let assignments = lower_update(&mut lowering, columns, assignments)?;
+            WriteOperation::Update { rows, assignments }
         }
         BoundWrite::Delete { filter } => {
             WriteOperation::Delete(select_rows(&mut lowering, filter, selection, indexes)?)
@@ -95,6 +85,63 @@ pub fn generate_write(
     Ok(LoweredWrite {
         parameter_types: lowering.parameter_types(),
         operation,
+    })
+}
+
+fn lower_update(
+    lowering: &mut Lowering<'_>, columns: &[WriteColumn], assignments: Vec<bound_statement::Assignment>,
+) -> Result<Vec<Assignment>, LoweringError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut updates = Vec::with_capacity(assignments.len());
+    for assignment in assignments {
+        let assignment = lower(lowering, columns, assignment)?;
+        if !seen.insert(assignment.slot.0) {
+            return Err(LoweringError::Unsupported);
+        }
+        updates.push(assignment);
+    }
+    Ok(updates)
+}
+
+pub struct LoweredInsertSelect {
+    pub assignments: Vec<Assignment>,
+    pub duplicate: DuplicateAction,
+    pub parameter_types: std::collections::BTreeMap<usize, SqlType>,
+}
+
+pub fn generate_insert_select(
+    columns: &[WriteColumn], targets: &[u64], duplicate: BoundDuplicate,
+) -> Result<LoweredInsertSelect, LoweringError> {
+    let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
+    let mut lowering = Lowering::new(&ids);
+    let mut assignments = Vec::with_capacity(columns.len());
+    for (input, id) in targets.iter().enumerate() {
+        let slot = columns.iter().position(|column| column.id == *id)
+            .ok_or(LoweringError::Unsupported)?;
+        let value = scalar::PhysicalExpr::try_new(scalar::PhysicalExprKind::Input(scalar::InputSlot(input)))?;
+        let value = lowering.assign_input(value, columns[slot].ty)?;
+        assignments.push(Assignment { slot: scalar::InputSlot(slot), value });
+    }
+    for (slot, column) in columns.iter().enumerate() {
+        if !matches!(column.default, ColumnDefault::Absent) && !targets.contains(&column.id) {
+            let value = lower_default(&mut lowering, column)?;
+            assignments.push(Assignment { slot: scalar::InputSlot(slot), value });
+        }
+    }
+    let duplicate = lower_duplicate(&mut lowering, columns, duplicate)?;
+    Ok(LoweredInsertSelect { assignments, duplicate, parameter_types: lowering.parameter_types() })
+}
+
+fn lower_duplicate(
+    lowering: &mut Lowering<'_>, columns: &[WriteColumn], duplicate: BoundDuplicate,
+) -> Result<DuplicateAction, LoweringError> {
+    Ok(match duplicate {
+        BoundDuplicate::Error => DuplicateAction::Error,
+        BoundDuplicate::Replace => DuplicateAction::Replace,
+        BoundDuplicate::Update(assignments) => {
+            lowering.allow_inserted_value = true;
+            DuplicateAction::Update(lower_update(lowering, columns, assignments)?)
+        }
     })
 }
 

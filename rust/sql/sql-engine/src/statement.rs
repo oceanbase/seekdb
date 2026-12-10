@@ -107,6 +107,27 @@ pub struct WriteSource<'sql> {
     pub(crate) settings: CompileSettings,
 }
 
+pub struct InsertSelectSource<'sql> {
+    pub table: TableReference<'sql>,
+    pub(crate) columns: &'sql [Node],
+    pub(crate) query: QuerySource<'sql>,
+    pub(crate) statement: WriteSource<'sql>,
+    pub(crate) replace: bool,
+}
+
+impl<'sql> WriteSource<'sql> {
+    pub fn insert_select(self) -> Option<InsertSelectSource<'sql>> {
+        let (table, columns, query, replace) = self.node.native_select_insert_target()?;
+        Some(InsertSelectSource {
+            table: TableReference::from(&table),
+            columns,
+            query: QuerySource { node: query, source: self.source, settings: self.settings },
+            statement: self,
+            replace,
+        })
+    }
+}
+
 impl QuerySource<'_> {
     pub fn single_table(&self) -> Option<TableReference<'_>> {
         let query = self.node.as_query()?;

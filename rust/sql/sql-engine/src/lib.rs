@@ -28,14 +28,14 @@ mod transaction;
 pub use transaction::{run_retryable_statement, run_statement, StatementAttempt, StatementHost};
 pub use ddl::{CreateIndex, CreateTable, CreateTableElements, DdlStatement, InlineIndex, InlineIndexKind};
 pub use select::{prepare_select, QueryBatches, ReadCatalog, ReadTable, SelectColumn, SelectExplanation, CompiledQuery};
-pub use statement::{parse_statement, ParsedStatement,
+pub use statement::{parse_statement, InsertSelectSource, ParsedStatement,
     PrepareError, QuerySource, SavepointCommand, RoleActivation, SessionCommand, SessionValue, ShowIndexes, StackBounds, Statement, StatementDeadline, StatementTime,
     SyntaxError, TableReference, TransactionCommand, VariableAssignment,
     VariableProjection, VariableValue, WriteSource};
 pub use parser::{ShowWarnings, TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
 pub use parser::query::ExplainFormat;
 pub use parser::kill_query_target;
-pub use write::{prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable};
+pub use write::{prepare_insert_select, CompiledInsertSelect, prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable};
 
 pub enum StatementError<E> {
     Syntax,

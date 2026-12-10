@@ -46,7 +46,7 @@ impl<'a> ExecContext<'a> {
         Self { execution: self.execution.with_disconnect(disconnected), ..self }
     }
 
-    pub(crate) fn execution(self) -> scalar::ExecControl<'a> {
+    pub fn execution(self) -> scalar::ExecControl<'a> {
         self.execution
     }
 
