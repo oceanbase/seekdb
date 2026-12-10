@@ -31,42 +31,47 @@ impl Instance {
         mut project: impl FnMut(TabletId, &[u8], &[u8], &mut IndexBuildWrite<'_, E>) -> Result<(), E>,
     ) -> Result<(), E> {
         let key = name.key()?;
-        let _guard = loop {
-            check()?;
-            match self.ddl.try_lock() {
-                Ok(guard) => break guard,
-                Err(TryLockError::Poisoned(_)) => return Err(Error::InvalidCatalog.into()),
-                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(2)),
-            }
-        };
-        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
-        let before = self
-            .table_record(&snapshot, name)?
-            .ok_or(Error::TableNotFound)?;
-        let table = Table::decode(&before)?;
-        drop(snapshot);
-        if table.tablet != expected.tablet || table.revision != expected.revision {
-            return Err(Error::Transaction(transaction::Error::StaleSchema).into());
-        }
-        if table.building.is_some() {
-            return Err(Error::Transaction(transaction::Error::Conflict).into());
-        }
-
+        let old_roots = expected.tablets().collect::<Vec<_>>();
         let tx = self
             .engine
             .begin(Isolation::ReadCommitted, false)
             .map_err(Error::Transaction)?;
-        let staged = (|| {
-            let old_roots = table.tablets().collect::<Vec<_>>();
+        let reserved = (|| {
             loop {
                 check()?;
-                match self.engine.reserve_tablet_writes(&tx, &old_roots) {
-                    Err(transaction::Error::Conflict) => {
-                        std::thread::sleep(Duration::from_millis(2))
+                match self.ddl.try_lock() {
+                    Ok(guard) => {
+                        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
+                        let before = self
+                            .table_record(&snapshot, name)?
+                            .ok_or(Error::TableNotFound)?;
+                        let table = Table::decode(&before)?;
+                        drop(snapshot);
+                        if table.tablet != expected.tablet || table.revision != expected.revision {
+                            return Err(Error::Transaction(transaction::Error::StaleSchema).into());
+                        }
+                        if table.building.is_some() {
+                            return Err(Error::Transaction(transaction::Error::Conflict).into());
+                        }
+
+                        match self.engine.reserve_tablet_writes(&tx, &old_roots) {
+                            Ok(()) => return Ok((guard, before, table)),
+                            Err(transaction::Error::Conflict) => {}
+                            Err(error) => return Err(Error::Transaction(error).into()),
+                        }
                     }
-                    result => break result.map_err(Error::Transaction)?,
+                    Err(TryLockError::Poisoned(_)) => return Err(Error::InvalidCatalog.into()),
+                    Err(TryLockError::WouldBlock) => {}
                 }
+                // Let unrelated DDL run while waiting for a writer on these roots.
+                std::thread::sleep(Duration::from_millis(2));
             }
+        })();
+        let (_guard, before, table) = match reserved {
+            Ok(reserved) => reserved,
+            Err(error) => return self.finish_catalog(&tx, Err(error)),
+        };
+        let staged = (|| {
             let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
             let roots = self.stage_create_tablets(&tx, old_roots.len() - 1)?;
             let target = table.relocate(roots, table.next_revision()?);
