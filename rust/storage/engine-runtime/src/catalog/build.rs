@@ -600,7 +600,12 @@ impl Instance {
             .engine
             .lock_statement_batch(tx, &statement, TABLET, &[&build_key(base)]);
         let end = self.engine.end_statement(tx, &statement, lock.is_err());
-        lock.map_err(Error::Transaction)?;
+        lock.map_err(|error| Error::Transaction(match error {
+            // A cancellation decision can land between opening this statement
+            // and reserving the key. Read the intent from a new step.
+            transaction::Error::StaleWrite => transaction::Error::Conflict,
+            error => error,
+        }))?;
         end.map_err(Error::Transaction)?;
         self.pending_index_build(base)
     }
@@ -617,17 +622,16 @@ impl Instance {
         base: TabletId,
         target: TabletId,
         before: &[u8],
-    ) -> Result<(), Error> {
-        let (build, current) = self
-            .lock_pending_build(tx, base)?
-            .ok_or(Error::IndexBuildCancelled)?;
+    ) -> Result<bool, Error> {
+        let locked = match self.lock_pending_build(tx, base) {
+            Err(Error::Transaction(transaction::Error::Conflict)) => return Ok(false),
+            result => result?,
+        };
+        let (build, current) = locked.ok_or(Error::IndexBuildCancelled)?;
         if build.target.tablet != target || build.cancelled {
             return Err(Error::IndexBuildCancelled);
         }
-        if before != current.as_ref() {
-            return Err(Error::Transaction(transaction::Error::Conflict));
-        }
-        Ok(())
+        Ok(before == current.as_ref())
     }
 
     pub(super) fn cancel_index_by_name(
@@ -811,7 +815,9 @@ impl Instance {
             self.engine
                 .reserve_tablet_writes(&tx, &[base])
                 .map_err(Error::Transaction)?;
-            self.verify_running_build(&tx, base, target, &record)?;
+            if !self.verify_running_build(&tx, base, target, &record)? {
+                return Err(Error::Transaction(transaction::Error::Conflict));
+            }
             let next_capture = self.stage_create_tablet(&tx)?;
             let through = SnapshotId(NonZeroU64::new(tx.id().0).ok_or(Error::InvalidCatalog)?);
             self.engine
@@ -906,7 +912,9 @@ impl Instance {
                 return Ok(Publish::Reconcile);
             }
 
-            self.verify_running_build(&tx, base, target, &record)?;
+            if !self.verify_running_build(&tx, base, target, &record)? {
+                return Ok(Publish::Retry);
+            }
             table.revision = table.next_revision()?;
             table.building = None;
             table.indexes.push(build.target);
@@ -1104,7 +1112,9 @@ impl Instance {
             let end = self.engine.end_statement(&tx, &statement, result.is_err());
             let (last, more) = result?;
             end.map_err(Error::Transaction)?;
-            self.verify_running_build(&tx, base, target, &record)?;
+            if !self.verify_running_build(&tx, base, target, &record)? {
+                return Ok(None);
+            }
 
             if more {
                 match &mut build.phase {
@@ -1129,9 +1139,14 @@ impl Instance {
                 Some(&record),
                 Some(&build.encode()),
             )?;
-            Ok(!more)
+            Ok(Some(!more))
         })();
-        self.finish_catalog(&tx, staged)
+        if matches!(staged, Ok(None)) {
+            // The staged postings and cursor must be retried together.
+            self.engine.abort(&tx).map_err(Error::Transaction)?;
+            return Ok(false);
+        }
+        self.finish_catalog(&tx, staged).map(Option::unwrap_or_default)
     }
 }
 

@@ -348,6 +348,56 @@ fn queued_index_build_checks_the_bound_table_and_definition() {
     ));
 }
 
+#[test]
+fn contended_task_row_defers_backfill_and_publication() {
+    let directory = tempfile::tempdir().unwrap();
+    let instance = Instance::open(directory.path()).unwrap();
+    let base = instance.create_table("docs", b"schema").unwrap();
+    rows(
+        &instance,
+        [RowWrite::Insert { key: b"a", value: b"one" }],
+        true,
+    );
+    let engine = instance.engine();
+    let current = engine.snapshot(None).unwrap();
+    let table = instance.find_table(&current, "docs").unwrap().unwrap();
+    drop(current);
+    let build = instance.begin_index_build("docs".into(), &table, &IndexDefinition {
+        column: 16,
+        name: b"words".to_vec(),
+        kind: IndexKind::Fulltext { parser: b"space".to_vec(), properties: Vec::new() },
+    }).unwrap();
+    let id = IndexBuildId { base, target: build.target.tablet };
+    for (phase, expected) in [
+        (Phase::Baseline { after: None }, IndexBuildProgress::More),
+        (Phase::Ready, IndexBuildProgress::Published),
+    ] {
+        // A DROP in progress reserves the task row before committing its intent.
+        let cancellation = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        instance.lock_pending_build(&cancellation, base).unwrap().unwrap();
+        assert!(matches!(
+            instance.step_index_build(id, &mut || Ok(()), &mut copy_image).unwrap(),
+            IndexBuildProgress::More,
+        ));
+        assert_eq!(instance.pending_index_build(base).unwrap().unwrap().0.phase, phase);
+        let snapshot = engine.snapshot(None).unwrap();
+        let table = instance.find_table(&snapshot, "docs").unwrap().unwrap();
+        assert!(table.indexes.is_empty());
+        if matches!(phase, Phase::Baseline { .. }) {
+            let private = instance.tablets().pin_read(id.target, &snapshot).unwrap();
+            assert!(row_image(&private, b"a").unwrap().is_none());
+        }
+        engine.abort(&cancellation).unwrap();
+        let progress = instance.step_index_build(id, &mut || Ok(()), &mut copy_image).unwrap();
+        assert!(progress == expected);
+    }
+    let current = engine.snapshot(None).unwrap();
+    let published = instance.find_table(&current, "docs").unwrap().unwrap();
+    assert_eq!(published.indexes[0].tablet, id.target);
+    let read = instance.tablets().pin_read(id.target, &current).unwrap();
+    assert_eq!(row_image(&read, b"a").unwrap().unwrap().as_ref(), b"one");
+}
+
 fn verify_recovered_index_build(checkpoint: bool) {
     let directory = tempfile::tempdir().unwrap();
     let status = std::process::Command::new(std::env::current_exe().unwrap())
