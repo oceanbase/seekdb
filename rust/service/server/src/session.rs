@@ -426,6 +426,8 @@ impl Session {
                     DdlStatement::DropIndex { .. } => "DROP INDEX",
                     DdlStatement::CreateDatabase { .. } => "CREATE DATABASE",
                     DdlStatement::DropDatabase { .. } => "DROP DATABASE",
+                    DdlStatement::RebuildTable { optimize: true, .. } => "OPTIMIZE TABLE",
+                    DdlStatement::RebuildTable { .. } => "ALTER TABLE",
                     DdlStatement::ForkTable { .. } => "FORK TABLE",
                     DdlStatement::Freeze { .. } => "ALTER SYSTEM",
                 };
@@ -551,6 +553,30 @@ impl Session {
                     Err(error) => Err(QueryError::storage(error)),
                 }
             }
+            DdlStatement::RebuildTable { target, .. } => {
+                self.begin_ddl()?;
+                let control = self.ddl_control();
+                let name = table_name(self.database.as_bytes(), target)?;
+                let snapshot = self.instance.engine().snapshot(None).map_err(QueryError::Transaction)?;
+                let stored = self.instance.find_table(&snapshot, name)
+                    .map_err(QueryError::storage)?.ok_or(QueryError::UnknownTable)?;
+                drop(snapshot);
+                let table = Table::from_catalog(stored.clone())?;
+                let analyzers = stored.indexes.iter().filter(|index| {
+                    matches!(index.kind, engine_runtime::IndexKind::Fulltext { .. })
+                }).map(|index| {
+                    let analyzer = FulltextBackfill::new(&table, index.column, &index.kind, control)?;
+                    Ok((index.tablet, analyzer))
+                }).collect::<Result<std::collections::BTreeMap<_, _>, QueryError>>()?;
+                self.instance.rebuild_table(
+                    name, &stored, &[crate::rows::FULLTEXT_STATISTICS_KEY],
+                    || self.check_ddl(control),
+                    |index, primary, row, write| {
+                        let analyzer = analyzers.get(&index).ok_or(QueryError::InvalidRow)?;
+                        analyzer.project(primary, None, Some(row), write)
+                    },
+                )
+            }
             DdlStatement::ForkTable { source, destination } => {
                 if !self.supports_relation_destination(destination) {
                     return Err(QueryError::Unsupported);
@@ -658,7 +684,7 @@ impl Session {
                         properties: index.properties,
                     },
                 };
-                let backfill = FulltextBackfill::new(&table, &definition, control)?;
+                let backfill = FulltextBackfill::new(&table, definition.column, &definition.kind, control)?;
                 match self.instance.create_resumable_index(
                     name,
                     &catalog_table,

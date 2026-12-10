@@ -29,6 +29,7 @@ use crate::{Error, Instance, RowWriteTarget};
 
 mod build;
 mod fork;
+mod rebuild;
 pub use build::{IndexBuildId, IndexBuildJob, IndexBuildProgress, IndexBuildSource};
 
 pub(crate) const TABLET: TabletId = TabletId(1);

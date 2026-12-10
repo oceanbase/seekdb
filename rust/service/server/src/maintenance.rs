@@ -177,7 +177,7 @@ impl IndexRecovery {
             return instance.step_index_build(id, &mut check, &mut |_, _, _, _| Err(QueryError::InvalidRow));
         };
         let table = Table::from_catalog(source.table)?;
-        let backfill = FulltextBackfill::new(&table, &source.definition, Default::default())?;
+        let backfill = FulltextBackfill::new(&table, source.definition.column, &source.definition.kind, Default::default())?;
         instance.step_index_build(id, &mut check, &mut |key, before, after, write| {
             backfill.project(key, before, after, write)
         })
