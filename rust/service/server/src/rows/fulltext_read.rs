@@ -27,7 +27,7 @@ use tablet_storage::TabletRead;
 use transaction::ScanRange;
 
 use super::{
-    fulltext::{analyze, decode_posting, primary_key, settings, term_prefix},
+    fulltext::{analyze, corpus_length, decode_posting, primary_key, settings, term_prefix},
     Access, NoIndex, Table,
 };
 use crate::session::QueryError;
@@ -184,8 +184,15 @@ impl Source for PostingSource<'_> {
     fn corpus_stats(&mut self) -> Result<CorpusStats, RankError> {
         let document_count = count_documents(&self.base, Unbounded, Unbounded, self.control)
             .map_err(|error| self.source_error(error))?;
-        // Use the BM25 default length for native posting tablets.
-        Ok(CorpusStats { document_count, average_length: AverageLength::Default })
+        let average_length = match document_count.value() {
+            0 => AverageLength::Default,
+            count => corpus_length(&self.index)
+                .map_err(|error| self.source_error(error))?
+                .map_or(AverageLength::Default, |(_, tokens)| {
+                    AverageLength::Estimated(tokens as f64 / count as f64)
+                }),
+        };
+        Ok(CorpusStats { document_count, average_length })
     }
 
     fn document_frequency(&mut self, term: usize) -> Result<DocumentCount, RankError> {

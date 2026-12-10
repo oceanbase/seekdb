@@ -31,6 +31,7 @@ pub enum DdlStatement<'sql> {
     DropIndex { table: TableReference<'sql>, name: &'sql [u8] },
     CreateDatabase { name: &'sql [u8], if_not_exists: bool },
     DropDatabase { name: &'sql [u8], if_exists: bool },
+    Freeze { major: bool },
 }
 
 /// Resolve the native DDL shape before invoking the catalog publisher.
@@ -132,6 +133,12 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
         NodeKind::DropDatabase => {
             let syntax = node.drop_database().ok_or(StatementError::Unsupported)?;
             DdlStatement::DropDatabase { name: syntax.name, if_exists: syntax.if_exists }
+        }
+        NodeKind::Freeze => {
+            let Some(parser::FreezeSyntax { major, target: parser::FreezeTarget::All }) = node.freeze() else {
+                return Err(StatementError::Unsupported);
+            };
+            DdlStatement::Freeze { major }
         }
         _ => return Ok(None),
     };

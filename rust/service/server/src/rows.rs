@@ -39,6 +39,7 @@ mod fulltext_read;
 pub(crate) mod index_metadata;
 
 pub(crate) use fulltext::Backfill as FulltextBackfill;
+pub(crate) use fulltext::refresh_statistics as refresh_fulltext_statistics;
 
 pub(crate) struct TableLayout {
     layout: RowLayout,

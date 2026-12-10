@@ -13,19 +13,24 @@
 // limitations under the License.
 
 use std::collections::BTreeMap;
+use std::ops::Bound::{Excluded, Unbounded};
 
-use engine_runtime::{Index, IndexBuildWrite, IndexDefinition, IndexKind};
+use engine_runtime::{Index, IndexBuildWrite, IndexDefinition, IndexKind, Instance};
 use executor::ExecContext;
 use fulltext::ranker::{DocId, Posting};
 use fulltext_analysis::{AnalysisError, AnalyzerConfig, Parser, TermBatch, TextError};
 use row_data::Value;
 use sql_types::{SqlCollation, SqlType, TextCollation, collation::equality_key};
-use transaction::Mutation;
+use tablet_storage::TabletRead;
+use transaction::{Isolation, Mutation, ScanRange, Snapshot};
 
 use super::{RowKey, Table, Writer};
 use crate::session::QueryError;
 
 type PostingValue = [u8; 16];
+
+// Posting keys always include a terminated term prefix and a document key.
+const STATISTICS_KEY: &[u8] = &[0];
 
 pub(super) fn settings(
     table: &Table,
@@ -108,19 +113,93 @@ pub(super) fn primary_key(id: DocId) -> RowKey {
     }
 }
 
-pub(super) fn decode_posting(key_tail: &[u8], mut value: &[u8]) -> Result<Posting, QueryError> {
+pub(super) fn decode_posting(key_tail: &[u8], value: &[u8]) -> Result<Posting, QueryError> {
     let mut id = [0; 16];
     match key_tail.len() {
         8 => id[8..].copy_from_slice(key_tail),
         16 if !key_tail.starts_with(&[0; 8]) => id.copy_from_slice(key_tail),
         _ => return Err(QueryError::InvalidRow),
     }
+    let (frequency, length) = posting_counts(value)?;
+    Ok(Posting { id, frequency, length })
+}
+
+fn posting_counts(mut value: &[u8]) -> Result<(u64, u64), QueryError> {
     let frequency = u64::from_le_bytes(super::take(&mut value)?);
     let length = u64::from_le_bytes(super::take(&mut value)?);
     if !value.is_empty() || frequency == 0 || frequency > length {
         return Err(QueryError::InvalidRow);
     }
-    Ok(Posting { id, frequency, length })
+    Ok((frequency, length))
+}
+
+pub(super) fn corpus_length(read: &TabletRead) -> Result<Option<(u64, u128)>, QueryError> {
+    let Some(row) = read.get_many(&[STATISTICS_KEY])?.pop().flatten() else {
+        return Ok(None);
+    };
+    let mut value = row.value.as_ref();
+    let version = u64::from_le_bytes(super::take(&mut value)?);
+    let tokens = u128::from_le_bytes(super::take(&mut value)?);
+    if !value.is_empty() || version == 0 {
+        return Err(QueryError::InvalidRow);
+    }
+    Ok(Some((version, tokens)))
+}
+
+pub(crate) fn refresh_statistics(
+    instance: &Instance,
+    source: &Snapshot,
+    control: ExecContext<'_>,
+) -> Result<(), QueryError> {
+    let engine = instance.engine();
+    let tablets = instance.tablets();
+    for index in instance.fulltext_index_tablets(source).map_err(QueryError::storage)? {
+        control.check()?;
+        let read = tablets.pin_read(index, source)?;
+        let rows = read.scan(ScanRange {
+            lower: Excluded(STATISTICS_KEY),
+            upper: Unbounded,
+            reverse: false,
+            limit: usize::MAX,
+        })?;
+        // Sum the frequency of each term once for each visible posting.
+        let mut tokens = 0u128;
+        for row in rows {
+            control.check()?;
+            let (_, row) = row?;
+            let (frequency, _) = posting_counts(&row.value)?;
+            tokens = tokens.checked_add(u128::from(frequency)).ok_or(QueryError::InvalidRow)?;
+        }
+        let mut value = [0; 24];
+        value[..8].copy_from_slice(&source.version().to_le_bytes());
+        value[8..].copy_from_slice(&tokens.to_le_bytes());
+        control.check()?;
+        let tx = engine.begin(Isolation::ReadCommitted, false).map_err(QueryError::Transaction)?;
+        let staged = (|| {
+            let statement = engine.begin_statement(&tx).map_err(QueryError::Transaction)?;
+            let write = (|| {
+                engine.lock_statement_batch(&tx, &statement, index, &[STATISTICS_KEY])
+                    .map_err(QueryError::Transaction)?;
+                let current = engine.statement_snapshot(&statement).map_err(QueryError::Transaction)?;
+                let read = tablets.pin_read(index, &current)?;
+                if corpus_length(&read)?.is_some_and(|(version, _)| version >= source.version()) {
+                    return Ok(());
+                }
+                let mutation = Mutation::put(STATISTICS_KEY, &value);
+                engine.write_statement_batch(&tx, &statement, index, &[mutation])
+                    .map_err(QueryError::Transaction)
+            })();
+            let end = engine.end_statement(&tx, &statement, write.is_err());
+            write?;
+            end.map_err(QueryError::Transaction)
+        })();
+        if let Err(error) = staged {
+            engine.abort(&tx).map_err(QueryError::Transaction)?;
+            return Err(error);
+        }
+        engine.commit(&tx).map_err(QueryError::Transaction)?;
+    }
+    Ok(())
 }
 
 fn postings(

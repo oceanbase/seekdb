@@ -387,6 +387,7 @@ impl Session {
                     DdlStatement::DropIndex { .. } => "DROP INDEX",
                     DdlStatement::CreateDatabase { .. } => "CREATE DATABASE",
                     DdlStatement::DropDatabase { .. } => "DROP DATABASE",
+                    DdlStatement::Freeze { .. } => "ALTER SYSTEM",
                 };
                 self.ddl(command, source).map(|()| Reply::Command(tag, None))
             }
@@ -474,6 +475,10 @@ impl Session {
 
     fn ddl(&mut self, command: DdlStatement<'_>, source: &[u8]) -> Result<(), QueryError> {
         match command {
+            DdlStatement::Freeze { major } => {
+                self.begin_ddl()?;
+                crate::maintenance::freeze(&self.instance, major, self.ddl_control())
+            }
             DdlStatement::CreateDatabase {
                 name,
                 if_not_exists,
@@ -561,10 +566,7 @@ impl Session {
             }
             DdlStatement::CreateFulltextIndex(index) => {
                 self.begin_ddl()?;
-                let control = self.timeout(b"ob_query_timeout")
-                    .and_then(|timeout| Instant::now().checked_add(timeout))
-                    .map(|deadline| executor::ExecContext::new(deadline, None))
-                    .unwrap_or_default();
+                let control = self.ddl_control();
                 let check = || {
                     if crate::shutdown::requested() {
                         return Err(io::Error::new(
@@ -633,6 +635,13 @@ impl Session {
                 }
             }
         }
+    }
+
+    fn ddl_control(&self) -> executor::ExecContext<'static> {
+        self.timeout(b"ob_query_timeout")
+            .and_then(|timeout| Instant::now().checked_add(timeout))
+            .map(|deadline| executor::ExecContext::new(deadline, None))
+            .unwrap_or_default()
     }
 
     fn begin_ddl(&mut self) -> Result<(), QueryError> {
