@@ -16,7 +16,7 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 use std::ops::Range;
 use std::sync::Arc;
 
-use engine_runtime::IndexKind;
+use engine_runtime::{IndexKind, Instance};
 use executor::{ExecContext, FulltextReader, FulltextSource, MemoryLimit};
 use fulltext::{
     bm25::{AverageLength, CorpusStats, DocumentCount},
@@ -29,7 +29,7 @@ use sql_types::{CharacterSet, SqlCollation, TextCollation};
 use sql_types::collation::{LikeError, LikePattern, utf8mb4::append_lowercase};
 use sql_types::query::FulltextMode;
 use tablet_storage::TabletRead;
-use transaction::ScanRange;
+use transaction::{ScanRange, Snapshot};
 
 use super::{
     fulltext::{analyze, corpus_length, decode_posting, document_id, primary_key, settings, term_prefix},
@@ -52,7 +52,7 @@ struct PhraseFilter {
     pattern: Option<LikePattern>,
 }
 
-struct PostingSource<'a> {
+pub(super) struct PostingSource<'a> {
     table: &'a Table,
     base: TabletRead,
     index: TabletRead,
@@ -74,94 +74,106 @@ impl FulltextReader for Access<'_> {
         control: ExecContext<'a>,
         reserve: &mut impl FnMut(usize) -> Result<(), MemoryLimit>,
     ) -> Result<impl FulltextSource<Error = QueryError> + 'a, QueryError> {
-        let index = table
-            .indexes
-            .iter()
-            .find(|index| {
-                index.tablet.0 == search.index_id
-                    && table.revision == search.index_version
-                    && matches!(index.kind, IndexKind::Fulltext { .. })
-            })
-            .ok_or(QueryError::Transaction(transaction::Error::StaleSchema))?;
-        let (slot, config, collation) = settings(table, index)?;
-        let bytes = match query {
-            ValueRef::Null => &[],
-            ValueRef::Binary(bytes) => bytes,
-            ValueRef::Text(bytes, text) => {
-                let SqlCollation::Supported(source) = text.collation else {
-                    return Err(QueryError::Unsupported);
-                };
-                if source.character_set() != collation.character_set() {
-                    return Err(QueryError::Unsupported);
-                }
-                bytes
-            }
-            _ => return Err(scalar::Error::TypeMismatch.into()),
-        };
-        let (streams, boolean) = match search.mode {
-            FulltextMode::Natural | FulltextMode::Phrase => {
-                let terms = analyze(config, bytes, collation, control, &mut *reserve)?.terms;
-                (term_streams(terms.iter().map(|term| term.bytes.as_slice()), collation, control, reserve)?, None)
-            }
-            FulltextMode::Boolean => {
-                let lowered = lower_boolean_input(collation, bytes, reserve)?;
-                let query = compile_boolean(&lowered).map_err(|error| match error {
-                    BooleanError::Syntax => QueryError::Syntax,
-                    BooleanError::NoMemory => MemoryLimit.into(),
-                    BooleanError::InvalidBoost => QueryError::Unsupported,
-                })?;
-                if let Some(expression) = &query.boolean {
-                    reserve(expression.heap_bytes().ok_or(MemoryLimit)?)?;
-                }
-                let terms = query.terms.iter().map(|term| &query.bytes[term.bytes.clone()]);
-                (term_streams(terms, collation, control, reserve)?, query.boolean)
-            }
-            _ => return Err(QueryError::Unsupported),
-        };
-
-        let phrase = if search.mode == FulltextMode::Phrase {
-            let pattern = if matches!(query, ValueRef::Null) {
-                None
-            } else {
-                let length = bytes.len().checked_add(2).ok_or(MemoryLimit)?;
-                let pattern_bytes = LikePattern::allocation_bytes(length).ok_or(MemoryLimit)?;
-                reserve(length.checked_add(pattern_bytes).ok_or(MemoryLimit)?)?;
-                let mut raw = Vec::new();
-                raw.try_reserve_exact(length).map_err(|_| MemoryLimit)?;
-                raw.push(b'%');
-                raw.extend_from_slice(bytes);
-                raw.push(b'%');
-                let pattern = LikePattern::compile(collation, &raw, Some(u32::from(b'\\')))
-                    .map_err(|error| match error {
-                        LikeError::InvalidEncoding => QueryError::Syntax,
-                        LikeError::Allocation => MemoryLimit.into(),
-                    })?;
-                Some(pattern)
-            };
-            Some(PhraseFilter { slot, pattern })
-        } else {
-            None
-        };
-        let tablets = self.instance.tablets();
-        let base = tablets
-            .pin_read(table.tablet, &self.snapshot)
-            .map_err(QueryError::tablet)?;
-        let index = tablets
-            .pin_read(index.tablet, &self.snapshot)
-            .map_err(QueryError::tablet)?;
-        Ok(PostingSource {
-            table,
-            base,
-            index,
-            streams,
-            boolean,
-            phrase,
-            blocks: Vec::new(),
-            cache_blocks: false,
-            control,
-            read_error: None,
-        })
+        open_source(self.instance, &self.snapshot, table, search, query, control, reserve)
     }
+}
+
+pub(super) fn open_source<'a>(
+    instance: &Instance,
+    snapshot: &Snapshot,
+    table: &'a Table,
+    search: &FulltextSearch,
+    query: ValueRef<'_>,
+    control: ExecContext<'a>,
+    reserve: &mut impl FnMut(usize) -> Result<(), MemoryLimit>,
+) -> Result<PostingSource<'a>, QueryError> {
+    let index = table
+        .indexes
+        .iter()
+        .find(|index| {
+            index.tablet.0 == search.index_id
+                && table.revision == search.index_version
+                && matches!(index.kind, IndexKind::Fulltext { .. })
+        })
+        .ok_or(QueryError::Transaction(transaction::Error::StaleSchema))?;
+    let (slot, config, collation) = settings(table, index)?;
+    let bytes = match query {
+        ValueRef::Null => &[],
+        ValueRef::Binary(bytes) => bytes,
+        ValueRef::Text(bytes, text) => {
+            let SqlCollation::Supported(source) = text.collation else {
+                return Err(QueryError::Unsupported);
+            };
+            if source.character_set() != collation.character_set() {
+                return Err(QueryError::Unsupported);
+            }
+            bytes
+        }
+        _ => return Err(scalar::Error::TypeMismatch.into()),
+    };
+    let (streams, boolean) = match search.mode {
+        FulltextMode::Natural | FulltextMode::Phrase => {
+            let terms = analyze(config, bytes, collation, control, &mut *reserve)?.terms;
+            (term_streams(terms.iter().map(|term| term.bytes.as_slice()), collation, control, reserve)?, None)
+        }
+        FulltextMode::Boolean => {
+            let lowered = lower_boolean_input(collation, bytes, reserve)?;
+            let query = compile_boolean(&lowered).map_err(|error| match error {
+                BooleanError::Syntax => QueryError::Syntax,
+                BooleanError::NoMemory => MemoryLimit.into(),
+                BooleanError::InvalidBoost => QueryError::Unsupported,
+            })?;
+            if let Some(expression) = &query.boolean {
+                reserve(expression.heap_bytes().ok_or(MemoryLimit)?)?;
+            }
+            let terms = query.terms.iter().map(|term| &query.bytes[term.bytes.clone()]);
+            (term_streams(terms, collation, control, reserve)?, query.boolean)
+        }
+        _ => return Err(QueryError::Unsupported),
+    };
+
+    let phrase = if search.mode == FulltextMode::Phrase {
+        let pattern = if matches!(query, ValueRef::Null) {
+            None
+        } else {
+            let length = bytes.len().checked_add(2).ok_or(MemoryLimit)?;
+            let pattern_bytes = LikePattern::allocation_bytes(length).ok_or(MemoryLimit)?;
+            reserve(length.checked_add(pattern_bytes).ok_or(MemoryLimit)?)?;
+            let mut raw = Vec::new();
+            raw.try_reserve_exact(length).map_err(|_| MemoryLimit)?;
+            raw.push(b'%');
+            raw.extend_from_slice(bytes);
+            raw.push(b'%');
+            let pattern = LikePattern::compile(collation, &raw, Some(u32::from(b'\\')))
+                .map_err(|error| match error {
+                    LikeError::InvalidEncoding => QueryError::Syntax,
+                    LikeError::Allocation => MemoryLimit.into(),
+                })?;
+            Some(pattern)
+        };
+        Some(PhraseFilter { slot, pattern })
+    } else {
+        None
+    };
+    let tablets = instance.tablets();
+    let base = tablets
+        .pin_read(table.tablet, snapshot)
+        .map_err(QueryError::tablet)?;
+    let index = tablets
+        .pin_read(index.tablet, snapshot)
+        .map_err(QueryError::tablet)?;
+    Ok(PostingSource {
+        table,
+        base,
+        index,
+        streams,
+        boolean,
+        phrase,
+        blocks: Vec::new(),
+        cache_blocks: false,
+        control,
+        read_error: None,
+    })
 }
 
 fn lower_boolean_input(

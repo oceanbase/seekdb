@@ -51,6 +51,7 @@ pub struct AnnIndex {
     pub dimension: u16,
 }
 
+#[derive(Clone)]
 pub struct FulltextIndex {
     pub id: u64,
     pub version: i64,

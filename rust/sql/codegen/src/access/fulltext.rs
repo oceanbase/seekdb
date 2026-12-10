@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::AccessStrategy;
 use bound_statement::{
     BoundColumnRef, BoundExpr, BoundParameter, BoundPredicate, ColumnRef, FulltextMode,
     LiteralForm, RelationId,
@@ -21,17 +20,24 @@ use catalog_metadata::FulltextIndex;
 use logical_plan::Unsupported;
 use sql_types::CollationCoercibility;
 
+#[derive(Clone, Copy)]
 pub(crate) struct FulltextMatch<'a> {
     pub(crate) column: ColumnRef,
     search: &'a BoundExpr,
     mode: FulltextMode,
 }
 
-pub(crate) fn fulltext_search<I>(
+pub(crate) struct FulltextAccess {
+    pub(crate) index: FulltextIndex,
+    pub(crate) search: BoundExpr,
+    pub(crate) mode: FulltextMode,
+}
+
+pub(crate) fn fulltext_search<'a>(
     matched: FulltextMatch<'_>,
     relation: RelationId,
-    indexes: impl IntoIterator<Item = FulltextIndex>,
-) -> Result<AccessStrategy<I>, Unsupported> {
+    indexes: impl IntoIterator<Item = &'a FulltextIndex>,
+) -> Result<FulltextAccess, Unsupported> {
     let FulltextMatch { column, search, mode } = matched;
     if column.relation != relation || column.generated {
         return Err(Unsupported);
@@ -41,6 +47,7 @@ pub(crate) fn fulltext_search<I>(
         .into_iter()
         .filter(|index| index.column == indexed_column.0)
         .min_by_key(|index| index.id)
+        .cloned()
         .ok_or(Unsupported)?;
     let search = match search {
         BoundExpr::Parameter(BoundParameter::Prepare { index, .. }) => {
@@ -55,7 +62,7 @@ pub(crate) fn fulltext_search<I>(
         }
         search => search.clone(),
     };
-    Ok(AccessStrategy::Fulltext { index, search, mode })
+    Ok(FulltextAccess { index, search, mode })
 }
 
 pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(usize, &BoundExpr, FulltextMatch<'_>)> {

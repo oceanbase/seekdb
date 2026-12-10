@@ -28,6 +28,7 @@ pub struct WriteTable<T> {
     pub name: Vec<u8>,
     pub database: Vec<u8>,
     pub columns: Vec<WriteColumn>,
+    pub fulltext: Vec<catalog_metadata::FulltextIndex>,
 }
 
 pub struct CompiledWrite<T> {
@@ -60,7 +61,7 @@ pub fn prepare_write<T, E>(
         })
     }, parameters);
     let bound = target.bind(node, source, context, &snapshot)?.ok_or(StatementError::Unsupported)?;
-    let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
+    let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns, &table.fulltext)?;
     Ok(CompiledWrite {
         table: table.handle,
         kind: target.kind,

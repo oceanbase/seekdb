@@ -25,7 +25,7 @@ use physical_plan::{
 };
 use row_data::{ColumnDesc, RowLayout};
 use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundOrder, BoundPredicate, FulltextMode, OutputColumn, RelationId, WindowFunction};
-use super::access::{self, AccessStrategy};
+use super::access::{self, AccessStrategy, FulltextAccess};
 use super::query::PlanCatalog;
 mod projection;
 use projection::share_projection;
@@ -70,14 +70,7 @@ pub(super) fn scan_access<I>(
         AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(access)),
         AccessStrategy::Index { storage, value } => ScanAccess::Secondary { index: storage, key: value },
         AccessStrategy::ParallelScan => ScanAccess::Table(PrimaryScan::Partitioned(Box::new([i64::MIN..=-1, 0..=i64::MAX]))),
-        AccessStrategy::Fulltext { index, search, mode } => ScanAccess::Fulltext(FulltextSearch {
-            index_id: index.id,
-            index_version: index.version,
-            index_name: index.name,
-            search: lowering.expression(&search)?,
-            mode,
-            output: FulltextOutput::Matches,
-        }),
+        AccessStrategy::Fulltext(plan) => ScanAccess::Fulltext(compile_fulltext_scan(plan, lowering)?),
         AccessStrategy::Ann { index, order, output } => ScanAccess::Ann(AnnSearch {
             index_id: index.id,
             index_version: index.version,
@@ -87,6 +80,19 @@ pub(super) fn scan_access<I>(
             ef_search: order.ef_search,
             count,
         }),
+    })
+}
+
+fn compile_fulltext_scan(
+    plan: FulltextAccess, lowering: &mut Lowering<'_>,
+) -> Result<FulltextSearch, LoweringError> {
+    Ok(FulltextSearch {
+        index_id: plan.index.id,
+        index_version: plan.index.version,
+        index_name: plan.index.name,
+        search: lowering.expression(&plan.search)?,
+        mode: plan.mode,
+        output: FulltextOutput::Matches,
     })
 }
 
@@ -402,10 +408,8 @@ fn fulltext_lookups<C: PlanCatalog>(
             }
             _ => return Err(LoweringError::Unsupported.into()),
         };
-        let strategy = access::fulltext_search(matched, relation, catalog.fulltext(table)?)?;
-        let ScanAccess::Fulltext(search) = scan_access::<C::Index>(strategy, u64::MAX, lowering)? else {
-            unreachable!("fulltext_search creates fulltext access")
-        };
+        let strategy = access::fulltext_search(matched, relation, catalog.fulltext(table)?.iter())?;
+        let search = compile_fulltext_scan(strategy, lowering)?;
         lookups.push(FulltextLookup { table: table.clone(), search, first_table_slot });
     }
     Ok(lookups)

@@ -292,11 +292,11 @@ fn scan<C: PlanCatalog>(
         let access = access::fulltext_search(
             matched,
             relation,
-            catalog.fulltext(&input.handle)?,
+            catalog.fulltext(&input.handle)?.iter(),
         )?;
         spec.fulltext = Some(Box::new(expression.clone()));
         spec.filter.remove(position);
-        return Ok(access);
+        return Ok(AccessStrategy::Fulltext(access));
     }
     if !input.ordinary {
         return Err(Unsupported.into());
