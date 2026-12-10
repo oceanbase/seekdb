@@ -13,23 +13,32 @@
 // limitations under the License.
 
 use physical_plan::{
-    write::{WriteOperation, WriteRows},
+    FulltextOutput, FulltextSearch, PrimaryKeySelection,
+    write::{WriteAccess, WriteOperation, WriteRows},
 };
-use crate::{ExecContext, ReadInterruption, ScanBounds};
-use row_data::{OwnedRow, Row, RowLayout, Value};
+use crate::{ExecContext, FulltextSource, MemoryLimit, ReadInterruption, ScanBounds};
+use crate::memory::MemoryBudget;
+use crate::retrieval::FulltextScan;
+use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
 use scalar::{AssignmentSite, Error, EvalContext};
 
 /// Writes through a statement-owned snapshot and savepoint.
 pub trait StatementWriter {
     type Storage;
     type Row<'row>: Row;
-    type Error: From<Error> + From<ReadInterruption>;
+    type Error: From<Error> + From<ReadInterruption> + From<MemoryLimit>;
 
     fn layout(storage: &Self::Storage) -> &RowLayout;
     fn column_id(storage: &Self::Storage, slot: usize) -> u64;
 
+    fn fulltext<'a>(
+        &'a self, storage: &'a Self::Storage, search: &FulltextSearch,
+        query: ValueRef<'_>, control: ExecContext<'a>,
+        reserve: &mut impl FnMut(usize) -> Result<(), MemoryLimit>,
+    ) -> Result<impl FulltextSource<Error = Self::Error> + 'a, Self::Error>;
+
     fn visit(
-        &mut self,
+        &self,
         storage: &Self::Storage,
         selection: ScanBounds,
         consume: impl FnMut(Self::Row<'_>) -> Result<(), Self::Error>,
@@ -120,15 +129,86 @@ fn read_images<'a, W: StatementWriter>(
 ) -> Result<Vec<OwnedRow<'a>>, W::Error> {
     // Release the cursor before applying changes to its source.
     let mut rows = Vec::new();
-    let Some(selection) = crate::access::resolve(input.selection, parameters)? else {
-        return Ok(rows);
-    };
-    writer.visit(storage, selection, |row| {
-        control.check()?;
-        if scalar::matches_filter(&input.condition, &row, parameters, eval)? {
-            rows.push(OwnedRow::materialize(W::layout(storage), &row).map_err(Error::from)?);
+    let layout = W::layout(storage);
+    if let WriteAccess::Primary(selection) = &input.access {
+        if input.lookups.is_empty() {
+            if let Some(selection) = crate::access::resolve(*selection, parameters)? {
+                writer.visit(storage, selection, |row| {
+                    control.check()?;
+                    if scalar::matches_filter(&input.condition, &row, parameters, eval)? {
+                        rows.push(OwnedRow::materialize(layout, &row).map_err(Error::from)?);
+                    }
+                    Ok(())
+                })?;
+            }
+            return Ok(rows);
         }
+    }
+
+    let memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
+    let mut query_memory = memory.reserve();
+    let mut lookups = Vec::new();
+    lookups.try_reserve_exact(input.lookups.len()).map_err(|_| MemoryLimit)?;
+    let mut added_columns = 0;
+    for search in &input.lookups {
+        let query = search.search.evaluate_without_row(parameters, eval)?;
+        let source = writer.fulltext(storage, search, query.as_ref(), control, &mut |bytes| {
+            query_memory.grow(bytes)
+        })?;
+        let phrase = search.has_phrase_filter();
+        added_columns += 1 + usize::from(phrase);
+        let lookup = FulltextScan::new(source, FulltextOutput::Scores, control, &mut query_memory)?;
+        lookups.push((phrase, lookup));
+    }
+    let mut consume = |mut values: Vec<Value>| -> Result<(), W::Error> {
+        control.check()?;
+        values.try_reserve_exact(added_columns).map_err(|_| MemoryLimit)?;
+        for (phrase, lookup) in &mut lookups {
+            lookup.append_score(&mut values, 0, *phrase)?;
+        }
+        for condition in &input.condition {
+            if condition.evaluate_with_values(&values, parameters, eval)?.truth().map_err(Error::from)? != Truth::True {
+                return Ok(());
+            }
+        }
+        values.truncate(layout.len());
+        rows.push(OwnedRow::new(layout, values).map_err(Error::from)?);
         Ok(())
-    })?;
+    };
+    match &input.access {
+        WriteAccess::Primary(selection) => {
+            if let Some(selection) = crate::access::resolve(*selection, parameters)? {
+                writer.visit(storage, selection, |row| {
+                    consume(OwnedRow::materialize(layout, &row).map_err(Error::from)?.into_values())
+                })?;
+            }
+        }
+        WriteAccess::PrimaryMatch { key, search } => {
+            if let Some(bounds) = crate::access::resolve(PrimaryKeySelection::Point(*key), parameters)? {
+                let query = search.search.evaluate_without_row(parameters, eval)?;
+                let mut source = writer.fulltext(storage, search, query.as_ref(), control, &mut |bytes| {
+                    query_memory.grow(bytes)
+                })?;
+                writer.visit(storage, bounds, |row| {
+                    control.check()?;
+                    let row = OwnedRow::materialize(layout, &row).map_err(Error::from)?;
+                    if source.matches_document(row.values(), search.has_phrase_filter())? {
+                        consume(row.into_values())?;
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        WriteAccess::Fulltext(search) => {
+            let query = search.search.evaluate_without_row(parameters, eval)?;
+            let source = writer.fulltext(storage, search, query.as_ref(), control, &mut |bytes| {
+                query_memory.grow(bytes)
+            })?;
+            let mut scan = FulltextScan::new(source, search.output, control, &mut query_memory)?;
+            while let Some(row) = scan.next()? {
+                consume(row)?;
+            }
+        }
+    }
     Ok(rows)
 }

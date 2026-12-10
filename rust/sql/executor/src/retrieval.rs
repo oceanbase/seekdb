@@ -45,6 +45,19 @@ pub trait FulltextSource: PointSource {
     fn row_document_id(&self, _: &[Value]) -> Result<Option<DocId>, Self::Error> {
         Err(self.rank_error(ranker::Error::Invalid))
     }
+    /// Check a known row for a natural or phrase match using exact postings.
+    fn matches_document(&mut self, row: &[Value], phrase: bool) -> Result<bool, Self::Error> {
+        if self.terms() == 0 || (phrase && self.phrase_match(row)? != Some(true)) {
+            return Ok(false);
+        }
+        let Some(id) = self.row_document_id(row)? else { return Ok(false) };
+        for term in 0..self.terms() {
+            if self.posting(term, id).map_err(|error| self.rank_error(error))?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     fn rank_error(&self, error: ranker::Error) -> Self::Error;
 }
 

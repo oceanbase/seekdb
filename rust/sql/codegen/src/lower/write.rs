@@ -13,15 +13,17 @@
 // limitations under the License.
 
 use physical_plan::{
-    write::{Assignment, WriteOperation, WriteRows},
-    PrimaryKeySelection,
+    write::{Assignment, WriteAccess, WriteOperation, WriteRows},
+    FulltextOutput, PrimaryKeySelection,
 };
 use bound_statement::{AssignmentValue, BoundWrite};
+use catalog_metadata::FulltextIndex;
+use crate::access::{fulltext_search, match_expression, match_predicate};
 use scalar::{PhysicalExpr, Value};
 use std::sync::Arc;
 use sql_types::SqlType;
 
-use super::{Lowering, LoweringError};
+use super::{Lowering, LoweringError, compile_fulltext_scan};
 
 pub struct WriteColumn {
     pub id: u64,
@@ -44,6 +46,7 @@ pub fn generate_write(
     write: BoundWrite,
     columns: &[WriteColumn],
     selection: PrimaryKeySelection,
+    indexes: &[FulltextIndex],
 ) -> Result<LoweredWrite, LoweringError> {
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut lowering = Lowering::new(&ids);
@@ -70,7 +73,7 @@ pub fn generate_write(
             filter,
             assignments,
         } => {
-            let rows = select_rows(&mut lowering, &filter, selection)?;
+            let rows = select_rows(&mut lowering, filter, selection, indexes)?;
             let mut seen = std::collections::HashSet::new();
             let mut updates = Vec::with_capacity(assignments.len());
             for assignment in assignments {
@@ -86,7 +89,7 @@ pub fn generate_write(
             }
         }
         BoundWrite::Delete { filter } => {
-            WriteOperation::Delete(select_rows(&mut lowering, &filter, selection)?)
+            WriteOperation::Delete(select_rows(&mut lowering, filter, selection, indexes)?)
         }
     };
     Ok(LoweredWrite {
@@ -97,17 +100,47 @@ pub fn generate_write(
 
 fn select_rows(
     lowering: &mut Lowering<'_>,
-    filter: &[bound_statement::BoundPredicate],
+    mut filter: Vec<bound_statement::BoundPredicate>,
     selection: PrimaryKeySelection,
+    indexes: &[FulltextIndex],
 ) -> Result<WriteRows, LoweringError> {
-    let condition = filter
-        .iter()
-        .map(|test| lowering.predicate(test))
-        .collect::<Result<_, _>>()?;
-    Ok(WriteRows {
-        selection,
-        condition,
-    })
+    let mut access = WriteAccess::Primary(selection);
+    if let Some((position, expression, matched)) = match_predicate(&filter) {
+        let plan = fulltext_search(matched, matched.column.relation, indexes)
+            .map_err(|_| LoweringError::Unsupported)?;
+        match selection {
+            PrimaryKeySelection::Point(key) => {
+                use sql_types::query::FulltextMode;
+                if matches!(plan.mode, FulltextMode::Natural | FulltextMode::Phrase) {
+                    let search = compile_fulltext_scan(plan, lowering)?;
+                    access = WriteAccess::PrimaryMatch { key, search };
+                    filter.remove(position);
+                }
+            }
+            _ => {
+                access = WriteAccess::Fulltext(compile_fulltext_scan(plan, lowering)?);
+                lowering.fulltext = Some(Box::new(expression.clone()));
+                filter.remove(position);
+            }
+        }
+    }
+    lowering.allow_fulltext_lookup = true;
+    let condition = filter.iter().map(|test| lowering.predicate(test)).collect::<Result<_, _>>()?;
+    lowering.allow_fulltext_lookup = false;
+    lowering.fulltext = None;
+    let mut lookups = Vec::new();
+    for expression in std::mem::take(&mut lowering.fulltext_lookups) {
+        let matched = match_expression(&expression).ok_or(LoweringError::Unsupported)?;
+        let plan = fulltext_search(matched, matched.column.relation, indexes)
+            .map_err(|_| LoweringError::Unsupported)?;
+        lookups.push(compile_fulltext_scan(plan, lowering)?);
+    }
+    if lowering.reads_fulltext_score {
+        if let WriteAccess::Fulltext(selected) = &mut access {
+            selected.output = FulltextOutput::Scores;
+        }
+    }
+    Ok(WriteRows { access, condition, lookups })
 }
 
 fn lower(

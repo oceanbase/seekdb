@@ -219,6 +219,18 @@ impl Table {
         Err(QueryError::Unsupported)
     }
 
+    fn fulltext_indexes(&self) -> Vec<FulltextIndex> {
+        self.indexes.iter()
+            .filter(|index| matches!(index.kind, IndexKind::Fulltext { .. }))
+            .map(|index| FulltextIndex {
+                id: index.tablet.0,
+                version: self.revision,
+                name: index.name.clone(),
+                column: index.column,
+            })
+            .collect()
+    }
+
     pub(crate) fn fulltext_index_column(&self, name: &[u8]) -> Result<u64, QueryError> {
         self.columns.iter().enumerate().find_map(|(slot, column)| {
             (column.visibility == ColumnVisibility::Visible
@@ -459,12 +471,14 @@ impl Access<'_> {
                     .map_or(ColumnDefault::Absent, ColumnDefault::Constant),
             })
             .collect();
+        let fulltext = table.fulltext_indexes();
         Ok(WriteTable {
             catalog: table.metadata(),
             handle: table,
             name: source.name.to_vec(),
             database: source.database.unwrap_or(self.database).to_vec(),
             columns,
+            fulltext,
         })
     }
 }
@@ -505,15 +519,7 @@ impl ReadCatalog for Access<'_> {
         Ok(())
     }
     fn fulltext_indexes(&mut self, table: &Table) -> Result<Vec<FulltextIndex>, QueryError> {
-        Ok(table.indexes.iter()
-            .filter(|index| matches!(index.kind, IndexKind::Fulltext { .. }))
-            .map(|index| FulltextIndex {
-                id: index.tablet.0,
-                version: table.revision,
-                name: index.name.clone(),
-                column: index.column,
-            })
-            .collect())
+        Ok(table.fulltext_indexes())
     }
     fn find_index<V>(
         &mut self,
@@ -795,8 +801,18 @@ impl StatementWriter for Writer<'_> {
         storage.table.columns[slot].id
     }
 
+    fn fulltext<'a>(
+        &'a self, storage: &'a PinnedTable, search: &physical_plan::FulltextSearch,
+        query: row_data::ValueRef<'_>, control: executor::ExecContext<'a>,
+        reserve: &mut impl FnMut(usize) -> Result<(), executor::MemoryLimit>,
+    ) -> Result<impl executor::FulltextSource<Error = QueryError> + 'a, QueryError> {
+        let snapshot = self.instance.engine().statement_snapshot(self.statement)
+            .map_err(QueryError::Transaction)?;
+        fulltext_read::open_source(self.instance, &snapshot, &storage.table, search, query, control, reserve)
+    }
+
     fn visit(
-        &mut self,
+        &self,
         storage: &PinnedTable,
         selection: ScanBounds,
         mut consume: impl FnMut(Self::Row<'_>) -> Result<(), QueryError>,
