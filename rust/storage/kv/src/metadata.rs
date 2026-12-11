@@ -16,7 +16,7 @@
 
 use storage_metadata as metadata;
 
-impl crate::Store {
+impl crate::KVStore {
     pub fn as_metadata(&self) -> metadata::Store {
         metadata::Store::new(self.clone())
     }
@@ -36,7 +36,7 @@ impl From<crate::Error> for metadata::Error {
     }
 }
 
-impl metadata::Backend for crate::Store {
+impl metadata::Backend for crate::KVStore {
     fn snapshot(&self) -> metadata::Result<metadata::Snapshot> {
         Ok(metadata::Snapshot::new(self.snapshot()?))
     }

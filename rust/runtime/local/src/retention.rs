@@ -14,12 +14,12 @@
 use std::sync::Arc;
 
 use crate::records::{Action, Aggregate, Compare, Cell, Mutation, Predicate, Query, Schema};
-use crate::Store;
+use crate::KVStore;
 
 pub use crate::records::Error;
 
 pub fn prune_deadlock_history(
-    store: &Store,
+    store: &KVStore,
     schema: Arc<Schema>,
     report_time: usize,
     cutoff: i64,

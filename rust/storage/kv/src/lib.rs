@@ -18,17 +18,22 @@
 
 mod cursor;
 mod metadata;
-mod runtime;
 mod write;
 
 pub use cursor::Cursor;
-use runtime::Runtime;
 use std::fmt;
 use std::io;
 use std::ops::Bound;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc, Arc,
+};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use storage_engine::METADATA_TABLET as DATASET;
+use storage_engine::{SegmentSize, StorageDirectory, StorageEngine, StorageOptions};
 use tablet_storage::TabletRead;
 pub use write::Transaction;
 
@@ -128,11 +133,27 @@ impl From<tablet_storage::Error> for Error {
 }
 
 #[derive(Clone)]
-pub struct Store {
-    runtime: Arc<Runtime>,
+pub struct KVStore {
+    inner: Arc<Inner>,
 }
 
-impl Store {
+struct Inner {
+    engine: Arc<StorageEngine>,
+    fenced: Arc<AtomicBool>,
+    stop: mpsc::Sender<()>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl KVStore {
     pub fn open(directory: impl AsRef<Path>) -> Result<Self> {
         Self::open_with_durability(
             directory,
@@ -165,25 +186,80 @@ impl Store {
         create: bool,
     ) -> Result<Self> {
         summary.clear();
+        let options = StorageOptions {
+            wal_segment_size: SegmentSize::Small,
+            table_layout: tablet_storage::TableLayout::compact(),
+            directory_durability: durability,
+        };
+        let directory = StorageDirectory::open(directory, create)?;
+        let metadata = storage_metadata::Store::open_with_durability(
+            &directory.metadata_path(),
+            directory.can_create_metadata(),
+            durability,
+            summary,
+        )
+        .map_err(storage_engine::Error::from)?;
+        let engine = Arc::new(StorageEngine::open_directory(
+            directory, options, metadata, summary,
+        )?);
+        let fenced = Arc::new(AtomicBool::new(false));
+        let (stop, receiver) = mpsc::channel();
+        let worker_engine = Arc::clone(&engine);
+        let worker_fenced = Arc::clone(&fenced);
+        let worker = thread::Builder::new()
+            .name("kv-maintenance".into())
+            .spawn(move || {
+                while receiver.recv_timeout(Duration::from_secs(10))
+                    == Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    match catch_unwind(AssertUnwindSafe(|| {
+                        maintain(&worker_engine, &worker_fenced)
+                    })) {
+                        Ok(Ok(())) => continue,
+                        Ok(Err(error)) => eprintln!("KV maintenance failed: {error}"),
+                        Err(_) => {}
+                    }
+                    worker_fenced.store(true, Ordering::Release);
+                    break;
+                }
+            })?;
         Ok(Self {
-            runtime: Runtime::open(directory, create, durability, summary)?,
+            inner: Arc::new(Inner {
+                engine,
+                fenced,
+                stop,
+                worker: Some(worker),
+            }),
         })
     }
 
     pub fn check_health(&self) -> Result<()> {
-        self.runtime.check_health()
+        if self.inner.fenced.load(Ordering::Acquire) {
+            Err(Error::Poisoned)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn fence(&self) {
+        self.inner.fenced.store(true, Ordering::Release);
+    }
+
+    fn pin(&self, snapshot: &transaction::Snapshot) -> Result<TabletRead> {
+        self.check_health()?;
+        Ok(self.inner.engine.tablets().pin_read(DATASET, snapshot)?)
     }
 
     #[cfg(test)]
     fn maintain(&self) -> Result<()> {
-        self.runtime.maintain_once()
+        maintain(&self.inner.engine, &self.inner.fenced)
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
         self.check_health()?;
         Ok(Snapshot {
-            snapshot: self.runtime.transaction_engine().snapshot(None)?,
-            runtime: self.runtime.clone(),
+            snapshot: self.inner.engine.transaction_engine().snapshot(None)?,
+            kv: self.clone(),
         })
     }
 
@@ -196,28 +272,40 @@ impl Store {
     }
 }
 
+fn maintain(engine: &StorageEngine, fenced: &AtomicBool) -> Result<()> {
+    if fenced.load(Ordering::Acquire) {
+        return Err(Error::Poisoned);
+    }
+    let floor = engine.transaction_engine().snapshot(None)?.version();
+    if let Err(error) = engine.maintain(floor) {
+        fenced.store(true, Ordering::Release);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Snapshot {
     snapshot: transaction::Snapshot,
-    runtime: Arc<Runtime>,
+    kv: KVStore,
 }
 
 impl Snapshot {
     pub fn pin_same_root(&self) -> Result<Self> {
-        self.runtime.check_health()?;
+        self.kv.check_health()?;
         Ok(self.clone())
     }
 
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.runtime.check_health()?;
+        self.kv.check_health()?;
         let key = encode_key(key)?;
-        read_point(&self.runtime.pin(&self.snapshot)?, &key)
+        read_point(&self.kv.pin(&self.snapshot)?, &key)
     }
 
     pub fn scan(&self, range: Range) -> Result<Cursor<'_>> {
         Ok(Cursor::new(
-            &self.runtime,
-            self.runtime.pin(&self.snapshot)?,
+            &self.kv,
+            self.kv.pin(&self.snapshot)?,
             encode_range(range)?,
         ))
     }

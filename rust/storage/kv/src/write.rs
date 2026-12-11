@@ -13,22 +13,22 @@
 // limitations under the License.
 
 use crate::{
-    encode_key, encode_range, read_point, CommitInfo, Cursor, Error, Range, Result, Store, DATASET,
-    MAX_VALUE_SIZE,
+    encode_key, encode_range, read_point, CommitInfo, Cursor, Error, KVStore, Range, Result,
+    DATASET, MAX_VALUE_SIZE,
 };
 use transaction::{Isolation, Mutation};
 
 pub struct Transaction<'a> {
-    store: &'a Store,
+    store: &'a KVStore,
     tx: transaction::Transaction,
     failed: bool,
     finished: bool,
 }
 
 impl<'a> Transaction<'a> {
-    pub(crate) fn begin(store: &'a Store) -> Result<Self> {
+    pub(crate) fn begin(store: &'a KVStore) -> Result<Self> {
         store.check_health()?;
-        let engine = store.runtime.transaction_engine();
+        let engine = store.inner.engine.transaction_engine();
         let tx = engine.begin(Isolation::RepeatableRead, false)?;
         Ok(Self {
             store,
@@ -48,10 +48,11 @@ impl<'a> Transaction<'a> {
     fn read(&self) -> Result<tablet_storage::TabletRead> {
         let snapshot = self
             .store
-            .runtime
+            .inner
+            .engine
             .transaction_engine()
             .snapshot(Some(&self.tx))?;
-        self.store.runtime.pin(&snapshot)
+        self.store.pin(&snapshot)
     }
 
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -63,7 +64,7 @@ impl<'a> Transaction<'a> {
     pub fn scan(&self, range: Range) -> Result<Cursor<'_>> {
         self.check()?;
         let range = encode_range(range)?;
-        Ok(Cursor::new(&self.store.runtime, self.read()?, range))
+        Ok(Cursor::new(self.store, self.read()?, range))
     }
 
     fn stage(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<()> {
@@ -75,7 +76,7 @@ impl<'a> Transaction<'a> {
             Some(v) => Mutation::put(&key, v),
             None => Mutation::delete_storage_key(&key),
         };
-        let engine = self.store.runtime.transaction_engine();
+        let engine = self.store.inner.engine.transaction_engine();
         let stmt = engine.begin_statement(&self.tx)?;
         let write = engine.write_statement_batch(&self.tx, &stmt, DATASET, &[mutation]);
         engine.end_statement(&self.tx, &stmt, write.is_err())?;
@@ -105,12 +106,12 @@ impl<'a> Transaction<'a> {
 
     pub fn commit(mut self) -> Result<CommitInfo> {
         self.check()?;
-        let engine = self.store.runtime.transaction_engine();
+        let engine = self.store.inner.engine.transaction_engine();
         let generation = match engine.commit(&self.tx) {
             Ok(version) => version,
             Err(transaction::Error::CommitUnknown | transaction::Error::Fenced) => {
                 self.finished = true;
-                self.store.runtime.fence();
+                self.store.fence();
                 return Err(Error::Poisoned);
             }
             Err(error) => return Err(error.into()),
@@ -133,12 +134,13 @@ impl Drop for Transaction<'_> {
         if !self.finished
             && self
                 .store
-                .runtime
+                .inner
+                .engine
                 .transaction_engine()
                 .abort(&self.tx)
                 .is_err()
         {
-            self.store.runtime.fence();
+            self.store.fence();
         }
     }
 }

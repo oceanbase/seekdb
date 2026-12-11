@@ -22,7 +22,7 @@ use std::time::Instant;
 use std::{io, num::NonZeroUsize, sync::Arc};
 
 use native_catalog::Catalog;
-use crate::instance::Database;
+use crate::rows::RowStore;
 use sql_engine::{
     DdlStatement, SavepointCommand, SessionCommand, Statement,
     TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,
@@ -182,7 +182,7 @@ fn compile_write(access: &Access<'_>, source: sql_engine::WriteSource<'_>, param
 }
 
 pub(crate) struct Session {
-    instance: Database,
+    instance: RowStore,
     socket: TcpStream,
     client_id: u32,
     database: String,
@@ -201,7 +201,7 @@ struct TransactionOverrides {
 }
 
 impl Session {
-    pub(crate) fn new(instance: Database, config: Arc<Config>, socket: TcpStream, client_id: u32) -> Self {
+    pub(crate) fn new(instance: RowStore, config: Arc<Config>, socket: TcpStream, client_id: u32) -> Self {
         let snapshot = config.snapshot();
         Self {
             instance,

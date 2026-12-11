@@ -15,7 +15,7 @@
 //! Durable state for the single startup telemetry delivery.
 
 use crate::records::{Action, Aggregate, Compare, Assignment, Cell, Mutation, Predicate, Query, RowCursor, Schema};
-use crate::Store;
+use crate::KVStore;
 use std::sync::Arc;
 
 pub use crate::records::Error;
@@ -30,12 +30,12 @@ pub struct Delivery {
 }
 
 pub struct Outbox<'a> {
-    store: &'a kv::Store,
+    store: &'a kv::KVStore,
     record: Query,
 }
 
 impl<'a> Outbox<'a> {
-    pub fn new(store: &'a Store, schema: Arc<Schema>) -> Self {
+    pub fn new(store: &'a KVStore, schema: Arc<Schema>) -> Self {
         let record = Query {
             table: schema,
             columns: vec![PAYLOAD, SENT],

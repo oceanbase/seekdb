@@ -40,8 +40,8 @@ impl Directory {
         )))
     }
 
-    fn open(&self) -> Store {
-        Store::open(&self.0).unwrap()
+    fn open(&self) -> KVStore {
+        KVStore::open(&self.0).unwrap()
     }
 }
 
@@ -51,7 +51,7 @@ impl Drop for Directory {
     }
 }
 
-fn write(store: &Store, key: &[u8], value: &[u8]) -> CommitInfo {
+fn write(store: &KVStore, key: &[u8], value: &[u8]) -> CommitInfo {
     let mut transaction = store.begin().unwrap();
     transaction.put(key, value).unwrap();
     transaction.commit().unwrap()
@@ -345,9 +345,9 @@ fn handles_keep_exclusive_ownership_until_last_snapshot_drops() {
     let directory = Directory::new();
     let store = directory.open();
     let snapshot = store.snapshot().unwrap();
-    assert!(matches!(Store::open(&directory.0), Err(Error::Busy)));
+    assert!(matches!(KVStore::open(&directory.0), Err(Error::Busy)));
     drop(store);
-    assert!(matches!(Store::open(&directory.0), Err(Error::Busy)));
+    assert!(matches!(KVStore::open(&directory.0), Err(Error::Busy)));
     assert!(snapshot.get(b"k").unwrap().is_none());
     drop(snapshot);
     drop(directory.open());
@@ -395,7 +395,7 @@ fn closing_store_releases_lock_while_a_child_waits_to_exec() {
     parent.read_exact(&mut ready).unwrap();
     // The child still has the inherited CLOEXEC descriptor at this point.
     drop(store);
-    let reopened = Store::open(&directory.0);
+    let reopened = KVStore::open(&directory.0);
     parent.write_all(&[1]).unwrap();
     assert!(process.join().unwrap().status.success());
     assert!(
@@ -475,7 +475,7 @@ fn snapshots_keep_their_values_across_flush_and_compaction() {
     }
     // The old snapshot reads its original value after the roots change.
     assert!(store
-        .runtime
+        .inner.engine
         .tablets()
         .pin(DATASET)
         .unwrap()
@@ -514,7 +514,7 @@ fn snapshots_keep_their_values_across_flush_and_compaction() {
 #[test]
 fn missing_store_does_not_create_data() {
     let directory = Directory::new();
-    assert!(Store::open_existing(&directory.0).is_err());
+    assert!(KVStore::open_existing(&directory.0).is_err());
     assert!(!directory.0.exists());
 }
 
@@ -545,12 +545,12 @@ fn interrupted_writer() {
     let Some(directory) = std::env::var_os("KV_TEST_INTERRUPTED_WRITER") else {
         return;
     };
-    let store = Store::open_existing(directory).unwrap();
+    let store = KVStore::open_existing(directory).unwrap();
     let mut held = store.begin().unwrap();
     held.put(b"unfinished", &vec![5; 128 * 1024]).unwrap();
     store.maintain().unwrap();
     assert!(store
-        .runtime
+        .inner.engine
         .tablets()
         .pin(DATASET)
         .unwrap()
@@ -611,7 +611,7 @@ fn abrupt_exit_recovers_acknowledged_transactions_and_discards_unfinished_ones()
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-        let store = Store::open_existing(&directory.0).unwrap();
+        let store = KVStore::open_existing(&directory.0).unwrap();
         let snap = store.snapshot().unwrap();
         assert_eq!(snap.get(b"unfinished").unwrap(), None);
         let left = snap.get(b"left").unwrap().unwrap();
@@ -679,12 +679,12 @@ fn corrupted_published_state_is_rejected_without_reinitialization() {
         assert!(fs::metadata(&path).unwrap().len() > 3);
         fs::write(&path, b"bad").unwrap();
         assert!(
-            Store::open_existing(&directory.0).is_err(),
+            KVStore::open_existing(&directory.0).is_err(),
             "accepted damaged {name}"
         );
         assert_eq!(fs::read(&path).unwrap(), b"bad");
         assert!(
-            Store::open(&directory.0).is_err(),
+            KVStore::open(&directory.0).is_err(),
             "reinitialized damaged {name}"
         );
         assert_eq!(fs::read(&path).unwrap(), b"bad");
@@ -716,7 +716,7 @@ fn background_maintenance_publishes_committed_data_while_idle() {
     );
     drop((previous, store));
     assert_eq!(
-        Store::open_existing(&directory.0)
+        KVStore::open_existing(&directory.0)
             .unwrap()
             .get(b"background")
             .unwrap()
@@ -768,7 +768,7 @@ fn failed_manifest_publication_fences_live_store_and_recovers_committed_wal() {
 
     drop(store);
     fs::remove_dir(obstacle).unwrap();
-    let reopened = Store::open_existing(&directory.0).unwrap();
+    let reopened = KVStore::open_existing(&directory.0).unwrap();
     assert_eq!(reopened.get(b"base").unwrap().unwrap(), b"old");
     assert_eq!(reopened.get(b"new").unwrap().unwrap(), b"acknowledged");
     reopened.maintain().unwrap();
@@ -915,7 +915,7 @@ fn interrupted_bootstrap_is_retried_and_published_data_is_preserved() {
     drop(store);
     fs::remove_file(directory.0.join("tablet/manifest")).unwrap();
     fs::remove_dir_all(directory.0.join("wal")).unwrap();
-    assert!(Store::open(&directory.0).is_err());
+    assert!(KVStore::open(&directory.0).is_err());
     assert!(!directory.0.join("wal").exists());
     assert!(!directory.0.join("tablet/manifest").exists());
 }
@@ -931,14 +931,14 @@ fn an_active_writer_can_be_flushed_and_resolved_after_maintenance() {
         held.put(b"still running", &value).unwrap();
         store.maintain().unwrap();
         assert!(store
-            .runtime
+            .inner.engine
             .tablets()
             .pin(DATASET)
             .unwrap()
             .coverage()
             .is_some());
         // The pinned root contains the row before a commit decision exists.
-        let physical = store.runtime.tablets().pin(DATASET).unwrap();
+        let physical = store.inner.engine.tablets().pin(DATASET).unwrap();
         let (rows, _) = physical
             .estimate_scan(Bound::Unbounded, Bound::Unbounded, 1, &[])
             .unwrap();
@@ -994,7 +994,7 @@ fn large_value_writer() {
     let Some(dir) = std::env::var_os("KV_TEST_LARGE_VALUE_DIR") else {
         return;
     };
-    let store = Store::open(dir).unwrap();
+    let store = KVStore::open(dir).unwrap();
     write(&store, b"anchor", b"acknowledged");
     let mut tx = store.begin().unwrap();
     tx.put(b"large", &cross_segment_value()).unwrap();
@@ -1048,7 +1048,7 @@ fn large_value_crosses_private_wal_segments_and_partial_redo_stays_invisible() {
             torn.set_len(17).unwrap();
             torn.sync_all().unwrap();
         }
-        let store = Store::open_existing(&directory.0).unwrap();
+        let store = KVStore::open_existing(&directory.0).unwrap();
         assert!(!staged.exists());
         assert_eq!(store.get(b"anchor").unwrap().unwrap(), b"acknowledged");
         let expected = committed.then(cross_segment_value);
@@ -1064,7 +1064,7 @@ fn large_value_crosses_private_wal_segments_and_partial_redo_stays_invisible() {
         assert_eq!(wal.segment_size(), wal::SegmentSize::Small);
         assert!(wal.progress().unwrap().base_lsn > 0);
         drop(wal);
-        let reopened = Store::open_existing(&directory.0).unwrap();
+        let reopened = KVStore::open_existing(&directory.0).unwrap();
         assert_eq!(
             reopened.get(b"large").unwrap().as_deref(),
             expected.as_deref()

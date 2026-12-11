@@ -29,7 +29,8 @@ use std::thread::{self, JoinHandle};
 
 use variables::{instance::{Config, Values}, Key};
 use native_catalog::Catalog;
-use instance::{Database, Instance};
+use instance::Instance;
+use rows::RowStore;
 
 const MAX_CONNECTIONS: usize = 128;
 
@@ -124,7 +125,7 @@ impl Connections {
     fn accept(
         &mut self,
         listener: &TcpListener,
-        instance: &Database,
+        instance: &RowStore,
         config: &Arc<Config>,
         authentication: &Arc<postgres::Authentication>,
     ) -> io::Result<()> {
@@ -168,7 +169,7 @@ impl Connections {
     fn spawn(
         &mut self,
         stream: TcpStream,
-        instance: Database,
+        instance: RowStore,
         config: Arc<Config>,
         authentication: Arc<postgres::Authentication>,
         id: u32,

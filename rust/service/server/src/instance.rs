@@ -12,14 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{ops::Deref, path::Path, sync::Arc};
+use std::path::Path;
 
-use storage_engine::{DirectoryDurability, Error, SegmentSize, StorageDirectory, StorageEngine, StorageOptions};
+use crate::rows::RowStore;
+use kv::KVStore;
+use storage_engine::{Error, StorageDirectory};
 
 /// Process-owned handles. Storage metadata shares the local KV instance.
 pub(crate) struct Instance {
-    pub(crate) main: Database,
-    pub(crate) kv: kv::Store,
+    pub(crate) main: RowStore,
+    pub(crate) kv: KVStore,
 }
 
 impl Instance {
@@ -36,36 +38,12 @@ impl Instance {
         let directory = StorageDirectory::open(path, create)?;
         let path = directory.metadata_path();
         let kv = if directory.can_create_metadata() {
-            kv::Store::open(path)
+            KVStore::open(path)
         } else {
-            kv::Store::open_existing(path)
+            KVStore::open_existing(path)
         }.map_err(storage_metadata::Error::from)?;
-        let main = Database::open(directory, kv.as_metadata())?;
+        let main = RowStore::open(directory, kv.as_metadata())?;
         Ok(Self { main, kv })
-    }
-}
-
-/// Shared handle for user tables and their indexes.
-#[derive(Clone)]
-pub(crate) struct Database(Arc<StorageEngine>);
-
-impl Database {
-    fn open(directory: StorageDirectory, metadata: storage_metadata::Store) -> Result<Self, Error> {
-        let options = StorageOptions {
-            wal_segment_size: SegmentSize::Standard,
-            table_layout: tablet_storage::TableLayout::default(),
-            directory_durability: DirectoryDurability::Required,
-        };
-        let engine = StorageEngine::open_directory(directory, options, metadata, &mut Default::default())?;
-        Ok(Self(Arc::new(engine)))
-    }
-}
-
-impl Deref for Database {
-    type Target = StorageEngine;
-
-    fn deref(&self) -> &StorageEngine {
-        &self.0
     }
 }
 
@@ -79,7 +57,7 @@ mod tests {
         let key = b"another-component/state";
         // A component can have local data before the main WAL is bootstrapped.
         {
-            let metadata = kv::Store::open(directory.path().join("tablet")).unwrap();
+            let metadata = KVStore::open(directory.path().join("tablet")).unwrap();
             let mut write = metadata.begin().unwrap();
             write.put(key, b"initial").unwrap();
             write.commit().unwrap();

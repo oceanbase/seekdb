@@ -14,13 +14,13 @@
 
 use std::{ops::Bound, sync::Arc};
 
-use crate::{runtime::Runtime, Error, Range, Record, Result};
+use crate::{Error, KVStore, Range, Record, Result};
 use tablet_storage::TabletRead;
 use transaction::ScanRange;
 
 /// Retain a single tablet read and resume each bounded page after its last key.
 pub struct Cursor<'a> {
-    runtime: &'a Runtime,
+    kv: &'a KVStore,
     read: TabletRead,
     range: Range,
     page: std::vec::IntoIter<(Vec<u8>, Option<Arc<[u8]>>)>,
@@ -28,7 +28,7 @@ pub struct Cursor<'a> {
 }
 
 impl<'a> Cursor<'a> {
-    pub(super) fn new(runtime: &'a Runtime, read: TabletRead, range: Range) -> Self {
+    pub(super) fn new(kv: &'a KVStore, read: TabletRead, range: Range) -> Self {
         let exhausted = match (&range.start, &range.end) {
             (Bound::Unbounded, _) | (_, Bound::Unbounded) => false,
             (Bound::Included(a), Bound::Included(b)) => a > b,
@@ -37,7 +37,7 @@ impl<'a> Cursor<'a> {
             }
         };
         Self {
-            runtime,
+            kv,
             read,
             range,
             page: Vec::new().into_iter(),
@@ -95,7 +95,7 @@ impl<'a> Cursor<'a> {
         if self.exhausted && self.page.len() == 0 {
             return Ok(None);
         }
-        self.runtime.check_health()?;
+        self.kv.check_health()?;
         if self.page.len() == 0 {
             self.fill(values)?;
         }

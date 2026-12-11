@@ -73,7 +73,7 @@ fn decode(schema: &Schema, actual_key: &[u8], bytes: &[u8]) -> Result<Root> {
 }
 
 pub fn publish(
-    store: &kv::Store,
+    store: &kv::KVStore,
     schema: &Schema,
     id: u64,
     kind: Kind,
@@ -112,7 +112,7 @@ pub fn publish(
     Ok(())
 }
 
-pub fn remove(store: &kv::Store, schema: &Schema, id: u64) -> Result<()> {
+pub fn remove(store: &kv::KVStore, schema: &Schema, id: u64) -> Result<()> {
     let key = key(schema, id)?;
     let mut write = store.begin()?;
     write.delete(&key)?;
@@ -120,7 +120,7 @@ pub fn remove(store: &kv::Store, schema: &Schema, id: u64) -> Result<()> {
     Ok(())
 }
 
-pub fn get(store: &kv::Store, schema: &Schema, id: u64) -> Result<Option<Root>> {
+pub fn get(store: &kv::KVStore, schema: &Schema, id: u64) -> Result<Option<Root>> {
     let key = key(schema, id)?;
     store
         .get(&key)?
@@ -130,7 +130,7 @@ pub fn get(store: &kv::Store, schema: &Schema, id: u64) -> Result<Option<Root>> 
 
 /// Keep one metadata snapshot pinned for the complete startup enumeration.
 pub fn visit(
-    store: &kv::Store,
+    store: &kv::KVStore,
     schema: &Schema,
     mut visitor: impl FnMut(Root) -> bool,
 ) -> Result<()> {

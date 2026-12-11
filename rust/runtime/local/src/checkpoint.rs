@@ -99,7 +99,7 @@ fn visit(
     Ok(())
 }
 
-pub fn read(store: &kv::Store, schema: &Schema, chunk: impl FnMut(&[u8])) -> Result<()> {
+pub fn read(store: &kv::KVStore, schema: &Schema, chunk: impl FnMut(&[u8])) -> Result<()> {
     let snapshot = store.snapshot()?;
     if let Some(selected) = head(&snapshot, schema)? {
         visit(&snapshot, schema, &selected, chunk)?;
@@ -126,7 +126,7 @@ fn put(
 /// The caller serializes checkpoint publishers for this metadata store.
 /// A reader sees either the complete old image or the complete new one.
 pub fn publish(
-    store: &kv::Store,
+    store: &kv::KVStore,
     schema: &Schema,
     lsn: u64,
     image: &[u8],

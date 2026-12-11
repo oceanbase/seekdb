@@ -15,8 +15,9 @@
 use std::cell::RefCell;
 use std::ops::{
     Bound::{Included, Unbounded},
-    RangeInclusive,
+    Deref, RangeInclusive,
 };
+use std::sync::Arc;
 
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
@@ -33,6 +34,7 @@ use physical_plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value, ValueRef};
 use sql_engine::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, LobKind, SqlType};
+use storage_engine::{DirectoryDurability, Error, SegmentSize, StorageDirectory, StorageEngine, StorageOptions};
 use tablet_storage::TabletScan;
 use transaction::{ScanRange, Snapshot, TabletId, Transaction};
 
@@ -40,7 +42,30 @@ use crate::session::QueryError;
 use native_catalog::Catalog;
 mod mutations;
 use mutations::{IndexKeys, PinnedRows, RowWrite};
-use crate::instance::Database;
+
+/// Shared handle for user tables and their indexes.
+#[derive(Clone)]
+pub(crate) struct RowStore(Arc<StorageEngine>);
+
+impl RowStore {
+    pub(crate) fn open(directory: StorageDirectory, metadata: storage_metadata::Store) -> Result<Self, Error> {
+        let options = StorageOptions {
+            wal_segment_size: SegmentSize::Standard,
+            table_layout: tablet_storage::TableLayout::default(),
+            directory_durability: DirectoryDurability::Required,
+        };
+        let engine = StorageEngine::open_directory(directory, options, metadata, &mut Default::default())?;
+        Ok(Self(Arc::new(engine)))
+    }
+}
+
+impl Deref for RowStore {
+    type Target = StorageEngine;
+
+    fn deref(&self) -> &StorageEngine {
+        &self.0
+    }
+}
 
 pub(crate) struct TableLayout {
     layout: RowLayout,
@@ -421,7 +446,7 @@ pub(crate) struct RelationDependency {
 }
 
 pub(crate) struct Access<'a> {
-    pub instance: &'a Database,
+    pub instance: &'a RowStore,
     pub snapshot: Snapshot,
     pub database: &'a [u8],
     pub dependencies: Option<&'a RefCell<Vec<RelationDependency>>>,
@@ -832,7 +857,7 @@ impl FulltextSource for NoIndex {
 }
 
 pub(crate) struct Writer<'a> {
-    pub instance: &'a Database,
+    pub instance: &'a RowStore,
     pub tx: &'a Transaction,
     pub statement: &'a transaction::Statement,
 }

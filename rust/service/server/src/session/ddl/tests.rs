@@ -13,11 +13,12 @@
 // limitations under the License.
 
 use super::{Catalog, Ddl, QueryError};
-use crate::instance::{Database, Instance};
+use crate::instance::Instance;
+use crate::rows::RowStore;
 use std::time::{Duration, Instant};
 use transaction::{Isolation, Mutation, TabletId};
 
-fn insert(instance: &Database, tablet: TabletId, key: &[u8], value: &[u8], commit: bool) {
+fn insert(instance: &RowStore, tablet: TabletId, key: &[u8], value: &[u8], commit: bool) {
     let engine = instance.transaction_engine();
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
     let statement = engine.begin_statement(&tx).unwrap();
@@ -105,7 +106,7 @@ fn startup_requires_tablet_roots_to_match_installed_wal() {
     ];
     for (name, lsn) in invalid_positions {
         let dest = path.join(name);
-        let metadata = kv::Store::open(&dest).unwrap().as_metadata();
+        let metadata = kv::KVStore::open(&dest).unwrap().as_metadata();
         let store = tablet_storage::TabletStore::open_with_store(&dest, metadata).unwrap();
         for root in instance.tablets().pin_all().unwrap() {
             let (through, replay_lsn) = if root.id() == tablet {
@@ -528,7 +529,7 @@ fn catalog_revision_fences_old_writers_after_replay() {
     use transaction::Error as TxError;
 
     let dir = tempfile::tempdir().unwrap();
-    let verify_stale = |instance: &Database, old_target| {
+    let verify_stale = |instance: &RowStore, old_target| {
         let engine = instance.transaction_engine();
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
         let statement = engine.begin_statement(&tx).unwrap();

@@ -95,7 +95,7 @@ fn insert(table: Table, row: Vec<Cell>, upsert: bool) -> Mutation {
             .collect(),
     }
 }
-fn all(store: &kv::Store, query: Query) -> Vec<Vec<Cell>> {
+fn all(store: &kv::KVStore, query: Query) -> Vec<Vec<Cell>> {
     let mut cursor = RowCursor::new(store, query).unwrap();
     let mut rows = vec![];
     while let Some(row) = cursor.next_row().unwrap() {
@@ -113,7 +113,7 @@ fn predicate(column: usize, compare: Compare, value: i64) -> Predicate {
 #[test]
 fn rows_persist_with_binary_fields_and_preserve_other_namespaces() {
     let directory = Directory::new();
-    let store = kv::Store::open(&directory.0).unwrap();
+    let store = kv::KVStore::open(&directory.0).unwrap();
     let mut tx = store.begin().unwrap();
     tx.put(b"other/key", b"value").unwrap();
     for table in [Table::Composite, Table::Indexed, Table::Mixed] {
@@ -126,7 +126,7 @@ fn rows_persist_with_binary_fields_and_preserve_other_namespaces() {
     }
     tx.commit().unwrap();
     drop(store);
-    let store = kv::Store::open(&directory.0).unwrap();
+    let store = kv::KVStore::open(&directory.0).unwrap();
     for table in [Table::Composite, Table::Indexed, Table::Mixed] {
         let rows = all(&store, Query::all(table.schema()));
         assert_eq!(rows.len(), 1);
@@ -139,7 +139,7 @@ fn rows_persist_with_binary_fields_and_preserve_other_namespaces() {
 #[test]
 fn cross_table_transaction_rolls_back_on_duplicate_and_preserves_primary_identity() {
     let directory = Directory::new();
-    let store = kv::Store::open(&directory.0).unwrap();
+    let store = kv::KVStore::open(&directory.0).unwrap();
     let mut tx = store.begin().unwrap();
     insert(Table::Composite, record(Table::Composite, 9), false)
         .execute(&mut tx)
@@ -167,7 +167,7 @@ fn cross_table_transaction_rolls_back_on_duplicate_and_preserves_primary_identit
 #[test]
 fn cleanup_uses_time_order_and_upserts_remove_old_index_keys() {
     let directory = Directory::new();
-    let store = kv::Store::open(&directory.0).unwrap();
+    let store = kv::KVStore::open(&directory.0).unwrap();
     let mut tx = store.begin().unwrap();
     for (id, time) in [(1, 300), (2, 100), (3, 200)] {
         let mut row = record(Table::Composite, id);
@@ -208,7 +208,7 @@ fn cleanup_uses_time_order_and_upserts_remove_old_index_keys() {
 #[test]
 fn long_cursor_keeps_its_view_while_other_tables_are_modified() {
     let directory = Directory::new();
-    let store = kv::Store::open(&directory.0).unwrap();
+    let store = kv::KVStore::open(&directory.0).unwrap();
     let mut tx = store.begin().unwrap();
     for id in 0..5 {
         insert(Table::Indexed, record(Table::Indexed, id), true)
@@ -239,7 +239,7 @@ fn long_cursor_keeps_its_view_while_other_tables_are_modified() {
 #[test]
 fn conditional_updates_count_affected_rows_and_clamp_to_another_column() {
     let directory = Directory::new();
-    let store = kv::Store::open(&directory.0).unwrap();
+    let store = kv::KVStore::open(&directory.0).unwrap();
     let mut tx = store.begin().unwrap();
     for (id, bound, status) in [(1, 50, 0), (2, 80, 1), (3, 120, 0)] {
         let mut row = record(Table::Indexed, id);
@@ -284,7 +284,7 @@ fn conditional_updates_count_affected_rows_and_clamp_to_another_column() {
 #[test]
 fn aggregates_and_paginated_queries_preserve_empty_and_null_semantics() {
     let directory = Directory::new();
-    let store = kv::Store::open(&directory.0).unwrap();
+    let store = kv::KVStore::open(&directory.0).unwrap();
     let mut query = Query::all(Table::Mixed.schema());
     query.columns = vec![0];
     query.aggregate = Aggregate::Max;
@@ -314,7 +314,7 @@ fn aggregates_and_paginated_queries_preserve_empty_and_null_semantics() {
 #[test]
 fn primary_ranges_and_in_lists_handle_signed_boundaries_without_duplicates() {
     let directory = Directory::new();
-    let store = kv::Store::open(&directory.0).unwrap();
+    let store = kv::KVStore::open(&directory.0).unwrap();
     let mut tx = store.begin().unwrap();
     for id in [i64::MIN, -3, 0, 2, 9, i64::MAX] {
         insert(Table::Mixed, record(Table::Mixed, id), false)
@@ -373,7 +373,7 @@ fn primary_ranges_and_in_lists_handle_signed_boundaries_without_duplicates() {
 #[test]
 fn transaction_reads_its_writes_and_can_compute_a_following_update() {
     let directory = Directory::new();
-    let store = kv::Store::open(&directory.0).unwrap();
+    let store = kv::KVStore::open(&directory.0).unwrap();
     let mut tx = store.begin().unwrap();
     insert(Table::Mixed, record(Table::Mixed, 22), false)
         .execute(&mut tx)
@@ -412,7 +412,7 @@ fn transaction_reads_its_writes_and_can_compute_a_following_update() {
 #[test]
 fn large_payload_batch_commits_with_default_settings() {
     let directory = Directory::new();
-    let store = kv::Store::open(&directory.0).unwrap();
+    let store = kv::KVStore::open(&directory.0).unwrap();
     let mut tx = store.begin().unwrap();
     for id in 1..=128 {
         insert(Table::Indexed, record(Table::Indexed, id), true)
@@ -431,7 +431,7 @@ fn large_payload_batch_commits_with_default_settings() {
 #[test]
 fn exhausted_cursors_release_their_snapshots() {
     let directory = Directory::new();
-    let store = kv::Store::open(&directory.0).unwrap();
+    let store = kv::KVStore::open(&directory.0).unwrap();
     let schema = Table::Mixed.schema();
     let mut query = Query::all(Arc::clone(&schema));
     query.columns = vec![0];
@@ -453,7 +453,7 @@ fn exhausted_cursors_release_their_snapshots() {
         assert_eq!(cursor.next_row().unwrap(), None);
     }
     drop(store);
-    let reopened = kv::Store::open(&directory.0).unwrap();
+    let reopened = kv::KVStore::open(&directory.0).unwrap();
     assert_eq!(all(&reopened, Query::all(schema)).len(), 2);
     assert_eq!(cursors[0].next_row().unwrap(), None);
 }
@@ -463,7 +463,7 @@ fn checkpoint_larger_than_16_mib_is_published_atomically() {
     use crate::checkpoint::{self, Publication};
 
     let directory = Directory::new();
-    let store = kv::Store::open(&directory.0).unwrap();
+    let store = kv::KVStore::open(&directory.0).unwrap();
     let schema = Schema {
         namespace_id: 11,
         kinds: vec![I, I, Kind::Blob],
@@ -502,7 +502,7 @@ fn checkpoint_larger_than_16_mib_is_published_atomically() {
     assert_eq!(read(), b"replacement");
     drop(store);
 
-    let reopened = kv::Store::open(&directory.0).unwrap();
+    let reopened = kv::KVStore::open(&directory.0).unwrap();
     let mut image = Vec::new();
     checkpoint::read(&reopened, &schema, |chunk| image.extend_from_slice(chunk)).unwrap();
     assert_eq!(image, b"replacement");
@@ -513,7 +513,7 @@ fn tablet_roots_recover_from_one_snapshot_during_replacement_and_removal() {
     use crate::tablet_root::{self, Kind as RootKind, Owner};
 
     let directory = Directory::new();
-    let store = kv::Store::open(&directory.0).unwrap();
+    let store = kv::KVStore::open(&directory.0).unwrap();
     let schema = Schema {
         namespace_id: 8,
         kinds: vec![I, I, Kind::Blob],
@@ -543,7 +543,7 @@ fn tablet_roots_recover_from_one_snapshot_during_replacement_and_removal() {
     ]);
     drop(store);
 
-    let reopened = kv::Store::open(&directory.0).unwrap();
+    let reopened = kv::KVStore::open(&directory.0).unwrap();
     tablet_root::publish(&reopened, &schema, 1, RootKind::Block, Some(Owner::Rust), b"block address").unwrap();
     assert!(matches!(
         tablet_root::publish(&reopened, &schema, 1, RootKind::Block, Some(Owner::Legacy), b"wrong owner"),

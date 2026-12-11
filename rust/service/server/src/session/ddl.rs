@@ -16,7 +16,7 @@ use std::num::NonZeroU64;
 
 use native_catalog::{Catalog, CatalogEdit, Index, RelationId, TableName};
 use sql_engine::{DdlStatement, TransactionCommand};
-use crate::instance::Database;
+use crate::rows::RowStore;
 use transaction::{Isolation, TabletId, Transaction};
 
 use crate::rows::{table_name, Access, Table};
@@ -174,11 +174,11 @@ impl Session {
 }
 
 pub(super) struct Ddl<'a> {
-    storage: &'a Database,
+    storage: &'a RowStore,
 }
 
 impl<'a> Ddl<'a> {
-    pub(super) fn new(storage: &'a Database) -> Self {
+    pub(super) fn new(storage: &'a RowStore) -> Self {
         Self { storage }
     }
 
