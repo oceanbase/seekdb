@@ -17,9 +17,9 @@ use std::ops::Range;
 use std::sync::{Arc, MutexGuard};
 use std::time::Instant;
 
-use transaction::{EffectKind, Engine, StorageEffect, TabletId};
+use transaction::{Engine, StorageEffect, TabletId};
 
-use crate::{Error, TabletStore, metadata::Key};
+use crate::{Error, TabletStore, effects::RESERVE_SEQUENCE, metadata::Key};
 
 
 pub(crate) fn next_sequence(snapshot: &kv::Snapshot, tablet: TabletId) -> Result<u64, Error> {
@@ -82,8 +82,7 @@ impl TabletStore {
         payload[..8].copy_from_slice(&tablet.0.to_be_bytes());
         payload[8..].copy_from_slice(&end.to_be_bytes());
         self.commit_storage_effect(engine, deadline,
-            StorageEffect { kind: EffectKind::ReserveTabletSequence, payload: &payload },
-            |_| self.apply_sequence_reservation(&payload))
+            StorageEffect { kind: RESERVE_SEQUENCE, payload: &payload })
     }
 
     pub fn apply_sequence_reservation(&self, payload: &[u8]) -> Result<(), Error> {

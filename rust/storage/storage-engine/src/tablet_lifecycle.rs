@@ -94,7 +94,10 @@ impl StorageEngine {
             .map_err(Error::Transaction)?
         {
             commit
-                .install(|commit| install_effects(&self.tablets, commit.effects()))
+                .install(|commit| install_effects(
+                    &self.tablets, commit.effects(), commit.version(), commit.lsn(),
+                    |tablet, lower, through| commit.stream_source_rows(tablet, lower, through),
+                ))
                 .map_err(|error| {
                     let cause = match error {
                         EffectCommitError::Install(error) => error,
@@ -110,6 +113,9 @@ impl StorageEngine {
 pub(crate) fn install_effects<T: AsRef<[u8]>>(
     tablets: &TabletStore,
     effects: &[StorageEffect<T>],
+    version: u64,
+    lsn: u64,
+    mut source_rows: impl FnMut(TabletId, u64, u64) -> transaction::Result<transaction::CommittedRows>,
 ) -> Result<(), Error> {
     for effect in effects {
         match effect.kind {
@@ -130,8 +136,11 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
                     return Err(Error::InvalidTabletEffect);
                 }
             }
-            EffectKind::WriteSchema => {}
-            _ => return Err(Error::InvalidTabletEffect),
+            EffectKind::External(_) => tablets
+                .install_tablet_effect(effect, version, lsn, &mut source_rows)
+                .map_err(Error::Tablet)?,
+            EffectKind::WriteSchema | EffectKind::DdlSignal | EffectKind::SnapshotRetention
+                | EffectKind::WriteReservation | EffectKind::ObjectLocks => {}
         }
     }
     Ok(())
@@ -222,7 +231,7 @@ mod tests {
             payload,
         }];
         assert!(matches!(
-            install_effects(&instance.tablets, &effects),
+            install_effects(&instance.tablets, &effects, 1, 0, |_, _, _| unreachable!()),
             Err(Error::Tablet(tablet_storage::Error::StaleRoot))
         ));
 
@@ -232,6 +241,51 @@ mod tests {
             instance.tablets.pin(first),
             Err(tablet_storage::Error::UnregisteredTablet(id)) if id == first
         ));
+    }
+
+    #[test]
+    fn restart_installs_only_the_durable_backfill_attempt() {
+        use tablet_storage::BackfillAttempt;
+        use transaction::{SnapshotId, SnapshotPoint};
+
+        let dir = tempfile::tempdir().unwrap();
+        let attempt = {
+            let storage = StorageEngine::open(dir.path()).unwrap();
+            let engine = storage.transaction_engine();
+            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            let tablet = storage.stage_create_tablet(&tx).unwrap();
+            storage.tablets.register_pending_backfill(tablet).unwrap();
+            storage.commit(&tx).unwrap();
+            let source = SnapshotId(NonZeroU64::MIN);
+            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            engine.stage_hold_snapshot(&tx, source, SnapshotPoint::Commit).unwrap();
+            storage.commit(&tx).unwrap();
+            let base = engine.open_held_snapshot(source).unwrap().unwrap().version();
+            let attempt = BackfillAttempt {
+                tablet, source, base_version: NonZeroU64::new(base).unwrap(), attempt: NonZeroU64::MIN,
+            };
+            for rollback in [true, false] {
+                let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+                // An aborted newer attempt would mask the committed older one if replay installed it.
+                let mut staged = attempt;
+                if rollback { staged.attempt = NonZeroU64::new(2).unwrap(); }
+                let effect = staged.begin_effect();
+                engine.stage_storage_effect(&tx, StorageEffect { kind: effect.kind, payload: &effect.payload }).unwrap();
+                if rollback {
+                    engine.abort(&tx).unwrap();
+                } else {
+                    let CommitProgress::Install(receipt) = storage.engine.commit_with_storage(&tx).unwrap()
+                        else { panic!("backfill requires physical installation") };
+                    drop(receipt);
+                }
+            }
+            assert!(storage.tablets.pin(tablet).unwrap().restore_point().attempt.is_none());
+            attempt
+        };
+        for _ in 0..2 {
+            let storage = StorageEngine::open_existing(dir.path()).unwrap();
+            assert_eq!(storage.tablets.pin(attempt.tablet).unwrap().restore_point().attempt, Some(attempt));
+        }
     }
 
     #[test]

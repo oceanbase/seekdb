@@ -284,6 +284,31 @@ mod tests {
     use transaction::{Isolation, Mutation};
 
     #[test]
+    fn standby_replays_sequence_reservations_before_promotion() {
+        use std::{num::NonZeroU64, time::{Duration, Instant}};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("primary");
+        let destination = dir.path().join("standby");
+        let primary = StorageEngine::open(&source).unwrap();
+        let tablet = primary.allocate_test_tablet();
+        let baseline = primary.capture_baseline().unwrap();
+        baseline.seed(&destination).unwrap();
+        let count = NonZeroU64::new(3).unwrap();
+        let deadline = || Instant::now() + Duration::from_secs(10);
+        assert_eq!(primary.tablets.reserve_sequence(&primary.engine, tablet, count, deadline()).unwrap(), 1..4);
+        let mut standby = Standby::open(&destination).unwrap();
+        baseline.catch_up(&mut standby).unwrap();
+        standby.verify().unwrap();
+        standby.verify().unwrap();
+        drop(baseline);
+        drop(primary);
+        standby.switchover(&source).unwrap();
+        let promoted = StorageEngine::open_existing(&destination).unwrap();
+        assert_eq!(promoted.tablets.reserve_sequence(&promoted.engine, tablet, count, deadline()).unwrap(), 4..7);
+    }
+
+    #[test]
     fn seed_preserves_flushed_pending_rows_until_the_decision_arrives() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("primary");

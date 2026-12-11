@@ -15,6 +15,7 @@
 //! Durable committed tablet versions and their publication boundary.
 
 mod backfill_log;
+mod effects;
 mod committed_scan;
 mod flush;
 pub use flush::FlushOutcome;
@@ -53,8 +54,8 @@ use std::{
 
 use metadata::Key;
 use transaction::{
-    CommitProgress, EffectCommit, EffectCommitError, Engine, FrozenTabletData, Isolation, PointChange, ScanRange,
-    StorageEffect, TabletFreezeBoundary, TabletId, TabletPublication, VisibleVersion,
+    FrozenTabletData, PointChange, ScanRange,
+    TabletFreezeBoundary, TabletId, TabletPublication, VisibleVersion,
 };
 
 #[derive(Debug)]
@@ -706,34 +707,6 @@ pub struct VisibleRow {
 }
 
 impl TabletStore {
-    fn commit_storage_effect(
-        &self,
-        engine: &Arc<Engine>,
-        deadline: std::time::Instant,
-        effect: StorageEffect<&[u8]>,
-        install: impl FnOnce(&EffectCommit) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let tx = engine.begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, false)
-            .map_err(Error::Transaction)?;
-        if let Err(error) = engine.stage_storage_effect(&tx, effect) {
-            let _ = engine.abort(&tx);
-            return Err(Error::Transaction(error));
-        }
-        let CommitProgress::Install(commit) = engine.commit_with_storage(&tx).map_err(Error::Transaction)? else {
-            return Err(Error::Corrupt);
-        };
-        commit
-            .install(install)
-            .map(|_| ())
-            .map_err(|error| {
-                let cause = match error {
-                    EffectCommitError::Install(error) => error,
-                    EffectCommitError::Transaction(error) => Error::Transaction(error),
-                };
-                Error::CommitUnknown(Box::new(cause))
-            })
-    }
-
     pub fn open(directory: impl AsRef<Path>) -> Result<Self, Error> {
         let directory = directory.as_ref();
         Self::open_with_store(directory, kv::Store::open(directory)?)

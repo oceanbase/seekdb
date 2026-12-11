@@ -14,7 +14,7 @@
 
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
-use transaction::{BaseRow, InsertBase, Isolation, Mutation, Recovery};
+use transaction::{BaseRow, Engine, InsertBase, Isolation, Mutation, Recovery};
 use wal::{BaseInfo, Next, Stream};
 
 #[test]
@@ -1000,7 +1000,7 @@ fn check_history_compaction(directory: &Path) {
 fn check_backfill_wal(directory: &Path) {
     use std::time::{Duration, Instant};
     use std::num::NonZeroU64;
-    use transaction::{CommitProgress, EffectKind, SnapshotId, StorageEffect};
+    use transaction::{CommitProgress, SnapshotId, StorageEffect};
 
     let log = directory.join("wal");
     std::fs::create_dir_all(&log).unwrap();
@@ -1033,19 +1033,13 @@ fn check_backfill_wal(directory: &Path) {
             panic!("backfill records require installation");
         };
         let effect = &receipt.effects()[0];
-        match effect.kind {
-            EffectKind::StageTabletBackfill => {
-                primary.apply_backfill_record(&effect.payload, receipt.version()).unwrap();
-            }
-            EffectKind::FinishTabletBackfill => {
-                primary.apply_backfill_finish(&effect.payload, receipt.version(), receipt.lsn(),
-                    |tablet, lower, through| receipt.stream_source_rows(tablet, lower, through),
-                ).unwrap();
-                primary.apply_backfill_finish(&effect.payload, receipt.version(), receipt.lsn(),
-                    |_, _, _| panic!("a published root must not reread its history"),
-                ).unwrap();
-            }
-            kind => panic!("unexpected effect {kind:?}"),
+        primary.install_tablet_effect(effect, receipt.version(), receipt.lsn(),
+            |tablet, lower, through| receipt.stream_source_rows(tablet, lower, through),
+        ).unwrap();
+        if effect.kind == crate::effects::FINISH_BACKFILL {
+            primary.install_tablet_effect(effect, receipt.version(), receipt.lsn(),
+                |_, _, _| panic!("a published root must not reread its history"),
+            ).unwrap();
         }
         receipt.publish().unwrap()
     };
@@ -1118,19 +1112,9 @@ fn check_backfill_wal(directory: &Path) {
                 let receipt = recovery.pending_effect_commit().unwrap();
                 for effect in &receipt.effects {
                     for store in [&standby, &clipped] {
-                        match effect.kind {
-                            EffectKind::StageTabletBackfill => {
-                                store.apply_backfill_record(&effect.payload, receipt.version).unwrap();
-                            }
-                            EffectKind::FinishTabletBackfill => {
-                                store.apply_backfill_finish(&effect.payload, receipt.version, receipt.lsn,
-                                    |tablet, lower, through| {
-                                        recovery.stream_effect_source_rows(receipt.lsn, tablet, lower, through)
-                                    },
-                                ).unwrap();
-                            }
-                            kind => panic!("unexpected replay effect {kind:?}"),
-                        }
+                        store.install_tablet_effect(effect, receipt.version, receipt.lsn,
+                            |tablet, lower, through| receipt.stream_source_rows(tablet, lower, through),
+                        ).unwrap();
                     }
                     applied += 1;
                 }
