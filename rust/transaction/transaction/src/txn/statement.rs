@@ -462,7 +462,7 @@ impl Engine {
         } else {
             self.flush_buffered_redo(tx.id)?;
             let part = part.checked_add(1).ok_or(Error::Exhausted)?;
-            let apply = self.append(log::encode(tx.id, part, Event::Undo { after, through })?)?;
+            let apply = self.append(self.encode_log(tx.id, part, Event::Undo { after, through })?)?;
             (Some(part), Some(apply))
         };
         let mut state = self.reader.state.write().unwrap();

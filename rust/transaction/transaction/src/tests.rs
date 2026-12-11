@@ -523,14 +523,14 @@ fn column_update_logs_the_wide_field_once_and_replays_without_a_resident_base() 
     let before = columns(&[(16, b"old"), (17, &pad)]);
     let after = columns(&[(16, b"new"), (17, &pad)]);
     let delta = columns(&[(16, b"new")]);
-    let encode = |mutation| log::encode(TxId(1), 1, log::Event::Redo {
+    let encode = |mutation| log::encode(wal::MAX_LOG_BODY_SIZE, TxId(1), 1, log::Event::Redo {
         tablet: TEST_TABLET, first: 1, rows: &[mutation],
     });
     let mutation = Mutation::update_columns(KEY, &delta, &before);
     let sparse = encode(mutation).unwrap();
     let full = encode(Mutation::update(KEY, &after, &before)).unwrap();
     assert_eq!(full.len() - sparse.len(), after.len() - delta.len());
-    let (_, _, log::Decoded::Redo { rows, .. }) = log::decode(&sparse).unwrap() else {
+    let (_, _, log::Decoded::Redo { rows, .. }) = log::decode(wal::MAX_LOG_BODY_SIZE, &sparse).unwrap() else {
         panic!("expected column update redo");
     };
     assert_eq!(rows[0].data, RowData::Value(delta.as_slice()));
@@ -539,7 +539,7 @@ fn column_update_logs_the_wide_field_once_and_replays_without_a_resident_base() 
     // The field count is at bytes 4..8 of the complete before-image at the tail.
     let start = corrupt.len() - before.len() + 4;
     corrupt[start..start + 4].copy_from_slice(&0i32.to_be_bytes());
-    assert!(matches!(log::decode(&corrupt), Err(Error::InvalidLog)));
+    assert!(matches!(log::decode(wal::MAX_LOG_BODY_SIZE, &corrupt), Err(Error::InvalidLog)));
 
     let fixture = Fixture::new();
     {
@@ -747,7 +747,7 @@ fn installed_tablet_becomes_reclaimable_after_an_old_snapshot_drops() {
     assert_eq!(read(&engine, &old), None);
     drop(old);
     assert_eq!(engine.tablets_for_eviction(), [TEST_TABLET]);
-    let record = crate::log::encode(TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
+    let record = crate::log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
     let later = wal.submit_for_apply(&record, 0).unwrap().wait().unwrap();
     let different_root = crate::TabletPublication { replay_lsn: coverage.replay_lsn + 1, ..coverage };
     assert_eq!(engine.evict_installed_tablet_rows(different_root, budget), Err(Error::Wal(wal::Error::ApplyPending)));
@@ -767,7 +767,7 @@ fn committed_tablet_export_waits_if_the_applied_segment_precedes_its_root() {
     engine.commit(&writer).unwrap();
     let root = engine.freeze_tablet(TEST_TABLET, 0).unwrap().applied_position();
 
-    let record = crate::log::encode(TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
+    let record = crate::log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
     let pending = wal.submit_for_apply(&record, 0).unwrap().wait().unwrap();
     assert!(wal.applied_segment_boundary().unwrap().prev_scn < root.prev_scn);
     assert!(matches!(
@@ -877,7 +877,7 @@ fn native_delta_can_project_after_its_base_is_published_and_evicted() {
         tablet: TEST_TABLET, from_exclusive: 0, through: position.prev_scn, replay_lsn: position.curr_lsn,
     };
     let budget = NonZeroUsize::new(128).unwrap();
-    let record = crate::log::encode(TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
+    let record = crate::log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
     let later = wal.submit_for_apply(&record, 0).unwrap().wait().unwrap();
     assert!(matches!(wal.applied_tail(), Err(wal::Error::ApplyPending)));
     assert_eq!(engine.tablets_for_freeze(0).unwrap(), [TEST_TABLET]);
@@ -935,30 +935,70 @@ fn fragmented_redo_is_one_visible_row_after_restart_and_in_change_stream() {
 }
 
 #[test]
+fn small_wal_recovers_and_streams_fragmented_multirow_redo_across_savepoint() {
+    use crate::{ChangeCheckpoint, ChangePoll, ChangeStream, RowData};
+
+    let fixture = Fixture::new();
+    let wal = Stream::create_with_segment_size(&fixture.0, BaseInfo::ORIGIN, 0, wal::SegmentSize::Small).unwrap();
+    let value = vec![0x5a; wal.max_log_body_size() / 2 + 1];
+    {
+        let engine = replay_wal(wal, None, &[]).unwrap();
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        fixture_write(&engine, &tx, TEST_TABLET, &[put(b"a", &value), put(b"b", &value)]).unwrap();
+        let keep = engine.savepoint(&tx).unwrap();
+        fixture_write(&engine, &tx, TEST_TABLET, &[put(b"x", &value), put(b"y", &value)]).unwrap();
+        engine.rollback_to(&tx, &keep).unwrap();
+        fixture_write(&engine, &tx, TEST_TABLET, &[put(b"z", b"done")]).unwrap();
+        engine.commit(&tx).unwrap();
+    }
+    let engine = fixture.reopen();
+    let snapshot = engine.snapshot(None).unwrap();
+    let rows = engine.reader().read_batch(&snapshot, TEST_TABLET, &[b"a", b"b", b"x", b"y", b"z"]).unwrap();
+    assert_eq!(rows, [Some(value.clone()), Some(value.clone()), None, None, Some(b"done".to_vec())]);
+
+    let wal = Stream::open(&fixture.0).unwrap();
+    let mut changes = ChangeStream::open(wal, ChangeCheckpoint::default()).unwrap();
+    let ChangePoll::Ready(commit) = changes.poll(u64::MAX, NonZeroUsize::new(32).unwrap()).unwrap() else {
+        panic!("missing multi-row commit");
+    };
+    let lease = changes.dispatch_commit(commit).unwrap();
+    let rows: Vec<_> = lease.net_changes().unwrap().map(|(_, row)| (row.key, row.data)).collect();
+    assert_eq!(rows, [
+        (b"a".to_vec(), RowData::Value(value.clone())),
+        (b"b".to_vec(), RowData::Value(value)),
+        (b"z".to_vec(), RowData::Value(b"done".to_vec())),
+    ]);
+}
+
+#[test]
 fn recovery_discards_a_durable_prefix_of_fragmented_redo() {
     use crate::{ChangeCheckpoint, ChangePoll, ChangeStream};
 
-    let fixture = Fixture::new();
-    let id = TxId(1);
-    let value = vec![0x5a; wal::MAX_LOG_BODY_SIZE];
-    let rows = [Mutation::insert(KEY, &value)];
-    let redo = log::encode(id, 1, log::Event::Redo { tablet: TEST_TABLET, first: 1, rows: &rows }).unwrap();
-    {
-        let wal = fixture.create_wal();
-        wal.append(&log::encode(TxId(0), 0, log::Event::ReserveIds(1024)).unwrap(), 0).unwrap();
-        let chunk = log::RedoChunk {
-            tablet: TEST_TABLET, first: 1, total: redo.len(), offset: 0,
-            bytes: &redo[..log::REDO_CHUNK_SIZE],
-        };
-        wal.append(&log::encode(id, 1, log::Event::RedoChunk(chunk)).unwrap(), 0).unwrap();
-    }
+    for segment_size in [wal::SegmentSize::Small, wal::SegmentSize::Standard] {
+        let fixture = Fixture::new();
+        let wal = Stream::create_with_segment_size(&fixture.0, BaseInfo::ORIGIN, 0, segment_size).unwrap();
+        let max_body = wal.max_log_body_size();
+        let id = TxId(1);
+        let value = vec![0x5a; max_body];
+        let rows = [Mutation::insert(KEY, &value)];
+        let redo = log::encode(max_body, id, 1, log::Event::Redo { tablet: TEST_TABLET, first: 1, rows: &rows }).unwrap();
+        {
+            wal.append(&log::encode(max_body, TxId(0), 0, log::Event::ReserveIds(1024)).unwrap(), 0).unwrap();
+            let chunk = log::RedoChunk {
+                tablet: TEST_TABLET, first: 1, total: redo.len(), offset: 0,
+                bytes: &redo[..log::redo_chunk_size(max_body)],
+            };
+            wal.append(&log::encode(max_body, id, 1, log::Event::RedoChunk(chunk)).unwrap(), 0).unwrap();
+        }
 
-    let engine = fixture.reopen();
-    assert_eq!(engine.outcome(id), Ok(Some(Outcome::Aborted)));
-    assert_eq!(read(&engine, &engine.snapshot(None).unwrap()), None);
-    let wal = Stream::open(&fixture.0).unwrap();
-    let mut changes = ChangeStream::open(wal, ChangeCheckpoint::default()).unwrap();
-    assert_eq!(changes.poll(u64::MAX, NonZeroUsize::new(32).unwrap()).unwrap(), ChangePoll::CaughtUp);
+        drop(wal);
+        let engine = fixture.reopen();
+        assert_eq!(engine.outcome(id), Ok(Some(Outcome::Aborted)));
+        assert_eq!(read(&engine, &engine.snapshot(None).unwrap()), None);
+        let wal = Stream::open(&fixture.0).unwrap();
+        let mut changes = ChangeStream::open(wal, ChangeCheckpoint::default()).unwrap();
+        assert_eq!(changes.poll(u64::MAX, NonZeroUsize::new(32).unwrap()).unwrap(), ChangePoll::CaughtUp);
+    }
 }
 
 #[test]
@@ -2399,11 +2439,11 @@ fn recovery_rejects_invalid_transaction_part() {
     let fixture = Fixture::new();
     let wal = fixture.create_wal();
     wal.append(
-        &log::encode(TxId(0), 0, log::Event::ReserveIds(1024)).unwrap(),
+        &log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, log::Event::ReserveIds(1024)).unwrap(),
         0,
     )
     .unwrap();
-    let payload = log::encode(TxId(1), 2, log::Event::Decision(Decision::Commit)).unwrap();
+    let payload = log::encode(wal::MAX_LOG_BODY_SIZE, TxId(1), 2, log::Event::Decision(Decision::Commit)).unwrap();
     wal.append(&payload, 0).unwrap();
     assert!(matches!(replay_wal(wal, None, &[]), Err(Error::InvalidLog)));
 }
@@ -2412,7 +2452,7 @@ fn recovery_rejects_invalid_transaction_part() {
 fn recovery_rejects_an_unrecognized_record_header() {
     let fixture = Fixture::new();
     let wal = fixture.create_wal();
-    let mut payload = log::encode(TxId(0), 0, log::Event::ReserveIds(1024)).unwrap();
+    let mut payload = log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, log::Event::ReserveIds(1024)).unwrap();
     payload[0] ^= 0xff;
     wal.append(&payload, 0).unwrap();
     assert!(matches!(replay_wal(wal, None, &[]), Err(Error::InvalidLog)));
@@ -2522,7 +2562,7 @@ fn rejects_invalid_tombstone_sizes_before_staging_and_on_restore() {
     let ordered = b"folded";
     let storage = b"Lossless";
     let rows = [Mutation::delete_row(ordered, Some(storage), storage)];
-    let mut redo = log::encode(
+    let mut redo = log::encode(wal::MAX_LOG_BODY_SIZE,
         writer.id(),
         1,
         log::Event::Redo {
@@ -2539,7 +2579,7 @@ fn rejects_invalid_tombstone_sizes_before_staging_and_on_restore() {
     );
     for invalid in [1u32 << 31, (1u32 << 31) | (storage.len() as u32 + 1)] {
         redo[len_at..len_at + size_of::<u32>()].copy_from_slice(&invalid.to_le_bytes());
-        assert!(matches!(log::decode(&redo), Err(Error::InvalidLog)));
+        assert!(matches!(log::decode(wal::MAX_LOG_BODY_SIZE, &redo), Err(Error::InvalidLog)));
     }
 
     fixture_write(&engine, &writer, TEST_TABLET, &rows).unwrap();
@@ -3444,7 +3484,7 @@ fn recovery_rejects_a_checkpoint_inside_a_wal_record() {
 #[test]
 fn sealed_recovery_rejects_unreplayed_records() {
     for payload in [
-        crate::log::encode(TxId(0), 0, crate::log::Event::ReserveIds(1024)).unwrap(),
+        crate::log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, crate::log::Event::ReserveIds(1024)).unwrap(),
         b"non-transaction record".to_vec(),
     ] {
         let fixture = Fixture::new();
@@ -3953,7 +3993,7 @@ fn encoded_redo_prefix_is_maximal_for_wide_rows() {
     let prefix = log::redo_prefix(&rows);
     assert!(prefix > 0 && prefix < rows.len());
     let encode = |rows| {
-        log::encode(
+        log::encode(wal::MAX_LOG_BODY_SIZE,
             TxId(1),
             1,
             log::Event::Redo {
@@ -3970,7 +4010,7 @@ fn encoded_redo_prefix_is_maximal_for_wide_rows() {
         let count = log::redo_prefix(remaining);
         assert!(count > 0);
         let encoded = encode(&remaining[..count]).unwrap();
-        let (_, _, log::Decoded::Redo { rows, .. }) = log::decode(&encoded).unwrap() else {
+        let (_, _, log::Decoded::Redo { rows, .. }) = log::decode(wal::MAX_LOG_BODY_SIZE, &encoded).unwrap() else {
             panic!("expected redo");
         };
         for (decoded, original) in rows.iter().zip(remaining) {
@@ -4730,10 +4770,10 @@ fn change_stream_pins_redo_until_commit_is_applied_and_acknowledged() {
     let wal = fixture.create_wal();
     let budget = std::num::NonZeroUsize::new(128).unwrap();
     let mut stream = ChangeStream::open(wal.clone(), ChangeCheckpoint::default()).unwrap();
-    let reserve = log::encode(TxId(0), 0, Event::ReserveIds(10)).unwrap();
+    let reserve = log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, Event::ReserveIds(10)).unwrap();
     wal.append(&reserve, 0).unwrap();
     let id = TxId(1);
-    let redo = log::encode(
+    let redo = log::encode(wal::MAX_LOG_BODY_SIZE,
         id,
         1,
         Event::Redo {
@@ -4754,7 +4794,7 @@ fn change_stream_pins_redo_until_commit_is_applied_and_acknowledged() {
         Ok(ChangePoll::Yielded)
     );
     assert_eq!(stream.poll(u64::MAX, budget), Ok(ChangePoll::CaughtUp));
-    let commit = log::encode(id, 2, Event::Decision(Decision::Commit)).unwrap();
+    let commit = log::encode(wal::MAX_LOG_BODY_SIZE, id, 2, Event::Decision(Decision::Commit)).unwrap();
     let receipt = wal.submit_for_apply(&commit, 0).unwrap().wait().unwrap();
     assert_eq!(stream.poll(u64::MAX, budget), Ok(ChangePoll::CaughtUp));
     receipt.mark_applied().unwrap();
@@ -4848,26 +4888,26 @@ fn reads_only_committed_catalog_boundaries_from_validated_records() {
     use std::num::NonZeroU64;
 
     let id = TxId(7);
-    let redo = log::encode(
+    let redo = log::encode(wal::MAX_LOG_BODY_SIZE,
         id,
         1,
         log::Event::Redo { tablet: TEST_TABLET, first: 1, rows: &[put(KEY, b"value")] },
     )
     .unwrap();
-    assert_eq!(log::committed_schema_version(&redo), Ok(None));
-    let plain_commit = log::encode(id, 2, log::Event::Decision(Decision::Commit)).unwrap();
-    assert_eq!(log::committed_schema_version(&plain_commit), Ok(None));
+    assert_eq!(log::committed_schema_version(wal::MAX_LOG_BODY_SIZE, &redo), Ok(None));
+    let plain_commit = log::encode(wal::MAX_LOG_BODY_SIZE, id, 2, log::Event::Decision(Decision::Commit)).unwrap();
+    assert_eq!(log::committed_schema_version(wal::MAX_LOG_BODY_SIZE, &plain_commit), Ok(None));
 
     let mut effects = log::EffectBatch::default();
     for version in [321, 123] {
         effects
-            .push(StorageEffect { kind: crate::EffectKind::DdlSignal, payload: &u64::to_be_bytes(version) })
+            .push(wal::MAX_LOG_BODY_SIZE, StorageEffect { kind: crate::EffectKind::DdlSignal, payload: &u64::to_be_bytes(version) })
             .unwrap();
     }
-    let mut commit = log::encode(id, 2, log::Event::CommitEffects(&effects)).unwrap();
-    assert_eq!(log::committed_schema_version(&commit), Ok(Some((id, NonZeroU64::new(321).unwrap()))));
+    let mut commit = log::encode(wal::MAX_LOG_BODY_SIZE, id, 2, log::Event::CommitEffects(&effects)).unwrap();
+    assert_eq!(log::committed_schema_version(wal::MAX_LOG_BODY_SIZE, &commit), Ok(Some((id, NonZeroU64::new(321).unwrap()))));
     commit.pop();
-    assert_eq!(log::committed_schema_version(&commit), Err(Error::InvalidLog));
+    assert_eq!(log::committed_schema_version(wal::MAX_LOG_BODY_SIZE, &commit), Err(Error::InvalidLog));
 }
 
 #[test]
@@ -4879,7 +4919,7 @@ fn catalog_subscription_ignores_non_transaction_records_and_reopens_past_recycle
     let wal = fixture.create_wal();
     let budget = NonZeroUsize::new(128).unwrap();
     let id = TxId(3);
-    let redo = log::encode(
+    let redo = log::encode(wal::MAX_LOG_BODY_SIZE,
         id,
         1,
         log::Event::Redo { tablet: TEST_TABLET, first: 1, rows: &[put(KEY, b"old redo")] },
@@ -4894,8 +4934,8 @@ fn catalog_subscription_ignores_non_transaction_records_and_reopens_past_recycle
     let first = wal.append(&legacy, 0).unwrap();
     let mut effects = log::EffectBatch::default();
     let version = NonZeroU64::new(321).unwrap();
-    effects.push(StorageEffect { kind: crate::EffectKind::DdlSignal, payload: &version.get().to_be_bytes() }).unwrap();
-    let catalog = log::encode(id, 2, log::Event::CommitEffects(&effects)).unwrap();
+    effects.push(wal::MAX_LOG_BODY_SIZE, StorageEffect { kind: crate::EffectKind::DdlSignal, payload: &version.get().to_be_bytes() }).unwrap();
+    let catalog = log::encode(wal::MAX_LOG_BODY_SIZE, id, 2, log::Event::CommitEffects(&effects)).unwrap();
     let local = wal.submit_for_apply(&catalog, 0).unwrap().wait().unwrap();
     let last = wal.append(&legacy, 0).unwrap();
 

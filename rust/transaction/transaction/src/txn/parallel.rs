@@ -541,9 +541,9 @@ impl Engine {
             }
             entry.part
         };
-        for ranges in point.redo.chunks(log::MAX_BRANCH_UNDO_RANGES) {
+        for ranges in point.redo.chunks(log::max_branch_undo_ranges(self.wal.max_log_body_size())) {
             part = part.checked_add(1).ok_or(Error::Exhausted)?;
-            let apply = self.append(log::encode(tx.id, part, Event::BranchUndo(ranges))?)?;
+            let apply = self.append(self.encode_log(tx.id, part, Event::BranchUndo(ranges))?)?;
             let mut state = self.reader.state.write().unwrap();
             state.transactions.records.mark(tx.id);
             let entry = state.transactions.get_mut(&tx.id).unwrap();

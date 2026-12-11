@@ -236,7 +236,7 @@ impl Recovery {
         {
             return Err(Error::InvalidLog);
         }
-        let (id, part, event) = log::decode(payload)?;
+        let (id, part, event) = log::decode(self.wal.max_log_body_size(), payload)?;
         let mut state = self.reader.state.write().unwrap();
         if let Decoded::RedoChunk(chunk) = event {
             if id.0 > state.reserved_until {

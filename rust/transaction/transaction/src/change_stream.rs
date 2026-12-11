@@ -422,13 +422,13 @@ impl ChangeStream {
             let is_transaction = log::is_transaction_record(payload);
             let mut published_catalog = None;
             let delivery = if is_transaction && self.catalog_only {
-                log::committed_schema_version(payload)?.map(|(transaction, version)| {
+                log::committed_schema_version(self.wal.max_log_body_size(), payload)?.map(|(transaction, version)| {
                     let commit = ChangeCommit { transaction, version: self.cursor.scn(), lsn };
                     published_catalog = Some(version);
                     Delivery::Schema(commit, version)
                 })
             } else if is_transaction {
-                let (id, part, event) = log::decode(payload)?;
+                let (id, part, event) = log::decode(self.wal.max_log_body_size(), payload)?;
                 if lsn >= self.resume.delivered_through_lsn {
                     if let Decoded::CommitEffects(effects) = &event {
                         published_catalog = log::max_schema_version(effects);
@@ -661,7 +661,7 @@ fn record(
             if chunk.is_last() {
                 let complete = tx.partial_redo.take().unwrap();
                 tx.redo.push(RedoEntry::Fragments(complete.positions));
-                tx.sequence = chunk.first;
+                tx.sequence = complete.assembly.through;
                 tx.tablets.insert(chunk.tablet);
             }
         }
@@ -721,7 +721,7 @@ fn read_redo(
     if cursor.scn() > commit.version {
         return Err(Error::InvalidLog);
     }
-    let (id, part, event) = log::decode(cursor.payload())?;
+    let (id, part, event) = log::decode(cursor.max_log_body_size(), cursor.payload())?;
     if id != commit.transaction {
         return Err(Error::InvalidLog);
     }

@@ -2694,7 +2694,7 @@ impl Engine {
             self.reader.state.read().unwrap().running()?;
         }
         if self.wal.progress().map_err(Error::Wal)?.end_scn < minimum {
-            let record = log::encode(TxId(0), 0, Event::FreezeBoundary)?;
+            let record = self.encode_log(TxId(0), 0, Event::FreezeBoundary)?;
             let ticket = self.enqueue(record, minimum, |error| self.handle_append_error(error))?;
             let apply = self.check_append(ticket.wait())?;
             self.check_append(apply.mark_applied())?;
@@ -2712,7 +2712,7 @@ impl Engine {
                 return Ok(());
             }
         }
-        let record = log::encode(TxId(0), 0, Event::HistoryFloor(floor))?;
+        let record = self.encode_log(TxId(0), 0, Event::HistoryFloor(floor))?;
         let ticket = self.enqueue(record, floor, |error| self.handle_append_error(error))?;
         let apply = self.check_append(ticket.wait())?;
         {
@@ -3119,7 +3119,7 @@ impl Engine {
         if through <= last { return Err(Error::Exhausted); }
         let admissions = directory::Admissions::new(last, through.min(last.saturating_add(ADMISSION_PAGE)));
         let apply = if through > reserved {
-            Some(self.append(log::encode(TxId(0), 0, Event::ReserveIds(through))?)?)
+            Some(self.append(self.encode_log(TxId(0), 0, Event::ReserveIds(through))?)?)
         } else { None };
         let mut state = self.reader.state.write().unwrap();
         state.running()?;
@@ -3613,7 +3613,7 @@ impl Engine {
             let through = sequence.checked_add(mutations.len() as u64).ok_or(Error::Exhausted)?;
             (part, first, through, statement_version, buffered)
         };
-        let mut payload = log::encode(
+        let mut payload = self.encode_log(
             tx.id,
             part,
             Event::Redo {
@@ -3635,10 +3635,10 @@ impl Engine {
             }
             None => false,
         };
-        let records = if payload.len() <= wal::MAX_LOG_BODY_SIZE {
+        let records = if payload.len() <= self.wal.max_log_body_size() {
             1
         } else {
-            payload.len().div_ceil(log::REDO_CHUNK_SIZE)
+            payload.len().div_ceil(log::redo_chunk_size(self.wal.max_log_body_size()))
         };
         let last_part = part.checked_add((records - 1) as u64).ok_or(Error::Exhausted)?;
         let dml_counts = DmlCounts::for_batch(mutations);
@@ -3848,19 +3848,24 @@ impl Engine {
         Ok(log::UndoRange { after: first - 1, through })
     }
 
+    fn encode_log(&self, id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
+        log::encode(self.wal.max_log_body_size(), id, part, event)
+    }
+
     fn append_redo(
         &self, id: TxId, tablet: TabletId, first_part: u64, first: u64, payload: Vec<u8>,
     ) -> Result<(DurableApply, Vec<DurableApply>)> {
-        if payload.len() <= wal::MAX_LOG_BODY_SIZE {
+        if payload.len() <= self.wal.max_log_body_size() {
             return self.append(payload).map(|record| (record, Vec::new()));
         }
 
         let mut earlier = Vec::new();
-        for (index, bytes) in payload.chunks(log::REDO_CHUNK_SIZE).enumerate() {
+        let chunk_size = log::redo_chunk_size(self.wal.max_log_body_size());
+        for (index, bytes) in payload.chunks(chunk_size).enumerate() {
             let chunk = log::RedoChunk {
-                tablet, first, total: payload.len(), offset: index * log::REDO_CHUNK_SIZE, bytes,
+                tablet, first, total: payload.len(), offset: index * chunk_size, bytes,
             };
-            let record = log::encode(id, first_part + index as u64, Event::RedoChunk(chunk))
+            let record = self.encode_log(id, first_part + index as u64, Event::RedoChunk(chunk))
                 .and_then(|record| self.append(record));
             match record {
                 Ok(apply) if chunk.is_last() => return Ok((apply, earlier)),
@@ -3985,11 +3990,11 @@ impl Engine {
         let effect_index = if let Some(effects) = &mut entry.workspace_mut().effects {
             let effects = Arc::get_mut(effects).unwrap();
             let index = effects.len();
-            effects.push(effect)?;
+            effects.push(self.wal.max_log_body_size(), effect)?;
             index
         } else {
             let mut effects = log::EffectBatch::default();
-            effects.push(effect)?;
+            effects.push(self.wal.max_log_body_size(), effect)?;
             entry.workspace_mut().effects = Some(Arc::new(effects));
             0
         };
@@ -4055,7 +4060,7 @@ impl Engine {
         owner: WriteReservationId,
         tablets: &[TabletId],
     ) -> Result<()> {
-        if tablets.is_empty() || tablets.len() >= wal::MAX_LOG_BODY_SIZE / size_of::<u64>() {
+        if tablets.is_empty() || tablets.len() >= self.wal.max_log_body_size() / size_of::<u64>() {
             return Err(Error::InvalidBatch);
         }
         let mut payload = owner.0.get().to_le_bytes().to_vec();
@@ -4121,7 +4126,7 @@ impl Engine {
         tablets: &[TabletId],
         kind: log::EffectKind,
     ) -> Result<()> {
-        if tablets.len() > wal::MAX_LOG_BODY_SIZE / size_of::<u64>() {
+        if tablets.len() > self.wal.max_log_body_size() / size_of::<u64>() {
             return Err(Error::InvalidBatch);
         }
         let payload: Vec<_> = tablets.iter().flat_map(|tablet| tablet.0.to_le_bytes()).collect();
@@ -4139,7 +4144,7 @@ impl Engine {
         tablets: &[TabletId],
         schema_version: NonZeroU64,
     ) -> Result<()> {
-        if tablets.len() >= wal::MAX_LOG_BODY_SIZE / size_of::<u64>() {
+        if tablets.len() >= self.wal.max_log_body_size() / size_of::<u64>() {
             return Err(Error::InvalidBatch);
         }
         let mut payload = Vec::with_capacity((tablets.len() + 1) * size_of::<u64>());
@@ -4214,7 +4219,7 @@ impl Engine {
             match &entry.workspace().effects {
                 Some(effects) => {
                     let part = state.last_part(tx.id).checked_add(1).ok_or(Error::Exhausted)?;
-                    let payload = log::encode(tx.id, part, Event::CommitEffects(effects))?;
+                    let payload = self.encode_log(tx.id, part, Event::CommitEffects(effects))?;
                     Some((part, payload))
                 }
                 None => None,
@@ -4402,7 +4407,7 @@ impl Engine {
             return self.commit_durable(id, next_part);
         }
         self.flush_buffered_redo(id)?;
-        let apply = self.append(log::encode(id, next_part, Event::Decision(decision))?)?;
+        let apply = self.append(self.encode_log(id, next_part, Event::Decision(decision))?)?;
         let position = apply.position();
         let mut state = self.reader.state.write().unwrap();
         let outcome = state.apply_decision::<&[u8]>(id, next_part, decision, position.scn, &[]);
@@ -4436,7 +4441,7 @@ impl Engine {
             }
             (part.checked_add(1).ok_or(Error::Exhausted)?, state.buffered_records(id))
         };
-        records.push(log::encode(id, part, Event::Decision(Decision::Commit))?);
+        records.push(self.encode_log(id, part, Event::Decision(Decision::Commit))?);
         let bytes = records.iter().map(Vec::len).sum();
         if records.len() > wal::MAX_APPEND_BATCH_REQUESTS || bytes > wal::MAX_APPEND_BATCH_BYTES {
             return Ok(false);
@@ -4457,7 +4462,7 @@ impl Engine {
     }
 
     fn commit_durable(&self, id: TxId, part: u64) -> Result<Outcome> {
-        let payload = log::encode(id, part, Event::Decision(Decision::Commit))?;
+        let payload = self.encode_log(id, part, Event::Decision(Decision::Commit))?;
         #[cfg(test)]
         let observe = self.before_publish.lock().unwrap().is_some();
         #[cfg(test)]

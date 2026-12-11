@@ -30,10 +30,13 @@ const BRANCH_UNDO: u8 = 9;
 const HISTORY_FLOOR: u8 = 10;
 const REDO_CHUNK: u8 = 11;
 const REDO_CHUNK_HEADER_LEN: usize = HEADER_LEN + 2 * size_of::<u64>() + 2 * size_of::<u32>();
-pub(crate) const REDO_CHUNK_SIZE: usize = MAX_LOG_BODY_SIZE - REDO_CHUNK_HEADER_LEN;
+pub(crate) fn redo_chunk_size(max_body: usize) -> usize {
+    max_body - REDO_CHUNK_HEADER_LEN
+}
 const MAX_SINGLE_ROW_REDO_SIZE: usize = 128 * 1024 * 1024;
-pub(crate) const MAX_BRANCH_UNDO_RANGES: usize =
-    (MAX_LOG_BODY_SIZE - HEADER_LEN - size_of::<u32>()) / (2 * size_of::<u64>());
+pub(crate) fn max_branch_undo_ranges(max_body: usize) -> usize {
+    (max_body - HEADER_LEN - size_of::<u32>()) / (2 * size_of::<u64>())
+}
 #[cfg(test)]
 const REDO_HEADER_LEN: usize = HEADER_LEN + 2 * size_of::<u64>() + size_of::<u32>();
 
@@ -274,12 +277,12 @@ pub(crate) struct EffectBatch {
 }
 
 impl EffectBatch {
-    pub fn push(&mut self, effect: StorageEffect<&[u8]>) -> Result<()> {
+    pub fn push(&mut self, max_body: usize, effect: StorageEffect<&[u8]>) -> Result<()> {
         let bytes = self
             .bytes
             .saturating_add(EFFECT_HEADER_LEN)
             .saturating_add(effect.payload.len());
-        if !effect.kind.accepts(effect.payload) || bytes > MAX_LOG_BODY_SIZE - HEADER_LEN - EFFECT_COUNT_LEN {
+        if !effect.kind.accepts(effect.payload) || bytes > max_body - HEADER_LEN - EFFECT_COUNT_LEN {
             return Err(Error::InvalidBatch);
         }
         self.effects.push(StorageEffect {
@@ -330,10 +333,11 @@ pub(crate) struct RedoChunk<'a> {
 }
 
 impl RedoChunk<'_> {
-    fn is_valid(&self) -> bool {
-        self.first > 0 && (MAX_LOG_BODY_SIZE + 1..=MAX_SINGLE_ROW_REDO_SIZE).contains(&self.total)
-            && self.offset < self.total && self.offset % REDO_CHUNK_SIZE == 0
-            && self.bytes.len() == REDO_CHUNK_SIZE.min(self.total - self.offset)
+    fn is_valid(&self, max_body: usize) -> bool {
+        let chunk = redo_chunk_size(max_body);
+        self.first > 0 && (max_body + 1..=MAX_SINGLE_ROW_REDO_SIZE).contains(&self.total)
+            && self.offset < self.total && self.offset.is_multiple_of(chunk)
+            && self.bytes.len() == chunk.min(self.total - self.offset)
     }
 
     pub(crate) fn is_last(&self) -> bool {
@@ -346,6 +350,7 @@ pub(crate) struct RedoAssembly {
     first: u64,
     total: usize,
     offset: usize,
+    pub(crate) through: u64,
 }
 
 impl RedoAssembly {
@@ -353,7 +358,23 @@ impl RedoAssembly {
         if chunk.offset != 0 {
             return Err(Error::InvalidLog);
         }
-        Ok(Self { tablet: chunk.tablet, first: chunk.first, total: chunk.total, offset: 0 })
+        // The first fragment contains the logical redo header. Change Stream
+        // can track the entire batch's sequence without retaining its values.
+        if !chunk.bytes.starts_with(&MAGIC)
+            || !matches!(chunk.bytes.get(REDO_TAG_OFFSET).copied(), Some(REDO | REDO_WITH_DML))
+        {
+            return Err(Error::InvalidLog);
+        }
+        let mut fields = Decoder(chunk.bytes.get(HEADER_LEN..REDO_ROWS_OFFSET).ok_or(Error::InvalidLog)?);
+        if fields.u64()? != chunk.tablet.0 || fields.u64()? != chunk.first {
+            return Err(Error::InvalidLog);
+        }
+        let count = fields.u32()? as usize;
+        if count == 0 || count > (chunk.total - REDO_ROWS_OFFSET) / 9 || (count > 1 && chunk.total > MAX_LOG_BODY_SIZE) {
+            return Err(Error::InvalidLog);
+        }
+        let through = chunk.first.checked_add(count as u64 - 1).ok_or(Error::InvalidLog)?;
+        Ok(Self { tablet: chunk.tablet, first: chunk.first, total: chunk.total, offset: 0, through })
     }
 
     pub(crate) fn append(&mut self, chunk: RedoChunk<'_>) -> Result<()> {
@@ -511,7 +532,7 @@ impl RedoBuffer {
     }
 }
 
-pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
+pub(crate) fn encode(max_body: usize, id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
     let redo_limit = match event {
         Event::Redo { rows, .. } if rows.len() == 1 => MAX_SINGLE_ROW_REDO_SIZE,
         _ => MAX_LOG_BODY_SIZE,
@@ -592,7 +613,7 @@ pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
             }
         }
         Event::RedoChunk(chunk) => {
-            if !chunk.is_valid() {
+            if !chunk.is_valid(max_body) {
                 return Err(Error::InvalidBatch);
             }
             data.extend(chunk.tablet.0.to_le_bytes());
@@ -606,7 +627,7 @@ pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
             data.extend(through.to_le_bytes());
         }
         Event::BranchUndo(ranges) => {
-            if ranges.is_empty() || ranges.len() > MAX_BRANCH_UNDO_RANGES {
+            if ranges.is_empty() || ranges.len() > max_branch_undo_ranges(max_body) {
                 return Err(Error::InvalidBatch);
             }
             data.extend((ranges.len() as u32).to_le_bytes());
@@ -622,6 +643,9 @@ pub(crate) fn encode(id: TxId, part: u64, event: Event<'_>) -> Result<Vec<u8>> {
         }
         Event::ReserveIds(through) | Event::HistoryFloor(through) => data.extend(through.to_le_bytes()),
         Event::CommitEffects(effects) => {
+            if HEADER_LEN + EFFECT_COUNT_LEN + effects.bytes > max_body {
+                return Err(Error::InvalidBatch);
+            }
             data.reserve(EFFECT_COUNT_LEN + effects.bytes);
             data.extend((effects.len() as u32).to_le_bytes());
             for effect in &effects.effects {
@@ -654,8 +678,8 @@ pub(crate) enum Decoded<'a> {
     HistoryFloor(u64),
 }
 
-pub(crate) fn decode(data: &[u8]) -> Result<(TxId, u64, Decoded<'_>)> {
-    decode_record(data, MAX_LOG_BODY_SIZE)
+pub(crate) fn decode(max_body: usize, data: &[u8]) -> Result<(TxId, u64, Decoded<'_>)> {
+    decode_record(data, max_body)
 }
 
 pub(crate) fn decode_joined_redo<'a>(
@@ -664,7 +688,7 @@ pub(crate) fn decode_joined_redo<'a>(
     let (id, part, event) = decode_record(data, MAX_SINGLE_ROW_REDO_SIZE)?;
     if id != expected_id || part != expected_part || data.len() != chunk.total
         || !matches!(&event, Decoded::Redo { tablet, first, rows }
-            if *tablet == chunk.tablet && *first == chunk.first && rows.len() == 1)
+            if *tablet == chunk.tablet && *first == chunk.first && (rows.len() == 1 || data.len() <= MAX_LOG_BODY_SIZE))
     {
         return Err(Error::InvalidLog);
     }
@@ -733,7 +757,7 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
                 offset: data.u32()? as usize,
                 bytes: data.take(data.0.len())?,
             };
-            if !chunk.is_valid() {
+            if !chunk.is_valid(size_limit) {
                 return Err(Error::InvalidLog);
             }
             Decoded::RedoChunk(chunk)
@@ -805,14 +829,14 @@ fn is_effect_commit(record: &[u8]) -> bool {
     record.get(MAGIC.len()) == Some(&COMMIT_EFFECTS)
 }
 
-pub(crate) fn committed_schema_version(record: &[u8]) -> Result<Option<(TxId, NonZeroU64)>> {
+pub(crate) fn committed_schema_version(max_body: usize, record: &[u8]) -> Result<Option<(TxId, NonZeroU64)>> {
     if record.len() < HEADER_LEN || !is_transaction_record(record) {
         return Err(Error::InvalidLog);
     }
     if !is_effect_commit(record) {
         return Ok(None);
     }
-    let (id, _, Decoded::CommitEffects(effects)) = decode(record)? else {
+    let (id, _, Decoded::CommitEffects(effects)) = decode(max_body, record)? else {
         return Err(Error::InvalidLog);
     };
     Ok(max_schema_version(&effects).map(|version| (id, version)))
