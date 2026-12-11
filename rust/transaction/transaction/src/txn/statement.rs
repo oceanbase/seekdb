@@ -486,6 +486,9 @@ impl Engine {
                 .unwrap()
                 .truncate(effect_count);
         }
+        if discarded_effects {
+            entry.workspace_mut().snapshot_holds.retain(|(index, _)| *index < effect_count);
+        }
         // Views issued after the target inherit at least its clock. Views
         // issued after this rollback use a new clock outside the invalid range.
         let mut read = entry.read_state();

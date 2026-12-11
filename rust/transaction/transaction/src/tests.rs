@@ -5396,6 +5396,11 @@ fn checkpoint_reclaims_retired_tablet_rows_only_after_snapshot_release() {
     let restored =
         replay_wal(Stream::open(&fixture.0).unwrap(), Some(image.bytes()), &[])
             .unwrap();
+    // The selected image retained all 4097 versions while the old snapshot was
+    // live. Recovery applies the same 4096-version budget and outcome sweep.
+    restored.checkpoint().unwrap();
+    assert!(restored.outcome(writer_id).unwrap().is_some());
+    restored.checkpoint().unwrap();
     restored.checkpoint().unwrap();
     assert_eq!(restored.outcome(writer_id), Ok(None));
     let writer = restored.begin(Isolation::ReadCommitted, false).unwrap();
@@ -5570,7 +5575,7 @@ fn durable_snapshot_holds_survive_replay_checkpoint_and_tablet_retirement() {
     };
 
     let tx = begin(&engine);
-    engine.stage_hold_snapshot(&tx, other_id).unwrap();
+    engine.stage_hold_snapshot(&tx, other_id, crate::SnapshotPoint::Commit).unwrap();
     engine.abort(&tx).unwrap();
     assert!(engine.open_held_snapshot(other_id).unwrap().is_none());
 
@@ -5578,13 +5583,13 @@ fn durable_snapshot_holds_survive_replay_checkpoint_and_tablet_retirement() {
     fixture_write(&engine, &tx, TEST_TABLET, &[put(KEY, b"before")]).unwrap();
     engine.commit(&tx).unwrap();
     let tx = begin(&engine);
-    engine.stage_hold_snapshot(&tx, id).unwrap();
+    engine.stage_hold_snapshot(&tx, id, crate::SnapshotPoint::Commit).unwrap();
     fixture_write(&engine, &tx, TEST_TABLET, &[put(KEY, b"held")]).unwrap();
     assert!(engine.open_held_snapshot(id).unwrap().is_none());
     let version = commit(&engine, &tx);
 
     let tx = begin(&engine);
-    engine.stage_hold_snapshot(&tx, id).unwrap();
+    engine.stage_hold_snapshot(&tx, id, crate::SnapshotPoint::Commit).unwrap();
     let stmt = engine.begin_statement(&tx).unwrap();
     engine.stage_release_snapshot(&tx, id).unwrap();
     engine.end_statement(&tx, &stmt, true).unwrap();
@@ -5637,6 +5642,124 @@ fn durable_snapshot_holds_survive_replay_checkpoint_and_tablet_retirement() {
 }
 
 #[test]
+fn historical_snapshot_hold_survives_checkpoint_before_its_commit() {
+    use crate::{CommitProgress, SnapshotId};
+    use std::{num::NonZeroU64, sync::Arc};
+
+    let fixture = Fixture::new();
+    let wal = fixture.create_wal();
+    let engine = Arc::new(replay_wal(wal.clone(), None, &[]).unwrap());
+    let begin = || engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let tx = begin();
+    fixture_write(&engine, &tx, TEST_TABLET, &[put(KEY, b"before retirement")]).unwrap();
+    let version = engine.commit(&tx).unwrap();
+    let snapshot = engine.snapshot(None).unwrap();
+
+    let tx = begin();
+    engine.stage_tablet_removal(&tx, &[TEST_TABLET]).unwrap();
+    let CommitProgress::Install(retirement) = engine.commit_with_storage(&tx).unwrap() else {
+        panic!("missing retirement receipt");
+    };
+    retirement.publish().unwrap();
+    let image_before_staging = engine.checkpoint().unwrap();
+
+    let hold = SnapshotId(NonZeroU64::new(1).unwrap());
+    let task = begin();
+    engine.stage_hold_snapshot(&task, hold, crate::SnapshotPoint::At(version)).unwrap();
+    drop(snapshot);
+    let image_before_commit = engine.checkpoint().unwrap();
+    assert!(engine.open_held_snapshot(hold).unwrap().is_none());
+    assert!(!engine.can_release_tablet(TEST_TABLET).unwrap());
+
+    let CommitProgress::Published(commit) = engine.commit_with_storage(&task).unwrap() else {
+        panic!("snapshot hold requires no storage installation");
+    };
+    assert!(commit > version);
+    let image_after_commit = engine.checkpoint().unwrap();
+    drop(engine);
+
+    for image in [
+        None,
+        Some(image_before_staging.bytes()),
+        Some(image_before_commit.bytes()),
+        Some(image_after_commit.bytes()),
+    ] {
+        let mut recovery = Recovery::open(wal.clone(), image).unwrap();
+        let progress = wal.progress().unwrap();
+        let mut cursor = wal.cursor(recovery.checkpoint_lsn(), false);
+        while cursor.next(progress.end_scn).unwrap() == Next::Entry {
+            recovery
+                .apply_record_with_effects(cursor.lsn(), cursor.scn(), cursor.payload(), |_| Ok::<_, Error>(()))
+                .unwrap();
+        }
+        recovery.seal(progress.end_lsn).unwrap();
+        let recovered = recovery.promote().unwrap();
+        let old = recovered.open_held_snapshot(hold).unwrap().unwrap();
+        assert_eq!(old.version(), version);
+        assert_eq!(read(&recovered, &old), Some(b"before retirement".to_vec()));
+        assert_eq!(read(&recovered, &recovered.snapshot(None).unwrap()), None);
+        assert!(!recovered.can_release_tablet(TEST_TABLET).unwrap());
+    }
+
+    let recovered = Arc::new(replay_wal(wal, Some(image_after_commit.bytes()), &[]).unwrap());
+    let old = recovered.open_held_snapshot(hold).unwrap().unwrap();
+    let release = recovered.begin(Isolation::ReadCommitted, false).unwrap();
+    recovered.stage_release_snapshot(&release, hold).unwrap();
+    assert!(matches!(recovered.commit_with_storage(&release), Ok(CommitProgress::Published(_))));
+    assert!(recovered.open_held_snapshot(hold).unwrap().is_none());
+    assert!(!recovered.can_release_tablet(TEST_TABLET).unwrap());
+    drop(old);
+    assert!(recovered.can_release_tablet(TEST_TABLET).unwrap());
+}
+
+#[test]
+fn historical_snapshot_hold_releases_its_pin_on_rollback() {
+    use crate::{CommitProgress, SnapshotId, SnapshotPoint};
+    use std::{num::NonZeroU64, sync::Arc};
+
+    let fixture = Fixture::new();
+    let wal = fixture.create_wal();
+    let engine = Arc::new(replay_wal(wal.clone(), None, &[]).unwrap());
+    let id = SnapshotId(NonZeroU64::new(1).unwrap());
+    let begin = || engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let tx = begin();
+    fixture_write(&engine, &tx, TEST_TABLET, &[put(KEY, b"before")]).unwrap();
+    engine.commit(&tx).unwrap();
+    let snapshot = engine.snapshot(None).unwrap();
+    let tx = begin();
+    fixture_write(&engine, &tx, TEST_TABLET, &[put(KEY, b"after")]).unwrap();
+    let latest = engine.commit(&tx).unwrap();
+
+    let task = begin();
+    assert_eq!(
+        engine.stage_hold_snapshot(&task, id, SnapshotPoint::At(u64::MAX)),
+        Err(Error::SnapshotNotYetReadable)
+    );
+    let statement = engine.begin_statement(&task).unwrap();
+    engine.stage_hold_snapshot(&task, id, SnapshotPoint::At(snapshot.version())).unwrap();
+    let retry = begin();
+    engine.stage_hold_snapshot(&retry, id, SnapshotPoint::At(snapshot.version())).unwrap();
+    let old = snapshot.version();
+    drop(snapshot);
+
+    engine.end_statement(&task, &statement, true).unwrap();
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(old));
+    engine.abort(&retry).unwrap();
+    assert_eq!(engine.reader().oldest_readable_version(), Ok(latest));
+    assert_eq!(
+        engine.stage_hold_snapshot(&task, id, SnapshotPoint::At(old)),
+        Err(Error::SnapshotExpired)
+    );
+    assert!(matches!(engine.commit_with_storage(&task), Ok(CommitProgress::Published(_))));
+    assert!(engine.open_held_snapshot(id).unwrap().is_none());
+    drop(engine);
+
+    let recovered = replay_wal(wal, None, &[]).unwrap();
+    assert!(recovered.open_held_snapshot(id).unwrap().is_none());
+    assert_eq!(read(&recovered, &recovered.snapshot(None).unwrap()), Some(b"after".to_vec()));
+}
+
+#[test]
 fn durable_snapshot_waits_for_installation_when_it_shares_a_commit() {
     use crate::{CommitProgress, EffectKind, SnapshotId, StorageEffect};
     use std::{num::NonZeroU64, sync::Arc};
@@ -5646,7 +5769,7 @@ fn durable_snapshot_waits_for_installation_when_it_shares_a_commit() {
     let engine = Arc::new(replay_wal(wal.clone(), None, &[]).unwrap());
     let id = SnapshotId(NonZeroU64::new(1).unwrap());
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-    engine.stage_hold_snapshot(&tx, id).unwrap();
+    engine.stage_hold_snapshot(&tx, id, crate::SnapshotPoint::Commit).unwrap();
     let root = TEST_TABLET.0.to_le_bytes();
     engine
         .stage_storage_effect(&tx, StorageEffect { kind: EffectKind::CreateTablets, payload: &root })
@@ -5903,7 +6026,7 @@ fn native_recovery_records_keep_unchanged_transactions_across_deltas_and_retries
     let hold = |number| {
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
         let id = SnapshotId(NonZeroU64::new(number).unwrap());
-        engine.stage_hold_snapshot(&tx, id).unwrap();
+        engine.stage_hold_snapshot(&tx, id, crate::SnapshotPoint::Commit).unwrap();
         let CommitProgress::Published(version) = engine.commit_with_storage(&tx).unwrap() else { panic!() };
         (tx, id, version)
     };

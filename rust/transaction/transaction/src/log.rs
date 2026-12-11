@@ -138,26 +138,35 @@ impl EffectKind {
 pub(crate) enum SnapshotRetention {
     Hold(crate::SnapshotId),
     Release(crate::SnapshotId),
+    HoldAt(crate::SnapshotId, NonZeroU64),
 }
 
 impl SnapshotRetention {
-    pub(crate) fn encode(self) -> StorageEffect<[u8; 9]> {
-        let (id, tag) = match self {
-            Self::Hold(id) => (id, 0),
-            Self::Release(id) => (id, 1),
+    pub(crate) fn encode(self, buffer: &mut [u8; 17]) -> StorageEffect<&[u8]> {
+        let (id, len, tag) = match self {
+            Self::Hold(id) => (id, 9, 0),
+            Self::Release(id) => (id, 9, 1),
+            Self::HoldAt(id, version) => {
+                buffer[8..16].copy_from_slice(&version.get().to_le_bytes());
+                (id, 17, 2)
+            }
         };
-        let mut payload = [tag; 9];
-        payload[..8].copy_from_slice(&id.0.get().to_le_bytes());
-        StorageEffect { kind: EffectKind::SnapshotRetention, payload }
+        buffer[..8].copy_from_slice(&id.0.get().to_le_bytes());
+        buffer[len - 1] = tag;
+        StorageEffect { kind: EffectKind::SnapshotRetention, payload: &buffer[..len] }
     }
 }
 
 fn decode_snapshot_retention(payload: &[u8]) -> Option<SnapshotRetention> {
     let (tag, bytes) = payload.split_last()?;
-    let id = crate::SnapshotId(NonZeroU64::new(u64::from_le_bytes(bytes.try_into().ok()?))?);
-    match tag {
-        0 => Some(SnapshotRetention::Hold(id)),
-        1 => Some(SnapshotRetention::Release(id)),
+    let (id, version) = bytes.split_first_chunk::<8>()?;
+    let id = crate::SnapshotId(NonZeroU64::new(u64::from_le_bytes(*id))?);
+    match (*tag, version) {
+        (0, []) => Some(SnapshotRetention::Hold(id)),
+        (1, []) => Some(SnapshotRetention::Release(id)),
+        (2, version) => Some(SnapshotRetention::HoldAt(
+            id, NonZeroU64::new(u64::from_le_bytes(version.try_into().ok()?))?,
+        )),
         _ => None,
     }
 }

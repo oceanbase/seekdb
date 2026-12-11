@@ -41,6 +41,7 @@ const MAGIC_WITH_PHYSICAL_DEPENDENCIES: &[u8; 8] = b"TXNCKP10";
 const MAGIC_WITH_ROW_PRESENCE: &[u8; 8] = b"TXNCKP11";
 const MAGIC_WITH_ROW_DELTAS: &[u8; 8] = b"TXNCKP12";
 const MAGIC_WITH_LIVE_TABLETS: &[u8; 8] = b"TXNCKP13";
+const MAGIC_WITH_CHECKPOINT_READ_FLOOR: &[u8; 8] = b"TXNCKP14";
 const CHECKPOINT_DELETE_FLAG: u64 = 1 << 63;
 
 /// A complete transaction WAL checkpoint for an exclusive stream.
@@ -281,6 +282,7 @@ struct FrozenState {
     held_write_reservations: BTreeMap<TabletId, WriteReservationId>,
     held_object_locks: Vec<HeldObjectLock>,
     retained_history_floor: Option<u64>,
+    checkpoint_read_floor: Option<u64>,
 }
 
 struct FrozenTransaction {
@@ -294,7 +296,7 @@ struct FrozenTransaction {
 
 impl FrozenCheckpoint {
     pub(crate) fn capture(owner: Arc<()>, generation: u64, position: BaseInfo, state: &State, include_rows: bool, transactions_cut: Option<TransactionCut>, installed: &BTreeMap<TabletId, TabletPublication>) -> Result<Self> {
-        let held_floor = state.durable_read_floor();
+        let held_floor = state.checkpoint_read_floor;
         let mut dependencies: BTreeMap<_, _> = state.physical_dependencies.iter()
             .filter(|(tablet, _)| state.retired_tablets.get(tablet).is_none_or(|&version| held_floor < version))
             .map(|(&tablet, &coverage)| (tablet, coverage)).collect();
@@ -354,6 +356,7 @@ impl FrozenCheckpoint {
             held_write_reservations: state.held_write_reservations.clone(),
             held_object_locks: state.held_object_locks.values().copied().collect(),
             retained_history_floor: state.retained_history_floor,
+            checkpoint_read_floor: (held_floor < state.durable_read_floor()).then_some(held_floor),
         };
         Ok(Self { owner, generation, position, state, transactions_cut })
     }
@@ -389,7 +392,9 @@ impl Checkpoint {
         let FrozenCheckpoint { owner, generation, position, state, .. } = frozen;
         let required_publications = state.physical_dependencies.values().copied().collect();
         let mut image = Vec::new();
-        let (format, magic) = if !state.live_tablets.is_empty() {
+        let (format, magic) = if state.checkpoint_read_floor.is_some() {
+            (14, MAGIC_WITH_CHECKPOINT_READ_FLOOR)
+        } else if !state.live_tablets.is_empty() {
             (13, MAGIC_WITH_LIVE_TABLETS)
         } else if state.rows.iter().any(|row| matches!(row.data, RowData::Delta(_))) {
             (12, MAGIC_WITH_ROW_DELTAS)
@@ -528,6 +533,9 @@ impl Checkpoint {
         if format >= 9 {
             put_number(&mut image, state.retained_history_floor.unwrap_or(u64::MAX));
         }
+        if let Some(floor) = state.checkpoint_read_floor {
+            put_number(&mut image, floor);
+        }
         if format >= 10 {
             put_number(&mut image, state.physical_dependencies.len() as u64);
             for coverage in state.physical_dependencies.into_values() {
@@ -587,6 +595,7 @@ impl Checkpoint {
             magic if magic == MAGIC_WITH_ROW_PRESENCE => 11,
             magic if magic == MAGIC_WITH_ROW_DELTAS => 12,
             magic if magic == MAGIC_WITH_LIVE_TABLETS => 13,
+            magic if magic == MAGIC_WITH_CHECKPOINT_READ_FLOOR => 14,
             _ => return Err(Error::InvalidCheckpoint),
         };
         let position = BaseInfo {
@@ -806,6 +815,16 @@ impl Checkpoint {
                 state.retained_history_floor = Some(floor);
             }
         }
+        let durable_floor = state.durable_read_floor();
+        state.checkpoint_read_floor = if format >= 14 {
+            let floor = reader.u64()?;
+            if floor >= durable_floor {
+                return Err(Error::InvalidCheckpoint);
+            }
+            floor
+        } else {
+            durable_floor
+        };
         if format >= 10 {
             let entries = count(&mut reader, 32)?;
             if format == 10 && entries == 0 {
@@ -820,7 +839,7 @@ impl Checkpoint {
                     || replay_lsn == 0 || replay_lsn > position.curr_lsn
                     || state.physical_dependencies.last_key_value().is_some_and(|(&last, _)| tablet <= last)
                     || state.retired_tablets.get(&tablet)
-                        .is_some_and(|&version| version <= state.durable_read_floor())
+                        .is_some_and(|&version| version <= state.checkpoint_read_floor)
                 {
                     return Err(Error::InvalidCheckpoint);
                 }

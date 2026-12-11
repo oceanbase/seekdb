@@ -438,7 +438,7 @@ fn expired_transaction_cannot_publish_rows_or_keep_row_locks() {
         .begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, true)
         .unwrap();
     let held = SnapshotId(NonZeroU64::new(41).unwrap());
-    engine.stage_hold_snapshot(&with_effect, held).unwrap();
+    engine.stage_hold_snapshot(&with_effect, held, transaction::SnapshotPoint::Commit).unwrap();
 
     let replacement = engine.begin(Isolation::ReadCommitted, false).unwrap();
     let attempt = [Mutation::insert(b"row", b"replacement")];
@@ -786,6 +786,11 @@ fn tablet_release_waits_for_checkpoint_selection_and_old_readers() {
     engine.acknowledge_checkpoint(&replacement).unwrap();
     assert_eq!(engine.can_release_tablet(tablet), Ok(false));
     drop(old);
+    // The selected checkpoint was captured while the old read could still
+    // become a durable hold. Move its floor past retirement before deletion.
+    assert_eq!(engine.can_release_tablet(tablet), Ok(false));
+    let final_checkpoint = engine.checkpoint().unwrap();
+    engine.acknowledge_checkpoint(&final_checkpoint).unwrap();
     assert_eq!(engine.can_release_tablet(tablet), Ok(true));
     assert_eq!(engine.acknowledge_checkpoint(&first_checkpoint), Err(Error::InvalidCheckpoint));
     assert_eq!(engine.evict_published_tablet_rows(&export.boundary, coverage, NonZeroUsize::MAX), Ok((0, false)));

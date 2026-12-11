@@ -563,7 +563,7 @@ mod tests {
             engine.end_statement(&tx, &stmt, false).unwrap();
             engine.commit(&tx).unwrap();
             let hold = engine.begin(Isolation::ReadCommitted, false).unwrap();
-            engine.stage_hold_snapshot(&hold, id).unwrap();
+            engine.stage_hold_snapshot(&hold, id, transaction::SnapshotPoint::Commit).unwrap();
             instance.commit(&hold).unwrap();
             instance.retire_test_tablet(tablet);
             assert!(instance.tablets().pin(tablet).unwrap().coverage().is_none());

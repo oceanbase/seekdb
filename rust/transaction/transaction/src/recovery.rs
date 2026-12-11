@@ -279,6 +279,10 @@ impl Recovery {
                 || last_part.checked_add(1) != Some(part)
                 || outcome != Outcome::Active
                 || scn <= state.latest_version
+                || effects.iter().any(|effect| {
+                    matches!(effect.snapshot_retention(), Some(log::SnapshotRetention::HoldAt(_, version))
+                        if version.get() < state.checkpoint_read_floor || version.get() >= scn)
+                })
             {
                 return Err(Error::InvalidLog);
             }

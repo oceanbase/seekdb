@@ -1014,7 +1014,7 @@ fn check_backfill_wal(directory: &Path) {
     let tablet = TabletId(1);
     let source = SnapshotId(NonZeroU64::MIN);
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-    engine.stage_hold_snapshot(&tx, source).unwrap();
+    engine.stage_hold_snapshot(&tx, source, transaction::SnapshotPoint::Commit).unwrap();
     let CommitProgress::Published(base) = engine.commit_with_storage(&tx).unwrap() else {
         panic!("expected a snapshot hold");
     };
@@ -1168,7 +1168,7 @@ fn check_backfill_writer(engine: &Arc<transaction::Engine>, directory: &Path) {
     store.register_pending_backfill(tablet).unwrap();
     assert!(store.flush(engine, tablet).unwrap().is_none());
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-    engine.stage_hold_snapshot(&tx, source).unwrap();
+    engine.stage_hold_snapshot(&tx, source, transaction::SnapshotPoint::Commit).unwrap();
     let CommitProgress::Published(base) = engine.commit_with_storage(&tx).unwrap() else {
         panic!("expected a snapshot hold");
     };

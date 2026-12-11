@@ -430,6 +430,13 @@ pub struct Snapshot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SnapshotId(pub NonZeroU64);
 
+/// The committed read point a transaction will retain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotPoint {
+    Commit,
+    At(u64),
+}
+
 /// Stable owner of a write reservation that outlives its admitting transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteReservationId(pub NonZeroU64);
@@ -1067,6 +1074,7 @@ struct TransactionWorkspace {
     read_only: bool,
     deadline: Option<Instant>,
     effects: Option<Arc<log::EffectBatch>>,
+    snapshot_holds: Vec<(usize, Arc<SnapshotReservation>)>,
     suspended_on: Option<TxId>,
     // Statement boundaries and the repeatable-read reservation share one
     // owner. When both locks are needed, acquire the engine State guard first.
@@ -1236,6 +1244,7 @@ pub(crate) struct State {
     pub retired_tablets: BTreeMap<TabletId, u64>,
     pub write_schema_versions: BTreeMap<TabletId, NonZeroU64>,
     pub held_snapshots: BTreeMap<SnapshotId, u64>,
+    pub(crate) checkpoint_read_floor: u64,
     pub(crate) retained_history_floor: Option<u64>,
     pub(crate) held_write_reservations: BTreeMap<TabletId, WriteReservationId>,
     pub(crate) held_object_locks: BTreeMap<ObjectLock, HeldObjectLock>,
@@ -1635,6 +1644,9 @@ impl State {
             match effect.snapshot_retention() {
                 Some(log::SnapshotRetention::Hold(id)) => {
                     self.held_snapshots.entry(id).or_insert(version);
+                }
+                Some(log::SnapshotRetention::HoldAt(id, read_version)) => {
+                    self.held_snapshots.entry(id).or_insert(read_version.get());
                 }
                 Some(log::SnapshotRetention::Release(id)) => {
                     self.held_snapshots.remove(&id);
@@ -2580,6 +2592,10 @@ impl Engine {
             let position = self.wal.applied_tail().map_err(Error::Wal)?;
             let generation = self.checkpoint_generation.try_update(Ordering::Relaxed, Ordering::Relaxed,
                 |generation| generation.checked_add(1)).map_err(|_| Error::Exhausted)? + 1;
+            // A captured image can be published after a new hold is staged.
+            // Only admit holds that every such image can recover.
+            state.checkpoint_read_floor = state.checkpoint_read_floor
+                .max(state.read_floor(&self.reader.snapshots));
             let cut = (!include_rows).then(|| state.transactions.records.capture(generation));
             let state = RwLockWriteGuard::downgrade(state);
             FrozenCheckpoint::capture(Arc::clone(&self.reader.owner), generation, position, &state, include_rows, cut, installed)?
@@ -3896,10 +3912,10 @@ impl Engine {
         }
         let _operation = self.lock_active_operation(tx)?;
         let mut state = self.reader.state.write().unwrap();
-        Self::stage_effect(&mut state, tx.id, effect)
+        self.stage_effect(&mut state, tx.id, effect)
     }
 
-    fn stage_effect(state: &mut State, id: TxId, effect: StorageEffect<&[u8]>) -> Result<()> {
+    fn stage_effect(&self, state: &mut State, id: TxId, effect: StorageEffect<&[u8]>) -> Result<()> {
         state.running()?;
         if effect.kind == log::EffectKind::ObjectLocks && !effect.kind.accepts(effect.payload) {
             return Err(Error::InvalidBatch);
@@ -3913,6 +3929,20 @@ impl Engine {
                 state.check_tablet_write_reservable(id, tablet, effect.kind == log::EffectKind::WriteSchema)?;
             }
         }
+        let snapshot_hold = if let Some(log::SnapshotRetention::HoldAt(_, version)) = effect.snapshot_retention() {
+            let version = version.get();
+            if version < state.checkpoint_read_floor.max(state.read_floor(&self.reader.snapshots)) {
+                return Err(Error::SnapshotExpired);
+            }
+            if version > state.latest_version
+                && version > self.wal.applied_tail().map_err(Error::Wal)?.prev_scn
+            {
+                return Err(Error::SnapshotNotYetReadable);
+            }
+            Some(self.reader.snapshots.reserve(version))
+        } else {
+            None
+        };
         let entry = state.transactions.get_mut(&id).unwrap();
         if entry.outcome() != Outcome::Active {
             return Err(Error::Finished);
@@ -3940,6 +3970,9 @@ impl Engine {
             entry.workspace_mut().effects = Some(Arc::new(effects));
             0
         };
+        if let Some(reservation) = snapshot_hold {
+            entry.workspace_mut().snapshot_holds.push((effect_index, reservation));
+        }
         if let Some(tablets) = effect.reserved_tablets() {
             for tablet in tablets {
                 state.live.tablet_write_reservations.entry(tablet).or_insert(TabletWriteReservation {
@@ -4095,20 +4128,25 @@ impl Engine {
         })
     }
 
-    /// Retain the committed view of this operation's WAL decision.
+    /// Retain a committed view when this transaction is published.
     ///
     /// Stage the hold together with its owner's durable state. A live hold
     /// for this ID keeps its original version when a caller retries. IDs must
     /// identify distinct lifetimes and are not reused after release.
-    pub fn stage_hold_snapshot(&self, tx: &Transaction, id: SnapshotId) -> Result<()> {
-        let effect = log::SnapshotRetention::Hold(id).encode();
-        self.stage_storage_effect(tx, StorageEffect { kind: effect.kind, payload: &effect.payload })
+    pub fn stage_hold_snapshot(&self, tx: &Transaction, id: SnapshotId, point: SnapshotPoint) -> Result<()> {
+        let retention = match point {
+            SnapshotPoint::Commit => log::SnapshotRetention::Hold(id),
+            SnapshotPoint::At(version) => {
+                let version = NonZeroU64::new(version).ok_or(Error::InvalidVersion)?;
+                log::SnapshotRetention::HoldAt(id, version)
+            }
+        };
+        self.stage_storage_effect(tx, retention.encode(&mut [0; 17]))
     }
 
     /// Release a durable hold when the transaction is published.
     pub fn stage_release_snapshot(&self, tx: &Transaction, id: SnapshotId) -> Result<()> {
-        let effect = log::SnapshotRetention::Release(id).encode();
-        self.stage_storage_effect(tx, StorageEffect { kind: effect.kind, payload: &effect.payload })
+        self.stage_storage_effect(tx, log::SnapshotRetention::Release(id).encode(&mut [0; 17]))
     }
 
     /// Commit row writes and staged effects as one WAL decision. If installation
