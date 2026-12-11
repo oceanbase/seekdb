@@ -299,11 +299,11 @@ impl TabletRead {
                 .physical_row(key, self.version)?
                 .and_then(visible_row));
         };
-        if let Some(row) = self.newer_physical_row(key, change.version)? {
+        if let Some(row) = self.newer_physical_row(key, change.version, true)? {
             return Ok(visible_row(row));
         }
         let value = if change.is_delta {
-            let base = self.physical_delta_base(key, &change)?
+            let base = self.physical_delta_base(key, &change, true)?
                 .and_then(visible_row)
                 .ok_or(Error::Transaction(
                     transaction::Error::PhysicalMergeRequired,
@@ -352,14 +352,19 @@ impl TabletRead {
     }
 
     fn scan_in_window<'a>(&'a self, range: ScanRange<'_>, window: ScanWindow) -> Result<TabletScan<'a>, Error> {
+        self.scan_projection(range, window, true)
+    }
+
+    fn scan_projection<'a>(&'a self, range: ScanRange<'_>, window: ScanWindow, include_values: bool) -> Result<TabletScan<'a>, Error> {
         let live = self
             .overlay
             .read_live_changes(&[])
             .map_err(Error::Transaction)?
             .is_some();
         let bounds = self.physical.key_range(range.lower, range.upper);
-        let disk = self.physical.disk_rows_with_snapshot(bounds, range.reverse, Some(&self.overlay));
+        let disk = self.physical.project_disk_rows(bounds, range.reverse, Some(&self.overlay), None, include_values);
         Ok(TabletScan {
+            include_values,
             read: self,
             window,
             disk: disk.peekable(),
@@ -377,6 +382,12 @@ impl TabletRead {
         })
     }
 
+    /// Return visible keys without materializing SSTable overflow values.
+    pub fn scan_keys(&self, range: ScanRange<'_>) -> Result<impl Iterator<Item = Result<Vec<u8>, Error>> + '_, Error> {
+        let mut scan = self.scan_projection(range, self.scan_window(ScanScope::All)?, false)?;
+        Ok(std::iter::from_fn(move || scan.next_key().transpose()))
+    }
+
     pub fn count_rows(&self, row_budget: usize) -> Result<Option<usize>, Error> {
         let (rows, complete) = self.count_range_rows(Bound::Unbounded, Bound::Unbounded, row_budget)?;
         Ok(complete.then_some(rows))
@@ -389,53 +400,45 @@ impl TabletRead {
         upper: Bound<&[u8]>,
         row_budget: usize,
     ) -> Result<(usize, bool), Error> {
-        let mut scan = self.scan(ScanRange {
-            lower,
-            upper,
-            reverse: false,
-            limit: usize::MAX,
+        let scan = self.scan_keys(ScanRange {
+            lower, upper, reverse: false, limit: usize::MAX,
         })?;
         let mut rows = 0;
-        while let Some(candidate) = scan.next_change()? {
-            let present = match candidate.change.as_ref() {
-                Some(change) => self.resolve_presence(&candidate.key, change)?,
-                None => candidate.disk.is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))),
-            };
-            if present {
-                if rows == row_budget {
-                    return Ok((rows, false));
-                }
-                rows += 1;
+        for key in scan {
+            key?;
+            if rows == row_budget {
+                return Ok((rows, false));
             }
+            rows += 1;
         }
         Ok((rows, true))
     }
 
-    fn newer_physical_row(&self, key: &[u8], overlay: VisibleVersion) -> Result<Option<PhysicalRow>, Error> {
+    fn newer_physical_row(&self, key: &[u8], overlay: VisibleVersion, include_values: bool) -> Result<Option<PhysicalRow>, Error> {
         let VisibleVersion::Committed { version } = overlay else { return Ok(None) };
         if self.physical.tables.iter().all(|table| !table.has_pending()) {
             return Ok(None);
         }
-        Ok(self.physical_row(key, self.version)?.filter(|row| row.version > version))
+        Ok(self.physical_row_projection(key, self.version, include_values)?.filter(|row| row.version > version))
     }
 
-    fn physical_delta_base(&self, key: &[u8], change: &PointChange) -> Result<Option<PhysicalRow>, Error> {
+    fn physical_delta_base(&self, key: &[u8], change: &PointChange, include_values: bool) -> Result<Option<PhysicalRow>, Error> {
         if self.physical.tables.iter().all(|table| !table.has_pending()) {
-            return self.physical_row(key, change.base_version.checked_sub(1).unwrap_or(self.version));
+            return self.physical_row_projection(key, change.base_version.checked_sub(1).unwrap_or(self.version), include_values);
         }
         let before = (if change.base_version == 0 { u64::MAX } else { change.base_version }, change.base_sequence);
         let bounds = self.physical.key_range(Bound::Included(key), Bound::Included(key));
-        self.physical.disk_rows_for_base(bounds, false, Some(&self.overlay), Some(before))
+        self.physical.project_disk_rows(bounds, false, Some(&self.overlay), Some(before), include_values)
             .find(|row| row.as_ref().map_or(true, |row| row.version == u64::MAX || row.version <= self.version))
             .transpose()
     }
 
     fn resolve_presence(&self, key: &[u8], change: &PointChange) -> Result<bool, Error> {
-        if let Some(row) = self.newer_physical_row(key, change.version)? {
+        if let Some(row) = self.newer_physical_row(key, change.version, false)? {
             return Ok(matches!(row.data, FrozenTabletData::Value(_)));
         }
         if change.is_delta {
-            if !self.physical_delta_base(key, change)?.is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))) {
+            if !self.physical_delta_base(key, change, false)?.is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))) {
                 return Err(Error::Transaction(transaction::Error::PhysicalMergeRequired));
             }
             if change.value.is_none() {
@@ -526,22 +529,30 @@ impl TabletRead {
         key: &[u8],
         upper_version: u64,
     ) -> Result<Option<PhysicalRow>, Error> {
+        self.physical_row_projection(key, upper_version, true)
+    }
+
+    fn physical_row_projection(&self, key: &[u8], upper_version: u64, include_values: bool) -> Result<Option<PhysicalRow>, Error> {
         let upper = upper_version.min(self.version);
         self.physical.check_history(upper)?;
         if self.physical.coverage.is_none() {
             return Ok(None);
         }
         if !self.physical.tables.iter().any(|table| table.has_pending()) {
-            return self.physical.read_version_at(key, upper.min(self.physical.published_through()));
+            let upper = upper.min(self.physical.published_through());
+            if upper == 0 { return Ok(None); }
+            return self.physical.project_disk_rows(point_range(self.physical.tablet, key, upper), false, None, None, include_values)
+                .next().transpose();
         }
         let range = self.physical.key_range(Bound::Included(key), Bound::Included(key));
-        self.physical.disk_rows_with_snapshot(range, false, Some(&self.overlay)).find(|row| {
+        self.physical.project_disk_rows(range, false, Some(&self.overlay), None, include_values).find(|row| {
             row.as_ref().map_or(true, |row| row.version <= upper || (upper == self.version && row.version == u64::MAX))
         }).transpose()
     }
 }
 
 pub struct TabletScan<'a> {
+    include_values: bool,
     read: &'a TabletRead,
     window: ScanWindow,
     disk: std::iter::Peekable<disk_rows::Rows<'a>>,
@@ -612,7 +623,7 @@ impl TabletScan<'_> {
         let page = self
             .read
             .overlay
-            .scan_point_changes(range)
+            .project_point_changes(range, self.include_values)
             .map_err(Error::Transaction)?;
         self.overlay_done = page.len() < PAGE_ROWS;
         self.resume = page.last().map(|(key, _)| key.clone());
@@ -657,6 +668,23 @@ impl TabletScan<'_> {
             }
             return Ok(Some(ScanCandidate { key, disk, change }));
         }
+    }
+
+    fn next_key(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        while self.returned < self.limit {
+            let Some(ScanCandidate { key, disk, change }) = self.next_change()? else {
+                return Ok(None);
+            };
+            let present = match change {
+                Some(change) => self.read.resolve_presence(&key, &change)?,
+                None => disk.is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))),
+            };
+            if present {
+                self.returned += 1;
+                return Ok(Some(key));
+            }
+        }
+        Ok(None)
     }
 
     fn next_row(&mut self) -> Result<Option<(Vec<u8>, VisibleRow)>, Error> {

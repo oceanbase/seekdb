@@ -42,12 +42,14 @@ pub struct PhysicalRow<V = u64> {
 }
 
 mod rows;
-pub use rows::{CommittedEntry, OwnedRows, RowWriter, Rows, StoredValue, VersionRows};
+pub use rows::{RowWriter, Rows, VersionRows};
 
 // A row index repeats the escaped end key inside both the microblock and its
 // macroblock. An exceptional wide key can span several physical blocks.
-const MAX_SPANNING_MACRO_BYTES: usize = 2 * (4 * 1024 * 1024 + 4096);
-const MAX_STORED_VALUE_BYTES: usize = 16 * 1024 * 1024;
+/// An encoded row key must fit in one microblock along with its row metadata.
+pub const MAX_SPANNING_KEY_BYTES: usize = 4 * 1024 * 1024 + 4096;
+const MAX_SPANNING_MACRO_BYTES: usize = 2 * MAX_SPANNING_KEY_BYTES;
+pub const MAX_STORED_VALUE_BYTES: usize = 16 * 1024 * 1024;
 
 const MAGIC: [u8; 8] = *b"STROOT03";
 const HEADER: usize = 32;

@@ -314,22 +314,14 @@ fn readers_never_observe_partial_transactions() {
 #[test]
 fn limits_abort_the_whole_transaction() {
     let directory = Directory::new();
-    let store = Store::open_with_options(
-        &directory.0,
-        Options {
-            max_transaction_pages: 4,
-        },
-        file_io::DirectoryDurability::Required,
-        &mut file_io::DirectorySyncSummary::default(),
-    )
-    .unwrap();
+    let store = directory.open();
     write(&store, b"existing", b"old");
     let snapshot = store.snapshot().unwrap();
     let mut transaction = store.begin().unwrap();
     transaction.put(b"existing", b"new").unwrap();
     assert!(matches!(
-        transaction.put(b"too-large", &vec![9; 32_000]),
-        Err(Error::TransactionTooLarge)
+        transaction.put(b"too-large", &vec![9; MAX_VALUE_SIZE + 1]),
+        Err(Error::ValueTooLarge)
     ));
     assert!(matches!(
         transaction.commit(),
@@ -481,9 +473,14 @@ fn snapshots_keep_their_values_across_flush_and_compaction() {
         tx.commit().unwrap();
         store.maintain().unwrap();
     }
-    // The old snapshot still reads its original value after resident versions
-    // were driven out. This also catches inadvertently retaining each rewrite.
-    assert_eq!(store.runtime.engine.reader().retained_row_bytes(), 0);
+    // The old snapshot reads its original value after the roots change.
+    assert!(store
+        .runtime
+        .tablets()
+        .pin(DATASET)
+        .unwrap()
+        .coverage()
+        .is_some());
     let copy = before.pin_same_root().unwrap();
     drop(before);
     assert_eq!(
@@ -515,42 +512,21 @@ fn snapshots_keep_their_values_across_flush_and_compaction() {
 }
 
 #[test]
-fn missing_store_and_invalid_options_do_not_create_data() {
+fn missing_store_does_not_create_data() {
     let directory = Directory::new();
     assert!(Store::open_existing(&directory.0).is_err());
-    assert!(!directory.0.exists());
-    assert!(matches!(
-        Store::open_with_options(
-            &directory.0,
-            Options {
-                max_transaction_pages: 0
-            },
-            file_io::DirectoryDurability::Required,
-            &mut file_io::DirectorySyncSummary::default()
-        ),
-        Err(Error::InvalidOptions)
-    ));
     assert!(!directory.0.exists());
 }
 
 #[test]
 fn maximum_key_and_value_survive_checkpoint_and_reopen() {
     let directory = Directory::new();
-    let open = || {
-        Store::open_with_options(
-            &directory.0,
-            Options {
-                max_transaction_pages: 16384,
-            },
-            file_io::DirectoryDurability::Required,
-            &mut file_io::DirectorySyncSummary::default(),
-        )
-        .unwrap()
-    };
+    let open = || directory.open();
     let store = open();
     // A zero byte occupies two bytes in an encoded SSTable key.
     let key = vec![0; MAX_KEY_SIZE];
     let value = vec![17; MAX_VALUE_SIZE];
+    // The key and value together exceed 16 MiB in a single default transaction.
     write(&store, &key, &value);
     store.maintain().unwrap();
     drop(store);
@@ -571,7 +547,15 @@ fn interrupted_writer() {
     };
     let store = Store::open_existing(directory).unwrap();
     let mut held = store.begin().unwrap();
-    held.put(b"unfinished", b"never committed").unwrap();
+    held.put(b"unfinished", &vec![5; 128 * 1024]).unwrap();
+    store.maintain().unwrap();
+    assert!(store
+        .runtime
+        .tablets()
+        .pin(DATASET)
+        .unwrap()
+        .coverage()
+        .is_some());
     let mut pair = store.begin().unwrap();
     for key in [b"left".as_slice(), b"right"] {
         pair.put(key, &vec![2; 65_537]).unwrap();
@@ -721,7 +705,7 @@ fn simultaneous_transactions_on_the_same_counter_preserve_increments() {
 
 #[test]
 fn corrupted_published_state_is_rejected_without_reinitialization() {
-    for name in ["manifest", "data.sst"] {
+    for name in ["tablet/manifest", "tablet/sstables"] {
         let directory = Directory::new();
         let store = directory.open();
         write(&store, b"durable", b"value");
@@ -747,7 +731,7 @@ fn corrupted_published_state_is_rejected_without_reinitialization() {
 fn background_maintenance_publishes_committed_data_while_idle() {
     let directory = Directory::new();
     let store = directory.open();
-    let manifest = directory.0.join("manifest");
+    let manifest = directory.0.join("tablet/manifest");
     let initial = fs::read(&manifest).unwrap();
     let previous = store.snapshot().unwrap();
     let payload = vec![0xa5; 512 * 1024];
@@ -803,17 +787,20 @@ fn failed_manifest_publication_fences_live_store_and_recovers_committed_wal() {
     let store = directory.open();
     write(&store, b"base", b"old");
     store.maintain().unwrap();
-    let manifest = fs::read(directory.0.join("manifest")).unwrap();
+    let manifest = fs::read(directory.0.join("tablet/manifest")).unwrap();
 
     // Opening the manifest staging file for writing must fail, even when
     // these tests run as root. The published manifest remains accessible.
-    let obstacle = directory.0.join("metadata.tmp");
+    let obstacle = directory.0.join("tablet/metadata.tmp");
     fs::create_dir(&obstacle).unwrap();
     write(&store, b"new", b"acknowledged");
     assert!(store.maintain().is_err());
     assert!(store.check_health().is_err());
     assert!(store.begin().is_err());
-    assert_eq!(fs::read(directory.0.join("manifest")).unwrap(), manifest);
+    assert_eq!(
+        fs::read(directory.0.join("tablet/manifest")).unwrap(),
+        manifest
+    );
 
     drop(store);
     fs::remove_dir(obstacle).unwrap();
@@ -827,7 +814,7 @@ fn failed_manifest_publication_fences_live_store_and_recovers_committed_wal() {
 fn compacted_blocks_are_reused_after_releasing_a_snapshot() {
     let directory = Directory::new();
     let store = directory.open();
-    let path = directory.0.join("data.sst");
+    let path = directory.0.join("tablet/sstables");
     let overwrite = |value: u8| {
         write(&store, b"one key", &vec![value; 65_537]);
         store.maintain().unwrap();
@@ -886,7 +873,45 @@ fn key_only_and_value_reads_share_one_merged_cursor_position() {
 }
 
 #[test]
-fn tier_compaction_keeps_a_delete_that_masks_an_older_run() {
+fn key_only_scan_does_not_open_overflow_values() {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let directory = Directory::new();
+    let store = directory.open();
+    write(&store, b"large", &vec![0xe7; 128 * 1024]);
+    store.maintain().unwrap();
+
+    drop(store);
+    let store = directory.open();
+    // Compaction may have left an older copy on free pages. Damage one byte
+    // in every long payload run so the live value cannot be read either.
+    let path = directory.0.join("tablet/sstables");
+    let data = fs::read(&path).unwrap();
+    let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let mut run = 0;
+    for (offset, &byte) in data.iter().enumerate() {
+        if byte == 0xe7 {
+            run += 1;
+            if run == 64 {
+                file.seek(SeekFrom::Start(offset as u64)).unwrap();
+                file.write_all(&[0]).unwrap();
+            }
+        } else {
+            run = 0;
+        }
+    }
+    file.sync_all().unwrap();
+    drop(file);
+
+    let snapshot = store.snapshot().unwrap();
+    let mut keys = snapshot.scan(Range::all()).unwrap();
+    assert_eq!(keys.next_key().unwrap().unwrap(), b"large");
+    assert!(keys.next_key().is_none());
+    assert!(snapshot.get(b"large").is_err());
+}
+
+#[test]
+fn compaction_keeps_a_delete_that_masks_an_older_value() {
     let directory = Directory::new();
     let store = directory.open();
     for batch in 0..17u8 {
@@ -914,34 +939,82 @@ fn tier_compaction_keeps_a_delete_that_masks_an_older_run() {
 #[test]
 fn interrupted_bootstrap_is_retried_and_published_data_is_preserved() {
     let directory = Directory::new();
-    fs::create_dir_all(directory.0.join("wal.init")).unwrap();
-    fs::write(directory.0.join("wal.init/manifest"), b"torn").unwrap();
-    fs::write(directory.0.join("data.sst.init"), b"torn").unwrap();
+    // File metadata initialization can stop after creating the records file
+    // or staging a manifest, before it installs the first manifest.
+    let tablet_dir = directory.0.join("tablet");
+    fs::create_dir_all(&tablet_dir).unwrap();
+    fs::write(tablet_dir.join("metadata-records-0"), []).unwrap();
+    fs::write(tablet_dir.join("metadata.tmp"), b"torn").unwrap();
     let store = directory.open();
     write(&store, b"durable", b"value");
     store.maintain().unwrap();
     drop(store);
-    fs::remove_file(directory.0.join("manifest")).unwrap();
+    fs::remove_file(directory.0.join("tablet/manifest")).unwrap();
     fs::remove_dir_all(directory.0.join("wal")).unwrap();
     assert!(Store::open(&directory.0).is_err());
     assert!(!directory.0.join("wal").exists());
-    assert!(!directory.0.join("manifest").exists());
+    assert!(!directory.0.join("tablet/manifest").exists());
 }
 
 #[test]
-fn reads_progress_while_the_worker_owns_the_disk() {
+fn an_active_writer_can_be_flushed_and_resolved_after_maintenance() {
+    for commit in [false, true] {
+        let directory = Directory::new();
+        let store = directory.open();
+        let before = store.snapshot().unwrap();
+        let value = vec![0x42; 128 * 1024];
+        let mut held = store.begin().unwrap();
+        held.put(b"still running", &value).unwrap();
+        store.maintain().unwrap();
+        assert!(store
+            .runtime
+            .tablets()
+            .pin(DATASET)
+            .unwrap()
+            .coverage()
+            .is_some());
+        // The pinned root contains the row before a commit decision exists.
+        let physical = store.runtime.tablets().pin(DATASET).unwrap();
+        let (rows, _) = physical
+            .estimate_scan(Bound::Unbounded, Bound::Unbounded, 1, &[])
+            .unwrap();
+        assert!(rows > 0);
+        drop(physical);
+        assert_eq!(
+            held.get(b"still running").unwrap().as_deref(),
+            Some(value.as_slice())
+        );
+        assert_eq!(store.get(b"still running").unwrap(), None);
+        if commit {
+            held.commit().unwrap();
+        } else {
+            held.rollback();
+        }
+        assert_eq!(before.get(b"still running").unwrap(), None);
+        let expected = commit.then_some(value.as_slice());
+        assert_eq!(store.get(b"still running").unwrap().as_deref(), expected);
+        drop((before, store));
+        assert_eq!(
+            directory.open().get(b"still running").unwrap().as_deref(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn reads_progress_during_maintenance_with_an_open_writer() {
     let directory = Directory::new();
     let store = directory.open();
     write(&store, b"key", b"value");
-    store.maintain().unwrap();
-    let worker = store.runtime.maintenance_disk_guard();
-    let reader = store.clone();
-    let (send, recv) = mpsc::channel();
-    let join = thread::spawn(move || send.send(reader.get(b"key")).unwrap());
-    let result = recv.recv_timeout(Duration::from_secs(5));
-    drop(worker);
-    join.join().unwrap();
-    assert_eq!(result.unwrap().unwrap().as_deref(), Some(&b"value"[..]));
+    let mut pending = store.begin().unwrap();
+    pending.put(b"pending", &vec![3; 128 * 1024]).unwrap();
+    let worker = store.clone();
+    let (sent, done) = mpsc::channel();
+    let thread = thread::spawn(move || sent.send(worker.maintain()).unwrap());
+    assert_eq!(store.get(b"key").unwrap().as_deref(), Some(&b"value"[..]));
+    assert_eq!(store.get(b"pending").unwrap(), None);
+    done.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    thread.join().unwrap();
 }
 
 fn cross_segment_value() -> Vec<u8> {
@@ -958,8 +1031,6 @@ fn large_value_writer() {
         return;
     };
     let store = Store::open(dir).unwrap();
-    // Keep maintenance away from the WAL until the parent reopens it.
-    let _held = store.begin().unwrap();
     write(&store, b"anchor", b"acknowledged");
     let mut tx = store.begin().unwrap();
     tx.put(b"large", &cross_segment_value()).unwrap();

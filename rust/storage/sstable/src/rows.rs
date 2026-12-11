@@ -156,18 +156,16 @@ struct StoredRow {
 }
 
 /// A pinned value which defers overflow I/O until the caller needs its bytes.
-pub struct StoredValue(ValueLocation);
-
-enum ValueLocation {
+enum StoredValue {
     Inline(Arc<[u8]>),
     Overflow(storage_io::BlockObject),
 }
 
 impl StoredValue {
-    pub fn read(self) -> Result<Arc<[u8]>> {
-        match self.0 {
-            ValueLocation::Inline(bytes) => Ok(bytes),
-            ValueLocation::Overflow(object) => Ok(Arc::from(super::read_object(&object)?)),
+    fn read(self) -> Result<Arc<[u8]>> {
+        match self {
+            StoredValue::Inline(bytes) => Ok(bytes),
+            StoredValue::Overflow(object) => Ok(Arc::from(super::read_object(&object)?)),
         }
     }
 }
@@ -199,6 +197,7 @@ struct RowCursor {
     blocks: std::ops::Range<usize>,
     rows: std::vec::IntoIter<StoredRow>,
     reverse: bool,
+    include_values: bool,
     failed: bool,
 }
 
@@ -210,11 +209,6 @@ impl Sstable {
 
     pub fn version_rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> VersionRows<'_> {
         VersionRows { table: self, cursor: RowCursor::new(self, bounds.into(), reverse) }
-    }
-
-    /// Keep the physical table pinned for an independently owned scan.
-    pub fn owned_rows(self: &Arc<Self>, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>) -> OwnedRows {
-        OwnedRows { table: self.clone(), cursor: RowCursor::new(self, bounds.into(), false) }
     }
 
     fn block_range(&self, start: &Bound<Vec<u8>>, end: &Bound<Vec<u8>>) -> std::ops::Range<usize> {
@@ -250,7 +244,7 @@ impl Sstable {
 impl RowCursor {
     fn new(table: &Sstable, bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>), reverse: bool) -> Self {
         let blocks = table.block_range(&bounds.0, &bounds.1);
-        Self { bounds, blocks, rows: Vec::new().into_iter(), reverse, failed: false }
+        Self { bounds, blocks, rows: Vec::new().into_iter(), reverse, include_values: true, failed: false }
     }
 
     fn load(&self, table: &Sstable, index: usize) -> Result<Vec<StoredRow>> {
@@ -282,14 +276,13 @@ impl RowCursor {
                     [1] => true,
                     _ => return Err(micro_block::Error::InvalidData.into()),
                 };
-                let payload = match micro.cell(position, 2)? {
-                    Cell::Bytes(bytes) => ValueLocation::Inline(Arc::from(bytes)),
-                    Cell::Outrow(bytes) => {
-                        let raw = bytes
-                            .try_into()
-                            .map_err(|_| micro_block::Error::InvalidData)?;
+                let payload = match (self.include_values, micro.cell(position, 2)?) {
+                    (false, _) => StoredValue::Inline(Arc::default()),
+                    (true, Cell::Bytes(bytes)) => StoredValue::Inline(Arc::from(bytes)),
+                    (true, Cell::Outrow(bytes)) => {
+                        let raw = bytes.try_into().map_err(|_| micro_block::Error::InvalidData)?;
                         let ordinal = usize::try_from(u64::from_le_bytes(raw)).map_err(|_| micro_block::Error::InvalidData)?;
-                        ValueLocation::Overflow(table.overflow.get(ordinal).ok_or(micro_block::Error::InvalidData)?.clone())
+                        StoredValue::Overflow(table.overflow.get(ordinal).ok_or(micro_block::Error::InvalidData)?.clone())
                     }
                     _ => return Err(micro_block::Error::InvalidData.into()),
                 };
@@ -297,7 +290,7 @@ impl RowCursor {
                     key,
                     version,
                     deleted,
-                    payload: StoredValue(payload),
+                    payload,
                 });
             }
         }
@@ -327,6 +320,14 @@ impl RowCursor {
     }
 }
 
+impl VersionRows<'_> {
+    /// Project only keys, versions and tombstone flags. The payload is empty.
+    pub fn without_values(mut self) -> Self {
+        self.cursor.include_values = false;
+        self
+    }
+}
+
 impl Iterator for VersionRows<'_> {
     type Item = Result<PhysicalRow<FrozenRowVersion>>;
 
@@ -342,6 +343,13 @@ impl Iterator for VersionRows<'_> {
 
 pub struct Rows<'a>(VersionRows<'a>);
 
+impl Rows<'_> {
+    /// Project only keys, versions and tombstone flags. The payload is empty.
+    pub fn without_values(self) -> Self {
+        Self(self.0.without_values())
+    }
+}
+
 impl Iterator for Rows<'_> {
     type Item = Result<PhysicalRow>;
 
@@ -353,38 +361,5 @@ impl Iterator for Rows<'_> {
                 FrozenRowVersion::Pending { .. } => Err(micro_block::Error::InvalidData.into()),
             }
         })
-    }
-}
-
-
-/// A committed row with a separately readable value, including a tombstone's
-/// physical payload. Callers comparing keys can drop this without reading a LOB.
-pub struct CommittedEntry {
-    pub key: Vec<u8>,
-    pub version: u64,
-    pub deleted: bool,
-    pub payload: StoredValue,
-}
-
-pub struct OwnedRows {
-    table: Arc<Sstable>,
-    cursor: RowCursor,
-}
-
-impl Iterator for OwnedRows {
-    type Item = Result<CommittedEntry>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.cursor.failed { return None; }
-        let next = self.cursor.advance(&self.table).and_then(|row| {
-            row.map(|row| match row.version {
-                FrozenRowVersion::Committed { version } => Ok(CommittedEntry {
-                    key: row.key, version, deleted: row.deleted, payload: row.payload,
-                }),
-                FrozenRowVersion::Pending { .. } => Err(micro_block::Error::InvalidData.into()),
-            }).transpose()
-        });
-        self.cursor.failed = next.is_err();
-        next.transpose()
     }
 }

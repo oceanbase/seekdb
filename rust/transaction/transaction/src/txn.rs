@@ -785,10 +785,15 @@ impl PhysicalReadLease {
 
     /// Return ordered overlay mutations, retaining physical predecessor bounds.
     pub fn scan_point_changes(&self, range: ScanRange<'_>) -> Result<Vec<(Vec<u8>, PointChange)>> {
+        self.project_point_changes(range, true)
+    }
+
+    /// Presence-only scans preserve version and delta metadata but omit value bytes.
+    pub fn project_point_changes(&self, range: ScanRange<'_>, include_values: bool) -> Result<Vec<(Vec<u8>, PointChange)>> {
         let page = self.scan_borrowed_page(range)?;
         Ok(page.rows.iter().map(|row| {
             let change = PointChange {
-                value: row.value().map(<[u8]>::to_vec),
+                value: row.value().map(|value| if include_values { value.to_vec() } else { Vec::new() }),
                 is_delta: row.delta_base.is_some(),
                 base_version: row.delta_base.map_or(0, |base| base.version),
                 base_sequence: row.delta_base.map_or(0, |base| base.sequence),

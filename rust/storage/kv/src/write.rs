@@ -12,15 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::runtime::WriterGuard;
 use crate::{
     encode_key, encode_range, read_point, CommitInfo, Cursor, Error, Range, Result, Store, DATASET,
-    MAX_VALUE_SIZE, PAGE_SIZE,
+    MAX_VALUE_SIZE,
 };
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ops::RangeBounds;
-use std::sync::Arc;
 use transaction::{Isolation, Mutation};
 
 // Checking the set against (begin, commit] also detects inserts into an empty
@@ -85,41 +83,35 @@ pub struct Transaction<'a> {
     store: &'a Store,
     tx: transaction::Transaction,
     base: transaction::Snapshot,
-    view: Arc<crate::disk::View>,
     reads: RefCell<Reads>,
-    bytes: usize,
+    wrote: bool,
     failed: bool,
     finished: bool,
-    // The guard excludes the maintenance recovery cut until decision/abort.
-    _writer: WriterGuard<'a>,
 }
 
 impl<'a> Transaction<'a> {
     pub(crate) fn begin(store: &'a Store) -> Result<Self> {
-        let writer = store.runtime.enter_writer()?;
-        let engine = &store.runtime.engine;
+        store.check_health()?;
+        let engine = store.runtime.transaction_engine();
         let tx = engine.begin(Isolation::RepeatableRead, false)?;
-        let pinned = store
-            .runtime
-            .pin(Some(&tx))
-            .and_then(|(own, _, disk)| Ok((own.committed_at(own.version())?, disk)));
-        let (base, view) = match pinned {
-            Ok(pins) => pins,
+        let base = match engine
+            .snapshot(Some(&tx))
+            .and_then(|own| own.committed_at(own.version()))
+        {
+            Ok(base) => base,
             Err(error) => {
                 if engine.abort(&tx).is_err() {
                     store.runtime.fence();
                 }
-                return Err(error);
+                return Err(error.into());
             }
         };
         Ok(Self {
             store,
             tx,
             base,
-            view,
-            _writer: writer,
             reads: Default::default(),
-            bytes: 0,
+            wrote: false,
             failed: false,
             finished: false,
         })
@@ -132,33 +124,27 @@ impl<'a> Transaction<'a> {
         self.store.check_health()
     }
 
-    fn overlay(&self) -> Result<transaction::PhysicalReadLease> {
-        Ok(self
+    fn read(&self) -> Result<tablet_storage::TabletRead> {
+        let snapshot = self
             .store
             .runtime
-            .engine
-            .snapshot(Some(&self.tx))?
-            .pin_physical(DATASET, self.view.coverage())?)
+            .transaction_engine()
+            .snapshot(Some(&self.tx))?;
+        self.store.runtime.pin(&snapshot)
     }
 
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         self.check()?;
         let key = encode_key(key)?;
         self.reads.borrow_mut().point(&key);
-        read_point(&self.overlay()?, &self.view, self.base.version(), &key)
+        read_point(&self.read()?, &key)
     }
 
     pub fn scan(&self, range: Range) -> Result<Cursor<'_>> {
         self.check()?;
         let range = encode_range(range)?;
         self.reads.borrow_mut().range(&range);
-        Cursor::new(
-            &self.store.runtime,
-            self.overlay()?,
-            &self.view,
-            self.base.version(),
-            range,
-        )
+        Ok(Cursor::new(&self.store.runtime, self.read()?, range))
     }
 
     fn stage(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<()> {
@@ -166,22 +152,16 @@ impl<'a> Transaction<'a> {
         if value.is_some_and(|v| v.len() > MAX_VALUE_SIZE) {
             return Err(Error::ValueTooLarge);
         }
-        let bytes = self
-            .bytes
-            .saturating_add(key.len() + 32 + value.map_or(0, <[u8]>::len));
-        if bytes.div_ceil(PAGE_SIZE) > self.store.options.max_transaction_pages {
-            return Err(Error::TransactionTooLarge);
-        }
         let mutation = match value {
             Some(v) => Mutation::put(&key, v),
             None => Mutation::delete_storage_key(&key),
         };
-        let engine = &self.store.runtime.engine;
+        let engine = self.store.runtime.transaction_engine();
         let stmt = engine.begin_statement(&self.tx)?;
         let write = engine.write_statement_batch(&self.tx, &stmt, DATASET, &[mutation]);
         engine.end_statement(&self.tx, &stmt, write.is_err())?;
         write?;
-        self.bytes = bytes;
+        self.wrote = true;
         Ok(())
     }
 
@@ -206,7 +186,7 @@ impl<'a> Transaction<'a> {
     }
 
     fn validate_reads(&self) -> Result<()> {
-        let latest = self.store.runtime.engine.snapshot(None)?;
+        let latest = self.store.runtime.transaction_engine().snapshot(None)?;
         if latest.version() == self.base.version() {
             return Ok(());
         }
@@ -221,8 +201,8 @@ impl<'a> Transaction<'a> {
 
     pub fn commit(mut self) -> Result<CommitInfo> {
         self.check()?;
-        let engine = &self.store.runtime.engine;
-        let result = if self.bytes == 0 {
+        let engine = self.store.runtime.transaction_engine();
+        let result = if !self.wrote {
             engine.commit(&self.tx)
         } else if self.reads.borrow().is_empty() {
             let _blind = self.store.commit_gate.read().map_err(|_| Error::Poisoned)?;
@@ -246,9 +226,6 @@ impl<'a> Transaction<'a> {
             Err(error) => return Err(error.into()),
         };
         self.finished = true;
-        if self.bytes != 0 {
-            self.store.runtime.committed(self.bytes);
-        }
         Ok(CommitInfo {
             generation,
             pages_written: 0,
@@ -263,7 +240,14 @@ impl<'a> Transaction<'a> {
 
 impl Drop for Transaction<'_> {
     fn drop(&mut self) {
-        if !self.finished && self.store.runtime.engine.abort(&self.tx).is_err() {
+        if !self.finished
+            && self
+                .store
+                .runtime
+                .transaction_engine()
+                .abort(&self.tx)
+                .is_err()
+        {
             self.store.runtime.fence();
         }
     }

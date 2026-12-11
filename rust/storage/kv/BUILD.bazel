@@ -6,11 +6,11 @@ package(default_visibility = ["//rust:__subpackages__"])
 native_rust_library(
     crate_name = "kv",
     deps = [
-        "//rust/libraries/checksum",
         "//rust/replication/wal:wal",
         "//rust/storage/file-io:file_io",
-        "//rust/storage/sstable:sstable",
-        "//rust/storage/storage-io:storage_io",
+        "//rust/storage/storage-engine:storage_engine",
+        "//rust/storage/storage-metadata:storage_metadata",
+        "//rust/storage/tablet-storage:tablet_storage",
         "//rust/transaction/transaction:transaction",
     ],
 )

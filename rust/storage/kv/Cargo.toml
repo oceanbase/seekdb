@@ -10,8 +10,8 @@ crate-type = ["rlib"]
 
 [dependencies]
 file-io = { workspace = true }
-checksum = { workspace = true }
-sstable = { workspace = true }
-storage-io = { workspace = true }
+storage-engine = { workspace = true }
+storage-metadata = { workspace = true }
+tablet-storage = { workspace = true }
 transaction = { workspace = true }
 wal = { workspace = true }

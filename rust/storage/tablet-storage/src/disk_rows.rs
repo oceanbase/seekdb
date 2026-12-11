@@ -34,10 +34,10 @@ impl TabletView {
     }
 
     pub(crate) fn disk_rows_with_snapshot<'a>(&'a self, range: storage_metadata::Range, reverse: bool, lease: Option<&'a PhysicalReadLease>) -> Rows<'a> {
-        self.disk_rows_for_base(range, reverse, lease, None)
+        self.project_disk_rows(range, reverse, lease, None, true)
     }
 
-    pub(crate) fn disk_rows_for_base<'a>(&'a self, range: storage_metadata::Range, reverse: bool, lease: Option<&'a PhysicalReadLease>, before: Option<(u64, u64)>) -> Rows<'a> {
+    pub(crate) fn project_disk_rows<'a>(&'a self, range: storage_metadata::Range, reverse: bool, lease: Option<&'a PhysicalReadLease>, before: Option<(u64, u64)>, include_values: bool) -> Rows<'a> {
         if self.tables.iter().any(|table| table.has_pending()) {
             let mut raw = range.clone();
             if let Bound::Included(start) | Bound::Excluded(start) = &range.start {
@@ -50,15 +50,22 @@ impl TabletView {
                     raw.end = Bound::Excluded(crate::row_end(self.tablet, &key));
                 }
             }
-            return Rows::Mixed(MixedRows { streams: self.tables.iter().map(|table|
-                (table.as_ref(), table.version_rows(raw.clone(), reverse).peekable())).collect(),
+            return Rows::Mixed(MixedRows { streams: self.tables.iter().map(|table| {
+                let rows = table.version_rows(raw.clone(), reverse);
+                let rows = if include_values { rows } else { rows.without_values() };
+                (table.as_ref(), rows.peekable())
+            }).collect(),
                 range, reverse, lease, before, buffered: Vec::new().into_iter() });
         }
         Rows::Committed(CommittedRows {
             streams: self
                 .tables
                 .iter()
-                .map(|table| table.rows(range.clone(), reverse).peekable())
+                .map(|table| {
+                    let rows = table.rows(range.clone(), reverse);
+                    let rows = if include_values { rows } else { rows.without_values() };
+                    rows.peekable()
+                })
                 .collect(),
             reverse,
         })
