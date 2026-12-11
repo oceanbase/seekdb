@@ -26,6 +26,8 @@ pub(crate) struct TransactionDirectory {
     active: BTreeMap<TxId, Box<TxEntry>>,
     admissions: Admissions,
     decided: Decisions,
+    next_gc_probe: u64,
+    pub(crate) records: crate::checkpoint::RecordTracker,
 }
 
 // Transaction IDs are allocated in sequence, but recovery and recycling can leave gaps.
@@ -152,10 +154,12 @@ impl TransactionDirectory {
     }
 
     pub(crate) fn replay_entry(&mut self, id: TxId) -> &mut TxEntry {
+        self.records.mark(id);
         self.decided.get_mut(&id).unwrap_or_else(|| self.active.entry(id).or_insert_with(|| Box::new(TxEntry::new(id))))
     }
 
     pub(crate) fn decide(&mut self, id: TxId, part: u64, outcome: Outcome, end_scn: Option<NonZeroU64>) {
+        if part != 0 { self.records.mark(id); }
         let recent = self.admissions.index(id).and_then(|i| self.admissions.slots[i].1.take());
         let mut entry = recent.or_else(|| self.active.remove(&id)).unwrap_or_else(|| Box::new(TxEntry::new(id)));
         entry.part = part;
@@ -167,7 +171,10 @@ impl TransactionDirectory {
     // The last resident version was released under State, and storage
     // certified that no installed pending row can request this decision.
     pub(crate) fn take_unreferenced_decision(&mut self, id: TxId) -> Option<Box<TxEntry>> {
-        self.decided.remove_if(id, |entry| !entry.visibility.handle_live.load(Ordering::Acquire))
+        let removed = self.decided.remove_if(id, |entry| !entry.visibility.handle_live.load(Ordering::Acquire)
+            && entry.visibility.physical_refs.load(Ordering::Acquire) == 0);
+        if removed.as_ref().is_some_and(|entry| entry.part != 0) { self.records.mark(id); }
+        removed
     }
 
     pub(super) fn admission_limit(&self) -> u64 {
@@ -199,20 +206,27 @@ impl TransactionDirectory {
         (self.decided.range(TxId(0), TxId(u64::MAX)).next_back().map(|(&id, _)| id), closed)
     }
 
+    /// Bound the idle maintenance probe even when many decisions are retained by readers.
+    pub(super) fn has_reclaimable_outcomes(&mut self) -> bool {
+        let mut candidates = self.decided.range(TxId(self.next_gc_probe), TxId(u64::MAX));
+        let found = candidates.by_ref().take(4096).any(|(_, entry)| can_reclaim_outcome(entry, None));
+        self.next_gc_probe = candidates.next().map_or(0, |(id, _)| id.0);
+        found
+    }
+
     pub(super) fn collect_expired(&mut self, from: TxId, through: TxId, oldest_pending: Option<u64>) -> (Option<TxId>, RetiredEntries) {
         const BATCH_SIZE: usize = 4_096;
         let mut candidates = self.decided.range(from, through);
         let ids: Vec<_> = candidates.by_ref().take(BATCH_SIZE).filter_map(|(&id, entry)| {
-            let needed_by_storage = entry.part != 0 && oldest_pending.is_some_and(|boundary| {
-                entry.end_scn.is_none_or(|end| end.get() > boundary)
-            });
-            (!needed_by_storage
-                && entry.visibility.resident_rows.load(std::sync::atomic::Ordering::Acquire) == 0
-                && !entry.visibility.handle_live.load(Ordering::Acquire)).then_some(id)
+            can_reclaim_outcome(entry, oldest_pending).then_some(id)
         }).collect();
         let next = candidates.next().map(|(&id, _)| id);
         drop(candidates);
-        let expired = ids.into_iter().map(|id| self.decided.remove_if(id, |_| true).unwrap()).collect();
+        let expired = ids.into_iter().map(|id| {
+            let entry = self.decided.remove_if(id, |_| true).unwrap();
+            if entry.part != 0 { self.records.mark(id); }
+            entry
+        }).collect();
         (next, expired)
     }
 
@@ -225,6 +239,15 @@ impl TransactionDirectory {
             _ => active.next(),
         })
     }
+}
+
+fn can_reclaim_outcome(entry: &TxEntry, oldest_pending: Option<u64>) -> bool {
+    let needed_by_storage = entry.part != 0 && oldest_pending.is_some_and(|boundary| {
+        entry.end_scn.is_none_or(|end| end.get() > boundary)
+    });
+    !needed_by_storage && entry.visibility.physical_refs.load(Ordering::Acquire) == 0
+        && entry.visibility.resident_rows.load(Ordering::Acquire) == 0
+        && !entry.visibility.handle_live.load(Ordering::Acquire)
 }
 
 impl Index<&TxId> for TransactionDirectory {

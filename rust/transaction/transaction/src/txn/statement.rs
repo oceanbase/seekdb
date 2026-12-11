@@ -466,6 +466,7 @@ impl Engine {
             (Some(part), Some(apply))
         };
         let mut state = self.reader.state.write().unwrap();
+        if part.is_some() || after < through { state.transactions.records.mark(tx.id); }
         let entry = state.transactions.get_mut(&tx.id).unwrap();
         if after < through {
             entry.undo(after, through);

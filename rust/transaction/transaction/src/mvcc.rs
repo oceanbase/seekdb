@@ -1512,7 +1512,9 @@ impl Rows {
         transactions: &'a TransactionDirectory,
         retired: &'a BTreeMap<TabletId, u64>,
         held_floor: u64,
-    ) -> Vec<FrozenRow> {
+        include_rows: bool,
+        mut covered: impl FnMut(TabletId, &TxVisibility, u64) -> bool,
+    ) -> Result<Vec<FrozenRow>> {
         let mut frozen = Vec::new();
         for (&tablet, rows) in &self.tablets {
             if retired.get(&tablet).is_some_and(|&version| held_floor >= version) { continue; }
@@ -1521,13 +1523,17 @@ impl Rows {
                     if row.published_presence.is_none() && row.sequence <= transactions[&row.visibility.id()].checkpoint_sequence()
                         && !row.visibility.rolled_back(row.sequence)
                     {
+                        if !include_rows {
+                            if covered(tablet, &row.visibility, row.sequence) { continue; }
+                            return Err(Error::CheckpointRowsPending);
+                        }
                         frozen.push(FrozenRow { tablet, tx: row.visibility.id(), sequence: row.sequence,
                             key: Arc::clone(key), data: row.data.export(), was_present: row.was_present });
                     }
                 }
             }
         }
-        frozen
+        Ok(frozen)
     }
 
     pub(crate) fn get(

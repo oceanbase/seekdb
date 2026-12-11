@@ -25,7 +25,7 @@ pub use change_stream::{
     ChangedRow, CommittedChanges, NetChanges,
 };
 pub use checkpoint::{
-    Checkpoint, CommittedRows, CommittedTablet, FrozenTablet, TabletFreezeBoundary, TabletPublication,
+    Checkpoint, CheckpointRecords, CommittedRows, CommittedTablet, FrozenTablet, TabletFreezeBoundary, TabletPublication,
 };
 pub use log::{EffectKind, StorageEffect};
 pub use mvcc::{

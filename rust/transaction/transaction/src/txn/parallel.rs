@@ -545,6 +545,7 @@ impl Engine {
             part = part.checked_add(1).ok_or(Error::Exhausted)?;
             let apply = self.append(log::encode(tx.id, part, Event::BranchUndo(ranges))?)?;
             let mut state = self.reader.state.write().unwrap();
+            state.transactions.records.mark(tx.id);
             let entry = state.transactions.get_mut(&tx.id).unwrap();
             for range in ranges {
                 entry.undo(range.after, range.through);

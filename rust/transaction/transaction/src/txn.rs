@@ -55,7 +55,7 @@ use wal::{DurableApply, Stream, TrackedAppend, TrackedAppendBatch};
 use crate::change_stream::{ChangeCheckpoint, ChangeStream};
 
 use crate::{
-    checkpoint::{Checkpoint, CommittedTablet, FrozenCheckpoint, FrozenTablet},
+    checkpoint::{Checkpoint, CheckpointRecords, CommittedTablet, FrozenCheckpoint, FrozenTablet, TabletPublication},
     log::{self, Event},
     mvcc::{
         BorrowedScanPage, Dml, FrozenTabletRow, Mutation, OwnedScanRow, PointChange,
@@ -129,6 +129,8 @@ pub enum Error {
     InvalidBatch,
     InvalidLog,
     InvalidCheckpoint,
+    /// An applied, durable row still requires its resident image for recovery.
+    CheckpointRowsPending,
     ReplayIncomplete,
     EffectsPending,
     AdmissionClosed,
@@ -1281,6 +1283,7 @@ impl State {
     }
 
     fn confirm_buffered_redo(&mut self, id: TxId, applied: &[DurableApply]) {
+        self.transactions.records.mark(id);
         let writer = self.transactions.get_mut(&id).unwrap().workspace_mut().writer.get_mut().unwrap();
         let buffer = writer.buffered_redo.take().unwrap();
         let redo = buffer.lock().unwrap();
@@ -2524,6 +2527,29 @@ impl Engine {
     /// pending row belonged to an active transaction. Include table versions
     /// held by readers. The storage owner serializes this boundary with installs.
     pub fn checkpoint_with_pending_rows(&self, oldest_pending: Option<u64>) -> Result<Checkpoint> {
+        Ok(self.capture_checkpoint(oldest_pending, true, &BTreeMap::new())?.into_checkpoint())
+    }
+
+    /// Probe a bounded slice of terminal outcomes for a native maintenance pass.
+    pub fn has_reclaimable_checkpoint_outcomes(&self) -> bool {
+        let mut state = self.reader.state.write().unwrap();
+        state.transactions.records.has_changes() || state.transactions.has_reclaimable_outcomes()
+    }
+
+    /// Capture transaction records for a storage owner that persists row images
+    /// exclusively in tablets. An uncovered durable row holds the previous WAL base.
+    pub fn checkpoint_records(&self, oldest_pending: Option<u64>) -> Result<CheckpointRecords> {
+        self.checkpoint_records_with_publications(oldest_pending, &BTreeMap::new())
+    }
+
+    /// The storage owner pins the durable roots through checkpoint selection.
+    /// A reader may still keep a covered row in memory past physical installation.
+    pub fn checkpoint_records_with_publications(&self, oldest_pending: Option<u64>,
+        installed: &BTreeMap<TabletId, TabletPublication>) -> Result<CheckpointRecords> {
+        Ok(self.capture_checkpoint(oldest_pending, false, installed)?.into_records())
+    }
+
+    fn capture_checkpoint(&self, oldest_pending: Option<u64>, include_rows: bool, installed: &BTreeMap<TabletId, TabletPublication>) -> Result<FrozenCheckpoint> {
         const RECLAIM_VERSIONS_PER_CHECKPOINT: usize = 4_096;
 
         let (through, closed) = {
@@ -2545,15 +2571,18 @@ impl Engine {
                 from = next;
             }
         }
+        // Downgrade after marking the dirty-set cutoff. Readers can continue
+        // while the checkpoint gathers metadata at that same state boundary.
         let frozen = {
-            let state = self.reader.state.read().unwrap();
+            let mut state = self.reader.state.write().unwrap();
             state.running()?;
             let position = self.wal.applied_tail().map_err(Error::Wal)?;
             let generation = self.checkpoint_generation.try_update(Ordering::Relaxed, Ordering::Relaxed,
                 |generation| generation.checked_add(1)).map_err(|_| Error::Exhausted)? + 1;
-            FrozenCheckpoint::capture(Arc::clone(&self.reader.owner), generation, position, &state)
+            let cut = (!include_rows).then(|| state.transactions.records.capture(generation));
+            let state = RwLockWriteGuard::downgrade(state);
+            FrozenCheckpoint::capture(Arc::clone(&self.reader.owner), generation, position, &state, include_rows, cut, installed)?
         };
-        let image = frozen.into_checkpoint();
         let reclaimed = {
             let mut state = self.reader.state.write().unwrap();
             state.running()?;
@@ -2562,18 +2591,29 @@ impl Engine {
             rows.reclaim_invisible(transactions, retired_tablets, floor, RECLAIM_VERSIONS_PER_CHECKPOINT)
         };
         drop(reclaimed);
-        Ok(image)
+        Ok(frozen)
+    }
+
+    pub fn acknowledge_checkpoint_records(&self, records: &CheckpointRecords) -> Result<()> {
+        self.select_checkpoint(records.checkpoint(), Some(records))
     }
 
     /// Record the image durably selected by the storage owner. Capture,
     /// durable selection, acknowledgment and tablet deletion must be serialized
     /// by that owner.
     pub fn acknowledge_checkpoint(&self, checkpoint: &Checkpoint) -> Result<()> {
+        self.select_checkpoint(checkpoint, None)
+    }
+
+    fn select_checkpoint(&self, checkpoint: &Checkpoint, records: Option<&CheckpointRecords>) -> Result<()> {
         self.reader.check_owner(&checkpoint.owner)?;
         let mut state = self.reader.state.write().unwrap();
         state.running()?;
         if checkpoint.generation < state.live.selected_checkpoint_generation {
             return Err(Error::InvalidCheckpoint);
+        }
+        if let Some(records) = records {
+            state.transactions.records.acknowledge(records)?;
         }
         state.live.selected_checkpoint_generation = checkpoint.generation;
         state.live.selected_checkpoint_tablets.clear();
@@ -2658,6 +2698,15 @@ impl Engine {
         }).collect())
     }
 
+    /// Native checkpoint publication also owns rows of retired tablets while an
+    /// earlier catalog or data snapshot can still open them.
+    pub fn tablets_for_publication(&self) -> Result<Vec<TabletId>> {
+        let state = self.reader.state.read().unwrap();
+        state.running()?;
+        let floor = state.read_floor(&self.reader.snapshots);
+        Ok(state.rows.tablets().filter(|tablet| !state.tablet_retired_at(*tablet, floor)).collect())
+    }
+
     /// Estimate the resident bytes that a physical Tablet can publish, capped
     /// at the caller's remaining freeze budget. The storage owner supplies the
     /// installed cutoff. Private redo and already published versions do not count.
@@ -2698,15 +2747,6 @@ impl Engine {
     ) -> Result<CommittedTablet> {
         let state = self.reader.state.read().unwrap();
         state.running()?;
-    /// Native checkpoint publication also owns rows of retired tablets while an
-    /// earlier catalog or data snapshot can still open them.
-    pub fn tablets_for_publication(&self) -> Result<Vec<TabletId>> {
-        let state = self.reader.state.read().unwrap();
-        state.running()?;
-        let floor = state.read_floor(&self.reader.snapshots);
-        Ok(state.rows.tablets().filter(|tablet| !state.tablet_retired_at(*tablet, floor)).collect())
-    }
-
         self.committed_tablet_at_boundary(&state, tablet, lower_exclusive, state.latest_version)
     }
 
@@ -2771,6 +2811,7 @@ impl Engine {
     ) -> Result<(crate::TabletFreezeBoundary, Box<dyn Iterator<Item = Result<FrozenTabletRow>>>)> {
         let state = self.reader.state.read().unwrap();
         state.running()?;
+        let upper = state.retired_tablets.get(&tablet).map_or(state.latest_version, |retired| retired - 1);
         if state.transactions.active_entries().any(|(_, entry)| entry.checkpoint_sequence() != 0) {
             match self.wal.applied_tail() {
                 Ok(position) => {
@@ -2811,7 +2852,6 @@ impl Engine {
         let state = self.reader.state.read().unwrap();
         state.running()?;
         let position = self.wal.applied_tail().map_err(Error::Wal)?;
-        let upper = state.retired_tablets.get(&tablet).map_or(state.latest_version, |retired| retired - 1);
         let latest_version = state.latest_version.min(position.prev_scn);
         if lower_exclusive > position.prev_scn {
             return Err(Error::InvalidVersion);
@@ -3744,6 +3784,7 @@ impl Engine {
             writer.first_lsn = Some(head.lsn);
         }
         writer.tablets.get_mut(&tablet).unwrap().first_version.get_or_insert(head.scn);
+        state.transactions.records.mark(tx.id);
         let entry = state.transactions.get_mut(&tx.id).unwrap();
         entry.sequence = through;
         entry.part = last_part;

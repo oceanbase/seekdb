@@ -12,6 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod records;
+pub use records::CheckpointRecords;
+pub(crate) use records::{RecordTracker, TransactionCut};
+use records::RecordSection;
+
 use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc};
 
 use wal::{crc64, BaseInfo, MAX_LOG_BODY_SIZE};
@@ -55,6 +60,7 @@ pub(crate) struct FrozenCheckpoint {
     generation: u64,
     position: BaseInfo,
     state: FrozenState,
+    transactions_cut: Option<TransactionCut>,
 }
 
 /// A read-only export of one tablet at an applied WAL cutoff.
@@ -284,18 +290,45 @@ struct FrozenTransaction {
 }
 
 impl FrozenCheckpoint {
-    pub(crate) fn capture(owner: Arc<()>, generation: u64, position: BaseInfo, state: &State) -> Self {
+    pub(crate) fn capture(owner: Arc<()>, generation: u64, position: BaseInfo, state: &State, include_rows: bool, transactions_cut: Option<TransactionCut>, installed: &BTreeMap<TabletId, TabletPublication>) -> Result<Self> {
         let held_floor = state.durable_read_floor();
+        let mut dependencies: BTreeMap<_, _> = state.physical_dependencies.iter()
+            .filter(|(tablet, _)| state.retired_tablets.get(tablet).is_none_or(|&version| held_floor < version))
+            .map(|(&tablet, &coverage)| (tablet, coverage)).collect();
+        let mut discarded: BTreeMap<_, _> = state.discarded_versions.iter()
+            .filter(|(tablet, _)| state.retired_tablets.get(tablet).is_none_or(|&version| held_floor < version))
+            .map(|(&tablet, &version)| (tablet, version)).collect();
+        let rows = state.rows.checkpoint_rows(&state.transactions, &state.retired_tablets, held_floor, include_rows,
+            |tablet, tx, sequence| {
+                let Some(&root) = installed.get(&tablet) else { return false };
+                if root.tablet != tablet || root.replay_lsn == 0 || root.replay_lsn > position.curr_lsn
+                    || root.through > position.prev_scn || root.from_exclusive >= root.through
+                    || dependencies.get(&tablet).is_some_and(|prior| !root.covers(*prior))
+                { return false; }
+                let committed = match tx.outcome() {
+                    Outcome::Committed { version } if root.from_exclusive < version && version <= root.through => Some(version),
+                    _ => None,
+                };
+                if committed.is_none() && !state.published_write_is_covered(root, tx.id(), sequence) { return false; }
+                dependencies.insert(tablet, root);
+                if let Some(version) = committed {
+                    let limit = discarded.entry(tablet).or_default();
+                    *limit = (*limit).max(version);
+                }
+                true
+            })?;
         let state = FrozenState {
             latest_version: state.latest_version,
             catalog_version: state.catalog_version,
             reserved_until: state.reserved_until,
-            transactions: state
-                .transactions
-                .checkpoint_entries()
-                // A purely local read can finish after this cutoff without a WAL decision.
-                // Buffered writers still need an active outcome if recovery aborts their work.
-                .filter(|(_, entry)| entry.part != 0 || entry.current_sequence() != 0)
+            transactions: {
+                let entries: Box<dyn Iterator<Item = (&TxId, &crate::txn::TxEntry)> + '_> =
+                    if let Some(cut) = transactions_cut.as_ref().filter(|cut| cut.is_delta()) {
+                        Box::new(cut.changed_ids().filter_map(|id| state.transactions.get(id).map(|entry| (id, entry))))
+                    } else {
+                        Box::new(state.transactions.checkpoint_entries())
+                    };
+                entries.filter(|(_, entry)| entry.part != 0 || (include_rows && entry.current_sequence() != 0))
                 .map(|(&id, entry)| FrozenTransaction {
                     id,
                     part: entry.part,
@@ -306,22 +339,11 @@ impl FrozenCheckpoint {
                         undo.iter().map(|(&after, &through)| (after, through)).collect()
                     }),
                 })
-                .collect(),
-            rows: state
-                .rows
-                .checkpoint_rows(&state.transactions, &state.retired_tablets, held_floor),
-            discarded_versions: state
-                .discarded_versions
-                .iter()
-                .filter(|(tablet, _)| state.retired_tablets.get(tablet).is_none_or(|&version| held_floor < version))
-                .map(|(&tablet, &through)| (tablet, through))
-                .collect(),
-            physical_dependencies: state
-                .physical_dependencies
-                .iter()
-                .filter(|(tablet, _)| state.retired_tablets.get(tablet).is_none_or(|&version| held_floor < version))
-                .map(|(&tablet, &coverage)| (tablet, coverage))
-                .collect(),
+                .collect()
+            },
+            rows,
+            discarded_versions: discarded,
+            physical_dependencies: dependencies,
             retired_tablets: state.retired_tablets.clone(),
             live_tablets: state.live_tablets.iter().copied().collect(),
             write_schema_versions: state.write_schema_versions.clone(),
@@ -330,12 +352,12 @@ impl FrozenCheckpoint {
             held_object_locks: state.held_object_locks.values().copied().collect(),
             retained_history_floor: state.retained_history_floor,
         };
-        Self { owner, generation, position, state }
+        Ok(Self { owner, generation, position, state, transactions_cut })
     }
 
     /// Encode the complete recovery image, including undecided transactions.
     pub(crate) fn into_checkpoint(self) -> Checkpoint {
-        Checkpoint::encode(self.owner, self.generation, self.position, self.state)
+        Checkpoint::encode(self, |_, _| {})
     }
 }
 
@@ -360,7 +382,8 @@ impl Checkpoint {
         &self.image
     }
 
-    fn encode(owner: Arc<()>, generation: u64, position: BaseInfo, state: FrozenState) -> Self {
+    fn encode(frozen: FrozenCheckpoint, mut record: impl FnMut(RecordSection, std::ops::Range<usize>)) -> Self {
+        let FrozenCheckpoint { owner, generation, position, state, .. } = frozen;
         let required_publications = state.physical_dependencies.values().copied().collect();
         let mut image = Vec::new();
         let (format, magic) = if !state.live_tablets.is_empty() {
@@ -401,6 +424,7 @@ impl Checkpoint {
 
         put_number(&mut image, state.transactions.len() as u64);
         for entry in state.transactions {
+            let start = image.len();
             put_number(&mut image, entry.id.0);
             put_number(&mut image, entry.part);
             put_number(&mut image, entry.sequence);
@@ -416,6 +440,7 @@ impl Checkpoint {
                 put_number(&mut image, after);
                 put_number(&mut image, through);
             }
+            record(RecordSection::Transaction, start..image.len());
         }
 
         put_number(&mut image, state.rows.len() as u64);
@@ -441,15 +466,19 @@ impl Checkpoint {
         if format >= 2 {
             put_number(&mut image, state.discarded_versions.len() as u64);
             for (tablet, through) in state.discarded_versions {
+                let start = image.len();
                 put_number(&mut image, tablet.0);
                 put_number(&mut image, through);
+                record(RecordSection::DiscardedVersion, start..image.len());
             }
         }
         if format >= 3 {
             put_number(&mut image, state.retired_tablets.len() as u64);
             for (tablet, version) in state.retired_tablets {
+                let start = image.len();
                 put_number(&mut image, tablet.0);
                 put_number(&mut image, version);
+                record(RecordSection::RetiredTablet, start..image.len());
             }
         }
         if format >= 4 {
@@ -458,31 +487,39 @@ impl Checkpoint {
         if format >= 5 {
             put_number(&mut image, state.write_schema_versions.len() as u64);
             for (tablet, version) in state.write_schema_versions {
+                let start = image.len();
                 put_number(&mut image, tablet.0);
                 put_number(&mut image, version.get());
+                record(RecordSection::WriteSchema, start..image.len());
             }
         }
         if format >= 6 {
             put_number(&mut image, state.held_snapshots.len() as u64);
             for (id, version) in state.held_snapshots {
+                let start = image.len();
                 put_number(&mut image, id.0.get());
                 put_number(&mut image, version);
+                record(RecordSection::Snapshot, start..image.len());
             }
         }
         if format >= 7 {
             put_number(&mut image, state.held_write_reservations.len() as u64);
             for (tablet, owner) in state.held_write_reservations {
+                let start = image.len();
                 put_number(&mut image, tablet.0);
                 put_number(&mut image, owner.0.get());
+                record(RecordSection::WriteReservation, start..image.len());
             }
         }
         if format >= 8 {
             put_number(&mut image, state.held_object_locks.len() as u64);
             for held in state.held_object_locks {
+                let start = image.len();
                 held.lock.encode(&mut image);
                 put_number(&mut image, held.transaction.0);
                 put_number(&mut image, held.version);
                 put_number(&mut image, held.timestamp_us);
+                record(RecordSection::ObjectLock, start..image.len());
             }
         }
         if format >= 9 {
@@ -491,16 +528,20 @@ impl Checkpoint {
         if format >= 10 {
             put_number(&mut image, state.physical_dependencies.len() as u64);
             for coverage in state.physical_dependencies.into_values() {
+                let start = image.len();
                 put_number(&mut image, coverage.tablet.0);
                 put_number(&mut image, coverage.from_exclusive);
                 put_number(&mut image, coverage.through);
                 put_number(&mut image, coverage.replay_lsn);
+                record(RecordSection::PhysicalDependency, start..image.len());
             }
         }
         if format >= 13 {
             put_number(&mut image, state.live_tablets.len() as u64);
             for tablet in &state.live_tablets {
+                let start = image.len();
                 put_number(&mut image, tablet.0);
+                record(RecordSection::LiveTablet, start..image.len());
             }
         }
         let checksum = crc64(&image);

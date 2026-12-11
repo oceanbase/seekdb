@@ -97,6 +97,12 @@ impl State {
         require_coverage(self.physical_dependencies.get(&tablet), coverage)
     }
 
+    pub(crate) fn published_write_is_covered(&self, root: TabletPublication, id: TxId, sequence: u64) -> bool {
+        self.live.pending_publications.get(&root.tablet).is_some_and(|publication| {
+            root.covers(publication.coverage) && publication.writes.get(&id).is_some_and(|last| sequence <= *last)
+        })
+    }
+
     pub(super) fn published_writes(&self, tablet: TabletId) -> Option<&BTreeMap<TxId, u64>> {
         self.live
             .pending_publications

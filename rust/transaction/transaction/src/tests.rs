@@ -5891,3 +5891,81 @@ fn ended_statement_and_aborted_transaction_cannot_pin_physical_tables() {
     assert_eq!(current.can_read_physical_only(TEST_TABLET, None), Err(Error::InvalidSnapshot));
     assert!(matches!(current.pin_physical(TEST_TABLET, None), Err(Error::InvalidSnapshot)));
 }
+
+#[test]
+fn native_recovery_records_keep_unchanged_transactions_across_deltas_and_retries() {
+    use crate::{CheckpointRecords, CommitProgress, SnapshotId};
+    use std::collections::BTreeMap;
+
+    let fixture = Fixture::new();
+    let wal = fixture.create_wal();
+    let engine = Arc::new(replay_wal(wal.clone(), None, &[]).unwrap());
+    let hold = |number| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let id = SnapshotId(NonZeroU64::new(number).unwrap());
+        engine.stage_hold_snapshot(&tx, id).unwrap();
+        let CommitProgress::Published(version) = engine.commit_with_storage(&tx).unwrap() else { panic!() };
+        (tx, id, version)
+    };
+    let (tx1, id1, first_version) = hold(1);
+    let base = engine.checkpoint_records(None).unwrap();
+    assert!(!base.is_transaction_delta());
+    let mut stored: BTreeMap<_, _> = base.entries().map(|(key, value)| (key.to_vec(), value.to_vec())).collect();
+    assert_eq!(stored.keys().filter(|key| CheckpointRecords::is_transaction_key(key)).count(), 1);
+
+    // A durable change between capture and publication belongs to the next cut.
+    let (tx2, id2, second_version) = hold(2);
+    engine.acknowledge_checkpoint_records(&base).unwrap();
+    let failed = engine.checkpoint_records(None).unwrap();
+    assert!(failed.is_transaction_delta());
+    let tx_updates = |r: &CheckpointRecords| r.entries().filter(|(k, _)| CheckpointRecords::is_transaction_key(k))
+        .map(|(key, value)| (key.to_vec(), value.to_vec())).collect::<Vec<_>>();
+    let changes = tx_updates(&failed);
+    assert_eq!(changes.len(), 1);
+    assert!(!stored.contains_key(&changes[0].0));
+    drop(failed);
+
+    let retry = engine.checkpoint_records(None).unwrap();
+    assert_eq!(tx_updates(&retry), changes);
+    stored.extend(retry.entries().map(|(key, value)| (key.to_vec(), value.to_vec())));
+    let image = CheckpointRecords::restore_image(retry.head(), stored.clone()).unwrap();
+    let restored = replay_wal(wal, Some(&image), &[]).unwrap();
+    assert_eq!(restored.open_held_snapshot(id1).unwrap().unwrap().version(), first_version);
+    assert_eq!(restored.open_held_snapshot(id2).unwrap().unwrap().version(), second_version);
+    let mut corrupt = stored.clone();
+    let value = corrupt.get_mut(&changes[0].0).unwrap();
+    *value.last_mut().unwrap() ^= 1;
+    assert_eq!(CheckpointRecords::restore_image(retry.head(), corrupt), Err(Error::InvalidCheckpoint));
+    engine.acknowledge_checkpoint_records(&retry).unwrap();
+    assert!(tx_updates(&engine.checkpoint_records(None).unwrap()).is_empty());
+
+    drop(tx1);
+    assert!(engine.has_reclaimable_checkpoint_outcomes());
+    let collected = engine.checkpoint_records(None).unwrap();
+    assert_eq!(collected.removed_transaction_keys().count(), 1);
+    assert!(tx_updates(&collected).is_empty());
+    // Failure after the in-memory sweep still schedules the durable deletion.
+    drop(collected);
+    assert!(engine.has_reclaimable_checkpoint_outcomes());
+    let retry = engine.checkpoint_records(None).unwrap();
+    assert_eq!(retry.removed_transaction_keys().count(), 1);
+    for key in retry.removed_transaction_keys() { assert!(stored.remove(key).is_some()); }
+    assert!(CheckpointRecords::restore_image(retry.head(), stored).is_ok());
+    engine.acknowledge_checkpoint_records(&retry).unwrap();
+    assert!(!engine.has_reclaimable_checkpoint_outcomes());
+    drop(tx2);
+}
+
+#[test]
+fn native_recovery_records_require_durable_tablet_coverage_for_rows() {
+    let fixture = Fixture::new();
+    let wal = fixture.create_wal();
+    let engine = replay_wal(wal.clone(), None, &[]).unwrap();
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, TEST_TABLET, &[put(KEY, b"durable")]).unwrap();
+    engine.commit(&writer).unwrap();
+    assert!(matches!(engine.checkpoint_records(None), Err(Error::CheckpointRowsPending)));
+    let portable = engine.checkpoint().unwrap();
+    let restored = replay_wal(wal, Some(portable.bytes()), &[]).unwrap();
+    assert_eq!(read(&restored, &restored.snapshot(None).unwrap()), Some(b"durable".to_vec()));
+}
