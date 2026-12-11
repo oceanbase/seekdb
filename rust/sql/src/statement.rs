@@ -115,6 +115,13 @@ impl QuerySource<'_> {
     }
 }
 
+impl WriteSource<'_> {
+    pub fn single_table(&self) -> Option<TableReference<'_>> {
+        let target = binding::write_target(self.node)?;
+        Some((&target.source).into())
+    }
+}
+
 pub enum Statement<'sql> {
     Transaction(TransactionCommand),
     Session(SessionCommand<'sql>),

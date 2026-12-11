@@ -199,6 +199,7 @@ pub(crate) struct CreateTable {
     pub partition: Option<Node>,
     pub query: Option<TableQuery>,
     pub temporary: bool,
+    pub unlogged: bool,
     pub if_not_exists: bool,
 }
 
@@ -230,6 +231,9 @@ impl CreateTable {
         if self.temporary {
             children.push(Node::new(Kind::Temporary, vec![]));
         }
+        if self.unlogged {
+            children.push(Node::new(Kind::Unlogged, vec![]));
+        }
         if self.if_not_exists {
             children.push(Node::new(Kind::IfNotExists, vec![]));
         }
@@ -245,6 +249,7 @@ pub struct CreateTableSyntax<'a> {
     pub partition: Option<&'a Node>,
     pub query: Option<CreateTableQuery<'a>>,
     pub temporary: bool,
+    pub unlogged: bool,
     pub if_not_exists: bool,
 }
 
@@ -270,6 +275,7 @@ impl Node {
                 insert_mode: definition.select_mode,
             }),
             temporary: definition.temporary,
+            unlogged: definition.unlogged,
             if_not_exists: definition.if_not_exists,
         })
     }
@@ -282,6 +288,7 @@ pub(crate) fn table_definition(node: &Node) -> TableDefinition<'_> {
         options: list(node, Kind::TableOptions),
         hints: list(node, Kind::Hints),
         temporary: child(node, Kind::Temporary).is_some(),
+        unlogged: child(node, Kind::Unlogged).is_some(),
         if_not_exists: child(node, Kind::IfNotExists).is_some(),
         select_mode: if child(node, Kind::Select).is_none() {
             TableSelectMode::None
@@ -659,6 +666,15 @@ impl PartitionSyntax<'_> {
             return None;
         }
         let [argument] = crate::expression::call_arguments(self.expression) else { return None };
+        let [column] = argument.column_path()? else { return None };
+        Some(column.as_text())
+    }
+
+    pub fn declared_column(&self) -> Option<&[u8]> {
+        if !matches!(self.kind, PartitionKind::Range | PartitionKind::List) {
+            return None;
+        }
+        let [argument] = self.expression.children.as_slice() else { return None };
         let [column] = argument.column_path()? else { return None };
         Some(column.as_text())
     }
@@ -1418,6 +1434,10 @@ impl Node {
             actions: alter_table_actions(self),
             hints: crate::query::query_hints(self),
         })
+    }
+
+    pub fn is_postgres_column_type_change(&self) -> bool {
+        self.kind == Kind::ColumnModify && self.value == 1
     }
 }
 

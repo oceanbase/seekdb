@@ -339,6 +339,7 @@ pub enum NodeKind {
     DropTable,
     TruncateTable,
     Temporary,
+    Unlogged,
     Srid,
     Point,
     LineString,

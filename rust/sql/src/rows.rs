@@ -79,8 +79,7 @@ impl Table {
     pub(crate) fn layout_for(
         columns: Vec<ColumnDefinition>,
     ) -> Result<TableLayout, QueryError> {
-        let first = columns.first().ok_or(QueryError::Unsupported)?;
-        let primary_key = (first.key_position == 1).then_some(first.storage.id);
+        let primary_key = columns.first().and_then(|first| (first.key_position == 1).then_some(first.storage.id));
         if columns.iter().skip(1).any(|column| column.key_position != 0) {
             return Err(QueryError::Unsupported);
         }
@@ -367,8 +366,13 @@ pub(crate) fn table_name<'a>(
     selected: &'a [u8],
     source: TableReference<'a>,
 ) -> Result<engine_runtime::TableName<'a>, QueryError> {
+    let database = match source.database {
+        Some(schema) if schema.eq_ignore_ascii_case(b"public")
+            || schema.eq_ignore_ascii_case(b"pg_temp") => selected,
+        other => other.unwrap_or(selected),
+    };
     Ok(engine_runtime::TableName {
-        database: std::str::from_utf8(source.database.unwrap_or(selected))
+        database: std::str::from_utf8(database)
             .map_err(|_| QueryError::Syntax)?,
         table: std::str::from_utf8(source.name).map_err(|_| QueryError::Syntax)?,
     })
@@ -410,7 +414,7 @@ impl Access<'_> {
         }
         Ok(Table {
             partitions,
-            hash_slot: partitioning.map(|hash| hash.slot),
+            hash_slot: partitioning.and_then(|partition| partition.hash.then_some(partition.slot)),
             revision: table.revision,
             layout,
             columns,

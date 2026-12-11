@@ -64,7 +64,7 @@ pub fn catalog_integer_type(physical_id: i64) -> Option<sql_types::IntegerType> 
     })
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ColumnDefinition {
     pub id: i64,
     pub name: Vec<u8>,
@@ -80,7 +80,7 @@ pub struct ColumnDefinition {
     pub storage: ColumnStorage,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ColumnStorage {
     pub id: u64,
     pub precision: i16,
