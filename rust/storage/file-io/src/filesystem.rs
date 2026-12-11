@@ -204,6 +204,23 @@ pub(crate) fn wide_path(value: &Path) -> io::Result<Vec<u16>> {
 
 #[cfg(windows)]
 pub fn publish_file(source: &Path, destination: &Path) -> io::Result<()> {
+    move_file(source, destination, 0)
+}
+
+/// Atomically replace an existing file with its synced successor. Callers
+/// order the destination directory afterwards.
+#[cfg(unix)]
+pub fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
+    std::fs::rename(source, destination)
+}
+
+#[cfg(windows)]
+pub fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
+    move_file(source, destination, windows_sys::Win32::Storage::FileSystem::MOVEFILE_REPLACE_EXISTING)
+}
+
+#[cfg(windows)]
+fn move_file(source: &Path, destination: &Path, flags: u32) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
     let source = wide_path(source)?;
     let destination = wide_path(destination)?;
@@ -211,7 +228,7 @@ pub fn publish_file(source: &Path, destination: &Path) -> io::Result<()> {
         MoveFileExW(
             source.as_ptr(),
             destination.as_ptr(),
-            MOVEFILE_WRITE_THROUGH,
+            MOVEFILE_WRITE_THROUGH | flags,
         )
     } == 0
     {

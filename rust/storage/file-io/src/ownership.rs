@@ -22,7 +22,9 @@ mod tests;
 /// threads; admission between separate persistent instances remains external.
 pub struct ExclusiveFile {
     // Fields drop in declaration order, keeping the claim through descriptor close.
-    file: File,
+    file: Option<File>,
+    #[cfg(all(unix, not(target_os = "emscripten")))]
+    owner_pid: u32,
     #[cfg(target_os = "emscripten")]
     _claim: platform::Claim,
 }
@@ -44,21 +46,50 @@ impl ExclusiveFile {
             Err(error) => return Err((error, file)),
         };
         Ok(Self {
-            file,
+            file: Some(file),
+            #[cfg(all(unix, not(target_os = "emscripten")))]
+            owner_pid: std::process::id(),
             #[cfg(target_os = "emscripten")]
             _claim: claim,
         })
     }
 
-    pub fn close(self) -> io::Result<()> {
-        // The Emscripten claim remains alive through close and drops on return.
-        close_file(self.file)
+    pub fn close(mut self) -> io::Result<()> {
+        let file = self.file.take().unwrap();
+        #[cfg(all(unix, not(target_os = "emscripten")))]
+        let unlock = self.release_claim(&file);
+        let closed = close_file(file);
+        #[cfg(all(unix, not(target_os = "emscripten")))]
+        unlock?;
+        closed
+    }
+
+    #[cfg(all(unix, not(target_os = "emscripten")))]
+    fn release_claim(&self, file: &File) -> io::Result<()> {
+        // Fork duplicates the open file description. Only the acquiring
+        // process may explicitly release its shared advisory lock.
+        if self.owner_pid == std::process::id() {
+            file.unlock()
+        } else {
+            Ok(())
+        }
     }
 
     /// Borrows the descriptor for I/O. Callers must not unlock it or duplicate it
     /// into an owner that can outlive this exclusive claim.
     pub fn as_file(&self) -> &File {
-        &self.file
+        self.file.as_ref().unwrap()
+    }
+}
+
+impl Drop for ExclusiveFile {
+    fn drop(&mut self) {
+        // A child between fork and exec can still hold the same open file
+        // description. Explicit unlock releases the parent's claim immediately.
+        #[cfg(all(unix, not(target_os = "emscripten")))]
+        if let Some(file) = &self.file {
+            let _ = self.release_claim(file);
+        }
     }
 }
 

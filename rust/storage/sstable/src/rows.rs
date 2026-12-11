@@ -83,11 +83,11 @@ impl<'a> RowWriter<'a> {
             FrozenTabletData::Delete(payload) => (1, payload),
             _ => return Err(micro_block::Error::InvalidArgument.into()),
         };
-        if payload.len() > crate::MAX_ROW_BYTES {
+        if payload.len() > self.table.value_limit {
             return Err(micro_block::Error::SizeOverflow.into());
         }
         let upper_bound = self.table.limit / 2;
-        let threshold = MAX_INLINE_PAYLOAD.min(upper_bound.saturating_sub(key.len() + 256));
+        let threshold = MAX_INLINE_PAYLOAD.min((self.table.normal_limit / 2).saturating_sub(key.len() + 256));
         let ordinal;
         let spill = payload.len() > threshold;
         let payload = if spill {
@@ -152,20 +152,29 @@ struct StoredRow {
     key: Vec<u8>,
     version: FrozenRowVersion,
     deleted: bool,
-    payload: Payload,
+    payload: StoredValue,
 }
 
-enum Payload {
+/// A pinned value which defers overflow I/O until the caller needs its bytes.
+pub struct StoredValue(ValueLocation);
+
+enum ValueLocation {
     Inline(Arc<[u8]>),
-    Overflow(u64),
+    Overflow(storage_io::BlockObject),
+}
+
+impl StoredValue {
+    pub fn read(self) -> Result<Arc<[u8]>> {
+        match self.0 {
+            ValueLocation::Inline(bytes) => Ok(bytes),
+            ValueLocation::Overflow(object) => Ok(Arc::from(super::read_object(&object)?)),
+        }
+    }
 }
 
 impl StoredRow {
-    fn decode(self, table: &Sstable) -> Result<PhysicalRow<FrozenRowVersion>> {
-        let payload = match self.payload {
-            Payload::Inline(bytes) => bytes,
-            Payload::Overflow(ordinal) => Arc::from(table.read_overflow(ordinal)?),
-        };
+    fn decode(self) -> Result<PhysicalRow<FrozenRowVersion>> {
+        let payload = self.payload.read()?;
         let data = if self.deleted {
             FrozenTabletData::Delete(payload)
         } else {
@@ -182,6 +191,10 @@ impl StoredRow {
 /// Visits each macroblock once, retaining only that block's inline rows and LOB references.
 pub struct VersionRows<'a> {
     table: &'a Sstable,
+    cursor: RowCursor,
+}
+
+struct RowCursor {
     bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
     blocks: std::ops::Range<usize>,
     rows: std::vec::IntoIter<StoredRow>,
@@ -196,16 +209,12 @@ impl Sstable {
     }
 
     pub fn version_rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> VersionRows<'_> {
-        let bounds = bounds.into();
-        let blocks = self.block_range(&bounds.0, &bounds.1);
-        VersionRows {
-            table: self,
-            bounds,
-            blocks,
-            rows: Vec::new().into_iter(),
-            reverse,
-            failed: false,
-        }
+        VersionRows { table: self, cursor: RowCursor::new(self, bounds.into(), reverse) }
+    }
+
+    /// Keep the physical table pinned for an independently owned scan.
+    pub fn owned_rows(self: &Arc<Self>, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>) -> OwnedRows {
+        OwnedRows { table: self.clone(), cursor: RowCursor::new(self, bounds.into(), false) }
     }
 
     fn block_range(&self, start: &Bound<Vec<u8>>, end: &Bound<Vec<u8>>) -> std::ops::Range<usize> {
@@ -238,11 +247,16 @@ impl Sstable {
     }
 }
 
-impl VersionRows<'_> {
-    fn load(&self, index: usize) -> Result<Vec<StoredRow>> {
-        let block = self.table.read_macroblock(index)?;
+impl RowCursor {
+    fn new(table: &Sstable, bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>), reverse: bool) -> Self {
+        let blocks = table.block_range(&bounds.0, &bounds.1);
+        Self { bounds, blocks, rows: Vec::new().into_iter(), reverse, failed: false }
+    }
+
+    fn load(&self, table: &Sstable, index: usize) -> Result<Vec<StoredRow>> {
+        let block = table.read_macroblock(index)?;
         let block = block.open()?;
-        let owner = row_namespace(self.table.tablet);
+        let owner = row_namespace(table.tablet);
         let bounds = (
             self.bounds.0.as_ref().map(Vec::as_slice),
             self.bounds.1.as_ref().map(Vec::as_slice),
@@ -269,12 +283,13 @@ impl VersionRows<'_> {
                     _ => return Err(micro_block::Error::InvalidData.into()),
                 };
                 let payload = match micro.cell(position, 2)? {
-                    Cell::Bytes(bytes) => Payload::Inline(Arc::from(bytes)),
+                    Cell::Bytes(bytes) => ValueLocation::Inline(Arc::from(bytes)),
                     Cell::Outrow(bytes) => {
                         let raw = bytes
                             .try_into()
                             .map_err(|_| micro_block::Error::InvalidData)?;
-                        Payload::Overflow(u64::from_le_bytes(raw))
+                        let ordinal = usize::try_from(u64::from_le_bytes(raw)).map_err(|_| micro_block::Error::InvalidData)?;
+                        ValueLocation::Overflow(table.overflow.get(ordinal).ok_or(micro_block::Error::InvalidData)?.clone())
                     }
                     _ => return Err(micro_block::Error::InvalidData.into()),
                 };
@@ -282,14 +297,14 @@ impl VersionRows<'_> {
                     key,
                     version,
                     deleted,
-                    payload,
+                    payload: StoredValue(payload),
                 });
             }
         }
         Ok(rows)
     }
 
-    fn advance(&mut self) -> Result<Option<PhysicalRow<FrozenRowVersion>>> {
+    fn advance(&mut self, table: &Sstable) -> Result<Option<StoredRow>> {
         loop {
             let row = if self.reverse {
                 self.rows.next_back()
@@ -297,7 +312,7 @@ impl VersionRows<'_> {
                 self.rows.next()
             };
             if let Some(row) = row {
-                return Ok(Some(row.decode(self.table)?));
+                return Ok(Some(row));
             }
             let block = if self.reverse {
                 self.blocks.next_back()
@@ -307,7 +322,7 @@ impl VersionRows<'_> {
             let Some(block) = block else {
                 return Ok(None);
             };
-            self.rows = self.load(block)?.into_iter();
+            self.rows = self.load(table, block)?.into_iter();
         }
     }
 }
@@ -316,11 +331,11 @@ impl Iterator for VersionRows<'_> {
     type Item = Result<PhysicalRow<FrozenRowVersion>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.failed {
+        if self.cursor.failed {
             return None;
         }
-        let next = self.advance();
-        self.failed = next.is_err();
+        let next = self.cursor.advance(self.table).and_then(|row| row.map(StoredRow::decode).transpose());
+        self.cursor.failed = next.is_err();
         next.transpose()
     }
 }
@@ -338,5 +353,38 @@ impl Iterator for Rows<'_> {
                 FrozenRowVersion::Pending { .. } => Err(micro_block::Error::InvalidData.into()),
             }
         })
+    }
+}
+
+
+/// A committed row with a separately readable value, including a tombstone's
+/// physical payload. Callers comparing keys can drop this without reading a LOB.
+pub struct CommittedEntry {
+    pub key: Vec<u8>,
+    pub version: u64,
+    pub deleted: bool,
+    pub payload: StoredValue,
+}
+
+pub struct OwnedRows {
+    table: Arc<Sstable>,
+    cursor: RowCursor,
+}
+
+impl Iterator for OwnedRows {
+    type Item = Result<CommittedEntry>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.cursor.failed { return None; }
+        let next = self.cursor.advance(&self.table).and_then(|row| {
+            row.map(|row| match row.version {
+                FrozenRowVersion::Committed { version } => Ok(CommittedEntry {
+                    key: row.key, version, deleted: row.deleted, payload: row.payload,
+                }),
+                FrozenRowVersion::Pending { .. } => Err(micro_block::Error::InvalidData.into()),
+            }).transpose()
+        });
+        self.cursor.failed = next.is_err();
+        next.transpose()
     }
 }

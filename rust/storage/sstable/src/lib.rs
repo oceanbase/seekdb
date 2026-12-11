@@ -42,7 +42,12 @@ pub struct PhysicalRow<V = u64> {
 }
 
 mod rows;
-pub use rows::{RowWriter, Rows, VersionRows};
+pub use rows::{CommittedEntry, OwnedRows, RowWriter, Rows, StoredValue, VersionRows};
+
+// A row index repeats the escaped end key inside both the microblock and its
+// macroblock. An exceptional wide key can span several physical blocks.
+const MAX_SPANNING_MACRO_BYTES: usize = 2 * (4 * 1024 * 1024 + 4096);
+const MAX_STORED_VALUE_BYTES: usize = 16 * 1024 * 1024;
 
 const MAGIC: [u8; 8] = *b"STROOT03";
 const HEADER: usize = 32;
@@ -74,6 +79,8 @@ pub struct Writer<'a> {
     file: &'a BlockFile,
     tablet: TabletId,
     limit: usize,
+    normal_limit: usize,
+    value_limit: usize,
     growth: GrowthPolicy,
     budget: SpaceBudget,
     pending: macro_block::Writer,
@@ -114,6 +121,8 @@ impl<'a> Writer<'a> {
             file,
             tablet,
             limit: macroblock_limit,
+            normal_limit: macroblock_limit,
+            value_limit: MAX_ROW_BYTES,
             growth,
             budget,
             pending: macro_block::Writer::new(macroblock_limit)?,
@@ -123,6 +132,21 @@ impl<'a> Writer<'a> {
             transactions: BTreeMap::new(),
             failed: false,
         })
+    }
+
+    /// Keep ordinary macroblocks in a single physical block, allowing a wide
+    /// row to use a chained block object. Useful for opaque ordered byte keys.
+    pub fn new_spanning(
+        file: &'a BlockFile,
+        tablet: TabletId,
+        growth: GrowthPolicy,
+        budget: SpaceBudget,
+    ) -> Result<Self> {
+        let normal = file.object_payload_capacity().min(MAX_SPANNING_MACRO_BYTES as u64) as usize;
+        let mut writer = Self::new(file, tablet, normal, growth, budget)?;
+        writer.limit = MAX_SPANNING_MACRO_BYTES;
+        writer.value_limit = MAX_STORED_VALUE_BYTES;
+        Ok(writer)
     }
 
     /// Store an out-of-row payload in data blocks owned by this SSTable.
@@ -150,12 +174,19 @@ impl<'a> Writer<'a> {
         if self.pending.append(data)? {
             return Ok(());
         }
-        let next = macro_block::Writer::new(self.limit)?;
+        let next = macro_block::Writer::new(self.normal_limit)?;
         self.seal_macroblock(next)?;
-        if !self.pending.append(data)? {
-            return Err(micro_block::Error::OutputTooSmall.into());
+        if self.pending.append(data)? {
+            return Ok(());
         }
-        Ok(())
+        if self.normal_limit < self.limit {
+            let mut wide = macro_block::Writer::new(self.limit)?;
+            if wide.append(data)? {
+                let normal = std::mem::replace(&mut self.pending, wide);
+                return self.seal_macroblock(normal);
+            }
+        }
+        Err(micro_block::Error::OutputTooSmall.into())
     }
 
     fn seal_macroblock(&mut self, next: macro_block::Writer) -> Result<()> {
@@ -192,7 +223,7 @@ impl<'a> Writer<'a> {
         if self.failed {
             return Err(micro_block::Error::InvalidData.into());
         }
-        let parked = macro_block::Writer::new(self.limit)?;
+        let parked = macro_block::Writer::new(self.normal_limit)?;
         self.seal_macroblock(parked)?;
         if self.macros.is_empty() {
             return Ok(None);
@@ -331,7 +362,7 @@ impl Sstable {
             let end = index.cell(row, 0)?.bytes()?;
             let id = BlockId::new(index.cell(row, 1)?.as_u64()?, index.cell(row, 2)?.as_u64()?)?;
             let length = NonZeroU64::new(index.cell(row, 3)?.as_u64()?)
-                .filter(|length| length.get() <= file.object_payload_capacity())
+                .filter(|length| length.get() <= file.object_payload_capacity().max(MAX_SPANNING_MACRO_BYTES as u64))
                 .ok_or(micro_block::Error::InvalidData)?;
             if end.is_empty() || !block_indices.insert(id.index()) {
                 return Err(micro_block::Error::InvalidData.into());
@@ -360,7 +391,7 @@ impl Sstable {
         for reference in refs.chunks_exact(REFERENCE_BYTES) {
             let reference = BlockObjectRef::decode(reference)?;
             if !block_indices.insert(reference.first.index())
-                || reference.length.get() > crate::MAX_ROW_BYTES as u64
+                || reference.length.get() > MAX_STORED_VALUE_BYTES as u64
             {
                 return Err(micro_block::Error::InvalidData.into());
             }
@@ -374,15 +405,6 @@ impl Sstable {
             macros,
             overflow,
         })
-    }
-
-    pub(crate) fn read_overflow(&self, ordinal: u64) -> Result<Vec<u8>> {
-        let ordinal = usize::try_from(ordinal).map_err(|_| micro_block::Error::InvalidData)?;
-        let object = self
-            .overflow
-            .get(ordinal)
-            .ok_or(micro_block::Error::InvalidData)?;
-        read_object(object)
     }
 
     pub fn macroblock_count(&self) -> usize {
