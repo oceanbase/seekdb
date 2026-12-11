@@ -1,0 +1,373 @@
+drop database if exists fts;
+create database fts;
+use fts;
+create table t_ir_single_column(
+digest varchar(512),
+detail varchar(4096),
+seq int,
+fulltext index i1(detail),
+fulltext index i2(digest, detail),
+index i3(seq));
+result_format: 4
+insert into t_ir_single_column (digest, detail, seq) values
+    ("Gerard Salton", "Gerard A. Gerry Salton (8 March 1927 – 28 August 1995) was a professor of Computer Science at Cornell University. Salton was perhaps the leading computer scientist working in the field of information retrieval during his time, and the father of Information Retrieval", 0),
+    ("Edgar F. Codd", "Edgar Frank Ted Codd (19 August 1923 – 18 April 2003) was an English computer scientist who, while working for IBM, invented the relational model for database management, the theoretical basis for relational databases and relational database management systems. ", 1),
+    ("Michael Stonebraker", "Michael Ralph Stonebraker (born October 11, 1943[6]) is a computer scientist specializing in database systems. Through a series of academic prototypes and commercial startups, Stonebraker's research and products are central to many relational databases. ", 2),
+    ("Geoffrey Hinton", "Geoffrey Everest Hinton CC FRS FRSC (born 6 December 1947) is a British-Canadian computer scientist and cognitive psychologist, most noted for his work on artificial neural networks.", 3),
+    ("Yann LeCun", "Yann André LeCun[1] (born 8 July 1960) is a Turing Award winning French computer scientist working primarily in the fields of machine learning, computer vision, mobile robotics and computational neuroscience.", 4),
+    ("Ken Thompson", "Kenneth Lane Thompson (born February 4, 1943) is an American pioneer of computer science. Thompson worked at Bell Labs for most of his career where he designed and implemented the original Unix operating system. ", 5),
+    ("Gordon Plotkin", "Gordon David Plotkin, FRS FRSE MAE (born 9 September 1946) is a theoretical computer scientist in the School of Informatics at the University of Edinburgh. Plotkin is probably best known for his introduction of structural operational semantics (SOS) and his work on denotational semantics.", 6),
+    ("Leslie Lamport", "Leslie B. Lamport (born February 7, 1941) is an American computer scientist and mathematician. Lamport is best known for his seminal work in distributed systems, and as the initial developer of the document preparation system LaTeX", 7);
+
+explain select seq from t_ir_single_column where match (digest, detail) against ("" IN MATCH PHRASE MODE);
+Query Plan
+=======================================================================
+|ID|OPERATOR             |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------------
+|0 |SORT                 |                      |1       |17          |
+|1 |└─TEXT RETRIEVAL SCAN|t_ir_single_column(i2)|1       |16          |
+=======================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq]), filter(nil), rowset=16
+      sort_keys([MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST(''), DESC])
+  1 - output([t_ir_single_column.seq], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('')]), filter([(T_OP_LIKE, t_ir_single_column.digest,
+       (T_OP_CNN, '%', '', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', '', '%'), '\\')]), rowset=16
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=true, is_global_index=false, filter_before_indexback[false],
+      calc_relevance=true, match_expr(MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('')),
+      pushdown_match_filter(MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST(''))
+select seq from t_ir_single_column where match (digest, detail) against ("" IN MATCH PHRASE MODE);
++------+
+| seq  |
++------+
++------+
+
+explain select match (digest, detail) against ("" IN MATCH PHRASE MODE) from t_ir_single_column where match (digest, detail) against ("" IN MATCH PHRASE MODE);
+Query Plan
+=======================================================================
+|ID|OPERATOR             |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------------
+|0 |SORT                 |                      |1       |17          |
+|1 |└─TEXT RETRIEVAL SCAN|t_ir_single_column(i2)|1       |16          |
+=======================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([CASE WHEN (T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%', '', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%',
+       '', '%'), '\\') THEN MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('') ELSE 0 END]), filter(nil), rowset=16
+      sort_keys([MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST(''), DESC])
+  1 - output([t_ir_single_column.digest], [t_ir_single_column.detail], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('')]), filter([(T_OP_LIKE,
+       t_ir_single_column.digest, (T_OP_CNN, '%', '', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', '', '%'), '\\')]), rowset=16
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail]), partitions(p0)
+      is_index_back=true, is_global_index=false, filter_before_indexback[false],
+      calc_relevance=true, match_expr(MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('')),
+      pushdown_match_filter(MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST(''))
+select match (digest, detail) against ("" IN MATCH PHRASE MODE) from t_ir_single_column where match (digest, detail) against ("" IN MATCH PHRASE MODE);
++----------------------------------------------------------+
+| match (digest, detail) against ("" IN MATCH PHRASE MODE) |
++----------------------------------------------------------+
++----------------------------------------------------------+
+
+explain select digest from t_ir_single_column where match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE);
+Query Plan
+=======================================================================
+|ID|OPERATOR             |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------------
+|0 |SORT                 |                      |11      |103         |
+|1 |└─TEXT RETRIEVAL SCAN|t_ir_single_column(i2)|11      |100         |
+=======================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest]), filter(nil), rowset=16
+      sort_keys([MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist'), DESC])
+  1 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist')]), filter([(T_OP_LIKE,
+       t_ir_single_column.digest, (T_OP_CNN, '%', 'computer scientist', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', 'computer scientist',
+       '%'), '\\')]), rowset=16
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail]), partitions(p0)
+      is_index_back=true, is_global_index=false, filter_before_indexback[false],
+      calc_relevance=true, match_expr(MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist')),
+      pushdown_match_filter(MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist'))
+select digest from t_ir_single_column where match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE);
++---------------------+
+| digest              |
++---------------------+
+| Yann LeCun          |
+| Gerard Salton       |
+| Geoffrey Hinton     |
+| Leslie Lamport      |
+| Michael Stonebraker |
+| Edgar F. Codd       |
+| Gordon Plotkin      |
++---------------------+
+
+explain select digest from t_ir_single_column where not match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE);
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|3       |803         |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest]), filter([(T_OP_NOT, MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist')
+      AND (T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%', 'computer scientist', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', 'computer
+      scientist', '%'), '\\'))]), rowset=16
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select digest from t_ir_single_column where not match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE);
++--------------+
+| digest       |
++--------------+
+| Ken Thompson |
++--------------+
+
+explain select digest, match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) from t_ir_single_column where not match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE);
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|3       |803         |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [CASE WHEN (T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%', 'computer scientist', '%'), '\\') OR (T_OP_LIKE,
+       t_ir_single_column.detail, (T_OP_CNN, '%', 'computer scientist', '%'), '\\') THEN MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer
+      scientist') ELSE 0 END]), filter([(T_OP_NOT, MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist') AND (T_OP_LIKE, t_ir_single_column.digest,
+       (T_OP_CNN, '%', 'computer scientist', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', 'computer scientist', '%'), '\\'))]), rowset=16
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select digest, match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) from t_ir_single_column where not match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE);
++--------------+----------------------------------------------------------------------------+
+| digest       | match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) |
++--------------+----------------------------------------------------------------------------+
+| Ken Thompson |                                                                          0 |
++--------------+----------------------------------------------------------------------------+
+
+explain select digest, match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) from t_ir_single_column where match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) > 0.01;
+Query Plan
+===============================================================
+|ID|OPERATOR         |NAME              |EST.ROWS|EST.TIME(us)|
+---------------------------------------------------------------
+|0 |SORT             |                  |3       |804         |
+|1 |└─TABLE FULL SCAN|t_ir_single_column|3       |803         |
+===============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [CASE WHEN (T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%', 'computer scientist', '%'), '\\') OR (T_OP_LIKE,
+       t_ir_single_column.detail, (T_OP_CNN, '%', 'computer scientist', '%'), '\\') THEN MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer
+      scientist') ELSE 0 END]), filter(nil), rowset=16
+      sort_keys([MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist'), DESC])
+  1 - output([t_ir_single_column.digest], [t_ir_single_column.detail], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist')]), filter([(T_OP_LIKE,
+       t_ir_single_column.digest, (T_OP_CNN, '%', 'computer scientist', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', 'computer scientist',
+       '%'), '\\')], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist') > cast(0.01, DOUBLE(-1, -1))]), rowset=16
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false,false],
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+result_format: 2
+select digest, match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) from t_ir_single_column where match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) > 0.01;
+digest	match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE)
+Yann LeCun	0.388167866616142
+Gerard Salton	0.3575
+Geoffrey Hinton	0.317919075144509
+Leslie Lamport	0.294906166219839
+Michael Stonebraker	0.287958115183246
+Edgar F. Codd	0.275
+Gordon Plotkin	0.257611241217799
+result_format: 4
+explain select digest, match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE),match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) from t_ir_single_column;
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|8       |3           |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [CASE WHEN (T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%', 'Computer Science', '%'), '\\') OR (T_OP_LIKE,
+       t_ir_single_column.detail, (T_OP_CNN, '%', 'Computer Science', '%'), '\\') THEN MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('Computer
+      Science') ELSE 0 END], [CASE WHEN (T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%', 'computer scientist', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail,
+       (T_OP_CNN, '%', 'computer scientist', '%'), '\\') THEN MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist') ELSE 0
+      END]), filter(nil), rowset=16
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+result_format: 2
+select digest, match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE), match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) from t_ir_single_column;
+digest	match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE)	match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE)
+Gerard Salton	0.74553129476509	0.3575
+Edgar F. Codd	0	0.275
+Michael Stonebraker	0	0.287958115183246
+Geoffrey Hinton	0	0.317919075144509
+Yann LeCun	0	0.388167866616142
+Ken Thompson	0.728605818423176	0
+Gordon Plotkin	0	0.257611241217799
+Leslie Lamport	0	0.294906166219839
+result_format: 4
+explain select digest, match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE) from t_ir_single_column where match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) > 0.01;
+Query Plan
+===============================================================
+|ID|OPERATOR         |NAME              |EST.ROWS|EST.TIME(us)|
+---------------------------------------------------------------
+|0 |SORT             |                  |3       |804         |
+|1 |└─TABLE FULL SCAN|t_ir_single_column|3       |803         |
+===============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [CASE WHEN (T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%', 'Computer Science', '%'), '\\') OR (T_OP_LIKE,
+       t_ir_single_column.detail, (T_OP_CNN, '%', 'Computer Science', '%'), '\\') THEN MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('Computer
+      Science') ELSE 0 END]), filter(nil), rowset=16
+      sort_keys([MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist'), DESC])
+  1 - output([t_ir_single_column.digest], [t_ir_single_column.detail], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist')],
+       [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('Computer Science')]), filter([(T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%',
+       'computer scientist', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', 'computer scientist', '%'), '\\')], [MATCH(t_ir_single_column.digest,
+       t_ir_single_column.detail) AGAINST('computer scientist') > cast(0.01, DOUBLE(-1, -1))]), rowset=16
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false,false],
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select digest, match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE) from t_ir_single_column where match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) > 0.01;
++---------------------+--------------------------------------------------------------------------+
+| digest              | match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE) |
++---------------------+--------------------------------------------------------------------------+
+| Yann LeCun          |                                                                        0 |
+| Gerard Salton       |                                                       0.7455312947650901 |
+| Geoffrey Hinton     |                                                                        0 |
+| Leslie Lamport      |                                                                        0 |
+| Michael Stonebraker |                                                                        0 |
+| Edgar F. Codd       |                                                                        0 |
+| Gordon Plotkin      |                                                                        0 |
++---------------------+--------------------------------------------------------------------------+
+
+explain select digest, match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE) from t_ir_single_column where match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) > 0.01 and  match (digest, detail) against ("is a" IN MATCH PHRASE MODE) < 1;
+Query Plan
+===============================================================
+|ID|OPERATOR         |NAME              |EST.ROWS|EST.TIME(us)|
+---------------------------------------------------------------
+|0 |SORT             |                  |2       |811         |
+|1 |└─TABLE FULL SCAN|t_ir_single_column|2       |811         |
+===============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [CASE WHEN (T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%', 'Computer Science', '%'), '\\') OR (T_OP_LIKE,
+       t_ir_single_column.detail, (T_OP_CNN, '%', 'Computer Science', '%'), '\\') THEN MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('Computer
+      Science') ELSE 0 END]), filter(nil), rowset=16
+      sort_keys([MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist'), DESC])
+  1 - output([t_ir_single_column.digest], [t_ir_single_column.detail], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist')],
+       [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('Computer Science')]), filter([(T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%',
+       'computer scientist', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', 'computer scientist', '%'), '\\')], [(T_OP_LIKE, t_ir_single_column.digest,
+       (T_OP_CNN, '%', 'is a', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', 'is a', '%'), '\\')], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail)
+      AGAINST('computer scientist') > cast(0.01, DOUBLE(-1, -1))], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('is a') < cast(1, DOUBLE(-1,
+       -1))]), rowset=16
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false,false,false,false],
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select digest, match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE) from t_ir_single_column where match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) > 0.01 and match (digest, detail) against ("is a" IN MATCH PHRASE MODE) < 1;
++---------------------+--------------------------------------------------------------------------+
+| digest              | match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE) |
++---------------------+--------------------------------------------------------------------------+
+| Yann LeCun          |                                                                        0 |
+| Geoffrey Hinton     |                                                                        0 |
+| Leslie Lamport      |                                                                        0 |
+| Michael Stonebraker |                                                                        0 |
+| Gordon Plotkin      |                                                                        0 |
++---------------------+--------------------------------------------------------------------------+
+
+explain select digest, match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE) from t_ir_single_column where match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) > 0.01 and  match (digest, detail) against ("is a" IN MATCH PHRASE MODE) < 1 and match (digest, detail) against ("for his" IN MATCH PHRASE MODE);
+Query Plan
+=======================================================================
+|ID|OPERATOR             |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------------
+|0 |SORT                 |                      |4       |2154        |
+|1 |└─TEXT RETRIEVAL SCAN|t_ir_single_column(i2)|4       |2152        |
+=======================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [CASE WHEN (T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%', 'Computer Science', '%'), '\\') OR (T_OP_LIKE,
+       t_ir_single_column.detail, (T_OP_CNN, '%', 'Computer Science', '%'), '\\') THEN MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('Computer
+      Science') ELSE 0 END]), filter(nil), rowset=16
+      sort_keys([MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist'), DESC])
+  1 - output([t_ir_single_column.digest], [t_ir_single_column.detail], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist')],
+       [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('Computer Science')]), filter([(T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%',
+       'computer scientist', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', 'computer scientist', '%'), '\\')], [(T_OP_LIKE, t_ir_single_column.digest,
+       (T_OP_CNN, '%', 'for his', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', 'for his', '%'), '\\')], [(T_OP_LIKE, t_ir_single_column.digest,
+       (T_OP_CNN, '%', 'is a', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', 'is a', '%'), '\\')], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail)
+      AGAINST('computer scientist') > cast(0.01, DOUBLE(-1, -1))], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('is a') < cast(1, DOUBLE(-1,
+       -1))]), rowset=16
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail]), partitions(p0)
+      is_index_back=true, is_global_index=false, filter_before_indexback[false,false,false,false,false],
+      calc_relevance=true, match_expr(MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('for his')),
+      pushdown_match_filter(MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('for his')), has_functional_lookup=true
+select digest, match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE) from t_ir_single_column where match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) > 0.01 and match (digest, detail) against ("is a" IN MATCH PHRASE MODE) < 1 and not match (digest, detail) against ("for his" IN MATCH PHRASE MODE);
++---------------------+--------------------------------------------------------------------------+
+| digest              | match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE) |
++---------------------+--------------------------------------------------------------------------+
+| Yann LeCun          |                                                                        0 |
+| Michael Stonebraker |                                                                        0 |
++---------------------+--------------------------------------------------------------------------+
+
+explain select digest, match (digest, detail) against ("+Computer -Science" IN BOOLEAN MODE) from t_ir_single_column where match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) > 0.01 and  match (digest, detail) against ("is a" IN MATCH PHRASE MODE) < 1 and match (digest, detail) against ("for his" IN MATCH PHRASE MODE);
+Query Plan
+=======================================================================
+|ID|OPERATOR             |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------------
+|0 |SORT                 |                      |4       |2154        |
+|1 |└─TEXT RETRIEVAL SCAN|t_ir_single_column(i2)|4       |2152        |
+=======================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('+Computer -Science' IN BOOLEAN MODE)]), filter(nil), rowset=16
+      sort_keys([MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist'), DESC])
+  1 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist')], [MATCH(t_ir_single_column.digest,
+       t_ir_single_column.detail) AGAINST('+Computer -Science' IN BOOLEAN MODE)]), filter([(T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%', 'computer scientist',
+       '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', 'computer scientist', '%'), '\\')], [(T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN,
+       '%', 'for his', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', 'for his', '%'), '\\')], [(T_OP_LIKE, t_ir_single_column.digest,
+      (T_OP_CNN, '%', 'is a', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', 'is a', '%'), '\\')], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail)
+      AGAINST('computer scientist') > cast(0.01, DOUBLE(-1, -1))], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('is a') < cast(1, DOUBLE(-1,
+       -1))]), rowset=16
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail]), partitions(p0)
+      is_index_back=true, is_global_index=false, filter_before_indexback[false,false,false,false,false],
+      calc_relevance=true, match_expr(MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('for his')),
+      pushdown_match_filter(MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('for his')), has_functional_lookup=true
+result_format: 2
+select digest, match (digest, detail) against ("+Computer -Science" IN BOOLEAN MODE) from t_ir_single_column where match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) > 0.01 and match (digest, detail) against ("is a" IN MATCH PHRASE MODE) < 1 and not match (digest, detail) against ("for his" IN MATCH PHRASE MODE);
+digest	match (digest, detail) against ("+Computer -Science" IN BOOLEAN MODE)
+Yann LeCun	0.2370689655172414
+Michael Stonebraker	0.1439790575916231
+result_format: 4
+explain select digest, match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE) from t_ir_single_column where match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) > 0.01 and  match (digest, detail) against ("+Computer -Science" IN BOOLEAN MODE);
+Query Plan
+=======================================================================
+|ID|OPERATOR             |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------------
+|0 |SORT                 |                      |5       |1820        |
+|1 |└─TEXT RETRIEVAL SCAN|t_ir_single_column(i2)|5       |1818        |
+=======================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [CASE WHEN (T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%', 'Computer Science', '%'), '\\') OR (T_OP_LIKE,
+       t_ir_single_column.detail, (T_OP_CNN, '%', 'Computer Science', '%'), '\\') THEN MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('Computer
+      Science') ELSE 0 END]), filter(nil), rowset=16
+      sort_keys([MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist'), DESC])
+  1 - output([t_ir_single_column.digest], [t_ir_single_column.detail], [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('computer scientist')],
+       [MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('Computer Science')]), filter([(T_OP_LIKE, t_ir_single_column.digest, (T_OP_CNN, '%',
+       'computer scientist', '%'), '\\') OR (T_OP_LIKE, t_ir_single_column.detail, (T_OP_CNN, '%', 'computer scientist', '%'), '\\')], [MATCH(t_ir_single_column.digest,
+       t_ir_single_column.detail) AGAINST('computer scientist') > cast(0.01, DOUBLE(-1, -1))]), rowset=16
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail]), partitions(p0)
+      is_index_back=true, is_global_index=false, filter_before_indexback[false,false],
+      calc_relevance=true, match_expr(MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('+Computer -Science' IN BOOLEAN MODE)),
+      pushdown_match_filter(MATCH(t_ir_single_column.digest, t_ir_single_column.detail) AGAINST('+Computer -Science' IN BOOLEAN MODE)), has_functional_lookup=true
+select digest, match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE) from t_ir_single_column where match (digest, detail) against ("computer scientist" IN MATCH PHRASE MODE) > 0.01 and match (digest, detail) against ("+Computer -Science" IN BOOLEAN MODE);
++---------------------+--------------------------------------------------------------------------+
+| digest              | match (digest, detail) against ("Computer Science" IN MATCH PHRASE MODE) |
++---------------------+--------------------------------------------------------------------------+
+| Yann LeCun          |                                                                        0 |
+| Geoffrey Hinton     |                                                                        0 |
+| Leslie Lamport      |                                                                        0 |
+| Michael Stonebraker |                                                                        0 |
+| Edgar F. Codd       |                                                                        0 |
+| Gordon Plotkin      |                                                                        0 |
++---------------------+--------------------------------------------------------------------------+
+
+drop table if exists t_ir_single_column;
+drop database fts;

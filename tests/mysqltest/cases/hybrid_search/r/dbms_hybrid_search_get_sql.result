@@ -1,0 +1,2810 @@
+alter system set vector_memory_limit = 0;
+alter system set _enable_index_merge=true;
+drop table if exists products;
+CREATE TABLE products (
+product_id VARCHAR(50),
+product_name VARCHAR(255),
+description TEXT,
+brand VARCHAR(100),
+category VARCHAR(100),
+tags VARCHAR(255),
+price DECIMAL(10, 2),
+stock_quantity INT,
+release_date DATETIME,
+is_on_sale TINYINT(1),
+vec vector(4),
+FULLTEXT INDEX idx_product_name(product_name),
+FULLTEXT INDEX idx_description(description),
+FULLTEXT INDEX idx_tags(tags),
+vector index vec_idx(vec) with (distance=l2, type=hnsw, lib=vsag)
+);
+INSERT INTO products (product_id, product_name, description, brand, category, tags, price, stock_quantity, release_date, is_on_sale, vec) VALUES
+('prod-001', 'SmartX Pro Phone', 'The latest flagship phone with an amazing AI camera and long-lasting battery.', 'InnovateTech', 'Electronics', 'new-arrival,smart-device,sale', 999.99, 150, '2023-09-01', 1, '[0.9, 0.1, 0.9, 0.0]'),
+('prod-002', 'Aura Wireless Headphones', 'Crystal clear sound with active noise cancellation. Perfect for music lovers.', 'AudioPhile', 'Electronics', 'best-seller,audio,premium', 199.50, 300, '2023-05-15', 0, '[0.8, 0.2, 0.8, 0.1]'),
+('prod-003', 'Eco-Friendly Yoga Mat', 'A non-slip yoga mat made from sustainable and eco-friendly materials.', 'NatureFirst', 'Sports', 'eco-friendly,health', 49.99, 200, '2023-04-22', 0, '[0.1, 0.9, 0.3, 0.0]'),
+('prod-004', 'Gamer-Pro Mechanical Keyboard', 'A responsive mechanical keyboard with customizable RGB lighting for the ultimate gaming experience.', 'GamerZone', 'Gaming', 'best-seller,gaming-gear,rgb', 149.00, 100, '2023-07-20', 1, '[0.5, 0.1, 0.6, 0.9]'),
+('prod-005', 'Urban Commuter Backpack', 'A stylish and durable backpack with a dedicated laptop compartment.', 'UrbanStyle', 'Accessories', 'durable,new-arrival', 79.99, 250, '2023-08-18', 1, '[0.3, 0.4, 0.5, 0.0]'),
+('prod-006', 'SmartX Pro Tablet', 'A powerful tablet for work and play, featuring the same amazing AI camera as our phone.', 'InnovateTech', 'Electronics', 'smart-device,sale,premium', 749.00, 150, '2023-09-01', 1, '[0.8, 0.2, 0.7, 0.2]'),
+('prod-007', 'Aura Soundbar System', 'Immersive home theater sound with this premium soundbar and subwoofer combo.', 'AudioPhile', 'Electronics', 'best-seller,audio,home-theater', 399.99, 80, '2023-05-15', 0, '[0.1, 0.8, 0.4, 0.0]'),
+('prod-008', 'Organic Cotton Hoodie', 'A super soft and comfortable hoodie made from 100% organic cotton.', 'UrbanStyle', 'Clothing', 'eco-friendly,essential', 79.99, 300, '2023-10-05', 0, '[0.4, 0.1, 0.6, 0.9]'),
+('prod-009', 'Gamer-Pro Headset', 'High-fidelity gaming headset with a noise-cancelling microphone.', 'GamerZone', 'Gaming', 'best-seller,gaming-gear,audio', 149.00, 100, '2023-07-20', 1, '[0.1, 0.9, 0.2, 0.0]'),
+('prod-010', 'Stainless Steel Water Bottle', 'Durable and eco-friendly water bottle to keep you hydrated on the go.', 'NatureFirst', 'Sports', 'eco-friendly,durable', 29.99, 500, '2023-04-22', 0, '[0.9, 0.3, 0.6, 0.0]'),
+('prod-011', 'Smart Home Hub', 'Control all your smart devices from one central hub. Voice-activated and easy to use.', 'InnovateTech', 'Appliances', 'smart-device,home-automation', 129.50, 150, '2024-01-10', 1, '[0.7, 0.3, 0.5, 0.1]'),
+('prod-012', 'Aura Portable Speaker', 'A compact and powerful portable speaker with long-lasting battery life.', 'AudioPhile', 'Electronics', 'audio,portable', 99.99, 300, '2023-05-15', 1, '[0.4, 0.1, 0.4, 0.9]'),
+('prod-013', 'Gamer-Pro Gaming Mouse', 'An ergonomic gaming mouse with adjustable DPI and programmable buttons.', 'GamerZone', 'Gaming', 'gaming-gear,rgb', 89.99, 100, '2023-11-30', 0, '[0.1, 0.3, 0.4, 0.0]'),
+('prod-014', 'UrbanStyle Classic Jeans', 'Timeless denim jeans, a durable and essential item for any wardrobe.', 'UrbanStyle', 'Clothing', 'essential,durable', 79.99, 250, '2023-10-05', 1, '[0.2, 0.8, 0.5, 0.0]'),
+('prod-015', 'NatureFirst Trail Shoes', 'Lightweight and durable trail running shoes for all terrains.', 'NatureFirst', 'Sports', 'durable,new-arrival,outdoor', 119.99, 200, '2024-03-15', 0, '[0.9, 0.4, 0.4, 0.0]'),
+('prod-016', 'Smart LED Light Bulb Pack', 'A pack of 4 smart light bulbs. Change colors and brightness from your phone.', 'InnovateTech', 'Appliances', 'smart-device,home-automation,sale', 49.99, 500, '2024-01-10', 1, '[0.7, 0.1, 0.9, 0.1]'),
+('prod-017', 'Aura Pro Studio Monitors', 'Studio-grade monitor speakers for accurate sound reproduction. Perfect for producers.', 'AudioPhile', 'Electronics', 'audio,studio,premium', 399.99, 80, '2024-02-28', 0, '[0.1, 0.1, 0.2, 0.8]'),
+('prod-018', 'GamerZone Performance Mousepad', 'A large, smooth mousepad designed for precision and control in gaming.', 'GamerZone', 'Gaming', 'gaming-gear,essential', 29.99, 100, '2023-11-30', 0, '[0.9, 0.1, 0.8, 0.1]'),
+('prod-019', 'UrbanStyle Leather Belt', 'A high-quality genuine leather belt, a durable and classic accessory.', 'UrbanStyle', 'Accessories', 'durable,essential,premium', 49.99, 250, '2023-08-18', 1, '[0.1, 0.2, 0.6, 0.0]'),
+('prod-020', 'NatureFirst Protein Powder', 'A plant-based, organic protein powder for post-workout recovery.', 'NatureFirst', 'Health', 'eco-friendly,health,organic', 39.99, 500, '2024-03-15', 0, '[0.1, 0.9, 0.3, 0.0]');
+set @empty_query = '{
+  "query": {
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @empty_query);
+ERROR HY000: Invalid argument
+SELECT dbms_hybrid_search.search('products', @empty_query);
+ERROR HY000: Invalid argument
+set @empty_bool1 = '{
+  "query": {
+    "bool": {}
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @empty_bool1);
+dbms_hybrid_search.get_sql('products', @empty_bool1)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`product_id`, `product_name`, `description`, `brand`, `category`, `tags`, `price`, `stock_quantity`, `release_date`, `is_on_sale`, `vec`, 1 as `_score` FROM `test`.`products` ORDER BY `__pk_increment` LIMIT 10
+SELECT dbms_hybrid_search.search('products', @empty_bool1);
+dbms_hybrid_search.search('products', @empty_bool1)
+[{"vec": "[0.9,0.1,0.9,0]", "tags": "new-arrival,smart-device,sale", "brand": "InnovateTech", "price": 999.99, "_score": 1, "category": "Electronics", "is_on_sale": 1, "product_id": "prod-001", "description": "The latest flagship phone with an amazing AI camera and long-lasting battery.", "product_name": "SmartX Pro Phone", "release_date": "2023-09-01 00:00:00.000000", "stock_quantity": 150}, {"vec": "[0.8,0.2,0.8,0.1]", "tags": "best-seller,audio,premium", "brand": "AudioPhile", "price": 199.50, "_score": 1, "category": "Electronics", "is_on_sale": 0, "product_id": "prod-002", "description": "Crystal clear sound with active noise cancellation. Perfect for music lovers.", "product_name": "Aura Wireless Headphones", "release_date": "2023-05-15 00:00:00.000000", "stock_quantity": 300}, {"vec": "[0.1,0.9,0.3,0]", "tags": "eco-friendly,health", "brand": "NatureFirst", "price": 49.99, "_score": 1, "category": "Sports", "is_on_sale": 0, "product_id": "prod-003", "description": "A non-slip yoga mat made from sustainable and eco-friendly materials.", "product_name": "Eco-Friendly Yoga Mat", "release_date": "2023-04-22 00:00:00.000000", "stock_quantity": 200}, {"vec": "[0.5,0.1,0.6,0.9]", "tags": "best-seller,gaming-gear,rgb", "brand": "GamerZone", "price": 149.00, "_score": 1, "category": "Gaming", "is_on_sale": 1, "product_id": "prod-004", "description": "A responsive mechanical keyboard with customizable RGB lighting for the ultimate gaming experience.", "product_name": "Gamer-Pro Mechanical Keyboard", "release_date": "2023-07-20 00:00:00.000000", "stock_quantity": 100}, {"vec": "[0.3,0.4,0.5,0]", "tags": "durable,new-arrival", "brand": "UrbanStyle", "price": 79.99, "_score": 1, "category": "Accessories", "is_on_sale": 1, "product_id": "prod-005", "description": "A stylish and durable backpack with a dedicated laptop compartment.", "product_name": "Urban Commuter Backpack", "release_date": "2023-08-18 00:00:00.000000", "stock_quantity": 250}, {"vec": "[0.8,0.2,0.7,0.2]", "tags": "smart-device,sale,premium", "brand": "InnovateTech", "price": 749.00, "_score": 1, "category": "Electronics", "is_on_sale": 1, "product_id": "prod-006", "description": "A powerful tablet for work and play, featuring the same amazing AI camera as our phone.", "product_name": "SmartX Pro Tablet", "release_date": "2023-09-01 00:00:00.000000", "stock_quantity": 150}, {"vec": "[0.1,0.8,0.4,0]", "tags": "best-seller,audio,home-theater", "brand": "AudioPhile", "price": 399.99, "_score": 1, "category": "Electronics", "is_on_sale": 0, "product_id": "prod-007", "description": "Immersive home theater sound with this premium soundbar and subwoofer combo.", "product_name": "Aura Soundbar System", "release_date": "2023-05-15 00:00:00.000000", "stock_quantity": 80}, {"vec": "[0.4,0.1,0.6,0.9]", "tags": "eco-friendly,essential", "brand": "UrbanStyle", "price": 79.99, "_score": 1, "category": "Clothing", "is_on_sale": 0, "product_id": "prod-008", "description": "A super soft and comfortable hoodie made from 100% organic cotton.", "product_name": "Organic Cotton Hoodie", "release_date": "2023-10-05 00:00:00.000000", "stock_quantity": 300}, {"vec": "[0.1,0.9,0.2,0]", "tags": "best-seller,gaming-gear,audio", "brand": "GamerZone", "price": 149.00, "_score": 1, "category": "Gaming", "is_on_sale": 1, "product_id": "prod-009", "description": "High-fidelity gaming headset with a noise-cancelling microphone.", "product_name": "Gamer-Pro Headset", "release_date": "2023-07-20 00:00:00.000000", "stock_quantity": 100}, {"vec": "[0.9,0.3,0.6,0]", "tags": "eco-friendly,durable", "brand": "NatureFirst", "price": 29.99, "_score": 1, "category": "Sports", "is_on_sale": 0, "product_id": "prod-010", "description": "Durable and eco-friendly water bottle to keep you hydrated on the go.", "product_name": "Stainless Steel Water Bottle", "release_date": "2023-04-22 00:00:00.000000", "stock_quantity": 500}]
+set @empty = '{}';
+select dbms_hybrid_search.get_sql('products', @empty);
+dbms_hybrid_search.get_sql('products', @empty)
+SELECT `product_id`, `product_name`, `description`, `brand`, `category`, `tags`, `price`, `stock_quantity`, `release_date`, `is_on_sale`, `vec`, 1 as `_score` FROM `test`.`products` LIMIT 10
+select json_pretty(dbms_hybrid_search.search('products', @empty));
+json_pretty(dbms_hybrid_search.search('products', @empty))
+[
+  {
+    "vec": "[0.9,0.1,0.9,0]",
+    "tags": "new-arrival,smart-device,sale",
+    "brand": "InnovateTech",
+    "price": 999.99,
+    "_score": 1,
+    "category": "Electronics",
+    "is_on_sale": 1,
+    "product_id": "prod-001",
+    "description": "The latest flagship phone with an amazing AI camera and long-lasting battery.",
+    "product_name": "SmartX Pro Phone",
+    "release_date": "2023-09-01 00:00:00.000000",
+    "stock_quantity": 150
+  },
+  {
+    "vec": "[0.8,0.2,0.8,0.1]",
+    "tags": "best-seller,audio,premium",
+    "brand": "AudioPhile",
+    "price": 199.50,
+    "_score": 1,
+    "category": "Electronics",
+    "is_on_sale": 0,
+    "product_id": "prod-002",
+    "description": "Crystal clear sound with active noise cancellation. Perfect for music lovers.",
+    "product_name": "Aura Wireless Headphones",
+    "release_date": "2023-05-15 00:00:00.000000",
+    "stock_quantity": 300
+  },
+  {
+    "vec": "[0.1,0.9,0.3,0]",
+    "tags": "eco-friendly,health",
+    "brand": "NatureFirst",
+    "price": 49.99,
+    "_score": 1,
+    "category": "Sports",
+    "is_on_sale": 0,
+    "product_id": "prod-003",
+    "description": "A non-slip yoga mat made from sustainable and eco-friendly materials.",
+    "product_name": "Eco-Friendly Yoga Mat",
+    "release_date": "2023-04-22 00:00:00.000000",
+    "stock_quantity": 200
+  },
+  {
+    "vec": "[0.5,0.1,0.6,0.9]",
+    "tags": "best-seller,gaming-gear,rgb",
+    "brand": "GamerZone",
+    "price": 149.00,
+    "_score": 1,
+    "category": "Gaming",
+    "is_on_sale": 1,
+    "product_id": "prod-004",
+    "description": "A responsive mechanical keyboard with customizable RGB lighting for the ultimate gaming experience.",
+    "product_name": "Gamer-Pro Mechanical Keyboard",
+    "release_date": "2023-07-20 00:00:00.000000",
+    "stock_quantity": 100
+  },
+  {
+    "vec": "[0.3,0.4,0.5,0]",
+    "tags": "durable,new-arrival",
+    "brand": "UrbanStyle",
+    "price": 79.99,
+    "_score": 1,
+    "category": "Accessories",
+    "is_on_sale": 1,
+    "product_id": "prod-005",
+    "description": "A stylish and durable backpack with a dedicated laptop compartment.",
+    "product_name": "Urban Commuter Backpack",
+    "release_date": "2023-08-18 00:00:00.000000",
+    "stock_quantity": 250
+  },
+  {
+    "vec": "[0.8,0.2,0.7,0.2]",
+    "tags": "smart-device,sale,premium",
+    "brand": "InnovateTech",
+    "price": 749.00,
+    "_score": 1,
+    "category": "Electronics",
+    "is_on_sale": 1,
+    "product_id": "prod-006",
+    "description": "A powerful tablet for work and play, featuring the same amazing AI camera as our phone.",
+    "product_name": "SmartX Pro Tablet",
+    "release_date": "2023-09-01 00:00:00.000000",
+    "stock_quantity": 150
+  },
+  {
+    "vec": "[0.1,0.8,0.4,0]",
+    "tags": "best-seller,audio,home-theater",
+    "brand": "AudioPhile",
+    "price": 399.99,
+    "_score": 1,
+    "category": "Electronics",
+    "is_on_sale": 0,
+    "product_id": "prod-007",
+    "description": "Immersive home theater sound with this premium soundbar and subwoofer combo.",
+    "product_name": "Aura Soundbar System",
+    "release_date": "2023-05-15 00:00:00.000000",
+    "stock_quantity": 80
+  },
+  {
+    "vec": "[0.4,0.1,0.6,0.9]",
+    "tags": "eco-friendly,essential",
+    "brand": "UrbanStyle",
+    "price": 79.99,
+    "_score": 1,
+    "category": "Clothing",
+    "is_on_sale": 0,
+    "product_id": "prod-008",
+    "description": "A super soft and comfortable hoodie made from 100% organic cotton.",
+    "product_name": "Organic Cotton Hoodie",
+    "release_date": "2023-10-05 00:00:00.000000",
+    "stock_quantity": 300
+  },
+  {
+    "vec": "[0.1,0.9,0.2,0]",
+    "tags": "best-seller,gaming-gear,audio",
+    "brand": "GamerZone",
+    "price": 149.00,
+    "_score": 1,
+    "category": "Gaming",
+    "is_on_sale": 1,
+    "product_id": "prod-009",
+    "description": "High-fidelity gaming headset with a noise-cancelling microphone.",
+    "product_name": "Gamer-Pro Headset",
+    "release_date": "2023-07-20 00:00:00.000000",
+    "stock_quantity": 100
+  },
+  {
+    "vec": "[0.9,0.3,0.6,0]",
+    "tags": "eco-friendly,durable",
+    "brand": "NatureFirst",
+    "price": 29.99,
+    "_score": 1,
+    "category": "Sports",
+    "is_on_sale": 0,
+    "product_id": "prod-010",
+    "description": "Durable and eco-friendly water bottle to keep you hydrated on the go.",
+    "product_name": "Stainless Steel Water Bottle",
+    "release_date": "2023-04-22 00:00:00.000000",
+    "stock_quantity": 500
+  }
+]
+set @empty_bool2 = '{
+  "bool": {}
+}';
+SELECT dbms_hybrid_search.search('products', @empty_bool2);
+ERROR 42000: You have an error in your SQL syntax; check the manual that corresponds to your OceanBase version for the right syntax to use
+set @empty_must1 = '{
+  "query": {
+    "bool": {
+      "must": {
+      }
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @empty_must1);
+ERROR HY000: Invalid argument
+set @empty_must2 = '{
+  "query": {
+    "bool": {
+      "must": [],
+        "should": [
+          {"match": {"description": "American"}}
+        ]
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @empty_must2);
+ERROR HY000: Invalid argument
+set @must_object_has_2_keys = '{
+  "query": {
+    "bool": {
+      "must":
+       {
+        "match": {"description": "American"},
+        "term" : {"description": "American"}
+       }
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @must_object_has_2_keys);
+ERROR HY000: Invalid argument
+set @must_has_empty_bool = '{
+  "query": {
+    "bool": {
+        "must": [
+          {"bool" : {}},
+          {"match": {"product_name": "water"}}
+        ]
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @must_has_empty_bool);
+dbms_hybrid_search.get_sql('products', @must_has_empty_bool)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`product_id`, `product_name`, `description`, `brand`, `category`, `tags`, `price`, `stock_quantity`, `release_date`, `is_on_sale`, `vec`, (1 + match(`product_name`) against(_utf8mb4 X'7761746572' in natural language mode)) as `_score` FROM `test`.`products` WHERE match(`product_name`) against(_utf8mb4 X'7761746572' in natural language mode) ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT dbms_hybrid_search.search('products', @must_has_empty_bool);
+dbms_hybrid_search.search('products', @must_has_empty_bool)
+[{"vec": "[0.9,0.3,0.6,0]", "tags": "eco-friendly,durable", "brand": "NatureFirst", "price": 29.99, "_score": 4.399330473744206, "category": "Sports", "is_on_sale": 0, "product_id": "prod-010", "description": "Durable and eco-friendly water bottle to keep you hydrated on the go.", "product_name": "Stainless Steel Water Bottle", "release_date": "2023-04-22 00:00:00.000000", "stock_quantity": 500}]
+SELECT json_pretty(dbms_hybrid_search.search('products', @must_has_empty_bool));
+json_pretty(dbms_hybrid_search.search('products', @must_has_empty_bool))
+[
+  {
+    "vec": "[0.9,0.3,0.6,0]",
+    "tags": "eco-friendly,durable",
+    "brand": "NatureFirst",
+    "price": 29.99,
+    "_score": 4.399330473744206,
+    "category": "Sports",
+    "is_on_sale": 0,
+    "product_id": "prod-010",
+    "description": "Durable and eco-friendly water bottle to keep you hydrated on the go.",
+    "product_name": "Stainless Steel Water Bottle",
+    "release_date": "2023-04-22 00:00:00.000000",
+    "stock_quantity": 500
+  }
+]
+set @should_has_empty_bool = '{
+  "query": {
+    "bool": {
+        "should": [
+          {"bool" : {}},
+          {"match": {"description": "powerful"}}
+        ],
+        "minimum_should_match" : 2
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @should_has_empty_bool);
+dbms_hybrid_search.get_sql('products', @should_has_empty_bool)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`product_id`, `product_name`, `description`, `brand`, `category`, `tags`, `price`, `stock_quantity`, `release_date`, `is_on_sale`, `vec`, (1 + match(`description`) against(_utf8mb4 X'706F77657266756C' in natural language mode)) as `_score` FROM `test`.`products` WHERE 1 AND match(`description`) against(_utf8mb4 X'706F77657266756C' in natural language mode) ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT dbms_hybrid_search.search('products', @should_has_empty_bool);
+dbms_hybrid_search.search('products', @should_has_empty_bool)
+[{"vec": "[0.4,0.1,0.4,0.9]", "tags": "audio,portable", "brand": "AudioPhile", "price": 99.99, "_score": 3.08685118505321, "category": "Electronics", "is_on_sale": 1, "product_id": "prod-012", "description": "A compact and powerful portable speaker with long-lasting battery life.", "product_name": "Aura Portable Speaker", "release_date": "2023-05-15 00:00:00.000000", "stock_quantity": 300}, {"vec": "[0.8,0.2,0.7,0.2]", "tags": "smart-device,sale,premium", "brand": "InnovateTech", "price": 749.00, "_score": 2.9228192141756653, "category": "Electronics", "is_on_sale": 1, "product_id": "prod-006", "description": "A powerful tablet for work and play, featuring the same amazing AI camera as our phone.", "product_name": "SmartX Pro Tablet", "release_date": "2023-09-01 00:00:00.000000", "stock_quantity": 150}]
+SELECT json_pretty(dbms_hybrid_search.search('products', @should_has_empty_bool));
+json_pretty(dbms_hybrid_search.search('products', @should_has_empty_bool))
+[
+  {
+    "vec": "[0.4,0.1,0.4,0.9]",
+    "tags": "audio,portable",
+    "brand": "AudioPhile",
+    "price": 99.99,
+    "_score": 3.08685118505321,
+    "category": "Electronics",
+    "is_on_sale": 1,
+    "product_id": "prod-012",
+    "description": "A compact and powerful portable speaker with long-lasting battery life.",
+    "product_name": "Aura Portable Speaker",
+    "release_date": "2023-05-15 00:00:00.000000",
+    "stock_quantity": 300
+  },
+  {
+    "vec": "[0.8,0.2,0.7,0.2]",
+    "tags": "smart-device,sale,premium",
+    "brand": "InnovateTech",
+    "price": 749.00,
+    "_score": 2.9228192141756653,
+    "category": "Electronics",
+    "is_on_sale": 1,
+    "product_id": "prod-006",
+    "description": "A powerful tablet for work and play, featuring the same amazing AI camera as our phone.",
+    "product_name": "SmartX Pro Tablet",
+    "release_date": "2023-09-01 00:00:00.000000",
+    "stock_quantity": 150
+  }
+]
+set @must_not_has_empty_bool = '{
+  "query": {
+    "bool": {
+        "must_not": [
+          {"bool" : {}},
+          {"match": {"description": "American"}}
+        ]
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @must_not_has_empty_bool);
+dbms_hybrid_search.get_sql('products', @must_not_has_empty_bool)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`product_id`, `product_name`, `description`, `brand`, `category`, `tags`, `price`, `stock_quantity`, `release_date`, `is_on_sale`, `vec`, 0 as `_score` FROM `test`.`products` WHERE NOT (1 OR match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode)) ORDER BY `__pk_increment` LIMIT 10
+SELECT dbms_hybrid_search.search('products', @must_not_has_empty_bool);
+dbms_hybrid_search.search('products', @must_not_has_empty_bool)
+NULL
+SELECT json_pretty(dbms_hybrid_search.search('products', @must_not_has_empty_bool));
+json_pretty(dbms_hybrid_search.search('products', @must_not_has_empty_bool))
+NULL
+set @filter_has_empty_bool = '{
+  "query": {
+    "bool": {
+        "must_not": [
+          {"bool" : {}},
+          {"match": {"description": "American"}}
+        ]
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @filter_has_empty_bool);
+dbms_hybrid_search.get_sql('products', @filter_has_empty_bool)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`product_id`, `product_name`, `description`, `brand`, `category`, `tags`, `price`, `stock_quantity`, `release_date`, `is_on_sale`, `vec`, 0 as `_score` FROM `test`.`products` WHERE NOT (1 OR match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode)) ORDER BY `__pk_increment` LIMIT 10
+SELECT dbms_hybrid_search.search('products', @filter_has_empty_bool);
+dbms_hybrid_search.search('products', @filter_has_empty_bool)
+NULL
+SELECT json_pretty(dbms_hybrid_search.search('products', @filter_has_empty_bool));
+json_pretty(dbms_hybrid_search.search('products', @filter_has_empty_bool))
+NULL
+set @query_str_mixed2 = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"match": {"description": "sound"}}
+      ],
+      "filter": [
+        {"term": {"brand": "AudioPhile"}}
+      ],
+      "must_not": [
+        {"match": {"tags": "premium"}}
+      ],
+      "should": [
+        {"match": {"product_name": "System"}},
+        {"match": {"description": "soundbar"}}
+      ],
+      "boost" : 2
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @query_str_mixed2);
+dbms_hybrid_search.get_sql('products', @query_str_mixed2)
+SELECT /*+ opt_param('hidden_column_visible', 'true') union_merge( products idx_product_name idx_description idx_product_name idx_description idx_tags)*/`product_id`, `product_name`, `description`, `brand`, `category`, `tags`, `price`, `stock_quantity`, `release_date`, `is_on_sale`, `vec`, ((match(`product_name`) against(_utf8mb4 X'41757261' in natural language mode) + match(`description`) against(_utf8mb4 X'736F756E64' in natural language mode) + match(`product_name`) against(_utf8mb4 X'53797374656D' in natural language mode) + match(`description`) against(_utf8mb4 X'736F756E64626172' in natural language mode)) * 2) as `_score` FROM `test`.`products` WHERE match(`product_name`) against(_utf8mb4 X'41757261' in natural language mode) AND match(`description`) against(_utf8mb4 X'736F756E64' in natural language mode) AND `brand` = _utf8mb4 X'417564696F5068696C65' AND (match(`product_name`) against(_utf8mb4 X'53797374656D' in natural language mode) OR match(`description`) against(_utf8mb4 X'736F756E64626172' in natural language mode)) AND NOT match(`tags`) against(_utf8mb4 X'7072656D69756D' in natural language mode) ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('products', @query_str_mixed2));
+json_pretty(dbms_hybrid_search.search('products', @query_str_mixed2))
+[
+  {
+    "vec": "[0.1,0.8,0.4,0]",
+    "tags": "best-seller,audio,home-theater",
+    "brand": "AudioPhile",
+    "price": 399.99,
+    "_score": 19.534579140814838,
+    "category": "Electronics",
+    "is_on_sale": 0,
+    "product_id": "prod-007",
+    "description": "Immersive home theater sound with this premium soundbar and subwoofer combo.",
+    "product_name": "Aura Soundbar System",
+    "release_date": "2023-05-15 00:00:00.000000",
+    "stock_quantity": 80
+  }
+]
+# ----------------------------------------------------------------------
+# Test of bool.
+# ----------------------------------------------------------------------
+set @bool_boost_error1 = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"match": {"description": "sound"}}
+      ],
+      "filter": [
+        {"term": {"brand": "AudioPhile"}}
+      ],
+      "must_not": [
+        {"match": {"tags": "premium"}}
+      ],
+      "should": [
+        {"match": {"product_name": "System"}},
+        {"match": {"description": "soundbar"}}
+      ],
+      "boost" : 0
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @bool_boost_error1);
+dbms_hybrid_search.get_sql('products', @bool_boost_error1)
+SELECT /*+ opt_param('hidden_column_visible', 'true') union_merge( products idx_product_name idx_description idx_product_name idx_description idx_tags)*/`product_id`, `product_name`, `description`, `brand`, `category`, `tags`, `price`, `stock_quantity`, `release_date`, `is_on_sale`, `vec`, ((match(`product_name`) against(_utf8mb4 X'41757261' in natural language mode) + match(`description`) against(_utf8mb4 X'736F756E64' in natural language mode) + match(`product_name`) against(_utf8mb4 X'53797374656D' in natural language mode) + match(`description`) against(_utf8mb4 X'736F756E64626172' in natural language mode)) * 0) as `_score` FROM `test`.`products` WHERE match(`product_name`) against(_utf8mb4 X'41757261' in natural language mode) AND match(`description`) against(_utf8mb4 X'736F756E64' in natural language mode) AND `brand` = _utf8mb4 X'417564696F5068696C65' AND (match(`product_name`) against(_utf8mb4 X'53797374656D' in natural language mode) OR match(`description`) against(_utf8mb4 X'736F756E64626172' in natural language mode)) AND NOT match(`tags`) against(_utf8mb4 X'7072656D69756D' in natural language mode) ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+set @bool_boost_error2 = '{
+  "query": {
+    "bool": {
+      "must": [
+        {"match": {"product_name": "Aura"}},
+        {"match": {"description": "sound"}}
+      ],
+      "filter": [
+        {"term": {"brand": "AudioPhile"}}
+      ],
+      "must_not": [
+        {"match": {"tags": "premium"}}
+      ],
+      "should": [
+        {"match": {"product_name": "System"}},
+        {"match": {"description": "soundbar"}}
+      ],
+      "boost" : -2.3
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @bool_boost_error2);
+ERROR HY000: Invalid argument
+set @mixed_boost = '{
+  "query": {
+    "bool": {
+      "must": [
+        {
+          "match":
+            {
+              "product_name": {
+                "query" : "Aura",
+                "boost" : 2.3
+              }
+            }
+        },
+        {"match": {"description": "sound"}}
+      ],
+      "filter": [
+        {
+          "term":
+            {
+              "brand": {
+                "value" : "AudioPhile",
+                "boost" : 2.1
+              }
+            }
+        }
+      ],
+      "should": [
+        {
+        "range": {
+          "price": {
+            "gte": 10,
+            "lte": 20,
+            "boost": 1.3
+          }
+        }
+        }
+      ],
+      "boost" : 10
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @mixed_boost);
+dbms_hybrid_search.get_sql('products', @mixed_boost)
+SELECT /*+ opt_param('hidden_column_visible', 'true') union_merge( products idx_product_name idx_description)*/`product_id`, `product_name`, `description`, `brand`, `category`, `tags`, `price`, `stock_quantity`, `release_date`, `is_on_sale`, `vec`, ((match(`product_name`) against(_utf8mb4 X'41757261' in natural language mode) * 2.3 + match(`description`) against(_utf8mb4 X'736F756E64' in natural language mode) + (`price` >= 10 AND `price` <= 20) * 1.3) * 10) as `_score` FROM `test`.`products` WHERE match(`product_name`) against(_utf8mb4 X'41757261' in natural language mode) AND match(`description`) against(_utf8mb4 X'736F756E64' in natural language mode) AND `brand` = _utf8mb4 X'417564696F5068696C65' AND `price` >= 10 AND `price` <= 20 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('products', @mixed_boost));
+json_pretty(dbms_hybrid_search.search('products', @mixed_boost))
+NULL
+set @multiply_bool_expr1 = '{
+  "query": {
+    "bool": {
+      "should" : [
+        {
+          "bool" : {
+            "must": [
+              {"match": {"product_name": "Aura"}},
+              {"match": {"description": "sound"}}
+            ],
+            "should": [
+              {"match": {"product_name": "System"}},
+              {"match": {"description": "Electronics"}}
+            ],
+            "minimum_should_match" : 1,
+            "boost" : 2.35
+          }
+        },
+        {
+          "bool": {
+            "must_not": [
+              {"match": {"product_name": "SmartX"}},
+              {"match" : {"description": "amazing"}}
+            ],
+            "filter" : [
+              {"range": {"price": {"gte" : 40}}}
+            ],
+            "boost" : 3.35
+          }
+        }
+      ],
+      "minimum_should_match": 2,
+      "boost" : 4.35
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @multiply_bool_expr1);
+dbms_hybrid_search.get_sql('products', @multiply_bool_expr1)
+SELECT /*+ opt_param('hidden_column_visible', 'true') union_merge( products idx_product_name idx_description idx_product_name idx_description idx_product_name idx_description)*/`product_id`, `product_name`, `description`, `brand`, `category`, `tags`, `price`, `stock_quantity`, `release_date`, `is_on_sale`, `vec`, ((match(`product_name`) against(_utf8mb4 X'41757261' in natural language mode) + match(`description`) against(_utf8mb4 X'736F756E64' in natural language mode) + match(`product_name`) against(_utf8mb4 X'53797374656D' in natural language mode) + match(`description`) against(_utf8mb4 X'456C656374726F6E696373' in natural language mode)) * 2.35 * 4.35) as `_score` FROM `test`.`products` WHERE match(`product_name`) against(_utf8mb4 X'41757261' in natural language mode) AND match(`description`) against(_utf8mb4 X'736F756E64' in natural language mode) AND (match(`product_name`) against(_utf8mb4 X'53797374656D' in natural language mode) OR match(`description`) against(_utf8mb4 X'456C656374726F6E696373' in natural language mode)) AND `price` >= 40 AND NOT (match(`product_name`) against(_utf8mb4 X'536D61727458' in natural language mode) OR match(`description`) against(_utf8mb4 X'616D617A696E67' in natural language mode)) ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('products', @multiply_bool_expr1));
+json_pretty(dbms_hybrid_search.search('products', @multiply_bool_expr1))
+[
+  {
+    "vec": "[0.1,0.8,0.4,0]",
+    "tags": "best-seller,audio,home-theater",
+    "brand": "AudioPhile",
+    "price": 399.99,
+    "_score": 72.50752589195845,
+    "category": "Electronics",
+    "is_on_sale": 0,
+    "product_id": "prod-007",
+    "description": "Immersive home theater sound with this premium soundbar and subwoofer combo.",
+    "product_name": "Aura Soundbar System",
+    "release_date": "2023-05-15 00:00:00.000000",
+    "stock_quantity": 80
+  }
+]
+set @multiply_bool_expr2 = '{
+  "query": {
+    "bool": {
+      "should" : [
+        {
+          "bool" : {
+            "must": [
+              {"match": {"product_name": "Aura"}},
+              {"match": {"description": "sound"}}
+            ],
+            "must_not": [
+              {"match": {"product_name": "System"}},
+              {"match": {"description": "Electronics"}}
+            ],
+            "minimum_should_match" : 1,
+            "boost" : 2.35
+          }
+        },
+        {
+          "bool": {
+            "should": [
+              {"match": {"product_name": "SmartX"}},
+              {"match" : {"description": "amazing"}}
+            ],
+            "filter" : [
+              {"range": {"price": {"gte" : 40}}}
+            ],
+            "boost" : 3.35
+          }
+        }
+      ],
+      "minimum_should_match": 2,
+      "boost" : 4.35
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('products', @multiply_bool_expr2);
+dbms_hybrid_search.get_sql('products', @multiply_bool_expr2)
+SELECT /*+ opt_param('hidden_column_visible', 'true') union_merge( products idx_product_name idx_description idx_product_name idx_description idx_product_name idx_description)*/`product_id`, `product_name`, `description`, `brand`, `category`, `tags`, `price`, `stock_quantity`, `release_date`, `is_on_sale`, `vec`, (((match(`product_name`) against(_utf8mb4 X'41757261' in natural language mode) + match(`description`) against(_utf8mb4 X'736F756E64' in natural language mode)) * 2.35 + (match(`product_name`) against(_utf8mb4 X'536D61727458' in natural language mode) + match(`description`) against(_utf8mb4 X'616D617A696E67' in natural language mode)) * 3.35) * 4.35) as `_score` FROM `test`.`products` WHERE match(`product_name`) against(_utf8mb4 X'41757261' in natural language mode) AND match(`description`) against(_utf8mb4 X'736F756E64' in natural language mode) AND NOT (match(`product_name`) against(_utf8mb4 X'53797374656D' in natural language mode) OR match(`description`) against(_utf8mb4 X'456C656374726F6E696373' in natural language mode)) AND 0 AND `price` >= 40 AND (match(`product_name`) against(_utf8mb4 X'536D61727458' in natural language mode) OR match(`description`) against(_utf8mb4 X'616D617A696E67' in natural language mode)) ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('products', @multiply_bool_expr2));
+json_pretty(dbms_hybrid_search.search('products', @multiply_bool_expr2))
+NULL
+drop table if exists books;
+CREATE TABLE books (
+book_id INT,
+title VARCHAR(200),
+author VARCHAR(100),
+category VARCHAR(50),
+description TEXT,
+price DECIMAL(8,2),
+vector_embedding vector(4),
+vector index idx_vector(vector_embedding) with (distance=l2, type=hnsw, lib=vsag),
+fulltext index idx_title(title),
+fulltext index idx_author(author),
+fulltext index idx_category(category),
+fulltext index idx_description(description)
+);
+INSERT INTO books (book_id, title, author, category, description, price, vector_embedding) VALUES
+(1, 'The Great Gatsby', 'F. Scott Fitzgerald', 'Fiction', 'A classic American novel about the Jazz Age and the American Dream, featuring Jay Gatsby and his mysterious past.', 12.99, '[0.1,0.2,0.3,0.4]'),
+(2, 'To Kill a Mockingbird', 'Harper Lee', 'Fiction', 'A powerful story about racial injustice in the American South, told through the eyes of young Scout Finch.', 14.50, '[0.5,0.6,0.7,0.8]'),
+(3, '1984', 'George Orwell', 'Science Fiction', 'A dystopian novel about totalitarianism and surveillance society, featuring Winston Smith and Big Brother.', 11.99, '[0.9,0.1,0.2,0.3]'),
+(4, 'Pride and Prejudice', 'Jane Austen', 'Romance', 'A beloved romance novel about Elizabeth Bennet and Mr. Darcy, exploring themes of love and social class.', 13.75, '[0.4,0.5,0.6,0.7]'),
+(5, 'The Hobbit', 'J.R.R. Tolkien', 'Fantasy', 'An adventure story about Bilbo Baggins, a hobbit who embarks on a journey with thirteen dwarves to reclaim their homeland.', 15.25, '[0.8,0.9,0.1,0.2]'),
+(6, 'Moby-Dick', 'Herman Melville', 'Fiction', 'A sailor Ishmael narrates the obsessive quest of Ahab for the white whale Moby Dick.', 10.99, '[0.2,0.3,0.4,0.5]'),
+(7, 'The Catcher in the Rye', 'J.D. Salinger', 'Fiction', 'Holden Caulfield recounts days in New York City after being expelled from prep school.', 9.99, '[0.3,0.4,0.5,0.6]'),
+(8, 'Brave New World', 'Aldous Huxley', 'Science Fiction', 'A dystopian future of engineered citizens and state control.', 12.50, '[0.6,0.7,0.2,0.1]'),
+(9, 'The Lord of the Rings', 'J.R.R. Tolkien', 'Fantasy', 'An epic journey to destroy the One Ring in the fires of Mount Doom.', 29.99, '[0.7,0.1,0.3,0.8]'),
+(10, 'Crime and Punishment', 'Fyodor Dostoevsky', 'Classic', 'Raskolnikov wrestles with guilt after committing a murder.', 13.20, '[0.15,0.25,0.35,0.45]'),
+(11, 'The Alchemist', 'Paulo Coelho', 'Fiction', 'A shepherd boy embarks on a journey to find his personal legend.', 8.80, '[0.22,0.18,0.44,0.31]'),
+(12, 'Sapiens', 'Yuval Noah Harari', 'Nonfiction', 'A brief history of humankind exploring cognitive revolution and modern society.', 18.00, '[0.55,0.12,0.33,0.21]'),
+(13, 'Thinking, Fast and Slow', 'Daniel Kahneman', 'Nonfiction', 'Explores the dual systems of thought that drive decisions.', 16.50, '[0.11,0.22,0.66,0.33]'),
+(14, 'The Name of the Rose', 'Umberto Eco', 'Mystery', 'A friar investigates a series of murders in a medieval monastery.', 11.70, '[0.25,0.36,0.47,0.58]'),
+(15, 'Dune', 'Frank Herbert', 'Science Fiction', 'The story of Paul Atreides on the desert planet Arrakis.', 17.40, '[0.9,0.2,0.4,0.6]');
+set @best_fields_with_must_not = '{
+  "query": {
+    "bool" : {
+      "must_not" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+            "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+            "type": "best_fields",
+            "minimum_should_match" : 2
+          }
+        }
+      ]
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @best_fields_with_must_not);
+dbms_hybrid_search.get_sql('books', @best_fields_with_must_not)
+SELECT `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, 0 as `_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') */*, GREATEST(match(`title`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_0`, GREATEST(match(`title`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_1`, GREATEST(match(`title`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_2`, GREATEST(match(`title`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_3`, `__pk_increment` FROM `test`.`books`) `_fts_sub` WHERE (`_fts_sub_score_0` > 0) + (`_fts_sub_score_1` > 0) + (`_fts_sub_score_2` > 0) + (`_fts_sub_score_3` > 0) < 2 ORDER BY `__pk_increment` LIMIT 10
+SELECT dbms_hybrid_search.search('books', @best_fields_with_must_not);
+dbms_hybrid_search.search('books', @best_fields_with_must_not)
+[{"price": 12.99, "title": "The Great Gatsby", "_score": 0, "author": "F. Scott Fitzgerald", "book_id": 1, "category": "Fiction", "description": "A classic American novel about the Jazz Age and the American Dream, featuring Jay Gatsby and his mysterious past.", "vector_embedding": "[0.1,0.2,0.3,0.4]"}, {"price": 11.99, "title": "1984", "_score": 0, "author": "George Orwell", "book_id": 3, "category": "Science Fiction", "description": "A dystopian novel about totalitarianism and surveillance society, featuring Winston Smith and Big Brother.", "vector_embedding": "[0.9,0.1,0.2,0.3]"}, {"price": 13.75, "title": "Pride and Prejudice", "_score": 0, "author": "Jane Austen", "book_id": 4, "category": "Romance", "description": "A beloved romance novel about Elizabeth Bennet and Mr. Darcy, exploring themes of love and social class.", "vector_embedding": "[0.4,0.5,0.6,0.7]"}, {"price": 10.99, "title": "Moby-Dick", "_score": 0, "author": "Herman Melville", "book_id": 6, "category": "Fiction", "description": "A sailor Ishmael narrates the obsessive quest of Ahab for the white whale Moby Dick.", "vector_embedding": "[0.2,0.3,0.4,0.5]"}, {"price": 9.99, "title": "The Catcher in the Rye", "_score": 0, "author": "J.D. Salinger", "book_id": 7, "category": "Fiction", "description": "Holden Caulfield recounts days in New York City after being expelled from prep school.", "vector_embedding": "[0.3,0.4,0.5,0.6]"}, {"price": 12.50, "title": "Brave New World", "_score": 0, "author": "Aldous Huxley", "book_id": 8, "category": "Science Fiction", "description": "A dystopian future of engineered citizens and state control.", "vector_embedding": "[0.6,0.7,0.2,0.1]"}, {"price": 29.99, "title": "The Lord of the Rings", "_score": 0, "author": "J.R.R. Tolkien", "book_id": 9, "category": "Fantasy", "description": "An epic journey to destroy the One Ring in the fires of Mount Doom.", "vector_embedding": "[0.7,0.1,0.3,0.8]"}, {"price": 13.20, "title": "Crime and Punishment", "_score": 0, "author": "Fyodor Dostoevsky", "book_id": 10, "category": "Classic", "description": "Raskolnikov wrestles with guilt after committing a murder.", "vector_embedding": "[0.15,0.25,0.35,0.45]"}, {"price": 18.00, "title": "Sapiens", "_score": 0, "author": "Yuval Noah Harari", "book_id": 12, "category": "Nonfiction", "description": "A brief history of humankind exploring cognitive revolution and modern society.", "vector_embedding": "[0.55,0.12,0.33,0.21]"}, {"price": 16.50, "title": "Thinking, Fast and Slow", "_score": 0, "author": "Daniel Kahneman", "book_id": 13, "category": "Nonfiction", "description": "Explores the dual systems of thought that drive decisions.", "vector_embedding": "[0.11,0.22,0.66,0.33]"}]
+SELECT json_pretty(dbms_hybrid_search.search('books', @best_fields_with_must_not));
+json_pretty(dbms_hybrid_search.search('books', @best_fields_with_must_not))
+[
+  {
+    "price": 12.99,
+    "title": "The Great Gatsby",
+    "_score": 0,
+    "author": "F. Scott Fitzgerald",
+    "book_id": 1,
+    "category": "Fiction",
+    "description": "A classic American novel about the Jazz Age and the American Dream, featuring Jay Gatsby and his mysterious past.",
+    "vector_embedding": "[0.1,0.2,0.3,0.4]"
+  },
+  {
+    "price": 11.99,
+    "title": "1984",
+    "_score": 0,
+    "author": "George Orwell",
+    "book_id": 3,
+    "category": "Science Fiction",
+    "description": "A dystopian novel about totalitarianism and surveillance society, featuring Winston Smith and Big Brother.",
+    "vector_embedding": "[0.9,0.1,0.2,0.3]"
+  },
+  {
+    "price": 13.75,
+    "title": "Pride and Prejudice",
+    "_score": 0,
+    "author": "Jane Austen",
+    "book_id": 4,
+    "category": "Romance",
+    "description": "A beloved romance novel about Elizabeth Bennet and Mr. Darcy, exploring themes of love and social class.",
+    "vector_embedding": "[0.4,0.5,0.6,0.7]"
+  },
+  {
+    "price": 10.99,
+    "title": "Moby-Dick",
+    "_score": 0,
+    "author": "Herman Melville",
+    "book_id": 6,
+    "category": "Fiction",
+    "description": "A sailor Ishmael narrates the obsessive quest of Ahab for the white whale Moby Dick.",
+    "vector_embedding": "[0.2,0.3,0.4,0.5]"
+  },
+  {
+    "price": 9.99,
+    "title": "The Catcher in the Rye",
+    "_score": 0,
+    "author": "J.D. Salinger",
+    "book_id": 7,
+    "category": "Fiction",
+    "description": "Holden Caulfield recounts days in New York City after being expelled from prep school.",
+    "vector_embedding": "[0.3,0.4,0.5,0.6]"
+  },
+  {
+    "price": 12.50,
+    "title": "Brave New World",
+    "_score": 0,
+    "author": "Aldous Huxley",
+    "book_id": 8,
+    "category": "Science Fiction",
+    "description": "A dystopian future of engineered citizens and state control.",
+    "vector_embedding": "[0.6,0.7,0.2,0.1]"
+  },
+  {
+    "price": 29.99,
+    "title": "The Lord of the Rings",
+    "_score": 0,
+    "author": "J.R.R. Tolkien",
+    "book_id": 9,
+    "category": "Fantasy",
+    "description": "An epic journey to destroy the One Ring in the fires of Mount Doom.",
+    "vector_embedding": "[0.7,0.1,0.3,0.8]"
+  },
+  {
+    "price": 13.20,
+    "title": "Crime and Punishment",
+    "_score": 0,
+    "author": "Fyodor Dostoevsky",
+    "book_id": 10,
+    "category": "Classic",
+    "description": "Raskolnikov wrestles with guilt after committing a murder.",
+    "vector_embedding": "[0.15,0.25,0.35,0.45]"
+  },
+  {
+    "price": 18.00,
+    "title": "Sapiens",
+    "_score": 0,
+    "author": "Yuval Noah Harari",
+    "book_id": 12,
+    "category": "Nonfiction",
+    "description": "A brief history of humankind exploring cognitive revolution and modern society.",
+    "vector_embedding": "[0.55,0.12,0.33,0.21]"
+  },
+  {
+    "price": 16.50,
+    "title": "Thinking, Fast and Slow",
+    "_score": 0,
+    "author": "Daniel Kahneman",
+    "book_id": 13,
+    "category": "Nonfiction",
+    "description": "Explores the dual systems of thought that drive decisions.",
+    "vector_embedding": "[0.11,0.22,0.66,0.33]"
+  }
+]
+set @mixed1 = '{
+  "query": {
+    "bool" : {
+      "should" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+            "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+            "type": "best_fields",
+            "minimum_should_match" : 2
+          }
+        },
+          {"match": {"category": "journey"}},
+          {"match": {"description": "fiction"}}
+      ],
+        "must" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4"],
+            "query": "love journey story fiction",
+            "type": "most_fields",
+            "minimum_should_match" : "80%"
+          }
+        }
+      ],
+      "minimum_should_match" : 2
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @mixed1);
+dbms_hybrid_search.get_sql('books', @mixed1)
+SELECT `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, (`_fts_sub_score_0` + `_fts_sub_score_1` + `_fts_sub_score_2` + `_fts_sub_score_3` + `_fts_sub_score_4` + `_fts_sub_score_5` + `_fts_sub_score_6`) as `_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') union_merge( books idx_category idx_description)*/*, match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) * 0.2 + match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) * 0.1 + match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) * 0.4 as `_fts_sub_score_0`, GREATEST(match(`title`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_1`, GREATEST(match(`title`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_2`, GREATEST(match(`title`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_3`, GREATEST(match(`title`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_4`, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) as `_fts_sub_score_5`, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) as `_fts_sub_score_6`, `__pk_increment` FROM `test`.`books` WHERE (match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode)) AND (match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`description`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) OR match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode))) `_fts_sub` WHERE ((`_fts_sub_score_1` > 0) + (`_fts_sub_score_2` > 0) + (`_fts_sub_score_3` > 0) + (`_fts_sub_score_4` > 0) >= 2 > 0) + (`_fts_sub_score_5` > 0) + (`_fts_sub_score_6` > 0) >= 2 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT dbms_hybrid_search.search('books', @mixed1);
+dbms_hybrid_search.search('books', @mixed1)
+NULL
+SELECT json_pretty(dbms_hybrid_search.search('books', @mixed1));
+json_pretty(dbms_hybrid_search.search('books', @mixed1))
+NULL
+set @mixed2 = '{
+  "query": {
+    "bool" : {
+      "should" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+            "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+            "type": "best_fields",
+            "minimum_should_match" : 2
+          }
+        },
+          {"match": {"category": "journey"}},
+          {"match": {"description": "fiction"}},
+          {
+            "rank_feature": {
+              "field" : "book_id",
+              "saturation": {"pivot": 2}
+            }
+          }
+      ],
+        "must" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4"],
+            "query": "love journey story fiction",
+            "type": "most_fields",
+            "minimum_should_match" : "80%"
+          }
+        }
+      ],
+      "minimum_should_match" : 2
+    }
+  },
+  "knn": {
+    "field": "vector_embedding",
+    "k": 5,
+    "query_vector": [0.1, 0.2, 0.3, 0.4],
+    "boost": 0.4,
+    "num_candidates" : 10
+  },
+  "size" : 4,
+  "from" : 1
+}';
+SELECT dbms_hybrid_search.get_sql('books', @mixed2);
+dbms_hybrid_search.get_sql('books', @mixed2)
+SELECT ifnull(`_fts`.`book_id`, `_vs`.`book_id`) as `book_id`, ifnull(`_fts`.`title`, `_vs`.`title`) as `title`, ifnull(`_fts`.`author`, `_vs`.`author`) as `author`, ifnull(`_fts`.`category`, `_vs`.`category`) as `category`, ifnull(`_fts`.`description`, `_vs`.`description`) as `description`, ifnull(`_fts`.`price`, `_vs`.`price`) as `price`, ifnull(`_fts`.`vector_embedding`, `_vs`.`vector_embedding`) as `vector_embedding`, (ifnull(`_fts`.`_keyword_score`, 0) + ifnull(`_vs`.`_semantic_score`, 0)) as `_score` FROM ((SELECT `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, `__pk_increment`, (`_fts_sub_score_0` + `_fts_sub_score_1` + `_fts_sub_score_2` + `_fts_sub_score_3` + `_fts_sub_score_4` + `_fts_sub_score_5` + `_fts_sub_score_6` + `_fts_sub_score_7`) as `_keyword_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') union_merge( books idx_category idx_description)*/*, match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) * 0.2 + match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) * 0.1 + match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) * 0.4 as `_fts_sub_score_0`, GREATEST(match(`title`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_1`, GREATEST(match(`title`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_2`, GREATEST(match(`title`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_3`, GREATEST(match(`title`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_4`, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) as `_fts_sub_score_5`, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) as `_fts_sub_score_6`, `book_id` / (`book_id` + 2) as `_fts_sub_score_7`, `__pk_increment` FROM `test`.`books` WHERE (match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode)) AND (match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`description`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) OR match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) OR `book_id` IS NOT NULL)) `_fts_sub` WHERE ((`_fts_sub_score_1` > 0) + (`_fts_sub_score_2` > 0) + (`_fts_sub_score_3` > 0) + (`_fts_sub_score_4` > 0) >= 2 > 0) + (`_fts_sub_score_5` > 0) + (`_fts_sub_score_6` > 0) + (`_fts_sub_score_7` > 0) >= 2 ORDER BY `_keyword_score` DESC LIMIT 100) `_fts` full join (SELECT /*+ opt_param('hidden_column_visible', 'true') */l2_distance(`vector_embedding`, _utf8mb4 X'5B302E312C20302E322C20302E332C20302E345D') as `_distance`, `__pk_increment`, `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, (round(1 / (1 + l2_distance(`vector_embedding`, _utf8mb4 X'5B302E312C20302E322C20302E332C20302E345D')), 8) * 0.4) as `_semantic_score` FROM `test`.`books` ORDER BY `_distance` APPROXIMATE LIMIT 5) `_vs` on `_fts`.`__pk_increment` = `_vs`.`__pk_increment`) ORDER BY `_score` DESC, ifnull(`_vs`.`__pk_increment`, `_fts`.`__pk_increment`) LIMIT 1, 4
+SELECT json_pretty(dbms_hybrid_search.search('books', @mixed2));
+json_pretty(dbms_hybrid_search.search('books', @mixed2))
+[
+  {
+    "price": 17.4,
+    "title": "Dune",
+    "_score": 1.1669176,
+    "author": "Frank Herbert",
+    "book_id": 15,
+    "category": "Science Fiction",
+    "description": "The story of Paul Atreides on the desert planet Arrakis.",
+    "vector_embedding": "[0.9,0.2,0.4,0.6]"
+  },
+  {
+    "price": 14.5,
+    "title": "To Kill a Mockingbird",
+    "_score": 0.7763569,
+    "author": "Harper Lee",
+    "book_id": 2,
+    "category": "Fiction",
+    "description": "A powerful story about racial injustice in the American South, told through the eyes of young Scout Finch.",
+    "vector_embedding": "[0.5,0.6,0.7,0.8]"
+  },
+  {
+    "price": 12.99,
+    "title": "The Great Gatsby",
+    "_score": 0.4,
+    "author": "F. Scott Fitzgerald",
+    "book_id": 1,
+    "category": "Fiction",
+    "description": "A classic American novel about the Jazz Age and the American Dream, featuring Jay Gatsby and his mysterious past.",
+    "vector_embedding": "[0.1,0.2,0.3,0.4]"
+  },
+  {
+    "price": 13.2,
+    "title": "Crime and Punishment",
+    "_score": 0.3636364,
+    "author": "Fyodor Dostoevsky",
+    "book_id": 10,
+    "category": "Classic",
+    "description": "Raskolnikov wrestles with guilt after committing a murder.",
+    "vector_embedding": "[0.15,0.25,0.35,0.45]"
+  }
+]
+# ----------------------------------------------------------------------
+# Test of rank_feature.
+# ----------------------------------------------------------------------
+set @param_rank_feature_has_no_field = '{
+  "query": {
+    "bool": {
+      "should": [
+        {
+          "rank_feature": {
+            "saturation": {"pivot": 2}
+          }
+        }
+      ],
+      "must" : [
+        {"match": {"query": "real"}}
+      ]
+    }
+  }
+}';
+select dbms_hybrid_search.get_sql('books', @param_rank_feature_has_no_field);
+ERROR HY000: Invalid argument
+set @param_rank_feature_error_field = '{
+  "query": {
+    "bool": {
+      "should": [
+        {
+          "rank_feature": {
+            "saturation": {"pivot": 2},
+            "field": ["book_id", "description", "price"]
+          }
+        }
+      ],
+      "must" : [
+        {"match": {"description": "American"}}
+      ]
+    }
+  }
+}';
+select dbms_hybrid_search.get_sql('books', @param_rank_feature_error_field);
+ERROR HY000: invalid type given for an argument
+set @empty_saturation = '{
+  "query" : {
+    "rank_feature": {
+        "field" : "book_id",
+        "saturation": {}
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @empty_saturation);
+ERROR HY000: Invalid argument
+set @empty_sigmoid1 = '{
+  "query" : {
+    "rank_feature": {
+        "field" : "book_id",
+        "sigmoid": {}
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @empty_sigmoid1);
+ERROR HY000: Invalid argument
+set @empty_sigmoid_mising_exponent = '{
+  "query" : {
+    "rank_feature": {
+      "field" : "book_id",
+      "sigmoid": {
+        "pivot": 7
+      }
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @empty_sigmoid_mising_exponent);
+ERROR HY000: Invalid argument
+set @sigmoid_error = '{
+  "query" : {
+    "rank_feature": {
+      "field" : "book_id",
+      "sigmoid": {
+        "pivot": 7,
+        "exponent" : 2,
+        "scaling_factor" : 2
+      }
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @sigmoid_error);
+ERROR HY000: Invalid argument
+set @rank_feature_missing_algorithm = '{
+  "query": {
+    "rank_feature" : {
+      "field" : "book_id"
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @rank_feature_missing_algorithm);
+ERROR HY000: Invalid argument
+set @empty_log = '{
+  "query": {
+    "rank_feature" : {
+      "field" : "book_id",
+      "log" : {}
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @empty_log);
+ERROR HY000: Invalid argument
+set @not_empty_linear = '{
+  "query": {
+    "rank_feature" : {
+      "field" : "book_id",
+      "linear" : {"scaling_factor": 1.0}
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @not_empty_linear);
+ERROR HY000: Invalid argument
+set @rank_feature_mixed1 = '{
+  "query": {
+    "bool" : {
+      "should" : [
+        {
+        "rank_feature" : {
+          "field" : "book_id",
+          "log": {
+            "scaling_factor": 1.0
+          }
+        }
+        },
+        {
+          "rank_feature": {
+            "field" : "price",
+            "saturation": {"pivot": 2}
+          }
+        },
+        {
+          "rank_feature": {
+            "field" : "book_id",
+            "sigmoid": {
+              "pivot": 7,
+              "exponent": 0.6
+            }
+          }
+        },
+        {
+          "rank_feature": {
+            "field" : "price",
+            "linear": {}
+          }
+        }
+      ],
+      "minimum_should_match" : "50%"
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @rank_feature_mixed1);
+dbms_hybrid_search.get_sql('books', @rank_feature_mixed1)
+SELECT `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, (`_fts_sub_score_0` + `_fts_sub_score_1` + `_fts_sub_score_2` + `_fts_sub_score_3`) as `_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') */*, ln(`book_id` + 1) as `_fts_sub_score_0`, `price` / (`price` + 2) as `_fts_sub_score_1`, pow(`book_id`, 0.6) / (pow(`book_id`, 0.6) + pow(7, 0.6)) as `_fts_sub_score_2`, `price` as `_fts_sub_score_3`, `__pk_increment` FROM `test`.`books` WHERE `book_id` IS NOT NULL OR `price` IS NOT NULL OR `book_id` IS NOT NULL OR `price` IS NOT NULL) `_fts_sub` WHERE (`_fts_sub_score_0` > 0) + (`_fts_sub_score_1` > 0) + (`_fts_sub_score_2` > 0) + (`_fts_sub_score_3` > 0) >= 2 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @rank_feature_mixed1));
+json_pretty(dbms_hybrid_search.search('books', @rank_feature_mixed1))
+[
+  {
+    "price": 29.99,
+    "title": "The Lord of the Rings",
+    "_score": 33.767691454523835,
+    "author": "J.R.R. Tolkien",
+    "book_id": 9,
+    "category": "Fantasy",
+    "description": "An epic journey to destroy the One Ring in the fires of Mount Doom.",
+    "vector_embedding": "[0.7,0.1,0.3,0.8]"
+  },
+  {
+    "price": 18.00,
+    "title": "Sapiens",
+    "_score": 22.04510148004826,
+    "author": "Yuval Noah Harari",
+    "book_id": 12,
+    "category": "Nonfiction",
+    "description": "A brief history of humankind exploring cognitive revolution and modern society.",
+    "vector_embedding": "[0.55,0.12,0.33,0.21]"
+  },
+  {
+    "price": 17.40,
+    "title": "Dune",
+    "_score": 21.68186561415944,
+    "author": "Frank Herbert",
+    "book_id": 15,
+    "category": "Science Fiction",
+    "description": "The story of Paul Atreides on the desert planet Arrakis.",
+    "vector_embedding": "[0.9,0.2,0.4,0.6]"
+  },
+  {
+    "price": 16.50,
+    "title": "Thinking, Fast and Slow",
+    "_score": 20.622752128941627,
+    "author": "Daniel Kahneman",
+    "book_id": 13,
+    "category": "Nonfiction",
+    "description": "Explores the dual systems of thought that drive decisions.",
+    "vector_embedding": "[0.11,0.22,0.66,0.33]"
+  },
+  {
+    "price": 15.25,
+    "title": "The Hobbit",
+    "_score": 18.375517328464433,
+    "author": "J.R.R. Tolkien",
+    "book_id": 5,
+    "category": "Fantasy",
+    "description": "An adventure story about Bilbo Baggins, a hobbit who embarks on a journey with thirteen dwarves to reclaim their homeland.",
+    "vector_embedding": "[0.8,0.9,0.1,0.2]"
+  },
+  {
+    "price": 13.20,
+    "title": "Crime and Punishment",
+    "_score": 17.019614309801362,
+    "author": "Fyodor Dostoevsky",
+    "book_id": 10,
+    "category": "Classic",
+    "description": "Raskolnikov wrestles with guilt after committing a murder.",
+    "vector_embedding": "[0.15,0.25,0.35,0.45]"
+  },
+  {
+    "price": 14.50,
+    "title": "To Kill a Mockingbird",
+    "_score": 16.797860353426678,
+    "author": "Harper Lee",
+    "book_id": 2,
+    "category": "Fiction",
+    "description": "A powerful story about racial injustice in the American South, told through the eyes of young Scout Finch.",
+    "vector_embedding": "[0.5,0.6,0.7,0.8]"
+  },
+  {
+    "price": 13.75,
+    "title": "Pride and Prejudice",
+    "_score": 16.649291272773898,
+    "author": "Jane Austen",
+    "book_id": 4,
+    "category": "Romance",
+    "description": "A beloved romance novel about Elizabeth Bennet and Mr. Darcy, exploring themes of love and social class.",
+    "vector_embedding": "[0.4,0.5,0.6,0.7]"
+  },
+  {
+    "price": 12.50,
+    "title": "Brave New World",
+    "_score": 16.079312544348653,
+    "author": "Aldous Huxley",
+    "book_id": 8,
+    "category": "Science Fiction",
+    "description": "A dystopian future of engineered citizens and state control.",
+    "vector_embedding": "[0.6,0.7,0.2,0.1]"
+  },
+  {
+    "price": 11.70,
+    "title": "The Name of the Rose",
+    "_score": 15.864563740376717,
+    "author": "Umberto Eco",
+    "book_id": 14,
+    "category": "Mystery",
+    "description": "A friar investigates a series of murders in a medieval monastery.",
+    "vector_embedding": "[0.25,0.36,0.47,0.58]"
+  }
+]
+set @rank_feature_mixed2 = '{
+  "query": {
+    "bool" : {
+      "should" :
+        {
+          "rank_feature" : {
+            "field" : "book_id",
+            "log": {
+              "scaling_factor": 1.0
+            }
+          }
+        },
+      "must_not" :
+       {
+        "rank_feature" : {
+          "field" : "book_id",
+          "log": {
+            "scaling_factor": 1.0
+          }
+        }
+       }
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @rank_feature_mixed2);
+dbms_hybrid_search.get_sql('books', @rank_feature_mixed2)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, ln(`book_id` + 1) as `_score` FROM `test`.`books` WHERE `book_id` IS NOT NULL AND NOT (`book_id` IS NOT NULL) ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @rank_feature_mixed2));
+json_pretty(dbms_hybrid_search.search('books', @rank_feature_mixed2))
+NULL
+# ----------------------------------------------------------------------
+# Test of term clause.
+# ----------------------------------------------------------------------
+set @term_error1 = '{
+  "query": {
+    "term": {
+      "description": ["American", "about"]
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @term_error1);
+ERROR HY000: invalid type given for an argument
+set @term_error2 = '{
+  "query": {
+    "term": {
+      "book_id": {
+        "boost" : 2.0
+      }
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @term_error2);
+ERROR HY000: Invalid argument
+set @term_error3 = '{
+  "query": {
+    "term": {
+      "book_id" : 2,
+      "boost" : 2.0
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @term_error3);
+ERROR HY000: Invalid argument
+set @term_error4 = '{
+  "query": {
+    "term": {
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @term_error4);
+ERROR HY000: Invalid argument
+set @term_error5 = '{
+  "query": {
+    "term": []
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @term_error5);
+ERROR HY000: invalid type given for an argument
+set @term_error5 = '{
+  "query": {
+    "term": {
+       "book_id" : {
+          "value" : {}
+       }
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @term_error5);
+ERROR HY000: invalid type given for an argument
+set @term1 = '{
+  "query": {
+    "term": {
+      "book_id": {
+        "value" : 2,
+        "boost" : 2.0
+      }
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @term1);
+dbms_hybrid_search.get_sql('books', @term1)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, ((`book_id` = 2) * 2) as `_score` FROM `test`.`books` WHERE `book_id` = 2 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+set @term2 = '{
+  "query": {
+    "term": {"book_id" : 2}
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @term2);
+dbms_hybrid_search.get_sql('books', @term2)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, (`book_id` = 2) as `_score` FROM `test`.`books` WHERE `book_id` = 2 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+# ----------------------------------------------------------------------
+# Test of range clause.
+# ----------------------------------------------------------------------
+set @empty_range = '{
+  "query": {
+    "range" : {
+      "category" : {
+      }
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @empty_range);
+ERROR HY000: Invalid argument
+set @single_range = '{
+  "query": {
+    "range": {
+      "price": {
+        "gte": 10,
+        "lte": 20,
+        "boost": 2
+      }
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @single_range);
+dbms_hybrid_search.get_sql('books', @single_range)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, ((`price` >= 10 AND `price` <= 20) * 2) as `_score` FROM `test`.`books` WHERE `price` >= 10 AND `price` <= 20 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+# ----------------------------------------------------------------------
+# Test of match clause.
+# ----------------------------------------------------------------------
+set @single_match = '{
+  "query": {
+    "match" : {
+      "description" : {
+        "query" : "American",
+        "boost" : 2
+      }
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @single_match);
+dbms_hybrid_search.get_sql('books', @single_match)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, (match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 2) as `_score` FROM `test`.`books` WHERE match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+set @empty_match2 = '{
+  "query": {
+    "match" : {
+      "category" : []
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @empty_match2);
+ERROR HY000: invalid type given for an argument
+set @match_error = '{
+  "query": {
+    "match" : [
+      {"description": "featuring"},
+      {"category" : "Fiction"}
+    ]
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @match_error);
+ERROR HY000: invalid type given for an argument
+set @mixed_single_term = '{
+  "query": {
+    "bool": {
+      "should" : [
+        {
+          "bool" : {
+            "must": [
+              {"match" : {
+                "description" :
+                  {
+                    "query" : "American",
+                    "boost" : 2
+                  }
+                }
+              },
+              {"term" :
+                {
+                  "book_id": {
+                    "value" : 3,
+                    "boost": 2
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "match": {
+            "description": "dystopian"
+          }
+        },
+        {
+          "range": {
+            "price": {
+              "gte": 10,
+              "lte": 20,
+              "boost": 2
+            }
+          }
+        },
+        {
+          "term" : {"title" : "J.D. Salinger"}
+        }
+      ],
+      "minimum_should_match": 2,
+      "boost" : 3.58
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @mixed_single_term);
+dbms_hybrid_search.get_sql('books', @mixed_single_term)
+SELECT /*+ opt_param('hidden_column_visible', 'true') union_merge( books idx_description idx_description)*/`book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, ((match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 2 + (`book_id` = 3) * 2 + match(`description`) against(_utf8mb4 X'647973746F7069616E' in natural language mode) + (`price` >= 10 AND `price` <= 20) * 2 + (`title` = _utf8mb4 X'4A2E442E2053616C696E676572')) * 3.58) as `_score` FROM `test`.`books` WHERE (match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) AND `book_id` = 3 AND match(`description`) against(_utf8mb4 X'647973746F7069616E' in natural language mode)) OR (match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) AND `book_id` = 3 AND `price` >= 10 AND `price` <= 20) OR (match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) AND `book_id` = 3 AND `title` = _utf8mb4 X'4A2E442E2053616C696E676572') OR (match(`description`) against(_utf8mb4 X'647973746F7069616E' in natural language mode) AND `price` >= 10 AND `price` <= 20) OR (match(`description`) against(_utf8mb4 X'647973746F7069616E' in natural language mode) AND `title` = _utf8mb4 X'4A2E442E2053616C696E676572') OR (`price` >= 10 AND `price` <= 20 AND `title` = _utf8mb4 X'4A2E442E2053616C696E676572') ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @mixed_single_term));
+json_pretty(dbms_hybrid_search.search('books', @mixed_single_term))
+[
+  {
+    "price": 11.99,
+    "title": "1984",
+    "_score": 19.900705108537,
+    "author": "George Orwell",
+    "book_id": 3,
+    "category": "Science Fiction",
+    "description": "A dystopian novel about totalitarianism and surveillance society, featuring Winston Smith and Big Brother.",
+    "vector_embedding": "[0.9,0.1,0.2,0.3]"
+  },
+  {
+    "price": 12.50,
+    "title": "Brave New World",
+    "_score": 14.041905781512,
+    "author": "Aldous Huxley",
+    "book_id": 8,
+    "category": "Science Fiction",
+    "description": "A dystopian future of engineered citizens and state control.",
+    "vector_embedding": "[0.6,0.7,0.2,0.1]"
+  }
+]
+set @mixed = '{
+  "query": {
+    "bool" : {
+      "must": [
+        {
+          "query_string": {
+            "fields": ["title^0.3", "author^0.2", "category^0.2", "description^0.3"],
+            "query": "Gatsby^0.4 Fitzgerald^0.3 American^0.2 Dream^0.1",
+            "type": "best_fields",
+            "boost": 0.6,
+            "minimum_should_match": "45%"
+          }
+        },
+        {
+          "query_string": {
+            "fields": ["title^0.3", "author^0.2", "category^0.2", "description^0.3"],
+            "query": "Gatsby^0.4 Fitzgerald^0.3 American^0.2 Dream^0.1",
+            "type": "most_fields",
+            "boost": 0.6,
+            "minimum_should_match": "80%"
+          }
+        }
+      ],
+      "should" : [
+        {
+          "query_string": {
+            "fields": ["title^0.3", "author^0.2", "category^0.2", "description^0.3"],
+            "query": "Gatsby Fitzgerald American Dream",
+            "type": "phrase",
+            "boost": 0.6,
+            "minimum_should_match": "3"
+          }
+        }
+      ]
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @mixed);
+dbms_hybrid_search.get_sql('books', @mixed)
+SELECT `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, ((`_fts_sub_score_0` + `_fts_sub_score_1` + `_fts_sub_score_2` + `_fts_sub_score_3`) * 0.6 + (`_fts_sub_score_4` + `_fts_sub_score_5` + `_fts_sub_score_6` + `_fts_sub_score_7`) * 0.6 + `_fts_sub_score_8` * 0.6) as `_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') */*, GREATEST(match(`title`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_0`, GREATEST(match(`title`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_1`, GREATEST(match(`title`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_2`, GREATEST(match(`title`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_3`, (match(`title`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3 + match(`author`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2 + match(`category`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2 + match(`description`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_4`, (match(`title`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3 + match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2 + match(`category`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2 + match(`description`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_5`, (match(`title`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3 + match(`author`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2 + match(`category`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2 + match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_6`, (match(`title`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3 + match(`author`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2 + match(`category`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2 + match(`description`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_7`, GREATEST(match(`title`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in match phrase mode) * 0.3, match(`author`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in match phrase mode) * 0.2, match(`category`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in match phrase mode) * 0.2, match(`description`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in match phrase mode) * 0.3) as `_fts_sub_score_8`, `__pk_increment` FROM `test`.`books` WHERE (match(`title`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`author`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`category`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`description`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode)) AND (match(`title`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`author`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`category`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`description`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode)) AND (match(`title`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in match phrase mode) OR match(`author`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in match phrase mode) OR match(`category`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in match phrase mode) OR match(`description`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in match phrase mode))) `_fts_sub` WHERE (`_fts_sub_score_4` > 0) + (`_fts_sub_score_5` > 0) + (`_fts_sub_score_6` > 0) + (`_fts_sub_score_7` > 0) >= 3 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @mixed));
+json_pretty(dbms_hybrid_search.search('books', @mixed))
+NULL
+# ----------------------------------------------------------------------
+# Test of terms clause.
+# ----------------------------------------------------------------------
+# 正常输出情况
+set @terms_parm1 = '{
+  "query": {
+    "terms": {
+      "category": ["fiction", "Mystery"],
+      "boost" : 2.3
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @terms_parm1);
+dbms_hybrid_search.get_sql('books', @terms_parm1)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, ((`category` IN (_utf8mb4 X'66696374696F6E', _utf8mb4 X'4D797374657279')) * 2.3) as `_score` FROM `test`.`books` WHERE `category` IN (_utf8mb4 X'66696374696F6E', _utf8mb4 X'4D797374657279') ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @terms_parm1));
+json_pretty(dbms_hybrid_search.search('books', @terms_parm1))
+[
+  {
+    "price": 12.99,
+    "title": "The Great Gatsby",
+    "_score": 2.3,
+    "author": "F. Scott Fitzgerald",
+    "book_id": 1,
+    "category": "Fiction",
+    "description": "A classic American novel about the Jazz Age and the American Dream, featuring Jay Gatsby and his mysterious past.",
+    "vector_embedding": "[0.1,0.2,0.3,0.4]"
+  },
+  {
+    "price": 14.50,
+    "title": "To Kill a Mockingbird",
+    "_score": 2.3,
+    "author": "Harper Lee",
+    "book_id": 2,
+    "category": "Fiction",
+    "description": "A powerful story about racial injustice in the American South, told through the eyes of young Scout Finch.",
+    "vector_embedding": "[0.5,0.6,0.7,0.8]"
+  },
+  {
+    "price": 10.99,
+    "title": "Moby-Dick",
+    "_score": 2.3,
+    "author": "Herman Melville",
+    "book_id": 6,
+    "category": "Fiction",
+    "description": "A sailor Ishmael narrates the obsessive quest of Ahab for the white whale Moby Dick.",
+    "vector_embedding": "[0.2,0.3,0.4,0.5]"
+  },
+  {
+    "price": 9.99,
+    "title": "The Catcher in the Rye",
+    "_score": 2.3,
+    "author": "J.D. Salinger",
+    "book_id": 7,
+    "category": "Fiction",
+    "description": "Holden Caulfield recounts days in New York City after being expelled from prep school.",
+    "vector_embedding": "[0.3,0.4,0.5,0.6]"
+  },
+  {
+    "price": 8.80,
+    "title": "The Alchemist",
+    "_score": 2.3,
+    "author": "Paulo Coelho",
+    "book_id": 11,
+    "category": "Fiction",
+    "description": "A shepherd boy embarks on a journey to find his personal legend.",
+    "vector_embedding": "[0.22,0.18,0.44,0.31]"
+  },
+  {
+    "price": 11.70,
+    "title": "The Name of the Rose",
+    "_score": 2.3,
+    "author": "Umberto Eco",
+    "book_id": 14,
+    "category": "Mystery",
+    "description": "A friar investigates a series of murders in a medieval monastery.",
+    "vector_embedding": "[0.25,0.36,0.47,0.58]"
+  }
+]
+# 无可选项boost
+set @terms_parm2 = '{
+  "query": {
+    "terms": {
+      "category": ["fiction", "Mystery"]
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @terms_parm2);
+dbms_hybrid_search.get_sql('books', @terms_parm2)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, (`category` IN (_utf8mb4 X'66696374696F6E', _utf8mb4 X'4D797374657279')) as `_score` FROM `test`.`books` WHERE `category` IN (_utf8mb4 X'66696374696F6E', _utf8mb4 X'4D797374657279') ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+# 1. key error
+# 1.1 多参(两个field)
+set @terms_parm_error1 = '{
+  "query": {
+    "terms": {
+      "category": ["fiction", "Mystery"],
+      "title": ["Dune", "Thinking"],
+      "boost" : 2.3
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @terms_parm_error1);
+ERROR HY000: Invalid argument
+# 1.3 无参(不存在必选参数field)
+set @terms_parm_error3 = '{
+  "query": {
+    "terms": {
+      "boost" : 2.3
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @terms_parm_error3);
+ERROR HY000: Invalid argument
+# 1.4 field为空字符串
+set @terms_parm_error4 = '{
+  "query": {
+    "terms": {
+      "" : ["fiction"],
+      "boost" : 2.3
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @terms_parm_error4);
+ERROR HY000: Invalid argument
+# 1.5 field为数字
+set @terms_parm_error5 = '{
+  "query": {
+    "terms": {
+      123 : ["fiction"],
+      "boost" : 2.3
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @terms_parm_error5);
+ERROR 22032: Invalid JSON text.
+# 2.1 value为空数组
+set @terms_parm_error4 = '{
+  "query": {
+    "terms": {
+      "category" : [],
+      "boost" : 2.3
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @terms_parm_error4);
+ERROR HY000: Invalid argument
+# 2.2 value不为数组
+set @terms_parm_error5 = '{
+  "query": {
+    "terms": {
+      "category" : "fiction",
+      "boost" : 2.3
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @terms_parm_error5);
+ERROR HY000: invalid type given for an argument
+# 2.3 value为对象
+set @terms_parm_error6 = '{
+  "query": {
+    "terms": {
+      "category" : {},
+      "boost" : 2.3
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @terms_parm_error6);
+ERROR 0A000: Not supported feature or function
+# 2.4 value为数字
+set @terms_parm_error7 = '{
+  "query": {
+    "terms": {
+      "category" : 3.5,
+      "boost" : 2.3
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @terms_parm_error7);
+ERROR HY000: invalid type given for an argument
+# 2.5 value为中文
+set @terms_parm = '{
+  "query": {
+    "terms": {
+      "category" : ["你好"],
+      "boost" : 2.3
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @terms_parm);
+dbms_hybrid_search.get_sql('books', @terms_parm)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, ((`category` IN (_utf8mb4 X'E4BDA0E5A5BD')) * 2.3) as `_score` FROM `test`.`books` WHERE `category` IN (_utf8mb4 X'E4BDA0E5A5BD') ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT dbms_hybrid_search.search('books', @terms_parm);
+dbms_hybrid_search.search('books', @terms_parm)
+NULL
+# 3. 嵌套使用
+# 3.1 同级嵌套
+set @terms_parm = '{
+  "query": {
+    "terms": {
+      "category": ["fiction", "Mystery"],
+      "boost" : 2.3,
+      "terms": {
+        "category": ["fiction", "Mystery"],
+        "boost" : 2.3
+      }
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @terms_parm);
+ERROR HY000: Invalid argument
+# mixed cases
+set @mixed_single_term1 = '{
+  "query": {
+    "bool": {
+      "should" : [
+        {
+          "bool" : {
+            "must": [
+              {"match" : {
+                "description" :
+                  {
+                    "query" : "American",
+                    "boost" : 2
+                  }
+                }
+              },
+              {"term" :
+                {
+                  "book_id": {
+                    "value" : 3,
+                    "boost": 2
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "match": {
+            "description": "dystopian"
+          }
+        },
+        {
+          "range": {
+            "price": {
+              "gte": 10,
+              "lte": 20,
+              "boost": 2
+            }
+          }
+        },
+        {
+          "term" : {"title" : "J.D. Salinger"}
+        },
+        {
+          "terms" : {
+            "category" : ["Science Fiction", "Aldous Huxley", "Nonfiction"],
+            "boost" : 2.3
+          }
+        }
+      ],
+      "minimum_should_match": 2,
+      "boost" : 3.58
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @mixed_single_term1);
+dbms_hybrid_search.get_sql('books', @mixed_single_term1)
+SELECT /*+ opt_param('hidden_column_visible', 'true') union_merge( books idx_description idx_description)*/`book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, ((match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 2 + (`book_id` = 3) * 2 + match(`description`) against(_utf8mb4 X'647973746F7069616E' in natural language mode) + (`price` >= 10 AND `price` <= 20) * 2 + (`title` = _utf8mb4 X'4A2E442E2053616C696E676572') + (`category` IN (_utf8mb4 X'536369656E63652046696374696F6E', _utf8mb4 X'416C646F7573204875786C6579', _utf8mb4 X'4E6F6E66696374696F6E')) * 2.3) * 3.58) as `_score` FROM `test`.`books` WHERE (match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) AND `book_id` = 3 AND match(`description`) against(_utf8mb4 X'647973746F7069616E' in natural language mode)) OR (match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) AND `book_id` = 3 AND `price` >= 10 AND `price` <= 20) OR (match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) AND `book_id` = 3 AND `title` = _utf8mb4 X'4A2E442E2053616C696E676572') OR (match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) AND `book_id` = 3 AND `category` IN (_utf8mb4 X'536369656E63652046696374696F6E', _utf8mb4 X'416C646F7573204875786C6579', _utf8mb4 X'4E6F6E66696374696F6E')) OR (match(`description`) against(_utf8mb4 X'647973746F7069616E' in natural language mode) AND `price` >= 10 AND `price` <= 20) OR (match(`description`) against(_utf8mb4 X'647973746F7069616E' in natural language mode) AND `title` = _utf8mb4 X'4A2E442E2053616C696E676572') OR (match(`description`) against(_utf8mb4 X'647973746F7069616E' in natural language mode) AND `category` IN (_utf8mb4 X'536369656E63652046696374696F6E', _utf8mb4 X'416C646F7573204875786C6579', _utf8mb4 X'4E6F6E66696374696F6E')) OR (`price` >= 10 AND `price` <= 20 AND `title` = _utf8mb4 X'4A2E442E2053616C696E676572') OR (`price` >= 10 AND `price` <= 20 AND `category` IN (_utf8mb4 X'536369656E63652046696374696F6E', _utf8mb4 X'416C646F7573204875786C6579', _utf8mb4 X'4E6F6E66696374696F6E')) OR (`title` = _utf8mb4 X'4A2E442E2053616C696E676572' AND `category` IN (_utf8mb4 X'536369656E63652046696374696F6E', _utf8mb4 X'416C646F7573204875786C6579', _utf8mb4 X'4E6F6E66696374696F6E')) ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @mixed_single_term1));
+json_pretty(dbms_hybrid_search.search('books', @mixed_single_term1))
+[
+  {
+    "price": 11.99,
+    "title": "1984",
+    "_score": 28.134705108537,
+    "author": "George Orwell",
+    "book_id": 3,
+    "category": "Science Fiction",
+    "description": "A dystopian novel about totalitarianism and surveillance society, featuring Winston Smith and Big Brother.",
+    "vector_embedding": "[0.9,0.1,0.2,0.3]"
+  },
+  {
+    "price": 12.50,
+    "title": "Brave New World",
+    "_score": 22.275905781512,
+    "author": "Aldous Huxley",
+    "book_id": 8,
+    "category": "Science Fiction",
+    "description": "A dystopian future of engineered citizens and state control.",
+    "vector_embedding": "[0.6,0.7,0.2,0.1]"
+  },
+  {
+    "price": 18.00,
+    "title": "Sapiens",
+    "_score": 15.394,
+    "author": "Yuval Noah Harari",
+    "book_id": 12,
+    "category": "Nonfiction",
+    "description": "A brief history of humankind exploring cognitive revolution and modern society.",
+    "vector_embedding": "[0.55,0.12,0.33,0.21]"
+  },
+  {
+    "price": 16.50,
+    "title": "Thinking, Fast and Slow",
+    "_score": 15.394,
+    "author": "Daniel Kahneman",
+    "book_id": 13,
+    "category": "Nonfiction",
+    "description": "Explores the dual systems of thought that drive decisions.",
+    "vector_embedding": "[0.11,0.22,0.66,0.33]"
+  },
+  {
+    "price": 17.40,
+    "title": "Dune",
+    "_score": 15.394,
+    "author": "Frank Herbert",
+    "book_id": 15,
+    "category": "Science Fiction",
+    "description": "The story of Paul Atreides on the desert planet Arrakis.",
+    "vector_embedding": "[0.9,0.2,0.4,0.6]"
+  }
+]
+set @mixed_single_term2 = '{
+  "query": {
+    "bool": {
+      "should" : [
+        {
+          "terms" : {
+            "category" : ["Science Fiction", "Aldous Huxley", "Nonfiction"],
+            "boost" : 2.3
+          }
+        },
+        {
+          "match": {
+            "description": "dystopian"
+          }
+        },
+        {
+          "range": {
+            "price": {
+              "gte": 10,
+              "lte": 20,
+              "boost": 2
+            }
+          }
+        },
+        {
+          "term" : {"title" : "J.D. Salinger"}
+        }
+      ],
+      "minimum_should_match": 3,
+      "boost" : 3.58
+    }
+  }
+}';
+set @multiply_terms = '{
+  "query": {
+    "bool": {
+      "should" : [
+        {
+          "terms" : {
+            "category" : ["Science Fiction", "Aldous Huxley", "Nonfiction"],
+            "boost" : 2.3
+          }
+        },
+        {
+          "terms" : {
+            "book_id" : [1, 3, 5, 7],
+            "boost" : 2.3
+          }
+        },
+        {
+          "terms" : {
+            "title" : ["The Great Gatsby", "To Kill a Mockingbird"]
+          }
+        }
+      ],
+      "minimum_should_match": 2,
+      "boost" : 3.58
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @multiply_terms);
+dbms_hybrid_search.get_sql('books', @multiply_terms)
+SELECT `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, ((`_fts_sub_score_0` + `_fts_sub_score_1` + `_fts_sub_score_2`) * 3.58) as `_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') */*, (`category` IN (_utf8mb4 X'536369656E63652046696374696F6E', _utf8mb4 X'416C646F7573204875786C6579', _utf8mb4 X'4E6F6E66696374696F6E')) * 2.3 as `_fts_sub_score_0`, (`book_id` IN (1, 3, 5, 7)) * 2.3 as `_fts_sub_score_1`, `title` IN (_utf8mb4 X'54686520477265617420476174736279', _utf8mb4 X'546F204B696C6C2061204D6F636B696E6762697264') as `_fts_sub_score_2`, `__pk_increment` FROM `test`.`books` WHERE `category` IN (_utf8mb4 X'536369656E63652046696374696F6E', _utf8mb4 X'416C646F7573204875786C6579', _utf8mb4 X'4E6F6E66696374696F6E') OR `book_id` IN (1, 3, 5, 7) OR `title` IN (_utf8mb4 X'54686520477265617420476174736279', _utf8mb4 X'546F204B696C6C2061204D6F636B696E6762697264')) `_fts_sub` WHERE (`_fts_sub_score_0` > 0) + (`_fts_sub_score_1` > 0) + (`_fts_sub_score_2` > 0) >= 2 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @multiply_terms));
+json_pretty(dbms_hybrid_search.search('books', @multiply_terms))
+[
+  {
+    "price": 11.99,
+    "title": "1984",
+    "_score": 16.468,
+    "author": "George Orwell",
+    "book_id": 3,
+    "category": "Science Fiction",
+    "description": "A dystopian novel about totalitarianism and surveillance society, featuring Winston Smith and Big Brother.",
+    "vector_embedding": "[0.9,0.1,0.2,0.3]"
+  },
+  {
+    "price": 12.99,
+    "title": "The Great Gatsby",
+    "_score": 11.814,
+    "author": "F. Scott Fitzgerald",
+    "book_id": 1,
+    "category": "Fiction",
+    "description": "A classic American novel about the Jazz Age and the American Dream, featuring Jay Gatsby and his mysterious past.",
+    "vector_embedding": "[0.1,0.2,0.3,0.4]"
+  }
+]
+# ----------------------------------------------------------------------
+# Test of multiple query_string clause.
+# ----------------------------------------------------------------------
+set @books_should_query_string = '{
+  "query": {
+    "bool" : {
+      "should" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+            "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+            "type": "best_fields",
+            "minimum_should_match" : 2
+          }
+        }
+      ]
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @books_should_query_string);
+dbms_hybrid_search.get_sql('books', @books_should_query_string)
+SELECT `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, (`_fts_sub_score_0` + `_fts_sub_score_1` + `_fts_sub_score_2` + `_fts_sub_score_3`) as `_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') */*, GREATEST(match(`title`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_0`, GREATEST(match(`title`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_1`, GREATEST(match(`title`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_2`, GREATEST(match(`title`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_3`, `__pk_increment` FROM `test`.`books` WHERE match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`description`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode)) `_fts_sub` WHERE (`_fts_sub_score_0` > 0) + (`_fts_sub_score_1` > 0) + (`_fts_sub_score_2` > 0) + (`_fts_sub_score_3` > 0) >= 2 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_should_query_string));
+json_pretty(dbms_hybrid_search.search('books', @books_should_query_string))
+[
+  {
+    "price": 8.80,
+    "title": "The Alchemist",
+    "_score": 0.2138498056828468,
+    "author": "Paulo Coelho",
+    "book_id": 11,
+    "category": "Fiction",
+    "description": "A shepherd boy embarks on a journey to find his personal legend.",
+    "vector_embedding": "[0.22,0.18,0.44,0.31]"
+  },
+  {
+    "price": 15.25,
+    "title": "The Hobbit",
+    "_score": 0.21180437295037963,
+    "author": "J.R.R. Tolkien",
+    "book_id": 5,
+    "category": "Fantasy",
+    "description": "An adventure story about Bilbo Baggins, a hobbit who embarks on a journey with thirteen dwarves to reclaim their homeland.",
+    "vector_embedding": "[0.8,0.9,0.1,0.2]"
+  },
+  {
+    "price": 17.40,
+    "title": "Dune",
+    "_score": 0.13591604525073656,
+    "author": "Frank Herbert",
+    "book_id": 15,
+    "category": "Science Fiction",
+    "description": "The story of Paul Atreides on the desert planet Arrakis.",
+    "vector_embedding": "[0.9,0.2,0.4,0.6]"
+  },
+  {
+    "price": 14.50,
+    "title": "To Kill a Mockingbird",
+    "_score": 0.11808347203861574,
+    "author": "Harper Lee",
+    "book_id": 2,
+    "category": "Fiction",
+    "description": "A powerful story about racial injustice in the American South, told through the eyes of young Scout Finch.",
+    "vector_embedding": "[0.5,0.6,0.7,0.8]"
+  }
+]
+set @books_should_query_string1 = '{
+  "query": {
+    "bool" : {
+      "should" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+            "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+            "type": "best_fields",
+            "minimum_should_match" : 2
+          }
+        },
+        {"match": {"title": "Gatsby"}},
+        {"match": {"author": "Fitzgerald"}}
+      ],
+      "minimum_should_match" : 2
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @books_should_query_string1);
+dbms_hybrid_search.get_sql('books', @books_should_query_string1)
+SELECT `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, (`_fts_sub_score_0` + `_fts_sub_score_1` + `_fts_sub_score_2` + `_fts_sub_score_3` + `_fts_sub_score_4` + `_fts_sub_score_5`) as `_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') union_merge( books idx_title idx_author)*/*, GREATEST(match(`title`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_0`, GREATEST(match(`title`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_1`, GREATEST(match(`title`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_2`, GREATEST(match(`title`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_3`, match(`title`) against(_utf8mb4 X'476174736279' in natural language mode) as `_fts_sub_score_4`, match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) as `_fts_sub_score_5`, `__pk_increment` FROM `test`.`books` WHERE match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`description`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`title`) against(_utf8mb4 X'476174736279' in natural language mode) OR match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode)) `_fts_sub` WHERE ((`_fts_sub_score_0` > 0) + (`_fts_sub_score_1` > 0) + (`_fts_sub_score_2` > 0) + (`_fts_sub_score_3` > 0) >= 2 > 0) + (`_fts_sub_score_4` > 0) + (`_fts_sub_score_5` > 0) >= 2 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_should_query_string1));
+json_pretty(dbms_hybrid_search.search('books', @books_should_query_string1))
+[
+  {
+    "price": 12.99,
+    "title": "The Great Gatsby",
+    "_score": 6.7922168669566,
+    "author": "F. Scott Fitzgerald",
+    "book_id": 1,
+    "category": "Fiction",
+    "description": "A classic American novel about the Jazz Age and the American Dream, featuring Jay Gatsby and his mysterious past.",
+    "vector_embedding": "[0.1,0.2,0.3,0.4]"
+  }
+]
+set @books_should_query_string2 = '{
+  "query": {
+    "bool" : {
+      "should" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+            "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+            "type": "best_fields",
+            "minimum_should_match" : 2
+          }
+        },
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4"],
+            "query": "love journey story fiction",
+            "type": "most_fields",
+            "minimum_should_match" : "80%"
+          }
+        },
+        {"match": {"author": "Fitzgerald"}}
+      ],
+       "minimum_should_match" : 2
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @books_should_query_string2);
+dbms_hybrid_search.get_sql('books', @books_should_query_string2)
+SELECT `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, (`_fts_sub_score_0` + `_fts_sub_score_1` + `_fts_sub_score_2` + `_fts_sub_score_3` + `_fts_sub_score_4` + `_fts_sub_score_5`) as `_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') */*, GREATEST(match(`title`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_0`, GREATEST(match(`title`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_1`, GREATEST(match(`title`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_2`, GREATEST(match(`title`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_3`, match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) * 0.2 + match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) * 0.1 + match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) * 0.4 as `_fts_sub_score_4`, match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) as `_fts_sub_score_5`, `__pk_increment` FROM `test`.`books` WHERE match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`description`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode)) `_fts_sub` WHERE ((`_fts_sub_score_0` > 0) + (`_fts_sub_score_1` > 0) + (`_fts_sub_score_2` > 0) + (`_fts_sub_score_3` > 0) >= 2 > 0) + (`_fts_sub_score_4` > 0 >= 1 > 0) + (`_fts_sub_score_5` > 0) >= 2 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_should_query_string2));
+json_pretty(dbms_hybrid_search.search('books', @books_should_query_string2))
+[
+  {
+    "price": 12.99,
+    "title": "The Great Gatsby",
+    "_score": 3.5781228219675087,
+    "author": "F. Scott Fitzgerald",
+    "book_id": 1,
+    "category": "Fiction",
+    "description": "A classic American novel about the Jazz Age and the American Dream, featuring Jay Gatsby and his mysterious past.",
+    "vector_embedding": "[0.1,0.2,0.3,0.4]"
+  },
+  {
+    "price": 8.80,
+    "title": "The Alchemist",
+    "_score": 0.3721231869778109,
+    "author": "Paulo Coelho",
+    "book_id": 11,
+    "category": "Fiction",
+    "description": "A shepherd boy embarks on a journey to find his personal legend.",
+    "vector_embedding": "[0.22,0.18,0.44,0.31]"
+  },
+  {
+    "price": 17.40,
+    "title": "Dune",
+    "_score": 0.2845646938993852,
+    "author": "Frank Herbert",
+    "book_id": 15,
+    "category": "Science Fiction",
+    "description": "The story of Paul Atreides on the desert planet Arrakis.",
+    "vector_embedding": "[0.9,0.2,0.4,0.6]"
+  },
+  {
+    "price": 14.50,
+    "title": "To Kill a Mockingbird",
+    "_score": 0.2763568533335798,
+    "author": "Harper Lee",
+    "book_id": 2,
+    "category": "Fiction",
+    "description": "A powerful story about racial injustice in the American South, told through the eyes of young Scout Finch.",
+    "vector_embedding": "[0.5,0.6,0.7,0.8]"
+  }
+]
+set @books_must_query_string1 = '{
+  "query": {
+    "bool" : {
+      "must" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+            "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+            "type": "best_fields",
+            "minimum_should_match" : 2
+          }
+        }
+      ]
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @books_must_query_string1);
+dbms_hybrid_search.get_sql('books', @books_must_query_string1)
+SELECT `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, (`_fts_sub_score_0` + `_fts_sub_score_1` + `_fts_sub_score_2` + `_fts_sub_score_3`) as `_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') */*, GREATEST(match(`title`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_0`, GREATEST(match(`title`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_1`, GREATEST(match(`title`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_2`, GREATEST(match(`title`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_3`, `__pk_increment` FROM `test`.`books` WHERE match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`description`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode)) `_fts_sub` WHERE (`_fts_sub_score_0` > 0) + (`_fts_sub_score_1` > 0) + (`_fts_sub_score_2` > 0) + (`_fts_sub_score_3` > 0) >= 2 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_must_query_string1));
+json_pretty(dbms_hybrid_search.search('books', @books_must_query_string1))
+[
+  {
+    "price": 8.80,
+    "title": "The Alchemist",
+    "_score": 0.2138498056828468,
+    "author": "Paulo Coelho",
+    "book_id": 11,
+    "category": "Fiction",
+    "description": "A shepherd boy embarks on a journey to find his personal legend.",
+    "vector_embedding": "[0.22,0.18,0.44,0.31]"
+  },
+  {
+    "price": 15.25,
+    "title": "The Hobbit",
+    "_score": 0.21180437295037963,
+    "author": "J.R.R. Tolkien",
+    "book_id": 5,
+    "category": "Fantasy",
+    "description": "An adventure story about Bilbo Baggins, a hobbit who embarks on a journey with thirteen dwarves to reclaim their homeland.",
+    "vector_embedding": "[0.8,0.9,0.1,0.2]"
+  },
+  {
+    "price": 17.40,
+    "title": "Dune",
+    "_score": 0.13591604525073656,
+    "author": "Frank Herbert",
+    "book_id": 15,
+    "category": "Science Fiction",
+    "description": "The story of Paul Atreides on the desert planet Arrakis.",
+    "vector_embedding": "[0.9,0.2,0.4,0.6]"
+  },
+  {
+    "price": 14.50,
+    "title": "To Kill a Mockingbird",
+    "_score": 0.11808347203861574,
+    "author": "Harper Lee",
+    "book_id": 2,
+    "category": "Fiction",
+    "description": "A powerful story about racial injustice in the American South, told through the eyes of young Scout Finch.",
+    "vector_embedding": "[0.5,0.6,0.7,0.8]"
+  }
+]
+set @books_must_query_string2 = '{
+  "query": {
+    "bool" : {
+      "must" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+            "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+            "type": "best_fields",
+            "minimum_should_match" : 2
+          }
+        },
+        {
+          "query_string": {
+            "fields": ["title^0.3", "author^0.2", "category^0.2", "description^0.3"],
+            "query": "Gatsby^0.4 Fitzgerald^0.3 American^0.2 Dream^0.1",
+            "type": "best_fields",
+            "minimum_should_match" : 2,
+            "boost": 0.6
+          }
+        }
+      ]
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @books_must_query_string2);
+dbms_hybrid_search.get_sql('books', @books_must_query_string2)
+SELECT `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, (`_fts_sub_score_0` + `_fts_sub_score_1` + `_fts_sub_score_2` + `_fts_sub_score_3` + (`_fts_sub_score_4` + `_fts_sub_score_5` + `_fts_sub_score_6` + `_fts_sub_score_7`) * 0.6) as `_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') */*, GREATEST(match(`title`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_0`, GREATEST(match(`title`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_1`, GREATEST(match(`title`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_2`, GREATEST(match(`title`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_3`, GREATEST(match(`title`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_4`, GREATEST(match(`title`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_5`, GREATEST(match(`title`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_6`, GREATEST(match(`title`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_7`, `__pk_increment` FROM `test`.`books` WHERE (match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`description`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode)) AND (match(`title`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`author`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`category`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`description`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode))) `_fts_sub` WHERE (`_fts_sub_score_0` > 0) + (`_fts_sub_score_1` > 0) + (`_fts_sub_score_2` > 0) + (`_fts_sub_score_3` > 0) >= 2 AND (`_fts_sub_score_4` > 0) + (`_fts_sub_score_5` > 0) + (`_fts_sub_score_6` > 0) + (`_fts_sub_score_7` > 0) >= 2 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_must_query_string2));
+json_pretty(dbms_hybrid_search.search('books', @books_must_query_string2))
+NULL
+set @books_must_and_should_query_string = '{
+  "query": {
+    "bool" : {
+      "must" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+            "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+            "type": "best_fields",
+            "minimum_should_match" : 2
+          }
+        },
+        {
+          "query_string": {
+            "fields": ["title^0.3", "author^0.2", "category^0.2", "description^0.3"],
+            "query": "Gatsby^0.4 Fitzgerald^0.3 American^0.2 Dream^0.1",
+            "type": "best_fields",
+            "minimum_should_match" : 2,
+            "boost": 0.6
+          }
+        }
+      ],
+      "should" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+            "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+            "type": "best_fields",
+            "minimum_should_match" : 2
+          }
+        },
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4"],
+            "query": "love journey story fiction",
+            "type": "most_fields",
+            "minimum_should_match" : "80%"
+          }
+        },
+        {"match": {"author": "Fitzgerald"}}
+      ],
+       "minimum_should_match" : 1
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @books_must_and_should_query_string);
+dbms_hybrid_search.get_sql('books', @books_must_and_should_query_string)
+SELECT `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, (`_fts_sub_score_0` + `_fts_sub_score_1` + `_fts_sub_score_2` + `_fts_sub_score_3` + (`_fts_sub_score_4` + `_fts_sub_score_5` + `_fts_sub_score_6` + `_fts_sub_score_7`) * 0.6 + `_fts_sub_score_8` + `_fts_sub_score_9` + `_fts_sub_score_10` + `_fts_sub_score_11` + `_fts_sub_score_12` + `_fts_sub_score_13`) as `_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') */*, GREATEST(match(`title`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_0`, GREATEST(match(`title`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_1`, GREATEST(match(`title`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_2`, GREATEST(match(`title`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_3`, GREATEST(match(`title`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_4`, GREATEST(match(`title`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_5`, GREATEST(match(`title`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_6`, GREATEST(match(`title`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_7`, GREATEST(match(`title`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_8`, GREATEST(match(`title`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_9`, GREATEST(match(`title`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_10`, GREATEST(match(`title`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_11`, match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) * 0.2 + match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) * 0.1 + match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) * 0.4 as `_fts_sub_score_12`, match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) as `_fts_sub_score_13`, `__pk_increment` FROM `test`.`books` WHERE (match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`description`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode)) AND (match(`title`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`author`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`category`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`description`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode)) AND (match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`description`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode))) `_fts_sub` WHERE (`_fts_sub_score_0` > 0) + (`_fts_sub_score_1` > 0) + (`_fts_sub_score_2` > 0) + (`_fts_sub_score_3` > 0) >= 2 AND (`_fts_sub_score_4` > 0) + (`_fts_sub_score_5` > 0) + (`_fts_sub_score_6` > 0) + (`_fts_sub_score_7` > 0) >= 2 AND (`_fts_sub_score_8` > 0) + (`_fts_sub_score_9` > 0) + (`_fts_sub_score_10` > 0) + (`_fts_sub_score_11` > 0) >= 2 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_must_and_should_query_string));
+json_pretty(dbms_hybrid_search.search('books', @books_must_and_should_query_string))
+NULL
+set @books_must_and_should_query_string1 = '{
+  "query": {
+    "bool" : {
+      "must" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+            "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+            "type": "best_fields",
+            "minimum_should_match" : 2
+          }
+        },
+        {
+          "query_string": {
+            "fields": ["title^0.3", "author^0.2", "category^0.2", "description^0.3"],
+            "query": "Gatsby^0.4 Fitzgerald^0.3 American^0.2 Dream^0.1",
+            "type": "best_fields",
+            "minimum_should_match" : 2,
+            "boost": 0.6
+          }
+        }
+      ],
+      "should" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+            "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+            "type": "best_fields",
+            "minimum_should_match" : 2
+          }
+        },
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4"],
+            "query": "Gatsby^0.4 Fitzgerald^0.3 American^0.2 Dream^0.1",
+            "type": "most_fields",
+            "minimum_should_match" : "80%"
+          }
+        },
+        {"match": {"author": "Fitzgerald"}}
+      ],
+       "minimum_should_match" : 1
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @books_must_and_should_query_string1);
+dbms_hybrid_search.get_sql('books', @books_must_and_should_query_string1)
+SELECT `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, (`_fts_sub_score_0` + `_fts_sub_score_1` + `_fts_sub_score_2` + `_fts_sub_score_3` + (`_fts_sub_score_4` + `_fts_sub_score_5` + `_fts_sub_score_6` + `_fts_sub_score_7`) * 0.6 + `_fts_sub_score_8` + `_fts_sub_score_9` + `_fts_sub_score_10` + `_fts_sub_score_11` + `_fts_sub_score_12` + `_fts_sub_score_13` + `_fts_sub_score_14` + `_fts_sub_score_15` + `_fts_sub_score_16`) as `_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') */*, GREATEST(match(`title`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_0`, GREATEST(match(`title`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_1`, GREATEST(match(`title`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_2`, GREATEST(match(`title`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_3`, GREATEST(match(`title`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_4`, GREATEST(match(`title`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_5`, GREATEST(match(`title`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_6`, GREATEST(match(`title`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_7`, GREATEST(match(`title`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_8`, GREATEST(match(`title`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_9`, GREATEST(match(`title`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_10`, GREATEST(match(`title`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_11`, (match(`title`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2 + match(`author`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.1 + match(`category`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.4) * 0.4 as `_fts_sub_score_12`, (match(`title`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2 + match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.1 + match(`category`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.4) * 0.3 as `_fts_sub_score_13`, (match(`title`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2 + match(`author`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.1 + match(`category`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.4) * 0.2 as `_fts_sub_score_14`, (match(`title`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2 + match(`author`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.1 + match(`category`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.4) * 0.1 as `_fts_sub_score_15`, match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) as `_fts_sub_score_16`, `__pk_increment` FROM `test`.`books` WHERE (match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`description`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode)) AND (match(`title`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`author`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`category`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`description`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode)) AND (match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`description`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`title`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`author`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`category`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode))) `_fts_sub` WHERE (`_fts_sub_score_0` > 0) + (`_fts_sub_score_1` > 0) + (`_fts_sub_score_2` > 0) + (`_fts_sub_score_3` > 0) >= 2 AND (`_fts_sub_score_4` > 0) + (`_fts_sub_score_5` > 0) + (`_fts_sub_score_6` > 0) + (`_fts_sub_score_7` > 0) >= 2 AND (`_fts_sub_score_8` > 0) + (`_fts_sub_score_9` > 0) + (`_fts_sub_score_10` > 0) + (`_fts_sub_score_11` > 0) >= 2 AND (`_fts_sub_score_12` > 0) + (`_fts_sub_score_13` > 0) + (`_fts_sub_score_14` > 0) + (`_fts_sub_score_15` > 0) >= 3 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_must_and_should_query_string1));
+json_pretty(dbms_hybrid_search.search('books', @books_must_and_should_query_string1))
+NULL
+set @books_must_and_should_query_string2 = '{
+  "query": {
+    "bool" : {
+      "must" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+            "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+            "type": "best_fields",
+            "minimum_should_match" : 2
+          }
+        },
+        {
+          "query_string": {
+            "fields": ["title^0.3", "author^0.2", "category^0.2", "description^0.3"],
+            "query": "Gatsby^0.4 Fitzgerald^0.3 American^0.2 Dream^0.1",
+            "type": "best_fields",
+            "minimum_should_match" : 2,
+            "boost": 0.6
+          }
+        }
+      ],
+      "should" : [
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4", "description^0.3"],
+            "query": "love^0.1 journey^0.4 story^0.2 fiction^0.3",
+            "type": "best_fields",
+            "minimum_should_match" : 2
+          }
+        },
+        {
+          "query_string": {
+            "fields": ["title^0.2", "author^0.1", "category^0.4"],
+            "query": "Gatsby^0.4 Fitzgerald^0.3 American^0.2 Dream^0.1",
+            "type": "most_fields",
+            "minimum_should_match" : "80%"
+          }
+        },
+        {"match": {"author": "Fitzgerald"}}
+      ]
+    }
+  }
+}';
+SELECT dbms_hybrid_search.get_sql('books', @books_must_and_should_query_string2);
+dbms_hybrid_search.get_sql('books', @books_must_and_should_query_string2)
+SELECT `book_id`, `title`, `author`, `category`, `description`, `price`, `vector_embedding`, (`_fts_sub_score_0` + `_fts_sub_score_1` + `_fts_sub_score_2` + `_fts_sub_score_3` + (`_fts_sub_score_4` + `_fts_sub_score_5` + `_fts_sub_score_6` + `_fts_sub_score_7`) * 0.6 + `_fts_sub_score_8` + `_fts_sub_score_9` + `_fts_sub_score_10` + `_fts_sub_score_11` + `_fts_sub_score_12` + `_fts_sub_score_13` + `_fts_sub_score_14` + `_fts_sub_score_15` + `_fts_sub_score_16`) as `_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') */*, GREATEST(match(`title`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_0`, GREATEST(match(`title`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_1`, GREATEST(match(`title`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_2`, GREATEST(match(`title`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_3`, GREATEST(match(`title`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_4`, GREATEST(match(`title`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_5`, GREATEST(match(`title`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_6`, GREATEST(match(`title`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3, match(`author`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2, match(`category`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2, match(`description`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_7`, GREATEST(match(`title`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6C6F7665' in natural language mode) * 0.3) * 0.1 as `_fts_sub_score_8`, GREATEST(match(`title`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) * 0.3) * 0.4 as `_fts_sub_score_9`, GREATEST(match(`title`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'73746F7279' in natural language mode) * 0.3) * 0.2 as `_fts_sub_score_10`, GREATEST(match(`title`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.2, match(`author`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.1, match(`category`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.4, match(`description`) against(_utf8mb4 X'66696374696F6E' in natural language mode) * 0.3) * 0.3 as `_fts_sub_score_11`, (match(`title`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2 + match(`author`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.1 + match(`category`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.4) * 0.4 as `_fts_sub_score_12`, (match(`title`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2 + match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.1 + match(`category`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.4) * 0.3 as `_fts_sub_score_13`, (match(`title`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2 + match(`author`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.1 + match(`category`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.4) * 0.2 as `_fts_sub_score_14`, (match(`title`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2 + match(`author`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.1 + match(`category`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.4) * 0.1 as `_fts_sub_score_15`, match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) as `_fts_sub_score_16`, `__pk_increment` FROM `test`.`books` WHERE (match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`description`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode)) AND (match(`title`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`author`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`category`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`description`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode)) AND (match(`title`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`author`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`category`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`description`) against(_utf8mb4 X'6C6F7665206A6F75726E65792073746F72792066696374696F6E' in natural language mode) OR match(`title`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`author`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`category`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`author`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode))) `_fts_sub` WHERE (`_fts_sub_score_0` > 0) + (`_fts_sub_score_1` > 0) + (`_fts_sub_score_2` > 0) + (`_fts_sub_score_3` > 0) >= 2 AND (`_fts_sub_score_4` > 0) + (`_fts_sub_score_5` > 0) + (`_fts_sub_score_6` > 0) + (`_fts_sub_score_7` > 0) >= 2 AND (`_fts_sub_score_8` > 0) + (`_fts_sub_score_9` > 0) + (`_fts_sub_score_10` > 0) + (`_fts_sub_score_11` > 0) >= 2 AND (`_fts_sub_score_12` > 0) + (`_fts_sub_score_13` > 0) + (`_fts_sub_score_14` > 0) + (`_fts_sub_score_15` > 0) >= 3 ORDER BY `_score` DESC, `__pk_increment` LIMIT 10
+SELECT json_pretty(dbms_hybrid_search.search('books', @books_must_and_should_query_string2));
+json_pretty(dbms_hybrid_search.search('books', @books_must_and_should_query_string2))
+NULL
+set @test_vec = '[-0.052001953125,0.00897216796875,-0.00470733642578125]';
+set @vec1='[-0.051953125,0.0089723452345236875,-0.005463642578125]';
+set @vec2='[-0.041953125,-0.02347234523456875,-0.6567642578125]';
+drop table if exists doc_table;
+create table doc_table(c1 int , vector vector(3),v2 vector(3), v3 vector(3), brand varchar(256), query varchar(255), content varchar(255), test varchar(256),
+vector index idx1(vector) with (distance=l2, type=hnsw, lib=vsag), vector index idx2(v2) with (distance=l2, type=hnsw, lib=vsag), vector index idx3(v3) with (distance=l2, type=hnsw, lib=vsag), fulltext idxtext1(query),
+fulltext idxtext2(content));
+insert into doc_table values(1, @test_vec ,@vec1, @vec2, "InnovateTech", "hello world oceanbase tools deploy", "oceanbase Elasticsearch database","qwerty"),
+(2, @test_vec ,@vec1, @vec2, "dewfdscfxzcas","hello world, what is your name", "oceanbase mysql database","qqqqqq"),
+(3, @test_vec ,@vec1, @vec2, "aaaaaaaa","hello world, how are you", "oceanbase mariadb database","asdfgh"),
+(4, @test_vec ,@vec1, @vec2, "aaagergdfgdva" ,"real world, where are you from", "postgres mariadb database","zxcvbn"),
+(5, @test_vec ,@vec1, @vec2,  "a234fcdscdbvxaa","real world, how old are you", "redis mariadb database","yuiop["),
+(6, @test_vec ,@vec1, @vec2, "adfsfvdfaaa", "hello world, where are you from", "starrocks oceanbase database","ghjklj");
+set @parm='{
+  "query": {
+     "bool": {
+        "should": [
+            {
+              "query_string": {
+                  "fields": ["query"],
+                  "query": "oceanbase^3.333 mariadb^4"
+              }
+            }
+        ]
+    }
+  },
+  "knn" : {
+    "field": "vector",
+    "k": 8,
+    "filter" : [
+      {
+        "bool":{
+          "should":[
+            {"term":{"content": "database"}},
+            {"term":{"content": "and"}},
+            {
+              "query_string": {
+                "fields": ["query^0.2", "content^0.1"],
+                "query": "love^0.1 journey^0.4 story^0.2",
+                "type": "best_fields",
+                "minimum_should_match" : 2
+              }
+            }
+          ],
+          "minimum_should_match" : 2
+        }
+      }
+    ],
+    "similarity": 23,
+    "query_vector": "[-0.52001953125,0.8996875,-0.42578125]"
+  },
+  "_source" : ["query", "content"],
+  "from": 1,
+  "size": 13,
+  "es_mode": true
+}';
+select dbms_hybrid_search.get_sql('doc_table', @parm);
+dbms_hybrid_search.get_sql('doc_table', @parm)
+SELECT ifnull(`_fts`.`query`, `_vs`.`query`) as `query`, ifnull(`_fts`.`content`, `_vs`.`content`) as `content`, (ifnull(`_fts`.`_keyword_score`, 0) + ifnull(`_vs`.`_semantic_score`, 0)) as `_score` FROM ((SELECT /*+ opt_param('hidden_column_visible', 'true') */`__pk_increment`, `query`, `content`, (match(`query`) against(_utf8mb4 X'6F6365616E62617365' in natural language mode) * 3.333 + match(`query`) against(_utf8mb4 X'6D617269616462' in natural language mode) * 4) as `_keyword_score` FROM `test`.`doc_table` WHERE match(`query`) against(_utf8mb4 X'6F6365616E62617365206D617269616462' in natural language mode) ORDER BY `_keyword_score` DESC LIMIT 280) `_fts` full join (SELECT `query`, `content`, `__pk_increment`, `_score` as `_semantic_score` FROM (SELECT /*+ opt_param('hidden_column_visible', 'true') */*, l2_distance(`vector`, _utf8mb4 X'5B2D302E35323030313935333132352C302E383939363837352C2D302E34323537383132355D') as `_distance`, `__pk_increment`, round(1 / (1 + l2_distance(`vector`, _utf8mb4 X'5B2D302E35323030313935333132352C302E383939363837352C2D302E34323537383132355D')), 8) as `_score` FROM `test`.`doc_table` WHERE (`content` = _utf8mb4 X'6461746162617365' AND `content` = _utf8mb4 X'616E64') OR (`content` = _utf8mb4 X'6461746162617365' AND (((match(`query`) against(_utf8mb4 X'6C6F7665' in natural language mode) OR match(`content`) against(_utf8mb4 X'6C6F7665' in natural language mode)) AND (match(`query`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) OR match(`content`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode))) OR ((match(`query`) against(_utf8mb4 X'6C6F7665' in natural language mode) OR match(`content`) against(_utf8mb4 X'6C6F7665' in natural language mode)) AND (match(`query`) against(_utf8mb4 X'73746F7279' in natural language mode) OR match(`content`) against(_utf8mb4 X'73746F7279' in natural language mode))) OR ((match(`query`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) OR match(`content`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode)) AND (match(`query`) against(_utf8mb4 X'73746F7279' in natural language mode) OR match(`content`) against(_utf8mb4 X'73746F7279' in natural language mode))))) OR (`content` = _utf8mb4 X'616E64' AND (((match(`query`) against(_utf8mb4 X'6C6F7665' in natural language mode) OR match(`content`) against(_utf8mb4 X'6C6F7665' in natural language mode)) AND (match(`query`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) OR match(`content`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode))) OR ((match(`query`) against(_utf8mb4 X'6C6F7665' in natural language mode) OR match(`content`) against(_utf8mb4 X'6C6F7665' in natural language mode)) AND (match(`query`) against(_utf8mb4 X'73746F7279' in natural language mode) OR match(`content`) against(_utf8mb4 X'73746F7279' in natural language mode))) OR ((match(`query`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode) OR match(`content`) against(_utf8mb4 X'6A6F75726E6579' in natural language mode)) AND (match(`query`) against(_utf8mb4 X'73746F7279' in natural language mode) OR match(`content`) against(_utf8mb4 X'73746F7279' in natural language mode))))) ORDER BY `_distance` APPROXIMATE LIMIT 8) `_vs0` WHERE `_vs0`.`_distance` <= 23) `_vs` on `_fts`.`__pk_increment` = `_vs`.`__pk_increment`) ORDER BY `_score` DESC, ifnull(`_vs`.`__pk_increment`, `_fts`.`__pk_increment`) LIMIT 1, 13
+select * from hybrid_search('doc_table', @parm);
+query	content	_score
+SELECT json_pretty(dbms_hybrid_search.search('doc_table', @parm));
+json_pretty(dbms_hybrid_search.search('doc_table', @parm))
+NULL
+# ----------------------------------------------------------------------
+# 存在'-'的database_name、table_name、column_name
+# ----------------------------------------------------------------------
+drop database if exists `test-db`;
+create database `test-db`;
+use `test-db`;
+drop table if exists `books-1`;
+CREATE TABLE `books-1` (
+`book-id` INT,
+title VARCHAR(200),
+`author-1` VARCHAR(100),
+`category-2` VARCHAR(50),
+description TEXT,
+price DECIMAL(8,2),
+vector_embedding vector(4),
+vector index idx_vector(vector_embedding) with (distance=l2, type=hnsw, lib=vsag),
+fulltext index idx_title(title),
+fulltext index idx_author(`author-1`),
+fulltext index idx_category(`category-2`),
+fulltext index idx_description(description)
+);
+INSERT INTO `books-1` (`book-id`, title, `author-1`, `category-2`, description, price, vector_embedding) VALUES
+(1, 'The Great Gatsby', 'F. Scott Fitzgerald', 'Fiction', 'A classic American novel about the Jazz Age and the American Dream, featuring Jay Gatsby and his mysterious past.', 12.99, '[0.1,0.2,0.3,0.4]'),
+(2, 'To Kill a Mockingbird', 'Harper Lee', 'Fiction', 'A powerful story about racial injustice in the American South, told through the eyes of young Scout Finch.', 14.50, '[0.5,0.6,0.7,0.8]'),
+(3, '1984', 'George Orwell', 'Science Fiction', 'A dystopian novel about totalitarianism and surveillance society, featuring Winston Smith and Big Brother.', 11.99, '[0.9,0.1,0.2,0.3]'),
+(4, 'Pride and Prejudice', 'Jane Austen', 'Romance', 'A beloved romance novel about Elizabeth Bennet and Mr. Darcy, exploring themes of love and social class.', 13.75, '[0.4,0.5,0.6,0.7]'),
+(5, 'The Hobbit', 'J.R.R. Tolkien', 'Fantasy', 'An adventure story about Bilbo Baggins, a hobbit who embarks on a journey with thirteen dwarves to reclaim their homeland.', 15.25, '[0.8,0.9,0.1,0.2]'),
+(6, 'Moby-Dick', 'Herman Melville', 'Fiction', 'A sailor Ishmael narrates the obsessive quest of Ahab for the white whale Moby Dick.', 10.99, '[0.2,0.3,0.4,0.5]'),
+(7, 'The Catcher in the Rye', 'J.D. Salinger', 'Fiction', 'Holden Caulfield recounts days in New York City after being expelled from prep school.', 9.99, '[0.3,0.4,0.5,0.6]'),
+(8, 'Brave New World', 'Aldous Huxley', 'Science Fiction', 'A dystopian future of engineered citizens and state control.', 12.50, '[0.6,0.7,0.2,0.1]'),
+(9, 'The Lord of the Rings', 'J.R.R. Tolkien', 'Fantasy', 'An epic journey to destroy the One Ring in the fires of Mount Doom.', 29.99, '[0.7,0.1,0.3,0.8]'),
+(10, 'Crime and Punishment', 'Fyodor Dostoevsky', 'Classic', 'Raskolnikov wrestles with guilt after committing a murder.', 13.20, '[0.15,0.25,0.35,0.45]'),
+(11, 'The Alchemist', 'Paulo Coelho', 'Fiction', 'A shepherd boy embarks on a journey to find his personal legend.', 8.80, '[0.22,0.18,0.44,0.31]'),
+(12, 'Sapiens', 'Yuval Noah Harari', 'Nonfiction', 'A brief history of humankind exploring cognitive revolution and modern society.', 18.00, '[0.55,0.12,0.33,0.21]'),
+(13, 'Thinking, Fast and Slow', 'Daniel Kahneman', 'Nonfiction', 'Explores the dual systems of thought that drive decisions.', 16.50, '[0.11,0.22,0.66,0.33]'),
+(14, 'The Name of the Rose', 'Umberto Eco', 'Mystery', 'A friar investigates a series of murders in a medieval monastery.', 11.70, '[0.25,0.36,0.47,0.58]'),
+(15, 'Dune', 'Frank Herbert', 'Science Fiction', 'The story of Paul Atreides on the desert planet Arrakis.', 17.40, '[0.9,0.2,0.4,0.6]');
+set @books_knn_query_most_fields_from = '{
+  "query": {
+    "query_string": {
+      "fields": ["title^0.3", "author-1^0.2", "category-2^0.2", "description^0.3"],
+      "query": "Gatsby^0.4 Fitzgerald^0.3 American^0.2 Dream^0.1",
+      "type": "most_fields",
+      "boost": 0.6
+    }
+  },
+  "knn": {
+    "field": "vector_embedding",
+    "k": 5,
+    "query_vector": [0.1, 0.2, 0.3, 0.4],
+    "boost": 0.4
+  },
+  "_source": ["title", "author-1", "category-2", "description", "_keyword_score", "_semantic_score"],
+  "from": 2,
+  "size": 4
+}';
+SELECT dbms_hybrid_search.get_sql('books-1', @books_knn_query_most_fields_from);
+dbms_hybrid_search.get_sql('books-1', @books_knn_query_most_fields_from)
+SELECT ifnull(`_fts`.`title`, `_vs`.`title`) as `title`, ifnull(`_fts`.`author-1`, `_vs`.`author-1`) as `author-1`, ifnull(`_fts`.`category-2`, `_vs`.`category-2`) as `category-2`, ifnull(`_fts`.`description`, `_vs`.`description`) as `description`, `_keyword_score`, `_semantic_score`, (ifnull(`_fts`.`_keyword_score`, 0) + ifnull(`_vs`.`_semantic_score`, 0)) as `_score` FROM ((SELECT /*+ opt_param('hidden_column_visible', 'true') */`__pk_increment`, `title`, `author-1`, `category-2`, `description`, (((match(`title`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3 + match(`author-1`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2 + match(`category-2`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2 + match(`description`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3) * 0.4 + (match(`title`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3 + match(`author-1`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2 + match(`category-2`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2 + match(`description`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3) * 0.3 + (match(`title`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3 + match(`author-1`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2 + match(`category-2`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2 + match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3) * 0.2 + (match(`title`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3 + match(`author-1`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2 + match(`category-2`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2 + match(`description`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3) * 0.1) * 0.6) as `_keyword_score` FROM `test-db`.`books-1` WHERE match(`title`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`author-1`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`category-2`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`description`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) ORDER BY `_keyword_score` DESC LIMIT 120) `_fts` full join (SELECT /*+ opt_param('hidden_column_visible', 'true') */l2_distance(`vector_embedding`, _utf8mb4 X'5B302E312C20302E322C20302E332C20302E345D') as `_distance`, `__pk_increment`, `title`, `author-1`, `category-2`, `description`, (round(1 / (1 + l2_distance(`vector_embedding`, _utf8mb4 X'5B302E312C20302E322C20302E332C20302E345D')), 8) * 0.4) as `_semantic_score` FROM `test-db`.`books-1` ORDER BY `_distance` APPROXIMATE LIMIT 5) `_vs` on `_fts`.`__pk_increment` = `_vs`.`__pk_increment`) ORDER BY `_score` DESC, ifnull(`_vs`.`__pk_increment`, `_fts`.`__pk_increment`) LIMIT 2, 4
+SELECT dbms_hybrid_search.search('books-1', @books_knn_query_most_fields_from);
+dbms_hybrid_search.search('books-1', @books_knn_query_most_fields_from)
+[{"title": "Moby-Dick", "_score": 0.3333333, "author-1": "Herman Melville", "category-2": "Fiction", "description": "A sailor Ishmael narrates the obsessive quest of Ahab for the white whale Moby Dick.", "_keyword_score": null, "_semantic_score": 0.3333333}, {"title": "The Alchemist", "_score": 0.3316323, "author-1": "Paulo Coelho", "category-2": "Fiction", "description": "A shepherd boy embarks on a journey to find his personal legend.", "_keyword_score": null, "_semantic_score": 0.3316323}, {"title": "The Name of the Rose", "_score": 0.3005809, "author-1": "Umberto Eco", "category-2": "Mystery", "description": "A friar investigates a series of murders in a medieval monastery.", "_keyword_score": null, "_semantic_score": 0.3005809}, {"title": "To Kill a Mockingbird", "_score": 0.0561188, "author-1": "Harper Lee", "category-2": "Fiction", "description": "A powerful story about racial injustice in the American South, told through the eyes of young Scout Finch.", "_keyword_score": 0.0561188, "_semantic_score": null}]
+SELECT json_pretty(dbms_hybrid_search.search('books-1', @books_knn_query_most_fields_from));
+json_pretty(dbms_hybrid_search.search('books-1', @books_knn_query_most_fields_from))
+[
+  {
+    "title": "Moby-Dick",
+    "_score": 0.3333333,
+    "author-1": "Herman Melville",
+    "category-2": "Fiction",
+    "description": "A sailor Ishmael narrates the obsessive quest of Ahab for the white whale Moby Dick.",
+    "_keyword_score": null,
+    "_semantic_score": 0.3333333
+  },
+  {
+    "title": "The Alchemist",
+    "_score": 0.3316323,
+    "author-1": "Paulo Coelho",
+    "category-2": "Fiction",
+    "description": "A shepherd boy embarks on a journey to find his personal legend.",
+    "_keyword_score": null,
+    "_semantic_score": 0.3316323
+  },
+  {
+    "title": "The Name of the Rose",
+    "_score": 0.3005809,
+    "author-1": "Umberto Eco",
+    "category-2": "Mystery",
+    "description": "A friar investigates a series of murders in a medieval monastery.",
+    "_keyword_score": null,
+    "_semantic_score": 0.3005809
+  },
+  {
+    "title": "To Kill a Mockingbird",
+    "_score": 0.0561188,
+    "author-1": "Harper Lee",
+    "category-2": "Fiction",
+    "description": "A powerful story about racial injustice in the American South, told through the eyes of young Scout Finch.",
+    "_keyword_score": 0.0561188,
+    "_semantic_score": null
+  }
+]
+SELECT dbms_hybrid_search.get_sql('test-db.books-1', @books_knn_query_most_fields_from);
+dbms_hybrid_search.get_sql('test-db.books-1', @books_knn_query_most_fields_from)
+SELECT ifnull(`_fts`.`title`, `_vs`.`title`) as `title`, ifnull(`_fts`.`author-1`, `_vs`.`author-1`) as `author-1`, ifnull(`_fts`.`category-2`, `_vs`.`category-2`) as `category-2`, ifnull(`_fts`.`description`, `_vs`.`description`) as `description`, `_keyword_score`, `_semantic_score`, (ifnull(`_fts`.`_keyword_score`, 0) + ifnull(`_vs`.`_semantic_score`, 0)) as `_score` FROM ((SELECT /*+ opt_param('hidden_column_visible', 'true') */`__pk_increment`, `title`, `author-1`, `category-2`, `description`, (((match(`title`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3 + match(`author-1`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2 + match(`category-2`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.2 + match(`description`) against(_utf8mb4 X'476174736279' in natural language mode) * 0.3) * 0.4 + (match(`title`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3 + match(`author-1`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2 + match(`category-2`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.2 + match(`description`) against(_utf8mb4 X'4669747A676572616C64' in natural language mode) * 0.3) * 0.3 + (match(`title`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3 + match(`author-1`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2 + match(`category-2`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.2 + match(`description`) against(_utf8mb4 X'416D65726963616E' in natural language mode) * 0.3) * 0.2 + (match(`title`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3 + match(`author-1`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2 + match(`category-2`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.2 + match(`description`) against(_utf8mb4 X'447265616D' in natural language mode) * 0.3) * 0.1) * 0.6) as `_keyword_score` FROM `test-db`.`books-1` WHERE match(`title`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`author-1`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`category-2`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) OR match(`description`) against(_utf8mb4 X'476174736279204669747A676572616C6420416D65726963616E20447265616D' in natural language mode) ORDER BY `_keyword_score` DESC LIMIT 120) `_fts` full join (SELECT /*+ opt_param('hidden_column_visible', 'true') */l2_distance(`vector_embedding`, _utf8mb4 X'5B302E312C20302E322C20302E332C20302E345D') as `_distance`, `__pk_increment`, `title`, `author-1`, `category-2`, `description`, (round(1 / (1 + l2_distance(`vector_embedding`, _utf8mb4 X'5B302E312C20302E322C20302E332C20302E345D')), 8) * 0.4) as `_semantic_score` FROM `test-db`.`books-1` ORDER BY `_distance` APPROXIMATE LIMIT 5) `_vs` on `_fts`.`__pk_increment` = `_vs`.`__pk_increment`) ORDER BY `_score` DESC, ifnull(`_vs`.`__pk_increment`, `_fts`.`__pk_increment`) LIMIT 2, 4
+SELECT dbms_hybrid_search.search('test-db.books-1', @books_knn_query_most_fields_from);
+dbms_hybrid_search.search('test-db.books-1', @books_knn_query_most_fields_from)
+[{"title": "Moby-Dick", "_score": 0.3333333, "author-1": "Herman Melville", "category-2": "Fiction", "description": "A sailor Ishmael narrates the obsessive quest of Ahab for the white whale Moby Dick.", "_keyword_score": null, "_semantic_score": 0.3333333}, {"title": "The Alchemist", "_score": 0.3316323, "author-1": "Paulo Coelho", "category-2": "Fiction", "description": "A shepherd boy embarks on a journey to find his personal legend.", "_keyword_score": null, "_semantic_score": 0.3316323}, {"title": "The Name of the Rose", "_score": 0.3005809, "author-1": "Umberto Eco", "category-2": "Mystery", "description": "A friar investigates a series of murders in a medieval monastery.", "_keyword_score": null, "_semantic_score": 0.3005809}, {"title": "To Kill a Mockingbird", "_score": 0.0561188, "author-1": "Harper Lee", "category-2": "Fiction", "description": "A powerful story about racial injustice in the American South, told through the eyes of young Scout Finch.", "_keyword_score": 0.0561188, "_semantic_score": null}]
+SELECT json_pretty(dbms_hybrid_search.search('test-db.books-1', @books_knn_query_most_fields_from));
+json_pretty(dbms_hybrid_search.search('test-db.books-1', @books_knn_query_most_fields_from))
+[
+  {
+    "title": "Moby-Dick",
+    "_score": 0.3333333,
+    "author-1": "Herman Melville",
+    "category-2": "Fiction",
+    "description": "A sailor Ishmael narrates the obsessive quest of Ahab for the white whale Moby Dick.",
+    "_keyword_score": null,
+    "_semantic_score": 0.3333333
+  },
+  {
+    "title": "The Alchemist",
+    "_score": 0.3316323,
+    "author-1": "Paulo Coelho",
+    "category-2": "Fiction",
+    "description": "A shepherd boy embarks on a journey to find his personal legend.",
+    "_keyword_score": null,
+    "_semantic_score": 0.3316323
+  },
+  {
+    "title": "The Name of the Rose",
+    "_score": 0.3005809,
+    "author-1": "Umberto Eco",
+    "category-2": "Mystery",
+    "description": "A friar investigates a series of murders in a medieval monastery.",
+    "_keyword_score": null,
+    "_semantic_score": 0.3005809
+  },
+  {
+    "title": "To Kill a Mockingbird",
+    "_score": 0.0561188,
+    "author-1": "Harper Lee",
+    "category-2": "Fiction",
+    "description": "A powerful story about racial injustice in the American South, told through the eyes of young Scout Finch.",
+    "_keyword_score": 0.0561188,
+    "_semantic_score": null
+  }
+]
+# ----------------------------------------------------------------------
+# JSON expression
+# ----------------------------------------------------------------------
+drop table if exists `books-json-expression`;
+CREATE TABLE `books-json-expression` (
+_id INT PRIMARY KEY,
+document string,
+embedding vector(4),
+metadata json,
+`(The title of book)` VARCHAR(256),
+FULLTEXT INDEX idx_fts(document),
+VECTOR INDEX idx_vec (embedding) WITH (DISTANCE=l2, TYPE=hnsw, LIB=vsag)
+) ORGANIZATION = HEAP;
+INSERT INTO `books-json-expression` (_id, document, embedding, metadata, `(The title of book)`) VALUES
+(
+1,
+'The C Programming Language by Brian Kernighan and Dennis Ritchie. This book is the definitive guide to C programming.',
+[0.12, 0.45, -0.23, 0.89],
+'{"title": "The C Programming Language", "author": "Brian Kernighan, Dennis Ritchie", "year": 1978, "tags": ["programming", "c", "systems"], "pages": 272, "rating": 4.7, "category": "technology"}',
+'The C Programming Language'
+),
+(
+2,
+'Design Patterns: Elements of Reusable Object-Oriented Software by Erich Gamma et al. A classic book on software design patterns.',
+[-0.34, 0.67, 0.12, -0.45],
+'{"title": "Design Patterns", "author": "Erich Gamma, Richard Helm, Ralph Johnson, John Vlissides", "year": 1994, "tags": ["design-patterns", "oop", "software-engineering"], "pages": 395, "rating": 4.5, "category": "technology"}',
+'Design Patterns'
+),
+(
+3,
+'Clean Code: A Handbook of Agile Software Craftsmanship by Robert C. Martin. Discusses principles for writing clean, maintainable code.',
+[0.56, -0.12, 0.78, 0.23],
+'{"title": "Clean Code", "author": "Robert C. Martin", "year": 2008, "tags": ["clean-code", "best-practices", "agile"], "pages": 464, "rating": 4.6, "category": "technology"}',
+'Clean Code'
+),
+(
+4,
+'The Pragmatic Programmer: Your Journey to Mastery by Andrew Hunt and David Thomas. Tips and techniques for becoming a better programmer.',
+[-0.23, 0.89, -0.45, 0.67],
+'{"title": "The Pragmatic Programmer", "author": "Andrew Hunt, David Thomas", "year": 1999, "tags": ["pragmatic", "software-development", "career"], "pages": 352, "rating": 4.7, "category": "technology"}',
+'The Pragmatic Programmer'
+),
+(
+5,
+'Introduction to Algorithms by Thomas H. Cormen et al. Comprehensive coverage of algorithms and data structures.',
+[0.89, 0.23, -0.67, 0.45],
+'{"title": "Introduction to Algorithms", "author": "Thomas H. Cormen, Charles E. Leiserson, Ronald L. Rivest, Clifford Stein", "year": 1990, "tags": ["algorithms", "data-structures", "computer-science"], "pages": 1312, "rating": 4.5, "category": "technology"}',
+'Introduction to Algorithms'
+),
+(
+6,
+'The Elements of Statistical Learning: Data Mining, Inference, and Prediction by Trevor Hastie et al. A comprehensive introduction to statistical learning.',
+[0.34, -0.78, 0.45, 0.12],
+'{"title": "The Elements of Statistical Learning", "author": "Trevor Hastie, Robert Tibshirani, Jerome Friedman", "year": 2001, "tags": ["statistics", "machine-learning", "data-mining"], "pages": 745, "rating": 4.8, "category": "data-science"}',
+'The Elements of Statistical Learning'
+),
+(
+7,
+'Hands-On Machine Learning with Scikit-Learn, Keras, and TensorFlow by Aurélien Géron. Practical guide to machine learning with Python.',
+[-0.67, 0.45, 0.89, -0.23],
+'{"title": "Hands-On Machine Learning", "author": "Aurélien Géron", "year": 2017, "tags": "python", "pages": 856, "rating": 4.7, "category": "data-science"}',
+'Hands-On Machine Learning'
+),
+(
+8,
+'Python for Data Analysis by Wes McKinney. Introduction to data manipulation and analysis with pandas.',
+[0.45, 0.12, -0.89, 0.67],
+'{"title": "Python for Data Analysis", "author": "Wesley McKinney", "year": 2012, "tags": ["python", "data-analysis", "pandas", "numpy"], "pages": 466, "rating": 4.4, "category": "data-science"}',
+'Python for Data Analysis'
+),
+(
+9,
+'Deep Learning by Ian Goodfellow et al. Comprehensive textbook on deep learning.',
+[-0.89, 0.67, 0.23, -0.12],
+'{"title": "Deep Learning", "author": "Ian Goodfellow, Yoshua Bengio, Aaron Courville", "year": 2016, "tags": "ai", "pages": 800, "rating": 4.6, "category": "data-science"}',
+'Deep Learning'
+),
+(
+10,
+'Pattern Recognition and Machine Learning by Christopher M. Bishop. Bayesian perspective on machine learning.',
+[0.67, -0.45, 0.12, 0.89],
+'{"title": "Pattern Recognition and Machine Learning", "author": "Christopher M. Bishop", "year": 2006, "tags": ["pattern-recognition", "bayesian", "machine-learning"], "pages": 738, "rating": 4.7, "category": "data-science"}',
+'Pattern Recognition and Machine Learning'
+),
+(
+11,
+'Sapiens: A Brief History of Humankind by Yuval Noah Harari. Explores the history of human species.',
+[-0.12, 0.78, -0.67, 0.45],
+'{"title": "Sapiens", "author": "Yuval Noah Harari", "year": 2011, "tags": ["history", "anthropology", "non-fiction"], "pages": 443, "rating": 4.5, "category": "history"}',
+'Sapiens'
+),
+(
+12,
+'The Lean Startup: How Today''s Entrepreneurs Use Continuous Innovation to Create Radically Successful Businesses by Eric Ries.',
+[0.78, -0.23, 0.45, -0.89],
+'{"title": "The Lean Startup", "author": "Eric Ries", "year": 2011, "tags": ["entrepreneurship", "business", "innovation"], "pages": 336, "rating": 4.4, "category": "business"}',
+'The Lean Startup'
+),
+(
+13,
+'Atomic Habits: An Easy & Proven Way to Build Good Habits & Break Bad Ones by James Clear.',
+[-0.45, 0.12, 0.89, -0.67],
+'{"title": "Atomic Habits", "author": "James Clear", "year": 2018, "tags": ["self-help", "productivity", "psychology"], "pages": 320, "rating": 4.8, "category": "self-help"}',
+'Atomic Habits'
+),
+(
+14,
+'The Silent Patient by Alex Michaelides. A psychological thriller about a woman who shoots her husband.',
+[0.23, 0.89, -0.12, 0.56],
+'{"title": "The Silent Patient", "author": "Alex Michaelides", "year": 2019, "tags": ["fiction", "thriller", "mystery"], "pages": 336, "rating": 4.2, "category": "fiction"}',
+'The Silent Patient'
+),
+(
+15,
+'Educated: A Memoir by Tara Westover. Story of a woman who leaves her survivalist family to pursue education.',
+[0.12, -0.56, 0.78, -0.34],
+'{"title": "Educated", "author": "Tara Westover", "year": 2018, "tags": ["memoir", "education", "biography"], "pages": 334, "rating": 4.7, "category": "biography"}',
+'Educated'
+);
+set @books_query_json_expression_terms = '{
+  "query": {
+    "terms": {"(JSON_EXTRACT(metadata, ''$.tags''))": ["ai", "python"]}
+  },
+  "size": 4
+}';
+SELECT dbms_hybrid_search.get_sql('books-json-expression', @books_query_json_expression_terms);
+dbms_hybrid_search.get_sql('books-json-expression', @books_query_json_expression_terms)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`_id`, `document`, `embedding`, `metadata`, `(The title of book)`, ((JSON_EXTRACT(metadata, '$.tags')) IN (_utf8mb4 X'6169', _utf8mb4 X'707974686F6E')) as `_score` FROM `test-db`.`books-json-expression` WHERE (JSON_EXTRACT(metadata, '$.tags')) IN (_utf8mb4 X'6169', _utf8mb4 X'707974686F6E') ORDER BY `_score` DESC, `__pk_increment` LIMIT 4
+SELECT dbms_hybrid_search.search('books-json-expression', @books_query_json_expression_terms);
+dbms_hybrid_search.search('books-json-expression', @books_query_json_expression_terms)
+[{"_id": 7, "_score": 1, "document": "Hands-On Machine Learning with Scikit-Learn, Keras, and TensorFlow by Aurélien Géron. Practical guide to machine learning with Python.", "metadata": {"tags": "python", "year": 2017, "pages": 856, "title": "Hands-On Machine Learning", "author": "Aurélien Géron", "rating": 4.7, "category": "data-science"}, "embedding": "[-0.67,0.45,0.89,-0.23]", "(The title of book)": "Hands-On Machine Learning"}, {"_id": 9, "_score": 1, "document": "Deep Learning by Ian Goodfellow et al. Comprehensive textbook on deep learning.", "metadata": {"tags": "ai", "year": 2016, "pages": 800, "title": "Deep Learning", "author": "Ian Goodfellow, Yoshua Bengio, Aaron Courville", "rating": 4.6, "category": "data-science"}, "embedding": "[-0.89,0.67,0.23,-0.12]", "(The title of book)": "Deep Learning"}]
+SELECT json_pretty(dbms_hybrid_search.search('books-json-expression', @books_query_json_expression_terms));
+json_pretty(dbms_hybrid_search.search('books-json-expression', @books_query_json_expression_terms))
+[
+  {
+    "_id": 7,
+    "_score": 1,
+    "document": "Hands-On Machine Learning with Scikit-Learn, Keras, and TensorFlow by Aurélien Géron. Practical guide to machine learning with Python.",
+    "metadata": {
+      "tags": "python",
+      "year": 2017,
+      "pages": 856,
+      "title": "Hands-On Machine Learning",
+      "author": "Aurélien Géron",
+      "rating": 4.7,
+      "category": "data-science"
+    },
+    "embedding": "[-0.67,0.45,0.89,-0.23]",
+    "(The title of book)": "Hands-On Machine Learning"
+  },
+  {
+    "_id": 9,
+    "_score": 1,
+    "document": "Deep Learning by Ian Goodfellow et al. Comprehensive textbook on deep learning.",
+    "metadata": {
+      "tags": "ai",
+      "year": 2016,
+      "pages": 800,
+      "title": "Deep Learning",
+      "author": "Ian Goodfellow, Yoshua Bengio, Aaron Courville",
+      "rating": 4.6,
+      "category": "data-science"
+    },
+    "embedding": "[-0.89,0.67,0.23,-0.12]",
+    "(The title of book)": "Deep Learning"
+  }
+]
+set @books_query_json_expression_term = '{
+  "query": {
+    "term": {"(JSON_EXTRACT(metadata, ''$.author''))": "Alex Michaelides"}
+  },
+  "size": 4
+}';
+SELECT dbms_hybrid_search.get_sql('books-json-expression', @books_query_json_expression_term);
+dbms_hybrid_search.get_sql('books-json-expression', @books_query_json_expression_term)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`_id`, `document`, `embedding`, `metadata`, `(The title of book)`, ((JSON_EXTRACT(metadata, '$.author')) = _utf8mb4 X'416C6578204D69636861656C69646573') as `_score` FROM `test-db`.`books-json-expression` WHERE (JSON_EXTRACT(metadata, '$.author')) = _utf8mb4 X'416C6578204D69636861656C69646573' ORDER BY `_score` DESC, `__pk_increment` LIMIT 4
+SELECT dbms_hybrid_search.search('books-json-expression', @books_query_json_expression_term);
+dbms_hybrid_search.search('books-json-expression', @books_query_json_expression_term)
+[{"_id": 14, "_score": 1, "document": "The Silent Patient by Alex Michaelides. A psychological thriller about a woman who shoots her husband.", "metadata": {"tags": ["fiction", "thriller", "mystery"], "year": 2019, "pages": 336, "title": "The Silent Patient", "author": "Alex Michaelides", "rating": 4.2, "category": "fiction"}, "embedding": "[0.23,0.89,-0.12,0.56]", "(The title of book)": "The Silent Patient"}]
+SELECT json_pretty(dbms_hybrid_search.search('books-json-expression', @books_query_json_expression_term));
+json_pretty(dbms_hybrid_search.search('books-json-expression', @books_query_json_expression_term))
+[
+  {
+    "_id": 14,
+    "_score": 1,
+    "document": "The Silent Patient by Alex Michaelides. A psychological thriller about a woman who shoots her husband.",
+    "metadata": {
+      "tags": [
+        "fiction",
+        "thriller",
+        "mystery"
+      ],
+      "year": 2019,
+      "pages": 336,
+      "title": "The Silent Patient",
+      "author": "Alex Michaelides",
+      "rating": 4.2,
+      "category": "fiction"
+    },
+    "embedding": "[0.23,0.89,-0.12,0.56]",
+    "(The title of book)": "The Silent Patient"
+  }
+]
+set @books_query_json_column_terms = '{
+  "query": {
+    "terms": {"(The title of book)": ["Pattern Recognition and Machine Learning", "The Silent Patient", "Python for Data Analysis"]}
+  },
+  "size": 4
+}';
+SELECT dbms_hybrid_search.get_sql('books-json-expression', @books_query_json_column_terms);
+dbms_hybrid_search.get_sql('books-json-expression', @books_query_json_column_terms)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`_id`, `document`, `embedding`, `metadata`, `(The title of book)`, (`(The title of book)` IN (_utf8mb4 X'5061747465726E205265636F676E6974696F6E20616E64204D616368696E65204C6561726E696E67', _utf8mb4 X'5468652053696C656E742050617469656E74', _utf8mb4 X'507974686F6E20666F72204461746120416E616C79736973')) as `_score` FROM `test-db`.`books-json-expression` WHERE `(The title of book)` IN (_utf8mb4 X'5061747465726E205265636F676E6974696F6E20616E64204D616368696E65204C6561726E696E67', _utf8mb4 X'5468652053696C656E742050617469656E74', _utf8mb4 X'507974686F6E20666F72204461746120416E616C79736973') ORDER BY `_score` DESC, `__pk_increment` LIMIT 4
+SELECT dbms_hybrid_search.search('books-json-expression', @books_query_json_column_terms);
+dbms_hybrid_search.search('books-json-expression', @books_query_json_column_terms)
+[{"_id": 8, "_score": 1, "document": "Python for Data Analysis by Wes McKinney. Introduction to data manipulation and analysis with pandas.", "metadata": {"tags": ["python", "data-analysis", "pandas", "numpy"], "year": 2012, "pages": 466, "title": "Python for Data Analysis", "author": "Wesley McKinney", "rating": 4.4, "category": "data-science"}, "embedding": "[0.45,0.12,-0.89,0.67]", "(The title of book)": "Python for Data Analysis"}, {"_id": 10, "_score": 1, "document": "Pattern Recognition and Machine Learning by Christopher M. Bishop. Bayesian perspective on machine learning.", "metadata": {"tags": ["pattern-recognition", "bayesian", "machine-learning"], "year": 2006, "pages": 738, "title": "Pattern Recognition and Machine Learning", "author": "Christopher M. Bishop", "rating": 4.7, "category": "data-science"}, "embedding": "[0.67,-0.45,0.12,0.89]", "(The title of book)": "Pattern Recognition and Machine Learning"}, {"_id": 14, "_score": 1, "document": "The Silent Patient by Alex Michaelides. A psychological thriller about a woman who shoots her husband.", "metadata": {"tags": ["fiction", "thriller", "mystery"], "year": 2019, "pages": 336, "title": "The Silent Patient", "author": "Alex Michaelides", "rating": 4.2, "category": "fiction"}, "embedding": "[0.23,0.89,-0.12,0.56]", "(The title of book)": "The Silent Patient"}]
+SELECT json_pretty(dbms_hybrid_search.search('books-json-expression', @books_query_json_column_terms));
+json_pretty(dbms_hybrid_search.search('books-json-expression', @books_query_json_column_terms))
+[
+  {
+    "_id": 8,
+    "_score": 1,
+    "document": "Python for Data Analysis by Wes McKinney. Introduction to data manipulation and analysis with pandas.",
+    "metadata": {
+      "tags": [
+        "python",
+        "data-analysis",
+        "pandas",
+        "numpy"
+      ],
+      "year": 2012,
+      "pages": 466,
+      "title": "Python for Data Analysis",
+      "author": "Wesley McKinney",
+      "rating": 4.4,
+      "category": "data-science"
+    },
+    "embedding": "[0.45,0.12,-0.89,0.67]",
+    "(The title of book)": "Python for Data Analysis"
+  },
+  {
+    "_id": 10,
+    "_score": 1,
+    "document": "Pattern Recognition and Machine Learning by Christopher M. Bishop. Bayesian perspective on machine learning.",
+    "metadata": {
+      "tags": [
+        "pattern-recognition",
+        "bayesian",
+        "machine-learning"
+      ],
+      "year": 2006,
+      "pages": 738,
+      "title": "Pattern Recognition and Machine Learning",
+      "author": "Christopher M. Bishop",
+      "rating": 4.7,
+      "category": "data-science"
+    },
+    "embedding": "[0.67,-0.45,0.12,0.89]",
+    "(The title of book)": "Pattern Recognition and Machine Learning"
+  },
+  {
+    "_id": 14,
+    "_score": 1,
+    "document": "The Silent Patient by Alex Michaelides. A psychological thriller about a woman who shoots her husband.",
+    "metadata": {
+      "tags": [
+        "fiction",
+        "thriller",
+        "mystery"
+      ],
+      "year": 2019,
+      "pages": 336,
+      "title": "The Silent Patient",
+      "author": "Alex Michaelides",
+      "rating": 4.2,
+      "category": "fiction"
+    },
+    "embedding": "[0.23,0.89,-0.12,0.56]",
+    "(The title of book)": "The Silent Patient"
+  }
+]
+set @books_query_json_column_term = '{
+  "query": {
+    "term": {"(The title of book)": "Pattern Recognition and Machine Learning"}
+  },
+  "size": 4
+}';
+SELECT dbms_hybrid_search.get_sql('books-json-expression', @books_query_json_column_term);
+dbms_hybrid_search.get_sql('books-json-expression', @books_query_json_column_term)
+SELECT /*+ opt_param('hidden_column_visible', 'true') */`_id`, `document`, `embedding`, `metadata`, `(The title of book)`, (`(The title of book)` = _utf8mb4 X'5061747465726E205265636F676E6974696F6E20616E64204D616368696E65204C6561726E696E67') as `_score` FROM `test-db`.`books-json-expression` WHERE `(The title of book)` = _utf8mb4 X'5061747465726E205265636F676E6974696F6E20616E64204D616368696E65204C6561726E696E67' ORDER BY `_score` DESC, `__pk_increment` LIMIT 4
+SELECT dbms_hybrid_search.search('books-json-expression', @books_query_json_column_term);
+dbms_hybrid_search.search('books-json-expression', @books_query_json_column_term)
+[{"_id": 10, "_score": 1, "document": "Pattern Recognition and Machine Learning by Christopher M. Bishop. Bayesian perspective on machine learning.", "metadata": {"tags": ["pattern-recognition", "bayesian", "machine-learning"], "year": 2006, "pages": 738, "title": "Pattern Recognition and Machine Learning", "author": "Christopher M. Bishop", "rating": 4.7, "category": "data-science"}, "embedding": "[0.67,-0.45,0.12,0.89]", "(The title of book)": "Pattern Recognition and Machine Learning"}]
+SELECT json_pretty(dbms_hybrid_search.search('books-json-expression', @books_query_json_column_term));
+json_pretty(dbms_hybrid_search.search('books-json-expression', @books_query_json_column_term))
+[
+  {
+    "_id": 10,
+    "_score": 1,
+    "document": "Pattern Recognition and Machine Learning by Christopher M. Bishop. Bayesian perspective on machine learning.",
+    "metadata": {
+      "tags": [
+        "pattern-recognition",
+        "bayesian",
+        "machine-learning"
+      ],
+      "year": 2006,
+      "pages": 738,
+      "title": "Pattern Recognition and Machine Learning",
+      "author": "Christopher M. Bishop",
+      "rating": 4.7,
+      "category": "data-science"
+    },
+    "embedding": "[0.67,-0.45,0.12,0.89]",
+    "(The title of book)": "Pattern Recognition and Machine Learning"
+  }
+]
+use test;
+drop database `test-db`;
+drop table books;
+drop table products;
+drop table doc_table;
+alter system set vector_memory_limit = 0;
+alter system set _enable_index_merge=false;

@@ -1,0 +1,837 @@
+--disable_query_log
+let $ci_restore_ob_query_timeout = query_get_value(select @@session.ob_query_timeout as value, value, 1);
+let $ci_restore_ob_trx_timeout = query_get_value(select @@session.ob_trx_timeout as value, value, 1);
+--enable_query_log
+#owner: luohongdi.lhd
+#owner group: 多模
+#description: vector index
+#tags:vector index
+#author: wb-ljh01399065
+purge recyclebin;
+--disable_warnings
+drop database IF EXISTS obljh;
+--enable_warnings
+create database obljh ;
+use obljh;
+set timestamp = 1600000000;
+set ob_trx_timeout = 10000000000;
+set ob_query_timeout = 10000000000;
+
+
+##查询vid导致core
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 BOOL , c4 vector(3), primary key(c3), vector index idx1(c4) with (distance=l2, type=ivf_flat));
+insert into t1 values(1, 1, 1, '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, 2, '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, 3, '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, 127, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, -127, '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, -126, '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, -128, '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, 9, '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, 0, '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, -1, -1, null);
+insert into t1 values(11, null, 100, null);
+SELECT * FROM t1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+##explain SELECT * FROM t1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+##查询vid导致core  已修复
+##SELECT t1.__vid_1736218987878366 FROM t1;
+
+##union导致core
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 SERIAL , c2 BOOL, c3 TINYINT , c4 SMALLINT, c5 MEDIUMINT,c6 INT,c7 BIGINT,c8 vector(3), vector index idx1(c8) with (distance=l2, type=ivf_flat));
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(2, TRUE, 0, -32768, -8388608, -2147483648, -9223372036854775808,'[0.226980,0.579658,0.933939]');
+select a.* from t1 a join t1 b on a.c8=b.c8 union select a.* from t1 a join t1 b on a.c8=b.c8;
+select a.* from t1 a join t1 b on a.c1=b.c1 union select a.* from t1 a join t1 b on a.c1=b.c1;
+select a.* from t1 a join t1 b on a.c2=b.c2 union select a.* from t1 a join t1 b on a.c2=b.c2;
+select a.* from t1 a join t1 b on a.c3=b.c3 union select a.* from t1 a join t1 b on a.c3=b.c3;
+select a.* from t1 a join t1 b on a.c4=b.c4 union select a.* from t1 a join t1 b on a.c4=b.c4;
+select a.* from t1 a join t1 b on a.c5=b.c5 union select a.* from t1 a join t1 b on a.c5=b.c5;
+select a.* from t1 a join t1 b on a.c6=b.c6 union select a.* from t1 a join t1 b on a.c6=b.c6;
+select a.* from t1 a join t1 b on a.c7=b.c7 union select a.* from t1 a join t1 b on a.c7=b.c7;
+
+##开启PDML表join查询报错4016
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 SERIAL , c2 BOOL, c3 TINYINT , c4 SMALLINT, c5 MEDIUMINT,c6 INT,c7 BIGINT,c8 vector(3),primary key(c1), vector index idx1(c8) with (distance=l2, type=ivf_flat));
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(1, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(2, TRUE, 0, -32768, -8388608, -2147483648, -9223372036854775808,'[0.226980,0.579658,0.933939]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(3, FALSE, 127, 32767, 8388607, 2147483647, 9223372036854775807,'[0.181664,0.013905,0.628127]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(4, TRUE, -128, -32768, -8388608, -2147483648, -9223372036854775808,'[0.442633,0.637534,0.633993]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(5, 0, 0, 0, 0, 0, 0,'[0.190118,0.959676,0.796483]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(6, FALSE, -1, -1, -1, -1, -1,'[0.710370,0.007130,0.710913]');
+##--error 4016 已修复
+select /*+ ENABLE_PARALLEL_DML parallel(256) */* from t1 a,t1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 a,t1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 SERIAL , c2 BOOL, c3 TINYINT , c4 SMALLINT, c5 MEDIUMINT,c6 INT,c7 BIGINT,c8 vector(3),primary key(c1), vector index idx1(c8) with (distance=l2, type=hnsw_sq, lib=vsag));
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(1, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(2, TRUE, 0, -32768, -8388608, -2147483648, -9223372036854775808,'[0.226980,0.579658,0.933939]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(3, FALSE, 127, 32767, 8388607, 2147483647, 9223372036854775807,'[0.181664,0.013905,0.628127]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(4, TRUE, -128, -32768, -8388608, -2147483648, -9223372036854775808,'[0.442633,0.637534,0.633993]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(5, 0, 0, 0, 0, 0, 0,'[0.190118,0.959676,0.796483]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(6, FALSE, -1, -1, -1, -1, -1,'[0.710370,0.007130,0.710913]');
+select * from t1 a left join t1 b on a.c1 = b.c1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 a left join t1 b on a.c1 = b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 a inner join t1 b on a.c1 = b.c1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where l2_distance(c8,c8) =0  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3]) =0  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3]) > 1  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3]) > 1  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3]) < 1  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3]) < 1  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3]) <= 0  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3]) <= 0  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3]) >=1  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3]) >=1  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3]) <>1  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3])<>1  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3]) <>false  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3])<>false  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3]) <>true  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3]) <>true  order by l2_distance(c8, [1,2,3]) approximate limit 10;
+select * from t1 where l2_distance(c8,[1,2,3]) is true   order by l2_distance(c8, [1,2,3]) approximate limit 10;
+
+
+
+##数据类型
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 SERIAL , c2 BOOL, c3 TINYINT , c4 SMALLINT, c5 MEDIUMINT,c6 INT,c7 BIGINT,c8 vector(3),primary key(c1), vector index idx1(c8) with (distance=l2, type=ivf_flat));
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(1, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(2, TRUE, 0, -32768, -8388608, -2147483648, -9223372036854775808,'[0.226980,0.579658,0.933939]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(3, FALSE, 127, 32767, 8388607, 2147483647, 9223372036854775807,'[0.181664,0.013905,0.628127]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(4, TRUE, -128, -32768, -8388608, -2147483648, -9223372036854775808,'[0.442633,0.637534,0.633993]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(5, 0, 0, 0, 0, 0, 0,'[0.190118,0.959676,0.796483]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(6, FALSE, -1, -1, -1, -1, -1,'[0.710370,0.007130,0.710913]');
+drop table if exists tt1;
+create table tt1 like t1 ;
+replace /*+ ENABLE_PARALLEL_DML parallel(256) */ into tt1 select * from t1 where c1>1 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100;
+select /*+  parallel(4) NO_PRED_DEDUCE USE_MERGE (a, b) */* from t1 a,tt1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100;
+select /*+ ENABLE_PARALLEL_DML parallel(256) */* from t1 a,tt1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+##and ,or使用
+select  c1+c2 from t1  where c8=c8 or c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c8=c8 and c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+##比较运算符
+select  c1+c2 from t1  where c1>0 and c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c2>0 and c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c3>0 and c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c4>0 and c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c5>0 and c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c6>0 and c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c7>0 and c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c8=c8 and c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+select  c1+c2 from t1  where c1>0 or c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c2>0 or c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c3>0 or c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c4>0 or c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c5>0 or c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c6>0 or c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c7>0 or c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  c1+c2 from t1  where c8=c8 or c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  * from t1  where c1>0 or c2 >0 or c3 >0 and c4 >0 or c5 >0 or c6 >0 or c7 >0 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  * from t1  where c1>0 and c2 =0 and c3 <0 and c4 >=0 and c5 >=0 and c6 >0 and c7 >0 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select /*+ ENABLE_PARALLEL_DML parallel(256) */* from t1 where c1 > (select t1.c2 from t1 order by l2_distance(t1.c8, [0.712338,0.603321,0.133444])  limit 1) order by l2_distance(t1.c8, [0.712338,0.603321,0.133444])  limit 10;
+select /*+ ENABLE_PARALLEL_DML parallel(256) */* from t1 where c1 > (select t1.c2 from t1 order by l2_distance(t1.c8, [0.712338,0.603321,0.133444])  limit 1) order by l2_distance(t1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+##between and
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 SERIAL , c2 BOOL, c3 TINYINT , c4 SMALLINT, c5 MEDIUMINT,c6 INT,c7 BIGINT,c8 vector(3),primary key(c1), vector index idx1(c8) with (distance=l2, type=ivf_flat));
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(1, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(2, TRUE, 0, -32768, -8388608, -2147483648, -9223372036854775808,'[0.226980,0.579658,0.933939]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(3, FALSE, 127, 32767, 8388607, 2147483647, 9223372036854775807,'[0.181664,0.013905,0.628127]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(4, TRUE, -128, -32768, -8388608, -2147483648, -9223372036854775808,'[0.442633,0.637534,0.633993]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(5, 0, 0, 0, 0, 0, 0,'[0.190118,0.959676,0.796483]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(6, FALSE, -1, -1, -1, -1, -1,'[0.710370,0.007130,0.710913]');
+drop table if exists tt1;
+create table tt1 like t1 ;
+replace /*+ ENABLE_PARALLEL_DML parallel(256) */ into tt1 select * from t1 ;
+select /*+  parallel(4) NO_PRED_DEDUCE USE_MERGE (a, b) */* from t1 a,tt1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100;
+select /*+ ENABLE_PARALLEL_DML parallel(256) */* from t1 a,tt1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+--error 5083
+select  * from t1  where c8 between [0.226980,0.579658,0.933939] and [0.226980,0.579658,0.933939]  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  * from t1  where c1 between 1 and 5 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  * from t1  where c2 between -1 and 1 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  * from t1  where c3 between -128 and 0 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  * from t1  where c4 between -32768 and -32768 order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+select  * from t1  where c5 between -32768 and -32768 order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+select  * from t1  where c6 between -2147483648 and 0 order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+select  * from t1  where c7 between -2147483648 and -1 order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+
+##like /not like
+--error 5083
+select  * from t1  where c8 like '%[0.226980,0.579658,0.933939]%'  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  * from t1  where c1 like '%2%' order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  * from t1  where c2 like '%1%' order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  * from t1  where c3 like '%-%' order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  * from t1  where c4 like '%-%' order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+select  * from t1  where c5 like '%-%' order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+select  * from t1  where c6 like '%-%' order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+select  * from t1  where c7 like '%-%' order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+
+
+select  * from t1  where c1 not like '%2%' order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  * from t1  where c2 not like '%1%' order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  * from t1  where c3 not like '%-%' order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select  * from t1  where c4 not like '%-%' order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+select  * from t1  where c5 not like '%-%' order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+select  * from t1  where c6 not like '%-%' order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+select  * from t1  where c7 not like '%-%' order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+
+##exists,any,all,in
+SELECT * from t1 where  EXISTS (SELECT c8 FROM t1 order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10) order by c1 limit 10;
+SELECT * from t1 where  EXISTS (SELECT c1 FROM t1 order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10) order by c1 limit 10;
+SELECT * from t1 where  EXISTS (SELECT c8 FROM t1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c1 = any (SELECT c1 FROM t1 where c1 >1 order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c2 >= any (SELECT c2 FROM t1 where c1 >1 order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c3 <= any (SELECT c3 FROM t1 where c1 >1 order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c4 <> any (SELECT c4 FROM t1 where c1 >1 order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 101) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c5 != any (SELECT c5 FROM t1 where c1 >1 order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+SELECT l2_distance(c8, [1,2,3]) from t1 where c6 > any (SELECT c6 FROM t1 where c1 >1 order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c7 < any (SELECT c7 FROM t1 where c1 >1 order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+SELECT l2_distance(c8, [1,2,3]) from t1 where c7 > any (SELECT a.c7 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+
+
+--error 5083
+SELECT l2_distance(c8, [1,2,3]) from t1 where c8 = any (SELECT c8 FROM t1 where c1 >1 order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+
+
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c1 = all (SELECT a.c1 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c2 >= all (SELECT a.c2 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c3 <= all (SELECT a.c3 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+SELECT l2_distance(c8, [1,2,3]) from t1 where c4 <> all (SELECT a.c4 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+SELECT l2_distance(c8, [1,2,3]) from t1 where c5 != all (SELECT a.c5 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+SELECT l2_distance(c8, [1,2,3]) from t1 where c6 > all (SELECT a.c6 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+SELECT l2_distance(c8, [1,2,3]) from t1 where c7 < all (SELECT a.c7 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--error 5083
+SELECT l2_distance(c8, [1,2,3]) from t1 where c8 = all (SELECT a.c8 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+
+--replace_numeric_round 6
+SELECT /*+ ENABLE_PARALLEL_DML parallel(256) */l2_distance(c8, [1,2,3]) from t1 where c1 in (SELECT /*+ ENABLE_PARALLEL_DML parallel(256) */a.c1 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c2 in (SELECT a.c2 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c3 in (SELECT a.c3 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c4 in (SELECT a.c4 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c5 in (SELECT a.c5 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c6 in (SELECT a.c6 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c7 in (SELECT a.c7 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--error 5083
+SELECT l2_distance(c8, [1,2,3]) from t1 where c8 in (SELECT a.c8 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+
+--replace_numeric_round 6
+SELECT /*+ ENABLE_PARALLEL_DML parallel(256) */l2_distance(c8, [1,2,3]) from t1 where c1 not in (SELECT /*+ ENABLE_PARALLEL_DML parallel(256) */a.c1 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+SELECT l2_distance(c8, [1,2,3]) from t1 where c2 not in (SELECT a.c2 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c3 not in (SELECT a.c3 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+SELECT l2_distance(c8, [1,2,3]) from t1 where c4 not in (SELECT a.c4 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+SELECT l2_distance(c8, [1,2,3]) from t1 where c5 not in (SELECT a.c5 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+SELECT l2_distance(c8, [1,2,3]) from t1 where c6 not in (SELECT a.c6 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+SELECT l2_distance(c8, [1,2,3]) from t1 where c7 not in (SELECT a.c7 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--error 5083
+SELECT l2_distance(c8, [1,2,3]) from t1 where c8 not in (SELECT a.c8 FROM t1 a, t1 b where a.c1 >1 order by l2_distance(a.c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+
+##is / is not
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c1 is null or c2 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c2 is null or c3 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c3 is null or c4 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c4 is null or c5 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c5 is null or c6 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c6 is null or c7 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c7 is null or c8 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT l2_distance(c8, [1,2,3]) from t1 where c8 is null or c1 is not null order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+
+##过滤条件为表达式
+##数学函数
+--replace_numeric_round 6
+SELECT /*+ ENABLE_PARALLEL_DML parallel(256) */l2_distance(c8, [1,2,3]) from t1 where c1 > abs(0) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT /*+ ENABLE_PARALLEL_DML parallel(256) */l2_distance(c8, [1,2,3]) from t1 where c1 > TRUNCATE(1,0) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+--replace_numeric_round 6
+SELECT /*+ ENABLE_PARALLEL_DML parallel(256) */l2_distance(c8, [1,2,3]) from t1 where SQRT(C1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+
+SELECT /*+ ENABLE_PARALLEL_DML parallel(256) */ABS(C3) from t1 where c1 > abs(0) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+SELECT /*+ ENABLE_PARALLEL_DML parallel(256) */ABS(C4) from t1 where c1 > TRUNCATE(1,0) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+SELECT /*+ ENABLE_PARALLEL_DML parallel(256) */ABS(C5) from t1 where SQRT(C1) order by l2_distance(c8, [0.712338,0.603321,0.133444])  APPROXIMATE limit 10;
+
+##嵌套select
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 SERIAL , c2 BOOL, c3 TINYINT , c4 SMALLINT, c5 MEDIUMINT,c6 INT,c7 BIGINT,c8 vector(3),primary key(c1), vector index idx1(c8) with (distance=l2, type=ivf_flat));
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(1, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(2, TRUE, 0, -32768, -8388608, -2147483648, -9223372036854775808,'[0.226980,0.579658,0.933939]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(3, FALSE, 127, 32767, 8388607, 2147483647, 9223372036854775807,'[0.181664,0.013905,0.628127]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(4, TRUE, -128, -32768, -8388608, -2147483648, -9223372036854775808,'[0.442633,0.637534,0.633993]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(5, 0, 0, 0, 0, 0, 0,'[0.190118,0.959676,0.796483]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(6, FALSE, -1, -1, -1, -1, -1,'[0.710370,0.007130,0.710913]');
+drop table if exists tt1;
+create table tt1 like t1 ;
+replace /*+ ENABLE_PARALLEL_DML parallel(256) */ into tt1 select * from t1 ;
+select /*+  parallel(4) NO_PRED_DEDUCE USE_MERGE (a, b) */* from t1 a,tt1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100;
+select /*+ ENABLE_PARALLEL_DML parallel(256) */* from t1 a,tt1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+select * from t1 a,(select /*+ ENABLE_PARALLEL_DML parallel(256) */* from t1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10) b where a.c8=b.c8 order by l2_distance(a.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select /*+ ENABLE_PARALLEL_DML parallel(256) */* from t1 a,(select * from t1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10) b where a.c8=b.c8 order by l2_distance(a.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+select * from t1 c,(select a.* from t1 a,t1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10) a where c.c8=a.c8 order by l2_distance(c.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+select * from t1 c,(select a.* from t1 a,t1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10) a where c.c8<>a.c8 order by l2_distance(c.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+select * from t1 c,(select a.* from t1 a,t1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10) a where c.c8<>a.c8 order by l2_distance(a.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+select * from t1 where c8 = (select c8 from tt1 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1)order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c8 <> (select c8 from tt1 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1)order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+--error 5083
+select * from t1 where c8 > (select c8 from tt1 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1)order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+select * from t1 where c1 = (select c1 from tt1 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1)order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c2 <> (select c2 from tt1 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1)order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c3 > (select c3 from tt1 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1)order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c4 != (select c4 from tt1 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1)order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c5 <> (select c5 from tt1 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1)order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c6 > (select c6 from tt1 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1)order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c7 > (select c7 from tt1 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1)order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+
+##多表查询
+##join
+select * from t1,tt1 where t1.c1 = tt1.c1 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1,tt1 where t1.c2 = tt1.c2 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1,tt1 where t1.c3 = tt1.c3 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1,tt1 where t1.c4 = tt1.c4 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1,tt1 where t1.c5 = tt1.c5 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1,tt1 where t1.c6 = tt1.c6 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1,tt1 where t1.c7 = tt1.c7 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1,tt1 where t1.c8 = tt1.c8 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+
+select * from t1 left join tt1 on t1.c1 = tt1.c1 order by l2_distance(t1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 left join tt1 on t1.c2 = tt1.c2 order by l2_distance(t1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 left join tt1 on t1.c3 = tt1.c3 order by l2_distance(t1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 left join tt1 on t1.c4 = tt1.c4 order by l2_distance(t1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 left join tt1 on t1.c5 = tt1.c5 order by l2_distance(t1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 left join tt1 on t1.c6 = tt1.c6 order by l2_distance(t1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 left join tt1 on t1.c7 = tt1.c7 order by l2_distance(t1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 left join tt1 on t1.c8 = tt1.c8 order by l2_distance(t1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+select * from t1 right join tt1 on t1.c1 = tt1.c1 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 right join tt1 on t1.c2 = tt1.c2 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 right join tt1 on t1.c3 = tt1.c3 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 right join tt1 on t1.c4 = tt1.c4 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 right join tt1 on t1.c5 = tt1.c5 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 right join tt1 on t1.c6 = tt1.c6 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 right join tt1 on t1.c7 = tt1.c7 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 right join tt1 on t1.c8 = tt1.c8 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+select * from t1 full join tt1 on t1.c1 = tt1.c1 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 full join tt1 on t1.c2 = tt1.c2 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 full join tt1 on t1.c3 = tt1.c3 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 full join tt1 on t1.c4 = tt1.c4 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 full join tt1 on t1.c5 = tt1.c5 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 full join tt1 on t1.c6 = tt1.c6 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 full join tt1 on t1.c7 = tt1.c7 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 full join tt1 on t1.c8 = tt1.c8 order by l2_distance(tt1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+
+##union
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 SERIAL , c2 BOOL, c3 TINYINT , c4 SMALLINT, c5 MEDIUMINT,c6 INT,c7 BIGINT,c8 vector(3),primary key(c1), vector index idx1(c8) with (distance=l2, type=ivf_flat));
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(1, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(2, TRUE, 0, -32768, -8388608, -2147483648, -9223372036854775808,'[0.226980,0.579658,0.933939]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(3, FALSE, 127, 32767, 8388607, 2147483647, 9223372036854775807,'[0.181664,0.013905,0.628127]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(4, TRUE, -128, -32768, -8388608, -2147483648, -9223372036854775808,'[0.442633,0.637534,0.633993]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(5, 0, 0, 0, 0, 0, 0,'[0.190118,0.959676,0.796483]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(6, FALSE, -1, -1, -1, -1, -1,'[0.710370,0.007130,0.710913]');
+drop table if exists tt1;
+create table tt1 like t1 ;
+replace /*+ ENABLE_PARALLEL_DML parallel(256) */ into tt1 select * from t1 ;
+##导致core
+select a.* from t1 a join tt1 b on a.c1=b.c1 union select a.* from t1 a join tt1 b on  a.c1=b.c1;
+select * from t1 where c8 = (select t1.c8 from t1 union select t1.c8 from t1  limit 1,1) order by l2_distance(t1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+--error 5083
+select * from t1 where c8 = (select t1.c8 from t1 union select t1.c8 from t1  limit 1,1) order by l2_distance(t1.c8, [0.712338,0.603321,0.133444])  limit 10;
+--error 5083
+select t1.c8 from t1 union select t1.c8 from t1  limit 1,1;
+
+select * from t1 where c1 = (select t1.c1 from t1 union select t1.c1 from t1  limit 1,1) order by l2_distance(t1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c1 = (select t1.c2 from t1 union select t1.c3 from t1  limit 1,1) order by l2_distance(t1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+--error 1210
+select * from t1 where c8 = (select t1.c8 from t1 union select t1.c1 from t1  limit 1,1) order by l2_distance(t1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+select * from t1 where c1 > (select t1.c2 from t1 union select t1.c3 from t1  limit 1,1) order by l2_distance(t1.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+#结果不稳定
+##select /*+ ENABLE_PARALLEL_DML parallel(256) */* from t1 where c1 > (select t1.c2 from t1 union select t1.c3 from t1  limit 1,1) order by l2_distance(t1.c8, [0.712338,0.603321,0.133444])  limit 10;
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 SERIAL , c2 BOOL, c3 TINYINT , c4 SMALLINT, c5 MEDIUMINT,c6 INT,c7 BIGINT,c8 vector(3),primary key(c1), vector index idx1(c8) with (distance=l2, type=ivf_flat));
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(1, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(2, TRUE, 0, -32768, -8388608, -2147483648, -9223372036854775808,'[0.226980,0.579658,0.933939]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(3, FALSE, 127, 32767, 8388607, 2147483647, 9223372036854775807,'[0.181664,0.013905,0.628127]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(4, TRUE, -128, -32768, -8388608, -2147483648, -9223372036854775808,'[0.442633,0.637534,0.633993]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(5, 0, 0, 0, 0, 0, 0,'[0.190118,0.959676,0.796483]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(6, FALSE, -1, -1, -1, -1, -1,'[0.710370,0.007130,0.710913]');
+--disable_warnings
+drop table if exists tt1;
+--enable_warnings
+create table tt1 like t1 ;
+replace /*+ ENABLE_PARALLEL_DML parallel(256) */ into tt1 select * from t1 ;
+--error 5083
+select * from t1 where c8 = (select t1.c8 from t1 union select tt1.c8 from tt1  limit 1,1) order by l2_distance(t1.c8, [0.712338,0.603321,0.133444])  limit 10;
+
+
+##distinct使用
+select distinct a.c1 from t1 a,t1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select distinct a.c2 from t1 a,t1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select distinct a.c3 from t1 a,t1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select distinct a.c4 from t1 a,t1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select distinct a.c5 from t1 a,t1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select distinct a.c6 from t1 a,t1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select distinct a.c7 from t1 a,t1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+
+##普通导入
+--disable_warnings
+drop table if exists tt1;
+--enable_warnings
+create table tt1 like t1 ;
+insert /*+ enable_parallel_dml parallel(2) */ into tt1 select a.* from t1 a,t1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+replace /*+ enable_parallel_dml parallel(2) */ into tt1 select a.* from t1 a,t1 b where a.c1=b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+replace /*+ enable_parallel_dml parallel(2) */ into tt1 select a.* from t1 a,t1 b where a.c1>b.c1 order by l2_distance(b.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+--disable_warnings
+--enable_warnings
+##--error 4016  已修复
+
+
+select a.* from tt1 a join t1 b on a.c8=b.c8 order by l2_distance(a.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select a.* from tt1 a join t1 b on a.c8=b.c8 union select a.* from t1 a join tt1 b on a.c8=b.c8;
+select a.* from tt1 a join t1 b on a.c8=b.c8 union select a.* from t1 a join tt1 b on a.c8=b.c8;
+
+##WHERE子句(比较符)
+select * from t1 where c1 > 0 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c2 >= 0 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c3 = 0 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c4 < 0 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c5 <> 0 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c6 <= 0 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c7 =-1  GROUP BY c1 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c8 is null order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+--error 1210
+select * from t1 union select * from t1 where c2 >= 0 order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 union select * from t1 where c2 >= 0 order by l2_distance(c8, [0.712338,0.603321,0.133444])  limit 10;
+
+
+select * from t1 a FULL JOIN t1 b on a.c1=b.c1 where a.c2 >= 0 order by l2_distance(a.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 a left JOIN t1 b on a.c1=b.c1 where a.c2 >= 0 order by l2_distance(a.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 a right JOIN t1 b on a.c1=b.c1 where a.c2 >= 0 order by l2_distance(a.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+##少数据
+##select * from t1 a inner JOIN t1 b on a.c1=b.c1 where a.c2 >= 0 order by l2_distance(a.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 a FULL JOIN t1 b on a.c1<>b.c1 where a.c2 >= 0 order by l2_distance(a.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 a left JOIN t1 b on a.c1<>b.c1 where a.c2 >= 0 order by l2_distance(a.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 a right JOIN t1 b on a.c1<>b.c1 where a.c2 >= 0 order by l2_distance(a.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+##少数据
+###select * from t1 a inner JOIN t1 b on a.c1<>b.c1 where a.c2 >= 0 order by l2_distance(a.c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+##group by 
+select * from t1 where c1 is null  GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c2 >= 0 GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c3 = 0 GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c4 < 0 GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c5 <> 0 GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c6 <= 0 GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c7 =-1  GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+--error 5083
+select * from t1 where c8 > 0 GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+select * from t1 where c1 is true GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c1 is true GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c1 is true GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c1 is true GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c1 is true GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c1 is true GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c1 is true GROUP BY c1  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+
+
+# force
+select * from t1 FORCE INDEX (idx3) where c1 > 5   order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select * from t1 FORCE INDEX (idx3) where c2 > 5   order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select * from t1 FORCE INDEX (idx3) where c3 > 5   order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select * from t1 FORCE INDEX (idx3) where c4 > 5   order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select * from t1 FORCE INDEX (idx3) where c5 > 5   order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select * from t1 FORCE INDEX (idx3) where c6 > 5   order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select * from t1 FORCE INDEX (idx3) where c7 > 5   order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select * from t1 FORCE INDEX (idx3) where c8 is not null   order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+
+# read_consistency(weak)
+--error 0,1235
+select /*+read_consistency(weak) */ * from t1 where c1 > 5  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+
+# PDML
+select /*+ ENABLE_PARALLEL_DML parallel(256) */ * from t1 where c1 > 5  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select /*+ ENABLE_PARALLEL_DML parallel(256) */ * from t1 where c7 >= -9223372036854775808  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+# WITH
+WITH query_result AS ( select * from t1 where c1 > 5  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5)SELECT c1 FROM query_result;
+WITH query_result AS ( select * from t1 where c2 > 5  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5)SELECT c1 FROM query_result;
+WITH query_result AS ( select * from t1 where c3 > 5  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5)SELECT c1 FROM query_result;
+WITH query_result AS ( select * from t1 where c4 > 5  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5)SELECT c1 FROM query_result;
+WITH query_result AS ( select * from t1 where c5 > 5  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5)SELECT c1 FROM query_result;
+
+
+
+##for update
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 SERIAL , c2 BOOL, c3 TINYINT , c4 SMALLINT, c5 MEDIUMINT,c6 INT,c7 BIGINT,c8 vector(3),primary key(c1), vector index idx1(c8) with (distance=l2, type=ivf_flat));
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(1, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(2, TRUE, 0, -32768, -8388608, -2147483648, -9223372036854775808,'[0.226980,0.579658,0.933939]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(3, FALSE, 127, 32767, 8388607, 2147483647, 9223372036854775807,'[0.181664,0.013905,0.628127]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(4, TRUE, -128, -32768, -8388608, -2147483648, -9223372036854775808,'[0.442633,0.637534,0.633993]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(5, 0, 0, 0, 0, 0, 0,'[0.190118,0.959676,0.796483]');
+insert into t1(c1,c2,c3,c4,c5,c6,c7,c8) values(6, FALSE, -1, -1, -1, -1, -1,'[0.710370,0.007130,0.710913]');
+
+--error 1235
+select * from t1 where c1 > 0  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 2 for update;
+
+--error 1235
+select * from t1 where c2 > 0  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 2 for update;
+
+--error 1235
+select * from t1 where c3 > 0  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 2 for update;
+
+--error 1235
+select * from t1 where c4 > 0  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 2 for update;
+
+--error 1235
+select * from t1 where c5 > 0  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 2 for update;
+
+--error 1235
+select * from t1 where c6 > 0  order by l2_distance(c8, [0.712338,0.603321,0.133444]) APPROXIMATE limit 2 for update;
+
+##bool
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 BOOL , c4 vector(3),primary key(c3), vector index idx1(c4) with (distance=l2, type=ivf_flat)) partition by hash(c3) partitions 4;
+insert into t1(c1,c2,c3,c4) values(1, 1, 1, '[0.203846,0.205289,0.880265]');
+insert into t1(c1,c2,c3,c4) values(2, 2, 2, '[0.226980,0.579658,0.933939]');
+insert into t1(c1,c2,c3,c4) values(3, 3, 3, '[0.18164,0.013905,0.628127]');
+insert into t1(c1,c2,c3,c4) values(9, 9, 0, '[0.90419,0.66738,0.22339]');
+insert into t1(c1,c2,c3,c4) values(10, -1, -1, null);	
+insert into t1(c1,c2,c3,c4) values(11, null, 10, '[0.90149,0.67638,0.12339
+]');
+select /*+index(t1 idx1)*/* from t1 where c3 is true  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 is false  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 is true or c4 is not null  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 is false and c4 ='[0.901419,0.676738,0.122339]'  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 =c2  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 < c1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 > 0 and c1 <10 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+
+
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 is true  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 is false  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 is true or c4 is not null  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 is false and c4 ='[0.901419,0.676738,0.122339]'  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 =c2  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 < c1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 > 0 and c1 <10 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+
+##BOOLEAN
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 BOOLEAN , c4 vector(3),primary key(c3), vector index idx1(c4) with (distance=l2, type=ivf_flat)) partition by hash(c3) partitions 4;
+insert into t1(c1,c2,c3,c4) values(1, 1, 1, '[0.203846,0.205289,0.880265]');
+insert into t1(c1,c2,c3,c4) values(2, 2, 2, '[0.226980,0.579658,0.933939]');
+insert into t1(c1,c2,c3,c4) values(3, 3, 3, '[0.181664,0.013905,0.628127]');
+insert into t1(c1,c2,c3,c4) values(9, 9, 0, '[0.901419,0.676738,0.122339]');
+insert into t1(c1,c2,c3,c4) values(10, -1, -1, null);
+insert into t1(c1,c2,c3,c4) values(11, null, 10, '[0.901429,0.676738,0.122339]');
+
+select /*+index(t1 idx1)*/* from t1 where c3 is true  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 is false  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 is true or c4 is not null  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 is false and c4 ='[0.901419,0.676738,0.122339]'  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 =c2  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 < c1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 > 0 and c1 <10 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+
+
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 is true  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 is false  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 is true or c4 is not null  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 is false and c4 ='[0.901419,0.676738,0.122339]'  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 =c2  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 < c1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 > 0 and c1 <10 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+
+
+##TINYINT
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 TINYINT , c4 vector(3),primary key(c3), vector index idx1(c4) with (distance=l2, type=ivf_flat)) partition by hash(c3) partitions 4;
+insert into t1(c1,c2,c3,c4) values(1, 1, 1, '[0.203846,0.205289,0.880265]');
+insert into t1(c1,c2,c3,c4) values(2, 2, 2, '[0.226980,0.579658,0.933939]');
+insert into t1(c1,c2,c3,c4) values(3, 3, 3, '[0.181664,0.013905,0.628127]');
+insert into t1(c1,c2,c3,c4) values(9, 9, 0, '[0.901419,0.676738,0.122339]');
+insert into t1(c1,c2,c3,c4) values(10, -1, -1, null);
+insert into t1(c1,c2,c3,c4) values(11, null, 10, '[0.901429,0.676738,0.122339]');
+
+select /*+index(t1 idx1)*/* from t1 where c3 is true  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 is false  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 is true or c4 is not null  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 is false and c4 ='[0.901419,0.676738,0.122339]'  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 =c2  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 < c1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+index(t1 idx1)*/* from t1 where c3 > 0 and c1 <10 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+
+
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 is true  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 is false  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 is true or c4 is not null  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 is false and c4 ='[0.901419,0.676738,0.122339]'  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 =c2  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 < c1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 > 0 and c1 <10 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select /*+ENABLE_PARALLEL_DML parallel(256)*/* from t1 where c3 in (false,null,1,0,c1,-1,-2) and c1 <10 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+
+
+
+##DATETIME
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 DATETIME , c4 vector(3),primary key(c1), vector index idx1(c4) with (distance=l2, type=ivf_flat)) ;
+insert into t1(c1,c2,c3,c4) values(1, 1, '2023-12-24 10:00:00', '[0.203846,0.205289,0.880265]');
+insert into t1(c1,c2,c3,c4) values(2, 2, '9999-12-31 23:59:59', null);
+insert into t1(c1,c2,c3,c4) values(3, 3, '2024-12-25 10:00:00', '[0.181664,0.013905,0.628127]');
+insert into t1(c1,c2,c3,c4) values(9, 9, '2024-12-24 10:00:00', '[0.901419,0.676738,0.122339]');
+insert into t1(c1,c2,c3,c4) values(10, -1, '00-00-00 00:00:00', array(1,2,3));
+insert into t1(c1,c2,c3,c4) values(11, null, null, '[0.901429,0.676738,0.122339]');
+
+select * from t1 a,t1 b where a.c3>b.c3 order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+--error 3141
+select * from t1 where c3 = cast('{0}' as json) order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10;
+select * from t1 where c3 = '9999-12-31 23:59:59' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select * from t1 where c3 = '9999-12-31 23:59:59' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select * from t1 where c3 is false order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+select max(c3) from t1 where c3 is true order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 10 ;
+
+--disable_warnings
+drop view if exists v1;
+--enable_warnings
+create view v1 as select * from t1 where c3 > 0 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1 ;
+replace into t1(c1,c2,c3,c4)  select c1,c2,c3,c4 from v1 where c3 > 0 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1 ;
+
+select * from t1,v1 order by l2_distance(v1.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1 ;
+select * from t1 where c3 >0 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1 ;
+select /*+index(t1 primary)*/* from t1 where c3 >0 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1 ;
+select /*+index(t1 idx1)*/* from t1 where c3 >0 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1 ;
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 varchar(256)[], c3 int[][] , c4 vector(3), c5 int[][] as (c3),primary key(c1), vector index idx1(c4) with (distance=l2, type=ivf_flat)) partition by hash(c1) partitions 4;
+insert into t1(c1,c2,c3,c4) values(1, [1,-1,2], [[1]], '[0.203846,0.205289,0.880265]');
+insert into t1(c1,c2,c3,c4) values(2, [2,0,0], [[2]], '[0.226980,0.579658,0.933939]');
+insert into t1(c1,c2,c3,c4) values(3, [3,1,2], [[3]], '[0.181664,0.013905,0.628127]');
+insert into t1(c1,c2,c3,c4) values(9, [9,1,3], [[0]], '[0.901419,0.676738,0.122339]');
+insert into t1(c1,c2,c3,c4) values(10, [-1,0,9], [[-1]], null);
+insert into t1(c1,c2,c3,c4) values(11, null, null, '[0.901419,0.676738,0.122339]');
+SELECT * FROM t1 a,t1 b where a.c5 <>b.c3  order by l2_distance(b.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 16384 ;
+
+
+##float unsigned
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 float unsigned, c4 vector(3),primary key(c1), vector index idx1(c4) with (distance=l2, type=ivf_flat));
+insert into t1(c1,c2,c3,c4) values(1, 1, 1.123, '[0.203846,0.205289,0.880265]');
+insert into t1(c1,c2,c3,c4) values(2, 2, 2.123, '[0.226980,0.579658,0.933939]');
+insert into t1(c1,c2,c3,c4) values(3, 3, 3.123, '[0.181664,0.013905,0.628127]');
+insert into t1(c1,c2,c3,c4) values(4, 4, 127, '[0.442633,0.637534,0.633993]');
+insert into t1(c1,c2,c3,c4) values(8, 8, 9, '[0.168794,0.567442,0.062338]');
+insert into t1(c1,c2,c3,c4) values(9, 9, null, '[0.901419,0.676738,0.122339]');
+insert into t1(c1,c2,c3,c4) values(11, null, null, null);
+select * from t1  order by l2_distance(c4, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+select * from t1 where c1 < 10  and c2 > 5 order by l2_distance(c4, [0.428146,0.408760,0.765300])  limit 10;
+select * from t1 where c1 < 10  and c2 > 5 order by l2_distance(c4, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+select * from t1  order by l2_distance(c4, [0.428146,0.408760,0.765300]) APPROXIMATE limit 10;
+
+--disable_warnings
+--enable_warnings
+
+create index idx2 on t1(c2);
+create index idx3 on t1(c3);
+select * from t1 where c2 > 5 and c3 < 6 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select /*+index(t1 idx1) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select /*+index(t1 idx2) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select /*+index(t1 idx3) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select /*+index(t1 idx1) */ * from t1 where c4 is null order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select /*+index(t1 idx2) */ * from t1 where c3 is null  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select /*+index(t1 idx3) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+
+##重建索引使用普通索引名
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 vector(3), primary key(c1), vector index idxv(c3) with (distance=l2, type=ivf_flat));
+create index idx1 on t1(c2);
+--error 1235
+call dbms_vector.rebuild_index('idx1','t1','c3');
+
+
+
+##多个索引
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+##create table t1(c1 int, c2 int, c3 int, v vector(3), primary key(c1), vector index idx3(v) with (distance=l2, type=ivf_flat));
+##insert into t1 values(1, 1, 10, '[0.203846,0.205289,0.880265]');
+##insert into t1 values(2, 2, 9, '[0.226980,0.579658,0.933939]');
+##insert into t1 values(3, 3, 8, '[0.181664,0.013905,0.628127]');
+##insert into t1 values(4, 4, 7, '[0.442633,0.637534,0.633993]');
+##insert into t1 values(5, 5, 6, '[0.190118,0.959676,0.796483]');
+##insert into t1 values(6, 6, 5, '[0.710370,0.007130,0.710913]');
+##insert into t1 values(7, 7, 4, '[0.238120,0.289662,0.970101]');
+##insert into t1 values(8, 8, 3, '[0.168794,0.567442,0.062338]');
+##insert into t1 values(9, 9, 2, '[0.901419,0.676738,0.122339]');
+##insert into t1 values(10, 10, 1, '[0.563644,0.811224,0.175574]');
+##create index idx1 on t1(c2);
+##create index idx2 on t1(c3);
+##select * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+##select /*+index(t1 idx1) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+##select /*+index(t1 idx2) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+##select /*+index(t1 idx3) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+##select * from t1 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+## varchar 类型 +update
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 varchar(20), v vector(3), primary key(c1), vector index idx3(v) with (distance=l2, type=ivf_flat));
+insert into t1 values(1, 1, 'GfHnmWjRxTaIErsZ', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, 'LKmNtrEbUvQPJZXODyF', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, 'aFGhzNVwKtUCXsJoRp', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, 'lzEjkIrFbHNGpVuoXwQA', '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'yMBsQOVnfiGeRHYDpTk', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, 'qXCvnWjDLYtgsuPfA', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, 'PRhFJtnaeXkvcQLWM', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, 'GxoFSdZLNrMpWyQlT', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, 'vTzmaHiBKwLCXOjqsY', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, 10, 'NLcYpTsirQZkWgJOUx', '[0.563644,0.811224,0.175574]');
+insert into t1 values(100, 100, null,'[0.563644,0.811224,0.175574]');
+
+update /*+enable_parallel_dml parallel(2)*/t1 set c3=(select c1 from t1  limit 1) where c3 is null;
+update t1 set c3=(select /*+enable_parallel_dml parallel(2)*/c1 from t1  limit 1) where c3 is null;
+update t1 set c3=(select sum(c1) from t1 where c3 is null order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 1) where c3 is null;
+select * from t1 where c3 < 'ob' order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select * from t1 where c3 < 'ob' order by l2_distance(v, [0.712338,0.603321,0.133444]) limit 5;
+select * from t1 where c3 < 'ob' and c2 > 3 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select * from t1 where c3 < 'ob' or c2 > 3 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 int, v vector(3), primary key(c1), vector index idx3(v) with (distance=l2, type=ivf_flat));
+insert into t1 values(1, 1, 8, '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, 9, '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, 8, '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, 9, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 6, '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, 5, '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, 6, '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, 5, '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, 7, '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, 10, 1, null);
+##create index idx1 on t1(c2) global;
+
+
+--error 1235
+select * from t1 where c1 > 5 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 2 for update;
+
+--error 1235
+select * from t1 where c2 > 5 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 2 for update;
+
+--error 1235
+select * from t1 where c3 > 5 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 2 for update;
+--error 1235
+select * from t1 where v is not null order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 2 for update;
+
+--error 1235
+select * from t1 where v is not null and c1>1 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 2 for update;
+--error 1235
+select * from t1 where v is not null or c1>1 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 2 for update;
+
+
+--echo  ########清空回收站，删除测试数据库，表等 ##########
+--disable_warnings
+drop database  IF EXISTS  obljh;
+--enable_warnings
+purge recyclebin;
+
+
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+--enable_query_log
+
+--delimiter ;
+--disable_query_log
+connection default;
+eval set session ob_query_timeout=$ci_restore_ob_query_timeout;
+eval set session ob_trx_timeout=$ci_restore_ob_trx_timeout;
+--enable_query_log

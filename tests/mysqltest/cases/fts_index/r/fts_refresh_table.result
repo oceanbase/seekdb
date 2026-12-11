@@ -1,0 +1,50 @@
+drop database if exists fts;
+create database fts;
+use fts;
+drop table if exists t1;
+create table t1(
+id int,
+title varchar(512),
+content varchar(4096),
+category varchar(100),
+fulltext index i1(content) block_size = 1024
+) COMPRESSION = 'none';
+alter system minor freeze;
+alter system minor freeze;
+use fts;
+select id, title, match(content) against('database system') as relevance from t1 where match(content) against('database system') limit 1;
+id	title	relevance
+401	Inserted Title 401	0.5699481865284975
+select id, title, match(content) against('database system') as relevance from t1 where match(content) against('database system') limit 2;
+id	title	relevance
+401	Inserted Title 401	0.5699481865284975
+403	Inserted Title 403	0.5699481865284975
+select id, title, match(content) against('database system') as relevance from t1 where match(content) against('database system') limit 3;
+id	title	relevance
+403	Inserted Title 403	0.5699481865284975
+405	Inserted Title 405	0.5699481865284975
+401	Inserted Title 401	0.5699481865284975
+select id, title, match(content) against('distributed database management system') as relevance from t1 where match(content) against('distributed database management system') limit 1;
+id	title	relevance
+1	Title 1	2.80649957736167
+select id, title, match(content) against('distributed database management system') as relevance from t1 where match(content) against('distributed database management system') limit 5;
+id	title	relevance
+16	Title 16	2.80649957736167
+21	Title 21	2.80649957736167
+1	Title 1	2.80649957736167
+11	Title 11	2.80649957736167
+6	Title 6	2.80649957736167
+select id, title, match(content) against('distributed database management system') as relevance from t1 where match(content) against('distributed database management system') limit 10;
+id	title	relevance
+41	Title 41	2.80649957736167
+46	Title 46	2.80649957736167
+11	Title 11	2.80649957736167
+1	Title 1	2.80649957736167
+31	Title 31	2.80649957736167
+6	Title 6	2.80649957736167
+21	Title 21	2.80649957736167
+16	Title 16	2.80649957736167
+36	Title 36	2.80649957736167
+26	Title 26	2.80649957736167
+alter system set_tp tp_name = "EN_FORCE_REFRESH_TABLE", error_code = 4016, frequency = 0;
+drop database fts;

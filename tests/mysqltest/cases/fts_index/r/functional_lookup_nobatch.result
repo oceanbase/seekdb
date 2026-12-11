@@ -1,0 +1,1453 @@
+drop database if exists fts;
+create database fts;
+use fts;
+create table t_ir_single_column(
+digest varchar(512),
+detail varchar(4096),
+seq int,
+fulltext index i1(detail),
+fulltext index i2(digest, detail),
+index i3(seq));
+create table t_dim(
+seq int,
+dim_info varchar(512),
+index i1(seq));
+result_format: 4
+insert into t_ir_single_column (digest, detail, seq) values
+    ("Gerard Salton", "Gerard A. Gerry Salton (8 March 1927 – 28 August 1995) was a professor of Computer Science at Cornell University. Salton was perhaps the leading computer scientist working in the field of information retrieval during his time, and the father of Information Retrieval", 0),
+    ("Edgar F. Codd", "Edgar Frank Ted Codd (19 August 1923 – 18 April 2003) was an English computer scientist who, while working for IBM, invented the relational model for database management, the theoretical basis for relational databases and relational database management systems. ", 1),
+    ("Michael Stonebraker", "Michael Ralph Stonebraker (born October 11, 1943[6]) is a computer scientist specializing in database systems. Through a series of academic prototypes and commercial startups, Stonebraker's research and products are central to many relational databases. ", 2),
+    ("Geoffrey Hinton", "Geoffrey Everest Hinton CC FRS FRSC (born 6 December 1947) is a British-Canadian computer scientist and cognitive psychologist, most noted for his work on artificial neural networks.", 3),
+    ("Yann LeCun", "Yann André LeCun[1] (born 8 July 1960) is a Turing Award winning French computer scientist working primarily in the fields of machine learning, computer vision, mobile robotics and computational neuroscience.", 4),
+    ("Ken Thompson", "Kenneth Lane Thompson (born February 4, 1943) is an American pioneer of computer science. Thompson worked at Bell Labs for most of his career where he designed and implemented the original Unix operating system. ", 5),
+    ("Gordon Plotkin", "Gordon David Plotkin, FRS FRSE MAE (born 9 September 1946) is a theoretical computer scientist in the School of Informatics at the University of Edinburgh. Plotkin is probably best known for his introduction of structural operational semantics (SOS) and his work on denotational semantics.", 6),
+    ("Leslie Lamport", "Leslie B. Lamport (born February 7, 1941) is an American computer scientist and mathematician. Lamport is best known for his seminal work in distributed systems, and as the initial developer of the document preparation system LaTeX", 7);
+
+insert into t_dim (seq, dim_info) values
+    (1, "dim imfo 1"),
+    (3, "dim imfo 3"),
+    (4, "dim imfo 4"),
+    (7, "dim imfo 7");
+
+alter system flush plan cache;
+alter system set _enable_index_merge=false;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("computer");
+Query Plan
+=======================================================================
+|ID|OPERATOR             |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------------
+|0 |SORT                 |                      |8       |53          |
+|1 |└─TEXT RETRIEVAL SCAN|t_ir_single_column(i1)|8       |51          |
+=======================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest]), filter(nil)
+      sort_keys([MATCH(t_ir_single_column.detail) AGAINST('computer'), DESC])
+  1 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=true, is_global_index=false,
+      calc_relevance=true, match_expr(MATCH(t_ir_single_column.detail) AGAINST('computer')),
+      pushdown_match_filter(MATCH(t_ir_single_column.detail) AGAINST('computer'))
+select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("computer");
++---------------------+
+| digest              |
++---------------------+
+| Yann LeCun          |
+| Gerard Salton       |
+| Geoffrey Hinton     |
+| Ken Thompson        |
+| Leslie Lamport      |
+| Michael Stonebraker |
+| Edgar F. Codd       |
+| Gordon Plotkin      |
++---------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where match (detail) against ("computer");
+Query Plan
+=======================================================================
+|ID|OPERATOR             |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------------
+|0 |SORT                 |                      |8       |53          |
+|1 |└─TEXT RETRIEVAL SCAN|t_ir_single_column(i1)|8       |51          |
+=======================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      sort_keys([MATCH(t_ir_single_column.detail) AGAINST('computer'), DESC])
+  1 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=true, is_global_index=false,
+      calc_relevance=true, match_expr(MATCH(t_ir_single_column.detail) AGAINST('computer')),
+      pushdown_match_filter(MATCH(t_ir_single_column.detail) AGAINST('computer'))
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where match (detail) against ("computer");
+digest	match (detail) against ("computer")
+Yann LeCun	0.24663677130045
+Gerard Salton	0.22821576763485
+Geoffrey Hinton	0.16768292682927
+Ken Thompson	0.15895953757225
+Leslie Lamport	0.15492957746479
+Michael Stonebraker	0.1510989010989
+Edgar F. Codd	0.14397905759162
+Gordon Plotkin	0.13447432762836
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, digest, match (detail) against ("") from t_ir_single_column;
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|8       |3           |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq], [t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, digest, match (detail) against ("") from t_ir_single_column;
++------+---------------------+-----------------------------+
+| seq  | digest              | match (detail) against ("") |
++------+---------------------+-----------------------------+
+|    0 | Gerard Salton       |                           0 |
+|    1 | Edgar F. Codd       |                           0 |
+|    2 | Michael Stonebraker |                           0 |
+|    3 | Geoffrey Hinton     |                           0 |
+|    4 | Yann LeCun          |                           0 |
+|    5 | Ken Thompson        |                           0 |
+|    6 | Gordon Plotkin      |                           0 |
+|    7 | Leslie Lamport      |                           0 |
++------+---------------------+-----------------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq,digest, match (detail) against ("test") from t_ir_single_column;
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|8       |3           |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq], [t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('test')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, digest, match (detail) against ("test") from t_ir_single_column;
++------+---------------------+---------------------------------+
+| seq  | digest              | match (detail) against ("test") |
++------+---------------------+---------------------------------+
+|    0 | Gerard Salton       |                               0 |
+|    1 | Edgar F. Codd       |                               0 |
+|    2 | Michael Stonebraker |                               0 |
+|    3 | Geoffrey Hinton     |                               0 |
+|    4 | Yann LeCun          |                               0 |
+|    5 | Ken Thompson        |                               0 |
+|    6 | Gordon Plotkin      |                               0 |
+|    7 | Leslie Lamport      |                               0 |
++------+---------------------+---------------------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer");
+Query Plan
+=======================================================================
+|ID|OPERATOR             |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------------
+|0 |SORT                 |                      |8       |53          |
+|1 |└─TEXT RETRIEVAL SCAN|t_ir_single_column(i1)|8       |51          |
+=======================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('system')]), filter(nil)
+      sort_keys([MATCH(t_ir_single_column.detail) AGAINST('computer'), DESC])
+  1 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('computer')], [MATCH(t_ir_single_column.detail) AGAINST('system')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=true, is_global_index=false,
+      calc_relevance=true, match_expr(MATCH(t_ir_single_column.detail) AGAINST('computer')),
+      pushdown_match_filter(MATCH(t_ir_single_column.detail) AGAINST('computer')), has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer");
++---------------------+-----------------------------------+
+| digest              | match (detail) against ("system") |
++---------------------+-----------------------------------+
+| Yann LeCun          |                                 0 |
+| Gerard Salton       |                                 0 |
+| Geoffrey Hinton     |                                 0 |
+| Ken Thompson        |                0.6075506297862313 |
+| Leslie Lamport      |                0.5921479377634818 |
+| Michael Stonebraker |                                 0 |
+| Edgar F. Codd       |                                 0 |
+| Gordon Plotkin      |                                 0 |
++---------------------+-----------------------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system computer") as alias1, match (detail) against ("computer") as alias2 from t_ir_single_column where match (detail) against ("computer");
+Query Plan
+=======================================================================
+|ID|OPERATOR             |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------------
+|0 |SORT                 |                      |8       |53          |
+|1 |└─TEXT RETRIEVAL SCAN|t_ir_single_column(i1)|8       |51          |
+=======================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('system computer')], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      sort_keys([MATCH(t_ir_single_column.detail) AGAINST('computer'), DESC])
+  1 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('computer')], [MATCH(t_ir_single_column.detail) AGAINST('system computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=true, is_global_index=false,
+      calc_relevance=true, match_expr(MATCH(t_ir_single_column.detail) AGAINST('computer')),
+      pushdown_match_filter(MATCH(t_ir_single_column.detail) AGAINST('computer')), has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system computer") as alias1, match (detail) against ("computer") as alias2 from t_ir_single_column where match (detail) against ("computer");
+digest	alias1	alias2
+Yann LeCun	0.24663677130045	0.24663677130045
+Gerard Salton	0.22821576763485	0.22821576763485
+Geoffrey Hinton	0.16768292682927	0.16768292682927
+Ken Thompson	0.76651016735849	0.15895953757225
+Leslie Lamport	0.74707751522827	0.15492957746479
+Michael Stonebraker	0.1510989010989	0.1510989010989
+Edgar F. Codd	0.14397905759162	0.14397905759162
+Gordon Plotkin	0.13447432762836	0.13447432762836
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer") from t_ir_single_column;
+Query Plan
+=================================================================
+|ID|OPERATOR       |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column(i3)|8       |3           |
+=================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer") from t_ir_single_column;
+match (detail) against ("computer")
+0.22821576763485
+0.14397905759162
+0.1510989010989
+0.16768292682927
+0.24663677130045
+0.15895953757225
+0.13447432762836
+0.15492957746479
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("computer system") from t_ir_single_column;
+Query Plan
+=================================================================
+|ID|OPERATOR       |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column(i3)|8       |3           |
+=================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([MATCH(t_ir_single_column.detail) AGAINST('computer')], [MATCH(t_ir_single_column.detail) AGAINST('computer system')]), filter(nil)
+      access([t_ir_single_column.__pk_increment]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("computer system") from t_ir_single_column;
+match (detail) against ("computer")	match (detail) against ("computer system")
+0.22821576763485	0.22821576763485
+0.14397905759162	0.14397905759162
+0.1510989010989	0.1510989010989
+0.16768292682927	0.16768292682927
+0.24663677130045	0.24663677130045
+0.15895953757225	0.76651016735849
+0.13447432762836	0.13447432762836
+0.15492957746479	0.74707751522827
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("computer") from t_ir_single_column;
+Query Plan
+=================================================================
+|ID|OPERATOR       |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column(i3)|8       |3           |
+=================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("computer") from t_ir_single_column;
+seq	match (detail) against ("computer")
+0	0.22821576763485
+1	0.14397905759162
+2	0.1510989010989
+3	0.16768292682927
+4	0.24663677130045
+5	0.15895953757225
+6	0.13447432762836
+7	0.15492957746479
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column;
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|8       |3           |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column;
+digest	match (detail) against ("computer")
+Gerard Salton	0.22821576763485
+Edgar F. Codd	0.14397905759162
+Michael Stonebraker	0.1510989010989
+Geoffrey Hinton	0.16768292682927
+Yann LeCun	0.24663677130045
+Ken Thompson	0.15895953757225
+Gordon Plotkin	0.13447432762836
+Leslie Lamport	0.15492957746479
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("system computer") as r2 from t_ir_single_column;
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|8       |3           |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('system')], [MATCH(t_ir_single_column.detail) AGAINST('system computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("system computer") as r2 from t_ir_single_column;
+digest	r1	r2
+Gerard Salton	0	0.22821576763485
+Edgar F. Codd	0	0.14397905759162
+Michael Stonebraker	0	0.1510989010989
+Geoffrey Hinton	0	0.16768292682927
+Yann LeCun	0	0.24663677130045
+Ken Thompson	0.60755062978623	0.76651016735849
+Gordon Plotkin	0	0.13447432762836
+Leslie Lamport	0.59214793776348	0.74707751522827
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("computer") from t_ir_single_column where seq > 0;
+Query Plan
+==================================================================
+|ID|OPERATOR        |NAME                  |EST.ROWS|EST.TIME(us)|
+------------------------------------------------------------------
+|0 |TABLE RANGE SCAN|t_ir_single_column(i3)|7       |3           |
+==================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(0,MAX ; MAX,MAX),
+      range_cond([t_ir_single_column.seq > 0]), has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("computer") from t_ir_single_column where seq > 0;
+seq	match (detail) against ("computer")
+1	0.14397905759162
+2	0.1510989010989
+3	0.16768292682927
+4	0.24663677130045
+5	0.15895953757225
+6	0.13447432762836
+7	0.15492957746479
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("system"), match (detail) against ("computer system") from t_ir_single_column where seq > 0;
+Query Plan
+==================================================================
+|ID|OPERATOR        |NAME                  |EST.ROWS|EST.TIME(us)|
+------------------------------------------------------------------
+|0 |TABLE RANGE SCAN|t_ir_single_column(i3)|7       |3           |
+==================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq], [MATCH(t_ir_single_column.detail) AGAINST('system')], [MATCH(t_ir_single_column.detail) AGAINST('computer system')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(0,MAX ; MAX,MAX),
+      range_cond([t_ir_single_column.seq > 0]), has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("system"), match (detail) against ("computer system") from t_ir_single_column where seq > 0;
+seq	match (detail) against ("system")	match (detail) against ("computer system")
+1	0	0.14397905759162
+2	0	0.1510989010989
+3	0	0.16768292682927
+4	0	0.24663677130045
+5	0.60755062978623	0.76651016735849
+6	0	0.13447432762836
+7	0.59214793776348	0.74707751522827
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0;
+Query Plan
+==================================================================
+|ID|OPERATOR        |NAME                  |EST.ROWS|EST.TIME(us)|
+------------------------------------------------------------------
+|0 |TABLE RANGE SCAN|t_ir_single_column(i3)|7       |24          |
+==================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=true, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(0,MAX ; MAX,MAX),
+      range_cond([t_ir_single_column.seq > 0]), has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0;
+digest	match (detail) against ("computer")
+Edgar F. Codd	0.14397905759162
+Michael Stonebraker	0.1510989010989
+Geoffrey Hinton	0.16768292682927
+Yann LeCun	0.24663677130045
+Ken Thompson	0.15895953757225
+Gordon Plotkin	0.13447432762836
+Leslie Lamport	0.15492957746479
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system"), match (detail) against ("computer system") from t_ir_single_column where seq > 0;
+Query Plan
+==================================================================
+|ID|OPERATOR        |NAME                  |EST.ROWS|EST.TIME(us)|
+------------------------------------------------------------------
+|0 |TABLE RANGE SCAN|t_ir_single_column(i3)|7       |24          |
+==================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('system')], [MATCH(t_ir_single_column.detail) AGAINST('computer system')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=true, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(0,MAX ; MAX,MAX),
+      range_cond([t_ir_single_column.seq > 0]), has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system"), match (detail) against ("computer system") from t_ir_single_column where seq > 0;
+digest	match (detail) against ("system")	match (detail) against ("computer system")
+Edgar F. Codd	0	0.14397905759162
+Michael Stonebraker	0	0.1510989010989
+Geoffrey Hinton	0	0.16768292682927
+Yann LeCun	0	0.24663677130045
+Ken Thompson	0.60755062978623	0.76651016735849
+Gordon Plotkin	0	0.13447432762836
+Leslie Lamport	0.59214793776348	0.74707751522827
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("system computer") as r2 from t_ir_single_column limit 3;
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|3       |3           |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('system')], [MATCH(t_ir_single_column.detail) AGAINST('system computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      limit(3), offset(nil), is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("system computer") as r2 from t_ir_single_column limit 3;
++---------------------+------+---------------------+
+| digest              | r1   | r2                  |
++---------------------+------+---------------------+
+| Gerard Salton       |    0 |  0.2282157676348548 |
+| Edgar F. Codd       |    0 | 0.14397905759162308 |
+| Michael Stonebraker |    0 |  0.1510989010989011 |
++---------------------+------+---------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0 limit 3;
+Query Plan
+==================================================================
+|ID|OPERATOR        |NAME                  |EST.ROWS|EST.TIME(us)|
+------------------------------------------------------------------
+|0 |TABLE RANGE SCAN|t_ir_single_column(i3)|3       |13          |
+==================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      limit(3), offset(nil), is_index_back=true, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(0,MAX ; MAX,MAX),
+      range_cond([t_ir_single_column.seq > 0]), has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0 limit 3;
++---------------------+-------------------------------------+
+| digest              | match (detail) against ("computer") |
++---------------------+-------------------------------------+
+| Edgar F. Codd       |                 0.14397905759162308 |
+| Michael Stonebraker |                  0.1510989010989011 |
+| Geoffrey Hinton     |                  0.1676829268292683 |
++---------------------+-------------------------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("system computer") as r2 from t_ir_single_column order by r1 desc;
+Query Plan
+===============================================================
+|ID|OPERATOR         |NAME              |EST.ROWS|EST.TIME(us)|
+---------------------------------------------------------------
+|0 |SORT             |                  |8       |6           |
+|1 |└─TABLE FULL SCAN|t_ir_single_column|8       |3           |
+===============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('system')], [MATCH(t_ir_single_column.detail) AGAINST('system computer')]), filter(nil)
+      sort_keys([MATCH(t_ir_single_column.detail) AGAINST('system'), DESC])
+  1 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('system')], [MATCH(t_ir_single_column.detail) AGAINST('system computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("system computer") as r2 from t_ir_single_column order by r1 desc;
+digest	r1	r2
+Ken Thompson	0.60755062978623	0.76651016735849
+Leslie Lamport	0.59214793776348	0.74707751522827
+Gerard Salton	0	0.22821576763485
+Edgar F. Codd	0	0.14397905759162
+Michael Stonebraker	0	0.1510989010989
+Geoffrey Hinton	0	0.16768292682927
+Yann LeCun	0	0.24663677130045
+Gordon Plotkin	0	0.13447432762836
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0 order by seq desc;
+Query Plan
+==========================================================================
+|ID|OPERATOR        |NAME                          |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------------------------
+|0 |TABLE RANGE SCAN|t_ir_single_column(i3,Reverse)|7       |24          |
+==========================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=true, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(0,MAX ; MAX,MAX),
+      range_cond([t_ir_single_column.seq > 0]), has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0 order by seq desc;
+digest	match (detail) against ("computer")
+Leslie Lamport	0.15492957746479
+Gordon Plotkin	0.13447432762836
+Ken Thompson	0.15895953757225
+Yann LeCun	0.24663677130045
+Geoffrey Hinton	0.16768292682927
+Michael Stonebraker	0.1510989010989
+Edgar F. Codd	0.14397905759162
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("computer") as r2 from t_ir_single_column order by r1 desc limit 3;
+Query Plan
+===============================================================
+|ID|OPERATOR         |NAME              |EST.ROWS|EST.TIME(us)|
+---------------------------------------------------------------
+|0 |TOP-N SORT       |                  |3       |4           |
+|1 |└─TABLE FULL SCAN|t_ir_single_column|8       |3           |
+===============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('system')], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      sort_keys([MATCH(t_ir_single_column.detail) AGAINST('system'), DESC]), topn(3)
+  1 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('system')], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("computer") as r2 from t_ir_single_column order by r1 desc limit 3;
++---------------------+--------------------+---------------------+
+| digest              | r1                 | r2                  |
++---------------------+--------------------+---------------------+
+| Ken Thompson        | 0.6075506297862313 | 0.15895953757225437 |
+| Leslie Lamport      | 0.5921479377634818 | 0.15492957746478875 |
+| Michael Stonebraker |                  0 |  0.1510989010989011 |
++---------------------+--------------------+---------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0 order by seq desc limit 3;
+Query Plan
+==========================================================================
+|ID|OPERATOR        |NAME                          |EST.ROWS|EST.TIME(us)|
+--------------------------------------------------------------------------
+|0 |TABLE RANGE SCAN|t_ir_single_column(i3,Reverse)|3       |13          |
+==========================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      limit(3), offset(nil), is_index_back=true, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(0,MAX ; MAX,MAX),
+      range_cond([t_ir_single_column.seq > 0]), has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0 order by seq desc limit 3;
++----------------+-------------------------------------+
+| digest         | match (detail) against ("computer") |
++----------------+-------------------------------------+
+| Leslie Lamport |                 0.15492957746478875 |
+| Gordon Plotkin |                 0.13447432762836187 |
+| Ken Thompson   |                 0.15895953757225437 |
++----------------+-------------------------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") and match (detail) against ("system");
+Query Plan
+=======================================================================
+|ID|OPERATOR             |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------------
+|0 |SORT                 |                      |8       |856         |
+|1 |└─TEXT RETRIEVAL SCAN|t_ir_single_column(i1)|8       |853         |
+=======================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [t_ir_single_column.seq]), filter(nil)
+      sort_keys([MATCH(t_ir_single_column.detail) AGAINST('computer'), DESC])
+  1 - output([t_ir_single_column.digest], [t_ir_single_column.seq], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter([MATCH(t_ir_single_column.detail)
+      AGAINST('system')])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=true, is_global_index=false, filter_before_indexback[false],
+      calc_relevance=true, match_expr(MATCH(t_ir_single_column.detail) AGAINST('computer')),
+      pushdown_match_filter(MATCH(t_ir_single_column.detail) AGAINST('computer')), has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") and match (detail) against ("system");
++----------------+------+
+| digest         | seq  |
++----------------+------+
+| Ken Thompson   |    5 |
+| Leslie Lamport |    7 |
++----------------+------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") and match (detail, digest) against ("system");
+Query Plan
+=======================================================================
+|ID|OPERATOR             |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------------
+|0 |SORT                 |                      |8       |857         |
+|1 |└─TEXT RETRIEVAL SCAN|t_ir_single_column(i1)|8       |854         |
+=======================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [t_ir_single_column.seq]), filter(nil)
+      sort_keys([MATCH(t_ir_single_column.detail) AGAINST('computer'), DESC])
+  1 - output([t_ir_single_column.digest], [t_ir_single_column.seq], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter([MATCH(t_ir_single_column.detail,
+       t_ir_single_column.digest) AGAINST('system')])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=true, is_global_index=false, filter_before_indexback[false],
+      calc_relevance=true, match_expr(MATCH(t_ir_single_column.detail) AGAINST('computer')),
+      pushdown_match_filter(MATCH(t_ir_single_column.detail) AGAINST('computer')), has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") and match (detail, digest) against ("system");
++----------------+------+
+| digest         | seq  |
++----------------+------+
+| Ken Thompson   |    5 |
+| Leslie Lamport |    7 |
++----------------+------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") or match (detail) against ("system");
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|8       |803         |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [t_ir_single_column.seq]), filter([MATCH(t_ir_single_column.detail) AGAINST('computer') OR MATCH(t_ir_single_column.detail)
+      AGAINST('system')])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") or match (detail) against ("system");
++---------------------+------+
+| digest              | seq  |
++---------------------+------+
+| Gerard Salton       |    0 |
+| Edgar F. Codd       |    1 |
+| Michael Stonebraker |    2 |
+| Geoffrey Hinton     |    3 |
+| Yann LeCun          |    4 |
+| Ken Thompson        |    5 |
+| Gordon Plotkin      |    6 |
+| Leslie Lamport      |    7 |
++---------------------+------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") or match (detail, digest) against ("system");
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|8       |803         |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [t_ir_single_column.seq]), filter([MATCH(t_ir_single_column.detail) AGAINST('computer') OR MATCH(t_ir_single_column.detail,
+       t_ir_single_column.digest) AGAINST('system')])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") or match (detail, digest) against ("system");
++---------------------+------+
+| digest              | seq  |
++---------------------+------+
+| Gerard Salton       |    0 |
+| Edgar F. Codd       |    1 |
+| Michael Stonebraker |    2 |
+| Geoffrey Hinton     |    3 |
+| Yann LeCun          |    4 |
+| Ken Thompson        |    5 |
+| Gordon Plotkin      |    6 |
+| Leslie Lamport      |    7 |
++---------------------+------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") or match (detail, digest) against ("system");
+Query Plan
+=================================================================
+|ID|OPERATOR       |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column(i3)|8       |803         |
+=================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq]), filter([MATCH(t_ir_single_column.detail) AGAINST('computer') OR MATCH(t_ir_single_column.detail, t_ir_single_column.digest)
+      AGAINST('system')])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") or match (detail, digest) against ("system");
++------+
+| seq  |
++------+
+|    0 |
+|    1 |
+|    2 |
+|    3 |
+|    4 |
+|    5 |
+|    6 |
+|    7 |
++------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ count(if(match (detail) against ("computer"), 1, null)) from t_ir_single_column;
+Query Plan
+===================================================================
+|ID|OPERATOR         |NAME                  |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------------
+|0 |SCALAR GROUP BY  |                      |1       |3           |
+|1 |└─TABLE FULL SCAN|t_ir_single_column(i3)|8       |3           |
+===================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([T_FUN_COUNT(CASE WHEN MATCH(t_ir_single_column.detail) AGAINST('computer') THEN 1 ELSE NULL END)]), filter(nil)
+      group(nil), agg_func([T_FUN_COUNT(CASE WHEN MATCH(t_ir_single_column.detail) AGAINST('computer') THEN 1 ELSE NULL END)])
+  1 - output([MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ count(if(match (detail) against ("computer"), 1, null)) from t_ir_single_column;
++---------------------------------------------------------+
+| count(if(match (detail) against ("computer"), 1, null)) |
++---------------------------------------------------------+
+|                                                       8 |
++---------------------------------------------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ count(NULLIF(match (detail) against ("computer"), 0)) from t_ir_single_column;
+Query Plan
+===================================================================
+|ID|OPERATOR         |NAME                  |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------------
+|0 |SCALAR GROUP BY  |                      |1       |3           |
+|1 |└─TABLE FULL SCAN|t_ir_single_column(i3)|8       |3           |
+===================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([T_FUN_COUNT(NULLIF(MATCH(t_ir_single_column.detail) AGAINST('computer'), 0))]), filter(nil)
+      group(nil), agg_func([T_FUN_COUNT(NULLIF(MATCH(t_ir_single_column.detail) AGAINST('computer'), 0))])
+  1 - output([MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      access([t_ir_single_column.__pk_increment]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ count(NULLIF(match (detail) against ("computer"), 0)) from t_ir_single_column;
++-------------------------------------------------------+
+| count(NULLIF(match (detail) against ("computer"), 0)) |
++-------------------------------------------------------+
+|                                                     8 |
++-------------------------------------------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ count(NULLIF(match (detail) against ("system"), 0)) from t_ir_single_column;
+Query Plan
+===================================================================
+|ID|OPERATOR         |NAME                  |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------------
+|0 |SCALAR GROUP BY  |                      |1       |3           |
+|1 |└─TABLE FULL SCAN|t_ir_single_column(i3)|8       |3           |
+===================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([T_FUN_COUNT(NULLIF(MATCH(t_ir_single_column.detail) AGAINST('system'), 0))]), filter(nil)
+      group(nil), agg_func([T_FUN_COUNT(NULLIF(MATCH(t_ir_single_column.detail) AGAINST('system'), 0))])
+  1 - output([MATCH(t_ir_single_column.detail) AGAINST('system')]), filter(nil)
+      access([t_ir_single_column.__pk_increment]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ count(NULLIF(match (detail) against ("system"), 0)) from t_ir_single_column;
++-----------------------------------------------------+
+| count(NULLIF(match (detail) against ("system"), 0)) |
++-----------------------------------------------------+
+|                                                   2 |
++-----------------------------------------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ t1.seq, t2.seq, detail, digest from t_ir_single_column as t1 right join t_dim as t2 on (t1.seq = t2.seq) where match (detail) against ("computer");
+ERROR 0A000: fulltext search on null side of joined table not supported
+select /*+ opt_param('rowsets_max_rows', 0) */ t1.seq, t2.seq, detail, digest from t_ir_single_column as t1 right join t_dim as t2 on (t1.seq = t2.seq) where match (detail) against ("computer");
+ERROR 0A000: fulltext search on null side of joined table not supported
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where match (detail) against ("computer") or seq > 0;
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|8       |803         |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter([MATCH(t_ir_single_column.detail) AGAINST('computer')
+      OR t_ir_single_column.seq > 0])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where match (detail) against ("computer") or seq > 0;
+digest	match (detail) against ("computer")
+Gerard Salton	0.22821576763485
+Edgar F. Codd	0.14397905759162
+Michael Stonebraker	0.1510989010989
+Geoffrey Hinton	0.16768292682927
+Yann LeCun	0.24663677130045
+Ken Thompson	0.15895953757225
+Gordon Plotkin	0.13447432762836
+Leslie Lamport	0.15492957746479
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer") or seq > 0;
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|8       |803         |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('system')]), filter([MATCH(t_ir_single_column.detail) AGAINST('computer')
+      OR t_ir_single_column.seq > 0])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer") or seq > 0;
++---------------------+-----------------------------------+
+| digest              | match (detail) against ("system") |
++---------------------+-----------------------------------+
+| Gerard Salton       |                                 0 |
+| Edgar F. Codd       |                                 0 |
+| Michael Stonebraker |                                 0 |
+| Geoffrey Hinton     |                                 0 |
+| Yann LeCun          |                                 0 |
+| Ken Thompson        |                0.6075506297862313 |
+| Gordon Plotkin      |                                 0 |
+| Leslie Lamport      |                0.5921479377634818 |
++---------------------+-----------------------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") > match (detail) against ("system");
+Query Plan
+=================================================================
+|ID|OPERATOR       |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column(i3)|3       |803         |
+=================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq]), filter([MATCH(t_ir_single_column.detail) AGAINST('computer') > MATCH(t_ir_single_column.detail) AGAINST('system')])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") > match (detail) against ("system");
++------+
+| seq  |
++------+
+|    0 |
+|    1 |
+|    2 |
+|    3 |
+|    4 |
+|    6 |
++------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") < match (detail) against ("system");
+Query Plan
+=================================================================
+|ID|OPERATOR       |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column(i3)|3       |803         |
+=================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq]), filter([MATCH(t_ir_single_column.detail) AGAINST('computer') < MATCH(t_ir_single_column.detail) AGAINST('system')])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") < match (detail) against ("system");
++------+
+| seq  |
++------+
+|    5 |
+|    7 |
++------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") <= match (detail) against ("system computer");
+Query Plan
+=================================================================
+|ID|OPERATOR       |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column(i3)|3       |803         |
+=================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq]), filter([MATCH(t_ir_single_column.detail) AGAINST('computer') <= MATCH(t_ir_single_column.detail) AGAINST('system
+      computer')])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") <= match (detail) against ("system computer");
++------+
+| seq  |
++------+
+|    0 |
+|    1 |
+|    2 |
+|    3 |
+|    4 |
+|    5 |
+|    6 |
+|    7 |
++------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") > match (detail) against ("s");
+Query Plan
+=================================================================
+|ID|OPERATOR       |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column(i3)|3       |803         |
+=================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq]), filter([MATCH(t_ir_single_column.detail) AGAINST('computer') > MATCH(t_ir_single_column.detail) AGAINST('s')])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") > match (detail) against ("s");
++------+
+| seq  |
++------+
+|    0 |
+|    1 |
+|    2 |
+|    3 |
+|    4 |
+|    5 |
+|    6 |
+|    7 |
++------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer") or match (detail) against ("system");
+Query Plan
+=================================================================
+|ID|OPERATOR       |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column(i3)|8       |803         |
+=================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([MATCH(t_ir_single_column.detail) AGAINST('computer')], [MATCH(t_ir_single_column.detail) AGAINST('system')]), filter([MATCH(t_ir_single_column.detail)
+      AGAINST('computer') OR MATCH(t_ir_single_column.detail) AGAINST('system')])
+      access([t_ir_single_column.__pk_increment]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer") or match (detail) against ("system");
+match (detail) against ("computer")	match (detail) against ("system")
+0.22821576763485	0
+0.14397905759162	0
+0.1510989010989	0
+0.16768292682927	0
+0.24663677130045	0
+0.15895953757225	0.60755062978623
+0.13447432762836	0
+0.15492957746479	0.59214793776348
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer") and match (detail) against ("system");
+Query Plan
+=======================================================================
+|ID|OPERATOR             |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------------
+|0 |SORT                 |                      |8       |3233        |
+|1 |└─TEXT RETRIEVAL SCAN|t_ir_single_column(i1)|8       |3231        |
+=======================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([MATCH(t_ir_single_column.detail) AGAINST('computer')], [MATCH(t_ir_single_column.detail) AGAINST('system')]), filter(nil)
+      sort_keys([MATCH(t_ir_single_column.detail) AGAINST('computer'), DESC])
+  1 - output([MATCH(t_ir_single_column.detail) AGAINST('computer')], [MATCH(t_ir_single_column.detail) AGAINST('system')]), filter([MATCH(t_ir_single_column.detail)
+      AGAINST('system')])
+      access([t_ir_single_column.__pk_increment]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      calc_relevance=true, match_expr(MATCH(t_ir_single_column.detail) AGAINST('computer')),
+      pushdown_match_filter(MATCH(t_ir_single_column.detail) AGAINST('computer')), has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer") and match (detail) against ("system");
++-------------------------------------+-----------------------------------+
+| match (detail) against ("computer") | match (detail) against ("system") |
++-------------------------------------+-----------------------------------+
+|                 0.15895953757225437 |                0.6075506297862313 |
+|                 0.15492957746478875 |                0.5921479377634818 |
++-------------------------------------+-----------------------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where (match (detail) against ("computer") or match (detail) against ("system")) and digest > 'a';
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|1       |803         |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([MATCH(t_ir_single_column.detail) AGAINST('computer')], [MATCH(t_ir_single_column.detail) AGAINST('system')]), filter([t_ir_single_column.digest
+      > 'a'], [MATCH(t_ir_single_column.detail) AGAINST('computer') OR MATCH(t_ir_single_column.detail) AGAINST('system')])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false,false],
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where (match (detail) against ("computer") or match (detail) against ("system")) and digest > 'a';
+match (detail) against ("computer")	match (detail) against ("system")
+0.22821576763485	0
+0.14397905759162	0
+0.1510989010989	0
+0.16768292682927	0
+0.24663677130045	0
+0.15895953757225	0.60755062978623
+0.13447432762836	0
+0.15492957746479	0.59214793776348
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where (match (detail) against ("computer") and match (detail) against ("system")) and digest > 'a';
+Query Plan
+=======================================================================
+|ID|OPERATOR             |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------------
+|0 |SORT                 |                      |1       |851         |
+|1 |└─TEXT RETRIEVAL SCAN|t_ir_single_column(i1)|1       |851         |
+=======================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([MATCH(t_ir_single_column.detail) AGAINST('computer')], [MATCH(t_ir_single_column.detail) AGAINST('system')]), filter(nil)
+      sort_keys([MATCH(t_ir_single_column.detail) AGAINST('computer'), DESC])
+  1 - output([MATCH(t_ir_single_column.detail) AGAINST('computer')], [MATCH(t_ir_single_column.detail) AGAINST('system')]), filter([t_ir_single_column.digest
+      > 'a'], [MATCH(t_ir_single_column.detail) AGAINST('system')])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=true, is_global_index=false, filter_before_indexback[false,false],
+      calc_relevance=true, match_expr(MATCH(t_ir_single_column.detail) AGAINST('computer')),
+      pushdown_match_filter(MATCH(t_ir_single_column.detail) AGAINST('computer')), has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where (match (detail) against ("computer") and match (detail) against ("system")) and digest > 'a';
++-------------------------------------+-----------------------------------+
+| match (detail) against ("computer") | match (detail) against ("system") |
++-------------------------------------+-----------------------------------+
+|                 0.15895953757225437 |                0.6075506297862313 |
+|                 0.15492957746478875 |                0.5921479377634818 |
++-------------------------------------+-----------------------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer") from t_ir_single_column where match (detail) against ("computer") >= 0;
+Query Plan
+===================================================================
+|ID|OPERATOR         |NAME                  |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------------
+|0 |SORT             |                      |3       |803         |
+|1 |└─TABLE FULL SCAN|t_ir_single_column(i3)|3       |803         |
+===================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter(nil)
+      sort_keys([MATCH(t_ir_single_column.detail) AGAINST('computer'), DESC])
+  1 - output([MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter([MATCH(t_ir_single_column.detail) AGAINST('computer') >= cast(0, DOUBLE(-1,
+       -1))])
+      access([t_ir_single_column.__pk_increment]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer") from t_ir_single_column where match (detail) against ("computer") >= 0;
+match (detail) against ("computer")
+0.24663677130045
+0.22821576763485
+0.16768292682927
+0.15895953757225
+0.15492957746479
+0.1510989010989
+0.14397905759162
+0.13447432762836
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") < 2;
+Query Plan
+===================================================================
+|ID|OPERATOR         |NAME                  |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------------
+|0 |SORT             |                      |3       |803         |
+|1 |└─TABLE FULL SCAN|t_ir_single_column(i3)|3       |803         |
+===================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq]), filter(nil)
+      sort_keys([MATCH(t_ir_single_column.detail) AGAINST('computer'), DESC])
+  1 - output([t_ir_single_column.seq], [MATCH(t_ir_single_column.detail) AGAINST('computer')]), filter([MATCH(t_ir_single_column.detail) AGAINST('computer')
+      < cast(2, DOUBLE(-1, -1))])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") < 2;
++------+
+| seq  |
++------+
+|    4 |
+|    0 |
+|    3 |
+|    5 |
+|    7 |
+|    2 |
+|    1 |
+|    6 |
++------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("computer") as r1, match (detail) against ("system") as r2 from t_ir_single_column where match (detail) against ("computer") > match (detail) against ("system");
+Query Plan
+=================================================================
+|ID|OPERATOR       |NAME                  |EST.ROWS|EST.TIME(us)|
+-----------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column(i3)|3       |803         |
+=================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq], [MATCH(t_ir_single_column.detail) AGAINST('computer')], [MATCH(t_ir_single_column.detail) AGAINST('system')]), filter([MATCH(t_ir_single_column.detail)
+      AGAINST('computer') > MATCH(t_ir_single_column.detail) AGAINST('system')])
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(MIN,MIN ; MAX,MAX)always true, has_functional_lookup=true
+result_format: 2
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("computer") as r1, match (detail) against ("system") as r2 from t_ir_single_column where match (detail) against ("computer") > match (detail) against ("system");
+seq	r1	r2
+0	0.22821576763485	0
+1	0.14397905759162	0
+2	0.1510989010989	0
+3	0.16768292682927	0
+4	0.24663677130045	0
+6	0.13447432762836	0
+result_format: 4
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, count(seq), digest from t_ir_single_column group by match (detail) against ("system");
+Query Plan
+===============================================================
+|ID|OPERATOR         |NAME              |EST.ROWS|EST.TIME(us)|
+---------------------------------------------------------------
+|0 |HASH GROUP BY    |                  |8       |8           |
+|1 |└─TABLE FULL SCAN|t_ir_single_column|8       |3           |
+===============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq], [T_FUN_COUNT(t_ir_single_column.seq)], [t_ir_single_column.digest]), filter(nil)
+      group([MATCH(t_ir_single_column.detail) AGAINST('system')]), agg_func([T_FUN_COUNT(t_ir_single_column.seq)])
+  1 - output([t_ir_single_column.seq], [t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('system')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, count(seq), digest from t_ir_single_column group by match (detail) against ("system");
++------+------------+----------------+
+| seq  | count(seq) | digest         |
++------+------------+----------------+
+|    0 |          6 | Gerard Salton  |
+|    5 |          1 | Ken Thompson   |
+|    7 |          1 | Leslie Lamport |
++------+------------+----------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, count(seq), digest, match (detail) against ("system") as score from t_ir_single_column group by match (detail) against ("system") having score > 0;
+Query Plan
+===============================================================
+|ID|OPERATOR         |NAME              |EST.ROWS|EST.TIME(us)|
+---------------------------------------------------------------
+|0 |HASH GROUP BY    |                  |3       |8           |
+|1 |└─TABLE FULL SCAN|t_ir_single_column|8       |3           |
+===============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.seq], [T_FUN_COUNT(t_ir_single_column.seq)], [t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('system')]), filter([MATCH(t_ir_single_column.detail
+      ) AGAINST('system') > cast(0, DOUBLE(-1, -1))])
+      group([MATCH(t_ir_single_column.detail) AGAINST('system')]), agg_func([T_FUN_COUNT(t_ir_single_column.seq)])
+  1 - output([t_ir_single_column.seq], [t_ir_single_column.digest], [MATCH(t_ir_single_column.detail) AGAINST('system')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq], [t_ir_single_column.digest]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, count(seq), digest, match (detail) against ("system") as score from t_ir_single_column group by match (detail) against ("system") having score > 0;
++------+------------+----------------+--------------------+
+| seq  | count(seq) | digest         | score              |
++------+------------+----------------+--------------------+
+|    5 |          1 | Ken Thompson   | 0.6075506297862313 |
+|    7 |          1 | Leslie Lamport | 0.5921479377634818 |
++------+------------+----------------+--------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("system") as score from t_ir_single_column group by match (detail) against ("system") having match (detail) against ("system") > 0;
+ERROR 42S22: Unknown column 'detail' in 'having clause'
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column;
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|8       |3           |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [t_ir_single_column.detail], [t_ir_single_column.seq], [MATCH(t_ir_single_column.detail) AGAINST('test1 test2
+      test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25
+      test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47
+      test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69
+      test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91
+      test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111
+      test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130
+      test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149
+      test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168
+      test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187
+      test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206
+      test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225
+      test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244
+      test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263
+      test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282
+      test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column;
++---------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+------+
+| digest              | detail                                                                                                                                                                                                                                                                                            | seq  | rel  |
++---------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+------+
+| Gerard Salton       | Gerard A. Gerry Salton (8 March 1927 – 28 August 1995) was a professor of Computer Science at Cornell University. Salton was perhaps the leading computer scientist working in the field of information retrieval during his time, and the father of Information Retrieval                        |    0 |    0 |
+| Edgar F. Codd       | Edgar Frank Ted Codd (19 August 1923 – 18 April 2003) was an English computer scientist who, while working for IBM, invented the relational model for database management, the theoretical basis for relational databases and relational database management systems.                             |    1 |    0 |
+| Michael Stonebraker | Michael Ralph Stonebraker (born October 11, 1943[6]) is a computer scientist specializing in database systems. Through a series of academic prototypes and commercial startups, Stonebraker's research and products are central to many relational databases.                                     |    2 |    0 |
+| Geoffrey Hinton     | Geoffrey Everest Hinton CC FRS FRSC (born 6 December 1947) is a British-Canadian computer scientist and cognitive psychologist, most noted for his work on artificial neural networks.                                                                                                            |    3 |    0 |
+| Yann LeCun          | Yann André LeCun[1] (born 8 July 1960) is a Turing Award winning French computer scientist working primarily in the fields of machine learning, computer vision, mobile robotics and computational neuroscience.                                                                                  |    4 |    0 |
+| Ken Thompson        | Kenneth Lane Thompson (born February 4, 1943) is an American pioneer of computer science. Thompson worked at Bell Labs for most of his career where he designed and implemented the original Unix operating system.                                                                               |    5 |    0 |
+| Gordon Plotkin      | Gordon David Plotkin, FRS FRSE MAE (born 9 September 1946) is a theoretical computer scientist in the School of Informatics at the University of Edinburgh. Plotkin is probably best known for his introduction of structural operational semantics (SOS) and his work on denotational semantics. |    6 |    0 |
+| Leslie Lamport      | Leslie B. Lamport (born February 7, 1941) is an American computer scientist and mathematician. Lamport is best known for his seminal work in distributed systems, and as the initial developer of the document preparation system LaTeX                                                           |    7 |    0 |
++---------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column limit 3;
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|3       |3           |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [t_ir_single_column.detail], [t_ir_single_column.seq], [MATCH(t_ir_single_column.detail) AGAINST('test1 test2
+      test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25
+      test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47
+      test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69
+      test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91
+      test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111
+      test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130
+      test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149
+      test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168
+      test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187
+      test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206
+      test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225
+      test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244
+      test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263
+      test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282
+      test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail], [t_ir_single_column.seq]), partitions(p0)
+      limit(3), offset(nil), is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column limit 3;
++---------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+------+
+| digest              | detail                                                                                                                                                                                                                                                                       | seq  | rel  |
++---------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+------+
+| Gerard Salton       | Gerard A. Gerry Salton (8 March 1927 – 28 August 1995) was a professor of Computer Science at Cornell University. Salton was perhaps the leading computer scientist working in the field of information retrieval during his time, and the father of Information Retrieval   |    0 |    0 |
+| Edgar F. Codd       | Edgar Frank Ted Codd (19 August 1923 – 18 April 2003) was an English computer scientist who, while working for IBM, invented the relational model for database management, the theoretical basis for relational databases and relational database management systems.        |    1 |    0 |
+| Michael Stonebraker | Michael Ralph Stonebraker (born October 11, 1943[6]) is a computer scientist specializing in database systems. Through a series of academic prototypes and commercial startups, Stonebraker's research and products are central to many relational databases.                |    2 |    0 |
++---------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column;
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|8       |3           |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [t_ir_single_column.detail], [t_ir_single_column.seq], [MATCH(t_ir_single_column.detail) AGAINST('system test1
+      test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24
+      test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46
+      test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68
+      test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90
+      test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111
+      test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130
+      test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149
+      test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168
+      test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187
+      test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206
+      test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225
+      test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244
+      test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263
+      test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282
+      test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail], [t_ir_single_column.seq]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column;
++---------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+--------------------+
+| digest              | detail                                                                                                                                                                                                                                                                                            | seq  | rel                |
++---------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+--------------------+
+| Gerard Salton       | Gerard A. Gerry Salton (8 March 1927 – 28 August 1995) was a professor of Computer Science at Cornell University. Salton was perhaps the leading computer scientist working in the field of information retrieval during his time, and the father of Information Retrieval                        |    0 |                  0 |
+| Edgar F. Codd       | Edgar Frank Ted Codd (19 August 1923 – 18 April 2003) was an English computer scientist who, while working for IBM, invented the relational model for database management, the theoretical basis for relational databases and relational database management systems.                             |    1 |                  0 |
+| Michael Stonebraker | Michael Ralph Stonebraker (born October 11, 1943[6]) is a computer scientist specializing in database systems. Through a series of academic prototypes and commercial startups, Stonebraker's research and products are central to many relational databases.                                     |    2 |                  0 |
+| Geoffrey Hinton     | Geoffrey Everest Hinton CC FRS FRSC (born 6 December 1947) is a British-Canadian computer scientist and cognitive psychologist, most noted for his work on artificial neural networks.                                                                                                            |    3 |                  0 |
+| Yann LeCun          | Yann André LeCun[1] (born 8 July 1960) is a Turing Award winning French computer scientist working primarily in the fields of machine learning, computer vision, mobile robotics and computational neuroscience.                                                                                  |    4 |                  0 |
+| Ken Thompson        | Kenneth Lane Thompson (born February 4, 1943) is an American pioneer of computer science. Thompson worked at Bell Labs for most of his career where he designed and implemented the original Unix operating system.                                                                               |    5 | 0.6075506297862313 |
+| Gordon Plotkin      | Gordon David Plotkin, FRS FRSE MAE (born 9 September 1946) is a theoretical computer scientist in the School of Informatics at the University of Edinburgh. Plotkin is probably best known for his introduction of structural operational semantics (SOS) and his work on denotational semantics. |    6 |                  0 |
+| Leslie Lamport      | Leslie B. Lamport (born February 7, 1941) is an American computer scientist and mathematician. Lamport is best known for his seminal work in distributed systems, and as the initial developer of the document preparation system LaTeX                                                           |    7 | 0.5921479377634818 |
++---------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+--------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column limit 3;
+Query Plan
+=============================================================
+|ID|OPERATOR       |NAME              |EST.ROWS|EST.TIME(us)|
+-------------------------------------------------------------
+|0 |TABLE FULL SCAN|t_ir_single_column|3       |3           |
+=============================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [t_ir_single_column.detail], [t_ir_single_column.seq], [MATCH(t_ir_single_column.detail) AGAINST('system test1
+      test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24
+      test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46
+      test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68
+      test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90
+      test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111
+      test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130
+      test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149
+      test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168
+      test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187
+      test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206
+      test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225
+      test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244
+      test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263
+      test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282
+      test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.digest], [t_ir_single_column.detail], [t_ir_single_column.seq]), partitions(p0)
+      limit(3), offset(nil), is_index_back=false, is_global_index=false,
+      range_key([t_ir_single_column.__pk_increment]), range(MIN ; MAX)always true, has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column limit 3;
++---------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+------+
+| digest              | detail                                                                                                                                                                                                                                                                       | seq  | rel  |
++---------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+------+
+| Gerard Salton       | Gerard A. Gerry Salton (8 March 1927 – 28 August 1995) was a professor of Computer Science at Cornell University. Salton was perhaps the leading computer scientist working in the field of information retrieval during his time, and the father of Information Retrieval   |    0 |    0 |
+| Edgar F. Codd       | Edgar Frank Ted Codd (19 August 1923 – 18 April 2003) was an English computer scientist who, while working for IBM, invented the relational model for database management, the theoretical basis for relational databases and relational database management systems.        |    1 |    0 |
+| Michael Stonebraker | Michael Ralph Stonebraker (born October 11, 1943[6]) is a computer scientist specializing in database systems. Through a series of academic prototypes and commercial startups, Stonebraker's research and products are central to many relational databases.                |    2 |    0 |
++---------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column where seq < 6;
+Query Plan
+==================================================================
+|ID|OPERATOR        |NAME                  |EST.ROWS|EST.TIME(us)|
+------------------------------------------------------------------
+|0 |TABLE RANGE SCAN|t_ir_single_column(i3)|6       |21          |
+==================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [t_ir_single_column.detail], [t_ir_single_column.seq], [MATCH(t_ir_single_column.detail) AGAINST('system test1
+      test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24
+      test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46
+      test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68
+      test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90
+      test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111
+      test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130
+      test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149
+      test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168
+      test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187
+      test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206
+      test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225
+      test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244
+      test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263
+      test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282
+      test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq], [t_ir_single_column.digest], [t_ir_single_column.detail]), partitions(p0)
+      is_index_back=true, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(NULL,MAX ; 6,MIN),
+      range_cond([t_ir_single_column.seq < 6]), has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column where seq < 6;
++---------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+--------------------+
+| digest              | detail                                                                                                                                                                                                                                                                       | seq  | rel                |
++---------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+--------------------+
+| Gerard Salton       | Gerard A. Gerry Salton (8 March 1927 – 28 August 1995) was a professor of Computer Science at Cornell University. Salton was perhaps the leading computer scientist working in the field of information retrieval during his time, and the father of Information Retrieval   |    0 |                  0 |
+| Edgar F. Codd       | Edgar Frank Ted Codd (19 August 1923 – 18 April 2003) was an English computer scientist who, while working for IBM, invented the relational model for database management, the theoretical basis for relational databases and relational database management systems.        |    1 |                  0 |
+| Michael Stonebraker | Michael Ralph Stonebraker (born October 11, 1943[6]) is a computer scientist specializing in database systems. Through a series of academic prototypes and commercial startups, Stonebraker's research and products are central to many relational databases.                |    2 |                  0 |
+| Geoffrey Hinton     | Geoffrey Everest Hinton CC FRS FRSC (born 6 December 1947) is a British-Canadian computer scientist and cognitive psychologist, most noted for his work on artificial neural networks.                                                                                       |    3 |                  0 |
+| Yann LeCun          | Yann André LeCun[1] (born 8 July 1960) is a Turing Award winning French computer scientist working primarily in the fields of machine learning, computer vision, mobile robotics and computational neuroscience.                                                             |    4 |                  0 |
+| Ken Thompson        | Kenneth Lane Thompson (born February 4, 1943) is an American pioneer of computer science. Thompson worked at Bell Labs for most of his career where he designed and implemented the original Unix operating system.                                                          |    5 | 0.6075506297862313 |
++---------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+--------------------+
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column where seq > 0 limit 5;
+Query Plan
+==================================================================
+|ID|OPERATOR        |NAME                  |EST.ROWS|EST.TIME(us)|
+------------------------------------------------------------------
+|0 |TABLE RANGE SCAN|t_ir_single_column(i3)|5       |18          |
+==================================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t_ir_single_column.digest], [t_ir_single_column.detail], [t_ir_single_column.seq], [MATCH(t_ir_single_column.detail) AGAINST('system test1
+      test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24
+      test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46
+      test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68
+      test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90
+      test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111
+      test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130
+      test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149
+      test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168
+      test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187
+      test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206
+      test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225
+      test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244
+      test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263
+      test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282
+      test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300')]), filter(nil)
+      access([t_ir_single_column.__pk_increment], [t_ir_single_column.seq], [t_ir_single_column.digest], [t_ir_single_column.detail]), partitions(p0)
+      limit(5), offset(nil), is_index_back=true, is_global_index=false,
+      range_key([t_ir_single_column.seq], [t_ir_single_column.__pk_increment]), range(0,MAX ; MAX,MAX),
+      range_cond([t_ir_single_column.seq > 0]), has_functional_lookup=true
+select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column where seq > 0 limit 5;
++---------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+--------------------+
+| digest              | detail                                                                                                                                                                                                                                                                   | seq  | rel                |
++---------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+--------------------+
+| Edgar F. Codd       | Edgar Frank Ted Codd (19 August 1923 – 18 April 2003) was an English computer scientist who, while working for IBM, invented the relational model for database management, the theoretical basis for relational databases and relational database management systems.    |    1 |                  0 |
+| Michael Stonebraker | Michael Ralph Stonebraker (born October 11, 1943[6]) is a computer scientist specializing in database systems. Through a series of academic prototypes and commercial startups, Stonebraker's research and products are central to many relational databases.            |    2 |                  0 |
+| Geoffrey Hinton     | Geoffrey Everest Hinton CC FRS FRSC (born 6 December 1947) is a British-Canadian computer scientist and cognitive psychologist, most noted for his work on artificial neural networks.                                                                                   |    3 |                  0 |
+| Yann LeCun          | Yann André LeCun[1] (born 8 July 1960) is a Turing Award winning French computer scientist working primarily in the fields of machine learning, computer vision, mobile robotics and computational neuroscience.                                                         |    4 |                  0 |
+| Ken Thompson        | Kenneth Lane Thompson (born February 4, 1943) is an American pioneer of computer science. Thompson worked at Bell Labs for most of his career where he designed and implemented the original Unix operating system.                                                      |    5 | 0.6075506297862313 |
++---------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------+--------------------+
+
+alter system flush plan cache;
+
+drop table if exists t_ir_single_column;
+drop table if exists t_dim;
+drop database fts;

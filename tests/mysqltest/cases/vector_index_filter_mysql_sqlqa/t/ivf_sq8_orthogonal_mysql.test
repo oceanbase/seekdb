@@ -1,0 +1,614 @@
+--disable_query_log
+let $ci_restore_ob_query_timeout = query_get_value(select @@session.ob_query_timeout as value, value, 1);
+let $ci_restore_ob_trx_timeout = query_get_value(select @@session.ob_trx_timeout as value, value, 1);
+--enable_query_log
+#owner: luohongdi.lhd
+#owner group: 多模
+#description: vector index
+#tags:vector index
+#author: wb-ljh01399065
+purge recyclebin;
+--disable_warnings
+drop database IF EXISTS obljh;
+--enable_warnings
+create database obljh ;
+use obljh;
+set timestamp = 1600000000;
+set ob_trx_timeout = 10000000000;
+set ob_query_timeout = 10000000000;
+
+##普通索引）+向量索引
+##普通表
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+--error 1059
+create table t1(c1 int, c2 int, c3 char(20) , c4 vector(3), primary key(c1), index idx111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111(c2) ,vector index idx1(c4) with (distance=l2, type=ivf_sq8));
+
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 char(20) , c4 vector(3), primary key(c1), index idx1(c2) ,vector index idx2(c4) with (distance=l2, type=ivf_sq8));
+insert into t1 values(1, 1, 'ans传记', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, '121asdasd', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, '123', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, null, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'Acsdfs', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, '中文ing123', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, '中文ing1231', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, '中文ing1232', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, '中文ing1233', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, -1, '中文ing1234', null);
+insert into t1 values(11, null, '中文ing123', null);
+
+SELECT /*+ index(t1 idx1)*/* FROM t1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+##explain SELECT * FROM t1 where c2 >2 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+SELECT /*+ index(t1 idx1)*/* FROM t1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT /*+ index(t1 idx1)*/l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT /*+ index(t1 idx2)*/l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+SELECT /*+ index(t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+##explain SELECT /*+ index(t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+##唯一索引+向量索引
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 char(20) , c4 vector(3), primary key(c1), unique index idx1(c2) ,vector index idx2(c4) with (distance=l2, type=ivf_sq8));
+insert into t1 values(1, 1, 'ans传记', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, '121asdasd', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, '123', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, null, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'Acsdfs', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, '中文ing123', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, '中文ing1231', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, '中文ing1232', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, '中文ing1233', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, -1, '中文ing1234', null);
+insert into t1 values(11, null, '中文ing123', null);
+
+SELECT /*+ index(t1 idx1)*/* FROM t1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+##explain SELECT * FROM t1 where c2 >2 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+SELECT /*+ index(t1 idx1)*/* FROM t1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT /*+ index(t1 idx1)*/l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT /*+ index(t1 idx2)*/l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+SELECT /*+ index(t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+##explain SELECT /*+ index(t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+
+##分区表
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 char(20) , c4 vector(3), primary key(c1),index idx1(c2) ,vector index idx2(c4) with (distance=l2, type=ivf_sq8))partition by hash(c1) partitions 4;
+insert into t1 values(1, 1, 'ans传记', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, '121asdasd', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, '123', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, null, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'Acsdfs', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, '中文ing123', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, '中文ing1231', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, '中文ing1232', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, '中文ing1233', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, -1, '中文ing1234', null);
+insert into t1 values(11, null, '中文ing123', null);
+##导致core  已修复
+SELECT /*+ index(t1 idx2)*/l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT /*+ (t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+##--error 4016 已修复
+SELECT * FROM t1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT /*+ index(t1 idx1)*/* FROM t1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+SELECT /*+ index(t1 idx2)*/l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT /*+ (t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+##explain SELECT /*+ (t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+
+call dbms_vector.rebuild_index('idx2','t1','c4');
+--error 1235
+call dbms_vector.refresh_index('idx2', 't1', 'c4', 1, 'FAST');
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 char(20) , c4 vector(3), primary key(c1), index idx1(c2) ,vector index idx2(c4) with (distance=l2, type=ivf_sq8))partition by hash(c1) partitions 4;
+insert into t1 values(1, 1, 'ans传记', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, '121asdasd', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, '123', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, null, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'Acsdfs', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, '中文ing123', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, '中文ing1231', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, '中文ing1232', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, '中文ing1233', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, -1, '中文ing1234', null);
+insert into t1 values(11, null, '中文ing123', null);
+
+--disable_warnings
+--enable_warnings
+
+##普通视图
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 char(20) , c4 vector(3), primary key(c1), index idx1(c2) ,vector index idx2(c4) with (distance=l2, type=ivf_sq8))partition by hash(c1) partitions 4;
+insert into t1 values(1, 1, 'ans传记', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, '121asdasd', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, '123', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, null, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'Acsdfs', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, '中文ing123', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, '中文ing1231', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, '中文ing1232', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, '中文ing1233', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, -1, '中文ing1234', null);
+insert into t1 values(11, null, '中文ing123', null);
+
+--disable_warnings
+drop  view if exists v1;
+--enable_warnings
+create  view v1 as select * from t1 ;
+select * from v1 where c1>1 and c2<>c1 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100;
+
+--disable_warnings
+drop  view if exists v1;
+--enable_warnings
+create  view v1 as select * from t1 where c1>1 and c2<>c1 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+--disable_warnings
+drop  view if exists v1;
+--enable_warnings
+create  view v1 as select /*+ index(t1 idx1)*/* from t1 where c1>1 and c2<>c1 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+select * from v1;
+
+
+
+##global索引（默认为local）+向量索引
+##普通表
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 char(20) , c4 vector(3), primary key(c1), index idx1(c1,c2,c3) global,vector index idx2(c4) with (distance=l2, type=ivf_sq8));
+insert into t1 values(1, 1, 'ans传记', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, '121asdasd', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, '123', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, null, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'Acsdfs', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, '中文ing123', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, '中文ing1231', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, '中文ing1232', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, '中文ing1233', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, -1, '中文ing1234', null);
+insert into t1 values(11, null, '中文ing123', null);
+
+SELECT /*+ index(t1 idx1)*/* FROM t1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT /*+ index(t1 idx1)*/l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT /*+ index(t1 idx2)*/l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+SELECT /*+ index(t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+##explain SELECT /*+ index(t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+##call dbms_vector.rebuild_index('idx2','t1','c4');
+--error 1235
+call dbms_vector.refresh_index('idx2', 't1', 'c4', 1, 'FAST');
+
+##分区表
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 char(20) , c4 vector(3), primary key(c1), index idx1(c1) global,vector index idx2(c4) with (distance=l2, type=ivf_sq8))partition by hash(c1) partitions 4;
+insert into t1 values(1, 1, 'ans传记', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, '121asdasd', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, '123', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, null, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'Acsdfs', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, '中文ing123', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, '中文ing1231', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, '中文ing1232', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, '中文ing1233', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, -1, '中文ing1234', null);
+insert into t1 values(11, null, '中文ing123', null);
+##导致core
+SELECT /*+ index(t1 idx1)*/* FROM t1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT * FROM t1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+
+##--error 4016
+SELECT /*+ index(t1 idx1)*/* FROM t1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+##--error 4016
+SELECT /*+ index(t1 idx1)*/l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT /*+ index(t1 idx2)*/l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+SELECT /*+ (t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+##explain SELECT /*+ (t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+--error 1235
+call dbms_vector.rebuild_index('idx1','t1','c2');
+--error 1235
+call dbms_vector.refresh_index('idx1', 't1', 'c4', 1, 'FAST');
+##call dbms_vector.rebuild_index('idx2','t1','c4');
+--error 1235
+call dbms_vector.refresh_index('idx2', 't1', 'c4', 1, 'FAST');
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 char(20) , c4 vector(3), primary key(c1), index idx1(c1) global,vector index idx2(c4) with (distance=l2, type=ivf_sq8))partition by hash(c1) partitions 4;
+insert into t1 values(1, 1, 'ans传记', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, '121asdasd', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, '123', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, null, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'Acsdfs', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, '中文ing123', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, '中文ing1231', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, '中文ing1232', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, '中文ing1233', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, -1, '中文ing1234', null);
+insert into t1 values(11, null, '中文ing123', null);
+select * from t1 where c1>1 and c2<>c1 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+--disable_warnings
+--enable_warnings
+##--error 4016
+
+
+##普通视图
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 char(20) , c4 vector(3), primary key(c1), index idx1(c1) global,vector index idx2(c4) with (distance=l2, type=ivf_sq8))partition by hash(c1) partitions 4;
+insert into t1 values(1, 1, 'ans传记', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, '121asdasd', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, '123', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, null, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'Acsdfs', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, '中文ing123', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, '中文ing1231', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, '中文ing1232', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, '中文ing1233', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, -1, '中文ing1234', null);
+insert into t1 values(11, null, '中文ing123', null);
+--disable_warnings
+drop  view if exists v1;
+--enable_warnings
+create  view v1 as select * from t1 ;
+select * from v1 where c1>1 and c2<>c1 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100;
+
+--disable_warnings
+drop  view if exists v1;
+--enable_warnings
+create  view v1 as select * from t1 where c1>1 and c2<>c1 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+--disable_warnings
+drop  view if exists v1;
+--enable_warnings
+create  view v1 as select /*+ index(t1 idx1)*/* from t1 where c1>1 and c2<>c1 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+select * from v1;
+
+##函数索引+向量索引
+##普通表
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 char(20) , c4 vector(3), primary key(c1), index idx1((abs(c2))) ,vector index idx2(c4) with (distance=l2, type=ivf_sq8));
+insert into t1 values(1, 1, 'ans传记', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, '121asdasd', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, '123', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, null, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'Acsdfs', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, '中文ing123', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, '中文ing1231', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, '中文ing1232', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, '中文ing1233', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, -1, '中文ing1234', null);
+insert into t1 values(11, null, '中文ing123', null);
+
+SELECT /*+ index(t1 idx1)*/* FROM t1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT /*+ index(t1 idx1)*/l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT /*+ index(t1 idx2)*/l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+SELECT /*+ index(t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+##explain SELECT /*+ (t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+
+##call dbms_vector.rebuild_index('idx2','t1','c4');
+--error 1235
+call dbms_vector.refresh_index('idx2', 't1', 'c4', 1, 'FAST');
+
+##分区表
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 char(20) , c4 vector(3), primary key(c1), index idx1((abs(c2))) ,vector index idx2(c4) with (distance=l2, type=ivf_sq8))partition by hash(c1) partitions 4;
+insert into t1 values(1, 1, 'ans传记', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, '121asdasd', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, '123', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, null, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'Acsdfs', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, '中文ing123', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, '中文ing1231', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, '中文ing1232', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, '中文ing1233', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, -1, '中文ing1234', null);
+insert into t1 values(11, null, '中文ing123', null);
+SELECT /*+ index(t1 idx1)*/* FROM t1  order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT /*+ index(t1 idx1)*/l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT /*+ index(t1 idx2)*/l2_distance(c4,[1,2,-1]) FROM t1 where c1=c2 and c3>'Acsdfs' order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+SELECT /*+ (t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+##explain SELECT /*+ (t1 idx1)*/l2_distance(a.c4,[1,2,-1]) FROM t1 a,t1 b where a.c1=b.c2 and b.c3>'Acsdfs' order by l2_distance(a.c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+##call dbms_vector.rebuild_index('idx2','t1','c4');
+--error 1235
+call dbms_vector.refresh_index('idx2', 't1', 'c4', 1, 'FAST');
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 char(20) , c4 vector(3), primary key(c1), index idx1((abs(c2))) ,vector index idx2(c4) with (distance=l2, type=ivf_sq8))partition by hash(c1) partitions 4;
+insert into t1 values(1, 1, 'ans传记', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, '121asdasd', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, '123', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, null, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'Acsdfs', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, '中文ing123', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, '中文ing1231', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, '中文ing1232', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, '中文ing1233', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, -1, '中文ing1234', null);
+insert into t1 values(11, null, '中文ing123', null);
+select * from t1 where c1>1 and c2=c1 order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+
+--disable_warnings
+--enable_warnings
+
+
+
+##全文索引+向量索引
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 text , c4 vector(3), primary key(c1), fulltext idx1(c3) ,vector index idx2(c4) with (distance=l2, type=ivf_sq8));
+insert into t1 values(1, 1, 'ans传记', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, '121asdasd', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, '123', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, null, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'Acsdfs', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, '中文ing123', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, '中文ing1231', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, '中文ing1232', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, '中文ing1233', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, -1, '中文ing1234', null);
+insert into t1 values(11, null, '中文ing123', null);
+--error 1235
+SELECT * FROM t1 where MATCH (c3) AGAINST ('中文ing1234') order by l2_distance(c4, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100 ;
+SELECT * FROM t1 where MATCH (c3) AGAINST ('中文ing1234') order by l2_distance(c4, [0.712338,0.603321,0.133444])  limit 100 ;
+SELECT * FROM t1 where MATCH (c3) AGAINST ('中文ing1234') ;
+
+
+##空间索引+向量索引
+SET @geo_py = 'POLYGON((0 0, 5 0, 0 5, 5 5, 0 0))';
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, g GEOMETRY NOT NULL SRID 0, v vector(3), 
+                primary key(c1), SPATIAL INDEX idxg (g),
+                vector index idxv(v) with (distance=l2, type=ivf_sq8));
+
+insert into t1 values(1, 1, ST_GeomFromText('POINT(0 0)'), '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, ST_GeomFromText('POINT(0 1)'), '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, ST_GeomFromText('POINT(1 0)'), null);
+insert into t1 values(4, 4, ST_GeomFromText('POINT(1 1)'), '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, ST_GeomFromText('POINT(0 3)'), '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, ST_GeomFromText('POINT(3 0)'), '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, ST_GeomFromText('POINT(3 3)'), '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, ST_GeomFromText('POINT(0 6)'), '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, ST_GeomFromText('POINT(6 0)'), '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, 10, ST_GeomFromText('POINT(6 6)'), '[0.563644,0.811224,0.175574]');
+##存在少数据情况  走的是post
+##select /*+index(t1 idxv) */ c1, ST_AsText(g) FROM t1 WHERE ST_Intersects(g, ST_GeomFromText(@geo_py))  ORDER BY l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+select /*+index(t1 idxg) */ c1, ST_AsText(g) FROM t1 WHERE ST_Intersects(g, ST_GeomFromText(@geo_py)) 
+    ORDER BY l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5; 
+select /*+index(t1 idxg) */ c1, ST_AsText(g) FROM t1 WHERE ST_Intersects(g, ST_GeomFromText(@geo_py)) 
+    ORDER BY l2_distance(v, [0.712338,0.603321,0.133444])  limit 5;
+
+create index idx1 on t1(c2);
+
+SELECT c1, ST_AsText(g) FROM t1 WHERE ST_Intersects(g, ST_GeomFromText(@geo_py)) 
+    ORDER BY l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+select /*+index(t1 idxg) */ c1, ST_AsText(g) FROM t1 WHERE ST_Intersects(g, ST_GeomFromText(@geo_py)) 
+    ORDER BY l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+select  c1, ST_AsText(g) FROM t1 WHERE ST_Intersects(g, ST_GeomFromText(@geo_py)) 
+    ORDER BY l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+
+##explain select /*+index(t1 idxv) */ c1, ST_AsText(g) FROM t1 WHERE ST_Intersects(g, ST_GeomFromText(@geo_py)) ORDER BY l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+##explain select /*+index(t1 idxg) */ c1, ST_AsText(g) FROM t1 WHERE ST_Intersects(g, ST_GeomFromText(@geo_py)) ORDER BY l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+##explain select /*+index(t1 idx1) */ c1, ST_AsText(g) FROM t1 WHERE ST_Intersects(g, ST_GeomFromText(@geo_py)) ORDER BY l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+select /*+ ENABLE_PARALLEL_DML parallel(256) */ c1, ST_AsText(g) FROM t1 WHERE ST_Intersects(g, ST_GeomFromText(@geo_py)) 
+    ORDER BY l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select /*+ ENABLE_PARALLEL_DML parallel(256) */ c1, ST_AsText(g) FROM t1 WHERE ST_Intersects(g, ST_GeomFromText(@geo_py)) 
+    ORDER BY l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select /*+ ENABLE_PARALLEL_DML parallel(256) */ c1, ST_AsText(g) FROM t1 WHERE ST_Intersects(g, ST_GeomFromText(@geo_py)) 
+    ORDER BY l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+##show create table t1;
+
+--disable_warnings
+drop table if exists tt1;
+--enable_warnings
+create table tt1 like t1;
+insert into tt1 select /*+ ENABLE_PARALLEL_DML parallel(256) */ * FROM t1 WHERE ST_Intersects(g, ST_GeomFromText(@geo_py)) ORDER BY l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 100;
+
+select /*+ ENABLE_PARALLEL_DML parallel(256) */t1.c1, ST_AsText(tt1.g) from t1 ,tt1 where t1.g=tt1.g ORDER BY l2_distance(tt1.v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select /*+ opt_param('rowsets_enabled', 'false') */t1.c1, ST_AsText(tt1.g) from t1 ,tt1 where t1.g=tt1.g ORDER BY l2_distance(tt1.v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+
+select t1.c1, ST_AsText(tt1.g) from t1 ,tt1 where ST_Intersects(t1.g, ST_GeomFromText(@geo_py))=ST_Intersects(tt1.g, ST_GeomFromText(@geo_py)) ORDER BY l2_distance(tt1.v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+##select /*+ ENABLE_PARALLEL_DML parallel(256) */t1.c1, ST_AsText(tt1.g) from t1 ,tt1 where ST_Intersects(t1.g, ST_GeomFromText(@geo_py))=ST_Intersects(tt1.g, ST_GeomFromText(@geo_py)) ORDER BY l2_distance(tt1.v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+
+SET @geo_py = 'POLYGON((0 0, 5 0, 0 5, 5 5, 0 0))';
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, g GEOMETRY NOT NULL SRID 0, v vector(3), 
+                primary key(c1), SPATIAL INDEX idxg (g),
+                vector index idxv(v) with (distance=l2, type=ivf_sq8));
+
+insert into t1 values(1, 1, ST_GeomFromText('POINT(0 0)'), '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, ST_GeomFromText('POINT(0 1)'), '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, ST_GeomFromText('POINT(1 0)'), null);
+insert into t1 values(4, 4, ST_GeomFromText('POINT(1 1)'), '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, ST_GeomFromText('POINT(0 3)'), '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, ST_GeomFromText('POINT(3 0)'), '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, ST_GeomFromText('POINT(3 3)'), '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, ST_GeomFromText('POINT(0 6)'), '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, ST_GeomFromText('POINT(6 0)'), '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, 10, ST_GeomFromText('POINT(6 6)'), '[0.563644,0.811224,0.175574]');
+
+--disable_warnings
+--enable_warnings
+
+--disable_warnings
+drop table if exists tt1;
+--enable_warnings
+create table tt1 like t1;
+insert into tt1 select  /*+ ENABLE_PARALLEL_DML parallel(256) */* FROM t1 WHERE ST_Intersects(g, ST_GeomFromText('POINT(0 0)')) and g is not null
+    ORDER BY l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select  /*+ ENABLE_PARALLEL_DML parallel(256) */* FROM tt1 WHERE ST_Intersects(g, ST_GeomFromText('POINT(0 0)')) and g is not null
+    ORDER BY l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+##列存索引+向量索引
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 int, v vector(3), primary key(c1), vector index idx3(v) with (distance=l2, type=ivf_sq8));
+insert into t1 values(1, 1, 10, '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, 9, '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, null,null);
+insert into t1 values(4, 4, 7, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 6, '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, 5, '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, 4, '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, 3, '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, 2, '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, 10, 1, '[0.563644,0.811224,0.175574]');
+
+
+select * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select /*+index(t1 idx1) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select /*+index(t1 idx3) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+select * from t1 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+
+##多值索引 + 向量索引
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, j json, v vector(3), 
+    primary key(c1), 
+    vector index idx3(v) with (distance=l2, type=ivf_sq8));
+INSERT INTO t1 VALUES 
+  (10, 21, '{"user":"Jack","user_id":37,"zipcode":[94582,94536]}', '[0.203846,0.205289,0.880265]'),
+  (11, 22, '{"user":"Jill","user_id":22,"zipcode":[94568,94507,94582]}', '[0.226980,0.579658,0.933939]'),
+  (12, 23, '{"user":"Bob","user_id":31,"zipcode":[94477,94507]}', '[0.181664,0.013905,0.628127]'),
+  (13, 24, '{"user":"Mary","user_id":72,"zipcode":[94536]}', '[0.442633,0.637534,0.633993]'),
+  (14, 25, '{"user":"Ted","user_id":56,"zipcode":[94507,94582]}', '[0.190118,0.959676,0.796483]');
+select * from t1 where JSON_CONTAINS( j->'$.zipcode',CAST('94507' AS JSON)) order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5; 
+select/*+index(t1 idx3) */ * from t1 where JSON_CONTAINS( j->'$.zipcode',CAST('94507' AS JSON)) order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, j json, v vector(3), 
+    primary key(c1), 
+    INDEX idxj( (CAST(j->'$.zipcode' AS UNSIGNED ARRAY)) ),
+    vector index idx3(v) with (distance=l2, type=ivf_sq8));
+INSERT INTO t1 VALUES 
+  (10, 21, '{"user":"Jack","user_id":37,"zipcode":[94582,94536]}', '[0.203846,0.205289,0.880265]'),
+  (11, 22, '{"user":"Jill","user_id":22,"zipcode":[94568,94507,94582]}', '[0.226980,0.579658,0.933939]'),
+  (12, 23, '{"user":"Bob","user_id":31,"zipcode":[94477,94507]}', '[0.181664,0.013905,0.628127]'),
+  (13, 24, '{"user":"Mary","user_id":72,"zipcode":[94536]}', '[0.442633,0.637534,0.633993]'),
+  (14, 25, '{"user":"Ted","user_id":56,"zipcode":[94507,94582]}', '[0.190118,0.959676,0.796483]');
+
+select * from t1 where JSON_CONTAINS( j->'$.zipcode',CAST('94507' AS JSON)) order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5; 
+select * from t1 where JSON_CONTAINS( j->'$.zipcode',CAST('94507' AS JSON)) order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select * from t1 where JSON_CONTAINS( j->'$.zipcode',CAST('94507' AS JSON)) order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+##列存+向量索引
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 int, v vector(3), primary key(c1), vector index idx3(v) with (distance=l2, type=ivf_sq8));
+insert into t1 values(1, 1, 10, '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, 9, '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, 8, '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, 7, '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 6, '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, 5, '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, 4, '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, 3, '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, 2, '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, 10, 1, '[0.563644,0.811224,0.175574]');
+select * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select /*+index(t1 idx1) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select /*+index(t1 idx3) */ * from t1 where c2 > 5 and c3 < 6 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+select * from t1 order by l2_distance(v, [0.712338,0.603321,0.133444]) APPROXIMATE limit 5;
+
+##pdml结合update
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 int, c3 varchar(20), v vector(3), primary key(c1), vector index idx3(v) with (distance=l2, type=ivf_sq8));
+insert into t1 values(1, 1, 'GfHnmWjRxTaIErsZ', '[0.203846,0.205289,0.880265]');
+insert into t1 values(2, 2, 'LKmNtrEbUvQPJZXODyF', '[0.226980,0.579658,0.933939]');
+insert into t1 values(3, 3, 'aFGhzNVwKtUCXsJoRp', '[0.181664,0.013905,0.628127]');
+insert into t1 values(4, 4, 'lzEjkIrFbHNGpVuoXwQA', '[0.442633,0.637534,0.633993]');
+insert into t1 values(5, 5, 'yMBsQOVnfiGeRHYDpTk', '[0.190118,0.959676,0.796483]');
+insert into t1 values(6, 6, 'qXCvnWjDLYtgsuPfA', '[0.710370,0.007130,0.710913]');
+insert into t1 values(7, 7, 'PRhFJtnaeXkvcQLWM', '[0.238120,0.289662,0.970101]');
+insert into t1 values(8, 8, 'GxoFSdZLNrMpWyQlT', '[0.168794,0.567442,0.062338]');
+insert into t1 values(9, 9, 'vTzmaHiBKwLCXOjqsY', '[0.901419,0.676738,0.122339]');
+insert into t1 values(10, 10, 'NLcYpTsirQZkWgJOUx', '[0.563644,0.811224,0.175574]');
+insert into t1 values(100, 100, null,'[0.563644,0.811224,0.175574]');
+update /*+enable_parallel_dml parallel(2)*/t1 set c3=(select c1 from t1  limit 1) where c3 is null;
+update t1 set c3=(select /*+enable_parallel_dml parallel(2)*/c1 from t1  limit 1) where c3 is null;
+
+
+
+--echo  ########清空回收站，删除测试数据库，表等 ##########
+--disable_warnings
+drop database  IF EXISTS  obljh;
+--enable_warnings
+purge recyclebin;
+
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+--enable_query_log
+
+--delimiter ;
+--disable_query_log
+connection default;
+eval set session ob_query_timeout=$ci_restore_ob_query_timeout;
+eval set session ob_trx_timeout=$ci_restore_ob_trx_timeout;
+--enable_query_log
