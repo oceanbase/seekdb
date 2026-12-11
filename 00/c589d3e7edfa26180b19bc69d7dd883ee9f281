@@ -1,0 +1,36 @@
+src/sql/resolver/dml/ob_del_upd_resolver.cpp
+  s_77e60e30e9bd45::t_2afbd1b8a88fbc 604-606
+src/observer/omt/ob_ai_service.cpp
+  s_77e60e30e9bd45::t_4984edcd599a9f 275,279-280,285-286,295,302,334-339,402-413
+src/sql/ob_result_set.cpp
+  s_77e60e30e9bd45::t_2afbd1b8a88fbc 212,216,219
+tests/mysqltest/disabled/ai_function/r/ai_column_retry_strict.result
+  s_77e60e30e9bd45::t_4be3c262b1fc9b 74-75
+tests/mysqltest/disabled/ai_function/t/ai_column_retry_strict.test
+  s_77e60e30e9bd45::t_4be3c262b1fc9b 103-105
+src/sql/code_generator/ob_static_engine_cg.cpp
+  s_77e60e30e9bd45::t_2afbd1b8a88fbc 51,5901-5918
+src/rootserver/ob_ddl_service.cpp
+  s_77e60e30e9bd45::t_2afbd1b8a88fbc 13570-13572
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "00c589d3e7edfa26180b19bc69d7dd883ee9f281",
+  "prompts": {},
+  "sessions": {
+    "s_77e60e30e9bd45": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a259b4-678c-7592-8ad8-8954f279de3a",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "wangzelin.wzl <wangzelin.wzl@oceanbase.com>"
+    }
+  },
+  "trace_turns": {
+    "t_2afbd1b8a88fbc": 5,
+    "t_4984edcd599a9f": 5,
+    "t_4be3c262b1fc9b": 5
+  }
+}
