@@ -362,6 +362,42 @@ impl TabletStore {
         major_sums: &[crate::MajorColumnSum],
         rows: impl IntoIterator<Item = Result<PhysicalRow, Error>>,
     ) -> Result<(), Error> {
+        let tablet = point.tablet;
+        let attempt = point.attempt;
+        let through = point.coverage.map_or(0, |root| root.through);
+        self.restore_tablet_tables(point, sequence, major_baseline, major_sums, || {
+            let mut writer = self.row_writer(tablet)?;
+            let mut previous: Option<(Vec<u8>, u64)> = None;
+            for row in rows {
+                let row = row?;
+                let valid = if let Some(attempt) = attempt {
+                    row.version == attempt.base_version.get() && matches!(&row.data, FrozenTabletData::Value(_))
+                } else {
+                    row.version != 0 && row.version <= through
+                };
+                if !valid || previous.as_ref().is_some_and(|(key, version)| {
+                    key > &row.key || (key == &row.key && *version <= row.version)
+                }) {
+                    return Err(Error::InvalidExport);
+                }
+                if !matches!(row.data, FrozenTabletData::Value(_) | FrozenTabletData::Delete(_)) {
+                    return Err(Error::UnsupportedRow);
+                }
+                writer.append(&row)?;
+                previous = Some((row.key, row.version));
+            }
+            Ok(writer.finish()?.map(Arc::new).into_iter().collect())
+        })
+    }
+
+    pub(crate) fn restore_tablet_tables(
+        &self,
+        point: TabletRestorePoint,
+        sequence: u64,
+        major_baseline: Option<u64>,
+        major_sums: &[crate::MajorColumnSum],
+        materialize: impl FnOnce() -> Result<Vec<Arc<crate::sstable::Sstable>>, Error>,
+    ) -> Result<(), Error> {
         let TabletRestorePoint { tablet, coverage, history_floor, backfill, attempt } = point;
         let through = coverage.map_or(0, |root| root.through);
         if sequence == 0 || history_floor > through
@@ -385,27 +421,7 @@ impl TabletStore {
         }
         drop(snapshot);
 
-        let mut writer = self.row_writer(tablet)?;
-        let mut previous: Option<(Vec<u8>, u64)> = None;
-        for row in rows {
-            let row = row?;
-            let valid = if let Some(attempt) = attempt {
-                row.version == attempt.base_version.get() && matches!(&row.data, FrozenTabletData::Value(_))
-            } else {
-                row.version != 0 && row.version <= through
-            };
-            if !valid || previous.as_ref().is_some_and(|(key, version)| {
-                key > &row.key || (key == &row.key && *version <= row.version)
-            }) {
-                return Err(Error::InvalidExport);
-            }
-            if !matches!(row.data, FrozenTabletData::Value(_) | FrozenTabletData::Delete(_)) {
-                return Err(Error::UnsupportedRow);
-            }
-            writer.append(&row)?;
-            previous = Some((row.key, row.version));
-        }
-        let tables = writer.finish()?.map(Arc::new).into_iter().collect::<Vec<_>>();
+        let tables = materialize()?;
         let root = TabletRoot { coverage, backfill }.encode();
         self.tables.publish(tablet, &[], &tables, |write| {
             if let Some(attempt) = attempt {

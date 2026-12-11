@@ -25,7 +25,6 @@ pub use replication::{Baseline, Standby};
 pub use rows::{IndexKeys, PinnedRows, RowWrite};
 
 use std::io;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use file_io::ExclusiveFile;
@@ -64,7 +63,6 @@ pub struct StorageEngine {
     tablets: TabletStore,
     stream: Stream,
     wal: Env,
-    directory: PathBuf,
     checkpoint: CheckpointStore,
     maintenance: Mutex<maintenance::Maintenance>,
     _lock: ExclusiveFile,
@@ -91,8 +89,13 @@ impl StorageEngine {
 
     /// Select a durable transaction checkpoint before advancing WAL retention.
     pub fn checkpoint(&self) -> Result<u64, Error> {
+        maintenance::flush_applied_tablets(self)?;
+        self.publish_checkpoint()
+    }
+
+    fn publish_checkpoint(&self) -> Result<u64, Error> {
         self.checkpoint
-            .publish(&self.directory, &self.stream, &self.engine, &self.tablets)
+            .publish(&self.stream, &self.engine, &self.tablets)
     }
 }
 

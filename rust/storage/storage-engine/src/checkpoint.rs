@@ -12,14 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use tablet_storage::TabletStore;
-use transaction::{Engine, TabletId};
+use transaction::{CheckpointRecords, Engine, TabletId};
 use wal::Stream;
 
 use crate::Error;
@@ -36,11 +36,23 @@ pub(super) struct SelectionGuard<'a> {
 }
 
 impl CheckpointStore {
-    pub(super) fn load(directory: &Path) -> Result<Option<Vec<u8>>, Error> {
+    fn load_seed(directory: &Path) -> Result<Option<Vec<u8>>, Error> {
         match fs::read(directory.join(FILE_NAME)) {
             Ok(image) => Ok(Some(image)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) fn recovery_image(
+        tablets: &TabletStore,
+        directory: &Path,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        match tablets.recovery_records().map_err(Error::Tablet)? {
+            None => Self::load_seed(directory),
+            Some(records) => CheckpointRecords::restore_image(&records.head, records.entries)
+                .map(Some)
+                .map_err(Error::Transaction),
         }
     }
 
@@ -60,34 +72,30 @@ impl CheckpointStore {
 
     pub(super) fn publish(
         &self,
-        directory: &Path,
         stream: &Stream,
         engine: &Engine,
         tablets: &TabletStore,
     ) -> Result<u64, Error> {
         let mut selected = self.pin_selection()?;
         let recycle = stream.checkpoint_recycle_boundary().map_err(Error::Wal)?;
-        let image = engine.checkpoint().map_err(Error::Transaction)?;
-        tablets
-            .check_checkpoint_coverage(image.required_publications())
-            .map_err(Error::Tablet)?;
-
-        let pending = directory.join("transaction.checkpoint.pending");
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&pending)?;
-        file.write_all(image.bytes())?;
-        file_io::order_file_writes(&file)?;
-        file_io::close_file(file)?;
-        fs::rename(pending, directory.join(FILE_NAME))?;
-        file_io::sync_directory(directory).map_err(Error::DirectorySync)?;
-
-        engine
-            .acknowledge_checkpoint(&image)
+        let roots = tablets.pin_all().map_err(Error::Tablet)?;
+        let coverage = roots
+            .iter()
+            .filter_map(|root| root.coverage().map(|p| (p.tablet, p)))
+            .collect();
+        let records = engine
+            .checkpoint_records_with_publications(None, &coverage)
             .map_err(Error::Transaction)?;
-        *selected.selected_scn = image.replay_scn();
+        tablets
+            .check_checkpoint_coverage(records.required_publications())
+            .map_err(Error::Tablet)?;
+        tablets
+            .publish_checkpoint_records(&records)
+            .map_err(Error::Tablet)?;
+        engine
+            .acknowledge_checkpoint_records(&records)
+            .map_err(Error::Transaction)?;
+        *selected.selected_scn = records.replay_scn();
         recycle.advance().map_err(Error::Wal)
     }
 

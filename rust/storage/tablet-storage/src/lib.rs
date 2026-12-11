@@ -34,6 +34,8 @@ mod disk_rows;
 pub mod row_merge;
 pub mod sstable;
 pub mod sstable_manifest;
+mod checkpoint_records;
+pub use checkpoint_records::RecoveryRecords;
 pub mod table_set;
 pub use publication::{Backfill, TabletRestorePoint};
 
@@ -104,6 +106,7 @@ const TABLE_BLOCK_BYTES: u64 = (2 * MAX_ENCODED_KEY_BYTES + 2 * storage_io::HEAD
 
 pub struct TabletStore {
     store: kv::Store,
+    recovery_publisher: Mutex<()>,
     tables: sstable_manifest::Store,
     publishers: [Mutex<()>; 64],
     sequence_reservations: [Mutex<()>; 64],
@@ -764,6 +767,7 @@ impl TabletStore {
         )?;
         Ok(Self {
             store,
+            recovery_publisher: Mutex::new(()),
             tables,
             publishers: std::array::from_fn(|_| Mutex::new(())),
             sequence_reservations: std::array::from_fn(|_| Mutex::new(())),
@@ -853,6 +857,13 @@ impl TabletStore {
 
     pub fn pin(&self, tablet: TabletId) -> Result<PhysicalTablet, Error> {
         self.tables.pin_with_metadata(tablet)
+    }
+
+    /// Capture a transaction cutoff while the pinned physical generations cannot change.
+    pub fn capture_with_roots<T>(&self, capture: impl FnOnce() -> T) -> Result<(Vec<PhysicalTablet>, T), Error> {
+        let _publishers = self.publishers.iter().map(|lock| lock.lock().map_err(|_| Error::Corrupt))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((self.tables.pin_all()?, capture()))
     }
 
     pub fn pin_all(&self) -> Result<Vec<PhysicalTablet>, Error> {

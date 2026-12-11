@@ -24,6 +24,7 @@ pub(super) enum Key {
     MajorSum = 8,
     MajorBaseline = 9,
     Manifest = 10,
+    Recovery = 11,
 }
 
 

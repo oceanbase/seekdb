@@ -203,6 +203,11 @@ mod tests {
         instance.tablets.flush(engine, retired).unwrap().unwrap();
         instance.retire_test_tablet(retired);
         instance.checkpoint().unwrap();
+        assert!(!engine.can_release_tablet(retired).unwrap());
+        drop(statement);
+        engine.advance_history_floor(engine.snapshot(None).unwrap().version()).unwrap();
+        instance.checkpoint().unwrap();
+        assert!(engine.can_release_tablet(retired).unwrap());
         assert!(!instance
             .tablets
             .remove_retired_tablet(retired, std::num::NonZeroUsize::MIN)

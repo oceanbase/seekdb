@@ -16,11 +16,13 @@ use std::io::{Read, Write};
 use std::ops::Bound;
 use std::sync::Arc;
 
-use transaction::{FrozenTabletData, TabletId, TabletPublication};
+use transaction::{FrozenRowVersion, TxId, FrozenTabletData, TabletId, TabletPublication};
 
 use crate::{Backfill, BackfillAttempt, Error, MajorColumnSum, PhysicalRow, PhysicalTablet, TabletRestorePoint, TabletStore};
 
 const MAGIC: [u8; 8] = *b"OBTAB006";
+const PHYSICAL_MAGIC: [u8; 8] = *b"OBTAB007";
+const TABLE_END: u8 = 3;
 const END: u8 = 2;
 
 impl PhysicalTablet {
@@ -55,7 +57,11 @@ impl PhysicalTablet {
         let coverage = self.image_coverage(replay_scn, replay_lsn)?;
         let (through, lsn) = coverage.map_or((0, 0), |root| (root.through, root.replay_lsn));
 
-        writer.write_all(&MAGIC)?;
+        let physical = self.tables.iter().any(|table| table.has_pending());
+        if physical && (coverage != point.coverage || point.attempt.is_some()) {
+            return Err(Error::InvalidExport);
+        }
+        writer.write_all(if physical { &PHYSICAL_MAGIC } else { &MAGIC })?;
         let sequence = crate::sequence::next_sequence(&self.snapshot, self.tablet)?;
         let major_baseline = self.major_baseline()?.filter(|&version| version <= through).unwrap_or(0);
         for field in [point.tablet.0, through, lsn, point.history_floor, sequence, major_baseline] {
@@ -72,19 +78,42 @@ impl PhysicalTablet {
         }
         writer.write_all(&0_u64.to_be_bytes())?;
         let row_limit = point.attempt.map_or(through, |attempt| attempt.base_version.get());
-        for row in self.versions_at(Bound::Unbounded, Bound::Unbounded, row_limit)? {
-            let row = row?;
-            let (kind, payload) = match row.data {
-                FrozenTabletData::Value(value) => (0, value),
-                FrozenTabletData::Delete(key) => (1, key),
-                _ => return Err(Error::Corrupt),
-            };
-            writer.write_all(&[kind])?;
-            writer.write_all(&row.version.to_be_bytes())?;
-            writer.write_all(&(row.key.len() as u32).to_be_bytes())?;
-            writer.write_all(&(payload.len() as u32).to_be_bytes())?;
-            writer.write_all(&row.key)?;
-            writer.write_all(&payload)?;
+        if physical {
+            for table in &self.tables {
+                for row in table.version_rows(kv::Range::all(), false) {
+                    let row = row?;
+                    let (tag, payload) = match row.data {
+                        FrozenTabletData::Value(value) => (0, value),
+                        FrozenTabletData::Delete(key) => (1, key),
+                        _ => return Err(Error::Corrupt),
+                    };
+                    match row.version {
+                        FrozenRowVersion::Pending { transaction, sequence } => {
+                            writer.write_all(&[4 + tag])?;
+                            writer.write_all(&transaction.0.to_be_bytes())?;
+                            writer.write_all(&sequence.to_be_bytes())?;
+                        }
+                        FrozenRowVersion::Committed { version } => {
+                            writer.write_all(&[tag])?;
+                            writer.write_all(&version.to_be_bytes())?;
+                        }
+                    }
+                    write_payload(&mut writer, &row.key, &payload)?;
+                }
+                writer.write_all(&[TABLE_END])?;
+            }
+        } else {
+            for row in self.versions_at(Bound::Unbounded, Bound::Unbounded, row_limit)? {
+                let row = row?;
+                let (kind, payload) = match row.data {
+                    FrozenTabletData::Value(value) => (0, value),
+                    FrozenTabletData::Delete(key) => (1, key),
+                    _ => return Err(Error::Corrupt),
+                };
+                writer.write_all(&[kind])?;
+                writer.write_all(&row.version.to_be_bytes())?;
+                write_payload(&mut writer, &row.key, &payload)?;
+            }
         }
         writer.write_all(&[END])?;
         writer.flush()?;
@@ -94,7 +123,8 @@ impl PhysicalTablet {
 
 impl TabletStore {
     pub fn read_image(&self, tablet: TabletId, mut reader: impl Read) -> Result<(), Error> {
-        if read_bytes::<8>(&mut reader)? != MAGIC || read_u64(&mut reader)? != tablet.0 {
+        let magic = read_bytes::<8>(&mut reader)?;
+        if (magic != MAGIC && magic != PHYSICAL_MAGIC) || read_u64(&mut reader)? != tablet.0 {
             return Err(Error::InvalidExport);
         }
         let through = read_u64(&mut reader)?;
@@ -133,6 +163,36 @@ impl TabletStore {
             major_sums.push(sum);
         }
         let point = TabletRestorePoint { tablet, coverage, history_floor, backfill, attempt };
+        if magic == PHYSICAL_MAGIC {
+            if attempt.is_some() { return Err(Error::InvalidExport); }
+            return self.restore_tablet_tables(point, sequence, major_baseline, &major_sums, || {
+                let mut tables = Vec::new();
+                let mut writer = None;
+                loop {
+                    let [tag] = read_bytes(&mut reader)?;
+                    match tag {
+                        END if writer.is_none() && reader.read(&mut [0])? == 0 => break,
+                        TABLE_END => {
+                            let builder: crate::sstable::RowWriter<'_> = writer.take().ok_or(Error::InvalidExport)?;
+                            tables.push(Arc::new(builder.finish()?.ok_or(Error::InvalidExport)?));
+                        }
+                        0 | 1 | 4 | 5 => {
+                            let first = read_u64(&mut reader)?;
+                            let version = if tag < 2 && first > 0 && first <= through {
+                                FrozenRowVersion::Committed { version: first }
+                            } else if tag >= 4 && first > 0 {
+                                FrozenRowVersion::Pending { transaction: TxId(first), sequence: read_u64(&mut reader)? }
+                            } else { return Err(Error::InvalidExport); };
+                            let (key, data) = read_payload(&mut reader, tag & 1)?;
+                            if writer.is_none() { writer = Some(self.row_writer(tablet)?); }
+                            writer.as_mut().unwrap().append_version(&key, version, &data)?;
+                        }
+                        _ => return Err(Error::InvalidExport),
+                    }
+                }
+                Ok(tables)
+            });
+        }
         let rows = std::iter::from_fn(|| read_row(&mut reader).transpose());
         self.restore_tablet_image(point, sequence, major_baseline, &major_sums, rows)
     }
@@ -156,6 +216,19 @@ fn read_row(reader: &mut impl Read) -> Result<Option<PhysicalRow>, Error> {
         return Err(Error::InvalidExport);
     }
     let version = read_u64(reader)?;
+    let (key, data) = read_payload(reader, kind)?;
+    Ok(Some(PhysicalRow { key, version, data }))
+}
+
+fn write_payload(writer: &mut impl Write, key: &[u8], payload: &[u8]) -> Result<(), Error> {
+    writer.write_all(&(key.len() as u32).to_be_bytes())?;
+    writer.write_all(&(payload.len() as u32).to_be_bytes())?;
+    writer.write_all(key)?;
+    writer.write_all(payload)?;
+    Ok(())
+}
+
+fn read_payload(reader: &mut impl Read, kind: u8) -> Result<(Vec<u8>, FrozenTabletData), Error> {
     let key_len = u32::from_be_bytes(read_bytes(reader)?) as usize;
     let value_len = u32::from_be_bytes(read_bytes(reader)?) as usize;
     if key_len > crate::MAX_ENCODED_KEY_BYTES || value_len > crate::MAX_ROW_BYTES {
@@ -170,7 +243,7 @@ fn read_row(reader: &mut impl Read) -> Result<Option<PhysicalRow>, Error> {
     } else {
         FrozenTabletData::Delete(Arc::from(value))
     };
-    Ok(Some(PhysicalRow { key, version, data }))
+    Ok((key, data))
 }
 
 fn read_u64(reader: &mut impl Read) -> Result<u64, Error> {

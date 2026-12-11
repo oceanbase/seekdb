@@ -51,12 +51,11 @@ impl StorageEngine {
         if directory.join(replication::DEMOTED_ROLE).try_exists()? {
             return Err(Error::DemotedRole);
         }
-        let checkpoint = CheckpointStore::load(&directory)?;
         let wal_path = directory.join("wal");
         if !allow_create && !wal_path.try_exists()? {
             return Err(Error::MissingWal);
         }
-        let can_bootstrap = allow_create && checkpoint.is_none();
+        let can_bootstrap = allow_create && !directory.join(crate::checkpoint::FILE_NAME).try_exists()?;
         let bootstrap_metadata =
             can_bootstrap && Stream::is_pristine_bootstrap(&wal_path).map_err(Error::Wal)?;
         let tablet_path = directory.join("tablet");
@@ -66,6 +65,7 @@ impl StorageEngine {
             TabletStore::open_existing(tablet_path)
         }
         .map_err(Error::Tablet)?;
+        let checkpoint = CheckpointStore::recovery_image(&tablets, &directory)?;
         let can_bootstrap_wal = can_bootstrap && tablets.is_empty().map_err(Error::Tablet)?;
         if can_bootstrap_wal {
             fs::create_dir_all(&wal_path)?;
@@ -116,7 +116,6 @@ impl StorageEngine {
             tablets,
             stream,
             wal,
-            directory,
             checkpoint: CheckpointStore::new(checkpoint_scn),
             _lock: lock,
         })
@@ -196,6 +195,7 @@ pub(super) fn replay(
             _ => return Err(Error::Transaction(transaction::Error::InvalidLog)),
         }
     }
+    tablets.bind_pending_transactions(recovery.reader()).map_err(Error::Tablet)?;
     recovery.seal(tail.durable_end_lsn).map_err(Error::Transaction)?;
     for tablet in recovery.live_tablets() {
         tablets.pin(tablet).map_err(Error::Tablet)?;

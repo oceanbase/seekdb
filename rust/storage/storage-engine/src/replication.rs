@@ -55,7 +55,8 @@ impl StorageEngine {
         // Keep history at the checkpoint available until the physical generation is pinned.
         let _history = self.engine.snapshot(None).map_err(Error::Transaction)?;
         let wal_base = self.stream.applied_segment_boundary().map_err(Error::Wal)?;
-        let image = self.engine.checkpoint().map_err(Error::Transaction)?;
+        let (roots, image) = self.tablets.capture_with_roots(|| self.engine.checkpoint()).map_err(Error::Tablet)?;
+        let image = image.map_err(Error::Transaction)?;
         let position = Checkpoint::inspect_position(image.bytes()).map_err(Error::Transaction)?;
         let retention = self
             .stream
@@ -65,7 +66,7 @@ impl StorageEngine {
             image,
             position,
             wal_base,
-            roots: self.tablets.pin_all().map_err(Error::Tablet)?,
+            roots,
             stream: &self.stream,
             _retention: retention,
         })
@@ -263,5 +264,43 @@ impl Standby {
 impl Drop for Standby {
     fn drop(&mut self) {
         let _ = self.stream.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use transaction::{Isolation, Mutation};
+
+    #[test]
+    fn seed_preserves_flushed_pending_rows_until_the_decision_arrives() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("primary");
+        let target = dir.path().join("standby");
+        let tablet = {
+            let primary = StorageEngine::open(&source).unwrap();
+            let tablet = primary.allocate_test_tablet();
+            let engine = primary.transaction_engine();
+            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            let stmt = engine.begin_statement(&tx).unwrap();
+            engine.write_statement_batch(&tx, &stmt, tablet,
+                &[Mutation::put(b"key", &vec![7; 128 * 1024])]).unwrap();
+            engine.end_statement(&tx, &stmt, false).unwrap();
+            primary.checkpoint().unwrap();
+            let baseline = primary.capture_baseline().unwrap();
+            baseline.seed(&target).unwrap();
+            let mut standby = Standby::open(&target).unwrap();
+            standby.verify().unwrap();
+            engine.commit(&tx).unwrap();
+            baseline.catch_up(&mut standby).unwrap();
+            standby.verify().unwrap();
+            tablet
+        };
+        Standby::open(&target).unwrap().switchover(&source).unwrap();
+        let promoted = StorageEngine::open_existing(&target).unwrap();
+        let snapshot = promoted.transaction_engine().snapshot(None).unwrap();
+        let reader = promoted.tablets().pin_read(tablet, &snapshot).unwrap();
+        let rows = reader.get_many(&[b"key"]).unwrap();
+        assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), vec![7; 128 * 1024]);
     }
 }

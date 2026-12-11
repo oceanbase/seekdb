@@ -51,6 +51,7 @@ impl Maintenance {
         let report = match self.maintain(instance, history_floor) {
             Err(
                 Error::Wal(wal::Error::ApplyPending)
+                | Error::Transaction(transaction::Error::CheckpointRowsPending)
                 | Error::Transaction(transaction::Error::EffectsPending)
                 | Error::Transaction(transaction::Error::Wal(wal::Error::ApplyPending))
                 | Error::Tablet(tablet_storage::Error::CutoffPending)
@@ -90,11 +91,11 @@ impl Maintenance {
         }
         let applied = engine.applied_wal_position(0).map_err(Error::Transaction)?;
         if self.observed_lsn == Some(applied.curr_lsn) {
-            let report = if eviction.is_empty() {
+            let report = if eviction.is_empty() && !engine.has_reclaimable_checkpoint_outcomes() {
                 None
             } else {
                 Some(MaintenanceReport {
-                    recycled_through: instance.checkpoint()?,
+                    recycled_through: instance.publish_checkpoint()?,
                 })
             };
             self.reclaim_retired(instance)?;
@@ -110,7 +111,7 @@ impl Maintenance {
 
         // Keep the position from the start of the pass. Writes admitted while
         // individual roots were published may still need a follow-up flush.
-        let recycled_through = instance.checkpoint()?;
+        let recycled_through = instance.publish_checkpoint()?;
         self.observed_lsn = Some(applied.curr_lsn);
         self.reclaim_retired(instance)?;
         Ok(Some(MaintenanceReport { recycled_through }))
@@ -136,7 +137,7 @@ impl Maintenance {
     }
 }
 
-fn flush_applied_tablets(instance: &StorageEngine) -> Result<(), Error> {
+pub(super) fn flush_applied_tablets(instance: &StorageEngine) -> Result<(), Error> {
     let engine = instance.transaction_engine();
     let tablets = instance.tablets();
     for tablet in engine.tablets_for_publication().map_err(Error::Transaction)? {
@@ -218,6 +219,114 @@ mod tests {
         let reader = reopened.tablets().pin_read(tablet, &snapshot).unwrap();
         let rows = reader.get_many(&[b"key"]).unwrap();
         assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), b"value");
+    }
+
+    #[test]
+    fn active_writer_reopens_after_incremental_checkpoints_on_two_tablets() {
+        let directory = tempfile::tempdir().unwrap();
+        let value = vec![0x42; 1024];
+        let (left, right) = {
+            let storage = StorageEngine::open(directory.path()).unwrap();
+            let left = storage.allocate_test_tablet();
+            let right = storage.allocate_test_tablet();
+            let engine = storage.transaction_engine();
+            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            for (tablet, count) in [(left, 2048usize), (right, 2048usize)] {
+                for first in (0..count).step_by(64) {
+                    let statement = engine.begin_statement(&tx).unwrap();
+                    let keys: Vec<_> = (first..first + 64).map(usize::to_be_bytes).collect();
+                    let rows: Vec<_> = keys.iter().map(|key| Mutation::put(key, &value)).collect();
+                    engine.write_statement_batch(&tx, &statement, tablet, &rows).unwrap();
+                    engine.end_statement(&tx, &statement, false).unwrap();
+                }
+            }
+            let old = engine.snapshot(None).unwrap();
+            storage.maintain(0).unwrap().expect("maintenance must publish this checkpoint");
+            let records = storage.tablets().recovery_records().unwrap().unwrap();
+            assert!(records.entries.values().map(Vec::len).sum::<usize>() + records.head.len() < 64 * 1024);
+            for _ in 0..3 {
+                storage.checkpoint().unwrap();
+                let repeated = storage.tablets().recovery_records().unwrap().unwrap();
+                assert_eq!(records.entries, repeated.entries);
+                assert_eq!(records.head, repeated.head);
+            }
+            for tablet in [left, right] {
+                let reader = storage.tablets().pin_read(tablet, &old).unwrap();
+                assert!(reader.get_many(&[&0usize.to_be_bytes()]).unwrap()[0].is_none());
+            }
+            engine.commit(&tx).unwrap();
+            for tablet in [left, right] {
+                let reader = storage.tablets().pin_read(tablet, &old).unwrap();
+                assert!(reader.get_many(&[&0usize.to_be_bytes()]).unwrap()[0].is_none());
+            }
+            (left, right)
+        };
+        let storage = StorageEngine::open_existing(directory.path()).unwrap();
+        let snapshot = storage.transaction_engine().snapshot(None).unwrap();
+        for tablet in [left, right] {
+            let reader = storage.tablets().pin_read(tablet, &snapshot).unwrap();
+            for key in [0usize, 1023, 2047] {
+                let rows = reader.get_many(&[&key.to_be_bytes()]).unwrap();
+                assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), value.as_slice());
+            }
+        }
+    }
+
+    #[test]
+    fn crash_during_cross_tablet_write_recovers_both_or_neither() {
+        const ROOT: &str = "STORAGE_ENGINE_CRASH_TEST_DIRECTORY";
+        const PHASE: &str = "STORAGE_ENGINE_CRASH_TEST_PHASE";
+        if let Some(path) = std::env::var_os(ROOT) {
+            let storage = StorageEngine::open(std::path::Path::new(&path)).unwrap();
+            let left = storage.allocate_test_tablet();
+            let right = storage.allocate_test_tablet();
+            storage.checkpoint().unwrap();
+            let txns = storage.transaction_engine();
+            let tx = txns.begin(Isolation::ReadCommitted, false).unwrap();
+            let payload = vec![7; 128 * 1024];
+            for tablet in [left, right] {
+                let statement = txns.begin_statement(&tx).unwrap();
+                txns.write_statement_batch(&tx, &statement, tablet, &[Mutation::put(b"k", &payload)]).unwrap();
+                txns.end_statement(&tx, &statement, false).unwrap();
+            }
+            storage.tablets().flush_and_reclaim(txns, left, 0, Instant::now() + Duration::from_secs(10)).result.unwrap();
+            let phase = std::env::var(PHASE).unwrap();
+            if phase == "left-only" {
+                assert!(matches!(storage.publish_checkpoint(), Err(Error::Transaction(transaction::Error::CheckpointRowsPending))));
+            } else {
+                storage.checkpoint().unwrap();
+                if phase.starts_with("commit") {
+                    txns.commit(&tx).unwrap();
+                    if phase == "commit-checkpoint" {
+                        storage.checkpoint().unwrap();
+                    }
+                }
+            }
+            // Deliberately bypass the database, WAL and transaction destructors.
+            std::process::exit(42);
+        }
+        for phase in ["left-only", "both-flushed", "commit-log", "commit-checkpoint"] {
+            let dir = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "maintenance::tests::crash_during_cross_tablet_write_recovers_both_or_neither"])
+                .env(ROOT, dir.path()).env(PHASE, phase).status().unwrap();
+            assert_eq!(status.code(), Some(42), "failed to reach crash point {phase}");
+            let storage = StorageEngine::open_existing(dir.path()).unwrap();
+            let snapshot = storage.transaction_engine().snapshot(None).unwrap();
+            let mut checked = 0;
+            for tablet in storage.tablets().pin_all().unwrap() {
+                if tablet.id() == crate::METADATA_TABLET { continue; }
+                let view = storage.tablets().pin_read(tablet.id(), &snapshot).unwrap();
+                let rows = view.get_many(&[b"k"]).unwrap();
+                if phase.starts_with("commit") {
+                    assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), vec![7; 128 * 1024]);
+                } else {
+                    assert!(rows[0].is_none());
+                }
+                checked += 1;
+            }
+            assert_eq!(checked, 2);
+        }
     }
 
     #[test]
