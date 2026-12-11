@@ -42,7 +42,7 @@ const FLUSH_BYTES: usize = 256 * 1024;
 // An older writer can hold the freeze cut open. Reject additional writers
 // once committed work waiting behind it exceeds the normal flush budget.
 const BACKLOG_LIMIT: usize = 16 * 1024 * 1024;
-const IDLE_FLUSH: Duration = Duration::from_secs(1);
+const IDLE_FLUSH: Duration = Duration::from_secs(10);
 type ReadPin = (Snapshot, PhysicalReadLease, Arc<View>);
 
 pub(super) struct Runtime {

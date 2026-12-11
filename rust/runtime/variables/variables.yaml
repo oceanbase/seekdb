@@ -518,7 +518,7 @@
 - {name: "low_priority_updates", type: "boolean", scope: "global_and_session", default: false}
 - {name: "lower_case_file_system", type: "boolean", scope: "global", default: false, access: "read_only"}
 - {name: "lower_case_table_names", type: "signed", scope: "global", default: 1, access: "read_only", max: 2, min: 0}
-- {name: "maintenance_interval_ms", type: "unsigned", scope: "global", default: 1000, min: 1, max: 86400000}
+- {name: "maintenance_interval_ms", type: "unsigned", scope: "global", default: 10000, min: 1, max: 86400000}
 - {name: "major_compact_trigger", type: "signed", scope: "global", default: 0, max: 65535, min: 0, description: "specifies how many minor freeze should be triggered between two major freeze, Range: [0,65535] in integer"}
 - {name: "major_freeze_duty_time", type: "text", scope: "global", default: "02:00", description: "the start time of system daily merge procedure. Range: [00:00, 24:00)"}
 - {name: "master_info_repository", type: "text", scope: "global_and_session", default: "FILE"}
