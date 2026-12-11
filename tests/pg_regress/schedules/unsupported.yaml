@@ -1,0 +1,72 @@
+suite: regress
+upstream_ref: origin/REL_19_STABLE
+entries:
+  - test: test_setup
+    category: c_extension_partial
+    reason: Uses regress.so via LANGUAGE C for 4 helper functions (binary_coercible, expanded_record_*) in addition to creating shared regression tables.
+  - test: create_function_c
+    category: c_extension
+    reason: Requires regress.so shared library and LANGUAGE C user-defined functions.
+  - test: create_type
+    category: c_extension
+    reason: Requires regress.so shared library and LANGUAGE C I/O functions.
+  - test: create_view
+    category: c_extension
+    reason: Requires regress.so shared library and LANGUAGE C functions.
+  - test: triggers
+    category: c_extension
+    reason: Requires regress.so shared library and LANGUAGE C trigger functions.
+  - test: type_sanity
+    category: c_extension
+    reason: Requires regress.so shared library and PG internal catalog assumptions.
+  - test: alter_generic
+    category: c_extension
+    reason: Loads regress.so via PG_LIBDIR for C language functions.
+  - test: attribute_version
+    category: c_extension
+    reason: Loads regress.so via PG_LIBDIR for C language functions.
+  - test: compression_pglz
+    category: c_extension
+    reason: Loads regress.so via PG_LIBDIR for TOAST/pglz internal helpers.
+  - test: conversion
+    category: c_extension
+    reason: Loads regress.so via PG_LIBDIR for custom encoding conversion C functions.
+  - test: encoding
+    category: c_extension
+    reason: Loads regress.so via PG_LIBDIR for encoding validation C functions.
+  - test: foreign_data
+    category: c_extension
+    reason: Loads regress.so via PG_LIBDIR for dummy FDW C handlers.
+  - test: indirect_toast
+    category: c_extension
+    reason: Loads regress.so via PG_LIBDIR for indirect TOAST C helpers.
+  - test: lock
+    category: c_extension
+    reason: Loads regress.so via PG_LIBDIR for lock testing C helpers.
+  - test: misc
+    category: c_extension
+    reason: Loads regress.so via PG_LIBDIR and depends on create_function_c C functions.
+  - test: misc_functions
+    category: c_extension
+    reason: Loads regress.so via PG_LIBDIR for internal PG C helper functions.
+  - test: nls
+    category: c_extension
+    reason: Loads regress.so via PG_LIBDIR for NLS/gettext C helpers.
+  - test: subscription
+    category: c_extension
+    reason: Loads regress.so via PG_LIBDIR and requires logical replication protocol.
+  - test: opr_sanity
+    category: depends_on_c_extension
+    reason: Depends on binary_coercible C function loaded from regress.so in test_setup.
+  - test: select_views
+    category: depends_on_c_extension
+    reason: Depends on views and C functions created by create_view.
+  - test: copy2
+    category: depends_on_c_extension
+    reason: Depends on C types or functions created by create_type/create_function_c.
+  - test: rowtypes
+    category: depends_on_c_extension
+    reason: Depends on expanded_record_* C functions loaded from regress.so in test_setup.
+  - test: rowtypes_alter
+    category: depends_on_c_extension
+    reason: Depends on rowtypes and C types/functions loaded from regress.so.

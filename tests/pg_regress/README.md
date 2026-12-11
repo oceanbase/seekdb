@@ -1,0 +1,83 @@
+# PostgreSQL 19 Regression & Isolation Test Suite
+
+This directory vendors the upstream PostgreSQL 19 (`REL_19_STABLE`) regression, isolation, and contrib SQL test suites along with schedules and runner scripts for validating PostgreSQL protocol and SQL compatibility.
+
+## Directory layout
+
+- `upstream/regress/`: Upstream PostgreSQL `src/test/regress` test cases (`sql/`, `expected/`, `data/`, `parallel_schedule`, `resultmap`).
+- `upstream/isolation/`: Upstream PostgreSQL `src/test/isolation` concurrency specs (`specs/`, `expected/`, `isolation_schedule`).
+- `upstream/contrib/`: Upstream PostgreSQL `contrib/*/sql`, `expected`, and `data` files across 54 modules.
+- `schedules/`:
+  - `gate.schedule`: Fast smoke subset (6 cases).
+  - `basic_track.schedule`: Core SQL and data-type subset (40 cases).
+  - `full_regress.schedule`: Full upstream `parallel_schedule`.
+  - `unsupported.yaml`: Known cases requiring PostgreSQL `LANGUAGE C` / `regress.so` extensions, used for XPASS reporting.
+- `run.py` / `run.sh`: Runner supporting both external endpoints (`--database`) and self-started `seekdb` instances (`--seekdb --run-dir`), producing `summary.json`, `pg_regress.log`, and `regression.diffs`.
+- `build_pg19_client.sh`: Builds a minimal PostgreSQL 19 client toolchain (`psql`, `pg_regress`, `pg_isolation_regress`, `isolationtester`, `libpq`) from a local PostgreSQL git checkout.
+- `sync_from_pg.py`: Re-syncs `upstream/`, `schedules/full_regress.schedule`, and `UPSTREAM_VERSION` from a local PostgreSQL git checkout.
+- `UPSTREAM_VERSION`: Records the exact upstream PostgreSQL commit SHA and file counts.
+
+## Prepare PostgreSQL 19 client binaries
+
+`run.py` locates `psql`, `pg_regress`, `pg_isolation_regress`, and `isolationtester` in the following order:
+
+1. `--pg-bin-dir <dir>`
+2. `PG_BIN_DIR` environment variable
+3. `PATH` (when both the runner binary and `psql` live in the same directory)
+4. Default local build output at `build/pg19-client/bin`
+
+To build the minimal client toolchain locally from a PostgreSQL 19 git checkout:
+
+```bash
+./tests/pg_regress/build_pg19_client.sh --pg-repo /path/to/postgres
+```
+
+## Run tests
+
+### Against an existing PostgreSQL / seekdb endpoint
+
+Run the smoke gate schedule:
+
+```bash
+./tests/pg_regress/run.sh --database 127.0.0.1:5432 --schedule gate --recreate-db
+```
+
+Run the basic track or full regression schedule:
+
+```bash
+./tests/pg_regress/run.sh --database 127.0.0.1:5432 --schedule basic --recreate-db
+./tests/pg_regress/run.sh --database 127.0.0.1:5432 --schedule full --recreate-db
+```
+
+Run the isolation suite (defaults to `upstream/isolation/isolation_schedule`):
+
+```bash
+./tests/pg_regress/run.sh --database 127.0.0.1:5432 --suite isolation --recreate-db
+```
+
+Pass `--pg-bin-dir /path/to/pg19/bin` if client binaries are outside `PATH` and `build/pg19-client/bin`.
+
+### Against a self-started seekdb binary
+
+```bash
+./tests/pg_regress/run.sh \
+  --seekdb build/bin/rust/service/server/seekdb \
+  --run-dir "$(mktemp -d "$PWD/build/pg_regress.XXXXXX")" \
+  --schedule gate \
+  --dbname test
+```
+
+## Outputs and exit codes
+
+Each run writes `summary.json`, `pg_regress.log`, `results/`, and (on diffs) `regression.diffs` under `--output-dir` (or `<run-dir>/pg_<suite>_output`, or `build/pg_regress_runtime/` by default).
+
+- `0`: All executed tests passed with no fatal server error.
+- `1`: One or more tests failed (non-fatal diff, syntax error, or unsupported feature).
+- `2`: Invalid arguments or missing prerequisites.
+- `3`: Fatal server error detected (crash, unexpected disconnect, `XX000` internal error, or failed post-run health check).
+
+## Sync upstream tests
+
+```bash
+python3 tests/pg_regress/sync_from_pg.py --pg-repo /path/to/postgres
+```

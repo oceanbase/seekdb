@@ -1,0 +1,17 @@
+upstream_repo=https://git.postgresql.org/git/postgresql.git
+upstream_ref=origin/REL_19_STABLE
+upstream_commit=154617c64ffb0c15522e166f726e59d0fe74ef6d
+upstream_commit_date=2026-12-10T11:23:47+09:00
+pg_version=19.0
+regress_files=545
+regress_bytes=18494660
+regress_sql_files=245
+regress_expected_files=280
+regress_data_files=18
+isolation_files=298
+isolation_bytes=2673555
+isolation_spec_files=144
+isolation_expected_files=153
+contrib_modules=54
+contrib_files=522
+contrib_bytes=4866638
