@@ -14,19 +14,30 @@
 
 use std::{ops::Deref, path::Path};
 
-use storage_engine::{Error, StorageEngine};
+use storage_engine::{DirectoryDurability, Error, SegmentSize, StorageEngine, StorageOptions};
 
 /// User-table instance backed by a private metadata KV instance.
 pub(crate) struct Instance(StorageEngine);
 
 impl Instance {
     pub(crate) fn open(path: &Path) -> Result<Self, Error> {
-        StorageEngine::open_with_metadata(path, true, open_metadata).map(Self)
+        Self::open_directory(path, true)
     }
 
     #[cfg(test)]
     pub(crate) fn open_existing(path: &Path) -> Result<Self, Error> {
-        StorageEngine::open_with_metadata(path, false, open_metadata).map(Self)
+        Self::open_directory(path, false)
+    }
+
+    fn open_directory(path: &Path, create: bool) -> Result<Self, Error> {
+        let options = StorageOptions {
+            wal_segment_size: SegmentSize::Standard,
+            table_layout: tablet_storage::TableLayout::default(),
+            directory_durability: DirectoryDurability::Required,
+        };
+        StorageEngine::open_directory(path, create, options, &mut Default::default(), |path, create, _| {
+            open_metadata(path, create)
+        }).map(Self)
     }
 }
 

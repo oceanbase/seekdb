@@ -19,6 +19,9 @@ mod startup;
 
 pub use tablet_lifecycle::METADATA_TABLET;
 pub use maintenance::MaintenanceReport;
+pub use startup::StorageOptions;
+pub use file_io::DirectoryDurability;
+pub use wal::SegmentSize;
 
 use std::io;
 use std::sync::{Arc, Mutex};

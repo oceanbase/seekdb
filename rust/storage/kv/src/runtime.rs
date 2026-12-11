@@ -28,7 +28,7 @@ use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
-use storage_engine::StorageEngine;
+use storage_engine::{SegmentSize, StorageEngine, StorageOptions};
 
 pub(super) struct Runtime {
     core: Arc<Core>,
@@ -62,12 +62,14 @@ impl Runtime {
         durability: DirectoryDurability,
         summary: &mut DirectorySyncSummary,
     ) -> Result<Arc<Self>> {
-        let instance = StorageEngine::open_file(
-            directory,
-            create,
-            durability,
-            summary,
-        )?;
+        let options = StorageOptions {
+            wal_segment_size: SegmentSize::Small,
+            table_layout: tablet_storage::TableLayout::compact(),
+            directory_durability: durability,
+        };
+        let instance = StorageEngine::open_directory(directory, create, options, summary, |path, create, summary| {
+            Ok(storage_metadata::Store::open_with_durability(path, create, durability, summary)?)
+        })?;
         let core = Arc::new(Core {
             instance,
             fenced: AtomicBool::new(false),

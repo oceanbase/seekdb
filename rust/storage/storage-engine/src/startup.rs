@@ -25,52 +25,22 @@ use wal::{BaseInfo, Env, RecoveryLog, SegmentSize, Stream};
 
 use crate::{Error, StorageEngine, checkpoint::CheckpointStore, tablet_lifecycle};
 
-struct InstanceSizing {
-    segment: SegmentSize,
-    tables: TableLayout,
-}
-
-impl InstanceSizing {
-    fn standard() -> Self {
-        Self { segment: SegmentSize::Standard, tables: TableLayout::default() }
-    }
-
-    fn compact() -> Self {
-        Self { segment: SegmentSize::Small, tables: TableLayout::compact() }
-    }
+pub struct StorageOptions {
+    pub wal_segment_size: SegmentSize,
+    pub table_layout: TableLayout,
+    pub directory_durability: DirectoryDurability,
 }
 
 impl StorageEngine {
-    /// Open an instance using terminal, file-backed metadata.
-    pub fn open_file(
+    /// The metadata factory runs under the instance lock once creation is known to be safe.
+    pub fn open_directory(
         directory: &Path,
         allow_create: bool,
-        durability: DirectoryDurability,
-        summary: &mut DirectorySyncSummary,
-    ) -> Result<Self, Error> {
-        Self::open_directory(directory, allow_create, InstanceSizing::compact(), durability, summary,
-            |path, create, summary| Ok(Store::open_with_durability(path, create, durability, summary)?))
-    }
-
-    /// The factory runs under the instance lock, after determining whether metadata may be created.
-    pub fn open_with_metadata(
-        directory: &Path,
-        allow_create: bool,
-        open_metadata: impl FnOnce(&Path, bool) -> Result<Store, Error>,
-    ) -> Result<Self, Error> {
-        Self::open_directory(directory, allow_create, InstanceSizing::standard(),
-            DirectoryDurability::Required, &mut DirectorySyncSummary::default(),
-            |path, create, _| open_metadata(path, create))
-    }
-
-    fn open_directory(
-        directory: &Path,
-        allow_create: bool,
-        sizing: InstanceSizing,
-        durability: DirectoryDurability,
+        options: StorageOptions,
         summary: &mut DirectorySyncSummary,
         open_metadata: impl FnOnce(&Path, bool, &mut DirectorySyncSummary) -> Result<Store, Error>,
     ) -> Result<Self, Error> {
+        let durability = options.directory_durability;
         if allow_create {
             fs::create_dir_all(directory)?;
         }
@@ -85,7 +55,7 @@ impl StorageEngine {
         let tablet_path = directory.join("tablet");
         let metadata = open_metadata(&tablet_path, bootstrap_metadata, summary)?;
         let tablets = TabletStore::open_with_layout(
-            &tablet_path, metadata.clone(), sizing.tables, durability, summary,
+            &tablet_path, metadata.clone(), options.table_layout, durability, summary,
         ).map_err(Error::Tablet)?;
         let checkpoint = CheckpointStore::recovery_image(&tablets)?;
         let can_bootstrap_wal = allow_create && tablets.is_empty().map_err(Error::Tablet)?;
@@ -106,7 +76,7 @@ impl StorageEngine {
                 if !can_bootstrap_wal {
                     return Err(Error::MissingWal);
                 }
-                wal.create_with_segment_size(BaseInfo::ORIGIN, 0, sizing.segment).map_err(Error::Wal)?
+                wal.create_with_segment_size(BaseInfo::ORIGIN, 0, options.wal_segment_size).map_err(Error::Wal)?
             }
             Err(error) => return Err(Error::Wal(error)),
         };
@@ -191,15 +161,21 @@ fn replay(
 #[cfg(test)]
 impl StorageEngine {
     pub(crate) fn open(directory: &Path) -> Result<Self, Error> {
-        Self::open_with_metadata(directory, true, open_test_metadata)
+        Self::open_test_directory(directory, true)
     }
 
     pub(crate) fn open_existing(directory: &Path) -> Result<Self, Error> {
-        Self::open_with_metadata(directory, false, open_test_metadata)
+        Self::open_test_directory(directory, false)
     }
-}
 
-#[cfg(test)]
-fn open_test_metadata(path: &Path, create: bool) -> Result<Store, Error> {
-    Ok(if create { Store::open(path)? } else { Store::open_existing(path)? })
+    fn open_test_directory(directory: &Path, create: bool) -> Result<Self, Error> {
+        let options = StorageOptions {
+            wal_segment_size: SegmentSize::Standard,
+            table_layout: TableLayout::default(),
+            directory_durability: DirectoryDurability::Required,
+        };
+        Self::open_directory(directory, create, options, &mut Default::default(), |path, create, _| {
+            Ok(if create { Store::open(path)? } else { Store::open_existing(path)? })
+        })
+    }
 }
