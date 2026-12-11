@@ -17,8 +17,7 @@
 use super::{Backend, Cursor, Error, Range, Read, Result, Snapshot, Transaction, Write};
 use file_io::{DirectoryDurability, DirectorySyncSummary, ExclusiveFile};
 use std::{
-    cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, BufWriter, Read as IoRead, Seek, SeekFrom, Write as IoWrite},
     ops::Bound,
@@ -345,7 +344,6 @@ impl Backend for FileStore {
             store: self,
             base: self.state()?.view.clone(),
             changes: BTreeMap::new(),
-            points: RefCell::default(),
         }))
     }
 }
@@ -355,11 +353,9 @@ struct Batch<'a> {
     store: &'a FileStore,
     base: View,
     changes: Changes,
-    points: RefCell<BTreeSet<Vec<u8>>>,
 }
 impl Write for Batch<'_> {
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        self.points.borrow_mut().insert(key.to_vec());
         match self.changes.get(key) {
             Some(v) => Ok(v.clone()),
             None => self.base.get(key),
@@ -384,11 +380,10 @@ impl Write for Batch<'_> {
             store,
             base,
             changes,
-            points,
         } = *self;
         let mut state = store.state()?;
         if !Arc::ptr_eq(&state.view.index, &base.index) {
-            for k in points.borrow().iter().chain(changes.keys()) {
+            for k in changes.keys() {
                 if state.view.index.get(k).map(|v| v.revision)
                     != base.index.get(k).map(|v| v.revision)
                 {

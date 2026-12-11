@@ -1322,18 +1322,17 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
     };
     let store = TabletStore::open(directory).unwrap();
     let conflict = store.tables.update_metadata(&[], |write| {
-        assert!(write.get(b"observed")?.is_none());
+        write.put(b"contended", b"first")?;
         let mut other = store.store.begin()?;
-        other.put(b"observed", b"concurrent")?;
+        other.put(b"contended", b"concurrent")?;
         other.commit()?;
-        write.put(b"dependent", b"stale")?;
         Ok(())
     });
     assert!(matches!(
         conflict,
         Err(Error::Manifest(sstable_manifest::Error::Metadata(storage_metadata::Error::Conflict)))
     ));
-    assert!(store.store.get(b"dependent").unwrap().is_none());
+    assert_eq!(store.store.get(b"contended").unwrap().as_deref(), Some(&b"concurrent"[..]));
     store.register(tablet).unwrap();
     let initial = store.flush(engine, tablet).unwrap().unwrap();
     let base = initial.coverage();

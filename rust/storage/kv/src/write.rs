@@ -16,63 +16,11 @@ use crate::{
     encode_key, encode_range, read_point, CommitInfo, Cursor, Error, Range, Result, Store, DATASET,
     MAX_VALUE_SIZE,
 };
-use std::cell::RefCell;
-use std::collections::BTreeSet;
-use std::ops::Bound;
 use transaction::{Isolation, Mutation};
-
-// Checking the set against (begin, commit] also detects inserts into an empty
-// scan. Bound the bookkeeping for callers that repeatedly issue distinct reads.
-#[derive(Default)]
-struct Reads {
-    points: BTreeSet<Vec<u8>>,
-    ranges: Vec<Range>,
-    bytes: usize,
-    all: bool,
-}
-
-impl Reads {
-    fn reserve(&mut self, size: usize) -> bool {
-        if self.all {
-            return false;
-        }
-        self.bytes = self.bytes.saturating_add(size + 32);
-        if self.bytes <= 256 * 1024 {
-            return true;
-        }
-        self.all = true;
-        self.points.clear();
-        self.ranges.clear();
-        false
-    }
-
-    fn point(&mut self, key: &[u8]) {
-        if !self.points.contains(key) && self.reserve(key.len()) {
-            self.points.insert(key.to_vec());
-        }
-    }
-
-    fn range(&mut self, range: &Range) {
-        let len = |bound: &std::ops::Bound<Vec<u8>>| match bound {
-            std::ops::Bound::Included(x) | std::ops::Bound::Excluded(x) => x.len(),
-            std::ops::Bound::Unbounded => 0,
-        };
-        if self.reserve(len(&range.start) + len(&range.end)) {
-            self.ranges.push(range.clone());
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        !self.all && self.points.is_empty() && self.ranges.is_empty()
-    }
-}
 
 pub struct Transaction<'a> {
     store: &'a Store,
     tx: transaction::Transaction,
-    base: transaction::Snapshot,
-    reads: RefCell<Reads>,
-    wrote: bool,
     failed: bool,
     finished: bool,
 }
@@ -82,24 +30,9 @@ impl<'a> Transaction<'a> {
         store.check_health()?;
         let engine = store.runtime.transaction_engine();
         let tx = engine.begin(Isolation::RepeatableRead, false)?;
-        let base = match engine
-            .snapshot(Some(&tx))
-            .and_then(|own| own.committed_at(own.version()))
-        {
-            Ok(base) => base,
-            Err(error) => {
-                if engine.abort(&tx).is_err() {
-                    store.runtime.fence();
-                }
-                return Err(error.into());
-            }
-        };
         Ok(Self {
             store,
             tx,
-            base,
-            reads: Default::default(),
-            wrote: false,
             failed: false,
             finished: false,
         })
@@ -124,14 +57,12 @@ impl<'a> Transaction<'a> {
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         self.check()?;
         let key = encode_key(key)?;
-        self.reads.borrow_mut().point(&key);
         read_point(&self.read()?, &key)
     }
 
     pub fn scan(&self, range: Range) -> Result<Cursor<'_>> {
         self.check()?;
         let range = encode_range(range)?;
-        self.reads.borrow_mut().range(&range);
         Ok(Cursor::new(&self.store.runtime, self.read()?, range))
     }
 
@@ -149,7 +80,6 @@ impl<'a> Transaction<'a> {
         let write = engine.write_statement_batch(&self.tx, &stmt, DATASET, &[mutation]);
         engine.end_statement(&self.tx, &stmt, write.is_err())?;
         write?;
-        self.wrote = true;
         Ok(())
     }
 
@@ -173,52 +103,10 @@ impl<'a> Transaction<'a> {
         result
     }
 
-    fn validate_reads(&self) -> Result<()> {
-        let latest = self.store.runtime.transaction_engine().snapshot(None)?;
-        if latest.version() == self.base.version() {
-            return Ok(());
-        }
-        let read = self.store.runtime.pin(&latest)?;
-        let reads = self.reads.borrow();
-        let changed = |lower, upper| read.has_change_since(self.base.version(), lower, upper);
-        if reads.all && changed(Bound::Unbounded, Bound::Unbounded)? {
-            return Err(Error::Conflict);
-        }
-        for key in &reads.points {
-            let bound = Bound::Included(key.as_slice());
-            if changed(bound, bound)? {
-                return Err(Error::Conflict);
-            }
-        }
-        for range in &reads.ranges {
-            if changed(
-                range.start.as_ref().map(Vec::as_slice),
-                range.end.as_ref().map(Vec::as_slice),
-            )? {
-                return Err(Error::Conflict);
-            }
-        }
-        Ok(())
-    }
-
     pub fn commit(mut self) -> Result<CommitInfo> {
         self.check()?;
         let engine = self.store.runtime.transaction_engine();
-        let result = if !self.wrote {
-            engine.commit(&self.tx)
-        } else if self.reads.borrow().is_empty() {
-            let _blind = self.store.commit_gate.read().map_err(|_| Error::Poisoned)?;
-            engine.commit(&self.tx)
-        } else {
-            let _exclusive = self
-                .store
-                .commit_gate
-                .write()
-                .map_err(|_| Error::Poisoned)?;
-            self.validate_reads()?;
-            engine.commit(&self.tx)
-        };
-        let generation = match result {
+        let generation = match engine.commit(&self.tx) {
             Ok(version) => version,
             Err(transaction::Error::CommitUnknown | transaction::Error::Fenced) => {
                 self.finished = true;

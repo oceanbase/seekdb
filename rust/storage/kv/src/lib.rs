@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Local ordered byte keys with repeatable snapshots and serializable writes.
+//! Local ordered byte keys with repeatable-read transactions.
 //! Transactions use a private WAL. The instance publishes its SSTable set and
 //! recovery point in its own directory, independently of user tablet metadata.
 
@@ -27,7 +27,7 @@ use std::fmt;
 use std::io;
 use std::ops::Bound;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use storage_engine::METADATA_TABLET as DATASET;
 use tablet_storage::TabletRead;
 pub use write::Transaction;
@@ -130,9 +130,6 @@ impl From<tablet_storage::Error> for Error {
 #[derive(Clone)]
 pub struct Store {
     runtime: Arc<Runtime>,
-    // Blind writes can publish together. A read-dependent writer validates
-    // its predicates and publishes while all other commits are excluded.
-    commit_gate: Arc<RwLock<()>>,
 }
 
 impl Store {
@@ -170,7 +167,6 @@ impl Store {
         summary.clear();
         Ok(Self {
             runtime: Runtime::open(directory, create, durability, summary)?,
-            commit_gate: Arc::new(RwLock::new(())),
         })
     }
 

@@ -402,31 +402,6 @@ impl TabletRead {
         })
     }
 
-    /// Check a committed read interval for writes, including deletions and changes
-    /// transferred to disk before their transaction committed. The caller holds the
-    /// older snapshot until validation completes.
-    pub fn has_change_since(&self, after: u64, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> Result<bool, Error> {
-        let empty = match (lower, upper) {
-            (Bound::Unbounded, _) | (_, Bound::Unbounded) => false,
-            (Bound::Included(a), Bound::Included(b)) => a > b,
-            (Bound::Included(a) | Bound::Excluded(a), Bound::Included(b) | Bound::Excluded(b)) => a >= b,
-        };
-        if empty || after >= self.version {
-            return Ok(false);
-        }
-        let range = ScanRange { lower, upper, reverse: false, limit: usize::MAX };
-        let window = self.scan_window(ScanScope::All)?;
-        let mut scan = self.scan_projection(range, window, false)?;
-        while let Some(candidate) = scan.next_change()? {
-            if candidate.disk.is_some_and(|row| row.version > after && row.version <= self.version)
-                || candidate.change.is_some_and(|change| matches!(change.version, VisibleVersion::Committed { version } if version > after))
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     /// Return visible keys without materializing SSTable overflow values.
     pub fn scan_keys(&self, range: ScanRange<'_>) -> Result<impl Iterator<Item = Result<Vec<u8>, Error>> + '_, Error> {
         let mut scan = self.scan_projection(range, self.scan_window(ScanScope::All)?, false)?;

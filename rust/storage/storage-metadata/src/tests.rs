@@ -128,15 +128,14 @@ fn compaction_keeps_pinned_roots_and_reopens_the_latest_large_batch() {
 }
 
 #[test]
-fn committed_reads_and_writes_are_validated_under_the_publication_lock() {
+fn concurrent_writes_conflict_only_on_shared_keys() {
     let dir = Directory::new();
     let store = Store::open(&dir.0).unwrap();
     let mut before = store.begin().unwrap();
-    assert!(before.get(b"a").unwrap().is_none());
+    before.put(b"a", b"stale").unwrap();
     let mut concurrent = store.begin().unwrap();
     concurrent.put(b"a", b"one").unwrap();
     concurrent.commit().unwrap();
-    before.put(b"b", b"depends on a").unwrap();
     assert!(matches!(before.commit(), Err(Error::Conflict)));
     let mut first = store.begin().unwrap();
     let mut second = store.begin().unwrap();
@@ -145,7 +144,7 @@ fn committed_reads_and_writes_are_validated_under_the_publication_lock() {
     first.commit().unwrap();
     second.commit().unwrap();
     assert_eq!(store.get(b"y").unwrap().as_deref(), Some(&b"two"[..]));
-    assert_eq!(store.get(b"b").unwrap(), None);
+    assert_eq!(store.get(b"a").unwrap().as_deref(), Some(&b"one"[..]));
 }
 
 #[test]
