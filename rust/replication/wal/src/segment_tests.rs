@@ -1,0 +1,199 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Exercise segment geometry through the WAL's public persistence and replay API.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::format::{segment_path, ENTRY_HEADER_SIZE, GROUP_HEADER_SIZE, SEGMENT_HEADER_SIZE};
+use crate::{BaseInfo, Error, ImportedGroup, Next, SegmentSize, Stream, MAX_LOG_BODY_SIZE};
+
+const SMALL_FILE_BYTES: u64 = 1024 * 1024;
+const SMALL_CAPACITY: u64 = SMALL_FILE_BYTES - SEGMENT_HEADER_SIZE;
+
+struct Directory(PathBuf);
+
+impl Directory {
+    fn new() -> Self {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "wal-segment-size-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn small(&self) -> Stream {
+        Stream::create_with_segment_size(&self.0, BaseInfo::ORIGIN, 0, SegmentSize::Small).unwrap()
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn small_stream_fits_exactly_one_segment_and_rejects_oversize_before_reserving() {
+    let dir = Directory::new();
+    let wal = dir.small();
+    let limit = wal.max_log_body_size();
+    assert_eq!(
+        limit + GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE,
+        SMALL_CAPACITY as usize
+    );
+
+    let large = vec![42; limit + 1];
+    assert_eq!(wal.append(&large, 10), Err(Error::Invalid));
+    assert!(matches!(
+        wal.submit_owned_batch_for_apply(vec![b"prefix".to_vec(), large]),
+        Err(Error::Invalid)
+    ));
+    assert_eq!(wal.progress().unwrap().end_lsn, 0);
+    assert!(!segment_path(&dir.0, 0).exists());
+
+    let exact = vec![43; limit];
+    let first = wal.append(&exact, 10).unwrap();
+    assert_eq!(first.end_lsn, SMALL_CAPACITY);
+    assert_eq!(
+        fs::metadata(segment_path(&dir.0, 0)).unwrap().len(),
+        SMALL_FILE_BYTES
+    );
+    drop(wal);
+
+    let reopened = Stream::open(&dir.0).unwrap();
+    assert_eq!(reopened.segment_size(), SegmentSize::Small);
+    assert_eq!(reopened.max_log_body_size(), limit);
+    let second = reopened.append(b"after boundary", 20).unwrap();
+    assert_eq!(second.lsn, SMALL_CAPACITY + GROUP_HEADER_SIZE as u64);
+    assert!(segment_path(&dir.0, 1).is_file());
+    let mut cursor = reopened.cursor(0, false);
+    assert_eq!(cursor.next(u64::MAX), Ok(Next::Entry));
+    assert_eq!(cursor.payload(), exact);
+    assert_eq!(cursor.next(u64::MAX), Ok(Next::Entry));
+    assert_eq!(cursor.payload(), b"after boundary");
+    assert_eq!(cursor.next(u64::MAX), Ok(Next::End));
+
+    let other = Directory::new();
+    let standard = Stream::create(&other.0, BaseInfo::ORIGIN, 0).unwrap();
+    assert_eq!(standard.segment_size(), SegmentSize::Standard);
+    assert_eq!(standard.max_log_body_size(), MAX_LOG_BODY_SIZE);
+    standard.append(&vec![44; limit + 1], 10).unwrap();
+}
+
+#[test]
+fn short_padding_is_preserved_by_small_stream_import_and_reopen() {
+    let source_dir = Directory::new();
+    let source = source_dir.small();
+    let fill = vec![7; source.max_log_body_size() - 32];
+    let first = source.append(&fill, 10).unwrap();
+    assert_eq!(first.end_lsn, SMALL_CAPACITY - 32);
+    let end = source.append(b"next", 11).unwrap();
+
+    let target_dir = Directory::new();
+    let target = target_dir.small();
+    let mut groups = source.cursor(0, true);
+    for expected_padding in [0, 32] {
+        assert_eq!(groups.next(u64::MAX), Ok(Next::Entry));
+        assert_eq!(groups.zero_padding_before(), expected_padding);
+        target
+            .append_imported(&[ImportedGroup {
+                source_lsn: groups.lsn(),
+                source_scn: groups.scn(),
+                bytes: groups.bytes(),
+                zero_padding_before: expected_padding,
+            }])
+            .unwrap();
+    }
+    assert_eq!(target.progress().unwrap().end_lsn, end.end_lsn);
+    drop(target);
+
+    let reopened = Stream::open(&target_dir.0).unwrap();
+    let mut cursor = reopened.cursor(first.end_lsn, true);
+    assert_eq!(cursor.next(u64::MAX), Ok(Next::Entry));
+    assert_eq!(cursor.lsn(), SMALL_CAPACITY);
+    assert_eq!(cursor.zero_padding_before(), 32);
+    let mut entries = reopened.cursor(0, false);
+    assert_eq!(entries.next(u64::MAX), Ok(Next::Entry));
+    assert_eq!(entries.payload(), fill);
+    assert_eq!(entries.next(u64::MAX), Ok(Next::Entry));
+    assert_eq!(entries.payload(), b"next");
+    assert_eq!(entries.next(u64::MAX), Ok(Next::End));
+}
+
+#[test]
+fn small_checkpoint_recycles_only_applied_unpinned_segments_and_survives_reopen() {
+    let dir = Directory::new();
+    let wal = dir.small();
+    // Force a padding group ahead of the second segment while the preceding
+    // record has been written but has not finished applying.
+    let pending = wal
+        .submit_for_apply(&vec![5; wal.max_log_body_size() - 640], 1)
+        .unwrap()
+        .wait()
+        .unwrap();
+    let second = wal.append(&vec![6; 1024], 2).unwrap();
+    assert_eq!(second.lsn, SMALL_CAPACITY + GROUP_HEADER_SIZE as u64);
+    assert_eq!(wal.checkpoint_recycle_boundary().unwrap().advance(), Ok(0));
+    pending.mark_applied().unwrap();
+    let retained = wal.retain_from_base().unwrap();
+    assert_eq!(wal.checkpoint_recycle_boundary().unwrap().advance(), Ok(0));
+    drop(retained);
+    let expected_base = wal.base_info(SMALL_CAPACITY).unwrap();
+    assert_eq!(
+        wal.checkpoint_recycle_boundary().unwrap().advance(),
+        Ok(SMALL_CAPACITY)
+    );
+    assert!(!segment_path(&dir.0, 0).exists());
+    assert!(segment_path(&dir.0, 1).is_file());
+    drop(wal);
+
+    let reopened = Stream::open(&dir.0).unwrap();
+    assert_eq!(reopened.segment_size(), SegmentSize::Small);
+    assert_eq!(reopened.progress().unwrap().base_lsn, SMALL_CAPACITY);
+    assert_eq!(reopened.base_info(SMALL_CAPACITY), Ok(expected_base));
+    assert!(matches!(reopened.retain_for_read(0), Err(Error::OutLower)));
+    let mut cursor = reopened.cursor(SMALL_CAPACITY, false);
+    assert_eq!(cursor.next(u64::MAX), Ok(Next::Entry));
+    assert_eq!(cursor.payload(), vec![6; 1024]);
+    assert_eq!(cursor.next(u64::MAX), Ok(Next::End));
+}
+
+#[test]
+fn import_rejects_a_group_too_large_for_the_destination() {
+    let dir = Directory::new();
+    let small = dir.small();
+    let other = Directory::new();
+    let standard = Stream::create(&other.0, BaseInfo::ORIGIN, 0).unwrap();
+    standard
+        .append(&vec![7; small.max_log_body_size() + 1], 10)
+        .unwrap();
+    let mut cursor = standard.cursor(0, true);
+    assert_eq!(cursor.next(u64::MAX), Ok(Next::Entry));
+    assert!(small
+        .append_imported(&[ImportedGroup {
+            source_lsn: 0,
+            source_scn: 10,
+            bytes: cursor.bytes(),
+            zero_padding_before: 0,
+        }])
+        .is_err());
+    assert_eq!(small.progress().unwrap().end_lsn, 0);
+    small.append(b"valid after rejected import", 10).unwrap();
+}

@@ -13,11 +13,11 @@
 // limitations under the License.
 
 use crate::format::{
-    block_id, block_offset, block_start, copied_bytes, crc64, crc64_with_seed, decode_group_header,
-    encode_entry, encode_group, encode_local_group, encode_segment_header, group_entries, physical_offset,
+    copied_bytes, crc64, crc64_with_seed, decode_group_header,
+    encode_entry, encode_group, encode_local_group, encode_segment_header, group_entries,
     segment_path, validate_group, validate_segment_header, zeroed_bytes, Error, GroupHeader,
-    Result, SegmentHeader, BLOCK_SIZE, ENTRY_HEADER_SIZE, GROUP_HEADER_SIZE, MAX_LOG_BODY_SIZE,
-    PHYSICAL_BLOCK_SIZE, SEGMENT_HEADER_SIZE,
+    Result, SegmentHeader, SegmentSize, ENTRY_HEADER_SIZE, GROUP_HEADER_SIZE,
+    SEGMENT_HEADER_SIZE,
 };
 use crate::replay::Wake;
 use file_io::AlignedBuffer;
@@ -432,6 +432,7 @@ impl WriteFailure {
 }
 
 struct AppendBatch {
+    segment_size: SegmentSize,
     previous: BaseInfo,
     records: Vec<PlannedRecord>,
     segments: BTreeMap<u64, SegmentMeta>,
@@ -444,6 +445,7 @@ struct AppendBatch {
 
 #[derive(Clone, Debug)]
 struct Manifest {
+    segment_size: SegmentSize,
     base_lsn: u64,
     previous: BaseInfo,
     ref_scn: u64,
@@ -491,6 +493,7 @@ type FlushCallback = Arc<dyn Fn(u64, u64) + Send + Sync + 'static>;
 type FailureCallback = Arc<dyn Fn(&WriteFailure) + Send + Sync + 'static>;
 
 struct StreamInner {
+    segment_size: SegmentSize,
     state: Mutex<State>,
     durable_end_lsn: AtomicU64,
     // Transitions take the append queue lock, so blocked producers cannot miss
@@ -570,6 +573,7 @@ impl Stream {
     fn from_state(state: State) -> Self {
         Self {
             inner: Arc::new(StreamInner {
+                segment_size: state.manifest.segment_size,
                 durable_end_lsn: AtomicU64::new(state.end_lsn),
                 state: Mutex::new(state),
                 local_append_epoch: AtomicU64::new(0),
@@ -589,7 +593,24 @@ impl Stream {
     }
 
     pub fn create(path: impl AsRef<Path>, base: BaseInfo, ref_scn: u64) -> Result<Self> {
-        create_state(path.as_ref(), base, ref_scn).map(Self::from_state)
+        Self::create_with_segment_size(path, base, ref_scn, SegmentSize::Standard)
+    }
+
+    pub fn create_with_segment_size(
+        path: impl AsRef<Path>,
+        base: BaseInfo,
+        ref_scn: u64,
+        size: SegmentSize,
+    ) -> Result<Self> {
+        create_state(path.as_ref(), base, ref_scn, size).map(Self::from_state)
+    }
+
+    pub fn segment_size(&self) -> SegmentSize {
+        self.inner.segment_size
+    }
+
+    pub fn max_log_body_size(&self) -> usize {
+        self.inner.segment_size.max_log_body_size()
     }
 
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -765,7 +786,7 @@ impl Stream {
             return Err(Error::Invalid);
         }
         let bytes = records.iter().try_fold(0usize, |total, record| {
-            if record.is_empty() || record.len() > MAX_LOG_BODY_SIZE {
+            if record.is_empty() || record.len() > self.max_log_body_size() {
                 return Err(Error::Invalid);
             }
             total.checked_add(record.len()).ok_or(Error::Invalid)
@@ -781,7 +802,7 @@ impl Stream {
         let mut end_scn = state.reserved_end_scn;
         let mut positions = Vec::with_capacity(records.len());
         for record in &records {
-            let reserved = State::next_reservation(end_lsn, end_scn, record.len(), 0)?;
+            let reserved = State::next_reservation(self.inner.segment_size, end_lsn, end_scn, record.len(), 0)?;
             end_lsn = reserved.end_lsn;
             end_scn = reserved.end_scn;
             positions.push(reserved);
@@ -883,7 +904,7 @@ impl Stream {
         let (limit, scn) = state.pending_apply.first_key_value().map_or(
             (state.end_lsn, state.end_scn), |(&lsn, &scn)| (lsn.min(state.end_lsn), scn.min(state.end_scn)),
         );
-        state.segments.range(..=block_id(limit)).rev().map(|(_, segment)| segment.base_info())
+        state.segments.range(..=self.inner.segment_size.block_id(limit)).rev().map(|(_, segment)| segment.base_info())
             .find(|base| base.curr_lsn >= state.manifest.base_lsn && base.prev_scn <= scn)
             .or_else(|| (state.manifest.previous.prev_scn <= scn).then_some(state.manifest.previous))
             .ok_or(Error::ApplyPending)
@@ -900,7 +921,7 @@ impl Stream {
         ref_scn: u64,
         kind: AppendKind,
     ) -> Result<(AppendResult, Option<Arc<AppendCompletion>>)> {
-        if payload.is_empty() || payload.len() > MAX_LOG_BODY_SIZE || ref_scn == u64::MAX {
+        if payload.is_empty() || payload.len() > self.max_log_body_size() || ref_scn == u64::MAX {
             return Err(Error::Invalid);
         }
         let payload = match payload {
@@ -1130,7 +1151,7 @@ impl Stream {
         state.check_open()?;
         let begin_scn = state
             .segments
-            .range(block_id(state.manifest.base_lsn)..)
+            .range(self.inner.segment_size.block_id(state.manifest.base_lsn)..)
             .next()
             .map(|(_, segment)| segment.header.first_scn)
             .unwrap_or(state.manifest.previous.prev_scn);
@@ -1205,13 +1226,13 @@ impl Stream {
     /// The returned progress contains the base that was actually installed.
     pub fn set_base_lsn(&self, lsn: u64) -> Result<Progress> {
         let mut state = self.lock_for_write()?;
-        if lsn > state.end_lsn || lsn < state.manifest.base_lsn || block_offset(lsn) != 0 {
+        if lsn > state.end_lsn || lsn < state.manifest.base_lsn || self.inner.segment_size.block_offset(lsn) != 0 {
             return Err(Error::Invalid);
         }
         let lsn = state
             .read_retention
             .first_key_value()
-            .map_or(lsn, |(&reader_lsn, _)| lsn.min(block_start(reader_lsn)));
+            .map_or(lsn, |(&reader_lsn, _)| lsn.min(self.inner.segment_size.block_start(reader_lsn)));
         if state.pending_apply.first_key_value().is_some_and(|(&pending_lsn, _)| pending_lsn < lsn) {
             return Err(Error::ApplyPending);
         }
@@ -1224,7 +1245,7 @@ impl Stream {
         };
         state.publish_manifest(&manifest)?;
         state.manifest = manifest;
-        let minimum_block = block_id(lsn);
+        let minimum_block = self.inner.segment_size.block_id(lsn);
         if state
             .append_file
             .as_ref()
@@ -1265,7 +1286,7 @@ impl Stream {
             .iter()
             .rfind(|(_, segment)| segment.header.first_scn <= scn)
             .ok_or(Error::OutLower)?;
-        Ok((id * BLOCK_SIZE).max(state.manifest.base_lsn))
+        Ok((id * self.inner.segment_size.data_bytes()).max(state.manifest.base_lsn))
     }
 
     pub fn locate_by_lsn(&self, lsn: u64) -> Result<u64> {
@@ -1317,6 +1338,10 @@ impl Stream {
 }
 
 impl Cursor {
+    pub fn max_log_body_size(&self) -> usize {
+        self.inner.segment_size.max_log_body_size()
+    }
+
     fn new(inner: Arc<StreamInner>, lsn: u64, group_mode: bool) -> Self {
         Self {
             inner,
@@ -1414,7 +1439,7 @@ impl Cursor {
             if self.next_lsn >= state.end_lsn {
                 return Ok(Next::End);
             }
-            let remaining = BLOCK_SIZE - block_offset(self.next_lsn);
+            let remaining = self.inner.segment_size.remaining(self.next_lsn);
             let (read_lsn, zero_padding_before) = if remaining
                 < (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE) as u64
                 && self.next_lsn + remaining <= state.end_lsn
@@ -1442,7 +1467,7 @@ impl Cursor {
                     Err(error) => return Err(error),
                 }
             };
-            let header = validate_group(&bytes, meta.lsn)?;
+            let header = validate_group(self.inner.segment_size, &bytes, meta.lsn)?;
             if self.group_mode {
                 if read_lsn != meta.lsn {
                     return Err(Error::Partial);
@@ -1568,8 +1593,12 @@ impl AppendBatch {
     fn new(state: &State) -> Self {
         Self {
             records: Vec::new(),
+            segment_size: state.manifest.segment_size,
             previous: state.manifest.previous,
-            segments: state.segments.range(block_id(state.end_lsn)..).map(|(&id, segment)| (id, segment.clone())).collect(),
+            segments: state.segments
+                .range(state.manifest.segment_size.block_id(state.end_lsn)..)
+                .map(|(&id, segment)| (id, segment.clone()))
+                .collect(),
             last_record: state.last_record.clone(),
             end_lsn: state.end_lsn,
             end_scn: state.end_scn,
@@ -1597,9 +1626,9 @@ impl AppendBatch {
     fn note_write(&mut self, lsn: u64, length: usize) -> Result<()> {
         let segment = self
             .segments
-            .get_mut(&block_id(lsn))
+            .get_mut(&self.segment_size.block_id(lsn))
             .ok_or(Error::Invalid)?;
-        segment.length = segment.length.max(physical_offset(lsn) + length as u64);
+        segment.length = segment.length.max(self.segment_size.physical_offset(lsn) + length as u64);
         Ok(())
     }
 
@@ -1609,7 +1638,7 @@ impl AppendBatch {
         bytes: Vec<u8>,
         meta: Option<RecordMeta>,
     ) -> Result<()> {
-        let new_segment = if self.segments.contains_key(&block_id(lsn)) {
+        let new_segment = if self.segments.contains_key(&self.segment_size.block_id(lsn)) {
             None
         } else {
             let meta = meta.as_ref().ok_or(Error::Invalid)?;
@@ -1635,7 +1664,7 @@ impl AppendBatch {
         };
         if let Some(header) = &new_segment {
             self.segments.insert(
-                block_id(lsn),
+                self.segment_size.block_id(lsn),
                 SegmentMeta {
                     length: SEGMENT_HEADER_SIZE,
                     header: header.clone(),
@@ -1658,7 +1687,7 @@ impl AppendBatch {
         let scn = ref_scn.max(self.end_scn.saturating_add(1));
         let group_len = GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE + payload.len();
         let mut lsn = self.end_lsn;
-        let remaining = BLOCK_SIZE - block_offset(lsn);
+        let remaining = self.segment_size.remaining(lsn);
         if remaining < group_len as u64 {
             if remaining < (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE) as u64 {
                 let bytes = zeroed_bytes(remaining as usize)?;
@@ -1674,7 +1703,7 @@ impl AppendBatch {
                     self.accumulated_checksum,
                     true,
                 )?;
-                let header = validate_group(&group, lsn)?;
+                let header = validate_group(self.segment_size, &group, lsn)?;
                 self.push_record(
                     lsn,
                     group,
@@ -1687,10 +1716,11 @@ impl AppendBatch {
                 self.accumulated_checksum = header.accumulated_checksum;
                 self.next_log_id = self.next_log_id.checked_add(1).ok_or(Error::Invalid)?;
             }
-            self.end_lsn = (block_id(lsn) + 1) * BLOCK_SIZE;
+            self.end_lsn = lsn.checked_add(remaining).ok_or(Error::Invalid)?;
             lsn = self.end_lsn;
         }
         let (group, header) = encode_local_group(
+            self.segment_size,
             payload,
             lsn,
             scn,
@@ -1729,11 +1759,11 @@ impl AppendBatch {
         }
         if padding != 0
             && (padding >= (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE) as u64
-                || padding != BLOCK_SIZE - block_offset(self.end_lsn))
+                || padding != self.segment_size.remaining(self.end_lsn))
         {
             return Err(Error::Invalid);
         }
-        let header = validate_group(group.bytes, group.source_lsn)?;
+        let header = validate_group(self.segment_size, group.bytes, group.source_lsn)?;
         if header.max_scn != group.source_scn
             || header.committed_end_lsn != group.source_lsn
             || header.log_id != self.next_log_id
@@ -1821,21 +1851,26 @@ impl State {
     }
 
     fn reserve_append(&mut self, payload_len: usize, ref_scn: u64) -> Result<AppendResult> {
-        let result = Self::next_reservation(self.reserved_end_lsn, self.reserved_end_scn, payload_len, ref_scn)?;
+        let result = Self::next_reservation(
+            self.manifest.segment_size, self.reserved_end_lsn, self.reserved_end_scn, payload_len, ref_scn,
+        )?;
         self.reserved_end_lsn = result.end_lsn;
         self.reserved_end_scn = result.end_scn;
         Ok(result)
     }
 
-    fn next_reservation(end_lsn: u64, end_scn: u64, payload_len: usize, ref_scn: u64) -> Result<AppendResult> {
+    fn next_reservation(
+        size: SegmentSize, end_lsn: u64, end_scn: u64, payload_len: usize, ref_scn: u64,
+    ) -> Result<AppendResult> {
         let scn = ref_scn.max(end_scn.saturating_add(1));
         let group_len = GROUP_HEADER_SIZE
             .checked_add(ENTRY_HEADER_SIZE)
             .and_then(|len| len.checked_add(payload_len))
             .ok_or(Error::Invalid)? as u64;
         let mut lsn = end_lsn;
-        if BLOCK_SIZE - block_offset(lsn) < group_len {
-            lsn = (block_id(lsn) + 1) * BLOCK_SIZE;
+        let remaining = size.remaining(lsn);
+        if remaining < group_len {
+            lsn = lsn.checked_add(remaining).ok_or(Error::Invalid)?;
         }
         let end_lsn = lsn.checked_add(group_len).ok_or(Error::Invalid)?;
         Ok(AppendResult {
@@ -1863,7 +1898,7 @@ impl State {
         let mut append_file = state.append_file.take();
         drop(state);
         let write_result = plan.plan_appends(&requests).and_then(|()| {
-            Self::write_planned_records(&directory, &mut append_file, &plan.records)
+            Self::write_planned_records(plan.segment_size, &directory, &mut append_file, &plan.records)
         });
         let mut state = match inner.state.lock() {
             Ok(state) => state,
@@ -1937,7 +1972,7 @@ impl State {
     }
 
     fn persist_append_batch(&mut self, plan: &mut AppendBatch) -> std::result::Result<(), WriteFailure> {
-        Self::write_planned_records(&self.directory, &mut self.append_file, &plan.records)?;
+        Self::write_planned_records(plan.segment_size, &self.directory, &mut self.append_file, &plan.records)?;
         self.publish_append_batch(plan);
         Ok(())
     }
@@ -1952,18 +1987,19 @@ impl State {
     }
 
     fn write_planned_records(
+        size: SegmentSize,
         directory: &Path,
         append_file: &mut Option<AppendFile>,
         records: &[PlannedRecord],
     ) -> std::result::Result<(), WriteFailure> {
         let mut index = 0;
         while index < records.len() {
-            let id = block_id(records[index].lsn);
+            let id = size.block_id(records[index].lsn);
             let create = records[index].new_segment.is_some();
             let start = if create {
                 0
             } else {
-                physical_offset(records[index].lsn)
+                size.physical_offset(records[index].lsn)
             };
             let mut end = index;
             let mut write_len = if create {
@@ -1971,7 +2007,7 @@ impl State {
             } else {
                 0
             };
-            while end < records.len() && block_id(records[end].lsn) == id {
+            while end < records.len() && size.block_id(records[end].lsn) == id {
                 write_len = write_len
                     .checked_add(records[end].bytes.len())
                     .ok_or_else(|| WriteFailure::new(Error::Invalid, "assemble segment write"))?;
@@ -1984,7 +2020,7 @@ impl State {
             let chunk = &records[index..end];
             let mut expected = if create { SEGMENT_HEADER_SIZE } else { start };
             for record in chunk {
-                if physical_offset(record.lsn) != expected {
+                if size.physical_offset(record.lsn) != expected {
                     return Err(WriteFailure::new(Error::Invalid, "assemble segment write"));
                 }
                 expected = expected.checked_add(record.bytes.len() as u64)
@@ -1993,6 +2029,7 @@ impl State {
             index = end;
             if create {
                 *append_file = Some(open_append_file_with_failure(
+                    size,
                     id,
                     directory.join(STAGED_SEGMENT_FILE),
                     true,
@@ -2018,27 +2055,28 @@ impl State {
     }
 
     fn read_record(&self, lsn: u64) -> Result<(RecordMeta, Vec<u8>)> {
-        let id = block_id(lsn);
+        let id = self.manifest.segment_size.block_id(lsn);
         let segment = self.segments.get(&id).ok_or(Error::OutLower)?;
         let file = File::open(segment_path(&self.directory, id))?;
         read_record_from(
+            self.manifest.segment_size,
             &file,
             segment.length,
             lsn,
-            self.end_lsn.min((id + 1) * BLOCK_SIZE),
+            self.end_lsn.min(self.manifest.segment_size.block_end(id)),
         )
     }
 
     fn skip_zero_padding(&self, lsn: u64) -> Result<u64> {
-        let id = block_id(lsn);
+        let id = self.manifest.segment_size.block_id(lsn);
         let segment = self.segments.get(&id).ok_or(Error::Corrupt)?;
-        let remaining = BLOCK_SIZE - block_offset(lsn);
-        if physical_offset(lsn) + remaining > segment.length {
+        let remaining = self.manifest.segment_size.remaining(lsn);
+        if self.manifest.segment_size.physical_offset(lsn) + remaining > segment.length {
             return Err(Error::Corrupt);
         }
         let file = File::open(segment_path(&self.directory, id))?;
         let mut padding = zeroed_bytes(remaining as usize)?;
-        file_io::read_exact_at(&file, &mut padding, physical_offset(lsn))?;
+        file_io::read_exact_at(&file, &mut padding, self.manifest.segment_size.physical_offset(lsn))?;
         if padding.iter().any(|byte| *byte != 0) {
             return Err(Error::Corrupt);
         }
@@ -2049,7 +2087,7 @@ impl State {
         if lsn < self.manifest.base_lsn {
             return Err(Error::OutLower);
         }
-        let id = block_id(lsn);
+        let id = self.manifest.segment_size.block_id(lsn);
         let Some(segment) = self.segments.get(&id) else {
             return Err(if self.last_record.is_none() {
                 Error::OutLower
@@ -2058,10 +2096,11 @@ impl State {
             });
         };
         let mut scanner = SegmentScanner::new(
+            self.manifest.segment_size,
             &self.directory,
             id,
             segment,
-            self.end_lsn.min((id + 1) * BLOCK_SIZE),
+            self.end_lsn.min(self.manifest.segment_size.block_end(id)),
         )?;
         while let Some((record, bytes)) = scanner.next()? {
             if lsn < record.end_lsn() {
@@ -2080,18 +2119,19 @@ impl State {
                 return Ok(base_after_record(lsn, record));
             }
         }
-        let id = block_id(lsn);
+        let id = self.manifest.segment_size.block_id(lsn);
         let segment = self.segments.get(&id).ok_or(Error::Corrupt)?;
         let base = segment.base_info();
-        if block_offset(lsn) == 0 {
+        if self.manifest.segment_size.block_offset(lsn) == 0 {
             return Ok(base);
         }
         let mut previous = base;
         let mut scanner = SegmentScanner::new(
+            self.manifest.segment_size,
             &self.directory,
             id,
             segment,
-            self.end_lsn.min((id + 1) * BLOCK_SIZE),
+            self.end_lsn.min(self.manifest.segment_size.block_end(id)),
         )?;
         while let Some((record, _)) = scanner.next()? {
             if record.lsn >= lsn {
@@ -2114,25 +2154,26 @@ fn base_after_record(curr_lsn: u64, record: &RecordMeta) -> BaseInfo {
 }
 
 fn read_record_from(
+    size: SegmentSize,
     file: &File,
     segment_length: u64,
     lsn: u64,
     limit: u64,
 ) -> Result<(RecordMeta, Vec<u8>)> {
-    if physical_offset(lsn) + GROUP_HEADER_SIZE as u64 > segment_length {
+    if size.physical_offset(lsn) + GROUP_HEADER_SIZE as u64 > segment_length {
         return Err(Error::OutUpper);
     }
     let mut header_bytes = zeroed_bytes(GROUP_HEADER_SIZE)?;
-    file_io::read_exact_at(file, &mut header_bytes, physical_offset(lsn))?;
+    file_io::read_exact_at(file, &mut header_bytes, size.physical_offset(lsn))?;
     if header_bytes.iter().all(|byte| *byte == 0) {
         return Err(Error::OutUpper);
     }
     let header = decode_group_header(&header_bytes)?;
     let record_len = GROUP_HEADER_SIZE as u64 + header.data_len as u64;
     let record_end = lsn.checked_add(record_len).ok_or(Error::Corrupt)?;
-    if block_offset(lsn) + record_len > BLOCK_SIZE
+    if record_len > size.remaining(lsn)
         || record_end > limit
-        || physical_offset(lsn) + record_len > segment_length
+        || size.physical_offset(lsn) + record_len > segment_length
     {
         return Err(Error::Corrupt);
     }
@@ -2141,9 +2182,9 @@ fn read_record_from(
     file_io::read_exact_at(
         file,
         &mut bytes[GROUP_HEADER_SIZE..],
-        physical_offset(lsn) + GROUP_HEADER_SIZE as u64,
+        size.physical_offset(lsn) + GROUP_HEADER_SIZE as u64,
     )?;
-    let header = validate_group(&bytes, lsn)?;
+    let header = validate_group(size, &bytes, lsn)?;
     Ok((
         RecordMeta {
             lsn,
@@ -2155,6 +2196,7 @@ fn read_record_from(
 }
 
 struct SegmentScanner {
+    segment_size: SegmentSize,
     file: File,
     segment_length: u64,
     limit: u64,
@@ -2166,12 +2208,13 @@ struct SegmentScanner {
 }
 
 impl SegmentScanner {
-    fn new(directory: &Path, id: u64, segment: &SegmentMeta, limit: u64) -> Result<Self> {
+    fn new(size: SegmentSize, directory: &Path, id: u64, segment: &SegmentMeta, limit: u64) -> Result<Self> {
         let start = segment.header.start_lsn;
-        if block_id(start) != id || limit < start || limit > (id + 1) * BLOCK_SIZE {
+        if size.block_id(start) != id || limit < start || limit > size.block_end(id) {
             return Err(Error::Corrupt);
         }
         Ok(Self {
+            segment_size: size,
             file: File::open(segment_path(directory, id))?,
             segment_length: segment.length,
             limit,
@@ -2195,22 +2238,22 @@ impl SegmentScanner {
             if self.lsn > self.limit {
                 return Err(Error::Corrupt);
             }
-            let remaining = BLOCK_SIZE - block_offset(self.lsn);
+            let remaining = self.segment_size.remaining(self.lsn);
             if remaining < (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE) as u64 {
                 if self.lsn + remaining != self.limit
-                    || physical_offset(self.lsn) + remaining > self.segment_length
+                    || self.segment_size.physical_offset(self.lsn) + remaining > self.segment_length
                 {
                     return Err(Error::Corrupt);
                 }
                 let mut padding = zeroed_bytes(remaining as usize)?;
-                file_io::read_exact_at(&self.file, &mut padding, physical_offset(self.lsn))?;
+                file_io::read_exact_at(&self.file, &mut padding, self.segment_size.physical_offset(self.lsn))?;
                 if padding.iter().any(|byte| *byte != 0) {
                     return Err(Error::Corrupt);
                 }
                 self.lsn += remaining;
                 continue;
             }
-            let (record, bytes) = read_record_from(&self.file, self.segment_length, self.lsn, self.limit)?;
+            let (record, bytes) = read_record_from(self.segment_size, &self.file, self.segment_length, self.lsn, self.limit)?;
             let header = &record.header;
             if header.committed_end_lsn != self.lsn
                 || header.log_id != self.next_log_id
@@ -2234,7 +2277,7 @@ impl SegmentScanner {
 
 fn tail_can_be_truncated(scanner: &SegmentScanner) -> Result<bool> {
     let file = scanner.file.try_clone()?;
-    let mut offset = physical_offset(scanner.lsn);
+    let mut offset = scanner.segment_size.physical_offset(scanner.lsn);
     let mut saw_zero = false;
     let mut bytes = [0; 16384];
     while offset < scanner.segment_length {
@@ -2251,7 +2294,7 @@ fn tail_can_be_truncated(scanner: &SegmentScanner) -> Result<bool> {
     Ok(saw_zero)
 }
 
-fn create_state(directory: &Path, base: BaseInfo, ref_scn: u64) -> Result<State> {
+fn create_state(directory: &Path, base: BaseInfo, ref_scn: u64, segment_size: SegmentSize) -> Result<State> {
     if base.curr_lsn < base.prev_lsn || ref_scn == u64::MAX {
         return Err(Error::Invalid);
     }
@@ -2262,6 +2305,7 @@ fn create_state(directory: &Path, base: BaseInfo, ref_scn: u64) -> Result<State>
         return Err(Error::Duplicate);
     }
     let manifest = Manifest {
+        segment_size,
         base_lsn: base.curr_lsn,
         previous: base,
         ref_scn,
@@ -2299,6 +2343,7 @@ fn open_state(
     read_segment_header: impl Fn(&File, &mut [u8], u64) -> std::io::Result<()>,
 ) -> Result<State> {
     let (manifest, manifest_writer) = ManifestWriter::open(directory)?;
+    let size = manifest.segment_size;
     let mut ids = Vec::new();
     for item in fs::read_dir(directory)? {
         let item = item?;
@@ -2313,7 +2358,7 @@ fn open_state(
         }
     }
     ids.sort_unstable();
-    let first_required = block_id(manifest.base_lsn);
+    let first_required = size.block_id(manifest.base_lsn);
     let (obsolete, retained) = ids.split_at(ids.partition_point(|id| *id < first_required));
     reclaim_obsolete_segments(directory, &manifest_writer.file, obsolete);
     let mut segments = BTreeMap::new();
@@ -2324,16 +2369,16 @@ fn open_state(
         let path = segment_path(directory, id);
         let file = File::open(&path)?;
         let length = file.metadata()?.len();
-        if !(SEGMENT_HEADER_SIZE..=PHYSICAL_BLOCK_SIZE).contains(&length) {
+        if !(SEGMENT_HEADER_SIZE..=size.physical_bytes()).contains(&length) {
             return Err(Error::Corrupt);
         }
         let mut segment_header = zeroed_bytes(SEGMENT_HEADER_SIZE as usize)?;
         read_segment_header(&file, &mut segment_header, 0)?;
         let header = validate_segment_header(&segment_header, id)?;
-        if block_id(header.start_lsn) != id
+        if size.block_id(header.start_lsn) != id
             || header.start_lsn < manifest.base_lsn
             || header.first_scn < header.prev_scn
-            || (id != first_required && block_offset(header.start_lsn) != 0)
+            || (id != first_required && size.block_offset(header.start_lsn) != 0)
         {
             return Err(Error::Corrupt);
         }
@@ -2345,7 +2390,7 @@ fn open_state(
         }
     }
     let recovered = if let Some((&id, segment)) = segments.last_key_value() {
-        let mut scanner = SegmentScanner::new(directory, id, segment, (id + 1) * BLOCK_SIZE)?;
+        let mut scanner = SegmentScanner::new(size, directory, id, segment, size.block_end(id))?;
         let mut first = true;
         loop {
             match scanner.next() {
@@ -2374,18 +2419,18 @@ fn open_state(
     let mut append_file = None;
     let (end_lsn, end_scn, next_log_id, accumulated_checksum, last_record) =
         if let Some(scanner) = recovered {
-            let id = block_id(scanner.last_record.as_ref().ok_or(Error::Corrupt)?.lsn);
+            let id = size.block_id(scanner.last_record.as_ref().ok_or(Error::Corrupt)?.lsn);
             let end_lsn = scanner.lsn;
-            let valid_length = if block_id(end_lsn) == id {
-                physical_offset(end_lsn)
+            let valid_length = if size.block_id(end_lsn) == id {
+                size.physical_offset(end_lsn)
             } else {
-                PHYSICAL_BLOCK_SIZE
+                size.physical_bytes()
             };
             let path = segment_path(directory, id);
             let tail = read_append_tail(&path, valid_length)?;
-            let file = open_append_file(id, &path, false, tail)?;
+            let file = open_append_file(size, id, &path, false, tail)?;
             file.file.set_len(valid_length)?;
-            file_io::extend_file(&file.file, PHYSICAL_BLOCK_SIZE)?;
+            file_io::extend_file(&file.file, size.physical_bytes())?;
             append_file = Some(file);
             if let Some(segment) = segments.get_mut(&id) {
                 segment.length = valid_length;
@@ -2548,6 +2593,10 @@ impl ManifestWriter {
         bytes[32..40].copy_from_slice(&manifest.previous.prev_log_id.to_le_bytes());
         bytes[40..48].copy_from_slice(&manifest.previous.prev_accumulated_checksum.to_le_bytes());
         bytes[48..56].copy_from_slice(&manifest.ref_scn.to_le_bytes());
+        bytes[56] = match manifest.segment_size {
+            SegmentSize::Standard => 0,
+            SegmentSize::Small => 1,
+        };
         bytes[88..96].copy_from_slice(&generation.to_le_bytes());
         let checksum = crc64(&bytes[..96]);
         bytes[96..104].copy_from_slice(&checksum.to_le_bytes());
@@ -2578,6 +2627,11 @@ impl ManifestWriter {
         Some((
             generation,
             Manifest {
+                segment_size: match bytes[56] {
+                    0 => SegmentSize::Standard,
+                    1 => SegmentSize::Small,
+                    _ => return None,
+                },
                 base_lsn,
                 previous,
                 ref_scn: number(48),
@@ -2597,11 +2651,12 @@ fn read_append_tail(path: &Path, valid_length: u64) -> Result<Vec<u8>> {
     Ok(tail)
 }
 
-fn open_append_file(id: u64, path: &Path, create: bool, tail: Vec<u8>) -> Result<AppendFile> {
-    open_append_file_with_failure(id, path.to_path_buf(), create, tail).map_err(|failure| failure.code)
+fn open_append_file(size: SegmentSize, id: u64, path: &Path, create: bool, tail: Vec<u8>) -> Result<AppendFile> {
+    open_append_file_with_failure(size, id, path.to_path_buf(), create, tail).map_err(|failure| failure.code)
 }
 
 fn open_append_file_with_failure(
+    size: SegmentSize,
     id: u64,
     path: PathBuf,
     create: bool,
@@ -2616,7 +2671,7 @@ fn open_append_file_with_failure(
         .map_err(|error| WriteFailure::from_io(error, &path, "open segment"))?;
     let file = AppendFile { id, path, file, tail };
     if create {
-        file_io::extend_file(&file.file, PHYSICAL_BLOCK_SIZE)
+        file_io::extend_file(&file.file, size.physical_bytes())
             .map_err(|error| WriteFailure::from_io(error, &file.path, "allocate segment"))?;
     }
     Ok(file)
@@ -2706,6 +2761,7 @@ fn sync_directory_io(_directory: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use crate::{BLOCK_SIZE, MAX_LOG_BODY_SIZE};
     use super::*;
     use std::io::{Seek, SeekFrom, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -2847,7 +2903,7 @@ mod tests {
         drop(stream);
         let segment = segment_path(&directory.0, 0);
         let mut file = OpenOptions::new().write(true).open(&segment).unwrap();
-        file.seek(SeekFrom::Start(physical_offset(second.end_lsn)))
+        file.seek(SeekFrom::Start(SegmentSize::Standard.physical_offset(second.end_lsn)))
             .unwrap();
         file.write_all(b"torn").unwrap();
         let reopened = Stream::open(path).unwrap();
@@ -2855,7 +2911,7 @@ mod tests {
         let progress = reopened.progress().unwrap();
         assert_eq!(progress.end_lsn, second.end_lsn);
         assert!(progress.integrity);
-        assert_eq!(progress.used_disk, physical_offset(second.end_lsn));
+        assert_eq!(progress.used_disk, SegmentSize::Standard.physical_offset(second.end_lsn));
         let mut cursor = reopened.cursor(first.lsn, false);
         cursor.next(u64::MAX).unwrap();
         assert_eq!(cursor.payload(), b"one");
@@ -2886,14 +2942,14 @@ mod tests {
             .unwrap();
             let mut file = OpenOptions::new()
                 .write(true)
-                .open(segment_path(&state.directory, block_id(lsn)))
+                .open(segment_path(&state.directory, SegmentSize::Standard.block_id(lsn)))
                 .unwrap();
-            file.seek(SeekFrom::Start(physical_offset(lsn))).unwrap();
+            file.seek(SeekFrom::Start(SegmentSize::Standard.physical_offset(lsn))).unwrap();
             file.write_all(&group).unwrap();
             file.sync_data().unwrap();
             complete_end_lsn = lsn + group.len() as u64;
-            let length = physical_offset(lsn) + group.len() as u64;
-            state.segments.get_mut(&block_id(lsn)).unwrap().length = length;
+            let length = SegmentSize::Standard.physical_offset(lsn) + group.len() as u64;
+            state.segments.get_mut(&SegmentSize::Standard.block_id(lsn)).unwrap().length = length;
         }
         drop(stream);
 
@@ -2997,7 +3053,7 @@ mod tests {
         let original_length = fs::metadata(&segment).unwrap().len();
         let mut file = OpenOptions::new().write(true).open(&segment).unwrap();
         file.seek(SeekFrom::Start(
-            physical_offset(0) + (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE) as u64,
+            SegmentSize::Standard.physical_offset(0) + (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE) as u64,
         ))
         .unwrap();
         file.write_all(b"X").unwrap();
@@ -3030,7 +3086,7 @@ mod tests {
             .open(segment_path(&directory.0, 0))
             .unwrap();
         file.seek(SeekFrom::Start(
-            physical_offset(0) + (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE) as u64,
+            SegmentSize::Standard.physical_offset(0) + (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE) as u64,
         ))
         .unwrap();
         file.write_all(b"X").unwrap();
@@ -3043,7 +3099,7 @@ mod tests {
         assert_eq!(reopened.locate_by_lsn(tail.lsn), Ok(100));
         let mut old = reopened.cursor(0, true);
         assert_eq!(old.next(u64::MAX), Err(Error::Corrupt));
-        let mut tail_cursor = reopened.cursor(block_id(tail.lsn) * BLOCK_SIZE, true);
+        let mut tail_cursor = reopened.cursor(SegmentSize::Standard.block_id(tail.lsn) * BLOCK_SIZE, true);
         while matches!(tail_cursor.next(u64::MAX), Ok(Next::Entry)) {}
         assert_eq!(tail_cursor.current_lsn, tail.lsn - GROUP_HEADER_SIZE as u64);
     }
@@ -3058,7 +3114,7 @@ mod tests {
         let group = encode_group(&entry, 0, 10, 1, 0, false).unwrap();
         import(&stream, 0, 10, &group).unwrap();
         let appended = stream.append(b"next", 11).unwrap();
-        assert_eq!(block_id(appended.lsn), 1);
+        assert_eq!(SegmentSize::Standard.block_id(appended.lsn), 1);
         let mut cursor = stream.cursor(0, false);
         cursor.next(u64::MAX).unwrap();
         assert_eq!(cursor.payload(), vec![7; payload_len]);
@@ -3277,7 +3333,7 @@ mod tests {
         assert!(!segment_path(&directory.0, 0).exists());
 
         let appended = stream.append(b"after-checkpoint", 11).unwrap();
-        assert_eq!(block_id(appended.lsn), 1);
+        assert_eq!(SegmentSize::Standard.block_id(appended.lsn), 1);
         drop(stream);
 
         let reopened = Stream::open(path).unwrap();
@@ -3419,7 +3475,7 @@ mod tests {
         assert_eq!(import(&target, 0, 10, &corrupted), Err(Error::Corrupt));
         import(&target, 0, 10, &bytes).unwrap();
         assert_eq!(import(&target, 0, 10, &bytes), Err(Error::Duplicate));
-        let header = validate_group(&bytes, 0).unwrap();
+        let header = validate_group(SegmentSize::Standard, &bytes, 0).unwrap();
         let next_lsn = bytes.len() as u64;
         let entry = encode_entry(b"two", 11, false).unwrap();
         let wrong_id = encode_group(
