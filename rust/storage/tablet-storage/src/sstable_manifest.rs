@@ -19,7 +19,7 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use storage_io::{
-    BlockConfig, BlockError, BlockFile, BlockObjectRef, GrowthPolicy, SpaceBudget,
+    BlockConfig, BlockError, BlockFile, BlockObjectRef, SpaceBudget,
     UnmarkedBlockFile,
 };
 use transaction::TabletId;
@@ -133,21 +133,9 @@ impl Store {
         })
     }
 
-    pub fn writer(
-        &self,
-        tablet: TabletId,
-        macroblock_limit: usize,
-        growth: GrowthPolicy,
-        budget: SpaceBudget,
-    ) -> Result<sstable::Writer<'_>> {
+    pub fn data_file(&self) -> Result<&BlockFile> {
         let _state = self.read_state()?;
-        Ok(sstable::Writer::new(
-            &self.data,
-            tablet,
-            macroblock_limit,
-            growth,
-            budget,
-        )?)
+        Ok(&self.data)
     }
 
     fn read_state(&self) -> Result<std::sync::RwLockReadGuard<'_, State>> {
@@ -155,7 +143,6 @@ impl Store {
         if state.uncertain.is_some() {
             return Err(Error::Fenced);
         }
-        // KV writes for sequence and statistics can fail outside a tablet publication.
         self.metadata.check_health()?;
         Ok(state)
     }

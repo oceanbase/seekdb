@@ -105,10 +105,30 @@ const MAX_ENCODED_KEY_BYTES: usize = 2 * 1024 * 1024;
 // A wide encoded key can appear in both the row and its macroblock index.
 const TABLE_BLOCK_BYTES: u64 = (2 * MAX_ENCODED_KEY_BYTES + 2 * storage_io::HEADER_PAGE_SIZE) as u64;
 
+/// Physical file geometry for one instance. It applies equally to flush and merge.
+#[derive(Clone, Copy)]
+pub struct TableLayout {
+    block_bytes: u64,
+    growth_bytes: u64,
+}
+
+impl TableLayout {
+    pub fn compact() -> Self {
+        Self { block_bytes: 64 * 1024, growth_bytes: 0 }
+    }
+}
+
+impl Default for TableLayout {
+    fn default() -> Self {
+        Self { block_bytes: TABLE_BLOCK_BYTES, growth_bytes: 32 * 1024 * 1024 }
+    }
+}
+
 pub struct TabletStore {
     store: storage_metadata::Store,
     recovery_publisher: Mutex<()>,
     tables: sstable_manifest::Store,
+    layout: TableLayout,
     publishers: [Mutex<()>; 64],
     sequence_reservations: [Mutex<()>; 64],
     history_next_after: Mutex<Option<TabletId>>,
@@ -747,12 +767,13 @@ impl TabletStore {
 
     /// Open the tablet files using the instance's already-open metadata store.
     pub fn open_with_store(directory: &Path, store: storage_metadata::Store) -> Result<Self, Error> {
-        Self::open_with_store_durability(directory, store, file_io::DirectoryDurability::Required, &mut Default::default())
+        Self::open_with_layout(directory, store, TableLayout::default(), file_io::DirectoryDurability::Required, &mut Default::default())
     }
 
-    pub fn open_with_store_durability(
+    pub fn open_with_layout(
         directory: &Path,
         store: storage_metadata::Store,
+        layout: TableLayout,
         durability: file_io::DirectoryDurability,
         summary: &mut file_io::DirectorySyncSummary,
     ) -> Result<Self, Error> {
@@ -760,8 +781,8 @@ impl TabletStore {
             store.clone(),
             &directory.join("sstables"),
             storage_io::BlockConfig {
-                block_size: TABLE_BLOCK_BYTES,
-                initial_size: storage_io::FileSize::Bytes(2 * TABLE_BLOCK_BYTES),
+                block_size: layout.block_bytes,
+                initial_size: storage_io::FileSize::Bytes(2 * layout.block_bytes),
                 direct_io: false,
                 punch_holes: true,
             },
@@ -771,6 +792,7 @@ impl TabletStore {
         Ok(Self {
             store,
             recovery_publisher: Mutex::new(()),
+            layout,
             tables,
             publishers: std::array::from_fn(|_| Mutex::new(())),
             sequence_reservations: std::array::from_fn(|_| Mutex::new(())),

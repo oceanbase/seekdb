@@ -207,13 +207,10 @@ impl crate::TabletStore {
         &self,
         tablet: transaction::TabletId,
     ) -> Result<sstable::RowWriter<'_>, Error> {
-        let writer = self.tables.writer(
+        let writer = sstable::Writer::new_spanning(
+            self.tables.data_file()?,
             tablet,
-            crate::TABLE_BLOCK_BYTES as usize - storage_io::HEADER_PAGE_SIZE,
-            storage_io::GrowthPolicy {
-                max_bytes: i64::MAX as u64,
-                next_bytes: 32 * 1024 * 1024,
-            },
+            storage_io::GrowthPolicy { max_bytes: i64::MAX as u64, next_bytes: self.layout.growth_bytes },
             storage_io::SpaceBudget::default(),
         )?;
         Ok(sstable::RowWriter::new(writer, 4096)?)

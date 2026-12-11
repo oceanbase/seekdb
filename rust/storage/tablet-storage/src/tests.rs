@@ -438,7 +438,7 @@ fn check_sstable_rows(path: &Path) {
         sstable_manifest::Store::open(metadata, path, config, budget, file_io::DirectoryDurability::Required, &mut Default::default()).unwrap()
     };
     let store = open();
-    let table = store.writer(tablet, 60 * 1024, growth, budget).unwrap();
+    let table = sstable::Writer::new(store.data_file().unwrap(), tablet, 60 * 1024, growth, budget).unwrap();
     let mut writer = sstable::RowWriter::new(table, 512).unwrap();
     let mut lob = vec![0x5a; MAX_ROW_BYTES];
     lob[127 * 1024] = 0x75;
@@ -540,7 +540,7 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
     let before = write(&[Mutation::put(b"k", &old)]);
     let after = write(&[Mutation::put(b"k", &new), Mutation::put(b"k\0", &tail)]);
 
-    let mut writer = store.writer(tablet, 1024, growth, budget).unwrap();
+    let mut writer = sstable::Writer::new(store.data_file().unwrap(), tablet, 1024, growth, budget).unwrap();
     let (boundary, rows) = engine
         .freeze_committed_tablet(tablet, 0)
         .unwrap()
@@ -678,7 +678,7 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
         1
     );
     let microblock = first_microblock.unwrap();
-    let mut replacement = store.writer(tablet, 1024, growth, budget).unwrap();
+    let mut replacement = sstable::Writer::new(store.data_file().unwrap(), tablet, 1024, growth, budget).unwrap();
     replacement.append_microblock(&microblock).unwrap();
     assert!(matches!(
         replacement.finish(),
@@ -688,7 +688,7 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
     drop(pinned);
 
     // The last reader releases the blocks without another metadata commit.
-    let mut replacement = store.writer(tablet, 1024, growth, budget).unwrap();
+    let mut replacement = sstable::Writer::new(store.data_file().unwrap(), tablet, 1024, growth, budget).unwrap();
     replacement.append_microblock(&microblock).unwrap();
     assert_ne!(replacement.finish().unwrap().unwrap().reference(), reference);
     drop(store);
@@ -697,7 +697,7 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
     // Restart reconstructs allocations from the committed manifest alone.
     let (_kv, store) = open();
     assert!(matches!(store.pin(tablet), Err(Error::UnregisteredTablet(_))));
-    let mut replacement = store.writer(tablet, 1024, growth, budget).unwrap();
+    let mut replacement = sstable::Writer::new(store.data_file().unwrap(), tablet, 1024, growth, budget).unwrap();
     replacement.append_microblock(&microblock).unwrap();
     assert_ne!(replacement.finish().unwrap().unwrap().reference(), reference);
 }
@@ -824,6 +824,29 @@ fn check_sequence_restore(engine: &Arc<transaction::Engine>, directory: &Path) {
     earlier.extend_from_slice(&4_u64.to_be_bytes());
     restored.apply_sequence_reservation(&earlier).unwrap();
     assert_eq!(restored.reserve_sequence(engine, tablet, count, deadline).unwrap(), 12..15);
+}
+
+#[test]
+fn spanning_key_and_value_survive_tablet_image_transfer() {
+    let directory = std::env::temp_dir().join(format!("tablet-spanning-image-{}", std::process::id()));
+    let source = TabletStore::open(directory.join("source")).unwrap();
+    let target = TabletStore::open(directory.join("target")).unwrap();
+    let tablet = TabletId(1);
+    let coverage = TabletPublication { tablet, from_exclusive: 0, through: 2, replay_lsn: 100 };
+    let point = TabletRestorePoint {
+        tablet, coverage: Some(coverage), history_floor: 0, backfill: None, attempt: None,
+    };
+    // The KV adapter adds a byte before the largest supported user key.
+    let key = vec![1; 2 * 1024 * 1024 + 1];
+    let value = Arc::<[u8]>::from(vec![9; sstable::MAX_STORED_VALUE_BYTES]);
+    let row = PhysicalRow { key: key.clone(), version: 2, data: FrozenTabletData::Value(value.clone()) };
+    source.restore_tablet(point, [Ok(row)]).unwrap();
+    let mut image = Vec::new();
+    source.pin(tablet).unwrap().write_image(&mut image, coverage.through, coverage.replay_lsn).unwrap();
+    target.read_image(tablet, &image[..]).unwrap();
+    assert_eq!(target.pin(tablet).unwrap().get(&key, 2).unwrap().unwrap().data.payload(), &*value);
+    drop((source, target));
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 fn check_interrupted_restore(directory: &Path) {
