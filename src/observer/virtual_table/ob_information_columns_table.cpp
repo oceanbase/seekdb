@@ -15,6 +15,7 @@
  */
 #define USING_LOG_PREFIX SERVER
 
+#include "common/mysqlclient/ob_mysql_global.h"
 #include "observer/ob_server_runtime_access.h"
 #include "observer/virtual_table/ob_information_columns_table.h"
 #include "observer/virtual_table/ob_table_columns.h"
@@ -30,6 +31,40 @@ using namespace share::schema;
 
 namespace observer
 {
+namespace
+{
+ObPrecision column_numeric_precision(ObObjType type, ObPrecision declared_precision, ObScale scale)
+{
+  // Integer declarations carry a display width. The dictionary reports decimal digits.
+  switch (type) {
+    case ObTinyIntType:
+    case ObUTinyIntType:
+      return MAX_TINYINT_WIDTH;
+    case ObSmallIntType:
+    case ObUSmallIntType:
+      return MAX_SMALLINT_WIDTH;
+    case ObMediumIntType:
+      return MAX_MEDIUMINT_WIDTH - 1;
+    case ObUMediumIntType:
+      return MAX_MEDIUMINT_WIDTH;
+    case ObInt32Type:
+    case ObUInt32Type:
+      return MAX_INT_WIDTH;
+    case ObIntType:
+      return MAX_BIGINT_WIDTH - 1;
+    case ObUInt64Type:
+      return MAX_BIGINT_WIDTH;
+    default:
+      // An unspecified floating-point scale uses the MySQL field width.
+      if (scale < 0 && ob_is_float_type(type)) {
+        return MAX_FLOAT_STR_LENGTH;
+      } else if (scale < 0 && ob_is_double_type(type)) {
+        return MAX_DOUBLE_STR_LENGTH;
+      }
+      return declared_precision;
+  }
+}
+} // namespace
 
 ObInfoSchemaColumnsTable::ObInfoSchemaColumnsTable() :
     ObVirtualTableScannerIterator(),
@@ -652,19 +687,10 @@ int ObInfoSchemaColumnsTable::fill_row_cells(const ObString &database_name,
             break;
           }
         case NUMERIC_PRECISION: {
-            ObPrecision precision = column_schema->get_data_precision();
-            //for float(xx), precision==x, scale=-1
-            if (column_schema->get_data_scale() < 0) {
-              //mysql float(xx)'s NUMERIC_PRECISION is always 12 from Field.field_length
-              //mysql double(xx)'s NUMERIC_PRECISION is always 22  from Field.field_length
-              //as ob does not have Field.field_length, we set hard code here for compat
-              if (ob_is_float_type(column_schema->get_data_type())) {
-                precision = MAX_FLOAT_STR_LENGTH;
-              } else if (ob_is_double_type(column_schema->get_data_type())) {
-                precision = MAX_DOUBLE_STR_LENGTH;
-              }
-            }
-            if(ob_is_numeric_type(column_schema->get_data_type()) && precision >= 0) {
+            const ObObjType type = column_schema->get_data_type();
+            const ObPrecision precision = column_numeric_precision(
+                type, column_schema->get_data_precision(), column_schema->get_data_scale());
+            if (ob_is_numeric_type(type) && precision >= 0) {
               cells[cell_idx].set_uint64(static_cast<uint64_t>(precision));
             } else {
               cells[cell_idx].reset();
@@ -1179,19 +1205,10 @@ int ObInfoSchemaColumnsTable::fill_row_cells(const common::ObString &database_na
             break;
           }
         case NUMERIC_PRECISION: {
-            ObPrecision precision = column_attributes.result_type_.get_precision();
-            //for float(xx), precision==x, scale=-1
-            if (column_attributes.result_type_.get_scale() < 0) {
-              //mysql float(xx)'s NUMERIC_PRECISION is always 12 from Field.field_length
-              //mysql double(xx)'s NUMERIC_PRECISION is always 22  from Field.field_length
-              //as ob does not have Field.field_length, we set hard code here for compat
-              if (ob_is_float_type(column_attributes.result_type_.get_type())) {
-                precision = MAX_FLOAT_STR_LENGTH;
-              } else if (ob_is_double_type(column_attributes.result_type_.get_type())) {
-                precision = MAX_DOUBLE_STR_LENGTH;
-              }
-            }
-            if(ob_is_numeric_type(column_attributes.result_type_.get_type()) && precision >= 0) {
+            const ObObjType type = column_attributes.result_type_.get_type();
+            const ObPrecision precision = column_numeric_precision(
+                type, column_attributes.result_type_.get_precision(), column_attributes.result_type_.get_scale());
+            if (ob_is_numeric_type(type) && precision >= 0) {
               cells[cell_idx].set_uint64(static_cast<uint64_t>(precision));
             } else {
               cells[cell_idx].reset();
