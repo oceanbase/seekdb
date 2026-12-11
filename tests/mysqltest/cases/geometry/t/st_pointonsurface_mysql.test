@@ -1,0 +1,238 @@
+#owner: xiongliyao.xly
+#owner group: shenzhen
+#description: test for geometry __ST_PointOnSurface(geometry geom)
+
+--source cases/geometry/include/import_srs_for_regression.inc
+--echo #####################################################################################
+--echo # __ST_PointOnSurface(g)
+--echo #####################################################################################
+# Geometric elements constructing a star and some of its elememts as base
+SET @star_elem_vertical= 'POLYGON((5 0,15 25,25 0,15 5,5 0))';
+SET @star_elem_horizontal= 'POLYGON((25 0,0 15,30 15,22 10,25 0))';
+SET @star_center= 'POINT(15 10)';
+SET @star_top= 'POINT(15 25)';
+SET @star_bottom_left= 'POINT(5 0)';
+SET @star_bottom_right= 'POINT(25 0)';
+SET @star_bottom_points= 'MULTIPOINT(5 0,25 0)';
+SET @star_all_points= 'MULTIPOINT(5 0,25 0,15 10,15 25)';
+SET @star_line_horizontal= 'LINESTRING(10 15,20 15)';
+SET @star_line_vertical= 'LINESTRING(15 5,15 25)';
+SET @star_top_to_center= 'LINESTRING(15 25,15 10)';
+SET @star_lines_near_horizontal= 'MULTILINESTRING((25 0,0 15,15 30,0 5))';
+SET @star_lines_near_vertical= 'MULTILINESTRING((0 5,15 25,0 25))';
+SET @star= 'POLYGON((5 0,7 10,0 15,10 15,15 25,20 15,30 15,22 10,25 0,15 5,5 0))';
+SET @star_elem_vertical_val= '((5 0,15 25,25 0,15 5,5 0))';
+SET @star_elem_horizontal_val= '((25 0,0 15,30 15,22 10,25 0))';
+SET @star_of_elems='MULTIPOLYGON(((5 0,15 25,25 0,15 5,5 0)),((25 0,0 15,30 15,22 10,25 0)))';
+SET @star_collection_elems='GEOMETRYCOLLECTION(MULTIPOLYGON(((5 0,15 25,25 0,15 5,5 0)),((25 0,0 15,30 15,22 10,25 0))),POLYGON((5 0,7 10,0 15,10 15,15 25,20 15,30 15,22 10,25 0,15 5,5 0)),LINESTRING(15 25,15 10),MULTIPOINT(5 0,25 0),POINT(15 25))';
+SET @star_collection_multilinestr='GEOMETRYCOLLECTION(MULTIPOLYGON(((5 0,15 25,25 0,15 5,5 0)),((25 0,0 15,30 15,22 10,25 0))),POLYGON((5 0,7 10,0 15,10 15,15 25,20 15,30 15,22 10,25 0,15 5,5 0)),MULTILINESTRING((25 0,0 15,15 30,0 5)),LINESTRING(15 25,15 10),MULTIPOINT(5 0,25 0),POINT(15 25))';
+
+# Star like the base star, but shifted to right by 10 on X to overlap base star
+SET @star_elem_vertical_2= 'POLYGON((15 0,25 25,35 0,25 5,15 0))';
+SET @star_elem_horizontal_2= 'POLYGON((35 0,10 15,40 15,32 10,35 0))';
+SET @star_center_2= 'POINT(25 10)';
+SET @star_top_2= 'POINT(25 25)';
+SET @star_bottom_left_2= 'POINT(15 0)';
+SET @star_bottom_right_2= 'POINT(35 0)';
+SET @star_bottom_points_2= 'MULTIPOINT(15 0,35 0)';
+SET @star_all_points_2= 'MULTIPOINT(15 0,35 0,35 10,25 25)';
+SET @star_line_horizontal_2= 'LINESTRING(20 15,30 15)';
+SET @star_line_vertical_2= 'LINESTRING(25 5,25 25)';
+SET @star_top_to_center_2= 'LINESTRING(25 25,25 10)';
+SET @star_lines_near_horizontal_2= 'MULTILINESTRING((35 0,10 15,25 30,10 5))';
+SET @star_lines_near_vertical_2= 'MULTILINESTRING((10 5,25 25,10 25))';
+SET @star_2= 'POLYGON((15 0,17 10,10 15,20 15,25 25,30 15,40 15,32 10,35 0,25 5,15 0))';
+SET @star_elem_vertical_val_2= '((15 0,25 25,35 0,25 5,15 0))';
+SET @star_elem_horizontal_val_2= '((35 0,10 15,40 15,32 10,35 0))';
+SET @star_of_elems_2='MULTIPOLYGON(((15 0,25 25,35 0,25 5,15 0)),((35 0,10 15,40 15,32 10,35 0)))';
+SET @star_collection_elems_2='GEOMETRYCOLLECTION(MULTIPOLYGON(((15 0,25 25,35 0,25 5,15 0)),((35 0,10 15,40 15,32 10,35 0))),POLYGON((15 0,17 10,10 15,20 15,25 25,30 15,40 15,32 10,35 0,25 5,15 0)),LINESTRING(25 25,25 10),MULTIPOINT(15 0,35 0),POINT(25 25))';
+
+# Star like the base star, but shifted to right by 60 on X to be completly separate
+SET @star_elem_vertical_3= 'POLYGON((65 0,75 25,85 0,75 5,65 0))';
+SET @star_elem_horizontal_3= 'POLYGON((85 0,60 15,90 15,82 10,85 0))';
+SET @star_center_3= 'POINT(75 10)';
+SET @star_top_3= 'POINT(75 25)';
+SET @star_bottom_left_3= 'POINT(65 0)';
+SET @star_bottom_right_3= 'POINT(85 0)';
+SET @star_bottom_points_3= 'MULTIPOINT(65 0,85 0)';
+SET @star_all_points_3= 'MULTIPOINT(65 0,85 0,75 10,75 25)';
+SET @star_line_horizontal_3= 'LINESTRING(70 15,80 15)';
+SET @star_line_vertical_3= 'LINESTRING(75 5,75 25)';
+SET @star_top_to_center_3= 'LINESTRING(75 25,75 10)';
+SET @star_lines_near_horizontal_3= 'MULTILINESTRING((85 0,60 15,85 30,60 5))';
+SET @star_lines_near_vertical_3= 'MULTILINESTRING((60 5,75 25,60 25))';
+SET @star_3= 'POLYGON((65 0,67 10,60 15,70 15,75 25,80 15,90 15,82 10,85 0,75 5,65 0))';
+SET @star_elem_vertical_val_3= '((65 0,75 25,85 0,75 5,65 0))';
+SET @star_elem_horizontal_val_3= '((85 0,60 15,90 15,82 10,85 0))';
+SET @star_of_elems_3='MULTIPOLYGON(((65 0,75 25,85 0,75 5,65 0)),((85 0,60 15,90 15,82 10,85 0)))';
+SET @star_collection_elems_3='GEOMETRYCOLLECTION(MULTIPOLYGON(((65 0,75 25,85 0,75 5,65 0)),((85 0,60 15,90 15,82 10,85 0))),POLYGON((65 0,67 10,60 15,70 15,75 25,80 15,90 15,82 10,85 0,75 5,65 0)),LINESTRING(75 25,75 10),MULTIPOINT(65 0,85 0),POINT(75 25))';
+--echo #====================================================================================
+--echo # point
+--echo #====================================================================================
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_center))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_center_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_center_3))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_top))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_top_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_top_3))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_bottom_left))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_bottom_left_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_bottom_left_3))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_bottom_right))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_bottom_right_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_bottom_right_3))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('POINT(0 0)'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('POINT(-1e30 1e30)'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('POINT(1.1234 5.6789)'))) as RESULT;
+
+--echo #====================================================================================
+--echo # linestring 
+--echo #====================================================================================
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_line_horizontal))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_line_vertical))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_top_to_center))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_line_horizontal_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_line_vertical_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_top_to_center_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_line_horizontal_3))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_line_vertical_3))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_top_to_center_3))) as RESULT;
+
+--echo #====================================================================================
+--echo # polygon
+--echo #====================================================================================
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_elem_vertical))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_elem_horizontal))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_elem_vertical_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_elem_horizontal_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_elem_vertical_3))) as RESULT;
+--replace_numeric_round 13
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_elem_horizontal_3))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_3))) as RESULT;
+--replace_numeric_round 14
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('POLYGON((5 0,7 10,0 15,10 15,15 25,20 15,30 15,22 10,25 0,15 5,5 0), (25 0,0 15,30 15,22 10,25 0))'))) as RESULT;
+
+--echo #====================================================================================
+--echo # multipoint
+--echo #====================================================================================
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_bottom_points))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_all_points))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_bottom_points_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_all_points_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_bottom_points_3))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_all_points_3))) as RESULT;
+
+--echo #====================================================================================
+--echo # multilinestring
+--echo #====================================================================================
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_lines_near_horizontal))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_lines_near_vertical))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_lines_near_horizontal_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_lines_near_vertical_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_lines_near_horizontal_3))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_lines_near_vertical_3))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('MULTILINESTRING((0 5,15 25,0 25), (25 0,0 15,15 30,0 5))'))) as RESULT;
+
+--echo #====================================================================================
+--echo # multipolygon
+--echo #====================================================================================
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_of_elems))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_of_elems_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_of_elems_3))) as RESULT;
+
+--echo #====================================================================================
+--echo # collection
+--echo #====================================================================================
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_collection_elems))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_collection_multilinestr))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_collection_elems_2))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT(@star_collection_elems_3))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('GEOMETRYCOLLECTION()'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('GEOMETRYCOLLECTION EMPTY'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('GEOMETRYCOLLECTION(GEOMETRYCOLLECTION())'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('GEOMETRYCOLLECTION(
+  MULTILINESTRING((25 0,0 15,15 30,0 5)),
+  LINESTRING(15 25,15 10),
+  MULTIPOINT(5 0,25 0),
+  POINT(15 25))'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('GEOMETRYCOLLECTION(
+  MULTIPOINT(5 0,25 0),
+  POINT(15 25))'))) as RESULT;
+
+--echo #====================================================================================
+--echo # cases from GEOS/PG
+--echo #====================================================================================
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('POINT (10 0)'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('LINESTRING(0 0, 5 0, 10 0)'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('POLYGON((130 120, 120 190, 30 140, 50 20, 190 20, 170 100, 90 60, 90 130, 130 120))'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('POLYGON(( 
+                                  56.528666666700 25.2101666667, 
+                                  56.529000000000 25.2105000000, 
+                                  56.528833333300 25.2103333333, 
+                                  56.528666666700 25.2101666667))'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('GEOMETRYCOLLECTION EMPTY'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('LINESTRING(0 0, 0 0)'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('POLYGON((
+                             182111.031940953 141935.935903267,181944.315698016 141813.663222482,
+                             181993.426552077 141735.161360171,182025.215323227 141755.058841504,
+                             182042.126877935 141723.338145732,182089.035943744 141755.453352846,
+                             182096.699289843 141744.892410235,182142.107084301 141773.967727472,
+                             182140.268233846 141825.482203511,182123.233970367 141827.369156254,
+                             182111.031940953 141935.935903267))'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('POLYGON((
+                             182512.231897141 141935.935903267,182344.315698016 141813.663222482,
+                             182393.426552077 141735.161360171,182425.215323227 141755.058841504,
+                             182442.126877935 141723.338145732,182489.035943744 141755.453352846,
+                             182496.699289843 141744.892410235,182542.107084301 141773.967727472,
+                             182540.268233846 141825.482203511,182522.034014178 141825.369229273,
+                             182512.231897141 141935.935903267))'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('POLYGON((
+                             182635.760119718 141846.477712277,182826.153168283 141974.473039044,
+                             182834.952846998 141857.67730337,182862.151853936 141851.277537031,
+                             182860.551912351 141779.280165725,182824.553226698 141748.881275618,
+                             182814.953577191 141758.480925126,182766.155358861 141721.682268681,
+                             182742.156235092 141744.881421657,182692.558045971 141716.882443927,
+                             182635.760119718 141846.477712277))'))) as RESULT;
+
+select '#4103', ST_Intersects(_ST_PointOnSurface(x'110F00000103000000010000000A000000000000C41E644741000000EEA2A75A41000000F420644741000000629EA75A410000007A2D644741000000E49FA75A41000000C02E644741000000409DA75A41000000286A64474100000064A4A75A410000007867644741000000FAA9A75A41000000E82B644741000000D2A2A75A41000000222D64474100000046A0A75A41000000242B6447410000006CA4A75A41000000C41E644741000000EEA2A75A41'), 
+                              x'110F00000103000000010000000A000000000000C41E644741000000EEA2A75A41000000F420644741000000629EA75A410000007A2D644741000000E49FA75A41000000C02E644741000000409DA75A41000000286A64474100000064A4A75A410000007867644741000000FAA9A75A41000000E82B644741000000D2A2A75A41000000222D64474100000046A0A75A41000000242B6447410000006CA4A75A41000000C41E644741000000EEA2A75A41') as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('POLYGON((0 0, 0 10, 10 10, 10 0, 0 0),(2 2, 2 4, 4 4, 4 2, 2 2))'))) as RESULT;
+select _ST_AsEWKT(_ST_PointOnSurface(_ST_GEOMFROMEWKT('SRID=3395;POLYGON((0 0, 0 10, 10 10, 10 0, 0 0),(2 2, 2 4, 4 4, 4 2, 2 2))'))) as RESULT;
+
+--echo #====================================================================================
+--echo # other case
+--echo #====================================================================================
+select _ST_PointOnSurface(null);
+--error 3548
+select _ST_PointOnSurface('null');
+--error 3548
+select _ST_PointOnSurface('1231232');
+--error 3548
+select _ST_PointOnSurface('asdk');
+--error 3037
+select _ST_PointOnSurface('''');
+--error 3037
+select _ST_PointOnSurface('');
+
+--echo bugfix: 53253512
+SELECT ST_AsText(_ST_PointOnSurface(
+ST_GeomFromText('POLYGON((1 5, 5 5, 5 11, 1 11,1 5),(3 6,4 6,4 7,3 7,3 6),(2 9,4 9,4 10,2 10,2 9),(1 7.5,5 7.7,5 8.5,1 8.5,1 7.5))',3857)));
+SELECT ST_AsText(_ST_PointOnSurface(ST_GeomFromText('POLYGON((1 7, 5 7, 5 11, 1 11,1 7),(1 7,3 7,3 9,1 9,1 7))',3857)));
+
+--echo bugfix: 53252906
+--error 3618
+SELECT ST_AsText(_ST_PointOnSurface(ST_GeomFromText('point(0 5)',4269)));
+
+--echo bugfix: 53252906
+SELECT  ST_AsText(_ST_PointOnSurface(ST_GeomFromText('geometrycollection( LINESTRING(0 5,5 10,10 15,90 90),LINESTRING(1 1,2 3),LINESTRING(5 10,69 90), MULTILINESTRING((1 6, 1 1),(1 6, 1.1 1),(11  25,25 69),(90 -90 ,-90 90)))')));
+SELECT  ST_AsText(_ST_PointOnSurface(ST_GeomFromText('geometrycollection(MULTILINESTRING((0 0,4 0,4 4,0 4,0 0)), MULTILINESTRING((0 0, 0 0)))')));
+SELECT  ST_AsText(_ST_PointOnSurface(ST_GeomFromText('geometrycollection(MULTILINESTRING((0 0, 0 0)),MULTILINESTRING((0 0,4 0,4 4,0 4,0 0)))')));
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+--enable_query_log

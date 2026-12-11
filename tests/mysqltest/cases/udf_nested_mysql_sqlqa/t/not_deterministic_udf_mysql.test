@@ -1,0 +1,2041 @@
+--disable_query_log
+let $ci_restore_sql_mode = query_get_value(select @@session.sql_mode as value, value, 1);
+let $ci_restore_ob_query_timeout = query_get_value(select @@session.ob_query_timeout as value, value, 1);
+let $ci_restore_ob_trx_timeout = query_get_value(select @@session.ob_trx_timeout as value, value, 1);
+let $ci_restore_ob_enable_plan_cache = query_get_value(select @@session.ob_enable_plan_cache as value, value, 1);
+--enable_query_log
+#owner:hr351303 
+#owner group: sql-sql4
+#description: obmysql模式,not deterministic udf对外部查询的影响以及外部查询对udf内部的影响
+#tags:pl,dml
+#author: wb-nxa01399802
+--disable_query_log
+# Remove this fixture's routines before recreating their definer account.
+let $nxa_database_exists = query_get_value(SELECT COUNT(*) AS cnt FROM information_schema.schemata WHERE schema_name = 'nxa', cnt, 1);
+if ($nxa_database_exists)
+{
+  DROP DATABASE nxa;
+  PURGE RECYCLEBIN;
+}
+--error 0,1396
+drop user nxa;
+create user 'nxa' identified by '123';
+GRANT all privileges ON *.* TO 'nxa'@'%' WITH GRANT OPTION;
+--source include/check_schema_sync.inc
+--enable_query_log
+
+###切换测试用户
+connect(conn,$OBMYSQL_MS0,nxa,123,test,$OBMYSQL_PORT);
+connection conn;
+
+###设置超时时间
+set ob_trx_timeout = 10000000000;
+set ob_query_timeout = 10000000000;
+
+--disable_warnings
+drop database IF EXISTS nxa;
+--enable_warnings
+###创建DB，切换DB测试
+create database nxa  character set utf8;
+use nxa;
+set ob_enable_plan_cache=0;
+set@@sql_mode='STRICT_ALL_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE,ERROR_FOR_DIVISION_BY_ZERO ';
+--result_format 4
+
+
+--echo  #udf_3_1  not deterministic
+--echo  #udf_1  select 
+--echo  #udf_1_1  一般select
+--echo  #前置条件
+--error 1051
+drop table t1;
+create table t1(stats int , s1 int primary key, s2 int);
+insert into t1 values(2,1,3),(1,0,0),(0,2,0);
+--error 1051
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+--error 1305
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 0;
+end/
+delimiter ;/
+--echo  #查询场景
+--echo  #一般select
+select n_1() from t1;
+select count(*) from t2;
+
+--echo  #查询udf from 空表
+delete from  t2;
+--error 1051
+drop table kong;
+create table kong(id int ,s1 int, s2 int);
+select n_1() from kong;
+select count( * ) from t2;
+
+--echo  #查询udf from dual
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select n_1() from dual;
+select count( * ) from t2;
+
+
+--echo  #查询udf from 基表
+--echo  ##41842047 ob和mysql结果不一致，mysql报错1442
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+insert into t2 values(0,1,3),(1,0,0);
+
+--error 1442
+select n_1() from t2;
+select count( * ) from t2;
+
+
+--echo  #distinct
+drop table t1;
+create table t1(id int primary key, s1 int, s2 int);
+insert into t1 values(1,1,3),(5,1,0),(3,1,0),(9,1,0),(2,7,0);
+--error 1051
+drop table t3;
+create table t3(bid int ,s1 int, s2 int);
+INSERT INTO t3 VALUES(0,1,3),(1,6,0),(2,7,0);
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+
+select distinct(n_1()) from t1 where id=9  ; 
+select * from t2;
+
+--echo  #merge distinct
+
+drop table t1;
+create table t1(id int primary key, s1 int, s2 int);
+insert into t1 values(1,1,3),(5,1,0),(3,1,0),(9,1,0),(2,7,0);
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+
+select distinct(n_1()) from t1 order by n_1() ; 
+select * from t2;
+
+
+--echo  #hash distinct
+--echo  #44574429 执行计划转变为使用hash distinct 时，对于无参udf，ob本身会多执行一次；对于有参udf，ob执行次数变为两倍
+--error 1305
+drop procedure initData;
+delimiter /;
+create procedure initData()
+begin
+declare count int default 1;
+while count <= 240 DO
+ insert into t1 (id,s1,s2) values (count,count,count); 
+ set count = count +1;
+end while;
+end;
+/
+delimiter ;/
+
+drop table t1;
+create table t1(id int primary key, s1 int, s2 int);
+
+call initData();
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+
+select distinct(n_1()) from t1 order by n_1(); 
+select count(*) from t2;
+
+
+--echo #有参走hash distinct
+drop table t1;
+create table t1(id int primary key, s1 int, s2 int);
+
+call initData();
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1(a int) returns int  deterministic
+begin
+  insert into t2 values(1,0,1);
+  return a;
+end/
+delimiter ;/
+
+select  distinct(n_1(s1)) from t1 order by n_1(s1) desc limit 1 ; 
+select count(*) from t2;
+
+
+--echo  #运算
+drop table t1;
+create table t1(stats int , s1 int primary key, s2 int);
+insert into t1 values(2,1,3),(1,0,0),(0,2,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 0;
+end/
+delimiter ;/
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select n_1()+n_1() from t1 order by stats;
+select count(*) from t2;
+select n_1()-n_1() from t1 order by stats;
+select count(*) from t2;
+select n_1() * n_1() from t1 order by stats;
+select count(*) from t2;
+select n_1() div n_1() from t1 order by stats;
+select count(*) from t2;
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select n_1()+2 from t1 order by stats;
+select count(*) from t2;
+select n_1()-3 from t1 order by stats;
+select count(*) from t2;
+select n_1() * 3 from t1 order by stats;
+select count(*) from t2;
+select n_1() div 6 from t1 order by stats;
+select count(*) from t2;
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select n_1()+stats from t1 order by stats;
+select count(*) from t2;
+select n_1()-stats from t1 order by stats;
+select count(*) from t2;
+select n_1() * stats from t1 order by stats;
+select count(*) from t2;
+select n_1() div stats from t1 order by stats;
+select count(*) from t2;
+--echo  #concat
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select concat(n_1(),n_1()) from t1 ;
+select count(*) from t2;
+
+--echo  #udf_1_2  函数嵌套
+
+--echo  #前置条件
+drop table t1;
+create table t1(stats int , s1 int primary key, s2 int);
+insert into t1 values(2,1,3),(1,0,0),(0,2,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 0;
+end/
+delimiter ;/
+--echo  #字符和数字函数
+select count(*) from t2;
+select ascii (n_1()) from t1 order by stats;
+select count(*) from t2;
+select instr(n_1(),1) from t1 order by stats;
+select count(*) from t2;
+select length(n_1()) from t1 order by stats;
+select count(*) from t2;
+select abs(n_1()) from t1 order by stats;
+select count(*) from t2;
+select ceil(n_1())from t1 order by stats;
+select count(*) from t2;
+select floor(n_1()) from t1 order by stats;
+select count(*) from t2;
+select sin(n_1()) from t1 order by stats;
+select count(*) from t2;
+select cos(n_1()) from t1 order by stats;
+select count(*) from t2;
+select sign(n_1()) from t1 order by stats;
+select count(*) from t2;
+select power(n_1(),0.5) from t1 order by stats;
+select count(*) from t2;
+select mod(n_1(),stats) from t1 order by stats;
+select count(*) from t2;
+select round(n_1()) from t1 order by stats;
+select count(*) from t2;
+select sqrt(n_1()) from t1 order by stats;
+select count(*) from t2;
+
+--echo  #聚合函数
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select sum(n_1()) from t1 order by stats ;
+select count(*) from t2;
+select count(n_1()) from t1 order by stats ;
+select count(*) from t2;
+select avg(n_1()) from t1 order by stats ;
+select count( * ) from t2;
+
+
+--echo  ##41744381 聚合函数max和min嵌套常量udf时，ob计算一次，mysql计算3次
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select max(n_1()) from t1 ;
+select count( * ) from t2;
+select min(n_1()) from t1 order by stats ;
+select count( * ) from t2;
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select max(n_1()) from kong ;
+select count( * ) from t2;
+
+
+--echo  #udf_1_3 where子句
+--echo  #前置条件
+drop table t1;
+create table t1(stats int , s1 int primary key, s2 int);
+insert into t1 values(2,1,3),(1,0,0),(0,2,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 0;
+end/
+delimiter ;/
+
+--echo  #字段与函数值比较
+select * from t1 where stats = n_1();
+select count(*) from t2;
+select * from t1 where stats != n_1();
+select count(*) from t2;
+select * from t1 where stats < n_1();
+select count(*) from t2;
+select * from t1 where stats > n_1();
+select count(*) from t2;
+select * from t1 where stats <= n_1();
+select count(*) from t2;
+select * from t1 where stats >= n_1();
+select count(*) from t2;
+
+--echo  #函数值比较
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from t1 where n_1()=0;
+select count( * ) from t2;
+select * from t1 where n_1()!=0;
+select count( * ) from t2;
+
+select * from t1 where n_1()<1;
+select count( * ) from t2;
+
+
+select * from t1 where n_1()>1;
+select count( * ) from t2;
+
+
+select * from t1 where n_1()<=1;
+select count( * ) from t2;
+
+select n_1() from t1 where n_1()>=1;
+select count( * ) from t2;
+
+
+select n_1() from t1 where n_1()=0;
+select count( * ) from t2;
+
+select * from t1 where n_1()=n_1();
+select count( * ) from t2;
+
+
+select * from kong where n_1()=0;
+select count( * ) from t2;
+
+select n_1() from dual where n_1()=0;
+select count( * ) from t2;
+
+
+
+--echo  #between..and
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from t1 where stats between (n_1()) and 9;
+select count( * ) from t2;
+select n_1() from t1 where stats between 0 and 9;
+select count( * ) from t2;
+select n_1() from t1 where stats between (n_1()) and 9;
+select count( * ) from t2;
+
+--echo  #in
+--echo  #一个参数
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from t1 where stats in(n_1());
+select count( * ) from t2;
+
+select * from t1 where stats not in(n_1());
+select count( * ) from t2;
+
+--echo  #两个参数
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from t1 where stats in ((n_1()) ,4);
+select count( * ) from t2;
+
+select * from t1 where stats not in ((n_1()) ,4);
+select count( * ) from t2;
+
+--echo  #and
+--echo  ##43843087 and 和 or对逻辑判断之间多个列进行筛选结果不一致,不兼容
+drop table t1;
+create table t1(id int , s1 int, s2 int);
+insert into t1 values(1,1,3),(5,2,0),(3,3,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+select count(*) from t1 where (id = n_1() or id = 2) and s1 < 3 ;
+select * from t2;
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from t1 where id =n_1() and id =n_1();
+select count( * ) from t2;
+
+
+--echo  #or
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from t1 where id =n_1() or id =n_1();
+select count( * ) from t2;
+
+--echo  #is null
+--error 1051
+drop table t4;
+create table t4(s1 int,s2 int);
+insert into t4 values(null,3);
+--error 1305
+drop function n_2;
+delimiter /;
+create function n_2(a int) returns int no sql
+begin
+  insert into t2 values(null,1,a);
+  return a;
+end/
+delimiter ;/
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from t4 where (select n_2(s1)) is null ;
+select count(*) from t2;
+select * from t4 where (select n_2(s1)) is not null ;
+select count(*) from t2;
+select * from t4 where (n_2(s1)) is  null ;
+select count(*) from t2;
+select * from t4 where (n_2(s1)) is not null ;
+select count(*) from t2;
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from t1 where n_1() is null;
+select count( * ) from t2;
+
+
+
+--echo  #包含运算
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from t1 where (n_1() div 0) is null;
+select count( * ) from t2;
+
+select * from t1 where (n_1()+n_1())=0;
+select count( * ) from t2;
+
+select * from t1 where (select n_1()+n_1() from t1 where id=1) =2;
+select count( * ) from t2;
+
+
+--echo  #like
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from t1 where n_1() like '%0%';
+select count( * ) from t2;
+
+
+select * from t1 where (select n_1() from t1 where id=1) like '%1%';
+select count( * ) from t2;
+
+--echo  #判定ture或false
+--echo  #前置条件
+drop table t3;
+create table t3(id int , s1 int, s2 int);
+insert into t3 values(1,1,3),(5,2,0),(3,3,0);
+drop table t1;
+create table t1(stats int , s1 int primary key, s2 int);
+insert into t1 values(2,1,3),(1,0,0),(0,2,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 0;
+end/
+delimiter ;/
+--echo  #exists
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+select * from t1 where exists (select n_1() from t3 where t1.stats = t3.id);
+select count( * ) from t2;
+--echo  # #43780617 ob与mysql次数不一致
+delete from t2;
+select * from t1 where exists (select n_1() =0);
+select count( * ) from t2;
+--echo  # #43779935 exists(select 1 from dual)没有消除，ob与mysql次数不一致
+delete from t2;
+select * from t1 where exists (select n_1() from dual);
+select count( * ) from t2;
+
+delete from t2;
+select * from t1 where exists (select * from t1 where s1=n_1());
+select count( * ) from t2;
+--echo  ##43748653  部分查询语句在exists条件为ture时未输出结果，同时执行次数不一致
+
+drop table t1;
+create table t1(id int , s1 int, s2 int);
+insert into t1 values(1,3,5);
+insert into t1 values(2,2,4);
+insert into t1 values(3,3,3);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 3;
+end/
+delimiter ;/
+
+select * from t1 where exists (select * from t1 where s2=n_1());
+select * from t2;
+
+
+--echo  #any和all
+--echo  #查询语句以函数值与any或all结果比较作为判定条件，ob不能根据条件ture或false输出相应结果，次数也不一致
+--echo  ##43976556- NO DETERMINISTIC的udf不应该被识别成ONETIME EXPR
+--echo  ##43782079- 【udf】not deterministic udf，查询where子句筛选条件为字段和any比较，any内容为select udf值，ob和mysql执行次数结果不一致
+drop table t1;
+create table t1(stats int , s1 int , s2 int);
+insert into t1 values(2,1,3),(1,0,0),(0,0,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+select * from t1 where n_1() > any (select s1 from t1 );
+SELECT * FROM t2;
+
+
+drop table t1;
+create table t1(stats int , s1 int , s2 int);
+insert into t1 values(2,1,3),(1,0,0),(0,0,0),(9,9,9);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 0;
+end/
+delimiter ;/
+
+select * from t1 where s1 = any (select n_1() from t1 );
+SELECT * FROM t2;
+
+
+drop table t1;
+create table t1(stats int , s1 int , s2 int);
+insert into t1 values(2,1,3),(1,0,1),(0,0,0),(9,9,9);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 0;
+end/
+delimiter ;/
+
+select * from t1 where s1 = any (select s2 from t1 where stats in (n_1(),9,1));
+SELECT * FROM t2;
+
+
+
+drop table t1;
+create table t1(stats int , s1 int , s2 int);
+insert into t1 values(2,1,3),(1,0,0),(0,0,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+drop function n_2;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 0;
+end/
+delimiter ;/
+select * from t1 where n_1() = any (select n_1() from t1 );
+SELECT * FROM t2;
+
+--echo  ##all
+drop table t1;
+create table t1(stats int , s1 int , s2 int);
+insert into t1 values(2,1,3),(1,1,0),(0,3,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 3;
+end/
+delimiter ;/
+select * from t1 where n_1() > all (select s1 from t1);
+SELECT * FROM t2;
+
+
+
+drop table t1;
+create table t1(stats int , s1 int , s2 int);
+insert into t1 values(2,1,3),(1,1,0),(0,1,0),(9,1,9);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+
+select * from t1 where s1 = all (select n_1() from t1 );
+SELECT * FROM t2;
+
+
+
+drop table t1;
+create table t1(stats int , s1 int , s2 int);
+insert into t1 values(2,0,0),(1,0,0),(0,0,0),(9,0,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 0;
+end/
+delimiter ;/
+
+select * from t1 where s1 = all (select s2 from t1 where stats in (n_1()));
+SELECT * FROM t2;
+
+
+drop table t1;
+create table t1(stats int , s1 int , s2 int);
+insert into t1 values(2,1,3),(1,0,0),(0,0,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 0;
+end/
+delimiter ;/
+select * from t1 where n_1() = all (select n_1() from t1 );
+SELECT * FROM t2;
+
+
+--echo  #udf_1_4  ##limit
+drop table t1;
+create table t1(stats int , s1 int , s2 int);
+insert into t1 values(2,1,3),(1,0,0),(0,0,0),(0,0,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 0;
+end/
+delimiter ;/
+
+
+select n_1() from t1 limit 0;
+select count( * ) from t2;
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select n_1() from t1 limit 1;
+select count( * ) from t2;
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select n_1() from t1 limit 2;
+select count( * ) from t2;
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select n_1() from t1 limit 1,3;
+select count( * ) from t2;
+--echo  #distinct+limit
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select distinct(n_1()) from t1 limit 2,3;
+select count( * ) from t2;
+
+--echo  ##43784527 where+limit 
+--echo  #查询结果和次数都不一样
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from t1 where s1=n_1() limit 1,3;
+SELECT count( * ) FROM t2;
+
+--echo  #order by+limit 
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from t1 order by n_1() limit 1,3;
+SELECT count( * ) FROM t2;
+--echo  #group by+limit 
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from t1 group by n_1() limit 1,3;
+SELECT count( * ) FROM t2;
+
+
+
+--echo  #udf_1_5  #order by
+--echo  #普通
+drop table t1;
+create table t1(stats int , s1 int primary key , s2 int);
+insert into t1 values(2,1,3),(1,2,0),(3,3,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+select n_1() from t1 order by s1;
+SELECT count( * ) FROM t2;
+delete from t2;
+select s1 from t1 order by n_1();
+SELECT count( * ) FROM t2;
+
+
+--echo  # #44000386，order by结果不一致或次数不一致
+--echo  #普通排序
+--echo  #次数不一致
+drop table t1;
+create table t1(id int , s1 int , s2 int,primary key(id,s1));
+insert into t1 values(2,1,3),(1,2,0),(3,3,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+select n_1() from t1 order by n_1();
+SELECT * FROM t2;
+
+
+
+--echo  #前缀排序
+--echo  #次数不一致
+drop table t1;
+create table t1(id int , s1 int , s2 int,primary key(id,s1));
+insert into t1 values(2,1,3),(1,2,0),(3,3,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+select n_1() from t1 order by id,n_1();
+select count(*) > 0 as udf_invoked from t2;
+
+--echo  #TOP-N 排序
+--echo  #次数不一致
+drop table t1;
+create table t1(id int , s1 int , s2 int,primary key(id,s1));
+insert into t1 values(2,1,3),(1,2,0),(3,3,0);
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+select n_1() from t1 order by id,n_1() limit 1,3;
+SELECT * FROM t2;
+--echo  #消除排序
+drop table t1;
+create table t1(id int , s1 int , s2 int,primary key(id,s1));
+insert into t1 values(2,1,3),(1,2,0),(3,3,0);
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+select n_1() from t1 order by id,s1;
+SELECT * FROM t2;
+
+--echo  #udf_1_6   group by 
+--echo  ##43777858 ob不兼容
+--echo  #普通group by 
+--echo  #次数不一致
+drop table t1;
+create table t1(stats int , s1 int , s2 int);
+insert into t1 values(2,1,3),(1,0,0),(0,0,0),(0,0,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 0;
+end/
+delimiter ;/
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select n_1() from t1 group by stats;
+SELECT count( * ) FROM t2;
+
+
+--echo  #SCALAR GROUP BY
+drop table t1;
+create table t1(stats int , s1 int, s2 int);
+insert into t1 values(1,1,3),(2,2,0),(2,3,0),(2,2,0),(2,4,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+select sum(n_1()) from t1 ;
+select * from t2;
+
+--echo  #MERGE GROUP BY
+--echo  #不一致
+drop table t1;
+create table t1(stats int primary key , s1 int, s2 int);
+insert into t1 values(1,1,3),(2,2,0),(3,2,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+select sum(stats) from t1 group  by n_1();
+select * from t2;
+
+--echo  #HASH GROUP BY
+--echo  #次数不一致
+
+drop procedure initData;
+delimiter /;
+create procedure initData()
+begin
+declare count int default 1;
+while count <= 9 DO
+ insert into t1 (stats,s1,s2) values (count,count,count); 
+ set count = count +1;
+end while;
+end;
+/
+
+delimiter ;/
+drop table t1;
+create table t1(stats int primary key , s1 int, s2 int);
+call initData();
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+select sum(stats) from t1 group  by n_1() order by n_1();
+select * from t2;
+
+
+--echo  ##43912554 having不兼容
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select n_1() from t1 group by n_1() having max(n_1());
+select count( * ) from t2;
+
+
+--echo  #udf_1_7 #case when
+
+drop table t1;
+create table t1(stats int , s1 int , s2 int);
+insert into t1 values(2,1,3),(1,0,0),(0,2,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic 
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select case when n_1()=0 then 0.75 else 0 end from t1 order by stats;
+select count( * ) from t2;
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select case when s1=n_1() then 0.75 else n_1() end from t1 order by stats;
+select count( * ) from t2;
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select case when n_1()=concat(n_1(),s1) then 0.75 else n_1() end from t1 order by stats;
+select count( * ) from t2;
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select (case n_1() when 0 then 0.29 when 1 then 9 else 0 end) from t1;
+select count( * ) from t2;
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select (case stats when n_1() then 0.02 when 1 then 'a' else 0 end) from t1;
+select count( * ) from t2;
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select (case s1 when concat(s1,n_1()) then 2 when 0 then 9 else 55.333 end) from t1;
+select count( * ) from t2;
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select (case n_1() when 0 then 0.29 when 1 then 9 else 0 end) from t1 group by (case n_1() when 0 then 0.29 when 1 then 9 else 0 end) order by stats;         
+select count( * ) from t2;
+
+--echo  #udf_1_8  #多表联查
+
+--echo  #join
+drop table t1;
+create table t1(id int , s1 int, s2 int);
+insert into t1 values(1,4,3);
+insert into t1 values(2,2,3);
+insert into t1 values(3,5,3);
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop table t3;
+create table t3(id int , s1 int, s2 int);
+insert into t3 values(1,4,3);
+insert into t3 values(2,7,3);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 4;
+end/
+delimiter ;/
+
+
+SELECT t1.s1 + t3.s2 FROM t1, t3 where t1.s1=n_1();
+select count(*) from t2;
+delete from t2;
+select n_1() from t1  join t3  on t1.id = t3.id where t1.s1=n_1();
+select count(*) from t2;
+delete from t2;
+select n_1() from t1  join t3  on t1.id = t3.id ;
+select count(*) from t2;
+
+--echo  #left join
+--echo  # #43812129 次数不一致
+drop table t1;
+create table t1(id int, s1 int, s2 int);
+INSERT INTO t1 VALUES(0,1,3),(1,0,0),(2,7,0);
+drop table t3;
+create table t3(bid int ,s1 int, s2 int);
+INSERT INTO t3 VALUES(0,1,3),(1,6,0),(2,7,0);
+
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 7;
+end/
+delimiter ;/
+select * from t1  left join t3  on t1.id = t3.bid where t1.s1=n_1()  ;
+select * from t2;
+delete from t2;
+ select n_1() from t1  left join t3  on t1.id = t3.bid ;
+select * from t2;
+--echo  #right join
+--echo  # #43812129 次数不一致
+delete from t2;
+select * from t1  right  join t3  on t1.id = t3.bid where t3.s1=n_1()  ;
+select * from t2;
+delete from t2;
+select n_1() from t1  left join t3  on t1.id = t3.bid ;
+select * from t2;
+--echo  #cross join
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from t1 q cross join t3 w on q.id = w.bid where w.s1=n_1();
+select count( * ) from t2;
+
+
+--echo  #udf_1_9  嵌套
+--echo  ##43819984 嵌套ob不兼容
+--echo  #嵌套function查询function，次数不一致
+
+drop table t1;
+create table t1(stats int , s1 int, s2 int);
+insert into t1 values(1,1,3),(2,2,0),(2,3,0),(2,2,0),(2,7,0);
+drop table t3;
+create table t3(bid int ,s1 int, s2 int);
+INSERT INTO t3 VALUES(0,1,3),(1,6,0),(2,7,0);
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+select * from (select n_1() from t1) qq;
+select count( * ) from t2;
+delete from t2;
+select * from (select sum(n_1()) from t1) qq;
+select count( * ) from t2;
+
+delete from t2;
+select * from t1 where  s1 in (select n_1() from t3 );
+select * from t2;
+
+delete from t2;
+select s1,s2,(select n_1() from t3 limit 1 ) as ret from t1  ;
+select * from t2;
+
+delete from t2;
+with ccc as (select n_1() from t1) select * from ccc;
+select * from t2;
+
+
+--echo  #udf_1_10 操作结果集
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+(select n_1() from t1) union (select s1 from t1);
+select count( * ) from t2;
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+(select n_1() from t1) union (select n_1() from t1);
+select count( * ) from t2;
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+(select n_1() from t1) union all (select s1 from t1);
+select count( * ) from t2;
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+select * from ((select n_1() from t1) union all (select n_1() from t1)) ee;
+select count( * ) from t2;
+
+--echo  udf_2 #table
+
+--echo  #索引
+--echo  #主键
+drop table t1;
+create table t1(id int primary key, s1 int, s2 int);
+insert into t1 values(1,1,3),(5,1,0),(3,1,0),(9,1,0),(2,7,0);
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+
+
+select id+n_1() from t1 ; 
+select * from t2;
+
+
+select * from t1 where id=n_1()  ; 
+select * from t2;
+
+
+
+--echo  #外键
+drop table t3;
+drop table t1;
+create table t1(id int primary key, s1 int, s2 int);
+insert into t1 values(1,1,3),(5,1,0),(3,1,0),(9,1,0),(2,7,0);
+
+create table t3(bid int ,s1 int, s2 int,foreign key (bid) references t1(id));
+INSERT INTO t3 VALUES(3,1,3),(1,6,0),(1,6,0),(2,7,0);
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+
+select n_1() from t3,t1 where t3.bid=t1.id ; 
+select * from t2;
+
+delete from t2;
+# This block declares n_1 DETERMINISTIC. Its constant value is evaluated once at runtime;
+# planning either predicate must not add further side effects to t2.
+select * from t3,t1 where t3.bid=t1.id and t1.id=n_1(); 
+select * from t2;
+delete from t2;
+select * from t3 where bid=n_1()  ; 
+select * from t2;
+
+--echo  #普通索引
+drop procedure initData;
+delimiter /;
+create procedure initData()
+begin
+declare count int default 1;
+while count <= 100 DO
+ insert into t1 (id,s1,s2) values (count,count,count); 
+ set count = count +1;
+end while;
+end;
+/
+
+delimiter ;/
+drop table t3;
+drop table t1;
+create table t1(id int, s1 int, s2 int,index ix_id(id),index idx_id(s1));
+call initData();
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 50;
+end/
+delimiter ;/
+
+delete from t2;
+select n_1() from t1 where id =n_1() ;
+select * from t2;
+
+delete from t2;
+select n_1() from t1 where s1 <50 order by id ;
+select * from t2;
+
+delete from t2;
+select n_1() from t1 where s1 <50 group by id ;
+select * from t2;
+
+
+delete from t2;
+select * from t1 where id=n_1() ; 
+select * from t2;
+
+
+
+--echo  #联合索引
+drop procedure initData;
+delimiter /;
+create procedure initData()
+begin
+declare count int default 1;
+while count <= 100 DO
+ insert into t1 (id,s1,s2) values (count,count,count); 
+ set count = count +1;
+end while;
+end;
+/
+
+delimiter ;/
+drop table t1;
+create table t1(id int primary key,s1 int, s2 int);
+call initData();
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 50;
+end/
+delimiter ;/
+--echo  #不走索引
+create index ix_iot on t1(id,s1,s2);
+delete from t2;
+select id,s1,s2,n_1() from t1 where s1 =50 and s2= n_1();
+select * from t2;
+--echo  #走索引
+alter table t1 drop index ix_iot;
+create index ix_iot on t1(s1,s2,id);
+delete from t2;
+select id,s1,s2,n_1()from t1 where s1 =50 and s2= n_1();
+select * from t2;
+--echo  #索引列排序
+alter table t1 drop index ix_iot;
+create index ix_iot on t1(id,s1,s2);
+delete from t2;
+select id,s1,s2,n_1()from t1 where id =50 and s1= n_1() order by s2;
+select * from t2;
+--echo  #索引列排序sort
+delete from t2;
+select id,s1,s2,n_1()from t1 where id <51 and s1= n_1() order by s2;
+select * from t2;
+
+
+--echo  #约束
+--echo  #auto_increment
+drop table t1;
+create table t1(id int primary key auto_increment, s1 int, s2 int);
+insert into t1 values(1,1,3),(5,1,0),(3,1,0),(9,1,0),(2,7,0);
+
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return null;
+end/
+delimiter ;/
+
+insert into t1(id) select n_1() from t1;
+select * from t1;
+
+select * from t2;
+
+--echo  #default 
+drop table t1;
+create table t1(id int default null, s1 int, s2 int default 1 not null);
+insert into t1 values(1,1,3),(5,1,0),(3,1,0),(9,1,0),(2,7,0);
+
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 99;
+end/
+delimiter ;/
+
+insert into t1(id) select n_1() from t1;
+select * from t1;
+
+select * from t2;
+
+
+
+--echo  #虚拟列
+drop table t1;
+create table t1(id int, s1 int, s2 int,bao int GENERATED ALWAYS AS (id+s1) VIRTUAL);
+insert into t1(id,s1,s2) values (1,1,3),(5,1,0),(3,1,0),(9,1,0),(2,7,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 99;
+end/
+delimiter ;/
+
+insert into t1(id,s1) select n_1(),n_1() from t1;
+select * from t1;
+
+select * from t2;
+
+--echo  #unique
+
+drop table t1;
+create table t1(id int unique, s1 int, s2 int);
+insert into t1(id,s1,s2) values (1,1,3),(5,1,0),(3,1,0),(9,1,0),(2,7,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 9;
+end/
+delimiter ;/
+--error 1062
+insert into t1(id) select n_1()from t1;
+select * from t1;
+select * from t2;
+
+--echo  #zerofill
+drop table t1;
+create table t1(id int zerofill, s1 int, s2 int);
+insert into t1(id,s1,s2) values (1,1,3),(5,1,0),(3,1,0),(9,1,0),(2,7,0);
+drop table t2;
+create table t2(id int(9) ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 99;
+end/
+delimiter ;/
+
+insert into t1(id) select n_1()from t1;
+select * from t1;
+select * from t2;
+
+
+--echo  #not null
+drop table t1;
+create table t1(id int not null, s1 int, s2 int);
+insert into t1(id,s1,s2) values (1,1,3),(5,1,0),(3,1,0),(9,1,0),(2,7,0);
+drop table t2;
+create table t2(id int(9) ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return null;
+end/
+delimiter ;/
+--error 1048
+insert into t1(id) select n_1()from t1;
+select * from t1;
+select * from t2;
+
+--echo  #分区
+--echo  #rang分区
+
+drop table t1;
+create table t1(
+  pid  int primary key,
+  pname varchar(30)
+) partition by range(pid)(
+  partition p1 values less than(1000) ,
+  partition p2 values less than(2000) ,
+  partition p3 values less than(maxvalue)
+);
+insert into t1 (pid, pname) values (1, '瑶瑶');
+insert into t1 (pid, pname) values (2, '西西');
+insert into t1 (pid, pname) values (1500, '倩倩');
+insert into t1 (pid, pname) values (1600, '菲菲');
+insert into t1 (pid, pname) values (3000, '小花');
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 2;
+end/
+delimiter ;/
+
+select * from t1  where pid=n_1() ;
+select * from t2;
+
+
+--echo  #list
+drop table t1;
+create table t1(
+  pid   int,
+  pname varchar(30)
+) partition by list(pid)(
+  partition p1 values in (1,2),
+  partition p2 values in (1500,1600),
+  partition p3 values in (3000)
+);
+
+insert into t1 (pid, pname) values (1, '瑶瑶');
+insert into t1 (pid, pname) values (2, '西西');
+insert into t1 (pid, pname) values (1500, '倩倩');
+insert into t1 (pid, pname) values (1600, '菲菲');
+insert into t1 (pid, pname) values (3000, '小花');
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1600;
+end/
+delimiter ;/
+
+select * from t1  where pid=n_1() ;
+select * from t2;
+
+--echo  #hash
+drop table t1;
+create table t1(
+  pid   int,
+  pname varchar(30)
+)
+partition by hash(pid)
+partitions 4
+;
+
+insert into t1 (pid, pname) values (1, '瑶瑶');
+insert into t1 (pid, pname) values (2, '西西');
+insert into t1 (pid, pname) values (1500, '倩倩');
+insert into t1 (pid, pname) values (1600, '菲菲');
+insert into t1 (pid, pname) values (3000, '小花');
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+
+select * from t1  where pid=n_1() ;
+select * from t2;
+
+
+select pid from t1  where pid in(n_1(),3000);
+select * from t2;
+
+
+
+--echo  #子分区
+
+drop table t1;
+CREATE TABLE t1 (id INT, s1 int,s2 int)
+    PARTITION BY RANGE( id )
+    SUBPARTITION BY HASH( s1 )
+    SUBPARTITIONS 2 (
+        PARTITION p0 VALUES LESS THAN (1990),
+        PARTITION p1 VALUES LESS THAN (2000),
+        PARTITION p2 VALUES LESS THAN MAXVALUE
+    );
+	
+insert into t1 values (1,1990,4),(2,1991,3),(3,2009,2),(4,1,1);
+	
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+delete from t2;
+select id from t1  where s1=n_1() ;
+select * from t2;
+delete from t2;
+select s1 from t1  where id=n_1() ;
+select * from t2;
+delete from t2;
+select n_1() from t1 group by s1 ;
+select * from t2;
+delete from t2;
+select n_1() from t1 where (id = 1 or id = 2) and s1 > 1990  ;
+select * from t2;
+
+--echo  #一级分区裁剪
+--echo  #hash
+drop table t1;
+create table t1 (id int, s1 int,s2 int) partition by hash(s1+s2) partitions 5;
+insert into t1 values(1,1,3),(5,2,0),(3,3,0),(9,2,0),(2,7,0);
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 4;
+end/
+delimiter ;/
+
+select * from t1 where  s1+s2=n_1(); 
+select * from t2;
+
+
+--echo  #range
+--echo  #不可分
+drop table t1;
+create table t1 (id int, s1 int,s2 int)  partition by range(id+1)(
+  partition p1 values less than(2) ,
+  partition p2 values less than(4) ,
+  partition p3 values less than(maxvalue)
+);
+insert into t1 values(1,1,3),(5,2,0),(3,3,0),(9,2,0),(2,7,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 4;
+end/
+delimiter ;/
+
+select * from t1 where id < 9 and id > n_1() ; 
+select * from t2;
+
+--echo  #可分
+drop table t1;
+create table t1 (id int, s1 int,s2 int)  partition by range(id+1)(
+  partition p1 values less than(2) ,
+  partition p2 values less than(4) ,
+  partition p3 values less than(maxvalue)
+);
+insert into t1 values(1,1,3),(5,2,0),(3,3,0),(9,2,0),(2,7,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 3;
+end/
+delimiter ;/
+
+ select n_1() from t1 where id = n_1(); 
+select * from t2;
+
+
+
+
+
+
+drop table t1;
+create table t1(
+  pid  int primary key,
+  pname varchar(30)
+) partition by range(pid)(
+  partition p1 values less than(1000) ,
+  partition p2 values less than(2000) ,
+  partition p3 values less than(maxvalue)
+);
+insert into t1 (pid, pname) values (1, '瑶瑶');
+insert into t1 (pid, pname) values (1500, '倩倩');
+insert into t1 (pid, pname) values (1400, '倩倩');
+insert into t1 (pid, pname) values (3000, '小花');
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1500;
+end/
+delimiter ;/
+
+select n_1() from t1  partition (p2) where pid <n_1();
+select * from t2;
+
+
+--echo 视图
+
+drop table t1;
+create table t1(id int , s1 int, s2 int);
+insert into t1 values(1,1,3),(5,1,0),(3,1,0),(9,1,0),(2,7,0);
+--error 1051
+drop table t3;
+create table t3(bid int , s3 int, s4 int);
+insert into t3 values(1,2,3),(5,4,0),(3,1,0),(9,1,0),(2,7,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1(a int) returns int deterministic
+begin
+  insert into t2 values(1,0,1);
+  return a;
+end/
+delimiter ;/
+--error 1051
+drop view v1;
+create view v1 as select n_1(id)+s1 dd from t1  limit 2,5;
+
+select * from v1;
+select n_1(dd) from v1 ,t1,t3  limit 3,6; 
+select count(*) from t2;
+
+
+--echo  #udf_4  udf_dml
+--echo  #insert
+
+drop table t1;
+create table t1(id int , s1 int, s2 int);
+insert into t1(id,s1,s2) values (1,1,3),(5,1,0),(3,1,0),(9,1,0),(2,7,0);
+drop table t2;
+create table t2(id int(9) ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 6;
+end/
+delimiter ;/
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+insert into t1 values(0,(n_1()),3),(1,0,0);
+select count( * ) from t2;
+
+
+drop table t1;
+create table t1(id int , s1 int, s2 int);
+insert into t1(id,s1,s2) values (1,1,3),(5,1,0),(3,1,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+insert into t1 values(0,(select n_1()),3),(1,0,0);
+select count( * ) from t2;
+
+--echo insert嵌套
+drop table t1;
+create table t1(id int , s1 int, s2 int);
+insert into t1(id,s1,s2) values (1,1,3),(5,1,0),(3,1,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+insert into t1 select n_1(),1,2 from t1;
+select count( * ) from t2;
+
+
+drop table t1;
+create table t1(id int , s1 int, s2 int);
+insert into t1(id,s1,s2) values (1,1,3),(5,1,0),(3,1,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+insert into t1(id) select s1 from t1 order by (n_1());
+select count( * ) from t2;
+
+
+drop table t1;
+create table t1(id int , s1 int, s2 int);
+insert into t1(id,s1,s2) values (1,1,3),(5,1,0),(3,1,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+insert into t1(id) select n_1() from t1 order by (n_1());
+select count( * ) from t2;
+
+
+
+drop table t1;
+create table t1(id int , s1 int, s2 int);
+insert into t1(id,s1,s2) values (1,1,3),(5,1,0),(3,1,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+insert into t1(id) select n_1() from t1 where n_1()>1;
+select count( * ) from t2;
+
+
+drop table t1;
+create table t1(id int , s1 int, s2 int);
+insert into t1(id,s1,s2) values (1,1,3),(5,1,0),(3,1,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+insert into t1(id) select n_1() from t1 group by n_1() having max(n_1());
+select count( * ) from t2;
+
+
+--echo  #updata
+
+drop table t1;
+create table t1(id int , s1 int, s2 int);
+insert into t1(id,s1,s2) values (1,1,3),(5,1,0),(3,1,0),(9,1,0),(2,7,0);
+drop table t2;
+create table t2(id int(9) ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not  deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 3;
+end/
+delimiter ;/
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+update t1 set id=n_1() ;
+select count( * ) from t2;
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+update t1 set id=(select n_1() ) ;
+select count( * ) from t2;
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+update t1 set id=1 where id=(select n_1());
+select count( * ) from t2;
+
+--echo update嵌套
+drop table t1;
+create table t1(id int, s1 int, s2 int);
+insert into t1 values(0,1,3),(1,0,0);
+drop table t3;
+create table t3(id int, s1 int, s2 int);
+insert into t3 values(0,1,3),(1,0,0);
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+update t1 set id=(select n_1() from t3 where t3.s1=1 );
+select count( * ) from t2;
+
+
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+update t1 set id=(select n_1() from t3  limit 1);
+select count( * ) from t2;
+
+drop table t1;
+create table t1(stats int, s1 int, s2 int);
+insert into t1 values(0,1,3),(1,0,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+update t1 set stats=(select n_1() from t3 group by n_1() having max(n_1()));
+select count( * ) from t2;
+
+--echo  #delete
+drop table t1;
+create table t1(id int , s1 int, s2 int);
+insert into t1(id,s1,s2) values (1,1,3),(5,1,0),(3,1,0),(9,1,0),(3,7,0);
+drop table t2;
+create table t2(id int(9) ,s1 int, s2 int);
+
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 3;
+end/
+delimiter ;/
+
+delete from t1 where id=n_1();
+select count( * ) from t2;
+
+
+--echo delete嵌套
+
+drop table t1;
+create table t1(id int, s1 int, s2 int);
+insert into t1 values(0,1,3),(3,0,0);
+drop table t3;
+create table t3(id int, s1 int, s2 int);
+insert into t3 values(0,1,3),(1,0,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+delete from t1 where id=(select n_1() from t3 group by n_1() having max(n_1()));
+select count( * ) from t2;
+select * from t1;
+
+drop table t1;
+create table t1(id int, s1 int, s2 int);
+insert into t1 values(0,1,3),(3,0,0);
+drop table t3;
+create table t3(id int, s1 int, s2 int);
+insert into t3 values(0,3,3),(1,0,0),(0,3,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+delete from t1 where id =(select id from t3 where s1 = n_1() limit 1);
+select count( * ) from t2;
+select * from t1;
+
+--echo  #replace into
+
+drop table t1;
+create table t1(id int, s1 int, s2 int);
+insert into t1 values(0,1,3),(1,0,0);
+drop table t3;
+create table t3(id int, s1 int, s2 int);
+insert into t3 values(0,3,3),(1,0,0),(0,3,0);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 3;
+end/
+delimiter ;/
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+replace into t1 select n_1(),1,2 from t3;
+select count( * ) from t2;
+
+drop table t1;
+create table t1(id int, s1 int, s2 int);
+insert into t1 values(0,1,3),(1,0,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+replace into t1 values(n_1(),1,2);
+select count( * ) from t2;
+
+--echo replace into 嵌套
+delete from t1;
+insert into t1 values(0,1,3),(1,0,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+replace into t1(id) select n_1() from t3 group by n_1() having max(n_1());
+select count( * ) from t2;
+
+delete from t1;
+insert into t1 values(0,1,3),(1,0,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+replace into t1 select * from t3 order by (n_1());
+select count( * ) from t2;
+
+
+drop table t1;
+create table t1(id int, s1 int, s2 int);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+insert into t1(id) select n_1() from t3 where n_1()>1;
+select count( * ) from t2;
+
+
+
+
+--echo  #43702339  冲突 REPLACE 保留输入函数的写入
+drop table t1;
+create table t1(stats int primary key, s1 int, s2 int);
+insert into t1 values(0,1,3),(1,0,0);
+drop function n_1;
+delimiter /;
+create function n_1() returns int not deterministic
+begin
+  insert into t2 values(1,0,1);
+  return 1;
+end/
+delimiter ;/
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+replace into t1 values(n_1(),1,2);
+select count( * ) from t2;
+
+drop table t1;
+create table t1(stats int primary key, s1 int, s2 int);
+insert into t1 values(0,1,3),(1,0,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+replace into t1 select n_1(),1,2 from t3;
+select count( * ) from t2;
+
+drop table t1;
+create table t1(stats int primary key, s1 int, s2 int);
+insert into t1 values(0,1,3),(1,0,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+replace into t1(stats) select n_1() from t3 order by n_1();
+select count( * ) from t2;
+
+drop table t1;
+create table t1(stats int primary key, s1 int, s2 int);
+insert into t1 values(0,1,3),(1,0,0);
+drop table t2;
+create table t2(id int ,s1 int, s2 int);
+replace into t1(stats) select n_1() from t3 group by n_1() having sum(n_1())>0;
+select count( * ) from t2;
+
+
+--source cases/udf_nested_mysql_sqlqa/include/cleanup.inc
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+--enable_query_log
+
+--delimiter ;
+--disable_query_log
+connection default;
+eval set session sql_mode='$ci_restore_sql_mode';
+eval set session ob_query_timeout=$ci_restore_ob_query_timeout;
+eval set session ob_trx_timeout=$ci_restore_ob_trx_timeout;
+eval set session ob_enable_plan_cache=$ci_restore_ob_enable_plan_cache;
+--enable_query_log

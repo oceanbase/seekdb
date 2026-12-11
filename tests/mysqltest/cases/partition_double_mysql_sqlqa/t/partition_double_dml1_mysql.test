@@ -1,0 +1,1157 @@
+--disable_query_log
+let $ci_restore_sql_mode = query_get_value(select @@session.sql_mode as value, value, 1);
+let $ci_restore_ob_query_timeout = query_get_value(select @@session.ob_query_timeout as value, value, 1);
+let $ci_restore_ob_trx_timeout = query_get_value(select @@session.ob_trx_timeout as value, value, 1);
+let $ci_restore_explicit_defaults_for_timestamp = query_get_value(select @@session.explicit_defaults_for_timestamp as value, value, 1);
+--enable_query_log
+# owner: yibo.tyf
+# owner group: sql1
+# description: MySQL模式支持double等类型作为分区键，一级分区表，DML相关操作验证
+# tags: partition
+# author: wb-sl672505
+
+purge recyclebin;
+let $char_charset = 'utf8';
+--disable_warnings
+drop database if exists sltest;
+--enable_warnings
+create database sltest;
+use sltest;
+set timestamp = 1600000000;
+set ob_trx_timeout = 10000000000;
+set ob_query_timeout = 10000000000;
+set @@session.explicit_defaults_for_timestamp=off;
+--result_format 4
+set sql_mode = '';
+
+--echo -----------------------------------------------------------------------------------------------------------------
+--echo ### 本次支持的类型：double、float、decimal、timestamp 作为range columns分区的分区键。
+--echo ###  一级分区为 range columns（double、float、decimal、timestamp）
+--disable_warnings
+drop table if exists t_range_partition_1;
+--enable_warnings
+
+CREATE TABLE t_range_partition_1 (
+    c1 DOUBLE NOT NULL,
+    c2 FLOAT NOT NULL,
+    c3 DECIMAL(10, 2) NOT NULL,
+    c4 TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uidx_c1_c2_c3_c4 (c1, c3, c4)
+) 
+PARTITION BY RANGE COLUMNS(c1, c3, c4) (
+    PARTITION p0 VALUES LESS THAN (-1E308, -9999999.99, '1970-01-01'),
+    PARTITION p1 VALUES LESS THAN (0, 0.00, '2000-01-01'),
+    PARTITION p2 VALUES LESS THAN (1E308, 9999999.99, '2038-01-19 03:14:07'),
+    PARTITION p3 VALUES LESS THAN (1.1E308, 9999999.999, MAXVALUE)
+);
+
+--echo # DML操作,insert
+--error 1367
+INSERT INTO t_range_partition_1 (c1, c2, c3, c4) VALUES 
+(-1E309, -1E+39, -9999999.99, '1969-12-31 23:59:59');
+
+INSERT INTO t_range_partition_1 (c1, c2, c3, c4) VALUES 
+(-1E308, 0.0, -1.00, '1970-01-01 00:00:00'),
+(0.0, 0.0, 0.00, '1999-12-31 23:59:59');
+
+INSERT INTO t_range_partition_1 (c1, c2, c3, c4) VALUES 
+(0.01, 1E-37, 0.01, '2000-01-02'),
+(1E307, 1E+37, 9999999.99, '2038-01-18 03:14:07');
+
+INSERT INTO t_range_partition_1 (c1, c2, c3, c4) VALUES 
+(1E308, 1E+37, 9999999.999, '2038-01-19 03:14:08'),
+(1.1E308, 1E+38, 10000000.00, '9999-12-31 23:59:59');
+
+--error 1526
+INSERT INTO t_range_partition_1 (c1, c2, c3, c4) VALUES 
+(1.2E308, 1E+39, 10000000.00, '10000-01-01 00:00:00');
+
+SELECT * FROM t_range_partition_1 PARTITION(p0);
+SELECT * FROM t_range_partition_1 PARTITION(p1);
+SELECT * FROM t_range_partition_1 PARTITION(p2);
+SELECT * FROM t_range_partition_1 PARTITION(p3);
+
+--disable_warnings
+drop table if exists t_range_partition_11;
+--enable_warnings
+
+CREATE TABLE t_range_partition_11 AS SELECT * FROM t_range_partition_1 WHERE 1=0;
+INSERT INTO t_range_partition_11 select * from t_range_partition_1;
+
+--disable_warnings
+drop table if exists t_range_partition_2;
+--enable_warnings
+
+CREATE TABLE t_range_partition_2 (
+    c1 DOUBLE NOT NULL,
+    c2 FLOAT NOT NULL,
+    c3 DECIMAL(10, 2) NOT NULL,
+    c4 TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uidx_c1_c2_c3_c4 (c1, c3, c4)
+) 
+PARTITION BY RANGE COLUMNS(c1, c3, c4) (
+    PARTITION p0 VALUES LESS THAN (-1E307, -9999999.00, '1960-01-01'),
+    PARTITION p1 VALUES LESS THAN (1, 1.00, '2010-01-01'),
+    PARTITION p2 VALUES LESS THAN (2E307, 5000000.00, '2040-01-01'),
+    PARTITION p3 VALUES LESS THAN (MAXVALUE, MAXVALUE, MAXVALUE)
+);
+
+INSERT INTO t_range_partition_2 SELECT * FROM t_range_partition_1;
+
+SELECT * FROM t_range_partition_2 PARTITION(p0);
+SELECT * FROM t_range_partition_2 PARTITION(p1);
+SELECT * FROM t_range_partition_2 PARTITION(p2);
+SELECT * FROM t_range_partition_2 PARTITION(p3);
+
+--echo # DML操作,update
+UPDATE t_range_partition_1 
+SET c1 = c1 - 1E5, c2 = c2 - 1E2, c3 = c3 - 1E2, c4 = '1969-01-01 00:00:00'
+WHERE c1 < (-1E308) AND c3 < -9999999.99 AND c4 < '1970-01-01';
+
+--error 1526
+UPDATE t_range_partition_1 
+SET c1 = c1 + 1E5, c2 = c2 + 1E2, c3 = c3 + 1E2, c4 = '1990-01-01 00:00:00'
+WHERE c1 >= 0 AND c3 >= 0.00 AND c4 >= '2000-01-01';
+
+UPDATE t_range_partition_1 
+SET c1 = c1 - 1E5, c2 = c2 - 1E2, c3 = c3 - 1E2, c4 = '2030-01-01 00:00:00'
+WHERE c1 >= 1E308 AND c3 >= 9999999.99 AND c4 >= '2038-01-19 03:14:07';
+
+SELECT * FROM t_range_partition_1 PARTITION(p0);
+SELECT * FROM t_range_partition_1 PARTITION(p1);
+SELECT * FROM t_range_partition_1 PARTITION(p2);
+SELECT * FROM t_range_partition_1 PARTITION(p3);
+
+UPDATE t_range_partition_1
+SET c1 = -100, c2 = -100, c3 = -100, c4 = '1990-01-01'
+WHERE c1 < 0 AND c3 < 0 AND c4 BETWEEN '1970-01-01' AND '2000-01-01';
+--error 1062
+UPDATE t_range_partition_1
+SET c1 = 4500, c2 = 4500, c3 = 4500, c4 = '2015-01-01'
+WHERE c1 > 1000 AND c3 > 1000 AND c4 BETWEEN '2010-01-01' AND '2039-01-01';
+
+SELECT * FROM t_range_partition_1 PARTITION(p0);
+SELECT * FROM t_range_partition_1 PARTITION(p1);
+SELECT * FROM t_range_partition_1 PARTITION(p2);
+SELECT * FROM t_range_partition_1 PARTITION(p3);
+
+UPDATE t_range_partition_1
+SET c1 = c1 + 500, c2 = c2 + 0.5, c3 = c3 + 0.05, c4 = '2005-01-01'
+WHERE c1 >= 0 AND c1 < 1000 AND c3 >= 0 AND c3 < 1000 AND c4 BETWEEN '2000-01-01' AND '2005-01-01';
+
+SELECT * FROM t_range_partition_1 PARTITION(p0);
+SELECT * FROM t_range_partition_1 PARTITION(p1);
+SELECT * FROM t_range_partition_1 PARTITION(p2);
+SELECT * FROM t_range_partition_1 PARTITION(p3);
+
+--error 1367
+UPDATE t_range_partition_1 
+SET c1 = 2E308,  
+    c3 = 10000000.00, 
+    c4 = '10000-01-01 00:00:00'; 
+
+ALTER TABLE t_range_partition_1
+ADD PARTITION (PARTITION unclassified VALUES LESS THAN (MAXVALUE, MAXVALUE, MAXVALUE));
+
+UPDATE t_range_partition_1
+SET c1 = c1 + 10000000, c2 = c2 + 0.5, c3 = c3 + 0.05, c4 = '2025-01-01'
+WHERE EXISTS (
+    SELECT 1
+    FROM t_range_partition_1
+    WHERE c1 >= 0 AND c1 < 1000 AND c3 >= 0 AND c3 < 1000 AND c4 BETWEEN '2000-01-01' AND '2020-01-01'
+);
+
+SELECT * FROM t_range_partition_1 PARTITION(p0);
+SELECT * FROM t_range_partition_1 PARTITION(p1);
+SELECT * FROM t_range_partition_1 PARTITION(p2);
+SELECT * FROM t_range_partition_1 PARTITION(p3);
+
+--echo ### delete 
+--disable_warnings
+drop table if exists t_range_partition_1;
+--enable_warnings
+
+CREATE TABLE t_range_partition_1 (
+    c1 DOUBLE NOT NULL,
+    c2 FLOAT NOT NULL,
+    c3 DECIMAL(10, 2) NOT NULL,
+    c4 TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uidx_c1_c2_c3_c4 (c1, c3, c4)
+) 
+PARTITION BY RANGE COLUMNS(c1, c3, c4) (
+    PARTITION p0 VALUES LESS THAN (-1E308, -9999999.99, '1970-01-01'),
+    PARTITION p1 VALUES LESS THAN (0, 0.00, '2000-01-01'),
+    PARTITION p2 VALUES LESS THAN (1E308, 9999999.99, '2038-01-19 03:14:07'),
+    PARTITION p3 VALUES LESS THAN (1.1E308, 9999999.999, MAXVALUE)
+);
+
+INSERT INTO t_range_partition_1 (c1, c2, c3, c4) VALUES 
+(-1E308, 0.0, -1.00, '1970-01-01 00:00:00'),
+(0.0, 0.0, 0.00, '1999-12-31 23:59:59');
+
+INSERT INTO t_range_partition_1 (c1, c2, c3, c4) VALUES 
+(0.01, 1E-37, 0.01, '2000-01-02'),
+(1E307, 1E+37, 9999999.99, '2038-01-18 03:14:07');
+
+INSERT INTO t_range_partition_1 (c1, c2, c3, c4) VALUES 
+(1E308, 1E+37, 9999999.999, '2038-01-19 03:14:08'),
+(1.1E308, 1E+38, 10000000.00, '9999-12-31 23:59:59');
+
+SELECT * FROM t_range_partition_1 PARTITION(p0);
+SELECT * FROM t_range_partition_1 PARTITION(p1);
+SELECT * FROM t_range_partition_1 PARTITION(p2);
+SELECT * FROM t_range_partition_1 PARTITION(p3);
+
+DELETE FROM t_range_partition_1 
+WHERE (c1, c3, c4) < (-1E308, -9999999.99, '1970-01-01');
+
+DELETE FROM t_range_partition_1 
+WHERE (c1, c3, c4) >= (-1E308, -9999999.99, '1970-01-01')
+  AND (c1, c3, c4) < (0, 0.00, '2000-01-01');
+
+DELETE FROM t_range_partition_1 
+WHERE (c1, c3, c4) >= (0, 0.00, '2000-01-01')
+  AND (c1, c3, c4) < (1E308, 9999999.99, '2038-01-19 03:14:07');
+
+DELETE FROM t_range_partition_1 ;
+
+INSERT INTO t_range_partition_1 (c1, c2, c3, c4) VALUES 
+(-1E308, 0.0, -1.00, '1970-01-01 00:00:00'),
+(0.0, 0.0, 0.00, '1999-12-31 23:59:59');
+
+INSERT INTO t_range_partition_1 (c1, c2, c3, c4) VALUES 
+(0.01, 1E-37, 0.01, '2000-01-02'),
+(1E307, 1E+37, 9999999.99, '2038-01-18 03:14:07');
+
+INSERT INTO t_range_partition_1 (c1, c2, c3, c4) VALUES 
+(1E308, 1E+37, 9999999.999, '2038-01-19 03:14:08'),
+(1.1E308, 1E+38, 10000000.00, '9999-12-31 23:59:59');
+
+DELETE FROM t_range_partition_1 
+WHERE c1 >= 0 AND c1 < 1E308;
+DELETE FROM t_range_partition_1 ;
+
+--echo ### SELECT 
+
+INSERT INTO t_range_partition_1 (c1, c2, c3, c4) VALUES 
+(-1E308, 0.0, -1.00, '1970-01-01 00:00:00'),
+(0.0, 0.0, 0.00, '1999-12-31 23:59:59');
+
+INSERT INTO t_range_partition_1 (c1, c2, c3, c4) VALUES 
+(0.01, 1E-37, 0.01, '2000-01-02'),
+(1E307, 1E+37, 9999999.99, '2038-01-18 03:14:07');
+
+INSERT INTO t_range_partition_1 (c1, c2, c3, c4) VALUES 
+(1E308, 1E+37, 9999999.999, '2038-01-19 03:14:08'),
+(1.1E308, 1E+38, 10000000.00, '9999-12-31 23:59:59');
+
+SELECT * FROM t_range_partition_1 PARTITION(p1);
+
+WITH partition_data AS (SELECT * FROM t_range_partition_1 PARTITION(p1))
+SELECT * FROM partition_data;
+
+SELECT DISTINCT c1 FROM t_range_partition_1 PARTITION(p1);
+
+SELECT a.* 
+FROM t_range_partition_1 PARTITION(p2) a 
+JOIN t_range_partition_2 b ON a.c1 = b.c1;
+
+SELECT c1, AVG(c2) AS avg_c2 
+FROM t_range_partition_1 PARTITION(p2) 
+GROUP BY c1 
+HAVING AVG(c2) > 50;
+
+SELECT * FROM t_range_partition_1 PARTITION(p0)
+UNION ALL
+SELECT * FROM t_range_partition_2 PARTITION(p1);
+
+SELECT * FROM t_range_partition_1 PARTITION(p1) 
+ORDER BY c3 DESC;
+
+SELECT * FROM t_range_partition_1 PARTITION(p2) 
+LIMIT 10;
+
+WITH partition_data AS (
+  SELECT c1, c2, c3, c4 
+  FROM t_range_partition_1 PARTITION(p1) 
+  WHERE c2 BETWEEN -1000000000 AND 1000000000000
+)
+SELECT DISTINCT a.c1, a.c2, AVG(a.c3) AS avg_c3 
+FROM partition_data a 
+JOIN t_range_partition_1 PARTITION(p1) b ON a.c1 = b.c1 
+GROUP BY a.c1, a.c2 
+HAVING AVG(a.c3) < 0
+ORDER BY avg_c3 DESC
+LIMIT 5;
+
+--echo ### 分区裁剪基础测试
+--echo # 公共表
+--disable_warnings
+drop table if exists t_testdata;
+--enable_warnings
+create table t_testdata (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real);
+insert into t_testdata values(1,true,true,4,5,6,7,8,9.0,10,11.100,12,13.123,14.456,15);
+
+--echo # double下的整数
+--disable_warnings
+drop table if exists t_part_range;
+--enable_warnings
+create table t_part_range (n0 double, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range columns(n0)
+(partition p0 values less than (1),
+ partition p1 values less than (2),
+ partition p2 values less than maxvalue);
+
+--echo ### select语句
+explain select n0,n1,n2 from t_part_range where n0 = -10 limit 5;
+explain select n0,n1,n2 from t_part_range where n0 in (12,2,3) order by n0;
+explain select n0,n1,n2 from t_part_range where n3 = -10 and n0 = n3;
+explain select n0,n1,n2 from t_part_range group by n0 having n0=20;
+explain select n0,n1,n2 from t_part_range where n0 = -10 group by n0 having n0 < 10;
+--echo # Guarded predicate result 1
+select count(*) as guarded_rows_1 from (select n0,n1,n2 from t_part_range where n0 = -10 group by n0 having n0 < 10) guarded_result;
+select count(*) as reference_rows_1 from (select /*+ NO_REWRITE */ n0,n1,n2 from t_part_range where n0 = -10 group by n0 having n0 < 10) guarded_result;
+
+explain select n0,n1,n2 from t_part_range where n0 > -10 and n0 < 10;
+explain select n0,n1,n2 from t_part_range where (n0 between 1 and 9) or (n0 between -1 and -9);
+
+--echo ### update语句
+explain update t_part_range set n1 = 1 where n3 = 20 and n0 = n3;
+explain update t_part_range set n1 = 1 where n0 = -2 or n0 = -8 or n0 = 9;
+explain update t_part_range set n1 = 1 where n0 in (-12,12,15);
+explain update t_part_range set n1 = 1 where abs(n0) = 15;
+
+--echo ### delete语句
+explain delete from t_part_range where n0 >= 20;
+explain delete from t_part_range where n0 between 10 and 19;
+explain delete from t_part_range where n0+n2 = 8;
+
+--echo ### insert语句
+explain insert into t_part_range(n0) values (NULL);
+explain insert into t_part_range(n0) values (52);
+explain insert into t_testdata(n0) select n0 from t_part_range where n0 = 0;
+explain insert into t_part_range(n0) select n0 from t_testdata where n0 in (-12,12,15);
+
+--echo ### 子查询中使用到分区表
+explain select * from t_testdata t1 where n3 > (select t2.n3 from t_part_range t2 where t1.n0 > t2.n0 and t2.n0 = 19);
+
+--echo # double下的浮点数
+--disable_warnings
+drop table if exists t_part_range;
+--enable_warnings
+create table t_part_range (n0 double, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range columns(n0)
+(partition p0 values less than (1),
+ partition p1 values less than (2),
+ partition p2 values less than maxvalue);
+
+--echo ### select语句
+explain select n0,n1,n2 from t_part_range where n0 = -10.111 limit 5;
+explain select n0,n1,n2 from t_part_range where n0 in (12.2,2.2,3.3) order by n0;
+explain select n0,n1,n2 from t_part_range where n3 = -10.222 and n0 = n3;
+explain select n0,n1,n2 from t_part_range group by n0 having n0=20.333;
+explain select n0,n1,n2 from t_part_range where n0 = -10.333 group by n0 having n0 < 10.333;
+--echo # Guarded predicate result 2
+select count(*) as guarded_rows_2 from (select n0,n1,n2 from t_part_range where n0 = -10.333 group by n0 having n0 < 10.333) guarded_result;
+select count(*) as reference_rows_2 from (select /*+ NO_REWRITE */ n0,n1,n2 from t_part_range where n0 = -10.333 group by n0 having n0 < 10.333) guarded_result;
+
+explain select n0,n1,n2 from t_part_range where n0 > -10.333 and n0 < 10.333;
+explain select n0,n1,n2 from t_part_range where (n0 between 1.333 and 9.333) or (n0 between -1.333 and -9.333);
+
+--echo ### update语句
+explain update t_part_range set n1 = 1 where n3 = 20.333 and n0 = n3;
+explain update t_part_range set n1 = 1 where n0 = -2.333 or n0 = -8.333 or n0 = 9.333;
+explain update t_part_range set n1 = 1 where n0 in (-12.333,1.3332,15.333);
+explain update t_part_range set n1 = 1 where abs(n0) = 15.333;
+
+--echo ### delete语句
+explain delete from t_part_range where n0 >= 20.333;
+explain delete from t_part_range where n0 between 10.333 and 19.333;
+explain delete from t_part_range where n0+n2 = 8.333;
+
+--echo ### insert语句
+explain insert into t_part_range(n0) values (NULL);
+explain insert into t_part_range(n0) values (52.333);
+explain insert into t_testdata(n0) select n0 from t_part_range where n0 = 0;
+explain insert into t_part_range(n0) select n0 from t_testdata where n0 in (-12.333,1.333,1,11.100,15.333);
+
+--echo ### 子查询中使用到分区表
+explain select * from t_testdata t1 where n3 > (select t2.n3 from t_part_range t2 where t1.n0 > t2.n0 and t2.n0 = 1.333);
+
+--echo # float下的浮点数
+--disable_warnings
+drop table if exists t_part_range;
+--enable_warnings
+create table t_part_range (n0 float, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range columns(n0)
+(partition p0 values less than (1),
+ partition p1 values less than (2),
+ partition p2 values less than maxvalue);
+
+--echo ### select语句
+#### float类型较多不一致。
+explain select n0,n1,n2 from t_part_range where n0 = -10.111 limit 5;
+explain select n0,n1,n2 from t_part_range where n0 = -10.00 limit 5;
+
+explain select n0,n1,n2 from t_part_range where n0 in (12.2,2.2,3.3) order by n0;
+explain select n0,n1,n2 from t_part_range where n3 = -10.222 and n0 = n3;
+explain select n0,n1,n2 from t_part_range group by n0 having n0=20.333;
+explain select n0,n1,n2 from t_part_range where n0 = -10.333 group by n0 having n0 < 10.333;
+--echo # Guarded predicate result 3
+select count(*) as guarded_rows_3 from (select n0,n1,n2 from t_part_range where n0 = -10.333 group by n0 having n0 < 10.333) guarded_result;
+select count(*) as reference_rows_3 from (select /*+ NO_REWRITE */ n0,n1,n2 from t_part_range where n0 = -10.333 group by n0 having n0 < 10.333) guarded_result;
+
+explain select n0,n1,n2 from t_part_range where n0 > -10.333 and n0 < 10.333;
+explain select n0,n1,n2 from t_part_range where (n0 between 1.333 and 9.333) or (n0 between -1.333 and -9.333);
+
+--echo ### update语句
+explain update t_part_range set n1 = 1 where n3 = 20.333 and n0 = n3;
+explain update t_part_range set n1 = 1 where n0 = -2.333 or n0 = -8.333 or n0 = 9.333;
+explain update t_part_range set n1 = 1 where n0 in (-12.333,1.3332,15.333);
+explain update t_part_range set n1 = 1 where abs(n0) = 15.333;
+
+--echo ### delete语句
+explain delete from t_part_range where n0 >= 20.333;
+explain delete from t_part_range where n0 between 10.333 and 19.333;
+explain delete from t_part_range where n0+n2 = 8.333;
+
+--echo ### insert语句
+explain insert into t_part_range(n0) values (NULL);
+explain insert into t_part_range(n0) values (52.333);
+explain insert into t_testdata(n0) select n0 from t_part_range where n0 = 0;
+explain insert into t_part_range(n0) select n0 from t_testdata where n0 in (-12.333,1.333,1,11.100,15.333);
+
+--echo ### 子查询中使用到分区表
+explain select * from t_testdata t1 where n3 > (select t2.n3 from t_part_range t2 where t1.n0 > t2.n0 and t2.n0 = 1.333);
+
+--echo ### decimal
+--disable_warnings
+drop table if exists t_part_range;
+--enable_warnings
+create table t_part_range (n1 decimal, n2 dec)
+partition by range columns(n1)
+(partition p0 values less than (10),
+ partition p1 values less than (50),
+ partition p2 values less than maxvalue);
+
+### OB使用浮点数的值，分布在p0,P1,P2,对decimal字段分区裁剪结果为P2,与MYSQL不一致。
+explain select n1,n2 from t_part_range where n1 = -10.2 limit 5;
+explain select n1,n2 from t_part_range where n1 = 9.2 limit 5;
+explain select n1,n2 from t_part_range where n1 = 10.2 limit 5;
+explain select n1,n2 from t_part_range where n1 = 50.2 limit 5;
+
+### 补充测试内容
+--disable_warnings
+drop table if exists t_part_range;
+--enable_warnings
+create table t_part_range (n1 decimal, n2 dec)
+partition by range(ceiling(n1))
+(partition p0 values less than (10),
+ partition p1 values less than (50),
+ partition p2 values less than maxvalue);
+ 
+### 不插入数据，保证explain结果一致。
+### INSERT INTO t_part_range VALUES (-10.2,-10.2),(9.2,9.2),(10.2,10.2);
+explain select n1,n2 from t_part_range where n1 = -10.2 limit 5;
+explain select n1,n2 from t_part_range where n1 = 9.2 limit 5;
+explain select n1,n2 from t_part_range where n1 = 10.2 limit 5;
+explain select n1,n2 from t_part_range where n1 = 50.2 limit 5;
+
+--disable_warnings
+drop table if exists t_part_range;
+--enable_warnings
+create table t_part_range (n0 tinyint, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range columns(n9)
+(partition p0 values less than (10),
+ partition p1 values less than (50),
+ partition p2 values less than maxvalue);
+
+--echo ### select
+explain select n9,n1,n2 from t_part_range where n9 = -10.2 limit 5;
+explain select n9,n1,n2 from t_part_range where n9 = 1 limit 5;
+explain select n9,n1,n2 from t_part_range where n9 = 9.2 limit 5;
+explain select n9,n1,n2 from t_part_range where n9 = 10.2 limit 5;
+explain select n9,n1,n2 from t_part_range where n9 = 50.2 limit 5;
+
+explain select n8,n1,n2 from t_part_range where n8 = 20 and n9 = n8;
+
+#### 类似问题补充：OB使用浮点数的值，分布在p0,P1,P2,对decimal字段分区裁剪结果为P2,与MYSQL不一致。
+explain select n9,n1,n2 from t_part_range where n9 in (12.5,50.1) order by n9;
+explain select n9,n1,n2 from t_part_range group by n9 having n9 = 1.1;
+explain select n9,n1,n2 from t_part_range group by n9 having n9 = 50.1;
+
+explain select n9,n1,n2 from t_part_range where n9 = -9.52 group by n9 having n9 < 10;
+--echo # Guarded predicate result 4
+select count(*) as guarded_rows_4 from (select n9,n1,n2 from t_part_range where n9 = -9.52 group by n9 having n9 < 10) guarded_result;
+select count(*) as reference_rows_4 from (select /*+ NO_REWRITE */ n9,n1,n2 from t_part_range where n9 = -9.52 group by n9 having n9 < 10) guarded_result;
+
+explain select n9,n1,n2 from t_part_range where n9 > 10.1 and n9 < 15.2;
+explain select n9,n1,n2 from t_part_range where n9 between 10 and 29;
+explain select n9,n1,n2 from t_part_range where (n9 between 1 and 9) or (n9 between -1 and -9);
+
+--echo ### update语句
+#### 类似问题补充：OB使用浮点数的值，分布在p0,P1,P2,对decimal字段分区裁剪结果为P2,与MYSQL不一致。
+explain update t_part_range set n1 = 1 where n9 = -10.2 or n9 = -8 or n9 = 9;
+
+explain update t_part_range set n1 = 1 where n9 in (-12,12,15);
+explain update t_part_range set n1 = 1 where ceiling(n9) = 15;
+
+--echo ### delete语句
+explain delete from t_part_range where n9 >= 49.1;
+explain delete from t_part_range where n9 between 49.1 and 60.0;
+explain delete from t_part_range where n9+n2 = 8;
+
+--echo ### insert语句
+explain insert into t_part_range(n9) values (NULL);
+explain insert into t_part_range(n9) values (49.5);
+explain insert into t_testdata(n9) select n9 from t_part_range where n9 = 0;
+
+explain insert into t_part_range(n9) select n9 from t_testdata where n9 in (-12,12,15);
+
+--echo ### 子查询中使用到分区表
+explain select * from t_testdata t1 where n9 > (select t2.n9 from t_part_range t2 where t1.n9 > t2.n9 and t2.n9 = 20.0);
+
+--echo ### 多列分区裁剪double/float/decimal
+--disable_warnings
+drop table if exists t_part_range;
+--enable_warnings
+
+create table t_part_range (n0 double, n1 float, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range columns(n0,n1,n8)
+(partition p0 values less than (1,1,1),
+ partition p1 values less than (20,20,20),
+ partition p2 values less than (maxvalue,maxvalue,maxvalue));
+
+--echo ### select语句
+explain select n0,n1,n2 from t_part_range where n0 = -10.111 limit 5;
+explain select n0,n1,n2 from t_part_range where n0 in (12.2,2.2,3.3) order by n0;
+explain select n0,n1,n2 from t_part_range where n3 = -10.222 and n0 = n3;
+explain select n0,n1,n2 from t_part_range group by n0 having n0=20.333;
+explain select n0,n1,n2 from t_part_range where n0 = -10.333 group by n0 having n0 < 10.333;
+--echo # Guarded predicate result 5
+select count(*) as guarded_rows_5 from (select n0,n1,n2 from t_part_range where n0 = -10.333 group by n0 having n0 < 10.333) guarded_result;
+select count(*) as reference_rows_5 from (select /*+ NO_REWRITE */ n0,n1,n2 from t_part_range where n0 = -10.333 group by n0 having n0 < 10.333) guarded_result;
+
+explain select n0,n1,n2 from t_part_range where n0 > -10.333 and n0 < 10.333;
+explain select n0,n1,n2 from t_part_range where (n0 between 1.333 and 9.333) or (n0 between -1.333 and -9.333);
+
+--echo ### update语句
+explain update t_part_range set n1 = 1 where n3 = 20.333 and n0 = n3;
+explain update t_part_range set n1 = 1 where n0 = -2.333 or n0 = -8.333 or n0 = 9.333;
+explain update t_part_range set n1 = 1 where n0 in (-12.333,1.3332,15.333);
+explain update t_part_range set n1 = 1 where abs(n0) = 15.333;
+
+--echo ### delete语句
+explain delete from t_part_range where n0 >= 20.333;
+explain delete from t_part_range where n0 between 10.333 and 19.333;
+explain delete from t_part_range where n0+n2 = 8.333;
+
+--echo ### insert语句
+explain insert into t_part_range(n0) values (NULL);
+explain insert into t_part_range(n0) values (52.333);
+explain insert into t_testdata(n0) select n0 from t_part_range where n0 = 0;
+explain insert into t_part_range(n0) select n0 from t_testdata where n0 in (-12.333,1.333,1,11.100,15.333);
+
+--echo ### 子查询中使用到分区表
+explain select * from t_testdata t1 where n3 > (select t2.n3 from t_part_range t2 where t1.n0 > t2.n0 and t2.n0 = 1.333);
+
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 = -10.111 AND n1 = 0 AND n8 = 0 LIMIT 5;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 = -10.111 AND n1 = 100 AND n8 = 10 LIMIT 5;
+
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 in (12.2,2.2,3.3) AND n1 in (2.2,0) AND n8 in (2.2,0) ORDER BY n0; 
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n3 = -10.222 AND n0 = n3 AND n1 = -10.222 AND n8 = -10.222; 
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 = 20.333 AND n1 = 20.333 AND n8 = 20.333 GROUP BY n0 HAVING n0=20.333;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 = 20.333 AND n1 = 0.333 AND n8 = -10.333 GROUP BY n0 HAVING n0=20.333;
+
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 = -10.333 AND n1 = -10.333 AND n8 = -10.333 GROUP BY n0 HAVING n0 < 10.333;
+--echo # Guarded predicate result 6
+select count(*) as guarded_rows_6 from (SELECT n0,n1,n2 FROM t_part_range WHERE n0 = -10.333 AND n1 = -10.333 AND n8 = -10.333 GROUP BY n0 HAVING n0 < 10.333) guarded_result;
+select count(*) as reference_rows_6 from (select /*+ NO_REWRITE */ n0,n1,n2 FROM t_part_range WHERE n0 = -10.333 AND n1 = -10.333 AND n8 = -10.333 GROUP BY n0 HAVING n0 < 10.333) guarded_result;
+
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 > -10.333 AND n0 < 10.333 AND n1 > -10.333 AND n1 < 10.333 AND n8 > -10.333 AND n8 < 10.333;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0 between 1.333 and 9.333 AND n1 between 1.333 and 9.333 AND n8 between 1.333 and 9.333) OR (n0 between -1.333 and -9.333 AND n1 between -1.333 and -9.333 AND n8 between -1.333 and -9.333);
+
+EXPLAIN UPDATE t_part_range SET n1 = 1 WHERE n3 = 20.333 AND n0 = n3 AND n1 = 20.333 AND n8 = 20.333;
+EXPLAIN UPDATE t_part_range SET n1 = 1 WHERE n0 = -2.333 OR n0 = -8.333 OR n0 = 9.333 AND n1 = 0 AND n8 = 0;
+EXPLAIN UPDATE t_part_range SET n1 = 1 WHERE n0 in (-12.333,1.3332,15.333) AND n1 in (-12.333,1.3332,15.333) AND n8 in (-12.333,1.3332,15.333);
+EXPLAIN UPDATE t_part_range SET n1 = 1 WHERE abs(n0) = 15.333 AND abs(n1) = 15.333 AND abs(n8) = 15.333;
+
+EXPLAIN DELETE FROM t_part_range WHERE n0 >= 20.333;
+EXPLAIN DELETE FROM t_part_range WHERE n0 between 10.333 and 19.333;
+EXPLAIN DELETE FROM t_part_range WHERE n0+n2 = 8.333 AND n1+n2 = 8.333 AND n8+n2 = 8.333;
+
+EXPLAIN INSERT INTO t_part_range(n0) VALUES (NULL);
+EXPLAIN INSERT INTO t_part_range(n0, n1, n8) VALUES (52.333, 52.333, 52.333);
+EXPLAIN INSERT INTO t_testdata(n0) SELECT n0 FROM t_part_range WHERE n0 = 0;
+EXPLAIN INSERT INTO t_part_range(n0, n1, n8) SELECT n0, n0, n0 FROM t_testdata WHERE n0 in (-12.333,1.333,1,11.100,15.333);
+
+EXPLAIN SELECT * FROM t_testdata t1 WHERE n3 > (SELECT MAX(t2.n3) FROM t_part_range t2 WHERE t1.n0 > t2.n0 AND t2.n0 = 1.333 AND t2.n1 = t1.n1 AND t2.n8 = t1.n8);
+
+--echo ### 多列分区裁剪double/double/double
+--disable_warnings
+drop table if exists t_part_range;
+--enable_warnings
+
+create table t_part_range (n0 double, n1 double, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 double, n9 double, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range columns(n0,n1,n8)
+(partition p0 values less than (1.1,1.1,1.1),
+ partition p1 values less than (20.1,20.1,20.1),
+ partition p2 values less than (maxvalue,maxvalue,maxvalue));
+
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 = -10.111 AND n1 = 0 AND n8 = 0 LIMIT 5;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 = -10.111 AND n1 = 10 AND n8 = 100 LIMIT 5;
+
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 in (12.2,2.2,3.3) AND n1 in (2.2,0) AND n8 in (2.2,0) ORDER BY n0; 
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 in (1.1,10.1,20.1) AND n1 in (1.1,10.1,20.1) AND n8 in (1.1,10.1,20.1) ORDER BY n0;
+ 
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n3 = -10.222 AND n0 = n3 AND n1 = -10.222 AND n8 = -10.222; 
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 = 20.333 AND n1 = 20.333 AND n8 = 20.333 GROUP BY n0 HAVING n0=20.333;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 = 20.333 AND n1 = 0.333 AND n8 = -10.333 GROUP BY n0 HAVING n0=20.333;
+
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 = -10.333 AND n1 = -10.333 AND n8 = -10.333 GROUP BY n0 HAVING n0 < 10.333;
+--echo # Guarded predicate result 7
+select count(*) as guarded_rows_7 from (SELECT n0,n1,n2 FROM t_part_range WHERE n0 = -10.333 AND n1 = -10.333 AND n8 = -10.333 GROUP BY n0 HAVING n0 < 10.333) guarded_result;
+select count(*) as reference_rows_7 from (select /*+ NO_REWRITE */ n0,n1,n2 FROM t_part_range WHERE n0 = -10.333 AND n1 = -10.333 AND n8 = -10.333 GROUP BY n0 HAVING n0 < 10.333) guarded_result;
+
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE n0 > -10.333 AND n0 < 10.333 AND n1 > -10.333 AND n1 < 10.333 AND n8 > -10.333 AND n8 < 10.333;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0 between 1.333 and 9.333 AND n1 between 1.333 and 9.333 AND n8 between 1.333 and 9.333) OR (n0 between -1.333 and -9.333 AND n1 between -1.333 and -9.333 AND n8 between -1.333 and -9.333);
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0 between 1.1 and 20.1 AND n1 between 1.333 and 9.333 AND n8 between 1.333 and 9.333);
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0 between -1.333 and -9.333 AND n1 between -1.333 and -9.333 AND n8 between -1.333 and -9.333);
+
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0 between 1.1 and 20.1);
+
+#### 理论结果p1，实际结果p1-p2，
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0 between 1.1 and 25.1 AND n1 between 1.333 and 9.333 AND n8 between 1.333 and 9.333);
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0 between 1.1 and 25.1 AND n1 between 1.333 and 9.333 AND n8 between 1.333 and 9.333)
+OR (n0 between -1.333 and -9.333 AND n1 between -1.333 and -9.333 AND n8 between -1.333 and -9.333);
+
+EXPLAIN UPDATE t_part_range SET n1 = 1 WHERE n3 = 20.333 AND n0 = n3 AND n1 = 20.333 AND n8 = 20.333;
+EXPLAIN UPDATE t_part_range SET n1 = 1 WHERE n0 = -2.333 OR n0 = -8.333 OR n0 = 9.333 AND n1 = 0 AND n8 = 0;
+EXPLAIN UPDATE t_part_range SET n1 = 1 WHERE n0 in (-12.333,1.3332,15.333) AND n1 in (-12.333,1.3332,15.333) AND n8 in (-12.333,1.3332,15.333);
+EXPLAIN UPDATE t_part_range SET n1 = 1 WHERE n0 in (-12.333,1.3332,15.333) AND n1 in (-12.333,1.3332,20.333) AND n8 in (-12.333,1.3332,20.333);
+EXPLAIN UPDATE t_part_range SET n1 = 1 WHERE abs(n0) = 15.333 AND abs(n1) = 15.333 AND abs(n8) = 15.333;
+
+EXPLAIN DELETE FROM t_part_range WHERE n0 >= 20.333;
+EXPLAIN DELETE FROM t_part_range WHERE n0 between 10.333 and 19.333;
+EXPLAIN DELETE FROM t_part_range WHERE n0+n2 = 8.333 AND n1+n2 = 8.333 AND n8+n2 = 8.333;
+
+EXPLAIN INSERT INTO t_part_range(n0) VALUES (NULL);
+EXPLAIN INSERT INTO t_part_range(n0, n1, n8) VALUES (52.333, 52.333, 52.333);
+EXPLAIN INSERT INTO t_testdata(n0) SELECT n0 FROM t_part_range WHERE n0 = 0;
+EXPLAIN INSERT INTO t_part_range(n0, n1, n8) SELECT n0, n0, n0 FROM t_testdata WHERE n0 in (-12.333,1.333,1,11.100,15.333);
+
+EXPLAIN SELECT * FROM t_testdata t1 WHERE n3 > (SELECT MAX(t2.n3) FROM t_part_range t2 WHERE t1.n0 > t2.n0 AND t2.n0 = 1.333 AND t2.n1 = t1.n1 AND t2.n8 = t1.n8);
+
+--echo ### 向量裁剪单独验证
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0,n1) < (1.1,1000) LIMIT 5;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0,n1) < (1.1,1.1) LIMIT 5;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0,n1) = (1,1) LIMIT 5;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0,n1) < (20.1,20.1) LIMIT 5;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0,n1) < (21.1,21.1) LIMIT 5;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0,n1) < (10,30) LIMIT 5;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0,n1) < (100,1.1) LIMIT 5;
+
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0,n1,n8) < (1.1,1000,1000) LIMIT 5;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0,n1,n8) < (1.1,1.1,1.1) LIMIT 5;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0,n1,n8) = (1,1,1) LIMIT 5;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0,n1,n8) < (20.1,20.1,20.1) LIMIT 5;
+
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0,n1,n8) < (21.1,21.1,21.1) LIMIT 5;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0,n1,n8) < (10,30,30) LIMIT 5;
+EXPLAIN SELECT n0,n1,n2 FROM t_part_range WHERE (n0,n1,n8) < (100,1.1,1.1) LIMIT 5;
+
+--echo ### 多列分区裁剪double + 其他列混合
+--disable_warnings
+drop table if exists t_range_columns;
+--enable_warnings
+
+create table t_range_columns (n0 double, n1 bool, n2 boolean, n3 double,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real) 
+partition by range columns (n0,n1,n2,n3)
+(PARTITION p0 VALUES LESS THAN (1.01,0,0,1.01),
+  PARTITION p1 VALUES LESS THAN (2.01,1,1,2.01),
+  PARTITION p2 VALUES LESS THAN (MAXVALUE,MAXVALUE,MAXVALUE,MAXVALUE));
+
+--echo ### select语句
+explain select n0,n1,n2,n3 from t_range_columns where n0 = 1.01 and n1 = true and n2 = n1 and n3 = n0 limit 5;
+explain select n0,n1,n2,n3 from t_range_columns where n0 = 1.01 and n1 = true and n2 = true and n3 = 4 limit 5;
+explain select n0,n1,n2,n3 from t_range_columns where n0 in (1.01,2.01) and n1 in (true) and n2 in (true) and n3 in (4.01,5.01) order by n1;
+explain select n0,n1,n2,n3 from t_range_columns group by n0,n1,n2,n3 having n0 = 1.01 and n1 = false and n2 = true and n3 = 4;
+explain select n0,n1,n2,n3 from t_range_columns where (n0 between 1.01 and 2.01) and n1 = true and n2 = false and (n3 between 3.01 and 4.01);
+
+--echo ### update语句
+explain update t_range_columns set n3 = 3.01 where n0 = 1.00 and n1 = false and n2 = false and n3 = 4;
+explain update t_range_columns set n3 = 3.01 where n0 in (1.01,2.01) and n1 in (true) and n2 in (false) and n3 in (4.01,5.01);
+
+--echo ### delete语句
+explain delete from t_range_columns where (n0 >= 1.01 and n0 <= 2.01) and n1 = true and n2 = false and (n3 >= 4.01 and n3 <= 5.01);
+explain delete from t_range_columns where n0+1 = 5.01 and n1 = true and n2 = false and n3 = 4.01;
+
+--echo ### insert语句
+explain insert into t_range_columns(n0,n1,n2,n3) values (null,null,null,null);
+explain insert into t_range_columns(n0,n1,n2,n3) values (null,true,null,2.01);
+explain insert into t_testdata(n0,n1,n2,n3) select n0,n1,n2,n3 from t_range_columns where n0 = 1.01 and n1 = true and n2 = true and n3 = 4.01;
+explain insert into t_range_columns(n0,n1,n2,n3) select n0,n1,n2,n3 from t_testdata where n0 in (1.01,2.01) and n1 in (true) and n2 in (true) and n3 in (4.01,5.01);
+
+--echo ### timestamp类型验证
+
+--echo # 公共表
+--disable_warnings
+drop table if exists t_testdata;
+--enable_warnings
+create table t_testdata (c1 date, c2 time, c3 year, c4 datetime, c5 timestamp);
+insert into t_testdata values('2022-12-01','12:00:00.1000','2020','2022-12-01 12:00:00.1000','2022-12-01 12:00:00.1000');
+### insert into t_testdata values('2022-12-02','13:00:00.1000','2021','2022-12-02 13:00:00.1000','2022-12-02 12:00:00.1001');
+### insert into t_testdata values('2022-12-03','14:00:00.1000','2022','2022-12-03 14:00:00.1000','2022-12-03 12:00:00.1002');
+### insert into t_testdata values('2022-12-04','15:00:00.1000','2023','2022-12-04 15:00:00.1000','2022-12-04 12:00:00.1003');
+
+--echo ######################## RANGE COLUMNS 分区 - 分区键 timestamp ########################
+--disable_warnings
+drop table if exists t_range_columns;
+--enable_warnings
+create table t_range_columns (c1 timestamp, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range columns(c1)
+(PARTITION p0 VALUES LESS THAN ('2000-01-01'),
+  PARTITION p1 VALUES LESS THAN ('2022-01-01'),
+  PARTITION p2 VALUES LESS THAN (MAXVALUE));
+
+--echo ### select语句
+explain select c1,c2 from t_range_columns where c1 = '2022-12-01' limit 5;
+explain select c1,c2 from t_range_columns where c4 = '2022-12-01' and c1 = c4;
+explain select c1,c2 from t_range_columns where c1 in ('2022-12-01','2022-12-05') order by c1;
+explain select c1,c2 from t_range_columns group by c1 having c1 = '2022-02-01';
+explain select c1,c2 from t_range_columns where c1 between '2021-02-10'and '2021-02-15';
+explain select c1,c2 from t_range_columns where c1 >= '2021-02-11' and c1 <= '2021-02-15';
+explain select c1,c2 from t_range_columns where to_days(c1) = to_days('2000-01-01');
+
+--echo ### update语句
+explain update t_range_columns set c1 = '2021-12-29' where c1 = '2022-12-29';
+explain update t_range_columns set c1 = '2021-12-29' where c1 in ('2021-01-16','2021-01-15');
+
+--echo ### delete语句
+explain delete from t_range_columns where c1 between '2021-02-10'and '2021-02-15';
+explain delete from t_range_columns where c1 >= '2021-02-11' and c1 <= '2021-02-15';
+
+--echo ### insert语句
+explain insert into t_range_columns(c1) values (null);
+explain insert into t_range_columns(c1) values ('2021-01-16');
+explain insert into t_range_columns(c1) select c1 from t_testdata where c1 = '2021-02-01'limit 5;
+explain insert into t_testdata(c1) select c1 from t_range_columns where c1 = '2021-02-10';
+
+--echo ### 子查询中使用到分区表
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_range_columns t2 where t1.c1 > t2.c1 and t2.c1 = '2022-12-01');
+
+--echo ### timestamp 精确到时分秒
+--disable_warnings
+drop table if exists t_range_columns;
+--enable_warnings
+create table t_range_columns (c1 timestamp, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range columns(c1)
+(PARTITION p0 VALUES LESS THAN ('2000-01-01 01:01:01'),
+  PARTITION p1 VALUES LESS THAN ('2022-01-01 01:01:01'),
+  PARTITION p2 VALUES LESS THAN ('2038-01-19 03:14:07'),
+  PARTITION p3 VALUES LESS THAN (MAXVALUE));
+
+--echo ### select语句
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 = '2038-01-19 03:14:07' LIMIT 5;
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c4 = '2022-01-01 01:01:01' AND c1 = c4;
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 IN ('2022-01-01 01:01:01','2000-01-01 01:01:01') ORDER BY c1;
+EXPLAIN SELECT c1, c2 FROM t_range_columns GROUP BY c1 HAVING c1 = '2000-01-01 01:01:01';
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 BETWEEN '2000-01-01 01:01:01' AND '2038-01-19 03:14:07';
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 >= '2000-01-01 01:01:01' AND c1 <= '2038-01-19 03:14:07';
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE TO_DAYS(c1) = TO_DAYS('2000-01-01 01:01:01');
+
+--echo ### update语句
+EXPLAIN UPDATE t_range_columns SET c1 = '2021-12-29 01:01:01' WHERE c1 = '2038-01-19 03:14:07';
+EXPLAIN UPDATE t_range_columns SET c1 = '2021-12-29 01:01:01' WHERE c1 IN ('2038-01-19 03:14:07','2022-01-01 01:01:01');
+
+--echo ### delete语句
+EXPLAIN DELETE FROM t_range_columns WHERE c1 BETWEEN '2000-01-01 01:01:01' AND '2038-01-19 03:14:07';
+EXPLAIN DELETE FROM t_range_columns WHERE c1 >= '2000-01-01 01:01:01' AND c1 <= '2038-01-19 03:14:07';
+
+--echo ### insert语句
+EXPLAIN INSERT INTO t_range_columns(c1) VALUES (null);
+EXPLAIN INSERT INTO t_range_columns(c1) VALUES ('2021-01-16 01:01:01');
+EXPLAIN INSERT INTO t_range_columns(c1) SELECT c1 FROM t_testdata WHERE c1 = '2022-01-01 01:01:01' LIMIT 5;
+EXPLAIN INSERT INTO t_testdata(c1) SELECT c1 FROM t_range_columns WHERE c1 = '2022-01-01 01:01:01';
+
+--echo ### 子查询中使用到分区表
+EXPLAIN SELECT * FROM t_testdata t1 WHERE c3 > (SELECT t2.c3 FROM t_range_columns t2 WHERE t1.c1 > t2.c1 AND t2.c1 = '2022-01-01 01:01:01');
+
+--echo ### timestamp 多列分区裁剪
+--disable_warnings
+drop table if exists t_range_columns;
+--enable_warnings
+create table t_range_columns (c1 timestamp, c2 timestamp, c3 year, c4 datetime, c5 timestamp) partition by range columns(c1,c2)
+(PARTITION p0 VALUES LESS THAN ('2000-01-01 01:01:01','2000-01-01 01:01:01'),
+  PARTITION p1 VALUES LESS THAN ('2022-01-01 01:01:01','2022-01-01 01:01:01'),
+  PARTITION p2 VALUES LESS THAN ('2038-01-19 03:14:07','2038-01-19 03:14:07'),
+  PARTITION p3 VALUES LESS THAN (MAXVALUE,MAXVALUE));
+
+--echo ### select语句，OB的partition by range columns(timestamp,timestamp)表现结果与MYSQL datetime类型一致。
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 = '2038-01-19 03:14:07' LIMIT 5;
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 = '2038-01-20 03:14:07' LIMIT 5;
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c4 = '2022-01-01 01:01:01' AND c1 = '2022-01-01 01:01:01';
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c4 = '2022-01-01 01:01:01' AND c1 = '2000-01-01 01:01:01';
+
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 IN ('2022-01-01 01:01:01','2000-01-01 01:01:01') ORDER BY c1;
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 = '2000-01-01 01:01:01' GROUP BY c1;
+
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 BETWEEN '2000-01-01 01:01:01' AND '2038-01-19 03:14:07';
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE (c1 BETWEEN '2000-01-01 01:01:01' AND '2038-01-19 03:14:07') AND (c2 BETWEEN '2021-01-01 01:01:01' AND '2021-01-19 03:14:07');
+
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 >= '2000-01-01 01:01:01' AND c1 <= '2038-01-19 03:14:07';
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE TO_DAYS(c1) = TO_DAYS('2000-01-01 01:01:01');
+
+--echo ### update语句
+EXPLAIN UPDATE t_range_columns SET c1 = '2021-12-29 01:01:01' WHERE c1 = '2038-01-19 03:14:07';
+EXPLAIN UPDATE t_range_columns SET c1 = '2021-12-29 01:01:01' WHERE c1 IN ('2038-01-19 03:14:07','2022-01-01 01:01:01');
+
+--echo ### delete语句
+EXPLAIN DELETE FROM t_range_columns WHERE c1 BETWEEN '2000-01-01 01:01:01' AND '2038-01-19 03:14:07';
+EXPLAIN DELETE FROM t_range_columns WHERE c1 >= '2000-01-01 01:01:01' AND c1 <= '2038-01-19 03:14:07';
+
+--echo ### insert语句
+EXPLAIN INSERT INTO t_range_columns(c1, c2) VALUES (NULL, NULL);
+EXPLAIN INSERT INTO t_range_columns(c1, c2) VALUES ('2021-01-16 01:01:01', '2021-01-16 01:01:01');
+EXPLAIN INSERT INTO t_range_columns(c1, c2) SELECT c1, c1 FROM t_testdata WHERE c1 = '2022-01-01 01:01:01' LIMIT 5;
+EXPLAIN INSERT INTO t_testdata(c1, c3) SELECT c1, c3 FROM t_range_columns WHERE c1 = '2022-01-01 01:01:01';
+
+--echo ### 子查询中使用到分区表
+EXPLAIN SELECT * FROM t_testdata t1 WHERE c3 > (SELECT t2.c3 FROM t_range_columns t2 WHERE t1.c1 > t2.c1 AND t2.c1 = '2022-01-01 01:01:01' AND t2.c2 = '2022-01-01 01:01:01');
+
+--echo ### 新增DML查询c1、c2列各分区边界交叉的场景用例
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE (c1, c2) = ('2000-01-01 01:01:01', '2000-01-01 01:01:01');
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE (c1, c2) IN (('2022-01-01 01:01:01', '2022-01-01 01:01:01'), ('2038-01-19 03:14:07', '2038-01-19 03:14:07'));
+
+--echo ### timestamp 多列分区裁剪timestamp + DOUBLE
+--disable_warnings
+drop table if exists t_range_columns;
+--enable_warnings
+
+CREATE TABLE t_range_columns (
+    c1 TIMESTAMP,
+    c2 TIMESTAMP,
+    c3 YEAR,
+    c4 DATETIME,
+    c5 TIMESTAMP,
+    c6 DOUBLE
+) 
+PARTITION BY RANGE COLUMNS(c1, c6) (
+    PARTITION p0 VALUES LESS THAN ('2000-01-01 01:01:01', 1.0),
+    PARTITION p1 VALUES LESS THAN ('2022-01-01 01:01:01', 20.0),
+    PARTITION p2 VALUES LESS THAN ('2038-01-19 03:14:07', 3000.0),
+    PARTITION p3 VALUES LESS THAN (MAXVALUE, MAXVALUE)
+);
+
+### INSERT INTO t_range_columns(c1,c6) VALUES('2038-01-19 03:14:07',15.0);
+SELECT  * FROM t_range_columns PARTITION(p1);
+SELECT  * FROM t_range_columns PARTITION(p2);
+--echo ### select语句
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 = '2038-01-19 03:14:07' AND c6 < 20.0 LIMIT 5;
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c4 = '2022-01-01 01:01:01' AND c1 = c4 AND c6 < 20.0;
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 IN ('2022-01-01 01:01:01', '2000-01-01 01:01:01') AND c6 < 20.0 ORDER BY c1;
+EXPLAIN SELECT c1, c2 FROM t_range_columns GROUP BY c1 HAVING c1 = '2000-01-01 01:01:01';
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 BETWEEN '2000-01-01 01:01:01' AND '2038-01-19 03:14:07' AND c6 BETWEEN 1.0 AND 3000.0;
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 BETWEEN '2000-01-01 01:01:01' AND '2038-01-19 03:14:07' AND c6 BETWEEN 1.0 AND 10.0;
+EXPLAIN SELECT c1, c2 FROM t_range_columns WHERE c1 >= '2000-01-01 01:01:01' AND c1 <= '2038-01-19 03:14:07' AND c6 < 3000.0;
+
+--echo ### update语句
+EXPLAIN UPDATE t_range_columns SET c1 = '2021-12-29 01:01:01', c6 = 20.0 WHERE c1 = '2038-01-19 03:14:07' AND c6 < 3000.0;
+EXPLAIN UPDATE t_range_columns SET c1 = '2021-12-29 01:01:01', c6 = 20.0 WHERE c1 IN ('2038-01-19 03:14:07', '2022-01-01 01:01:01') AND c6 < 3000.0;
+
+--echo ### delete语句
+EXPLAIN DELETE FROM t_range_columns WHERE c1 BETWEEN '2000-01-01 01:01:01' AND '2038-01-19 03:14:07' AND c6 BETWEEN 1.0 AND 3000.0;
+EXPLAIN DELETE FROM t_range_columns WHERE c1 >= '2000-01-01 01:01:01' AND c1 <= '2038-01-19 03:14:07' AND c6 < 3000.0;
+
+--echo ### insert语句
+EXPLAIN INSERT INTO t_range_columns(c1, c6) VALUES ('2021-01-16 01:01:01', 20.0);
+EXPLAIN INSERT INTO t_range_columns(c1, c6) SELECT c1, 20.0 FROM t_testdata WHERE c1 = '2022-01-01 01:01:01' LIMIT 5;
+EXPLAIN INSERT INTO t_testdata(c1) SELECT c1 FROM t_range_columns WHERE c1 = '2022-01-01 01:01:01' AND c6 < 20.0;
+
+--echo ### 子查询中使用到分区表
+EXPLAIN SELECT * FROM t_testdata t1 WHERE c3 > (SELECT t2.c3 FROM t_range_columns t2 WHERE t1.c1 > t2.c1 AND t2.c1 = '2022-01-01 01:01:01' AND t2.c6 < 20.0);
+
+--echo ### 新增DML查询c1，c6列各分区边界交叉的场景用例
+EXPLAIN SELECT c1, c6 FROM t_range_columns WHERE (c1, c6) = ('2000-01-01 01:01:01', 1.0);
+EXPLAIN SELECT c1, c6 FROM t_range_columns WHERE (c1, c6) IN (('2022-01-01 01:01:01', 20.0), ('2038-01-19 03:14:07', 3.0));
+
+--disable_warnings
+drop table if exists t_range_columns;
+--enable_warnings
+create table t_range_columns (c1 date, c2 time, c3 year, c4 timestamp, c5 timestamp) partition by range columns(c1,c4)
+(PARTITION p0 VALUES LESS THAN ('2010-01-01','2010-01-01 12:00:00.1000'),
+  PARTITION p1 VALUES LESS THAN ('2020-01-01','2020-01-01 12:00:00.1000'),
+  PARTITION p2 VALUES LESS THAN (MAXVALUE,MAXVALUE));
+
+--echo ### -1（select语句）
+explain select c1,c2 from t_range_columns where c1 = '2020-01-01' and c4 = c1;
+explain select c1,c2 from t_range_columns where c1 = '2021-02-12' and c4 = '2020-01-01 10:00:00' group by c1 having c1 < '2021-12-31';
+--echo # Guarded predicate result 8
+select count(*) as guarded_rows_8 from (select c1,c2 from t_range_columns where c1 = '2021-02-12' and c4 = '2020-01-01 10:00:00' group by c1 having c1 < '2021-12-31') guarded_result;
+select count(*) as reference_rows_8 from (select /*+ NO_REWRITE */ c1,c2 from t_range_columns where c1 = '2021-02-12' and c4 = '2020-01-01 10:00:00' group by c1 having c1 < '2021-12-31') guarded_result;
+
+explain select c1,c2 from t_range_columns where c1 in ('2021-01-16','2021-01-15') and c4 in ('2020-01-01 10:00:00','2021-01-01 12:00:00');
+explain select c1,c4 from t_range_columns group by c1,c4 having c1 = '2021-02-01' and c4 = '2022-01-01 10:00:00' limit 5;
+explain select c1,c2 from t_range_columns where (c1 between '2021-02-10'and '2021-02-15') and (c4 between '2020-01-01 10:00:00'and '2021-01-01 13:00:00');
+explain select c1,c2 from t_range_columns where (c1 >= '2021-02-11' and c1 <= '2021-02-15') and (c4 >= '2008-01-01 10:00:00' and c4 <= '2009-01-01 13:00:00');
+
+--echo ### -2（update语句）
+explain update t_range_columns set c1 = '2021-12-29' where c1 = '2008-02-02' and c4 = '2008-01-01 10:00:00';
+explain update t_range_columns set c1 = '2021-12-29' where c1 in ('2021-01-10','2021-01-15') and c4 in ('2011-01-01 01:00:00','2012-01-01 10:00:00');
+explain update t_range_columns set c1 = '2021-12-29' where (c1 between '2021-02-10'and '2021-02-15') and (c4 between '2021-01-01 10:00:00'and '2022-01-01 18:00:00');
+
+
+--echo ### -3（delete语句）
+explain delete from t_range_columns where c1 = '2021-02-02' and c4 = '2008-01-01 10:00:00';
+explain delete from t_range_columns where c1 in ('2021-01-16','2021-01-15') and c4 in ('2011-01-01 01:00:00','2012-01-01 10:00:00');
+explain delete from t_range_columns where (c1 >= '2021-02-14' and c1 <= '2021-02-15') and (c4 >= '2008-01-01 10:00:00' and c4 <= '2009-01-01 13:00:00');
+
+--echo ### -4（insert语句）
+explain insert into t_range_columns(c1,c4) values (null,null);
+explain insert into t_range_columns(c1,c4) values (null,'2022-02-10 10:00:00');
+explain insert into t_range_columns(c1,c4) values ('2021-02-10',null);
+explain insert into t_range_columns(c1,c4) values ('2021-02-12','2021-02-12 10:00:00');
+explain insert into t_testdata(c1,c4) select c1,c4 from t_range_columns where c1 = '2021-02-01' and c4= '2021-02-10 10:00:00' limit 5;
+explain insert into t_range_columns(c1,c4) select c1,'2021-02-10 10:00:00' from t_testdata where c1 = '2021-02-10';
+
+--echo ### -5（子查询中使用到分区表）
+explain select * from t_testdata t1 where c3 > (select t2.c3 from t_range_columns t2 where t1.c1 > t2.c1 and t2.c1 = '2022-01-15' and t2.c4 = '2021-02-10 10:00:00');
+
+--echo # 查询条件不包含分区键
+explain select c1,c2 from t_range_columns where c3 = '2022-01-01';
+
+--echo # 查询条件包含部分分区键
+explain select c1,c2 from t_range_columns where c1 = '2021-01-01';
+explain select c1,c2 from t_range_columns having c1 < '2010-01-01';
+explain select c1,c2 from t_range_columns where c4 = '2021-01-01 10:00:00';
+explain select c1,c2 from t_range_columns group by c1 having c1 = '2021-02-12' and c2 = '10:00:00';
+
+--echo # 没有查询条件
+explain select c1,c2 from t_range_columns limit 2;
+explain select c1,c2 from t_range_columns group by c1,c2;
+
+--echo # 查询范围大于分区数
+explain select c1,c4 from t_range_columns where c1 > '2009-01-01' and c4 > '2009-01-01 12:00:00.1000';
+
+--echo # 查询条件(如 not in/!= )
+explain delete from t_range_columns where c1 != '2021-02-01' and c4 != '2020-01-01 01:00:00';
+explain delete from t_range_columns where c1 not in ('2021-01-10','2021-01-15') and c2 not in ('2009-01-01 01:00:00','2009-01-01 21:00:00');
+
+--echo # 分区表达式 fn(col)形式 ,查询条件也是 fn(col) 形式指定范围
+explain select c1,c4 from t_range_columns where datediff(c1,c1) < 0 and c4 = '2009-01-01 10:00:00';
+explain select c1,c4 from t_range_columns where to_days(c1) = 0 and c4 = '2009-01-01 10:00:00';
+
+--echo # INSERT ... SELECT  常数
+explain insert into t_range_columns(c1,c2) select '2021-02-11','2009-01-01 12:00:00';
+
+--echo ### 分区裁剪补充测试
+--disable_warnings
+drop table if exists t_range_columns;
+--enable_warnings
+create table t_range_columns (c1 timestamp, c2 timestamp, c3 year, c4 datetime, c5 timestamp) partition by range columns(c1,c2)
+(PARTITION p0 VALUES LESS THAN ('2000-01-01 01:01:01','2000-01-01 01:01:01'),
+  PARTITION p1 VALUES LESS THAN ('2022-01-01 01:01:01','2022-01-01 01:01:01'),
+  PARTITION p2 VALUES LESS THAN ('2038-01-19 03:14:07','2038-01-19 03:14:07'),
+  PARTITION p3 VALUES LESS THAN (MAXVALUE,MAXVALUE));
+
+--echo ### to_seconds
+explain select c1,c2 from t_range_columns where to_seconds(c1) = to_seconds('2000-06-01');
+--echo ### to_days
+explain select c1,c2 from t_range_columns where to_days(c1) < '2038-01-19 03:14:07';
+
+--DISABLE_WARNINGS
+DROP TABLE IF EXISTS T_PART_SUB;
+--ENABLE_WARNINGS
+
+CREATE TABLE T_PART_SUB (C1 DATE, C2 TIMESTAMP, C3 YEAR, C4 DATETIME, C5 TIMESTAMP)
+PARTITION BY RANGE COLUMNS (C2)
+SUBPARTITION BY HASH( TO_DAYS(C1))(
+   PARTITION P0 VALUES LESS THAN ('2000-01-01 01:01:01')(
+     SUBPARTITION SUB0, 
+	 SUBPARTITION SUB1),
+   PARTITION P1 VALUES LESS THAN ('2022-01-01 01:01:01')(
+     SUBPARTITION SUB2, 
+	 SUBPARTITION SUB3),
+   PARTITION P2 VALUES LESS THAN MAXVALUE(
+     SUBPARTITION SUB4, 
+     SUBPARTITION SUB5));
+
+--echo ### 子分区名称问题，by design。     
+EXPLAIN SELECT C1,C2 FROM T_PART_SUB WHERE C1 = '2022-01-13' GROUP BY C1;   
+
+--DISABLE_WARNINGS
+DROP TABLE IF EXISTS t_range_partition_1_sub_1;
+--ENABLE_WARNINGS
+CREATE TABLE t_range_partition_1_sub_1 (
+    c1 DOUBLE,
+    c2 FLOAT,
+    c3 DECIMAL(10, 2),
+    c4 TIMESTAMP
+)
+PARTITION BY RANGE COLUMNS(c1) 
+SUBPARTITION BY RANGE COLUMNS (c2)(
+    PARTITION p0 VALUES LESS THAN (1000) (
+        SUBPARTITION sp0001 VALUES LESS THAN (0),
+        SUBPARTITION sp0002 VALUES LESS THAN (1000)
+    ),
+    PARTITION p1 VALUES LESS THAN (5000) (
+        SUBPARTITION sp1111 VALUES LESS THAN (2000),
+        SUBPARTITION sp1112 VALUES LESS THAN (5000)
+    )
+);
+--echo ### 超出分区范围的值，OB默认选用第一个分区
+EXPLAIN SELECT C1,C2 FROM t_range_partition_1_sub_1 WHERE C1 = '5500' GROUP BY C1;   
+
+--echo ### join分区裁剪
+--DISABLE_WARNINGS
+DROP TABLE IF EXISTS t_left;
+--ENABLE_WARNINGS
+
+create table t_left (n1 int, c1 timestamp, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range columns(c1)
+(partition p0 values less than ('2000-01-13'),
+ partition p1 values less than ('2022-01-13'),
+ partition p2 values less than maxvalue);
+
+--DISABLE_WARNINGS
+DROP TABLE IF EXISTS t_right;
+--ENABLE_WARNINGS
+
+create table t_right (n1 int, c1 timestamp, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range columns(c1)
+(partition p0 values less than ('2000-01-13'),
+ partition p1 values less than ('2022-01-13'),
+ partition p2 values less than maxvalue);
+
+explain select t_left.n1, t_left.c1 from t_left left outer join t_right on t_left.n1 = t_right.n1 where t_left.c1 = '2022-01-13 01:01:01' and t_right.c1 = '2022-01-13 01:01:01';
+explain select t_left.n1, t_left.c1 from t_left  left outer join t_right on t_left.n1 = t_right.n1 where t_right.c1 = '2022-01-13 01:01:01';
+
+
+--DISABLE_WARNINGS
+DROP TABLE IF EXISTS t_left;
+--ENABLE_WARNINGS
+
+create table t_left (n1 double, c1 timestamp, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range columns(n1)
+(partition p0 values less than (2000.21),
+ partition p1 values less than (2022.22),
+ partition p2 values less than maxvalue);
+
+--DISABLE_WARNINGS
+DROP TABLE IF EXISTS t_right;
+--ENABLE_WARNINGS
+
+create table t_right (n1 double, c1 timestamp, c2 time, c3 year, c4 datetime, c5 timestamp) partition by range columns(n1)
+(partition p0 values less than (2000.21),
+ partition p1 values less than (2022.22),
+ partition p2 values less than maxvalue);
+
+explain select t_left.n1, t_left.c1 from t_left left outer join t_right on t_left.n1 = t_right.n1 where t_left.n1 = 2022.22 and t_right.n1 = 2022.22;
+explain select t_left.n1, t_left.c1 from t_left  left outer join t_right on t_left.n1 = t_right.n1 where t_right.n1 = 2022.22;
+
+--echo ### 等值传递 double 处理int传递
+--DISABLE_WARNINGS
+DROP TABLE IF EXISTS t_part_range;
+--ENABLE_WARNINGS
+create table t_part_range (n0 double, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range columns(n0)
+(partition p0 values less than (10),
+ partition p1 values less than (20),
+ partition p2 values less than maxvalue);
+explain select n0,n1,n2 from t_part_range where n3 = 5 and n0 = n3;
+explain select n0,n1,n2 from t_part_range where n3 = 5 and n0 = n3 + 10;
+
+--echo ### 等值传递  double 处理 .0的小数传递，没有分区裁剪;
+
+--DISABLE_WARNINGS
+DROP TABLE IF EXISTS t_part_range;
+--ENABLE_WARNINGS
+create table t_part_range (n0 double, n1 bool, n2 boolean, n3 smallint,n4 mediumint, n5 int, n6 integer,n7 bigint,n8 decimal, n9 dec, n10 float, n11 numeric,n12 double, n13 double precision, n14 real)
+partition by range columns(n0)
+(partition p0 values less than (10.0),
+ partition p1 values less than (20.0),
+ partition p2 values less than maxvalue);
+explain select n0,n1,n2 from t_part_range where n3 = 5.0 and n0 = n3;
+explain select n0,n1,n2 from t_part_range where n3 = 5.0 and n0 = n3 + 10.0;
+
+--echo ### 查询条件是NOT IN 或 !=,  目前OB不会做分区裁剪，by design
+--DISABLE_WARNINGS
+DROP TABLE IF EXISTS t_part_range;
+--ENABLE_WARNINGS
+
+CREATE TABLE t_part_range (a double, b varchar(255))
+PARTITION BY RANGE COLUMNS(a)
+(PARTITION p0 VALUES LESS THAN (1),
+ PARTITION p1 VALUES LESS THAN (2),
+ partition p2 values less than maxvalue);
+### INSERT INTO t_part_range VALUES (0, "0"), (1,"1");
+
+EXPLAIN SELECT * FROM t_part_range WHERE a != 1;
+EXPLAIN SELECT * FROM t_part_range WHERE a NOT IN (-1,1);
+
+--echo ### text/enum/set数据类型
+--DISABLE_WARNINGS
+DROP TABLE IF EXISTS t_part_range;
+--ENABLE_WARNINGS
+--error 1659
+CREATE TABLE t_part_range (a double,s2 tinytext,s3 text, s4 mediumtext, s5 longtext, s6 enum('1','2','3','4'), s7 set('1','2','3','4'))
+PARTITION BY RANGE COLUMNS(a,s2)
+(PARTITION p0 VALUES LESS THAN (1,'1'),
+ PARTITION p1 VALUES LESS THAN (2,'2'),
+ partition p2 values less than maxvalue);
+--error 1659
+CREATE TABLE t_part_range (a double,s2 tinytext,s3 text, s4 mediumtext, s5 longtext, s6 enum('1','2','3','4'), s7 set('1','2','3','4'))
+PARTITION BY RANGE COLUMNS(a,s6)
+(PARTITION p0 VALUES LESS THAN (1,'1'),
+ PARTITION p1 VALUES LESS THAN (2,'2'),
+ partition p2 values less than maxvalue);
+--error 1659
+CREATE TABLE t_part_range (a double,s2 tinytext,s3 text, s4 mediumtext, s5 longtext, s6 enum('1','2','3','4'), s7 set('1','2','3','4'))
+PARTITION BY RANGE COLUMNS(a,s7)
+(PARTITION p0 VALUES LESS THAN (1,'1'),
+ PARTITION p1 VALUES LESS THAN (2,'2'),
+ partition p2 values less than maxvalue);
+
+--echo ######## 清空回收站，删除测试数据库 ########
+--disable_warnings
+drop database if exists sltest;
+--enable_warnings
+purge recyclebin;
+
+use test;
+
+--result_format 4
+--echo # Guarded predicates with nonempty boundary data.
+create table guarded_double(n0 double,n1 bool,n2 boolean) partition by range columns(n0) (partition p0 values less than (0),partition p1 values less than (maxvalue));
+insert into guarded_double values (-10,1,1),(-10.333,1,1),(-10.333,1,1),(NULL,1,1);
+select count(*) as guarded_rows from (select n0,n1,n2 from guarded_double where n0=-10 group by n0 having n0<10) guarded_result;
+select count(*) as guarded_rows from (select /*+ NO_REWRITE */ n0,n1,n2 from guarded_double where n0=-10 group by n0 having n0<10) guarded_result;
+select count(*) as guarded_rows from (select n0,n1,n2 from guarded_double where n0=-10.333 group by n0 having n0<10.333) guarded_result;
+select count(*) as guarded_rows from (select /*+ NO_REWRITE */ n0,n1,n2 from guarded_double where n0=-10.333 group by n0 having n0<10.333) guarded_result;
+select count(*) as guarded_rows from (select n0,n1,n2 from guarded_double where n0=-10.333 group by n0 having n0<-10.333) guarded_result;
+drop table guarded_double;
+
+--result_format 4
+--echo # Guarded predicates with nonempty boundary data.
+create table guarded_double_date(c1 date,c2 time,c4 timestamp) partition by range columns(c1,c4) (partition p0 values less than ('2010-01-01','2010-01-01 12:00:00'),partition p1 values less than (maxvalue,maxvalue));
+insert into guarded_double_date values ('2021-02-12','10:00:00','2020-01-01 10:00:00'),('2021-02-12','10:00:00','2020-01-01 10:00:00');
+select count(*) as guarded_rows from (select c1,c2 from guarded_double_date where c1='2021-02-12' and c4='2020-01-01 10:00:00' group by c1 having c1<'2021-12-31') guarded_result;
+select count(*) as guarded_rows from (select /*+ NO_REWRITE */ c1,c2 from guarded_double_date where c1='2021-02-12' and c4='2020-01-01 10:00:00' group by c1 having c1<'2021-12-31') guarded_result;
+drop table guarded_double_date;
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+--enable_query_log
+
+--delimiter ;
+--disable_query_log
+connection default;
+eval set session sql_mode='$ci_restore_sql_mode';
+eval set session ob_query_timeout=$ci_restore_ob_query_timeout;
+eval set session ob_trx_timeout=$ci_restore_ob_trx_timeout;
+if ($ci_restore_explicit_defaults_for_timestamp)
+{
+  set session explicit_defaults_for_timestamp=ON;
+}
+if (!$ci_restore_explicit_defaults_for_timestamp)
+{
+  set session explicit_defaults_for_timestamp=OFF;
+}
+--enable_query_log

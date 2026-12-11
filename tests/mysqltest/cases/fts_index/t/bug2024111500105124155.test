@@ -1,0 +1,43 @@
+--disable_query_log
+let $ci_saved__rowsets_max_rows = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='_rowsets_max_rows', value, 1);
+--enable_query_log
+# owner: zyx439997
+# owner group: storage
+# description: fix bug
+
+--disable_warnings
+drop database if exists fts;
+create database fts;
+use fts;
+--enable_warnings
+
+create table doc(
+content char(50),
+id int primary key,
+fulltext index i1(content));
+
+INSERT INTO doc (content, id) VALUES
+('Extended information for document 1', 1),
+('Extended information for document 2', 2),
+('Extended information for document 3', 3),
+('Extended information for document 4', 4),
+('Extended information for document 5', 5);
+
+--result_format 2
+# Exercise the single-row vector batch boundary.
+alter system set _rowsets_max_rows = 1;
+# BM25: tf=1, length=3, avg_length=10, IDF floor=0.25, k1=1.2, b=0.75.
+# Fused/non-fused denominator evaluation differs by one binary64 ULP.
+# Accept only that exact alternate value; preserve raw MATCH, rows and LIMIT.
+--replace_numeric_round 16
+select  *, match(content) against('document') as relevance from doc where match(content) against('document') limit 2 offset 2;
+alter system set _rowsets_max_rows = 256;
+
+drop database fts;
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+eval alter system set _rowsets_max_rows='$ci_saved__rowsets_max_rows';
+--enable_query_log

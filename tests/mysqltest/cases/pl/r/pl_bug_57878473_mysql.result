@@ -1,0 +1,16 @@
+result_format: 4
+drop procedure if exists p1;
+
+CREATE PROCEDURE p1()
+BEGIN
+ declare code varchar(10);
+ declare msg varchar(100);
+  reSIGNAL SQLSTATE  '99999' SET MESSAGE_TEXT = 'aaa', MYSQL_ERRNO=null;
+END;
+/
+
+call p1();
+ERROR 0K000: RESIGNAL when handler not active
+
+drop procedure p1;
+

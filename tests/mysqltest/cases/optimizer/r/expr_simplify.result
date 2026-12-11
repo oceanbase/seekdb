@@ -1,0 +1,258 @@
+drop table if exists t0, t1;
+CREATE TABLE t0(c0 INT);
+INSERT INTO t0(c0) VALUES (2);
+CREATE TABLE t1(c0 TINYTEXT , c1 BIGINT(179) ZEROFILL);
+INSERT INTO t1(c1, c0) VALUES(959964316, '1891756983'), (631179289, 'jX\\<RU''kIblgaOcH');
+INSERT IGNORE INTO t1(c0, c1) VALUES("eYN!9?U!LWAo <", -651747780), ('3*t_sNlGa c', FALSE);
+Warnings:
+Warning	1264	Out of range value for column 'c1' at row 1
+explain_protocol: 2
+result_format: 4
+##  expected: {}, actual: {2}
+EXPLAIN SELECT t0.c0 FROM t0 WHERE (NOT NOT t0.c0) = t0.c0;
+Query Plan
+===============================================
+|ID|OPERATOR       |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------------
+|0 |TABLE FULL SCAN|t0  |EST_ROWS|EST_TIME|
+===============================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t0.c0]), filter([cast(t0.c0, INT(1, 0)) = t0.c0]), rowset=16
+      access([t0.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t0.__pk_increment]), range(MIN ; MAX)always true
+SELECT t0.c0 FROM t0 WHERE (NOT NOT t0.c0) = t0.c0;
++------+
+| c0   |
++------+
++------+
+
+EXPLAIN SELECT t1.c0 AS ref0 FROM t1 WHERE ((! (! t1.c0)) IN ('?zoXw?LMtB6'));
+Query Plan
+===============================================
+|ID|OPERATOR       |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------------
+|0 |TABLE FULL SCAN|t1  |EST_ROWS|EST_TIME|
+===============================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t1.c0]), filter([cast(cast(cast(t1.c0, DOUBLE(-1, -1)), INT(1, 0)), DECIMAL(1, 0)) = cast('?zoXw?LMtB6', DECIMAL(1, -1))]), rowset=16
+      access([t1.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t1.__pk_increment]), range(MIN ; MAX)always true
+SELECT t1.c0 AS ref0 FROM t1 WHERE ((! (! t1.c0)) IN ('?zoXw?LMtB6'));
++------------------+
+| ref0             |
++------------------+
+| jX\<RU'kIblgaOcH |
+| eYN!9?U!LWAo <   |
++------------------+
+Warnings:
+Warning	1292	Truncated incorrect DECIMAL value: '?zoXw?LMtB6'
+Warning	1292	Truncated incorrect DOUBLE value: 'jX\<RU'kIblgaOcH'
+Warning	1292	Truncated incorrect DOUBLE value: 'eYN!9?U!LWAo <'
+Warning	1292	Truncated incorrect DOUBLE value: '3*t_sNlGa c'
+
+EXPLAIN SELECT t1.c0 AS ref0 FROM t1 WHERE NOT ((! (! t1.c0)) IN ('?zoXw?LMtB6'));
+Query Plan
+===============================================
+|ID|OPERATOR       |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------------
+|0 |TABLE FULL SCAN|t1  |EST_ROWS|EST_TIME|
+===============================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t1.c0]), filter([cast(cast(cast(t1.c0, DOUBLE(-1, -1)), INT(1, 0)), DECIMAL(1, 0)) != cast('?zoXw?LMtB6', DECIMAL(1, -1))]), rowset=16
+      access([t1.c0]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t1.__pk_increment]), range(MIN ; MAX)always true
+SELECT t1.c0 AS ref0 FROM t1 WHERE NOT ((! (! t1.c0)) IN ('?zoXw?LMtB6'));
++-------------+
+| ref0        |
++-------------+
+| 1891756983  |
+| 3*t_sNlGa c |
++-------------+
+Warnings:
+Warning	1292	Truncated incorrect DECIMAL value: '?zoXw?LMtB6'
+Warning	1292	Truncated incorrect DOUBLE value: 'jX\<RU'kIblgaOcH'
+Warning	1292	Truncated incorrect DOUBLE value: 'eYN!9?U!LWAo <'
+Warning	1292	Truncated incorrect DOUBLE value: '3*t_sNlGa c'
+
+drop table t1, t0;
+
+drop table if exists t1;
+explain_protocol: 0
+create table t1(c1 int, c2 varchar(20));
+insert into t1 values(1, 'Abc');
+insert into t1 values(-1, 'Abd');
+explain_protocol: 2
+EXPLAIN select c1 from t1 where c1 = ( cast(c1 as signed) or cast(c1 as signed) );
+Query Plan
+===============================================
+|ID|OPERATOR       |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------------
+|0 |TABLE FULL SCAN|t1  |EST_ROWS|EST_TIME|
+===============================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t1.c1]), filter([t1.c1 = cast(t1.c1, BIGINT(0, 0))]), rowset=16
+      access([t1.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([t1.__pk_increment]), range(MIN ; MAX)always true
+select c1 from t1 where c1 = ( cast(c1 as signed) or cast(c1 as signed) );
++------+
+| c1   |
++------+
+|    1 |
++------+
+
+EXPLAIN select * from t1 where case when not( 1=null or c1=1) then 1 else 0 end =1;
+Query Plan
+===============================================
+|ID|OPERATOR       |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------------
+|0 |TABLE FULL SCAN|t1  |EST_ROWS|EST_TIME|
+===============================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t1.c1], [t1.c2]), filter(nil), startup_filter([0]), rowset=16
+      access([t1.c1], [t1.c2]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t1.__pk_increment]), range(MIN ; MAX)always true
+select * from t1 where case when not( 1=null or c1=1) then 1 else 0 end =1;
++------+------+
+| c1   | c2   |
++------+------+
++------+------+
+
+create or replace view v1 as select * from T1 T1_29 where concat(T1_29.C2, T1_29.C2) like '%Ab%' OR concat(T1_29.C2, T1_29.C2) like '%Ab%';
+
+show create view v1;
+View	Create View	character_set_client	collation_connection
+v1	CREATE VIEW `v1` AS select `T1_29`.`c1` AS `c1`,`T1_29`.`c2` AS `c2` from `test`.`t1` `T1_29` where ((concat(`T1_29`.`c2`,`T1_29`.`c2`) like '%Ab%' escape '\\') or (concat(`T1_29`.`c2`,`T1_29`.`c2`) like '%Ab%' escape '\\'))	utf8mb4	utf8mb4_general_ci
+
+EXPLAIN select * from v1;
+Query Plan
+================================================
+|ID|OPERATOR       |NAME |EST.ROWS|EST.TIME(us)|
+------------------------------------------------
+|0 |TABLE FULL SCAN|T1_29|EST_ROWS|EST_TIME|
+================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([T1_29.c1], [T1_29.c2]), filter([(T_OP_LIKE, concat(T1_29.c2, T1_29.c2), '%Ab%', '\\')]), rowset=16
+      access([T1_29.c2], [T1_29.c1]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false],
+      range_key([T1_29.__pk_increment]), range(MIN ; MAX)always true
+select * from v1;
++------+------+
+| c1   | c2   |
++------+------+
+|    1 | Abc  |
+|   -1 | Abd  |
++------+------+
+
+drop view if exists v1;
+drop table t1;
+
+drop table if exists t1;
+drop table if exists t2;
+explain_protocol: 0
+create table t1 (pk int primary key, c1 int, c2 date not null, c3 date, c4 datetime not null, c5 datetime);
+create table t2 (pk int primary key);
+insert into t1 values (0, NULL,'0000-00-00','0000-00-00','0000-00-00','0000-00-00'),(1, 1,'1970-01-01','1970-01-01','1970-01-01','1970-01-01');
+insert into t2 values (0),(1),(2);
+explain_protocol: 2
+EXPLAIN select * from t1 where c1 is null and c2 is null and c4 is null;
+Query Plan
+===============================================
+|ID|OPERATOR       |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------------
+|0 |TABLE FULL SCAN|t1  |EST_ROWS|EST_TIME|
+===============================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t1.pk], [t1.c1], [t1.c2], [t1.c3], [t1.c4], [t1.c5]), filter([t1.c1 IS NULL], [t1.c2 = '0000-00-00'], [t1.c4 = '0000-00-00 00:00:00']), rowset=16
+      access([t1.pk], [t1.c1], [t1.c2], [t1.c4], [t1.c3], [t1.c5]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false,false,false],
+      range_key([t1.pk]), range(MIN ; MAX)always true
+select * from t1 where c1 is null and c2 is null and c4 is null;
++----+------+------------+------------+---------------------+---------------------+
+| pk | c1   | c2         | c3         | c4                  | c5                  |
++----+------+------------+------------+---------------------+---------------------+
+|  0 | NULL | 0000-00-00 | 0000-00-00 | 0000-00-00 00:00:00 | 0000-00-00 00:00:00 |
++----+------+------------+------------+---------------------+---------------------+
+EXPLAIN select * from t1 where c3 is null and c5 is null;
+Query Plan
+===============================================
+|ID|OPERATOR       |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------------
+|0 |TABLE FULL SCAN|t1  |EST_ROWS|EST_TIME|
+===============================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t1.pk], [t1.c1], [t1.c2], [t1.c3], [t1.c4], [t1.c5]), filter([t1.c3 IS NULL], [t1.c5 IS NULL]), rowset=16
+      access([t1.pk], [t1.c3], [t1.c5], [t1.c1], [t1.c2], [t1.c4]), partitions(p0)
+      is_index_back=false, is_global_index=false, filter_before_indexback[false,false],
+      range_key([t1.pk]), range(MIN ; MAX)always true
+select * from t1 where c3 is null and c5 is null;
++----+------+----+------+----+------+
+| pk | c1   | c2 | c3   | c4 | c5   |
++----+------+----+------+----+------+
++----+------+----+------+----+------+
+EXPLAIN select * from t1 right join t2 on t1.pk=t2.pk where c2 is null and c4 is null;
+Query Plan
+=================================================
+|ID|OPERATOR         |NAME|EST.ROWS|EST.TIME(us)|
+-------------------------------------------------
+|0 |MERGE OUTER JOIN |    |EST_ROWS|EST_TIME|
+|1 |├─TABLE FULL SCAN|t2  |3       |3           |
+|2 |└─TABLE FULL SCAN|t1  |2       |3           |
+=================================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t1.pk], [t1.c1], [t1.c2], [t1.c3], [t1.c4], [t1.c5], [t2.pk]), filter([t1.c2 IS NULL OR t1.c2 = '0000-00-00'], [t1.c4 IS NULL OR t1.c4 = '0000-00-00
+      00:00:00']), rowset=16
+      equal_conds([t1.pk = t2.pk]), other_conds(nil)
+      merge_directions([ASC])
+  1 - output([t2.pk]), filter(nil), rowset=16
+      access([t2.pk]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t2.pk]), range(MIN ; MAX)always true
+  2 - output([t1.pk], [t1.c2], [t1.c4], [t1.c1], [t1.c3], [t1.c5]), filter(nil), rowset=16
+      access([t1.pk], [t1.c2], [t1.c4], [t1.c1], [t1.c3], [t1.c5]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t1.pk]), range(MIN ; MAX)always true
+select * from t1 right join t2 on t1.pk=t2.pk where c2 is null and c4 is null;
++----+------+------------+------------+---------------------+---------------------+----+
+| pk | c1   | c2         | c3         | c4                  | c5                  | pk |
++----+------+------------+------------+---------------------+---------------------+----+
+|  0 | NULL | 0000-00-00 | 0000-00-00 | 0000-00-00 00:00:00 | 0000-00-00 00:00:00 |  0 |
+| NULL | NULL | NULL       | NULL       | NULL                | NULL                |  2 |
++----+------+------------+------------+---------------------+---------------------+----+
+EXPLAIN select * from (select c2 from t1) v where c2 is null;
+Query Plan
+===============================================
+|ID|OPERATOR       |NAME|EST.ROWS|EST.TIME(us)|
+-----------------------------------------------
+|0 |TABLE FULL SCAN|t1  |EST_ROWS|EST_TIME|
+===============================================
+Outputs & filters:
+-------------------------------------
+  0 - output([t1.c2]), filter(nil), startup_filter([0]), rowset=16
+      access([t1.c2]), partitions(p0)
+      is_index_back=false, is_global_index=false,
+      range_key([t1.pk]), range(MIN ; MAX)always true
+select * from (select c2 from t1) v where c2 is null;
++----+
+| c2 |
++----+
++----+
+
+drop view if exists v1;
+Warnings:
+Note	1051	Unknown table 'test.v1'
+drop table t1;
+drop table t2;

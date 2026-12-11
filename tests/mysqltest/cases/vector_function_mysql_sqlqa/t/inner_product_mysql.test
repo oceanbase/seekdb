@@ -1,0 +1,1471 @@
+--disable_query_log
+let $ci_restore_ob_query_timeout = query_get_value(select @@session.ob_query_timeout as value, value, 1);
+let $ci_restore_ob_trx_timeout = query_get_value(select @@session.ob_trx_timeout as value, value, 1);
+--enable_query_log
+--disable_query_log
+let $ci_saved_vector_memory_limit = query_get_value(select value from oceanbase.__all_virtual_sys_parameter_stat where name='vector_memory_limit', value, 1);
+--enable_query_log
+#owner: gehao.wh
+#owner group: 多模
+#description: vector_dml
+#tags:vector_dml
+#author: wb-ljh01399065
+purge recyclebin;
+--disable_warnings
+drop database IF EXISTS obljh;
+--enable_warnings
+create database obljh ;
+use obljh;
+set timestamp = 1600000000;
+set ob_trx_timeout = 10000000000;
+set ob_query_timeout = 10000000000;
+set ob_default_lob_inrow_threshold = 0;
+
+alter system set vector_memory_limit =0;
+--echo ##where子句
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int AUTO_INCREMENT primary key , c2 vector(3),c3 vector(3) ,c4 BLOB,
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+select * from t1 where inner_product(null,null);
+##只使用where，无条件时会导致core
+select * from t1 where inner_product([1,1],[1,1]);
+select * from t1 where inner_product(null,[1]);
+
+--echo ##=,<,<=,>=,<>
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 VARCHAR(30),c3 vector(3) ,c4 vector(2),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3]');
+insert into t1 values(2,'[1,2,3]','[1,2,3]','[2,3]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-2,-2]',null,'[2,3]');
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c3) =0  order by c1;
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3]) =0  order by c1;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c2) > 1  order by c1;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3]) > 1  order by c1;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c2) < 1  order by c1;
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3]) < 1  order by c1;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c2) <= 0  order by c1;
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3]) <= 0  order by c1;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c2) >=1  order by c1;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3]) >=1  order by c1;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c2) <>1  order by c1;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3])<>1  order by c1;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c2) <>false  order by c1;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3])<>false  order by c1;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c2) <>true  order by c1;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3]) <>true  order by c1;
+
+
+
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c3) =0  order by inner_product(c3, [1,2,3]) approximate limit 10;
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3]) =0  order by inner_product(c3, [1,2,3]) approximate limit 10;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c2) > 1  order by inner_product(c3, [1,2,3]) approximate limit 10;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3]) > 1  order by inner_product(c3, [1,2,3]) approximate limit 10;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c2) < 1  order by inner_product(c3, [1,2,3]) approximate limit 10;
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3]) < 1  order by inner_product(c3, [1,2,3]) approximate limit 10;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c2) <= 0  order by inner_product(c3, [1,2,3]) approximate limit 10;
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3]) <= 0  order by inner_product(c3, [1,2,3]) approximate limit 10;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c2) >=1  order by inner_product(c3, [1,2,3]) approximate limit 10;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3]) >=1  order by inner_product(c3, [1,2,3]) approximate limit 10;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c2) <>1  order by inner_product(c3, [1,2,3]) approximate limit 10;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3])<>1  order by inner_product(c3, [1,2,3]) approximate limit 10;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c2) <>false  order by inner_product(c3, [1,2,3]) approximate limit 10;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3])<>false  order by inner_product(c3, [1,2,3]) approximate limit 10;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,c2) <>true  order by inner_product(c3, [1,2,3]) approximate limit 10;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3]') ld_c4 from t1 where inner_product(c3,[1,2,3]) <>true  order by inner_product(c3, [1,2,3]) approximate limit 10;
+
+
+--echo ##and/or
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 VARCHAR(30),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,-1.5,3]');
+insert into t1 values(2,'[1,2,3]','[1,2,3]','[2,1.5,3]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,-1,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-2,-2]',null,'[2,-2,3]');
+
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3,-1]') ld_c4 from t1 where inner_product(c3,c3) =0 and inner_product(c3,c4) is null order by c1;
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3,1]') ld_c4 from t1 where inner_product(c3,c3) <=2 and inner_product(c3,c2) >1 ;
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3,-1]') ld_c4 from t1 where inner_product(c3,c3) =0 and inner_product(c3,c2) >0  and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 
+and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and 
+inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and 
+inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and 
+inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and 
+inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and inner_product(c3,c2) >0 and 
+inner_product(c3,c2) >0 and inner_product(c3,c2) >0 order by c1;
+
+
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3,1]') ld_c4 from t1 where inner_product(c3,'[1,2,3]') > 0 or inner_product(c3,c3) is null order by c1;
+
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3,1]') ld_c4 from t1 where inner_product(c3,'[1,2,3]') > 0 or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) 
+is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or 
+inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) 
+is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or 
+inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3) is null or inner_product(c3,c3)
+ is null order by c1;
+--replace_numeric_round 5
+select inner_product(c3,'[1,2.2,3]') ld_c3,inner_product(c4,'[1,1.3,-1]') ld_c4 from t1 where inner_product(c3,'[1,2,3]') > 0 or inner_product(c3,c3) is null  and c1 >3 order by c1;
+
+
+
+--echo ##between and
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 VARCHAR(30),c3 vector(3) ,c4 vector(2),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3]');
+insert into t1 values(2,'[1,2,3]','[1,2,3]','[2,3]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-2,-2]',null,'[2,3]');
+
+select  * from t1 where 1 BETWEEN inner_product(c3,c3)  and inner_product(c3,'[1,2,3]') order by inner_product(c3, [1,2,3])  limit 10;
+select  * from t1 where 1 BETWEEN inner_product(c3,c3)  and inner_product(c3,'[1,2,3]') order by inner_product(c3, [1,2,3]) approximate limit 10;
+select  inner_product(c3,'[1,2.2,3]') BETWEEN inner_product(c3,c3)  and inner_product(c3,'[1,2,3]') from t1 order by inner_product(c3, [1,2,3])  limit 10;
+select  inner_product(c3,'[1,2.2,3]') BETWEEN inner_product(c3,c3)  and inner_product(c3,'[1,2,3]') from t1 order by inner_product(c3, [1,2,3]) approximate limit 10;
+select  inner_product(c3,'[1,2.2,3]') BETWEEN inner_product(c3,c3)  and inner_product(c3,'[1,2,3]') from t1 where inner_product(c3,'[1,2.2,3]') BETWEEN inner_product(c3,c3)  and inner_product(c3,'[1,2,3]') >1;
+
+
+
+--echo ##like/not like
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 VARCHAR(30),c3 vector(3) ,c4 vector(2),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3]');
+
+select  * from t1 where inner_product(c3,c3) like '%0%' order by inner_product(c3, [1,2,3])  limit 10;
+select  * from t1 where inner_product(c3,c3) like inner_product(c3,c2) order by inner_product(c3, [1,2,3]) approximate limit 10;
+
+select  * from t1 where inner_product(c3,c3) not like '%1%' order by c1;
+select  * from t1 where inner_product(c3,c3) not like inner_product(c3,c2) order by c1;
+
+
+--echo ##exists,any,all,in(无关键字)
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 VARCHAR(30),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+SELECT inner_product(c3,c4) from t1 where  EXISTS (SELECT inner_product(c3,[1,null,1]) FROM t1) order by c1;
+SELECT c3 from t1 where  EXISTS (SELECT c3 FROM t1) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) = any (SELECT inner_product(c3,[1,-1,1]) FROM t1) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) >= any (SELECT inner_product(c3,[1,-1,1]) FROM t1) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) <= any (SELECT inner_product(c3,[1,-1,1]) FROM t1) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) <> any (SELECT inner_product(c3,[1,-1,1]) FROM t1) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) != any (SELECT inner_product(c3,[1,-1,1]) FROM t1) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) > any (SELECT inner_product(c3,[1,-1,1]) FROM t1) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) < any (SELECT inner_product(c3,[1,-1,1]) FROM t1) order by c1;
+
+
+SELECT inner_product(c3,c4) from t1 where  EXISTS (SELECT inner_product(c3,c3) FROM t1) order by c1;
+SELECT c3 from t1 where  EXISTS (SELECT c3 FROM t1) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) = any (SELECT inner_product(c3,c4) FROM t1) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) >= any (SELECT inner_product(c3,c4) FROM t1) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) <= any (SELECT inner_product(c3,c4) FROM t1) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) <> any (SELECT inner_product(c3,c4) FROM t1) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) != any (SELECT inner_product(c3,c4) FROM t1) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) > any (SELECT inner_product(c3,c4) FROM t1) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) < any (SELECT inner_product(c3,c4) FROM t1) order by c1;
+
+
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) in (inner_product(c3,c3),inner_product(c3,c4)) order by c1;
+SELECT inner_product(c3,'[1,2,3]') from t1 where inner_product(c3,c3) not in (inner_product(c3,'[1,2,3]'),inner_product(c4,'[1,2,3]')) order by c1;
+SELECT inner_product(c3,'[1,2,3]') from t1 where inner_product(c3,c3) not in (SELECT inner_product(c3,'[1,2,3]')FROM t1) order by c1;
+
+--echo ##exists,any,all,in(存在关键字APPROXIMATE|APPROX)
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 VARCHAR(30),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+SELECT inner_product(c3,c4) from t1 where  EXISTS (SELECT inner_product(c3,[1,1,1]) FROM t1 order by inner_product(c3, [1,2,3])  limit 10 ) order by c1;
+SELECT inner_product(c3,c4) from t1 where  EXISTS (SELECT inner_product(c3,[1,1,1]) FROM t1 order by inner_product(c3, [1,2,3]) approximate limit 10 ) order by c1;
+##explain SELECT inner_product(c3,c4) from t1 where  EXISTS (SELECT inner_product(c3,[1,1,1]) FROM t1 order by inner_product(c3, [1,2,3]) approximate limit 10 ) order by c1;
+SELECT c3 from t1 where  EXISTS (SELECT c3 FROM t1 order by inner_product(c3, [1,2,3]) approximate limit 10 ) order by c1;
+
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) = any (SELECT inner_product(c3,[1,-1,1]) FROM t1 order by inner_product(c3, [1,2,3]) approximate limit 10) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) >= any (SELECT inner_product(c3,[1,-1,1]) FROM t1 order by inner_product(c3, [1,2,3]) approximate limit 10 ) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) <= any (SELECT inner_product(c3,[1,-1,1]) FROM t1 order by inner_product(c3, [1,2,3]) approximate limit 10 ) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) <> any (SELECT inner_product(c3,[1,-1,1]) FROM t1 order by inner_product(c3, [1,2,3]) approximate limit 10 ) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) != any (SELECT inner_product(c3,[1,-1,1]) FROM t1 order by inner_product(c3, [1,2,3]) approximate limit 10 ) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) > any (SELECT inner_product(c3,[1,-1,1]) FROM t1 order by inner_product(c3, [1,2,3]) approximate limit 10 ) order by c1;
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) < any (SELECT inner_product(c3,[1,-1,1]) FROM t1 order by inner_product(c3, [1,2,3]) approximate limit 10 ) order by c1;
+
+
+SELECT inner_product(c3,c4) from t1 where inner_product(c3,c3) in (inner_product(c3,c3),inner_product(c3,c4)) order by inner_product(c3, [1,2,3]) approximate limit 10;
+SELECT inner_product(c3,'[1,2,3]') from t1 where inner_product(c3,c3) not in (inner_product(c3,'[1,2,3]'),inner_product(c4,'[1,2,3]')) order by inner_product(c3, [1,2,3]) approximate limit 10;
+SELECT inner_product(c3,'[1,2,3]') from t1 where inner_product(c3,c3) not in (SELECT inner_product(c3,'[1,2,3]')FROM t1 order by inner_product(c3, [1,2,3]) approximate limit 10 ) order by c1;
+
+SELECT inner_product(c3,'[1,2,3]') from t1 where inner_product(c3,c3) not in (inner_product(c3,'[1,2,3]'),inner_product(c4,'[1,2,3]')) order by inner_product(c3, [1,2,3])  limit 10;
+SELECT inner_product(c3,'[1,2,3]') from t1 where inner_product(c3,c3) not in (SELECT inner_product(c3,'[1,2,3]')FROM t1 where c3 is not null order by inner_product(c3, [1,2,3])  limit 10 ) order by c1;
+SELECT inner_product(c3,'[1,2,3]') from t1 where inner_product(c3,c3) not in (SELECT inner_product(c3,'[1,2,3]')FROM t1 where c3 is not null order by inner_product(c3, [1,2,3]) approximate limit 10 ) order by c1;
+
+
+--echo ##多表join
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int , a2 vector(3),a3 vector(3) ,a4 vector(3));
+insert into t2 select c1,c2,c3,c4 from t1; 
+select * from t1 union  select * from t2 order by c1;
+
+##ctas join 结果不一致
+--disable_warnings
+drop table if exists t1;
+drop table if exists t2;
+drop view if exists v1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+CREATE TABLE t2 (a1 int primary key, a2 vector(3),a3 vector(3) ,a4 vector(3));
+insert into t2 select c1,c2,c3,c4 from t1;
+
+--replace_numeric_round 5
+select c3,inner_product(c4,'[1,1.456,2.1]')  from t1,t2  order by inner_product(c3, [1,1,-1]) APPROX limit 10;
+create view v1 as select c3,inner_product(c4,'[1,1.456,2.1]')  from t1,t2  order by inner_product(c3, [1,1,-1]) APPROX limit 10;
+--replace_numeric_round 5
+select * from v1;
+
+select c3,inner_product(c4,'[1,1.456,2]')  from t1,t2  order by inner_product(c3, [1,1,-1]) APPROX limit 10;
+create table tt1 as select c3,inner_product(c4,'[1,1.456,2]')  from t1,t2  order by inner_product(c3, [1,1,-1]) APPROX limit 10;
+select * from tt1;
+
+
+
+--echo ##结合聚合函数使用关键字
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+###报错4016已修复
+select c1,c2,inner_product(c3,c2),count(c2) from t1 order by inner_product(c3, [1,2,3]) APPROX limit 10;
+
+select c1,c2,inner_product(c3,c2),avg(c2) from t1 order by inner_product(c3, [1,2,3]) APPROX limit 10;
+
+select c1,c2,inner_product(c3,c2),sum(c2) from t1 order by inner_product(c3, [1,2,3]) APPROX limit 10;
+
+select  inner_product(c2, c3) from t1 order by inner_product(c3, [1,2,3]) APPROX limit 10;
+
+select c1,c2,inner_product(c3,c2) from t1 order by inner_product(c3, [1,2,3]) APPROX limit 10;
+
+
+##存在关键字APPROXIMATE|APPROX
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int , a2 vector(3),a3 vector(3) ,a4 vector(3),
+VECTOR INDEX vector_idx(a3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t2 select c1,c2,c3,c4 from t1; 
+
+select * from t1 a join t2 b on c3=a3 order by inner_product(c3, [1,2,3]) approximate limit 10;
+
+select * from t1 a join t2 b on c2=a2 order by inner_product(c3, [1,2,3]) approximate limit 10;
+
+##explain select * from t1 a join t2 b on c2=a2 order by inner_product(c3, [1,2,3]) approximate limit 10;
+select * from t1 a join t2 b on c2+a3=a2+c2 order by c1;
+
+##查询结果不一致
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+select * from t1 a  order by inner_product(a.c3, [1,2,3]) approximate limit 10;
+select * from t1 a  order by inner_product(a.c3, [1,2,3])  limit 10;
+
+select * from t1 a  order by inner_product(a.c3, [1,2,3]) approximate limit 1,1;
+select * from t1 a  order by inner_product(a.c3, [1,2,3])  limit 1,1;
+
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int , a2 vector(3),a3 vector(3) ,a4 vector(3),
+VECTOR INDEX vector_idx(a3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t2 select c1,c2,c3,c4 from t1; 
+select * from t1 a  order by inner_product(a.c3, [1,2,3]) approximate limit 10;
+select * from t1 a  order by inner_product(a.c3, [1,2,3])  limit 10;
+select * from t1 a join t2 b on c2=a2 order by inner_product(a.c3, [1,2,3]) approximate limit 10;
+select * from t1 a join t2 b on c2=a2 order by inner_product(a.c3, [1,2,3])  limit 10;
+
+
+select c1,c2,c3,c4,inner_product(a3,c2) from t1 a join t2 b on c2=a2  order by inner_product(a3,c2);
+select c1,c2,c3,c4,inner_product(a3,c2) from t1 a join t2 b on inner_product(c2,c3)=inner_product(a3,a4)  order by inner_product(a3,c2);
+select c1,c2,c3,c4,inner_product(a3,c2) from t1 a inner join t2 b on inner_product(c2,c3)=inner_product(a3,a4)  order by inner_product(a3,c2);
+select c1,c2,c3,c4,inner_product(a3,c2) from t1 a right join t2 b on inner_product(c2,c3)=inner_product(a3,a4)  order by inner_product(a3,c2);
+select c1,c2,c3,c4,inner_product(a3,c2) from t1 a left join t2 b on inner_product(c2,c3)=inner_product(a3,a4)  order by inner_product(a3,c2);
+select c1,c2,c3,c4,inner_product(a3,c2) from t1 a cross  join t2 b on inner_product(c2,c3)=inner_product(a3,a4)  order by inner_product(a3,c2);
+
+select c1,c2,c3,c4,inner_product(a3,c2) from t1 a join t2 b on inner_product(a4,c3)=inner_product(a3,c2)  order by inner_product(a3,c2);
+select c1,c2,c3,c4,inner_product(a3,c2) from t1 a inner join t2 b on inner_product(a4,c3)=inner_product(a3,c2)  order by inner_product(a3,c2);
+select c1,c2,c3,c4,inner_product(a3,c2) from t1 a right join t2 b on inner_product(a4,c3)=inner_product(a3,c2)  order by inner_product(a3,c2);
+select c1,c2,c3,c4,inner_product(a3,c2) from t1 a left join t2 b on inner_product(a4,c3)=inner_product(a3,c2)  order by inner_product(a3,c2);
+select c1,c2,c3,c4,inner_product(a3,c2) from t1 a cross  join t2 b on inner_product(a4,c3)=inner_product(a3,c2)  order by inner_product(a3,c2);
+
+select inner_product(c2,c3) from t1  union all select inner_product(a2,a3) from t2 ;
+select inner_product(c2,c3) from t1  union  select inner_product(a2,a3) from t2 ;
+
+--echo ##order by (存在关键字approximate)
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+select c1,c2,inner_product(c3,c2) from t1 order by inner_product(c3, [1,2,3]) approximate limit 10;
+--error 1235
+select c1,c2,inner_product(c3,c2) from t1 order by inner_product(c3, c4) approximate limit 10;
+--error 1235
+explain select c1,c2,inner_product(c3,c2) from t1 order by inner_product(c3, c4) approximate limit 10;
+select c1,c2,inner_product(c3,c2) from t1 order by inner_product(c3, c4) ;
+select c1,c2,inner_product(c3,c2) from t1 order by inner_product(c3, [1,2,3]) APPROX limit 10;
+--error 1235
+select c1,c2,inner_product(c3,c2) from t1 order by inner_product(c3, c4) APPROX limit 10;
+select c1,c2,inner_product(c3,c2) from t1 order by inner_product(c3, c4) ;
+
+
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int , a2 vector(3),a3 vector(3) ,a4 vector(3));
+insert into t2 select c1,c2,c3,c4 from t1; 
+
+select * from t1 a join t2 b on c2+a3=a2+c2 order by c1;
+
+--echo ##order by (无关键字approximate)
+--error 5083
+select inner_product(c3,c2) from t1  order by c2 desc;
+--error 5083
+select inner_product(c3,c2) from t1  order by c2 asc;
+
+select c1,c2,inner_product(c3,c2) from t1  order by inner_product(c3,c2) desc;
+select c1,c2,c1,inner_product(c3,c2) from t1  order by inner_product(c3,'[1,2,3]'),inner_product(c3,'[1,2,3]') desc;
+select c1,c2,inner_product(c3,c2) from t1  order by inner_product(c3,c2) asc;
+select c1,c2,inner_product(c3,c2) from t1  order by inner_product(c3,[1,2,3]) asc;
+select c1,c2,inner_product(c3,c2) from t1  order by inner_product(c3,c2) desc,inner_product(c3,c2) asc;
+select c1,c2,inner_product(c3,c2) from t1  order by inner_product([0],[0]) desc;
+select c1,c2,inner_product(c3,c2) from t1  order by inner_product([0],[0]) asc;
+select c1,c2,inner_product(c3,c2) from t1  order by inner_product(null,[1]) asc;
+
+--echo ##group by /having
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 VARCHAR(30),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+select inner_product(c3,c2) from t1  group by inner_product(c3,[1,2,3]) order by c1;
+select inner_product(c3,c2) from t1  group by inner_product(c3,[1,2,3]) order by inner_product(c3, [1,2,3]) APPROX limit 10;
+select inner_product(c3,c2) from t1  group by inner_product(c3,[1,2,3]) order by inner_product(c3, [1,2,3]) APPROX limit 100000000;
+
+select inner_product(c3,c2) from t1  group by c2 ;
+select inner_product(c3,c2) from t1  group by inner_product(c3,c2) order by c1;
+##导致core  --已修复
+select inner_product(c3,c2) from t1  group by inner_product(c3,[1,2,3]) order by c1;
+select inner_product(c3,c2) from t1  group by inner_product(c3,c2) order by inner_product(c3,c2);
+select inner_product(c3,c2) from t1  group by inner_product(c3,c4) having max(c1);
+select inner_product(c3,c2) from t1  group by inner_product(c3,c4) having min(c1);
+--error 5083
+select inner_product(c3,c2) from t1  group by inner_product(c3,c4) having avg(c3);
+--error 5083
+select inner_product(c3,c2) from t1  group by inner_product(c3,c4) having sum(c4);
+--error 1054
+select inner_product(c3,c2) from t1  group by inner_product(c3,c4) having inner_product(c3,[1,2,3]);
+
+
+--echo ##运算符(+-*支持 ，除不支持)
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 VARCHAR(30),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+select inner_product(c3,[1,2,4]) + inner_product(c3,c2) - inner_product(c3,c2) from t1 order by c1;
+select inner_product(c3,c2) - inner_product(c3,c2) + inner_product(c3,c2) from t1 order by c1;
+select inner_product(c3,c2) * inner_product(c3,c2) + inner_product(c3,c2) from t1 order by c1;
+select inner_product(c3,c2) / inner_product(c3,c2) - inner_product(c3,c2) from t1 order by c1;
+select inner_product(c3,c2) % inner_product(c3,c2) + inner_product(c3,c2) from t1 order by c1;
+
+select inner_product(c3,c2) + inner_product(c3,c2) from t1 where inner_product(c3,c2) + inner_product(c3,c2) order by c1;
+select inner_product(c3,c2) - inner_product(c3,c2) from t1 where inner_product(c3,c2) - inner_product(c3,c2) order by c1;
+select inner_product(c3,c2) * inner_product(c3,c2) from t1 where inner_product(c3,c2) * inner_product(c3,c2) order by c1;
+select inner_product(c3,c2) / inner_product(c3,c2) from t1 where inner_product(c3,c2) / inner_product(c3,c2) order by c1;
+select inner_product(c3,c2) % inner_product(c3,c2) from t1 where inner_product(c3,c2) % inner_product(c3,c2) order by c1;
+
+
+select inner_product(c3,c2) + inner_product(c3,c2) from t1 order by c1;
+select inner_product(c3,c2) - inner_product(c3,c2) from t1 order by c1;
+select inner_product(c3,c2) * inner_product(c3,c2) from t1 order by c1;
+select inner_product(c3,c2) / inner_product(c3,c2) from t1 order by c1;
+select inner_product(c3,c2) % inner_product(c3,c2) from t1 order by c1;
+
+select inner_product(c3,c2) + inner_product(c3,c2) - inner_product(c3,c2) from t1 order by c1;
+select inner_product(c3,c2) - inner_product(c3,c2) + inner_product(c3,c2) from t1 order by c1;
+select inner_product(c3,c2) * inner_product(c3,c2) + inner_product(c3,c2) from t1 order by c1;
+select inner_product(c3,c2) / inner_product(c3,c2) - inner_product(c3,c2) from t1 order by c1;
+select inner_product(c3,c2) % inner_product(c3,c2) + inner_product(c3,c2) from t1 order by c1;
+
+select inner_product(c3,c2) + inner_product(c3,c2) from t1 where inner_product(c3,c2) + inner_product(c3,c2) order by c1;
+select inner_product(c3,c2) - inner_product(c3,c2) from t1 where inner_product(c3,c2) - inner_product(c3,c2) order by c1;
+select inner_product(c3,c2) * inner_product(c3,c2) from t1 where inner_product(c3,c2) * inner_product(c3,c2) order by c1;
+select inner_product(c3,c2) / inner_product(c3,c2) from t1 where inner_product(c3,c2) / inner_product(c3,c2) order by c1;
+select inner_product(c3,c2) % inner_product(c3,c2) from t1 where inner_product(c3,c2) % inner_product(c3,c2) order by c1;
+
+
+--echo ##cast
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int primary key, a2 vector(3),a3 vector(3) ,a4 vector(3));
+insert into t2 select c1,c2,c3,c4 from t1; 
+
+--error 5083
+select cast(c2 as char(10)) from t1 order by c1 limit 1;
+select cast(inner_product(c2,[1,2,3]) as char(1)) from t1 order by c1 limit 1;
+select cast(inner_product(c2,c3) as char(10)) from t1 order by c1 limit 1;
+select cast(inner_product(c2,c3) as BINARY(1)) from t1 order by c1 limit 1;
+select cast(inner_product(c2,c3) as BINARY(10)) from t1 order by c1 limit 1;
+--error 1064
+select cast(inner_product(c2,c3) as vector(3)) from t1 order by c1 limit 1;
+select cast(inner_product(c2,c3) as UNSIGNED) from t1 order by c1 limit 1;
+select cast(inner_product(c2,c3) as SIGNED) from t1 order by c1 limit 1;
+select cast(inner_product(c2,c3) as FLOAT) from t1 order by c1 limit 1;
+select cast(inner_product(c2,c3) as double) from t1 order by c1 limit 1;
+
+select cast(inner_product(c2,c3) as DECIMAL(10,2)) from t1 order by c1 limit 1;
+select cast(inner_product(c2,c3) as DEC(10,2)) from t1 order by c1 limit 1;
+select cast(inner_product(c2,c3) as NUMERIC(10,2)) from t1 order by c1 limit 1;
+select cast(inner_product(c2,c3) as FIXED(10,2)) from t1 order by c1 limit 1;
+
+select cast(inner_product(c2,c3) as DATE) from t1 order by c1 limit 1;
+select cast(inner_product(c2,c3) as DATETIME) from t1 order by c1 limit 1;
+select cast(inner_product(c2,c3) as TIME) from t1 order by c1 limit 1;
+select cast(inner_product(c2,c3) as YEAR) from t1 order by c1 limit 1;
+select cast(inner_product(c2,c3) as YEAR),cast(inner_product(c2,c3) as YEAR) from t1 order by c1 limit 1;
+
+
+--disable_warnings
+drop table if exists tt1;
+drop table if exists ttt1;
+--enable_warnings
+##导致core  --已修复
+create table tt1 select cast(inner_product([1],[100]) as json) from dual;
+##导致core --已修复
+create table ttt1 as select inner_product([1,1,2],[1,12,2]) a;
+
+
+--echo ##distinct
+--error 5083
+select distinct c2 from t1 order By c1;
+select distinct inner_product(c2,c3), inner_product(c4,c3) from t1 order By c1;
+SELECT COUNT(DISTINCT inner_product(c2,c3), inner_product(c4,c3)) FROM t1 order By c1;
+SELECT COUNT(DISTINCT inner_product(c2,[1,1,2]),inner_product(c4,c3)) FROM t1 order By c1;
+
+--echo ##with as
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int , a2 vector(3),a3 vector(3) ,a4 vector(3));
+insert into t2 select c1,c2,c3,c4 from t1; 
+
+##多次执行导致core  -已修复
+select * from t1 join t2 on inner_product(c2,c3)=inner_product(a2,a3) order by c1;
+
+with ct1 AS(
+select c2 from t1 order by c1)
+select c2 from t1 where c1 >2 order by c1 ;
+
+with ct1 as(
+select inner_product(c2,c3) from t1 order by c1)
+select inner_product(c2,c3) from t1 where c3 is not null order by c1 ;
+
+##导致core -已修复
+with ct1 as(
+select inner_product(c2,c3) from t1 order by c1)
+select inner_product(c2,c3) from t1 join t2 on inner_product(c2,c3)=inner_product(a2,a3) order by c1;
+
+##导致core -已修复
+with ct1 as(
+select inner_product(c2,[1,2,3]) from t1 order by c1)
+select inner_product(c2,c3) from t1 join t2 on inner_product(c2,c3)=inner_product(a2,a3) order by c1;
+
+with CTE1 as(
+select inner_product(c2,c3) a from t1 order by c1)
+,CTE2 AS (
+    SELECT inner_product(a2,a3) b from t2 order by a1
+)
+select * from CTE1,CTE2  where a=b and a is not null order by b;
+
+##CASE WHEN
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int , a2 vector(3),a3 vector(3) ,a4 vector(3));
+insert into t2 select c1,c2,c3,c4 from t1; 
+
+
+SELECT count(c1), CASE WHEN inner_product(C2,[1,2,3]) > inner_product([1,1,1],a3) THEN 'High' ELSE 'Low' END AS A FROM T1,t2 ;
+##导致core  --已修复
+SELECT count(*) FROM t1,t2 where inner_product(t1.C2, t2.A2) < 0.5;
+##导致core --已修复
+SELECT count(c1), CASE WHEN inner_product(C2,[1,2,3]) > inner_product([1,1,1],a3) THEN 'High' ELSE 'Low' END AS A FROM T1,t2 ;
+
+SELECT C1, CASE WHEN inner_product(C2,[1,2,3]) > 5 THEN 'High' ELSE 'Low' END AS A FROM T1,t2 limit 1;
+
+##--error 4016  已修复
+SELECT t1.C1, 
+       CASE 
+           WHEN inner_product(t1.C2, t2.A2) > 10 THEN 'Far'
+           WHEN inner_product(t1.C3, t2.A3) BETWEEN 5 AND 10 THEN 'Medium'
+           ELSE 'Close'
+       END AS distance_category,
+       avg(t1.C2) OVER (PARTITION BY t1.C1) AS avg_vector
+FROM T1 t1
+JOIN T2 t2 ON t1.C1 = t2.A1
+WHERE inner_product(t1.C2, t2.A2) > 0.5;
+
+
+##窗口函数使用
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (c1 int , c2 vector(3),c3 vector(3) ,c4 vector(3));
+insert into t2 select c1,c2,c3,c4 from t1; 
+
+SELECT * FROM t1 JOIN t2 USING(c1);
+SELECT avg(inner_product(C2,c3)) OVER (PARTITION BY C1) FROM T1  order by c1;
+SELECT sum(inner_product(C2,c3)) OVER (PARTITION BY C1) FROM T1  order by c1;
+SELECT count(inner_product(C2,c3)) OVER (PARTITION BY C1) FROM T1  order by c1;
+--echo 1210
+SELECT min(inner_product(C2,c3)) OVER (PARTITION BY C1) FROM T1 order by c1 ;
+--echo 1210
+SELECT max(inner_product(C2,c3)) OVER (PARTITION BY C1) FROM T1  order by c1;
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c2) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+--echo ##limit
+select inner_product(c3,c2)  from t1  order by c1 limit 1;
+select inner_product(c3,c2)  from t1  order by c1 limit 1,1;
+--error 1064
+select *  from t1  order by c1 limit 1 offset inner_product([0],[0]);
+--error 1064
+select *  from t1  order by c1 limit 1 offset [1];
+--error 1064
+select inner_product(c3,c2)  from t1  order by c1 limit 1,inner_product([0],[0]);
+--error 1064
+select inner_product(c3,c2) + inner_product(c3,c4) from t1  order by c1 limit inner_product(c3,'[1,2,4]');
+--error 1064
+select inner_product(c3,c2) + inner_product(c3,c4) from t1  order by c1 limit inner_product(c3,'[1,2,4]'),inner_product(c3,'[1,2,4]');
+
+
+--echo ##列别名
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+select c1 a,inner_product(c3,'[1,3,-5]') a  from t1 order by c1;
+select c1 a,inner_product(c3,'[1,3,-5]') a,inner_product(c3,'[1,3,-5]') a  from t1 order by c1;
+select inner_product('[-1.5,3.5,-2]',c2)  a  from t1 order by c1;
+select inner_product('[-1.5,3.5,0]',c2)  a ,* from t1 order by c1;
+select inner_product(c3,[-1.5,3.5,0])  中文 ,* from t1 order by c1;
+select inner_product(c3,'[-1.5,3.5,0]') + inner_product(c3,c2) - inner_product('[-1.5,3.5,0]',c2)  中文 ,inner_product(c3,c2) + inner_product(c3,'[-1.5,3.5,0]') - inner_product(c3,'[-1.5,3.5,0]') 中文 from t1 order by c1;
+select inner_product('[-1.5,3.5,0]',c2) + inner_product('[-1.5,3.5,0]',c2) - inner_product(c3,'[-1.5,3.5,0]')  a ,inner_product(c3,c2) + inner_product(c3,c2) - inner_product('[-1.5,3.5,0]',c2) b from t1 order by c1;
+
+
+select c1 a,inner_product(c3,c2) a  from t1 order by c1;
+select inner_product(c3,c2)  a  from t1 order by c1;
+select inner_product(c3,c2)  a ,* from t1 order by c1;
+select inner_product(c3,c2)  中文 ,* from t1 order by c1;
+select inner_product(c3,c2) + inner_product(c3,c2) - inner_product(c3,c2)  中文 ,inner_product(c3,c2) + inner_product(c3,c2) - inner_product(c3,c2) 中文 from t1 order by c1;
+select inner_product(c3,c2) + inner_product(c3,c2) - inner_product(c3,c2)  a ,inner_product(c3,c2) + inner_product(c3,c2) - inner_product(c3,c2) b from t1 order by c1;
+
+select c1 a,inner_product(c3,[1,2,3]) a  from t1 order by c1;
+##导致core
+select c1 a,inner_product(c3,[1,2,3]) a  from t1 where inner_product(c3,[1,2,3]) is not null order by c1;
+select inner_product(c3,c2)  a  from t1 order by c1;
+select inner_product(c3,c2)  a ,* from t1 order by c1;
+select inner_product(c3,c2)  中文 ,* from t1 order by c1;
+select inner_product(c3,c2) + inner_product(c3,c2) - inner_product(c3,c2)  中文 ,inner_product(c3,c2) + inner_product(c3,c2) - inner_product(c3,c2) 中文 from t1 order by c1;
+select inner_product(c3,c2) + inner_product(c3,c2) - inner_product(c3,c2)  a ,inner_product(c3,c2) + inner_product(c3,c2) - inner_product(c3,c2) b from t1 order by c1;
+
+
+--echo ## update
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c2) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+##修改主键报错4016  --已修复
+update t1 set c1 = 10 where c1 =5;
+update t1 set c2 = '[1,23,null]' where c1 =5;
+update t1 set c2 = '[1,23,abs(null)]' where c1 =5;
+update t1 set c2 =[inner_product('[1,3,2]','[1,1,2]'),inner_product('[1,2,2]','[1,1,11]'),inner_product('[1,1,2]','[1,1,2]')] where c3 is null;
+update t1 set c1 = inner_product('[1,8,2]','[1,1,2]') where c3 = '[2,2,3]';
+update t1 set c1 = inner_product('[1,10,2]','[1,1,2]'),c2 = '[1,1,1]',c3 = '[0,1,0]',c4 = '[0.1,1.2,100]' where c4 = '[2,3,2]';
+select * from t1 order by c1;
+##show create table t1;
+
+
+
+--echo ##where子句
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c2) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+update t1 set c2 ='[1,2,3]' where c1 >inner_product('[1,1,2]','[1,2,2]');
+
+update t1 set c2 =[1,2,3] where c1 >inner_product('[1,1,2]','[1,2,2]');
+update t1 set c2 =[2,2,3] where c1 <inner_product('[1,1,2]','[1,2,2]');
+update t1 set c2 =[1,2,3] where c1 >=inner_product('[1,1,2]','[1,2,2]');
+update t1 set c2 =[2,2,3] where c1 <=inner_product('[1,1,2]','[1,2,2]');
+update t1 set c2 =[1,2,3] where c1 =inner_product('[1,1,2]','[1,2,2]');
+update t1 set c2 =[2,2,3] where c1 <>inner_product('[1,1,2]','[1,2,2]');
+select * from t1 order by c1;
+
+update t1 set c2 =[1,2,3] where c1 > inner_product('[1,3,2]','[1,2,2]') and c1 > inner_product('[1,3,2]','[1,2,2]');
+update t1 set c2 =[2,2,3] where c1 < inner_product('[1,1,2]','[1,2,2]') or c1 > inner_product('[1,3,2]','[1,2,2]') ;
+
+update t1 set c2 =[1,2,3] where c1 BETWEEN inner_product(c3,c4)  and inner_product(c3,'[1,2,3]') >1;
+--error 5083
+update t1 set c2 =[2,2,3] where c3 like '%-4%' ;
+update t1 set c2 =[inner_product('[1,3,2]','[1,1,2]'),inner_product('[1,2,2]','[1,1,11]'),inner_product('[1,1,2]','[1,1,2]')] where c1 like '%5%' ;
+update t1 set c2 =[inner_product('[1,3,2]','[1,1,2]'),inner_product('[1,2,2]','[1,1,11]'),inner_product('[1,1,2]','[1,1,2]')] where c1 not like '%5%' ;
+
+update t1 set c2 =[2,2,3] where inner_product(c3,c3) = any (SELECT inner_product(c3,c4) FROM t1) order by c1;
+update t1 set c2 =[2,2,3] where inner_product(c3,c3) = all (SELECT inner_product(c3,c4) FROM t1) order by c1;
+update t1 set c2 =[2,2,3] where  exists (SELECT inner_product(c3,c4) FROM t1) order by c1;
+update t1 set c2 =[2,2,3] where inner_product(c3,c3) in  (SELECT inner_product(c3,c4) FROM t1) order by c1;
+update t1 set c2 =[2,2,3] where inner_product(c3,c3) not in  (SELECT inner_product(c3,c4) FROM t1) order by c1;
+select * from t1 order by c1;
+
+call dbms_vector.refresh_index('vector_idx','t1','c2',1,'FAST');
+call dbms_vector.rebuild_index('vector_idx','t1');
+
+--echo ## update join(子查询/多表更新)
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int , a2 vector(3),a3 vector(3) ,a4 vector(3));
+insert into t2 select c1,c2,c3,c4 from t1; 
+select * from t1 union  select * from t2;
+
+##select inner_product(c2,c3) from t1 union  select inner_product(a2,a3) from t2;
+
+update t1 set c2 =[1,2,4] where c1 in (select inner_product(c3,c3) from t1 inner join t2 on c2=a2);
+
+update t1 join t2 on c2 =a2 set c2 =[1,2,4] where a3 is null;
+
+update t1 set c1 = inner_product([1,2,4],[1,3,5]) where c1 in (select inner_product(c3,c3) from t1 inner join t2 on c2=a2);
+
+update t1 join t2 on c2 =a2 set c1 = inner_product([1,2,4],[1,3,5]) where a3 is null;
+
+--echo ##update with limit + order by 
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int , c2 vector(3),c3 vector(3) ,c4 vector(3));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int , a2 vector(3),a3 vector(3) ,a4 vector(3));
+insert into t2 select c1,c2,c3,c4 from t1; 
+
+update t1 set c1 = inner_product([1,2,4],[1,3,5]) where c3 is null;
+update t1 set c1 = inner_product([1,2,4],[1,3,5]) where c1> 1 order by c1 limit 1;
+--error 5083
+select * from t1 order by 1,2;
+
+update t1 join t2 on c2 =a2 set c1 = inner_product([-100,2,4],[1,3,5])  where a2 = [1,1,2];
+--error 4152
+update t1 join t2 on c2 =a2 set c1 = inner_product([null,1,4],[1,3,5])  where a2 = [1,1,2];
+select * from t1 order by inner_product(c2,c3);
+select * from t1 order by inner_product(c2,c3),inner_product(c3,c4),inner_product(c2,c4);
+
+--echo ##with as update
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c2) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+update t1 set c1 = 10 where c3 =[2,2,3];
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int primary key , a2 vector(3),a3 vector(3) ,a4 vector(3),
+VECTOR INDEX vector_idx(a2) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t2 select c1,c2,c3,c4 from t1; 
+
+with cte as (select inner_product(c2,c3) from t1 order by c1 )
+update t2 set a1 = inner_product([1,2,3],[2,2,3]) where a3 is null ;
+select * from t2 order by a1;
+
+
+--echo ##insert/replace
+##向量插入null导致的core  已修复
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1(c1) values(inner_product([1,2,3],[1,2,4]));
+insert into t1(c1) values(inner_product([1,2,3],[1,2,5]));
+insert into t1(c1) values(inner_product([1,2,3],[1,2,6]));
+insert into t1(c1) values(inner_product([1,2,3],[1,2,7]));
+insert into t1(c1) values(inner_product([1,2,3],[1,2,3]));
+insert into t1(c1,c2,c3,c4) values(inner_product([1,2,3],[1,2,8]),[1,1,2],[2,3,4],[2,3,4]);
+insert into t1(c1,c2,c3,c4) values(inner_product([1,2,3],[1,2,9]),[1,1,2],[2,3,4],null);
+
+replace into t1(c1,c2,c3,c4) values(inner_product([1,2,3],[1,2,100]),[-1,-3,-2],[2,3,1],[2,3,1]);
+replace into t1(c1,c2,c3,c4) values(inner_product([1,2,3],[1,2,100]),[-1,-3,-2],null,[2,3,1]);
+replace into t1(c1,c2,c3,c4) values(-1,[-1,-3,-2],null,[2,3,1]);
+--echo ##导致core 已修复
+replace into t1(c1,c2,c3,c4) values(inner_product([1,2,3],[1,2,100]),[-1,-3,-2],null,[2,3,1]);
+
+select inner_product(c2,c3) from t1 where c3 is not null order by c1 ;
+
+--echo ##插入不同的数据类型到vector
+###core问题 已解决
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3)
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+drop table if exists t2;
+CREATE TABLE t2 (a1 int primary key, a2 VARCHAR(30), a3 VARCHAR(30), a4 VARCHAR(30));
+insert into t2 values(1,'999','999','999');
+insert into t2 values(2,'中文','@！#￥','中文123abc');
+--error 1210
+replace into t1 select a1,a2,a3,a4 from t2;
+--error 1210
+insert into t1 select a1,a2,a3,a4 from t2;
+--error 1210
+insert into t1 select a1,a2,a3,a4 from t2;
+
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),c5 vector(3),c6 vector(3),
+VECTOR INDEX vector_idx(c3)
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (c1 int PRIMARY KEY, c2 TINYBLOB,c3 BLOB,c4 MEDIUMBLOB,c5 LONGBLOB,c6 TEXT);
+INSERT INTO t2 (c1, c2, c3, c4, c5, c6) VALUES (1, '2023-04-01', '12:34:56', '2023-04-01 12:34:56', '2023-04-01 12:34:56', 2023);
+--error 1210
+insert into t1 select c1,c2,c3,c4,c5,c6 from t2;
+--error 1210
+replace into t1 select c1,c2,c3,c4,c5,c6 from t2;
+--error 1210
+replace into t1 select c1,c2,c3,c4,c5,c6 from t2;
+
+
+
+##values函数
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int AUTO_INCREMENT primary key , c2 vector(3),c3 vector(3) ,c4 BLOB,
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+--error 1235
+insert into t1(c3) values(inner_product(null,null));
+insert into t1(c4) values(inner_product(null,null));
+insert into t1(c1) values(inner_product(null,null));
+--error 1235
+insert into t1(c3) values(inner_product([1,2,4],[1,2,4]));
+insert into t1(c4) values(inner_product(null,null));
+insert into t1(c3) values([inner_product([1.5,2.5,-1.5],[-1.5,1.5,0]),inner_product([1,2,-4],[1,-2,4]),inner_product([1,-2,4],[-1,2,4])]);
+--error 7600
+insert into t1(c3) values([inner_product([1.5,2.5,-1.5],[-1.5,1.5]),inner_product([1,2,-4],[1,-2,4]),inner_product([1,-2,4],[-1,2,4])]);
+select inner_product(c3,c4) from t1;
+
+
+
+##运算符
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int AUTO_INCREMENT primary key , c2 vector(3),c3 vector(3) ,c4 BLOB,
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1(c1) values(inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1]));
+insert into t1(c1) values(inner_product([2.5+1,2.5-1,-1.5*2],[-1000.5 % 1,1.5+1,1%1]));
+insert into t1(c1) values(inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1])+inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1]));
+insert into t1(c1) values(inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1])+inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1])+inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1])+inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1])+inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1])+inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1])+inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1]));
+insert into t1(c1) values(inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1])-inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1])+inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1])*inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1])+inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1])+inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1])+inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1]));
+insert into t1(c2) select [2,3,4] from dual; 
+insert into t1(c3) select [3,3,4] from dual; 
+insert into t1(c3) select [inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]),inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]),inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1])] from dual; 
+insert into t1(c4) select inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]) from dual; 
+
+select inner_product(c3,[2,3,5]) from t1 order by c1 limit 6,2;
+select inner_product(c3,[-2,3,-5]) from t1 order by c1 limit 6,2;
+
+##插入多个字段值
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int AUTO_INCREMENT primary key , c2 vector(3),c3 vector(3) ,c4 BLOB,
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+drop table if exists t2;
+CREATE TABLE t2 (a1 int AUTO_INCREMENT primary key , a2 vector(3),a3 vector(3) ,a4 BLOB,
+VECTOR INDEX vector_idx(a3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1(c1,c2) values(inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1]),[inner_product([-1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1.5,1%1]),inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]),inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1])]);
+insert into t2(a1,a2) values(inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+0,1%1]),[inner_product([-1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1.5]),inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]),inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1])]);
+insert into t1(c2,c3) values([inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]),inner_product([-1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1.5,1%1]),inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1])],[inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]),inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]),inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1])]);
+insert into t1(c3,c4) values([inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]),inner_product([-1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1.5,1%1]),inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1])],inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]));
+insert into t2(a3,a4) values([inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]),inner_product([-1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1.5,1%1]),inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1])],inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]));
+insert into t1(c1,c2,c3,c4) values(10,[inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]),inner_product([-1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1.5,1%1]),inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1])],[inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]),inner_product([-1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1.5,1%1]),inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1])],inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]));
+
+##偶先core 已修复
+select c1,c2,a1,a2,inner_product(c2,a3),inner_product(c3,c3) from t1,t2 where c4=a4;
+
+
+
+##INSERT IGNORE
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int AUTO_INCREMENT primary key , c2 vector(3),c3 vector(3) ,c4 BLOB,
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+INSERT IGNORE t1(c1) values (inner_product([1,2],[2,-1]));
+INSERT IGNORE t1(c1) values (inner_product([1,2],[2,-1]));
+INSERT IGNORE t1(c2) values ([inner_product([1,2],[2,-1]),inner_product([-1,2],[2,-1]),inner_product([-1,2],[-2,-1])]);
+INSERT IGNORE t1 values (10,[1,2,3],[2,-1,-1.5],inner_product([-1,2],[2,-1]));
+
+select c1,c2,inner_product(c2,[2,3,-1.5]),inner_product(c2,c3) from t1 order by c1;
+select c1,c2,inner_product(c2,[2,3,-1.5]),inner_product(c2,c3) from t1 order by inner_product(c2,[2,3,-1.5]);
+select c1,c2,inner_product(c2,[2,3,-1.5]),inner_product(c2,c3) from t1 order by inner_product([1],[1]);
+##show create table t1;
+
+
+
+
+##INSERT ... ON DUPLICATE KEY UPDATE
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int AUTO_INCREMENT primary key , c2 vector(3),c3 vector(3) ,c4 BLOB,
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+
+insert into t1(c1) values(inner_product([1],[3]))ON DUPLICATE KEY UPDATE c1='[1,1,3]';
+insert into t1(c2,c3,c4) values([inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1]),inner_product([-1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1.5,1%1]),inner_product([1.5+1,2.5-1,-1.5*2],[-1.5 % 1,1.5+1,1%1])],'[1,0,3]','[2,3,2]') ON DUPLICATE KEY UPDATE c2='[1,1,3]';
+insert into t1(c2,c3,c4) values('[1,2,3]','[1,3,3]','[2,1,2]') ON DUPLICATE KEY UPDATE c2='[1,null,3]';
+insert into t1(c2,c3,c4) values('[1,6,3]','[1,4,3]','[2,3,2]') ON DUPLICATE KEY UPDATE c2='[1,1,3]';
+select * from t1 order by c1;
+##show create table t1;
+
+
+
+##INSERT ALL
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int AUTO_INCREMENT primary key , c2 vector(3),c3 vector(3) ,c4 BLOB,
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+INSERT INTO T1 (C1,C2)VALUES (inner_product([1],[2]), [1,2,3]), (inner_product([2],[4]), [1,2,3]), (inner_product([3],[46]), [1,2,3]);
+INSERT INTO T1 (C3,C4)VALUES ([1,2,3], inner_product([1],[2])),([2,3,-1],inner_product([2],[2])),([2.23,4.23,1.323],inner_product([3],[46]));
+SELECT * FROM T1 order by c1,c4;
+
+##UPSERT 
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c2) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1 values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1 values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1 values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1 values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1 values(5,'[-1,-3,-2]',null,'[2,3,1]');
+update t1 set c1 = 10 where c3 =[2,2,3];
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int primary key , a2 vector(3),a3 vector(3) ,a4 vector(3),
+VECTOR INDEX vector_idx(a2) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t2 select c1,c2,c3,c4 from t1; 
+
+--error 1064
+INSERT INTO t1 (c1, c2) VALUES (5,'[-1,-3,-2]') ON t2 (a1) DO UPDATE SET a2 = [2,3,1];
+
+##REPLACE INTO table_name (column1, column2) VALUES (value1, value2);
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1(c1) values(inner_product([1,2,3],[1,2,4]));
+replace into t1(c1,c2,c3,c4) values(inner_product([1,2,3],[1,2,100]),[-1,-3,-2],[2,3,1],[2,3,1]);
+replace into t1(c1,c2,c3,c4) values(inner_product([1,2,3],[1,2,100]),[-1,-3,-2],null,[2,3,1]);
+replace into t1(c1,c2,c3,c4) values(-1,[-1,-3,-2],null,[2,3,1]);
+replace into t1(c1,c2,c3,c4) values(inner_product([1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1],[1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,1,1,1,1,1,1,1,2,3,10.20,1,1,1,1,1]),[1,2,3],null,[2,3,1]);
+replace into t1(c1,c2,c3,c4) values(inner_product([1,2,3],[1,2,100]),[-1,-3,-2],null,[2,3,1]);
+
+--echo ##旁路导入
+##普通表旁路导入
+--disable_warnings
+drop table if exists t1;
+drop view if exists v1;
+--enable_warnings
+
+CREATE TABLE t1 (c1 int , c2 VARCHAR(30),c3 vector(3) ,c4 vector(3));
+insert into t1(c1,c2,c3,c4) values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1(c1,c2,c3,c4) values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1(c1,c2,c3,c4) values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1(c1,c2,c3,c4) values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1(c1,c2,c3,c4) values(5,'[-1,-3,-2]',null,'[2,3,1]');
+create view v1 as select * from t1;
+insert /*+ direct(true,100) enable_parallel_dml parallel(2)*/ into v1(c1) select inner_product(c2,c3) from t1;
+insert  into t1 select c1,c2,c3,c4 from t1;
+insert /*+ direct(true,100) enable_parallel_dml parallel(2) append*/ into t1(c1) select inner_product(c2,c3) from t1;
+insert /*+ direct(true,100) enable_parallel_dml parallel(2) append*/ into t1 select c1,c2,c3,c4 from t1;
+insert /*+ enable_parallel_dml parallel(2) */ into t1(c1) select inner_product(c2,c3) from t1;
+
+##分区表旁路导入--导致core
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+create table t1(c1 int, c2 vector(3)) partition by hash(c1);
+insert into t1 values(1,'[1,1,3]');
+insert into t1 values(2,'[1,2,4]');
+insert into t1 values(3,'[2,4,1]');
+insert /*+ direct(true,100) enable_parallel_dml parallel(2) append*/ into t1(c2) select sum(c2) from t1;
+insert /*+ direct(true,100) enable_parallel_dml parallel(2) append*/ into t1(c2) select sum(c2) from t1;
+insert /*+ direct(true,100) enable_parallel_dml parallel(2) append*/ into t1(c2) select sum(c2)+avg(c2) from t1;
+insert /*+ direct(true,100) enable_parallel_dml parallel(2) append*/ into t1(c2) select sum(c2)+avg(c2) from t1;
+select count(inner_product(c2,[1,2,3])) from t1 order by c1;
+--replace_numeric_round 5
+select sum(inner_product(c2,[1,2,3])) from t1 order by c1;
+--replace_numeric_round 6
+select avg(inner_product(c2,[1,2,3])) from t1 order by c1;
+select min(inner_product(c2,[1,2,3])) from t1 order by c1;
+--replace_numeric_round 4
+select max(inner_product(c2,[1,2,3])) from t1 order by c1;
+--replace_numeric_round 4
+select distinct inner_product(c2,[1,2,3]) from t1 order by c1;
+
+
+##向量索引表并行插入数据
+--disable_warnings
+drop table if exists t1;
+drop view if exists v1;
+--enable_warnings
+
+CREATE TABLE t1 (c1 int , c2 VARCHAR(30),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1(c1,c2,c3,c4) values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1(c1,c2,c3,c4) values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1(c1,c2,c3,c4) values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1(c1,c2,c3,c4) values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1(c1,c2,c3,c4) values(5,'[-1,-3,-2]',null,'[2,3,1]');
+insert  into t1 select c1,c2,c3,c4 from t1;
+insert /*+ enable_parallel_dml parallel(2) */ into t1 select c1,c2,c3,c4 from t1;
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int , c2 VARCHAR(30),c3 vector(3) ,c4 vector(2000),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+CREATE VECTOR INDEX vector_idx_c4  ON t1 (c4)  WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40);
+
+##向量索引表旁路导入
+--disable_warnings
+drop table if exists t1;
+drop view if exists v1;
+--enable_warnings
+CREATE TABLE t1 (c1 int , c2 VARCHAR(30),c3 vector(3) ,c4 vector(3),
+VECTOR INDEX vector_idx(c3) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t1(c1,c2,c3,c4) values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1(c1,c2,c3,c4) values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1(c1,c2,c3,c4) values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1(c1,c2,c3,c4) values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1(c1,c2,c3,c4) values(5,'[-1,-3,-2]',null,'[2,3,1]');
+create view v1 as select * from t1;
+insert /*+ direct(true,100) enable_parallel_dml parallel(2)*/ into v1 select c1,c2,c3,c4 from t1;
+insert  into t1 select c1,c2,c3,c4 from t1;
+insert /*+ direct(true,100) enable_parallel_dml parallel(2) append*/ into t1 select c1,c2,c3,c4 from t1;
+insert /*+ direct(true,100) enable_parallel_dml parallel(2) append*/ into t1 select c1,c2,c3,c4 from t1;
+
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 varchar(30),c3 vector(3) ,c4 vector(3),c5 vector(3) as (c2 * c3),
+VECTOR INDEX vector_idx(c3)
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40))PARTITION BY KEY(c1) PARTITIONS 4;
+insert into t1(c1,c2,c3,c4) values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1(c1,c2,c3,c4) values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1(c1,c2,c3,c4) values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1(c1,c2,c3,c4) values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1(c1,c2,c3,c4) values(5,'[-1,-3,-2]',null,'[2,3,1]');
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int primary key , a2 vector(3),a3 vector(3) ,a4 vector(3),a5 vector(3) as (a2 * a3),
+VECTOR INDEX vector_idx(a2) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+replace into t2(a1,a2,a3,a4) select c1,c2,c3,c4 from t1; 
+
+--disable_warnings
+drop view if exists v1;
+--enable_warnings
+create view v1 as select a2 from t1 a ,t2 b where a.c5=b.a5 order by inner_product(a2,[1,1,8]) approximate limit 1;
+--replace_numeric_round 5
+select * from v1;
+
+--disable_warnings
+drop view if exists v1;
+--enable_warnings
+create view v1 as select max(c2) from t1 a ,t2 b where a.c5=b.a5 order by inner_product(a2,[1,1,8]) approximate limit 1;
+--replace_numeric_round 5
+select * from v1;
+
+--disable_warnings
+drop view if exists v1;
+--enable_warnings
+create view v1 as select sum(c3)+avg(c5) from t1 a ,t2 b where a.c5=b.a5 order by inner_product(a2,[1,1,8]) approximate limit 1;
+--replace_numeric_round 5
+select * from v1;
+
+--echo ##delete
+##DELETE FROM table_name WHERE condition;
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3));
+insert into t1(c1,c2,c3,c4) values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1(c1,c2,c3,c4) values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1(c1,c2,c3,c4) values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1(c1,c2,c3,c4) values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1(c1,c2,c3,c4) values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int primary key , a2 vector(3),a3 vector(3) ,a4 vector(3),
+VECTOR INDEX vector_idx(a2) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t2 select c1,c2,c3,c4 from t1; 
+
+delete from t1 where c3 = [1,0,3];
+delete from t1 where c1 =inner_product([-1],[4]);
+delete from t1 where c1 =inner_product([-1],[2]) and c2 = [-1,2,2];
+delete from t1 where c2 =[1,1,1]+[-2,-3,-3];
+select * from t1;
+
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3));
+insert into t1(c1,c2,c3,c4) values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1(c1,c2,c3,c4) values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1(c1,c2,c3,c4) values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1(c1,c2,c3,c4) values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1(c1,c2,c3,c4) values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int primary key , a2 vector(3),a3 vector(3) ,a4 vector(3),
+VECTOR INDEX vector_idx(a2) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t2 select c1,c2,c3,c4 from t1; 
+
+
+###delete join
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3));
+insert into t1(c1,c2,c3,c4) values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1(c1,c2,c3,c4) values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1(c1,c2,c3,c4) values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1(c1,c2,c3,c4) values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1(c1,c2,c3,c4) values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int primary key , a2 vector(3),a3 vector(3) ,a4 vector(3),
+VECTOR INDEX vector_idx(a2) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t2 select c1,c2,c3,c4 from t1;
+
+select * from t1 inner join t2 on c2+c3+c4=a2+a3+a4 order by c1,c2,c3;
+DELETE t1 FROM t1 INNER JOIN  t2 ON c3=c2 where a1 =3 or c4 is null;
+DELETE t1 FROM t1 INNER JOIN  t2 ON inner_product(c2,c3)=inner_product(a3,a2) where a1 =3 or c4 is null;
+
+###DELETE USING 
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3));
+insert into t1(c1,c2,c3,c4) values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1(c1,c2,c3,c4) values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1(c1,c2,c3,c4) values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1(c1,c2,c3,c4) values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1(c1,c2,c3,c4) values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int primary key , a2 vector(3),a3 vector(3) ,a4 vector(3),
+VECTOR INDEX vector_idx(a2) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t2 select c1,c2,c3,c4 from t1 where c3 is not null and c4 is not null;
+--error 1109
+DELETE FROM  t1 USING  t2 WHERE inner_product(c2,c3)=inner_product(a3,a4) AND c1 =1;
+
+##DELETE  order by LIMIT 
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3));
+insert into t1(c1,c2,c3,c4) values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1(c1,c2,c3,c4) values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1(c1,c2,c3,c4) values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1(c1,c2,c3,c4) values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1(c1,c2,c3,c4) values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+delete from t1 where c1 > inner_product(c2,c3) order by c1 limit 1;
+--error 5083
+delete from t1 where c1 > inner_product(c2,c3) order by c2 limit 100;
+delete from t1 where c1 > 0 order by inner_product(c2,c3) limit 1;
+select * from t1 order by c1;
+
+##CASCADE DELETE
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3));
+insert into t1(c1,c2,c3,c4) values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1(c1,c2,c3,c4) values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1(c1,c2,c3,c4) values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1(c1,c2,c3,c4) values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1(c1,c2,c3,c4) values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+--disable_warnings
+drop table if exists t2;
+--enable_warnings
+CREATE TABLE t2 (a1 int primary key , a2 vector(3),a3 vector(3) ,a4 vector(3),
+VECTOR INDEX vector_idx(a2) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=64, ef_construction=100, ef_search=40));
+
+##加入表组
+--disable_warnings
+--enable_warnings
+
+##主键验证
+insert into t2 select c1,c2,c3,c4 from t1 where c3 is not null and c4 is not null;
+ALTER TABLE t2 ADD CONSTRAINT fk_a1 FOREIGN KEY (a1) REFERENCES t1(c1) ;
+--error 1451
+delete from t1 where c2 =[1,1,2];
+--error 1451
+delete from t1 where c1 =inner_product([1],[3]);
+insert into t1(c1,c2,c3,c4) values(6,'[1,1,2]','[2,2,3]','[1,3,2]');
+update t1 set c1=10 where c4 is null;
+
+##存在外键
+--disable_warnings
+drop table if exists t2;
+drop table if exists t1;
+--enable_warnings
+
+CREATE TABLE t1 (c1 int primary key, c2 vector(3),c3 vector(3) ,c4 vector(3));
+insert into t1(c1,c2,c3,c4) values(1,'[1,1,2]','[2,2,3]','[1,3,2]');
+insert into t1(c1,c2,c3,c4) values(2,'[1,0,3]','[1,0,3]','[2,3,2]');
+insert into t1(c1,c2,c3,c4) values(3,'[-1,2,2]','[-3,2,3]','[4,3,3]');
+insert into t1(c1,c2,c3,c4) values(4,'[-1,-2,-2]','[-4,2,3]',null);
+insert into t1(c1,c2,c3,c4) values(5,'[-1,-3,-2]',null,'[2,3,1]');
+
+
+CREATE TABLE t2 (a1 int primary key , a2 vector(3),a3 vector(3) ,a4 vector(3),
+VECTOR INDEX vector_idx(a2) 
+WITH (distance=inner_product, lib=vsag, type=hnsw, m=10, ef_construction=100, ef_search=40));
+insert into t2 select c1,c2,c3,c4 from t1 where c3 is not null and c4 is not null;
+ALTER TABLE t2 ADD CONSTRAINT fk_a1 FOREIGN KEY (a1) REFERENCES t1(c1) ON DELETE CASCADE ON UPDATE CASCADE;
+delete from t1 where c2 =[1,1,2];
+delete from t1 where c1 =inner_product([1],[3]);
+insert into t1(c1,c2,c3,c4) values(6,'[1,1,2]','[2,2,3]','[1,3,2]');
+update t1 set c1=10 where c4 is null;
+TRUNCATE TABLE t2;
+drop table if exists t2;
+drop table if exists t1;
+
+
+
+--echo  ########清空回收站，删除测试数据库，表等 ##########
+--disable_warnings
+drop database  IF EXISTS  obljh;
+--enable_warnings
+alter system set vector_memory_limit =0;
+
+
+
+
+
+
+
+
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+eval alter system set vector_memory_limit='$ci_saved_vector_memory_limit';
+--enable_query_log
+
+--delimiter ;
+--disable_query_log
+connection default;
+eval set session ob_query_timeout=$ci_restore_ob_query_timeout;
+eval set session ob_trx_timeout=$ci_restore_ob_trx_timeout;
+--enable_query_log

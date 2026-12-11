@@ -1,0 +1,263 @@
+# ROWSETS_MAX_ROWS=0 is consumed by ObCodeGenerator::detect_batch_size.
+--source cases/fts_index/include/functional_lookup_with_partition_table_fixture.inc
+alter system flush plan cache;
+alter system set _enable_index_merge=false;
+alter system set _rowsets_max_rows = 16;
+alter system flush plan cache;
+
+--sleep 2
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("computer");
+select /*+ opt_param('rowsets_max_rows', 0) */ digest from t_ir_single_column where match (detail) against ("computer");
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where match (detail) against ("computer");
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where match (detail) against ("computer");
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, digest, match (detail) against ("") from t_ir_single_column;
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, digest, match (detail) against ("") from t_ir_single_column;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq,digest, match (detail) against ("test") from t_ir_single_column;
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, digest, match (detail) against ("test") from t_ir_single_column;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer");
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer");
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system computer") as alias1, match (detail) against ("computer") as alias2 from t_ir_single_column where match (detail) against ("computer");
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system computer") as alias1, match (detail) against ("computer") as alias2 from t_ir_single_column where match (detail) against ("computer");
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer") from t_ir_single_column;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer") from t_ir_single_column;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("computer system") from t_ir_single_column;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("computer system") from t_ir_single_column;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("computer") from t_ir_single_column;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("computer") from t_ir_single_column;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("system computer") as r2 from t_ir_single_column;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("system computer") as r2 from t_ir_single_column;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("computer") from t_ir_single_column where seq > 0;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("computer") from t_ir_single_column where seq > 0;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("system"), match (detail) against ("computer system") from t_ir_single_column where seq > 0;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("system"), match (detail) against ("computer system") from t_ir_single_column where seq > 0;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system"), match (detail) against ("computer system") from t_ir_single_column where seq > 0;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system"), match (detail) against ("computer system") from t_ir_single_column where seq > 0;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("system computer") as r2 from t_ir_single_column limit 3;
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("system computer") as r2 from t_ir_single_column limit 3;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0 limit 3;
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0 limit 3;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("system computer") as r2 from t_ir_single_column order by r1 desc;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("system computer") as r2 from t_ir_single_column order by r1 desc;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0 order by seq desc;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0 order by seq desc;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("computer") as r2 from t_ir_single_column order by r1 desc limit 3;
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") as r1, match (detail) against ("computer") as r2 from t_ir_single_column order by r1 desc limit 3;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0 order by seq desc limit 3;
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where seq > 0 order by seq desc limit 3;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") and match (detail) against ("system");
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") and match (detail) against ("system");
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") and match (detail, digest) against ("system");
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") and match (detail, digest) against ("system");
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") or match (detail) against ("system");
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") or match (detail) against ("system");
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") or match (detail, digest) against ("system");
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, seq from t_ir_single_column where match (detail) against ("computer") or match (detail, digest) against ("system");
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") or match (detail, digest) against ("system");
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") or match (detail, digest) against ("system");
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ count(if(match (detail) against ("computer"), 1, null)) from t_ir_single_column;
+select /*+ opt_param('rowsets_max_rows', 0) */ count(if(match (detail) against ("computer"), 1, null)) from t_ir_single_column;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ count(NULLIF(match (detail) against ("computer"), 0)) from t_ir_single_column;
+select /*+ opt_param('rowsets_max_rows', 0) */ count(NULLIF(match (detail) against ("computer"), 0)) from t_ir_single_column;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ count(NULLIF(match (detail) against ("system"), 0)) from t_ir_single_column;
+select /*+ opt_param('rowsets_max_rows', 0) */ count(NULLIF(match (detail) against ("system"), 0)) from t_ir_single_column;
+
+# should we enable the match against table on null side of the join？
+--error ER_NOT_SUPPORTED_YET
+explain select /*+ opt_param('rowsets_max_rows', 0) */ t1.seq, t2.seq, detail, digest from t_ir_single_column as t1 right join t_dim as t2 on (t1.seq = t2.seq) where match (detail) against ("computer");
+--error ER_NOT_SUPPORTED_YET
+select /*+ opt_param('rowsets_max_rows', 0) */ t1.seq, t2.seq, detail, digest from t_ir_single_column as t1 right join t_dim as t2 on (t1.seq = t2.seq) where match (detail) against ("computer");
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where match (detail) against ("computer") or seq > 0;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("computer") from t_ir_single_column where match (detail) against ("computer") or seq > 0;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer") or seq > 0;
+select /*+ opt_param('rowsets_max_rows', 0) */ digest, match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer") or seq > 0;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") > match (detail) against ("system");
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") > match (detail) against ("system");
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") < match (detail) against ("system");
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") < match (detail) against ("system");
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") <= match (detail) against ("system computer");
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") <= match (detail) against ("system computer");
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") > match (detail) against ("s");
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") > match (detail) against ("s");
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer") or match (detail) against ("system");
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer") or match (detail) against ("system");
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer") and match (detail) against ("system");
+select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where match (detail) against ("computer") and match (detail) against ("system");
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where (match (detail) against ("computer") or match (detail) against ("system")) and digest > 'a';
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where (match (detail) against ("computer") or match (detail) against ("system")) and digest > 'a';
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where (match (detail) against ("computer") and match (detail) against ("system")) and digest > 'a';
+select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer"), match (detail) against ("system") from t_ir_single_column where (match (detail) against ("computer") and match (detail) against ("system")) and digest > 'a';
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer") from t_ir_single_column where match (detail) against ("computer") >= 0;
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ match (detail) against ("computer") from t_ir_single_column where match (detail) against ("computer") >= 0;
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") < 2;
+select /*+ opt_param('rowsets_max_rows', 0) */ seq from t_ir_single_column where match (detail) against ("computer") < 2;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("computer") as r1, match (detail) against ("system") as r2 from t_ir_single_column where match (detail) against ("computer") > match (detail) against ("system");
+--result_format 2
+--replace_numeric_round 14
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("computer") as r1, match (detail) against ("system") as r2 from t_ir_single_column where match (detail) against ("computer") > match (detail) against ("system");
+--result_format 4
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, count(seq), digest from t_ir_single_column group by match (detail) against ("system");
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, count(seq), digest from t_ir_single_column group by match (detail) against ("system");
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, count(seq), digest, match (detail) against ("system") as score from t_ir_single_column group by match (detail) against ("system") having score > 0;
+select /*+ opt_param('rowsets_max_rows', 0) */ seq, count(seq), digest, match (detail) against ("system") as score from t_ir_single_column group by match (detail) against ("system") having score > 0;
+
+--error ER_BAD_FIELD_ERROR
+explain select /*+ opt_param('rowsets_max_rows', 0) */ seq, match (detail) against ("system") as score from t_ir_single_column group by match (detail) against ("system") having match (detail) against ("system") > 0;
+
+# taat test
+explain select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column;
+select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column limit 3;
+select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column limit 3;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column;
+select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column limit 3;
+select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column limit 3;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column where seq < 6;
+select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column where seq < 6;
+
+explain select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column where seq > 0 limit 5;
+select /*+ opt_param('rowsets_max_rows', 0) */ *,
+    match(detail) against('system test1 test2 test3 test4 test5 test6 test7 test8 test9 test10 test11 test12 test13 test14 test15 test16 test17 test18 test19 test20 test21 test22 test23 test24 test25 test26 test27 test28 test29 test30 test31 test32 test33 test34 test35 test36 test37 test38 test39 test40 test41 test42 test43 test44 test45 test46 test47 test48 test49 test50 test51 test52 test53 test54 test55 test56 test57 test58 test59 test60 test61 test62 test63 test64 test65 test66 test67 test68 test69 test70 test71 test72 test73 test74 test75 test76 test77 test78 test79 test80 test81 test82 test83 test84 test85 test86 test87 test88 test89 test90 test91 test92 test93 test94 test95 test96 test97 test98 test99 test100 test101 test102 test103 test104 test105 test106 test107 test108 test109 test110 test111 test112 test113 test114 test115 test116 test117 test118 test119 test120 test121 test122 test123 test124 test125 test126 test127 test128 test129 test130 test131 test132 test133 test134 test135 test136 test137 test138 test139 test140 test141 test142 test143 test144 test145 test146 test147 test148 test149 test150 test151 test152 test153 test154 test155 test156 test157 test158 test159 test160 test161 test162 test163 test164 test165 test166 test167 test168 test169 test170 test171 test172 test173 test174 test175 test176 test177 test178 test179 test180 test181 test182 test183 test184 test185 test186 test187 test188 test189 test190 test191 test192 test193 test194 test195 test196 test197 test198 test199 test200 test201 test202 test203 test204 test205 test206 test207 test208 test209 test210 test211 test212 test213 test214 test215 test216 test217 test218 test219 test220 test221 test222 test223 test224 test225 test226 test227 test228 test229 test230 test231 test232 test233 test234 test235 test236 test237 test238 test239 test240 test241 test242 test243 test244 test245 test246 test247 test248 test249 test250 test251 test252 test253 test254 test255 test256 test257 test258 test259 test260 test261 test262 test263 test264 test265 test266 test267 test268 test269 test270 test271 test272 test273 test274 test275 test276 test277 test278 test279 test280 test281 test282 test283 test284 test285 test286 test287 test288 test289 test290 test291 test292 test293 test294 test295 test296 test297 test298 test299 test300') as rel
+from t_ir_single_column where seq > 0 limit 5;
+
+--sleep 2
+alter system flush plan cache;
+
+--disable_warnings
+drop table if exists t_ir_single_column;
+drop table if exists t_dim;
+drop database fts;
+--enable_warnings
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+eval alter system set _enable_index_merge='$ci_saved__enable_index_merge';
+eval alter system set _rowsets_max_rows='$ci_saved__rowsets_max_rows';
+--enable_query_log

@@ -1,0 +1,389 @@
+#owner:yibo.tyf
+#owner group:sql2
+#tags:dml
+#description:dml语句、视图、索引
+#author:wb-hjw01054737
+--echo #Environmental cleaning
+--disable_warnings
+--error 0,1396
+drop user hjw@'%';
+create user hjw identified by 'hjw';
+--enable_warnings
+grant all on *.* to hjw WITH GRANT OPTION;
+--source include/check_schema_sync.inc
+connect (conn,$OBMYSQL_MS0,hjw,hjw,test,$OBMYSQL_PORT);
+--echo     #function-5     dml语句
+--echo     #function-6     视图
+--echo     #function-7     索引
+--echo     #function-5-1    insert语句
+--echo     #function-5-1-1    数值类型
+--error 0,1051
+drop table test1;
+create table test1(c1 bigint(100),c2 bigint(100));
+--error 0,1265
+insert into test1 values(hex(uuid_to_bin('12345678-398f-11ed-958e-7cd30abc95d8')),hex(uuid_to_bin('66666666-398f-11ed-958e-7cd30abc95d8')));
+insert into test1 values(1,2);
+insert into test1 values(2,3);
+insert into test1 values(3,4);
+select * from test1 order by c1 asc;
+--error 0,1265
+insert into test1(c1) select * from (select hex(uuid_to_bin('12345678-398f-11ed-958e-7cd30abc95d8')) from dual) as a;
+--error 0,1411
+insert into test1(c2) select * from (select hex(uuid_to_bin('swef5678-398f-11ed-958e-7cd30abc95d8')) from dual) as a;
+--echo     #function-5-1-2    字符类型
+--error 0,1051
+drop table test1;
+create table test1(c1 char(100),c2 char(100),c3 char(100));
+insert into test1 values(hex(uuid_to_bin('82134233-3990-11ed-958e-7cd30abc95d8')),hex(uuid_to_bin('12345678-398f-11ed-958e-7cd30abc95d8')),
+hex(uuid_to_bin('00000000-398f-11ed-958e-7cd30abc95d8')));
+select * from test1 order by c1 asc;
+--error 0,1411
+insert into test1(c1) values(hex(uuid_to_bin('精华精华-3990-11ed-958e-7cd30abc95d8')));
+--error 0,1411
+insert into test1(c1) values(hex(uuid_to_bin('精华精华精华精华-3990-11ed-958e-7cd30abc95d8')));
+--error 0,1411
+insert into test1(c1) values(hex(uuid_to_bin('jinghuay-3990-11ed-958e-7cd30abc95d8')));
+--error 0,1411
+insert into test1(c1) values(hex(uuid_to_bin('jing1234-3990-11ed-958e-7cd30abc95d8')));
+--error 0,1411
+insert into test1(c1) values(hex(uuid_to_bin('1234jing-3990-11ed-958e-7cd30abc95d8')));
+insert into test1(c1) values(hex(uuid_to_bin('1234abcd-3990-11ed-958e-7cd30abc95d8')));
+--error 0,1265,1292
+insert into test1(c1) values(hex(uuid_to_bin('1234abcd-3990-11ed-958e-7cd30abc95d8','1234abcd-3990-11ed-958e-7cd30abc95d8')));
+insert into test1 select * from (select c1,c2,c3 from test1) as a;
+select * from test1 order by c1 asc;
+--echo     #function-5-1-3    时间日期类型
+--error 0,1051
+drop table test1;
+create table test1(c1 date,c2 time,c3 year);
+select * from test1 order by c1 asc;
+--error 0,1690
+insert into test1 values(hex(uuid_to_bin('82134233-3990-11ed-958e-7cd30abc95d8')),hex(uuid_to_bin('12345678-398f-11ed-958e-7cd30abc95d8')),
+hex(uuid_to_bin('00000000-398f-11ed-958e-7cd30abc95d8')));
+select * from test1 order by c1 asc;
+--error 0,1411
+insert into test1 values(hex(uuid_to_bin('2020-02-03')),hex(uuid_to_bin('20:20:20')),hex(uuid_to_bin('2020')));
+insert into test1 values('2020-02-20','20:20:20','2022');
+select * from test1 order by c3 asc;
+--error 0,1411
+insert into test1 select * from(select uuid_to_bin(c1),uuid_to_bin(c2),uuid_to_bin(c3) from test1) as a;
+--echo     #function-5-1-4    json类型
+--error 0,1051
+drop table test1;
+create table test1(c1 json,c2 json);
+--error 0,1411
+insert into test1 values(hex(uuid_to_bin('')),hex(uuid_to_bin('6ccd780c-baba-1026-9564-5b8c656024db')));
+--error 0,3140
+insert into test1 values(hex(uuid_to_bin('{6ccd780c-baba-1026-9564-5b8c656024db}')),hex(uuid_to_bin('6ccd780c-baba-1026-9564-5b8c6560')));
+insert into test1 values('{"name":"zhangsan"}','{"age":18}');
+select * from test1 order by c1 asc;
+insert into test1 select * from(select * from test1) as a;
+select * from test1 order by c1 asc;
+--error 0,1411
+insert into test1 select * from(select uuid_to_bin(c1),uuid_to_bin(c2) from test1) as a;
+--echo     #function-5-2    select语句
+--error 0,1051
+drop table test1;
+create table test1(c1 int PRIMARY key AUTO_INCREMENT,c2 varchar(100),c3 varchar(100));
+insert into test1(c2,c3) values(hex(uuid_to_bin('661be1c9-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('7e915fff-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('867c697c-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a')));
+select * from test1 order by c1 asc;
+select * from test1 where c2='661be1c9-3f0b-11ed-8ff3-7cd30abc95d8';
+select * from test1 where c2=uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8');
+select * from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+--disable_warnings
+select * from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))+hex(uuid_to_bin('867c697c-3f0b-11ed-9291-b8599f1d613a'));
+select * from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))+hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'));
+select * from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))+hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))-hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))*hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))/hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))+3;
+select * from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))-3;
+select * from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))+null;
+--enable_warnings
+select * from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'));
+select * from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) or c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'));
+select * from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) or c3=hex(uuid_to_bin('7e915fff-3f0b-11ed-9291-b8599f1d613a'));
+select * from test1 where hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from test1 where hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from test1 where hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))
+or hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from test1 where hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))
+and hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from test1 order by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) asc;
+select * from test1 order by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) desc;
+select hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) from test1 order by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) asc;
+select hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) from test1 order by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) desc;
+select * from test1 group by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) HAVING hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) order by c1 asc;
+select * from test1 group by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) HAVING hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) order by c1 desc;
+select * from test1 group by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) HAVING hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) order by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) desc;
+select * from test1 group by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) HAVING hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))<2 order by c1 asc;
+select * from test1 group by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) HAVING hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))>2 order by c1 asc;
+select * from test1 group by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) HAVING hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))=2 order by c1 asc;
+select CASE c2  WHEN hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) THEN '男'  WHEN 0 THEN hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))  ELSE '其他' END  from test1 order by c1 asc;
+select CASE hex(uuid_to_bin('867c697c-3f0b-11ed-9291-b8599f1d613a')) WHEN hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) THEN '男'  WHEN 0 THEN hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))  ELSE '其他' END  from test1 order by c1 asc;
+select CASE hex(uuid_to_bin('867c697c-3f0b-11ed-9291-b8599f1d613a')) WHEN hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) THEN '男'  WHEN hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) THEN hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))  ELSE '其他' END  from test1 order by c1 asc;
+select * from test1 where EXISTS(select c2 from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from test1 where EXISTS(select hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from test1 where EXISTS(select hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) from test1 where hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from test1 where not EXISTS(select c2 from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from test1 where not EXISTS(select hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from test1 where not EXISTS(select hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) from test1 where hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from test1 where c2 in(select c2 from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from test1 where c2 not in(select c2 from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from test1 where hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) in(select c2 from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from test1 where hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) not in(select c2 from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from test1 where c2=any(select c1 from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'))) order by c1 asc;
+# NLJ rescans convert the original string parameter and retain its runtime warning.
+select * from test1 where c2>any(select c1 from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'))) order by c1 asc;
+--replace_regex /(Warning\t1292\tTruncated incorrect DECIMAL value: '([0-9A-F]+)')\n(?:Warning\t1292\tTruncated incorrect DECIMAL value: '\2')+/\1/g
+select * from test1 where c2<any(select c1 from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'))) order by c1 asc;
+select * from test1 where c2=all(select c1 from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'))) order by c1 asc;
+select * from test1 where c2>all(select c1 from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'))) order by c1 asc;
+--replace_regex /(Warning\t1292\tTruncated incorrect DECIMAL value: '([0-9A-F]+)')\n(?:Warning\t1292\tTruncated incorrect DECIMAL value: '\2')+/\1/g
+select * from test1 where c2<all(select c1 from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'))) order by c1 asc;
+select * from test1 where c2 like '%(select c1 from test1 where c2=hex(uuid_to_bin(854dc29c-3f0b-11ed-8ff3-7cd30abc95d8)) and c3=hex(uuid_to_bin(86d336c9-3f0b-11ed-9291-b8599f1d613a)))%' order by c1 asc;
+select * from test1 where c2 like '%hex(uuid_to_bin(854dc29c-3f0b-11ed-8ff3-7cd30abc95d8))%' order by c1 asc;
+select * from test1 where c2 like '%854dc29c%' order by c1 asc;
+--echo     #function-5-3    update语句
+--error 0,1051
+drop table test1;
+create table test1(c1 int PRIMARY key AUTO_INCREMENT,c2 varchar(100),c3 varchar(100));
+insert into test1(c2,c3) values(hex(uuid_to_bin('661be1c9-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('7e915fff-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('867c697c-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a')));
+select * from test1 order by c1 asc;
+--error 0,1265
+update test1 set c2=hex(uuid_to_bin('99cb3d42-3f0b-11ed-8ff3-7cd30abc95d8'))+hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')) where
+c3=hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a'));
+select * from test1 order by c1 asc;
+--error 0,1265
+update test1 set c2=hex(uuid_to_bin('66cb3d42-3f0b-11ed-8ff3-7cd30abc95d8'))-hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')) where
+c3=hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a'));
+select * from test1 order by c1 asc;
+--error 0,1265
+update test1 set c2=hex(uuid_to_bin('16cb3d42-3f0b-11ed-8ff3-7cd30abc95d8'))*hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')) where
+c3=hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a'));
+select * from test1 order by c1 asc;
+--error 0,1265
+update test1 set c2=hex(uuid_to_bin('99cb3d42-3f0b-11ed-8ff3-7cd30abc95d8'))/hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')) where
+c3=hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a'));
+select * from test1 order by c1 asc;
+--error 0,1265
+update test1 set c2=hex(uuid_to_bin('86cb3d42-3f0b-11ed-8ff3-7cd30abc95d8'))+5 where c3=hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a'));
+select * from test1 order by c1 asc;
+update test1 set c2=hex(uuid_to_bin('44cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')),c3=hex(uuid_to_bin('10cb3d42-3f0b-11ed-8ff3-7cd30abc95d8'))
+where c3=hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a'));
+select * from test1 order by c1 asc;
+--error 0,1242
+update test1 set c2=hex(uuid_to_bin('44cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')),c3=hex(uuid_to_bin('10cb3d42-3f0b-11ed-8ff3-7cd30abc95d8'))
+where c3=(select hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a')) from test1);
+select * from test1 order by c1 asc;
+--echo     #function-5-4    delete语句
+DELETE from test1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from test1 order by c1 asc;
+DELETE from test1 where c2=(select * from (select c2 from test1 where c2=hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')))as a) ;
+select * from test1 order by c1 asc;
+DELETE from test1 where c2=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('10CB3D423F0B11ED8FF37CD30ABC95D8'));
+select * from test1 order by c1 asc;
+DELETE from test1 where c2=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')) or c3=hex(uuid_to_bin('10CB3D423F0B11ED8FF37CD30ABC95D8'));
+select * from test1 order by c1 asc;
+drop table test1;
+--echo     #function-6     视图=====>insert+select
+--error 0,1051
+drop table test1;
+--error 0,1051
+drop view view_1;
+create table test1(c1 int PRIMARY key AUTO_INCREMENT,c2 varchar(100),c3 varchar(100));
+create view view_1 as select * from test1;
+insert into view_1(c2,c3) values(hex(uuid_to_bin('661be1c9-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a')));
+insert into view_1(c2,c3) values(hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('7e915fff-3f0b-11ed-9291-b8599f1d613a')));
+insert into view_1(c2,c3) values(hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('867c697c-3f0b-11ed-9291-b8599f1d613a')));
+insert into view_1(c2,c3) values(hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a')));
+select * from view_1 order by c1 asc;
+select * from test1 order by c1 asc;
+insert into view_1(c2,c3) select c2,c3 from view_1;
+select * from view_1 order by c1 asc;
+select * from test1 order by c1 asc;
+select * from view_1 where c2='661BE1C93F0B11ED8FF37CD30ABC95D8';
+select * from view_1 where c2=uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8');
+select * from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+--disable_warnings
+select * from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))+hex(uuid_to_bin('867c697c-3f0b-11ed-9291-b8599f1d613a'));
+select * from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))+hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'));
+select * from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))+hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))-hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))*hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))/hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))+3;
+select * from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))-3;
+select * from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))+null;
+--enable_warnings
+select * from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'));
+select * from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) or c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'));
+select * from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) or c3=hex(uuid_to_bin('7e915fff-3f0b-11ed-9291-b8599f1d613a'));
+select * from view_1 where hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from view_1 where hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from view_1 where hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))
+or hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from view_1 where hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))
+and hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from view_1 order by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) asc;
+select * from view_1 order by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) desc;
+select hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) from view_1 order by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) asc;
+select hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) from view_1 order by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) desc;
+select * from view_1 group by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) HAVING hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) order by c1 asc;
+select * from view_1 group by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) HAVING hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) order by c1 desc;
+select * from view_1 group by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) HAVING hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) order by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) desc;
+select * from view_1 group by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) HAVING hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))<2 order by c1 asc;
+select * from view_1 group by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) HAVING hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))>2 order by c1 asc;
+select * from view_1 group by hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) HAVING hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))=2 order by c1 asc;
+select CASE c2  WHEN hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) THEN '男'  WHEN 0 THEN hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))  ELSE '其他' END  from view_1 order by c1 asc;
+select CASE hex(uuid_to_bin('867c697c-3f0b-11ed-9291-b8599f1d613a')) WHEN hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) THEN '男'  WHEN 0 THEN hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))  ELSE '其他' END  from view_1 order by c1 asc;
+select CASE hex(uuid_to_bin('867c697c-3f0b-11ed-9291-b8599f1d613a')) WHEN hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) THEN '男'  WHEN hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) THEN hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))  ELSE '其他' END  from view_1 order by c1 asc;
+select * from view_1 where EXISTS(select c2 from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from view_1 where EXISTS(select hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from view_1 where EXISTS(select hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) from view_1 where hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from view_1 where not EXISTS(select c2 from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from view_1 where not EXISTS(select hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from view_1 where not EXISTS(select hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) from view_1 where hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from view_1 where c2 in(select c2 from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from view_1 where c2 not in(select c2 from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from view_1 where hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) in(select c2 from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from view_1 where hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) not in(select c2 from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'))) order by c1 asc;
+select * from view_1 where c2=any(select c1 from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'))) order by c1 asc;
+# The view also retains a conversion warning for every NLJ rescan.
+select * from view_1 where c2>any(select c1 from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'))) order by c1 asc;
+--replace_regex /(Warning\t1292\tTruncated incorrect DECIMAL value: '([0-9A-F]+)')\n(?:Warning\t1292\tTruncated incorrect DECIMAL value: '\2')+/\1/g
+select * from view_1 where c2<any(select c1 from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'))) order by c1 asc;
+select * from view_1 where c2=all(select c1 from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'))) order by c1 asc;
+select * from view_1 where c2>all(select c1 from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'))) order by c1 asc;
+--replace_regex /(Warning\t1292\tTruncated incorrect DECIMAL value: '([0-9A-F]+)')\n(?:Warning\t1292\tTruncated incorrect DECIMAL value: '\2')+/\1/g
+select * from view_1 where c2<all(select c1 from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a'))) order by c1 asc;
+select * from view_1 where c2 like '%(select c1 from view_1 where c2=hex(uuid_to_bin(854dc29c-3f0b-11ed-8ff3-7cd30abc95d8)) and c3=hex(uuid_to_bin(86d336c9-3f0b-11ed-9291-b8599f1d613a)))%' order by c1 asc;
+select * from view_1 where c2 like '%hex(uuid_to_bin(854dc29c-3f0b-11ed-8ff3-7cd30abc95d8))%' order by c1 asc;
+select * from view_1 where c2 like '%854dc29c%' order by c1 asc;
+--echo     #function-6     视图=====>update
+--error 0,1265
+update view_1 set c2=hex(uuid_to_bin('99cb3d42-3f0b-11ed-8ff3-7cd30abc95d8'))+hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')) where
+c3=hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a'));
+select * from view_1 order by c1 asc;
+--error 0,1265
+update view_1 set c2=hex(uuid_to_bin('66cb3d42-3f0b-11ed-8ff3-7cd30abc95d8'))-hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')) where
+c3=hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a'));
+select * from view_1 order by c1 asc;
+--error 0,1265
+update view_1 set c2=hex(uuid_to_bin('16cb3d42-3f0b-11ed-8ff3-7cd30abc95d8'))*hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')) where
+c3=hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a'));
+select * from view_1 order by c1 asc;
+--error 0,1265
+update view_1 set c2=hex(uuid_to_bin('99cb3d42-3f0b-11ed-8ff3-7cd30abc95d8'))/hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')) where
+c3=hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a'));
+select * from view_1 order by c1 asc;
+--error 0,1265
+update view_1 set c2=hex(uuid_to_bin('86cb3d42-3f0b-11ed-8ff3-7cd30abc95d8'))+5 where c3=hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a'));
+select * from view_1 order by c1 asc;
+--error 0,1265
+update view_1 set c2=hex(uuid_to_bin('44cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')),c3=hex(uuid_to_bin('10cb3d42-3f0b-11ed-8ff3-7cd30abc95d8'))
+where c3=hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a'));
+select * from view_1 order by c1 asc;
+--error 0,1242
+update view_1 set c2=hex(uuid_to_bin('44cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')),c3=hex(uuid_to_bin('10cb3d42-3f0b-11ed-8ff3-7cd30abc95d8'))
+where c3=(select hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a')) from view_1);
+select * from view_1 order by c1 asc;
+--echo     #function-6     视图=====>delete
+DELETE from view_1 where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+select * from view_1 order by c1 asc;
+DELETE from view_1 where c2=(select * from (select c2 from view_1 where c2=hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')))as a LIMIT 1);
+select * from view_1 order by c1 asc;
+DELETE from view_1 where c2=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')) and c3=hex(uuid_to_bin('10CB3D423F0B11ED8FF37CD30ABC95D8'));
+select * from view_1 order by c1 asc;
+DELETE from view_1 where c2=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')) or c3=hex(uuid_to_bin('10CB3D423F0B11ED8FF37CD30ABC95D8'));
+select * from view_1 order by c1 asc;
+drop view view_1;
+drop table test1;
+--echo     #function-7     索引=====>唯一索引
+--error 0,1051
+drop table test1;
+create table test1(c1 int PRIMARY key AUTO_INCREMENT,c2 varchar(100),c3 varchar(100));
+insert into test1(c2,c3) values(hex(uuid_to_bin('661be1c9-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('7e915fff-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('867c697c-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a')));
+select * from test1 order by c1 asc;
+create UNIQUE index index_1 on test1(c2);
+--error 0,1062
+insert into test1(c2,c3) values(hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a')));
+--error 0,1062
+insert into test1(c2,c3) select c2,c3 from test1;
+insert into test1(c2,c3) values(hex(uuid_to_bin('84cb3d43-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('867c699c-3f0b-11ed-9291-b8599f1d613a')));
+select c2,c3 from test1 order by c2 asc;
+update test1 set c2=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')) where c3=hex(uuid_to_bin('7e915fff-3f0b-11ed-9291-b8599f1d613a'));
+select c2,c3 from test1 order by c2 asc;
+--error 0,1062
+update test1 set c2=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')) where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+--error 0,1062
+update test1 set c2=(select c2 from test1 where c2=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))) where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+drop table test1;
+--echo     #function-7     索引=====>复合索引
+--error 0,1051
+drop table test1;
+create table test1(c1 int PRIMARY key AUTO_INCREMENT,c2 varchar(100),c3 varchar(100));
+insert into test1(c2,c3) values(hex(uuid_to_bin('661be1c9-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('7e915fff-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('867c697c-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a')));
+select * from test1 order by c1 asc;
+create index index_1 on test1(c2,c3);
+--error 0,1062
+insert into test1(c2,c3) values(hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a')));
+--error 0,1062
+insert into test1(c2,c3) select c2,c3 from test1;
+insert into test1(c2,c3) values(hex(uuid_to_bin('84cb3d43-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('867c699c-3f0b-11ed-9291-b8599f1d613a')));
+select c2,c3 from test1 order by c2 asc;
+update test1 set c2=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')) where c3=hex(uuid_to_bin('7e915fff-3f0b-11ed-9291-b8599f1d613a'));
+select c2,c3 from test1 order by c2 asc;
+update test1 set c2=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')) where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+select c2,c3 from test1 order by c2 asc;
+--error 0,1242
+update test1 set c2=(select c2 from test1 where c2=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))) where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+update test1 set c2=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')),c3=hex(uuid_to_bin('7e915fff-3f0b-11ed-9291-b8599f1d613a')) where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+select c2,c3 from test1 order by c2 asc;
+drop table test1;
+--echo     #function-7     索引=====>普通索引
+--error 0,1051
+drop table test1;
+create table test1(c1 int PRIMARY key AUTO_INCREMENT,c2 varchar(100),c3 varchar(100));
+insert into test1(c2,c3) values(hex(uuid_to_bin('661be1c9-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('658517a8-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('7e915fff-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('84cb3d42-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('867c697c-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) values(hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a')));
+select * from test1 order by c1 asc;
+create index index_1 on test1(c2);
+insert into test1(c2,c3) values(hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('86d336c9-3f0b-11ed-9291-b8599f1d613a')));
+insert into test1(c2,c3) select c2,c3 from test1;
+insert into test1(c2,c3) values(hex(uuid_to_bin('84cb3d43-3f0b-11ed-8ff3-7cd30abc95d8')),hex(uuid_to_bin('867c699c-3f0b-11ed-9291-b8599f1d613a')));
+select c2,c3 from test1 order by c2 asc;
+update test1 set c2=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')) where c3=hex(uuid_to_bin('7e915fff-3f0b-11ed-9291-b8599f1d613a'));
+select c2,c3 from test1 order by c2 asc;
+update test1 set c2=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8')) where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+--error 0,1242
+update test1 set c2=(select c2 from test1 where c2=hex(uuid_to_bin('7945c0ae-3f0b-11ed-8ff3-7cd30abc95d8'))) where c2=hex(uuid_to_bin('854dc29c-3f0b-11ed-8ff3-7cd30abc95d8'));
+drop table test1;
+--echo # Clean up users
+connection default;
+--disable_warnings
+--error 0,1396
+drop user hjw@'%' ;
+--enable_warnings
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+disconnect conn;
+--enable_query_log
