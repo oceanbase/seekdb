@@ -84,40 +84,26 @@ impl TabletStore {
             .filter(|&&s| s <= 1)
             .ok_or(Error::Corrupt)?;
         let prefix = [HEAD[0], slot];
-        let mut changes = BTreeMap::new();
+        let mut changes = wanted_chunks(prefix, records.entries())?;
         // Transaction keys have a fixed width and form the first section.
         // Seek past that section, then reconcile the remaining metadata.
         let mut metadata = kv::Range::prefix(&prefix);
         metadata.start = std::ops::Bound::Included(
             [&prefix[..], CheckpointRecords::after_transactions_prefix()].concat(),
         );
-        let mut cursor = snapshot.scan(metadata)?;
-        while let Some(key) = cursor.next_key().transpose()? {
-            changes.insert(key, None);
-        }
+        reconcile(&mut changes, snapshot.scan(metadata)?)?;
         for key in records.removed_transaction_keys().chain(
             records
                 .entries()
                 .map(|(key, _)| key)
                 .filter(|key| CheckpointRecords::is_transaction_key(key)),
         ) {
-            let mut cursor = snapshot.scan(kv::Range::prefix(&[&prefix[..], key].concat()))?;
-            while let Some(key) = cursor.next_key().transpose()? {
-                changes.insert(key, None);
-            }
-        }
-        for (name, value) in records.entries() {
-            for index in 0..value.len().div_ceil(CHUNK_BYTES).max(1) {
-                let key = [&prefix[..], name, &(index as u64).to_be_bytes()].concat();
-                let start = index * CHUNK_BYTES;
-                let part = &value[start..value.len().min(start + CHUNK_BYTES)];
-                changes.insert(key, Some(part));
-            }
+            let range = kv::Range::prefix(&[&prefix[..], key].concat());
+            reconcile(&mut changes, snapshot.scan(range)?)?;
         }
         let mut txn = self.store.begin()?;
         for (key, value) in changes {
             match value {
-                Some(bytes) if snapshot.get(&key)?.as_deref() == Some(bytes) => {}
                 Some(bytes) => txn.put(&key, bytes)?,
                 None => {
                     txn.delete(&key)?;
@@ -143,28 +129,10 @@ impl TabletStore {
             _ => return Err(Error::Corrupt),
         };
         let prefix = [HEAD[0], slot];
-        let mut wanted = BTreeMap::new();
-        for (name, value) in entries {
-            for index in 0..value.len().div_ceil(CHUNK_BYTES).max(1) {
-                let key = [&prefix[..], name, &(index as u64).to_be_bytes()].concat();
-                let start = index * CHUNK_BYTES;
-                let part = &value[start..value.len().min(start + CHUNK_BYTES)];
-                if wanted.insert(key, part).is_some() {
-                    return Err(Error::Corrupt);
-                }
-            }
-        }
-        // A crash while updating this slot leaves the other slot selected.
-        // Compare against the actual inactive contents, including a prior failed attempt.
-        let mut changes = Vec::new();
-        for entry in snapshot.scan(kv::Range::prefix(&prefix))? {
-            let (key, bytes) = entry?;
-            match wanted.remove(&key) {
-                Some(value) if value == bytes => {}
-                replacement => changes.push((key, replacement)),
-            }
-        }
-        changes.extend(wanted.into_iter().map(|(key, value)| (key, Some(value))));
+        let mut wanted = wanted_chunks(prefix, entries)?;
+        // Compare against the actual inactive slot, including a prior failed attempt.
+        reconcile(&mut wanted, snapshot.scan(kv::Range::prefix(&prefix))?)?;
+        let changes: Vec<_> = wanted.into_iter().collect();
         drop(snapshot);
         for batch in changes.chunks(16) {
             let mut txn = self.store.begin()?;
@@ -183,6 +151,43 @@ impl TabletStore {
         txn.commit()?;
         Ok(())
     }
+}
+
+type Changes<'a> = BTreeMap<Vec<u8>, Option<&'a [u8]>>;
+
+fn wanted_chunks<'a>(
+    prefix: [u8; 2],
+    entries: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+) -> Result<Changes<'a>, Error> {
+    let mut changes = BTreeMap::new();
+    for (name, value) in entries {
+        for index in 0..value.len().div_ceil(CHUNK_BYTES).max(1) {
+            let key = [&prefix[..], name, &(index as u64).to_be_bytes()].concat();
+            let start = index * CHUNK_BYTES;
+            let part = &value[start..value.len().min(start + CHUNK_BYTES)];
+            if changes.insert(key, Some(part)).is_some() {
+                return Err(Error::Corrupt);
+            }
+        }
+    }
+    Ok(changes)
+}
+
+fn reconcile(changes: &mut Changes<'_>, cursor: kv::Cursor<'_>) -> Result<(), Error> {
+    use std::collections::btree_map::Entry;
+    for entry in cursor {
+        let (key, bytes) = entry?;
+        match changes.entry(key) {
+            Entry::Occupied(slot) if *slot.get() == Some(bytes.as_slice()) => {
+                slot.remove();
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(None);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 pub struct RecoveryRecords {
