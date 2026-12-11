@@ -15,14 +15,14 @@
 mod tablet_lifecycle;
 mod checkpoint;
 mod maintenance;
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "redox"))]
 mod replication;
-mod rows;
 mod startup;
 
 pub use tablet_lifecycle::METADATA_TABLET;
 pub use maintenance::MaintenanceReport;
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "redox"))]
 pub use replication::{Baseline, Standby};
-pub use rows::{IndexKeys, PinnedRows, RowWrite};
 
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -40,7 +40,6 @@ pub enum Error {
     DirectorySync(file_io::DirectorySyncError),
     Wal(wal::Error),
     Transaction(transaction::Error),
-    RowConflict(Option<transaction::LockRelease>),
     Tablet(tablet_storage::Error),
     TabletWalMismatch(transaction::TabletPublication),
     MissingWal,
@@ -63,8 +62,8 @@ impl From<wal::Error> for Error {
     }
 }
 
-impl From<kv::Error> for Error {
-    fn from(error: kv::Error) -> Self {
+impl From<storage_metadata::Error> for Error {
+    fn from(error: storage_metadata::Error) -> Self {
         Self::Tablet(error.into())
     }
 }
@@ -73,7 +72,7 @@ pub struct StorageEngine {
     engine: Arc<Engine>,
     tablet_lifecycle: Mutex<()>,
     tablets: TabletStore,
-    metadata: kv::Store,
+    metadata: storage_metadata::Store,
     stream: Stream,
     wal: Env,
     checkpoint: CheckpointStore,
@@ -98,7 +97,7 @@ impl StorageEngine {
 
     /// Instance-local metadata shared by components. First key bytes 0 through
     /// 11 are reserved for tablet storage.
-    pub fn metadata(&self) -> &kv::Store {
+    pub fn metadata(&self) -> &storage_metadata::Store {
         &self.metadata
     }
 

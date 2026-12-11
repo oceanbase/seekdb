@@ -22,7 +22,7 @@ use std::time::Instant;
 use std::{io, num::NonZeroUsize, sync::Arc};
 
 use native_catalog::Catalog;
-use storage_engine::StorageEngine;
+use crate::instance::Instance;
 use sql_engine::{
     DdlStatement, SavepointCommand, SessionCommand, Statement,
     TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,
@@ -99,7 +99,6 @@ impl QueryError {
     pub(crate) fn storage(error: storage_engine::Error) -> Self {
         match error {
             storage_engine::Error::Transaction(error) => Self::Transaction(error),
-            storage_engine::Error::RowConflict(release) => Self::RowConflict(release),
             storage_engine::Error::Tablet(error) => Self::tablet(error),
             error => Self::Storage(Arc::new(error)),
         }
@@ -183,7 +182,7 @@ fn compile_write(access: &Access<'_>, source: sql_engine::WriteSource<'_>, param
 }
 
 pub(crate) struct Session {
-    instance: Arc<StorageEngine>,
+    instance: Arc<Instance>,
     socket: TcpStream,
     client_id: u32,
     database: String,
@@ -202,7 +201,7 @@ struct TransactionOverrides {
 }
 
 impl Session {
-    pub(crate) fn new(instance: Arc<StorageEngine>, config: Arc<Config>, socket: TcpStream, client_id: u32) -> Self {
+    pub(crate) fn new(instance: Arc<Instance>, config: Arc<Config>, socket: TcpStream, client_id: u32) -> Self {
         let snapshot = config.snapshot();
         Self {
             instance,

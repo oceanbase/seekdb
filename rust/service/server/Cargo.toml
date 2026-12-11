@@ -9,6 +9,8 @@ name = "seekdb"
 path = "src/main.rs"
 
 [dependencies]
+kv = { workspace = true }
+storage-metadata = { workspace = true }
 variables = { workspace = true }
 storage-engine = { workspace = true }
 native-catalog = { workspace = true }

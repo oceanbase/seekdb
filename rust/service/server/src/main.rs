@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod instance;
 mod postgres;
 mod storage_maintenance;
 mod rows;
@@ -28,7 +29,8 @@ use std::thread::{self, JoinHandle};
 
 use variables::{instance::{Config, Values}, Key};
 use native_catalog::Catalog;
-use storage_engine::{StorageEngine, Standby};
+use instance::{Instance, open_metadata};
+use storage_engine::Standby;
 
 const MAX_CONNECTIONS: usize = 128;
 
@@ -39,12 +41,12 @@ fn main() -> io::Result<()> {
             let primary = Path::new(primary);
             let standby = Path::new(standby);
             return match action.to_str() {
-                Some("seed") => StorageEngine::open_existing(primary)
-                    .and_then(|instance| instance.capture_baseline()?.seed(standby)),
-                Some("catch-up") => Standby::open(standby)
+                Some("seed") => Instance::open_existing(primary)
+                    .and_then(|instance| instance.capture_baseline()?.seed(standby, tablet_storage::TableLayout::default(), open_metadata)),
+                Some("catch-up") => Standby::open(standby, tablet_storage::TableLayout::default(), open_metadata)
                     .and_then(|mut receiver| receiver.catch_up_from(primary))
                     .map(|_| ()),
-                Some("switchover") => Standby::open(standby)
+                Some("switchover") => Standby::open(standby, tablet_storage::TableLayout::default(), open_metadata)
                     .and_then(|receiver| receiver.switchover(primary))
                     .map(|_| ()),
                 _ => return Err(usage()),
@@ -77,7 +79,7 @@ fn main() -> io::Result<()> {
     }
     shutdown::install()?;
     let instance = Arc::new(
-        StorageEngine::open(Path::new("."))
+        Instance::open(Path::new("."))
             .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?,
     );
     Catalog::new(&instance)
@@ -142,7 +144,7 @@ impl Connections {
     fn accept(
         &mut self,
         listener: &TcpListener,
-        instance: &Arc<StorageEngine>,
+        instance: &Arc<Instance>,
         config: &Arc<Config>,
         authentication: &Arc<postgres::Authentication>,
     ) -> io::Result<()> {
@@ -186,7 +188,7 @@ impl Connections {
     fn spawn(
         &mut self,
         stream: TcpStream,
-        instance: Arc<StorageEngine>,
+        instance: Arc<Instance>,
         config: Arc<Config>,
         authentication: Arc<postgres::Authentication>,
         id: u32,

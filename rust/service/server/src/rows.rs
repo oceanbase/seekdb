@@ -38,7 +38,9 @@ use transaction::{ScanRange, Snapshot, TabletId, Transaction};
 
 use crate::session::QueryError;
 use native_catalog::Catalog;
-use storage_engine::{IndexKeys, PinnedRows, RowWrite, StorageEngine};
+mod mutations;
+use mutations::{IndexKeys, PinnedRows, RowWrite};
+use crate::instance::Instance;
 
 pub(crate) struct TableLayout {
     layout: RowLayout,
@@ -419,7 +421,7 @@ pub(crate) struct RelationDependency {
 }
 
 pub(crate) struct Access<'a> {
-    pub instance: &'a StorageEngine,
+    pub instance: &'a Instance,
     pub snapshot: Snapshot,
     pub database: &'a [u8],
     pub dependencies: Option<&'a RefCell<Vec<RelationDependency>>>,
@@ -688,8 +690,7 @@ impl ScanReader for Access<'_> {
     fn prepare(&self, table: &Table) -> Result<PinnedTable, QueryError> {
         let rows = self
             .instance
-            .pin_table(&self.snapshot, table.tablet, table.indexes.iter().map(|index| index.tablet))
-            .map_err(QueryError::storage)?;
+            .pin_table(&self.snapshot, table.tablet, table.indexes.iter().map(|index| index.tablet))?;
         Ok(PinnedTable {
             table: table.clone(),
             rows,
@@ -831,15 +832,9 @@ impl FulltextSource for NoIndex {
 }
 
 pub(crate) struct Writer<'a> {
-    pub instance: &'a StorageEngine,
+    pub instance: &'a Instance,
     pub tx: &'a Transaction,
     pub statement: &'a transaction::Statement,
-}
-
-impl From<storage_engine::Error> for QueryError {
-    fn from(error: storage_engine::Error) -> Self {
-        Self::storage(error)
-    }
 }
 
 fn index_keys<'a>(

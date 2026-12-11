@@ -95,7 +95,7 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::sync::Arc;
 
-    use storage_engine::StorageEngine;
+    use crate::instance::Instance;
     use row_data::Value;
     use variables::instance::Config;
 
@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn mixed_column_layouts_remain_readable_after_storage_rewrites() {
         let dir = tempfile::tempdir().unwrap();
-        let instance = Arc::new(StorageEngine::open(dir.path()).unwrap());
+        let instance = Arc::new(Instance::open(dir.path()).unwrap());
         let config_path = dir.path().join("etc/test.conf");
         Config::install(&config_path, Default::default()).unwrap();
         let config = Arc::new(Config::open(&config_path, Default::default()).unwrap());

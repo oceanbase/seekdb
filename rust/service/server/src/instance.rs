@@ -1,0 +1,92 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::{ops::Deref, path::Path};
+
+use storage_engine::{Error, StorageEngine};
+
+/// User-table instance backed by a private metadata KV instance.
+pub(crate) struct Instance(StorageEngine);
+
+impl Instance {
+    pub(crate) fn open(path: &Path) -> Result<Self, Error> {
+        StorageEngine::open_with_metadata(path, true, open_metadata).map(Self)
+    }
+
+    pub(crate) fn open_existing(path: &Path) -> Result<Self, Error> {
+        StorageEngine::open_with_metadata(path, false, open_metadata).map(Self)
+    }
+}
+
+impl Deref for Instance {
+    type Target = StorageEngine;
+
+    fn deref(&self) -> &StorageEngine {
+        &self.0
+    }
+}
+
+pub(crate) fn open_metadata(path: &Path, create: bool) -> Result<storage_metadata::Store, Error> {
+    let store = if create {
+        kv::Store::open(path)
+    } else {
+        kv::Store::open_existing(path)
+    };
+    store
+        .map(|store| store.as_metadata())
+        .map_err(|error| Error::from(storage_metadata::Error::from(error)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instance_metadata_and_tablets_share_one_store_across_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let key = b"another-component/state";
+        // A component can have local data before the main WAL is bootstrapped.
+        {
+            let metadata = kv::Store::open(directory.path().join("tablet")).unwrap();
+            let mut write = metadata.begin().unwrap();
+            write.put(key, b"initial").unwrap();
+            write.commit().unwrap();
+        }
+        let tablet = {
+            let instance = Instance::open(directory.path()).unwrap();
+            let metadata = instance.metadata().clone();
+            assert_eq!(
+                metadata.get(key).unwrap().as_deref(),
+                Some(b"initial".as_slice())
+            );
+            let tx = instance
+                .transaction_engine()
+                .begin(transaction::Isolation::ReadCommitted, false)
+                .unwrap();
+            let tablet = instance.stage_create_tablet(&tx).unwrap();
+            instance.commit(&tx).unwrap();
+            let mut write = metadata.begin().unwrap();
+            write.put(key, b"updated").unwrap();
+            write.commit().unwrap();
+            instance.checkpoint().unwrap();
+            tablet
+        };
+        let instance = Instance::open_existing(directory.path()).unwrap();
+        assert_eq!(
+            instance.metadata().get(key).unwrap().as_deref(),
+            Some(b"updated".as_slice())
+        );
+        instance.tablets().pin(tablet).unwrap();
+    }
+}

@@ -8,7 +8,7 @@ native_rust_library(
     deps = all_crate_deps(normal = True) + [
         "//rust/replication/wal:wal",
         "//rust/storage/file-io:file_io",
-        "//rust/storage/kv:kv",
+        "//rust/storage/storage-metadata:storage_metadata",
         "//rust/storage/tablet-storage:tablet_storage",
         "//rust/transaction/transaction:transaction",
     ],

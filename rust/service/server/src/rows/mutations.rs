@@ -15,14 +15,15 @@
 use tablet_storage::TabletRead;
 use transaction::{Mutation, Snapshot, Statement, TabletId, Transaction, WriteTarget};
 
-use crate::{Error, StorageEngine};
+use crate::instance::Instance;
+use crate::session::QueryError;
 
-pub struct PinnedRows {
+pub(super) struct PinnedRows {
     pub table: TabletRead,
     pub indexes: Vec<(TabletId, TabletRead)>,
 }
 
-pub enum RowWrite<'a> {
+pub(super) enum RowWrite<'a> {
     Insert {
         key: &'a [u8],
         value: &'a [u8],
@@ -38,31 +39,31 @@ pub enum RowWrite<'a> {
     },
 }
 
-pub struct IndexKeys {
+pub(super) struct IndexKeys {
     pub tablet: TabletId,
     pub unique: bool,
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,
 }
 
-impl StorageEngine {
-    pub fn pin_table(
+impl Instance {
+    pub(super) fn pin_table(
         &self,
         snapshot: &Snapshot,
         table: TabletId,
         indexes: impl IntoIterator<Item = TabletId>,
-    ) -> Result<PinnedRows, Error> {
+    ) -> Result<PinnedRows, QueryError> {
         let table = self
-            .tablets
+            .tablets()
             .pin_read(table, snapshot)
-            .map_err(Error::Tablet)?;
+            .map_err(QueryError::tablet)?;
         let indexes = indexes
             .into_iter()
             .map(|tablet| {
-                self.tablets
+                self.tablets()
                     .pin_read(tablet, snapshot)
                     .map(|read| (tablet, read))
-                    .map_err(Error::Tablet)
+                    .map_err(QueryError::tablet)
             })
             .collect::<Result<_, _>>()?;
         Ok(PinnedRows { table, indexes })
@@ -70,17 +71,14 @@ impl StorageEngine {
 
     /// Stage the base row and its index changes in one statement.
     /// The caller rolls back the statement if a write or index key fails.
-    pub fn write_row<E>(
+    pub(super) fn write_row(
         &self,
         tx: &Transaction,
         statement: &Statement,
         target: WriteTarget,
         row: RowWrite<'_>,
-        indexes: impl IntoIterator<Item = Result<IndexKeys, E>>,
-    ) -> Result<(), E>
-    where
-        E: From<Error>,
-    {
+        indexes: impl IntoIterator<Item = Result<IndexKeys, QueryError>>,
+    ) -> Result<(), QueryError> {
         let (mutation, check_absent) = match row {
             RowWrite::Insert { key, value } => (Mutation::insert(key, value), true),
             RowWrite::Update { key, before, after } => {
@@ -113,13 +111,7 @@ impl StorageEngine {
                 } else {
                     Mutation::put(key, primary)
                 };
-                self.stage_row(
-                    tx,
-                    statement,
-                    keys.tablet.into(),
-                    mutation,
-                    keys.unique,
-                )?;
+                self.stage_row(tx, statement, keys.tablet.into(), mutation, keys.unique)?;
             }
         }
         Ok(())
@@ -132,25 +124,31 @@ impl StorageEngine {
         target: WriteTarget,
         mutation: Mutation<'_>,
         check_absent: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<(), QueryError> {
         let result = if check_absent {
-            self.tablets
-                .insert_batch(&self.engine, tx, statement, target, &[mutation])
-                .map_err(Error::Tablet)
+            self.tablets()
+                .insert_batch(
+                    self.transaction_engine(),
+                    tx,
+                    statement,
+                    target,
+                    &[mutation],
+                )
+                .map_err(QueryError::tablet)
         } else {
-            self.engine
+            self.transaction_engine()
                 .write_statement_batch(tx, statement, target, &[mutation])
-                .map_err(Error::Transaction)
+                .map_err(QueryError::Transaction)
         };
         match result {
-            Err(Error::Transaction(transaction::Error::Conflict)
-                | Error::Tablet(tablet_storage::Error::Transaction(transaction::Error::Conflict))) => {
+            Err(QueryError::Transaction(transaction::Error::Conflict)) => {
                 // The current statement boundary and exact key are both live here.
                 // A missing watch means the holder already released the lock.
-                let release = self.engine.watch_statement_write_blocker(
-                    tx, statement, target, &[mutation.key()],
-                ).map_err(Error::Transaction)?;
-                Err(Error::RowConflict(release))
+                let release = self
+                    .transaction_engine()
+                    .watch_statement_write_blocker(tx, statement, target, &[mutation.key()])
+                    .map_err(QueryError::Transaction)?;
+                Err(QueryError::RowConflict(release))
             }
             result => result,
         }

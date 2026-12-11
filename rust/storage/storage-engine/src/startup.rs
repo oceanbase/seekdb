@@ -17,38 +17,59 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use file_io::ExclusiveFile;
-use tablet_storage::TabletStore;
+use file_io::{DirectoryDurability, DirectorySyncSummary, ExclusiveFile};
+use storage_metadata::Store;
+use tablet_storage::{TableLayout, TabletStore};
 use transaction::{EffectCommitError, Recovery};
-use wal::{BaseInfo, Env, RecoveryLog, Stream};
+use wal::{BaseInfo, Env, RecoveryLog, SegmentSize, Stream};
 
-use crate::{Error, StorageEngine, checkpoint::CheckpointStore, replication, tablet_lifecycle};
+use crate::{Error, StorageEngine, checkpoint::CheckpointStore, tablet_lifecycle};
 
-enum OpenMode {
-    CreateOrOpen,
-    Existing,
-}
+pub(super) const STANDBY_ROLE: &str = "standby.role";
+pub(super) const DEMOTED_ROLE: &str = "demoted.role";
 
 impl StorageEngine {
-    pub fn open(directory: &Path) -> Result<Self, Error> {
-        Self::open_directory(directory, OpenMode::CreateOrOpen)
+    /// Open an instance using terminal, file-backed metadata.
+    pub fn open_file(
+        directory: &Path,
+        allow_create: bool,
+        segment: SegmentSize,
+        durability: DirectoryDurability,
+        summary: &mut DirectorySyncSummary,
+    ) -> Result<Self, Error> {
+        Self::open_directory(directory, allow_create, segment, TableLayout::compact(), durability, summary,
+            |path, create, summary| Ok(Store::open_with_durability(path, create, durability, summary)?))
     }
 
-    pub fn open_existing(directory: &Path) -> Result<Self, Error> {
-        Self::open_directory(directory, OpenMode::Existing)
+    /// The factory runs under the instance lock, after determining whether metadata may be created.
+    pub fn open_with_metadata(
+        directory: &Path,
+        allow_create: bool,
+        open_metadata: impl FnOnce(&Path, bool) -> Result<Store, Error>,
+    ) -> Result<Self, Error> {
+        Self::open_directory(directory, allow_create, SegmentSize::Standard, TableLayout::default(),
+            DirectoryDurability::Required, &mut DirectorySyncSummary::default(),
+            |path, create, _| open_metadata(path, create))
     }
 
-    fn open_directory(directory: &Path, mode: OpenMode) -> Result<Self, Error> {
-        let allow_create = matches!(mode, OpenMode::CreateOrOpen);
+    fn open_directory(
+        directory: &Path,
+        allow_create: bool,
+        segment: SegmentSize,
+        layout: TableLayout,
+        durability: DirectoryDurability,
+        summary: &mut DirectorySyncSummary,
+        open_metadata: impl FnOnce(&Path, bool, &mut DirectorySyncSummary) -> Result<Store, Error>,
+    ) -> Result<Self, Error> {
         if allow_create {
             fs::create_dir_all(directory)?;
         }
         let directory = directory.canonicalize()?;
         let lock = lock_instance(&directory)?;
-        if directory.join(replication::STANDBY_ROLE).try_exists()? {
+        if directory.join(STANDBY_ROLE).try_exists()? {
             return Err(Error::StandbyRole);
         }
-        if directory.join(replication::DEMOTED_ROLE).try_exists()? {
+        if directory.join(DEMOTED_ROLE).try_exists()? {
             return Err(Error::DemotedRole);
         }
         let wal_path = directory.join("wal");
@@ -59,12 +80,10 @@ impl StorageEngine {
         let bootstrap_metadata =
             can_bootstrap && Stream::is_pristine_bootstrap(&wal_path).map_err(Error::Wal)?;
         let tablet_path = directory.join("tablet");
-        let metadata = if bootstrap_metadata {
-            kv::Store::open(&tablet_path)?
-        } else {
-            kv::Store::open_existing(&tablet_path)?
-        };
-        let tablets = TabletStore::open_with_store(&tablet_path, metadata.clone()).map_err(Error::Tablet)?;
+        let metadata = open_metadata(&tablet_path, bootstrap_metadata, summary)?;
+        let tablets = TabletStore::open_with_layout(
+            &tablet_path, metadata.clone(), layout, durability, summary,
+        ).map_err(Error::Tablet)?;
         let checkpoint = CheckpointStore::recovery_image(&tablets, &directory)?;
         let can_bootstrap_wal = can_bootstrap && tablets.is_empty().map_err(Error::Tablet)?;
         if can_bootstrap_wal {
@@ -72,16 +91,10 @@ impl StorageEngine {
         } else if !wal_path.try_exists()? {
             return Err(Error::MissingWal);
         }
-        let wal = Env::new(
-            wal_path
-                .to_str()
-                .ok_or(io::ErrorKind::InvalidInput)
-                .map_err(io::Error::from)?,
-            0,
-        );
-        file_io::sync_directory(&directory).map_err(Error::DirectorySync)?;
+        let wal = Env::new(wal_path, 0);
+        durability.sync_directory(&directory, summary).map_err(Error::DirectorySync)?;
         if let Some(parent) = directory.parent() {
-            file_io::sync_directory(parent).map_err(Error::DirectorySync)?;
+            durability.sync_directory(parent, summary).map_err(Error::DirectorySync)?;
         }
         wal.start().map_err(Error::Wal)?;
         let stream = match wal.open() {
@@ -90,7 +103,7 @@ impl StorageEngine {
                 if !can_bootstrap_wal {
                     return Err(Error::MissingWal);
                 }
-                wal.create(BaseInfo::ORIGIN, 0).map_err(Error::Wal)?
+                wal.create_with_segment_size(BaseInfo::ORIGIN, 0, segment).map_err(Error::Wal)?
             }
             Err(error) => return Err(Error::Wal(error)),
         };
@@ -173,33 +186,14 @@ pub(super) fn replay(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+impl StorageEngine {
+    pub(crate) fn open(directory: &Path) -> Result<Self, Error> {
+        Self::open_file(directory, true, SegmentSize::Standard, DirectoryDurability::Required,
+            &mut DirectorySyncSummary::default())
+    }
 
-    #[test]
-    fn instance_metadata_and_tablets_share_one_store_across_restart() {
-        let directory = tempfile::tempdir().unwrap();
-        let key = b"another-component/state";
-        // A component can have local data before the main WAL is bootstrapped.
-        {
-            let metadata = kv::Store::open(directory.path().join("tablet")).unwrap();
-            let mut write = metadata.begin().unwrap();
-            write.put(key, b"initial").unwrap();
-            write.commit().unwrap();
-        }
-        let tablet = {
-            let instance = StorageEngine::open(directory.path()).unwrap();
-            let metadata = instance.metadata().clone();
-            assert_eq!(metadata.get(key).unwrap().as_deref(), Some(b"initial".as_slice()));
-            let tablet = instance.allocate_test_tablet();
-            let mut write = metadata.begin().unwrap();
-            write.put(key, b"updated").unwrap();
-            write.commit().unwrap();
-            instance.checkpoint().unwrap();
-            tablet
-        };
-        let instance = StorageEngine::open_existing(directory.path()).unwrap();
-        assert_eq!(instance.metadata().get(key).unwrap().as_deref(), Some(b"updated".as_slice()));
-        instance.tablets().pin(tablet).unwrap();
+    pub(crate) fn open_existing(directory: &Path) -> Result<Self, Error> {
+        Self::open_file(directory, false, SegmentSize::Standard, DirectoryDurability::Required,
+            &mut DirectorySyncSummary::default())
     }
 }

@@ -18,18 +18,15 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use file_io::ExclusiveFile;
-use tablet_storage::{PhysicalTablet, TabletStore};
+use tablet_storage::{PhysicalTablet, TableLayout, TabletStore};
 use transaction::Checkpoint;
 use wal::{BaseInfo, ReadRetention, Stream};
 
 use crate::{
     Error, StorageEngine,
     checkpoint::FILE_NAME as CHECKPOINT,
-    startup::{lock_instance, replay},
+    startup::{DEMOTED_ROLE, STANDBY_ROLE, lock_instance, replay},
 };
-
-pub(crate) const STANDBY_ROLE: &str = "standby.role";
-pub(crate) const DEMOTED_ROLE: &str = "demoted.role";
 
 /// A checkpoint, its physical roots, and a lease on the following WAL.
 pub struct Baseline<'a> {
@@ -44,7 +41,8 @@ pub struct Baseline<'a> {
 /// A durable physical receiver which normal instance startup cannot open for writes.
 pub struct Standby {
     directory: PathBuf,
-    metadata: kv::Store,
+    metadata: storage_metadata::Store,
+    layout: TableLayout,
     stream: Stream,
     _lock: ExclusiveFile,
 }
@@ -76,7 +74,12 @@ impl StorageEngine {
 
 impl Baseline<'_> {
     /// Seed a new directory. Publish the finished standby atomically, without replacing any node.
-    pub fn seed(&self, destination: &Path) -> Result<(), Error> {
+    pub fn seed(
+        &self,
+        destination: &Path,
+        layout: TableLayout,
+        open_metadata: impl FnOnce(&Path, bool) -> Result<storage_metadata::Store, Error>,
+    ) -> Result<(), Error> {
         let name = destination.file_name().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "standby directory has no name")
         })?;
@@ -91,8 +94,10 @@ impl Baseline<'_> {
         let directory = stage.path();
 
         let tablet_path = directory.join("tablet");
-        let metadata = kv::Store::open(&tablet_path)?;
-        let tablets = TabletStore::open_with_store(&tablet_path, metadata).map_err(Error::Tablet)?;
+        let metadata = open_metadata(&tablet_path, true)?;
+        let tablets = TabletStore::open_with_layout(
+            &tablet_path, metadata, layout, file_io::DirectoryDurability::Required, &mut Default::default(),
+        ).map_err(Error::Tablet)?;
         for root in &self.roots {
             let mut image = tempfile::tempfile_in(directory)?;
             root.write_image(
@@ -182,7 +187,11 @@ fn copy_wal(source: &Stream, target: &Stream, start: BaseInfo, end: BaseInfo) ->
 }
 
 impl Standby {
-    pub fn open(directory: &Path) -> Result<Self, Error> {
+    pub fn open(
+        directory: &Path,
+        layout: TableLayout,
+        open_metadata: impl FnOnce(&Path, bool) -> Result<storage_metadata::Store, Error>,
+    ) -> Result<Self, Error> {
         let directory = directory.canonicalize()?;
         let lock = lock_instance(&directory)?;
         if !directory.join(STANDBY_ROLE).try_exists()? {
@@ -190,9 +199,10 @@ impl Standby {
         }
         let stream = Stream::open(directory.join("wal")).map_err(Error::Wal)?;
         stream.set_local_append_enabled(false).map_err(Error::Wal)?;
-        let metadata = kv::Store::open_existing(directory.join("tablet"))?;
+        let metadata = open_metadata(&directory.join("tablet"), false)?;
         Ok(Self {
             metadata,
+            layout,
             directory,
             stream,
             _lock: lock,
@@ -206,8 +216,10 @@ impl Standby {
     /// Replay the durable WAL and validate physical coverage at the receiver.
     pub fn verify(&mut self) -> Result<BaseInfo, Error> {
         let image = fs::read(self.directory.join(CHECKPOINT))?;
-        let tablets = TabletStore::open_with_store(&self.directory.join("tablet"), self.metadata.clone())
-            .map_err(Error::Tablet)?;
+        let tablets = TabletStore::open_with_layout(
+            &self.directory.join("tablet"), self.metadata.clone(), self.layout,
+            file_io::DirectoryDurability::Required, &mut Default::default(),
+        ).map_err(Error::Tablet)?;
         replay(&tablets, &self.stream, Some(&image))?;
         self.position()
     }
@@ -283,6 +295,14 @@ mod tests {
     use super::*;
     use transaction::{Isolation, Mutation};
 
+    fn file_metadata(path: &Path, create: bool) -> Result<storage_metadata::Store, Error> {
+        Ok(if create {
+            storage_metadata::Store::open(path)?
+        } else {
+            storage_metadata::Store::open_existing(path)?
+        })
+    }
+
     #[test]
     fn standby_replays_sequence_reservations_before_promotion() {
         use std::{num::NonZeroU64, time::{Duration, Instant}};
@@ -293,11 +313,11 @@ mod tests {
         let primary = StorageEngine::open(&source).unwrap();
         let tablet = primary.allocate_test_tablet();
         let baseline = primary.capture_baseline().unwrap();
-        baseline.seed(&destination).unwrap();
+        baseline.seed(&destination, TableLayout::compact(), file_metadata).unwrap();
         let count = NonZeroU64::new(3).unwrap();
         let deadline = || Instant::now() + Duration::from_secs(10);
         assert_eq!(primary.tablets.reserve_sequence(&primary.engine, tablet, count, deadline()).unwrap(), 1..4);
-        let mut standby = Standby::open(&destination).unwrap();
+        let mut standby = Standby::open(&destination, TableLayout::compact(), file_metadata).unwrap();
         baseline.catch_up(&mut standby).unwrap();
         standby.verify().unwrap();
         standby.verify().unwrap();
@@ -327,8 +347,8 @@ mod tests {
             engine.end_statement(&tx, &stmt, false).unwrap();
             primary.checkpoint().unwrap();
             let baseline = primary.capture_baseline().unwrap();
-            baseline.seed(&target).unwrap();
-            let mut standby = Standby::open(&target).unwrap();
+            baseline.seed(&target, TableLayout::compact(), file_metadata).unwrap();
+            let mut standby = Standby::open(&target, TableLayout::compact(), file_metadata).unwrap();
             assert_eq!(standby.stream.segment_size(), wal::SegmentSize::Small);
             standby.verify().unwrap();
             engine.commit(&tx).unwrap();
@@ -336,7 +356,7 @@ mod tests {
             standby.verify().unwrap();
             tablet
         };
-        Standby::open(&target).unwrap().switchover(&source).unwrap();
+        Standby::open(&target, TableLayout::compact(), file_metadata).unwrap().switchover(&source).unwrap();
         let promoted = StorageEngine::open_existing(&target).unwrap();
         let snapshot = promoted.transaction_engine().snapshot(None).unwrap();
         let reader = promoted.tablets().pin_read(tablet, &snapshot).unwrap();
