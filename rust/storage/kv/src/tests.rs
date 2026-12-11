@@ -632,10 +632,15 @@ fn stale_point_and_range_reads_cannot_commit_dependent_writes() {
     let directory = Directory::new();
     let store = directory.open();
     write(&store, b"limit", b"old");
+    write(&store, b"removed", b"old");
     store.maintain().unwrap();
 
     let point = store.begin().unwrap();
     assert_eq!(point.get(b"limit").unwrap().unwrap(), b"old");
+    let removed = store.begin().unwrap();
+    assert_eq!(removed.get(b"removed").unwrap().unwrap(), b"old");
+    let mut independent = store.begin().unwrap();
+    assert_eq!(independent.get(b"unrelated").unwrap(), None);
     let range = store.begin().unwrap();
     assert!(range
         .scan(Range::prefix(b"pending/"))
@@ -644,9 +649,13 @@ fn stale_point_and_range_reads_cannot_commit_dependent_writes() {
         .is_none());
 
     let mut other = store.begin().unwrap();
-    other.put(b"limit", b"new").unwrap();
-    other.put(b"pending/one", b"item").unwrap();
+    other.put(b"limit", b"old").unwrap(); // Rewriting the same value still conflicts.
+    assert!(other.delete(b"removed").unwrap());
+    other.put(b"pending/one", &vec![0x42; 128 * 1024]).unwrap();
+    // Publish the undecided writes to disk before the original readers validate.
+    store.maintain().unwrap();
     other.commit().unwrap();
+    store.maintain().unwrap();
     assert_eq!(point.get(b"limit").unwrap().unwrap(), b"old");
     assert!(range
         .scan(Range::prefix(b"pending/"))
@@ -654,13 +663,20 @@ fn stale_point_and_range_reads_cannot_commit_dependent_writes() {
         .next()
         .is_none());
 
-    for (mut tx, key) in [(point, b"from-point".as_slice()), (range, b"from-range")] {
+    for (mut tx, key) in [
+        (point, b"from-point".as_slice()),
+        (range, b"from-range"),
+        (removed, b"from-deletion"),
+    ] {
         let result = tx
             .put(key, b"stale decision")
             .and_then(|()| tx.commit().map(|_| ()));
         assert!(matches!(result, Err(Error::Conflict)), "{result:?}");
         assert_eq!(store.get(key).unwrap(), None);
     }
+    independent.put(b"unrelated-result", b"ok").unwrap();
+    independent.commit().unwrap();
+    assert_eq!(store.get(b"unrelated-result").unwrap().unwrap(), b"ok");
 }
 
 #[test]

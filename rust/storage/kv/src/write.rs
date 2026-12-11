@@ -18,7 +18,7 @@ use crate::{
 };
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::ops::RangeBounds;
+use std::ops::Bound;
 use transaction::{Isolation, Mutation};
 
 // Checking the set against (begin, commit] also detects inserts into an empty
@@ -60,18 +60,6 @@ impl Reads {
         if self.reserve(len(&range.start) + len(&range.end)) {
             self.ranges.push(range.clone());
         }
-    }
-
-    fn contains(&self, key: &[u8]) -> bool {
-        self.all
-            || self.points.contains(key)
-            || self.ranges.iter().any(|range| {
-                let bounds = (
-                    range.start.as_ref().map(Vec::as_slice),
-                    range.end.as_ref().map(Vec::as_slice),
-                );
-                RangeBounds::<[u8]>::contains(&bounds, key)
-            })
     }
 
     fn is_empty(&self) -> bool {
@@ -190,9 +178,23 @@ impl<'a> Transaction<'a> {
         if latest.version() == self.base.version() {
             return Ok(());
         }
+        let read = self.store.runtime.pin(&latest)?;
         let reads = self.reads.borrow();
-        for changed in latest.committed_rows_since(&self.base, DATASET)? {
-            if reads.contains(&changed?.key) {
+        let changed = |lower, upper| read.has_change_since(self.base.version(), lower, upper);
+        if reads.all && changed(Bound::Unbounded, Bound::Unbounded)? {
+            return Err(Error::Conflict);
+        }
+        for key in &reads.points {
+            let bound = Bound::Included(key.as_slice());
+            if changed(bound, bound)? {
+                return Err(Error::Conflict);
+            }
+        }
+        for range in &reads.ranges {
+            if changed(
+                range.start.as_ref().map(Vec::as_slice),
+                range.end.as_ref().map(Vec::as_slice),
+            )? {
                 return Err(Error::Conflict);
             }
         }
