@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 
+UPSTREAM_LICENSE_FILES = ("COPYRIGHT",)
+UPSTREAM_LICENSE_NAME = "PostgreSQL License (COPYRIGHT)"
 REGRESS_TOP_FILES = ("parallel_schedule", "serial_schedule", "resultmap")
 REGRESS_DIRS = ("sql/", "expected/", "data/")
 ISOLATION_TOP_FILES = ("isolation_schedule",)
@@ -174,6 +176,15 @@ def main() -> int:
         if sub.exists():
             shutil.rmtree(sub)
 
+    license_files, license_bytes = git_archive_extract(
+        args.pg_repo, commit_sha, list(UPSTREAM_LICENSE_FILES), "", dest_root
+    )
+    if license_files != len(UPSTREAM_LICENSE_FILES):
+        raise RuntimeError(
+            f"Failed to export upstream license files from {commit_sha}: "
+            f"expected {len(UPSTREAM_LICENSE_FILES)}, got {license_files}"
+        )
+
     regress_paths = collect_regress_paths(args.pg_repo, commit_sha)
     regress_files, regress_bytes = git_archive_extract(
         args.pg_repo, commit_sha, regress_paths, "src/test/regress/", regress_dir
@@ -210,7 +221,10 @@ def main() -> int:
         f"upstream_ref={resolved_ref}",
         f"upstream_commit={commit_sha}",
         f"upstream_commit_date={commit_date}",
+        f"upstream_license={UPSTREAM_LICENSE_NAME}",
         f"pg_version={pg_version}",
+        f"license_files={license_files}",
+        f"license_bytes={license_bytes}",
         f"regress_files={regress_files}",
         f"regress_bytes={regress_bytes}",
         f"regress_sql_files={regress_sql_cnt}",
@@ -230,7 +244,9 @@ def main() -> int:
     summary: Dict[str, object] = {
         "upstream_ref": resolved_ref,
         "upstream_commit": commit_sha,
+        "upstream_license": UPSTREAM_LICENSE_NAME,
         "pg_version": pg_version,
+        "license": {"files": license_files, "bytes": license_bytes},
         "regress": {"files": regress_files, "bytes": regress_bytes, "sql": regress_sql_cnt, "expected": regress_exp_cnt, "data": regress_data_cnt},
         "isolation": {"files": isolation_files, "bytes": isolation_bytes, "specs": iso_specs_cnt, "expected": iso_exp_cnt},
         "contrib": {"modules": contrib_modules, "files": contrib_files, "bytes": contrib_bytes},
