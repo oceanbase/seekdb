@@ -5097,7 +5097,7 @@ fn effect_commit_holds_back_visibility_and_later_commits_until_publication() {
 
 #[test]
 fn storage_effect_uses_the_same_source_versions_on_commit_and_replay() {
-    use crate::{CommitProgress, EffectKind, StorageEffect};
+    use crate::{CommitProgress, EffectKind, ExternalEffectId, StorageEffect};
     use std::sync::Arc;
 
     let fixture = Fixture::new();
@@ -5113,13 +5113,18 @@ fn storage_effect_uses_the_same_source_versions_on_commit_and_replay() {
     engine.seal_freeze_boundary(wal_snapshot).unwrap();
 
     let ddl = engine.begin(Isolation::ReadCommitted, false).unwrap();
-    engine.stage_storage_effect(&ddl, StorageEffect {
-        kind: EffectKind::CreateTablets,
-        payload: TabletId(2).0.to_le_bytes().as_slice(),
-    }).unwrap();
+    let effects = [
+        StorageEffect { kind: EffectKind::External(ExternalEffectId::new(42).unwrap()), payload: &[][..] },
+        StorageEffect { kind: EffectKind::External(ExternalEffectId::new(43).unwrap()), payload: &[0xff][..] },
+    ];
+    for effect in effects {
+        engine.stage_storage_effect(&ddl, effect).unwrap();
+    }
     let CommitProgress::Install(receipt) = engine.commit_with_storage(&ddl).unwrap() else {
         panic!("missing effect receipt");
     };
+    assert!(receipt.effects().iter().map(|e| (e.kind, e.payload.as_ref()))
+        .eq(effects.iter().map(|e| (e.kind, e.payload))));
     let cutoff = receipt.version();
     let rows = receipt.committed_source_rows(TEST_TABLET, 0, source_version).unwrap();
     assert_eq!(rows.len(), 1);
@@ -5148,7 +5153,15 @@ fn storage_effect_uses_the_same_source_versions_on_commit_and_replay() {
     let lsn = recovery.pending_effect_commit().unwrap().lsn;
     assert_eq!(recovery.committed_source_rows(lsn, TEST_TABLET, 0, source_version), Ok(rows));
     assert_eq!(recovery.committed_source_rows(lsn, TEST_TABLET, 0, wal_snapshot), Ok(wal_rows));
-    recovery.acknowledge_effect_commit(lsn).unwrap();
+    recovery.apply_record_with_effects(lsn, cutoff, cursor.payload(), |receipt| {
+        assert!(receipt.effects.iter().map(|e| (e.kind, e.payload.as_slice()))
+            .eq(effects.iter().map(|e| (e.kind, e.payload))));
+        let rows: Vec<_> = receipt.stream_source_rows(TEST_TABLET, 0, source_version)?
+            .collect::<crate::Result<_>>()?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].data.payload(), b"source");
+        Ok::<_, Error>(())
+    }).unwrap();
     assert_eq!(
         recovery.committed_source_rows(lsn, TEST_TABLET, 0, source_version),
         Err(Error::InvalidHandle)

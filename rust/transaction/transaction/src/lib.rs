@@ -27,7 +27,7 @@ pub use change_stream::{
 pub use checkpoint::{
     Checkpoint, CheckpointRecords, CommittedRows, CommittedTablet, FrozenTablet, TabletFreezeBoundary, TabletPublication,
 };
-pub use log::{EffectKind, StorageEffect};
+pub use log::{EffectKind, ExternalEffectId, StorageEffect};
 pub use mvcc::{
     Dml, FrozenRowVersion, FrozenTabletData, FrozenTabletRow, Mutation, PhysicalRowVersion, PointChange, RowData,
     RowSource, ScanChange, ScanRange, TabletId, VisibleVersion,

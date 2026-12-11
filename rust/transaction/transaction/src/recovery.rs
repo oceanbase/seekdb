@@ -29,6 +29,16 @@ pub struct ReplayEffectCommit {
     pub version: u64,
     pub effects: Vec<StorageEffect<Vec<u8>>>,
     part: u64,
+    reader: Arc<Reader>,
+}
+
+impl ReplayEffectCommit {
+    /// Read earlier committed row versions during installation of this WAL record.
+    pub fn stream_source_rows(
+        &self, tablet: TabletId, lower: u64, through: u64,
+    ) -> Result<crate::CommittedRows> {
+        self.reader.stream_effect_source_rows(self.version, tablet, lower, through)
+    }
 }
 
 struct PartialRedo {
@@ -291,6 +301,7 @@ impl Recovery {
                 return Ok(());
             }
             self.effect_commit = Some(ReplayEffectCommit {
+                reader: Arc::clone(&self.reader),
                 transaction: id,
                 lsn,
                 version: scn,
@@ -333,7 +344,7 @@ impl Recovery {
         self.check_replay()?;
         let effect = self.effect_commit.as_ref().filter(|effect| effect.lsn == lsn)
             .ok_or(Error::InvalidHandle)?;
-        self.reader.stream_effect_source_rows(effect.version, tablet, lower, through)
+        effect.stream_source_rows(tablet, lower, through)
     }
 
     pub fn effect_source_snapshot(&self, lsn: u64, version: u64) -> Result<crate::Snapshot> {

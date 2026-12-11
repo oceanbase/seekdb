@@ -102,29 +102,67 @@ pub(crate) fn is_transaction_record(payload: &[u8]) -> bool {
     payload.starts_with(&MAGIC)
 }
 
+/// Wire identifier for an operation interpreted by the storage installer.
+/// Tags from 8 through 127 are reserved for these operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExternalEffectId(u8);
+
+impl ExternalEffectId {
+    pub const fn new(tag: u8) -> Option<Self> {
+        if tag >= 8 && tag <= 127 { Some(Self(tag)) } else { None }
+    }
+
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
 /// Operation the storage coordinator installs at a durable commit version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 pub enum EffectKind {
-    CreateTablets = 1,
+    CreateTablets,
     /// Classifies a commit for Change Stream. It has no physical installation.
-    DdlSignal = 2,
-    DropTablets = 3,
+    DdlSignal,
+    DropTablets,
     /// Prevent older write schemas from modifying the specified Tablets.
-    WriteSchema = 4,
-    SnapshotRetention = 5,
-    WriteReservation = 6,
-    ObjectLocks = 7,
-    StageTabletBackfill = 8,
-    FinishTabletBackfill = 9,
-    ReserveTabletSequence = 10,
+    WriteSchema,
+    SnapshotRetention,
+    WriteReservation,
+    ObjectLocks,
+    /// The installer validates and applies the opaque payload before publication.
+    External(ExternalEffectId),
 }
 
 impl EffectKind {
+    fn tag(self) -> u8 {
+        match self {
+            Self::CreateTablets => 1,
+            Self::DdlSignal => 2,
+            Self::DropTablets => 3,
+            Self::WriteSchema => 4,
+            Self::SnapshotRetention => 5,
+            Self::WriteReservation => 6,
+            Self::ObjectLocks => 7,
+            Self::External(id) => id.get(),
+        }
+    }
+
+    fn from_tag(tag: u8) -> Option<Self> {
+        Some(match tag {
+            1 => Self::CreateTablets,
+            2 => Self::DdlSignal,
+            3 => Self::DropTablets,
+            4 => Self::WriteSchema,
+            5 => Self::SnapshotRetention,
+            6 => Self::WriteReservation,
+            7 => Self::ObjectLocks,
+            tag => Self::External(ExternalEffectId::new(tag)?),
+        })
+    }
+
     pub(crate) fn accepts(self, payload: &[u8]) -> bool {
         match self {
-            Self::StageTabletBackfill | Self::FinishTabletBackfill => !payload.is_empty(),
-            Self::ReserveTabletSequence => payload.len() == 16,
+            Self::External(_) => true,
             Self::DdlSignal => decode_schema_version(payload).is_some(),
             Self::DropTablets | Self::CreateTablets => valid_tablet_ids(payload),
             Self::ObjectLocks => crate::txn::ObjectLockUpdate::decode(payload).is_some_and(|update| update.is_canonical()),
@@ -649,7 +687,7 @@ pub(crate) fn encode(max_body: usize, id: TxId, part: u64, event: Event<'_>) -> 
             data.reserve(EFFECT_COUNT_LEN + effects.bytes);
             data.extend((effects.len() as u32).to_le_bytes());
             for effect in &effects.effects {
-                data.push(effect.kind as u8);
+                data.push(effect.kind.tag());
                 data.extend((effect.payload.len() as u32).to_le_bytes());
                 data.extend(effect.payload.as_ref());
             }
@@ -790,24 +828,12 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
         HISTORY_FLOOR => Decoded::HistoryFloor(data.u64()?),
         COMMIT_EFFECTS => {
             let count = data.u32()? as usize;
-            if count == 0 || count > data.0.len() / (EFFECT_HEADER_LEN + 1) {
+            if count == 0 || count > data.0.len() / EFFECT_HEADER_LEN {
                 return Err(Error::InvalidLog);
             }
             let mut effects = Vec::with_capacity(count);
             for _ in 0..count {
-                let kind = match data.take(1)?[0] {
-                    1 => EffectKind::CreateTablets,
-                    2 => EffectKind::DdlSignal,
-                    3 => EffectKind::DropTablets,
-                    4 => EffectKind::WriteSchema,
-                    5 => EffectKind::SnapshotRetention,
-                    6 => EffectKind::WriteReservation,
-                    7 => EffectKind::ObjectLocks,
-                    8 => EffectKind::StageTabletBackfill,
-                    9 => EffectKind::FinishTabletBackfill,
-                    10 => EffectKind::ReserveTabletSequence,
-                    _ => return Err(Error::InvalidLog),
-                };
+                let kind = EffectKind::from_tag(data.take(1)?[0]).ok_or(Error::InvalidLog)?;
                 let len = data.u32()? as usize;
                 let payload = data.take(len)?;
                 if !kind.accepts(payload) {
