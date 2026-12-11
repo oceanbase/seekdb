@@ -20,16 +20,21 @@ mod set;
 pub(super) use set::generate_set_values;
 
 use physical_plan::{
-    AggregateExpr, AnnSearch, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey,
-    PrimaryScan, ScanAccess,
+    AggregateExpr, AnnSearch, FulltextLookup, FulltextOutput, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey,
+    PrimaryScan, RowLimit, ScanAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
-use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundOrder, BoundPredicate, OutputColumn, WindowFunction};
-use super::access::AccessStrategy;
+use bound_statement::{AggregateFunction, BoundExpr, BoundExprType, BoundOrder, BoundPredicate, FulltextMode, OutputColumn, RelationId, WindowFunction};
+use super::access::{self, AccessStrategy, FulltextAccess};
+use super::query::PlanCatalog;
 mod projection;
 use projection::share_projection;
 use sql_types::SqlType;
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+
+// Keep the ranker's heap small. The ordinary sort handles larger LIMITs.
+const MAX_FULLTEXT_HEAP_ROWS: u64 = 1024;
 
 pub struct LoweredQuery<'sql, T, I> {
     pub plan: PhysicalPlan<T, I>,
@@ -44,20 +49,28 @@ pub(super) struct ProjectionSpec<'sql> {
     pub group_keys: Vec<BoundOrder>,
     pub order: Vec<BoundOrder>,
     pub distinct: bool,
+    pub fulltext: Option<Box<BoundExpr>>,
+    pub fulltext_tables: FulltextTables,
 }
 
-pub(super) fn scan_access<I>(access: AccessStrategy<I>, count: u64) -> ScanAccess<I> {
-    match access {
+#[derive(Clone, Copy, Default)]
+pub(super) enum FulltextTables {
+    #[default]
+    Other,
+    Scan(RelationId),
+    Join { outer: RelationId, inner: RelationId },
+}
+
+pub(super) fn scan_access<I>(
+    access: AccessStrategy<I>,
+    count: u64,
+    lowering: &mut Lowering<'_>,
+) -> Result<ScanAccess<I>, LoweringError> {
+    Ok(match access {
         AccessStrategy::Base(access) => ScanAccess::Table(PrimaryScan::Serial(access)),
         AccessStrategy::Index { storage, value } => ScanAccess::Secondary { index: storage, key: value },
         AccessStrategy::ParallelScan => ScanAccess::Table(PrimaryScan::Partitioned(Box::new([i64::MIN..=-1, 0..=i64::MAX]))),
-        AccessStrategy::Fulltext { index, matched, output } => ScanAccess::Fulltext(FulltextSearch {
-            index_id: index.id,
-            index_version: index.version,
-            output_column: output,
-            index_name: index.name,
-            search: matched.search,
-        }),
+        AccessStrategy::Fulltext(plan) => ScanAccess::Fulltext(compile_fulltext_scan(plan, lowering)?),
         AccessStrategy::Ann { index, order, output } => ScanAccess::Ann(AnnSearch {
             index_id: index.id,
             index_version: index.version,
@@ -67,11 +80,24 @@ pub(super) fn scan_access<I>(access: AccessStrategy<I>, count: u64) -> ScanAcces
             ef_search: order.ef_search,
             count,
         }),
-    }
+    })
+}
+
+fn compile_fulltext_scan(
+    plan: FulltextAccess, lowering: &mut Lowering<'_>,
+) -> Result<FulltextSearch, LoweringError> {
+    Ok(FulltextSearch {
+        index_id: plan.index.id,
+        index_version: plan.index.version,
+        index_name: plan.index.name,
+        search: lowering.expression(&plan.search)?,
+        mode: plan.mode,
+        output: FulltextOutput::Matches,
+    })
 }
 
 pub(super) fn generate_scalar_subquery<'sql, T, I>(
-    projection: Vec<OutputColumn<'sql>>, count: u64, child: LoweredQuery<'sql, T, I>,
+    projection: Vec<OutputColumn<'sql>>, limit: Option<RowLimit>, child: LoweredQuery<'sql, T, I>,
 ) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
     let Some(value) = child.plan.output.column(0).filter(|_| child.plan.output.len() == 1) else {
         return Err(LoweringError::Unsupported);
@@ -82,19 +108,22 @@ pub(super) fn generate_scalar_subquery<'sql, T, I>(
     }
     let nullable = value.nullable || !matches!(source, PhysicalNode::OneRow);
     let mut plan = PhysicalNode::ScalarSubquery { input: Box::new(child.plan.root) };
-    if count == 0 {
-        plan = PhysicalNode::Limit { input: Box::new(plan), count };
+    if let Some(limit) = limit.filter(|limit| limit.count == 0 || limit.offset != 0) {
+        plan = PhysicalNode::Limit { input: Box::new(plan), limit };
     }
     let layout = RowLayout::new(vec![ColumnDesc { nullable, ..*value }]);
     Ok(LoweredQuery { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: projection })
 }
 
-pub(super) fn project_query<'sql, T, I>(
-    query: ProjectionSpec<'sql>,
+pub(super) fn project_query<'sql, C: PlanCatalog>(
+    mut query: ProjectionSpec<'sql>,
     mut lowering: Lowering<'_>,
-    input: PhysicalNode<T, I>,
-    count: u64,
-) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
+    mut input: PhysicalNode<C::Table, C::Index>,
+    limit: Option<RowLimit>,
+    catalog: &mut C,
+) -> Result<LoweredQuery<'sql, C::Table, C::Index>, C::Error> {
+    lowering.fulltext = query.fulltext.take();
+    lowering.allow_fulltext_lookup = !matches!(query.fulltext_tables, FulltextTables::Other);
     let filter: Vec<_> = query.filter.iter()
         .map(|p| lowering.predicate(p))
         .collect::<Result<_, _>>()?;
@@ -126,7 +155,7 @@ pub(super) fn project_query<'sql, T, I>(
                     || !expression.arguments.is_empty() || expression.frame_written
                     || expression.distinct || expression.ignore_nulls
                 {
-                    return Err(LoweringError::Unsupported);
+                    return Err(LoweringError::Unsupported.into());
                 }
                 window = Some((scalar::InputSlot(slots.len()), &expression.specification));
                 // The window operator fills this output slot after sorting.
@@ -137,7 +166,7 @@ pub(super) fn project_query<'sql, T, I>(
             }
             BoundExpr::Aggregate(aggregate) => {
                 if aggregate.distinct || !aggregate.order.is_empty() {
-                    return Err(LoweringError::Unsupported);
+                    return Err(LoweringError::Unsupported.into());
                 }
                 let slot = scalar::InputSlot(slots.len());
                 match (aggregate.function, aggregate.arguments.as_slice(), descriptor.ty) {
@@ -155,7 +184,13 @@ pub(super) fn project_query<'sql, T, I>(
                         aggregates.push(AggregateExpr::Sum { slot, ty });
                         argument
                     }
-                    _ => return Err(LoweringError::Unsupported),
+                    (function @ (AggregateFunction::Min | AggregateFunction::Max), [argument], SqlType::Floating(ty))
+                        if ty.width == sql_types::FloatingWidth::Double =>
+                    {
+                        aggregates.push(AggregateExpr::DoubleExtremum { slot, maximum: function == AggregateFunction::Max });
+                        argument
+                    }
+                    _ => return Err(LoweringError::Unsupported.into()),
                 }
             }
             expression if !group_keys.is_empty() => {
@@ -176,11 +211,56 @@ pub(super) fn project_query<'sql, T, I>(
         slot_expressions.push(expression);
     }
     if !aggregates.is_empty() && (aggregates.len() != output.len() || window.is_some()) {
-        return Err(LoweringError::Unsupported);
+        return Err(LoweringError::Unsupported.into());
     }
     let mut has_hidden_columns = false;
     let ordered_ann = matches!(&input, PhysicalNode::Scan { access: ScanAccess::Ann(_), .. });
-    if !ordered_ann && (!query.order.is_empty() || query.distinct) {
+    let plain_search = lowering.fulltext.is_some()
+        && !query.distinct
+        && group_keys.is_empty()
+        && aggregates.is_empty()
+        && window.is_none();
+    let order_by_relevance = plain_search && query.order.is_empty();
+    let order_by_score_only = match query.order.as_slice() {
+        [key] if key.descending => {
+            let expression = match &key.expression {
+                BoundExpr::OutputColumn { index, .. } => query.projection.get(index.0)
+                    .map(|column| &column.expression),
+                expression => Some(expression),
+            };
+            expression == lowering.fulltext.as_deref()
+        }
+        _ => false,
+    };
+    let natural_language = matches!(&input, PhysicalNode::Scan {
+        access: ScanAccess::Fulltext(FulltextSearch { mode: FulltextMode::Natural, .. }), ..
+    });
+    let top_k = if natural_language && plain_search && filter.is_empty() && (order_by_relevance || order_by_score_only) {
+        limit.filter(|limit| limit.count != 0)
+            .map(|limit| limit.count.saturating_add(limit.offset))
+            .filter(|rows| *rows <= MAX_FULLTEXT_HEAP_ROWS)
+            .and_then(|rows| NonZeroUsize::new(rows as usize))
+    } else {
+        None
+    };
+    if top_k.is_none() && order_by_relevance {
+        let score = query.projection.iter().position(|column| {
+            lowering.fulltext.as_deref() == Some(&column.expression)
+        });
+        let slot = if let Some(score) = score {
+            score
+        } else {
+            let slot = slots.len();
+            slots.push(scalar::PhysicalExpr::try_new(lowering.fulltext_input()).map_err(LoweringError::from)?);
+            columns.push(ColumnDesc {
+                ty: SqlType::Floating(sql_types::FloatingType::DOUBLE),
+                nullable: false,
+            });
+            has_hidden_columns = true;
+            slot
+        };
+        ordering = Some(vec![SortKey { slot: scalar::InputSlot(slot), descending: true, nulls_first: false }]);
+    } else if top_k.is_none() && !ordered_ann && (!query.order.is_empty() || query.distinct) {
         let mut keys = Vec::new();
         for order in &query.order {
             let projected = match &order.expression {
@@ -191,7 +271,7 @@ pub(super) fn project_query<'sql, T, I>(
                 slot
             } else {
                 if query.distinct || !aggregates.is_empty() {
-                    return Err(LoweringError::Unsupported);
+                    return Err(LoweringError::Unsupported.into());
                 }
                 let slot = slots.len();
                 let expression = &order.expression;
@@ -215,7 +295,7 @@ pub(super) fn project_query<'sql, T, I>(
     }
     let window_plan = if let Some((output, spec)) = window {
         if ordered_ann || !group_keys.is_empty() {
-            return Err(LoweringError::Unsupported);
+            return Err(LoweringError::Unsupported.into());
         }
         let columns_before = slots.len();
         let mut compile_key = |expression: &BoundExpr, descending, nulls_first| {
@@ -240,11 +320,23 @@ pub(super) fn project_query<'sql, T, I>(
     } else {
         None
     };
-    let mut root = input;
+    if let PhysicalNode::Scan { access: ScanAccess::Fulltext(search), .. } = &mut input {
+        search.output = match top_k {
+            Some(count) => FulltextOutput::TopK(count),
+            None if lowering.reads_fulltext_score => FulltextOutput::Scores,
+            None => FulltextOutput::Matches,
+        };
+    }
+    let lookups = fulltext_lookups(&input, query.fulltext_tables, &mut lowering, catalog)?;
+    let mut root = if lookups.is_empty() {
+        input
+    } else {
+        PhysicalNode::FulltextLookup { input: Box::new(input), searches: lookups }
+    };
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
     }
-    let projection = share_projection(slots)?;
+    let projection = share_projection(slots).map_err(LoweringError::from)?;
     root = PhysicalNode::Projection {
         input: Box::new(root),
         expressions: projection,
@@ -269,8 +361,8 @@ pub(super) fn project_query<'sql, T, I>(
             root = PhysicalNode::Distinct { input: Box::new(root), keys };
         }
     }
-    if count != u64::MAX {
-        root = PhysicalNode::Limit { input: Box::new(root), count };
+    if let Some(limit) = limit {
+        root = PhysicalNode::Limit { input: Box::new(root), limit };
     }
     let output = RowLayout::new(output);
     if has_hidden_columns {
@@ -287,6 +379,42 @@ pub(super) fn project_query<'sql, T, I>(
     })
 }
 
+fn fulltext_lookups<C: PlanCatalog>(
+    input: &PhysicalNode<C::Table, C::Index>,
+    tables: FulltextTables,
+    lowering: &mut Lowering<'_>,
+    catalog: &mut C,
+) -> Result<Vec<FulltextLookup<C::Table>>, C::Error> {
+    let mut lookups = Vec::new();
+    for expression in std::mem::take(&mut lowering.fulltext_lookups) {
+        let matched = access::match_expression(&expression).ok_or(LoweringError::Unsupported)?;
+        let relation = matched.column.relation;
+        let (table, first_table_slot) = match (input, tables) {
+            (PhysicalNode::Scan { table, access }, FulltextTables::Scan(target))
+                if target == relation
+                    && !matches!(access, ScanAccess::Ann(_) | ScanAccess::Table(PrimaryScan::Partitioned(_))) =>
+            {
+                (table, 0)
+            }
+            (PhysicalNode::IndexNestedLoopJoin(join), FulltextTables::Join { inner, .. })
+                if inner == relation => (&join.inner.table, lowering.outer_width()),
+            (PhysicalNode::IndexNestedLoopJoin(join), FulltextTables::Join { outer, .. })
+                if outer == relation =>
+            {
+                let PhysicalNode::Scan { table, .. } = &*join.outer else {
+                    return Err(LoweringError::Unsupported.into());
+                };
+                (table, 0)
+            }
+            _ => return Err(LoweringError::Unsupported.into()),
+        };
+        let strategy = access::fulltext_search(matched, relation, catalog.fulltext(table)?.iter())?;
+        let search = compile_fulltext_scan(strategy, lowering)?;
+        lookups.push(FulltextLookup { table: table.clone(), search, first_table_slot });
+    }
+    Ok(lookups)
+}
+
 fn output_column(expression: &BoundExpr) -> Result<ColumnDesc, LoweringError> {
     match expression.result_type() {
         BoundExprType::Resolved { ty, nullable } => Ok(ColumnDesc { ty, nullable }),
@@ -296,7 +424,7 @@ fn output_column(expression: &BoundExpr) -> Result<ColumnDesc, LoweringError> {
 }
 
 mod write;
-pub use write::{generate_write, ColumnDefault, LoweredWrite, WriteColumn};
+pub use write::{generate_insert_select, generate_joined_write, generate_write, BoundJoinedTarget, ColumnDefault, LoweredInsertSelect, LoweredWrite, WriteColumn};
 
 #[cfg(test)]
 mod tests {

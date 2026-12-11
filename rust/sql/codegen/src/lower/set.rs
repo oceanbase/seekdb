@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use bound_statement::{BoundExpr};
-use physical_plan::{PhysicalNode, PhysicalPlan, SortKey};
+use physical_plan::{PhysicalNode, PhysicalPlan, RowLimit, SortKey};
 use row_data::{ColumnDesc, RowLayout};
 use scalar::InputSlot;
 use sql_types::SqlType;
@@ -21,7 +21,7 @@ use sql_types::SqlType;
 use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, output_column};
 
 pub(crate) fn generate_set_values<T, I>(
-    query: ProjectionSpec<'_>, rows: Vec<BoundExpr>, count: u64,
+    query: ProjectionSpec<'_>, rows: Vec<BoundExpr>, limit: Option<RowLimit>,
 ) -> Result<LoweredQuery<'_, T, I>, LoweringError> {
     let distinct = query.distinct;
     let output = query.projection.iter().map(|column| match &column.expression {
@@ -61,8 +61,8 @@ pub(crate) fn generate_set_values<T, I>(
             root = PhysicalNode::Distinct { input: Box::new(root), keys };
         }
     }
-    if count != u64::MAX {
-        root = PhysicalNode::Limit { input: Box::new(root), count };
+    if let Some(limit) = limit {
+        root = PhysicalNode::Limit { input: Box::new(root), limit };
     }
     Ok(LoweredQuery {
         plan: PhysicalPlan { root, output: RowLayout::new(output) }, parameter_types: lowering.parameter_types(), output_columns: query.projection,

@@ -19,10 +19,11 @@ use crate::{
     BoundPredicate, StatementContext,
 };
 use crate::type_rules::bind_assignment;
-use bound_statement::BoundWrite;
+use bound_statement::{BoundWrite, DuplicateAction};
 
 pub enum WriteKind {
     Insert,
+    Replace,
     Update,
     Delete,
 }
@@ -35,7 +36,10 @@ pub struct WriteTarget<'sql> {
 
 pub fn write_target(node: &Node) -> Option<WriteTarget<'_>> {
     let (source, kind, has_filter) = match node.kind() {
-        NodeKind::Insert => (node.plain_values_target()?.0, WriteKind::Insert, false),
+        NodeKind::Insert => {
+            let (table, replace) = node.native_values_target()?;
+            (table, if replace { WriteKind::Replace } else { WriteKind::Insert }, false)
+        }
         NodeKind::Update => {
             let update = node
                 .as_update()
@@ -93,7 +97,7 @@ impl WriteTarget<'_> {
             None => Some(Vec::new()),
         };
         Ok(Some(match bound {
-            BoundStatement::Insert(insert) if insert.duplicate_update.is_none() => {
+            BoundStatement::Insert(insert) => {
                 let Some(BoundInsertSource::Rows(input)) = insert.source else {
                     return Ok(None);
                 };
@@ -120,7 +124,10 @@ impl WriteTarget<'_> {
                     };
                     rows.push(row);
                 }
-                BoundWrite::Insert(rows)
+                let Some(duplicate) = bind_duplicate_action(node, insert.duplicate_update, matches!(self.kind, WriteKind::Replace))? else {
+                    return Ok(None);
+                };
+                BoundWrite::Insert { rows, duplicate }
             }
             BoundStatement::Update(update) => {
                 let Some(filter) = filter(update.filter?) else {
@@ -148,4 +155,34 @@ impl WriteTarget<'_> {
             _ => return Ok(None),
         }))
     }
+}
+
+pub fn bind_insert_select_duplicate<'sql, C: CatalogSnapshot + ParameterFacts>(
+    node: &'sql Node, sql: &'sql [u8], context: StatementContext<'sql>, catalog: &C, replace: bool,
+) -> Result<Option<DuplicateAction>, BindError<C::Error>> {
+    if node.insert_duplicate_assignments().is_none() {
+        return bind_duplicate_action(node, None, replace);
+    }
+    let Some(insert) = crate::insert::bind_insert(node, sql, context.query, catalog)? else {
+        return Ok(None);
+    };
+    bind_duplicate_action(node, insert.duplicate_update, replace)
+}
+
+fn bind_duplicate_action<E>(
+    node: &Node, update: Option<crate::InsertAssignments<E>>, replace: bool,
+) -> Result<Option<DuplicateAction>, BindError<E>> {
+    if let Some(update) = update {
+        if let Some(error) = update.error {
+            return Err(error);
+        }
+        let assignments = update.assignments.into_iter().map(|assignment| {
+            bind_assignment(assignment.target.catalog_id()?, assignment.target.ty, assignment.value)
+        }).collect::<Option<Vec<_>>>();
+        return Ok(assignments.map(DuplicateAction::Update));
+    }
+    if node.insert_duplicate_assignments().is_some() {
+        return Ok(None);
+    }
+    Ok(Some(if replace { DuplicateAction::Replace } else { DuplicateAction::Error }))
 }

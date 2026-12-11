@@ -296,14 +296,21 @@ impl<'a, S: BatchSource> Aggregate<'a, S> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum AggregateState {
+    Empty,
+    Exact(i128),
+    Double(f64),
+}
+
 struct Group {
     first: Row,
-    states: Vec<Option<i128>>,
+    states: Vec<AggregateState>,
 }
 
 impl Group {
     fn new(first: Row, expressions: &[AggregateExpr]) -> Result<Self, Error> {
-        let mut states = vec![None; expressions.len()];
+        let mut states = vec![AggregateState::Empty; expressions.len()];
         accumulate_row(expressions, &mut states, &first)?;
         Ok(Self { first, states })
     }
@@ -334,7 +341,7 @@ where
                     }
                     _ => {
                         self.memory.resize(row_bytes(&row).saturating_add(
-                            self.expressions.len().saturating_mul(std::mem::size_of::<Option<i128>>()),
+                            self.expressions.len().saturating_mul(std::mem::size_of::<AggregateState>()),
                         ))?;
                         if let Some(group) = self.current.replace(Group::new(row, self.expressions)?) {
                             output.push(group.finish(self.expressions)?);
@@ -349,7 +356,7 @@ where
                 if let Some(group) = self.current.take() {
                     output.push(group.finish(self.expressions)?);
                 } else if self.keys.is_empty() {
-                    let row = self.expressions.iter().map(|expression| aggregate_value(expression, None, &[]))
+                    let row = self.expressions.iter().map(|expression| aggregate_value(expression, AggregateState::Empty, &[]))
                         .collect::<Result<_, Error>>()?;
                     output.push(row);
                 }
@@ -361,14 +368,14 @@ where
     }
 }
 
-fn accumulate_row(expressions: &[AggregateExpr], states: &mut [Option<i128>], row: &Row) -> Result<(), Error> {
+fn accumulate_row(expressions: &[AggregateExpr], states: &mut [AggregateState], row: &Row) -> Result<(), Error> {
     for (expression, state) in expressions.iter().zip(states) {
         accumulate(expression, state, row)?;
     }
     Ok(())
 }
 
-fn accumulate(expression: &AggregateExpr, state: &mut Option<i128>, row: &Row) -> Result<(), Error> {
+fn accumulate(expression: &AggregateExpr, state: &mut AggregateState, row: &Row) -> Result<(), Error> {
     let number = match expression {
         AggregateExpr::GroupKey(_) => return Ok(()),
         AggregateExpr::CountAll => 1,
@@ -378,6 +385,25 @@ fn accumulate(expression: &AggregateExpr, state: &mut Option<i128>, row: &Row) -
             }
             1
         }
+        AggregateExpr::DoubleExtremum { slot, maximum } => {
+            let value = match row.get(slot.0).ok_or(Error::InvalidRow)? {
+                Value::Null => return Ok(()),
+                Value::Float64(value) => *value,
+                _ => return Err(Error::TypeMismatch),
+            };
+            let replace = match *state {
+                AggregateState::Empty => true,
+                AggregateState::Double(previous) => {
+                    let order = row_data::ValueRef::Float64(value).compare(row_data::ValueRef::Float64(previous))?;
+                    if *maximum { order.is_gt() } else { order.is_lt() }
+                }
+                _ => return Err(Error::InvalidRow),
+            };
+            if replace {
+                *state = AggregateState::Double(value);
+            }
+            return Ok(());
+        }
         AggregateExpr::Sum { slot, .. } => match row.get(slot.0).ok_or(Error::InvalidRow)? {
             Value::Null => return Ok(()),
             Value::Signed(value) => i128::from(*value),
@@ -385,21 +411,39 @@ fn accumulate(expression: &AggregateExpr, state: &mut Option<i128>, row: &Row) -
             _ => return Err(Error::TypeMismatch),
         },
     };
-    *state = Some(state.unwrap_or_default().checked_add(number).ok_or(Error::IntegerDomainOutOfRange)?);
+    let previous = match *state {
+        AggregateState::Empty => 0,
+        AggregateState::Exact(value) => value,
+        _ => return Err(Error::InvalidRow),
+    };
+    *state = AggregateState::Exact(previous.checked_add(number).ok_or(Error::IntegerDomainOutOfRange)?);
     Ok(())
 }
 
-fn aggregate_value(expression: &AggregateExpr, state: Option<i128>, first: &[Value]) -> Result<Value, Error> {
+fn aggregate_value(expression: &AggregateExpr, state: AggregateState, first: &[Value]) -> Result<Value, Error> {
     match expression {
         AggregateExpr::GroupKey(slot) => first.get(slot.0).cloned().ok_or(Error::InvalidRow),
         AggregateExpr::CountAll | AggregateExpr::Count(_) => {
-            let count = i64::try_from(state.unwrap_or_default()).map_err(|_| Error::IntegerDomainOutOfRange)?;
+            let count = match state {
+                AggregateState::Empty => 0,
+                AggregateState::Exact(value) => i64::try_from(value).map_err(|_| Error::IntegerDomainOutOfRange)?,
+                _ => return Err(Error::InvalidRow),
+            };
             Ok(Value::Signed(count))
         }
         AggregateExpr::Sum { ty, .. } => {
-            let Some(value) = state else { return Ok(Value::Null) };
+            let value = match state {
+                AggregateState::Empty => return Ok(Value::Null),
+                AggregateState::Exact(value) => value,
+                _ => return Err(Error::InvalidRow),
+            };
             let decimal = Decimal::parse_literal(value.to_string().as_bytes(), *ty).map_err(Error::Decimal)?;
             Ok(Value::Decimal(decimal.into()))
         }
+        AggregateExpr::DoubleExtremum { .. } => match state {
+            AggregateState::Empty => Ok(Value::Null),
+            AggregateState::Double(value) => Ok(Value::Float64(value)),
+            _ => Err(Error::InvalidRow),
+        },
     }
 }

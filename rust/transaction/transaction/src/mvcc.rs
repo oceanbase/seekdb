@@ -315,9 +315,9 @@ impl ScanPageRow {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct PointChange {
+pub struct PointChange<V = Vec<u8>> {
     /// A missing value is a visible deletion of this key.
-    pub value: Option<Vec<u8>>,
+    pub value: Option<V>,
     /// True when the value contains only assigned columns.
     pub is_delta: bool,
     /// Earliest contributing committed delta, or zero for own remaining writes.
@@ -545,10 +545,7 @@ fn visible_delta(
     coverage: Option<crate::TabletPublication>,
     columns: &[u32],
 ) -> Result<(Vec<u8>, Option<DeltaBase>)> {
-    let older = older.rev()
-        .filter_map(|row| Some((row, row.visibility.visible_version(row.sequence, view)?)))
-        .take_while(|(row, version)| row.published_presence.is_none()
-            && !coverage.is_some_and(|proof| proof.covers_version(*version)));
+    let older = uncovered_versions(older, view, coverage);
     let mut base = DeltaBase::new(version, row.sequence);
     if !columns.is_empty() {
         let mut projected = crate::column_row::ProjectedRow::new(columns);
@@ -572,6 +569,38 @@ fn visible_delta(
         RowData::Delta(delta) => Ok((delta, Some(base))),
         RowData::Delete(_) => Err(Error::InvalidBatch),
     }
+}
+
+fn uncovered_versions(
+    older: std::slice::Iter<'_, Version>,
+    view: ReadView,
+    coverage: Option<crate::TabletPublication>,
+) -> impl Iterator<Item = (&Version, VisibleVersion)> {
+    older.rev()
+        .filter_map(move |row| Some((row, row.visibility.visible_version(row.sequence, view)?)))
+        .take_while(move |(row, version)| row.published_presence.is_none()
+            && !coverage.is_some_and(|proof| proof.covers_version(*version)))
+}
+
+/// Identify a sparse change's physical predecessor boundary from the version chain.
+fn presence_delta_base(
+    row: &Version,
+    version: VisibleVersion,
+    older: &[Version],
+    view: ReadView,
+    coverage: Option<crate::TabletPublication>,
+) -> Result<Option<DeltaBase>> {
+    if row.data.delta().is_none() {
+        return Ok(None);
+    }
+    let mut base = DeltaBase::new(version, row.sequence);
+    for (row, version) in uncovered_versions(older.iter(), view, coverage) {
+        if row.data.delta().is_none() {
+            return if row.data.present() { Ok(None) } else { Err(Error::InvalidBatch) };
+        }
+        base = DeltaBase::new(version, row.sequence);
+    }
+    Ok(Some(base))
 }
 
 fn reserved_bytes(row: &Mutation<'_>) -> usize {
@@ -1752,6 +1781,25 @@ impl Rows {
                 return Ok(Some(BorrowedScanRow::from_projected(key, value, version, base)));
             }
             Ok(Some(BorrowedScanRow::new(key, row.data.present().then_some(&row.data), version, projection)))
+        })
+    }
+
+    pub(crate) fn scan_presence(
+        &self,
+        tablet: TabletId,
+        view: ReadView,
+        range: ScanRange<'_>,
+        coverage: Option<crate::TabletPublication>,
+    ) -> Result<Vec<(Vec<u8>, PointChange<()>)>> {
+        self.scan_versions(tablet, view, range, coverage, |key, row, older, version| {
+            let base = presence_delta_base(row, version, older, view, coverage)?;
+            Ok(Some((key.to_vec(), PointChange {
+                value: row.data.present().then_some(()),
+                is_delta: base.is_some(),
+                base_version: base.map_or(0, |base| base.version),
+                base_sequence: base.map_or(0, |base| base.sequence),
+                version,
+            })))
         })
     }
 

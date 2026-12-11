@@ -16,10 +16,10 @@
 
 mod ann;
 mod fulltext;
-pub(super) use fulltext::{fulltext_search, match_predicate};
+pub(super) use fulltext::{FulltextAccess, fulltext_search, match_expression, match_predicate};
 pub(super) use ann::ann_search;
 use logical_plan::Unsupported;
-use catalog_metadata::{AnnIndex, FulltextIndex};
+use catalog_metadata::AnnIndex;
 use physical_plan::{PrimaryKeySelection, PrimaryKeyOperand};
 use row_data::Value;
 use bound_statement::{
@@ -34,7 +34,7 @@ pub(super) enum AccessStrategy<I> {
     Index { storage: I, value: Value },
     ParallelScan,
     Ann { index: AnnIndex, order: bound_statement::AnnOrder, output: u64 },
-    Fulltext { index: FulltextIndex, matched: bound_statement::FulltextMatch, output: u64 },
+    Fulltext(FulltextAccess),
 }
 
 /// Index hints after the session resolves their names against the table.

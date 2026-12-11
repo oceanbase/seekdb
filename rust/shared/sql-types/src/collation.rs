@@ -13,12 +13,17 @@
 // limitations under the License.
 
 use std::cmp::Ordering;
+use std::collections::TryReserveError;
 use std::hash::{Hash, Hasher};
 
+mod like;
 mod unicode;
+pub mod utf8mb4;
 mod weights;
 
 use weights::{GENERAL_PAGE_INDEX, GENERAL_PAGES};
+
+pub use like::{LikeError, LikePattern};
 
 use crate::TextCollation::{self, Utf8mb4Bin, Utf8mb4GeneralCi, Utf8mb4UnicodeCi};
 
@@ -68,17 +73,67 @@ impl Eq for TextKey<'_> {}
 impl Hash for TextKey<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.collation.hash(state);
-        match self.collation {
-            Utf8mb4Bin => self.text.trim_end_matches(' ').as_bytes().hash(state),
-            Utf8mb4GeneralCi => hash_utf8mb4_general_ci(self.text, state),
-            Utf8mb4UnicodeCi => unicode::hash(self.text, state),
-        }
+        hash_text(self.collation, self.text.as_bytes(), state);
     }
 }
 
-/// Hash a general-ci value without normalizing away the stored source bytes.
-pub fn hash_utf8mb4_general_ci(text: &str, state: &mut impl Hasher) {
-    hash_padded_weights(text.chars().map(|character| general_weight(u32::from(character))), general_weight(32), state);
+/// Hash text using the same equality as the padded collation comparator.
+pub fn hash_text(collation: TextCollation, bytes: &[u8], state: &mut impl Hasher) {
+    match collation {
+        Utf8mb4Bin => without_trailing_spaces(bytes).hash(state),
+        Utf8mb4GeneralCi => hash_padded_weights(general_weights(bytes), general_weight(32), state),
+        Utf8mb4UnicodeCi => hash_padded_weights(unicode::weights(bytes), unicode::space_weight(), state),
+    }
+}
+
+/// Encode the padded equality of text, for equality lookups on byte keys.
+pub fn equality_key(
+    collation: TextCollation,
+    bytes: &[u8],
+) -> Result<Vec<u8>, TryReserveError> {
+    match collation {
+        Utf8mb4Bin => {
+            let bytes = without_trailing_spaces(bytes);
+            let mut key = Vec::new();
+            key.try_reserve_exact(bytes.len())?;
+            key.extend_from_slice(bytes);
+            Ok(key)
+        }
+        Utf8mb4GeneralCi => padded_equality_key(general_weights(bytes), general_weight(32)),
+        Utf8mb4UnicodeCi => padded_equality_key(unicode::weights(bytes), unicode::space_weight()),
+    }
+}
+
+fn without_trailing_spaces(mut bytes: &[u8]) -> &[u8] {
+    while let Some((b' ', prefix)) = bytes.split_last() {
+        bytes = prefix;
+    }
+    bytes
+}
+
+fn general_weights(mut bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
+    std::iter::from_fn(move || {
+        let (code, width) = decode_utf8(bytes)?;
+        bytes = &bytes[width..];
+        Some(general_weight(code))
+    })
+}
+
+fn padded_equality_key(
+    weights: impl Iterator<Item = u16>,
+    pad: u16,
+) -> Result<Vec<u8>, TryReserveError> {
+    let mut key = Vec::new();
+    let mut len_without_pad = 0;
+    for weight in weights {
+        key.try_reserve(2)?;
+        key.extend_from_slice(&weight.to_be_bytes());
+        if weight != pad {
+            len_without_pad = key.len();
+        }
+    }
+    key.truncate(len_without_pad);
+    Ok(key)
 }
 
 fn hash_padded_weights(weights: impl Iterator<Item = u16>, pad: u16, state: &mut impl Hasher) {
@@ -192,10 +247,18 @@ mod tests {
             (Utf8mb4UnicodeCi, "straße ", "strasse"),
             (Utf8mb4UnicodeCi, "é", "E\u{301}  "),
         ] {
+            assert_eq!(
+                equality_key(collation, left.as_bytes()).unwrap(),
+                equality_key(collation, right.as_bytes()).unwrap()
+            );
             let (left, right) = (TextKey::new(collation, left), TextKey::new(collation, right));
             assert_eq!(left, right);
             assert_eq!(hash(left), hash(right));
         }
+        assert_ne!(
+            equality_key(Utf8mb4Bin, "É".as_bytes()).unwrap(),
+            equality_key(Utf8mb4Bin, "é".as_bytes()).unwrap()
+        );
         assert_ne!(TextKey::new(Utf8mb4Bin, "É"), TextKey::new(Utf8mb4Bin, "é"));
         assert_ne!(TextKey::new(Utf8mb4GeneralCi, "a"), TextKey::new(Utf8mb4UnicodeCi, "a"));
     }

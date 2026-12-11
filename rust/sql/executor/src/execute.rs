@@ -26,7 +26,7 @@ use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
 use crate::retrieval::{AnnScan, FulltextScan};
 use crate::{Cursor, IndexReader, PartitionReader, ExecContext, ReadInterruption, ScanBounds, StatementReader};
 use crate::operators::{Aggregate, Distinct, RowNumber, Sort};
-use crate::memory::{MemoryBudget, row_bytes};
+use crate::memory::{MemoryBudget, MemoryLimit, row_bytes};
 use scalar::{EvalContext, PhysicalExpr};
 use crate::{with_partitions, BatchSource, FilterProject, IndexNestedLoop, Limit, Scan};
 
@@ -298,10 +298,38 @@ fn instantiate<R: StatementReader>(
                 });
             }
             PhysicalNode::Scan { table, access } => {
-                return scan(table, access, &pipeline, reader, control, run);
+                return scan(table, access, &pipeline, reader, control, memory, run);
             }
             PhysicalNode::IndexNestedLoopJoin(join) => {
                 return join_rows(join, &pipeline, reader, control, memory, run);
+            }
+            PhysicalNode::FulltextLookup { input, searches } => {
+                let mut query_memory = memory.reserve();
+                let mut lookups = Vec::new();
+                lookups.try_reserve_exact(searches.len()).map_err(|_| MemoryLimit)?;
+                let mut added_columns = 0;
+                for lookup in searches {
+                    let query = lookup.search.search.evaluate_without_row(parameters, eval)?;
+                    let source = reader.fulltext(&lookup.table, &lookup.search, query.as_ref(), control, &mut |bytes| {
+                        query_memory.grow(bytes)
+                    })?;
+                    let scorer = FulltextScan::new(source, physical_plan::FulltextOutput::Scores, control, &mut query_memory)?;
+                    let phrase = lookup.search.has_phrase_filter();
+                    added_columns += 1 + usize::from(phrase);
+                    lookups.push((lookup.first_table_slot, phrase, scorer));
+                }
+                return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
+                    pipeline.batches(&mut FilterProject {
+                        input: child,
+                        evaluate: |mut row: Vec<Value>| {
+                            row.try_reserve_exact(added_columns).map_err(|_| MemoryLimit)?;
+                            for (first, phrase, lookup) in &mut lookups {
+                                lookup.append_score(&mut row, *first, *phrase)?;
+                            }
+                            Ok::<_, R::Error>(Some(row))
+                        },
+                    }, run)
+                });
             }
             PhysicalNode::Sort { input, keys } => {
                 return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
@@ -323,13 +351,13 @@ fn instantiate<R: StatementReader>(
                     pipeline.batches(&mut RowNumber::new(child, partition, *output, memory), run)
                 });
             }
-            PhysicalNode::Limit { input, count: 0 } => {
+            PhysicalNode::Limit { input, limit } if limit.count == 0 => {
                 validate_tables(input, reader)?;
                 return run(&mut Scan(|| Ok(None)));
             }
-            PhysicalNode::Limit { input, count } => {
+            PhysicalNode::Limit { input, limit } => {
                 return instantiate(input, parameters, reader, control, eval, memory, &mut |child| {
-                    pipeline.batches(&mut Limit::new(child, *count), run)
+                    pipeline.batches(&mut Limit::new(child, *limit), run)
                 });
             }
         }
@@ -364,15 +392,27 @@ fn scan<R: StatementReader>(
     pipeline: &RowPipeline<'_>,
     reader: &R,
     control: ExecContext<'_>,
+    memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
     control.check()?;
     let storage;
     match access {
         ScanAccess::Fulltext(search) => {
-            let source = reader.fulltext(table, search)?;
-            let mut scan = FulltextScan::new(source, control)?;
-            retrieval_rows(&mut scan, pipeline, run)
+            let query = search.search.evaluate_without_row(pipeline.parameters, pipeline.eval)?;
+            let mut query_memory = memory.reserve();
+            let source = reader.fulltext(table, search, query.as_ref(), control, &mut |bytes| {
+                query_memory.grow(bytes)
+            })?;
+            let mut scan = FulltextScan::new(source, search.output, control, &mut query_memory)?;
+            run(&mut Scan(|| {
+                while let Some(row) = scan.next()? {
+                    if let Some(values) = pipeline.evaluate(RowValues::Owned(row))? {
+                        return Ok(Some(values));
+                    }
+                }
+                Ok(None)
+            }))
         }
         ScanAccess::Ann(search) => {
             let (candidates, source) = reader.ann(table, search)?;

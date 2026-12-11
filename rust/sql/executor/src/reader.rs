@@ -15,7 +15,7 @@
 //! Read capabilities of one SQL statement snapshot.
 
 use physical_plan::{AnnSearch, FulltextSearch};
-use row_data::{Row, RowLayout, Value};
+use row_data::{Row, RowLayout, Value, ValueRef};
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -46,7 +46,7 @@ impl<'a> ExecContext<'a> {
         Self { execution: self.execution.with_disconnect(disconnected), ..self }
     }
 
-    pub(crate) fn execution(self) -> scalar::ExecControl<'a> {
+    pub fn execution(self) -> scalar::ExecControl<'a> {
         self.execution
     }
 
@@ -70,7 +70,7 @@ impl<'a> ExecContext<'a> {
         self.execution.deadline()
     }
 
-    pub(crate) fn check(self) -> Result<(), ReadInterruption> {
+    pub fn check(self) -> Result<(), ReadInterruption> {
         self.execution.check()
     }
 }
@@ -120,9 +120,12 @@ pub trait AnnReader: ReadTypes {
 pub trait FulltextReader: ReadTypes {
     /// The executor evaluates MATCH against the analyzed posting streams
     /// from this source. The optimizer removes only a fully represented
-    /// natural-language MATCH predicate when choosing this access path.
+    /// MATCH predicate when choosing this access path.
+    /// The reader interprets the query with its source text type and the index collation.
     fn fulltext<'a>(
-        &'a self, table: &'a Self::Table, search: &'a FulltextSearch,
+        &'a self, table: &'a Self::Table, search: &FulltextSearch, query: ValueRef<'_>,
+        control: ExecContext<'a>,
+        reserve: &mut impl FnMut(usize) -> Result<(), MemoryLimit>,
     ) -> Result<impl FulltextSource<Error = Self::Error> + 'a, Self::Error>;
 }
 

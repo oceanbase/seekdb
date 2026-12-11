@@ -17,7 +17,7 @@ use std::{
     collections::{BinaryHeap, HashMap, VecDeque},
 };
 
-use crate::bm25::{CorpusStats, DocumentCount, TermScorer};
+use crate::bm25::{AverageLength, CorpusStats, DocumentCount, TermScorer};
 use crate::query::BooleanExpression;
 
 /// An order-preserving, reversible key within one storage layout.
@@ -36,6 +36,30 @@ pub struct Block {
     pub last: DocId,
     pub reference_frequency: u64,
     pub reference_length: u64,
+}
+
+impl Block {
+    pub fn from_posting(posting: Posting) -> Self {
+        Self {
+            first: posting.id,
+            last: posting.id,
+            reference_frequency: posting.frequency,
+            reference_length: posting.length,
+        }
+    }
+
+    /// Extend a block with its next document and retain the strongest pair at average length one.
+    pub fn extend(&mut self, posting: Posting) {
+        use crate::bm25::document_weight;
+        debug_assert!(self.last < posting.id);
+        self.last = posting.id;
+        if document_weight(posting.frequency as f64, posting.length as f64)
+            > document_weight(self.reference_frequency as f64, self.reference_length as f64)
+        {
+            self.reference_frequency = posting.frequency;
+            self.reference_length = posting.length;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -64,6 +88,15 @@ pub enum Error {
 pub trait Source {
     fn corpus_stats(&mut self) -> Result<CorpusStats, Error>;
     fn document_frequency(&mut self, term: usize) -> Result<DocumentCount, Error>;
+
+    /// A source may rank documents against independent corpora and merge the hits.
+    fn scoring_groups(&self) -> usize { 1 }
+    fn scoring_group(&self, _document: DocId) -> Result<usize, Error> { Ok(0) }
+    fn group_statistics(&mut self, _out: &mut [CorpusStats]) -> Result<(), Error> { Err(Error::Invalid) }
+    fn group_frequencies(&mut self, _term: usize, _out: &mut [DocumentCount]) -> Result<(), Error> {
+        Err(Error::Invalid)
+    }
+
     fn postings(
         &mut self,
         term: usize,
@@ -79,6 +112,12 @@ pub trait Source {
     }
 }
 
+/// Exact posting reads for scoring a known document.
+pub trait PointSource: Source {
+    /// Read one posting without moving the term's scan cursor.
+    fn posting(&mut self, term: usize, id: DocId) -> Result<Option<Posting>, Error>;
+}
+
 pub enum MatchRule {
     Minimum(usize),
     Boolean(std::sync::Arc<BooleanExpression>),
@@ -88,7 +127,18 @@ pub enum MatchRule {
 pub enum Mode {
     Ordered,
     TopK(usize),
+    /// Select the highest scores, preferring smaller document IDs in ties.
+    StableTopK(usize),
     Accumulate,
+}
+
+impl Mode {
+    fn top_k_size(self) -> Option<usize> {
+        match self {
+            Self::TopK(size) | Self::StableTopK(size) => Some(size),
+            Self::Ordered | Self::Accumulate => None,
+        }
+    }
 }
 
 pub struct Query {
@@ -316,13 +366,14 @@ impl Ordered {
             self.heap.pop();
             self.matching.push(term);
         }
+        let group = scoring.group(source, id)?;
         let values = self
             .matching
             .iter()
             .filter_map(|&term| self.cursors[term].current().map(|row| (term, row)));
         Ok(Some(Hit {
             id,
-            score: scoring.collect(values),
+            score: scoring.collect(group, values),
         }))
     }
 }
@@ -330,31 +381,43 @@ impl Ordered {
 struct Scoring {
     rule: MatchRule,
     scorers: Vec<TermScorer>,
+    groups: usize,
     boosts: Vec<f64>,
     field_boost: f64,
     boolean_scores: Vec<f64>,
 }
 
 impl Scoring {
-    fn contribution(&self, term: usize, frequency: u64, length: u64) -> f64 {
+    fn group(&self, source: &impl Source, document: DocId) -> Result<usize, Error> {
+        if self.groups == 1 { return Ok(0); }
+        let group = source.scoring_group(document)?;
+        if group < self.groups { Ok(group) } else { Err(Error::Invalid) }
+    }
+
+    fn term_scorers(&self, term: usize) -> &[TermScorer] {
+        let offset = term * self.groups;
+        &self.scorers[offset..offset + self.groups]
+    }
+
+    fn contribution(&self, group: usize, term: usize, frequency: u64, length: u64) -> f64 {
         if self.scorers.is_empty() {
             1.0
         } else {
-            self.scorers[term].score(frequency, length) * self.field_boost * self.boosts[term]
+            self.term_scorers(term)[group].score(frequency, length) * self.field_boost * self.boosts[term]
         }
     }
 
     fn block_upper_bound(&self, term: usize, block: Block) -> f64 {
-        self.scorers[term].block_upper_bound(block.reference_frequency, block.reference_length)
-            * self.field_boost
-            * self.boosts[term]
+        self.term_scorers(term).iter().map(|scorer| {
+            scorer.block_upper_bound(block.reference_frequency, block.reference_length)
+        }).fold(0.0, f64::max) * self.field_boost * self.boosts[term]
     }
 
-    fn collect(&mut self, rows: impl Iterator<Item = (usize, Posting)>) -> f64 {
+    fn collect(&mut self, group: usize, rows: impl Iterator<Item = (usize, Posting)>) -> f64 {
         let mut sum = 0.0;
         let mut count = 0;
         for (term, posting) in rows {
-            let score = self.contribution(term, posting.frequency, posting.length);
+            let score = self.contribution(group, term, posting.frequency, posting.length);
             sum += score;
             count += 1;
             if !self.boolean_scores.is_empty() {
@@ -418,7 +481,8 @@ impl Accumulate {
                         later = true;
                     }
                 }
-                let contribution = scoring.contribution(term, posting.frequency, posting.length);
+                let group = scoring.group(source, posting.id)?;
+                let contribution = scoring.contribution(group, term, posting.frequency, posting.length);
                 if let Some(score) = self.scores.get_mut(&posting.id) {
                     score.0 += contribution;
                     score.1 += 1;
@@ -464,65 +528,71 @@ impl Accumulate {
 }
 
 #[derive(Default)]
-struct TopHits(Vec<Hit>);
+struct TopHits {
+    hits: Vec<Hit>,
+    stable_ties: bool,
+}
 
 impl TopHits {
+    fn worse(&self, left: Hit, right: Hit) -> bool {
+        left.score < right.score
+            || (self.stable_ties && left.score == right.score && left.id > right.id)
+    }
+
     fn push(&mut self, hit: Hit) -> Result<(), Error> {
-        self.0.try_reserve(1).map_err(|_| Error::NoMemory)?;
-        self.0.push(hit);
-        let mut index = self.0.len() - 1;
+        self.hits.try_reserve(1).map_err(|_| Error::NoMemory)?;
+        self.hits.push(hit);
+        let mut index = self.hits.len() - 1;
         while index > 0 {
             let parent = (index - 1) / 2;
-            if self.0[parent].score <= hit.score {
+            if !self.worse(hit, self.hits[parent]) {
                 break;
             }
-            self.0[index] = self.0[parent];
+            self.hits[index] = self.hits[parent];
             index = parent;
         }
-        self.0[index] = hit;
+        self.hits[index] = hit;
         Ok(())
     }
 
     fn pop(&mut self) -> Option<Hit> {
-        let last = self.0.pop()?;
-        if self.0.is_empty() {
+        let last = self.hits.pop()?;
+        if self.hits.is_empty() {
             return Some(last);
         }
-        let root = self.0[0];
+        let root = self.hits[0];
         let mut index = 0;
-        while let Some(left) = self.0.get(2 * index + 1) {
+        while let Some(&left) = self.hits.get(2 * index + 1) {
             let child_index = 2 * index + 1;
-            let child = match self.0.get(child_index + 1) {
-                Some(right) if right.score < left.score => child_index + 1,
+            let child = match self.hits.get(child_index + 1) {
+                Some(&right) if self.worse(right, left) => child_index + 1,
                 _ => child_index,
             };
-            if last.score <= self.0[child].score {
+            if !self.worse(self.hits[child], last) {
                 break;
             }
-            self.0[index] = self.0[child];
+            self.hits[index] = self.hits[child];
             index = child;
         }
-        self.0[index] = last;
+        self.hits[index] = last;
         Some(root)
     }
 
     fn threshold(&self, size: usize) -> Option<f64> {
-        (self.0.len() == size)
-            .then(|| self.0.first().map(|hit| hit.score))
+        (self.hits.len() == size)
+            .then(|| self.hits.first().map(|hit| hit.score))
             .flatten()
     }
 
     fn consider(&mut self, hit: Hit, size: usize) -> Result<(), Error> {
-        match self.threshold(size) {
-            None => self.push(hit),
-            Some(threshold) if hit.score > threshold => {
-                // Equal scores neither replace the root nor bubble past each
-                // other. Keep the legacy SQL LIMIT behavior when they tie.
-                self.pop();
-                self.push(hit)
-            }
-            Some(_) => Ok(()),
+        if self.hits.len() < size {
+            return self.push(hit);
         }
+        if self.hits.first().is_some_and(|&worst| self.worse(worst, hit)) {
+            self.pop();
+            self.push(hit)?;
+        }
+        Ok(())
     }
 }
 
@@ -546,6 +616,25 @@ pub struct Ranker {
 }
 
 impl Ranker {
+    /// Heap bytes reserved by an ordered natural-language query without point lookup.
+    pub fn ordered_bytes(terms: usize, score: bool) -> Option<usize> {
+        let scoring_bytes = if score { size_of::<TermScorer>() } else { 0 };
+        let per_term = size_of::<Cursor>()
+            + size_of::<Reverse<(DocId, usize)>>()
+            + size_of::<usize>()
+            + size_of::<f64>()
+            + scoring_bytes
+            + POSTING_ROWS * size_of::<Posting>();
+        terms.checked_mul(per_term)?.checked_add(FILTER_ROWS * size_of::<Hit>())
+    }
+
+    /// Temporary statistics and additional term scorers for multiple corpora.
+    pub fn grouped_score_bytes(terms: usize, groups: usize) -> Option<usize> {
+        if groups <= 1 { return Some(0); }
+        let extra = terms.checked_mul(groups - 1)?.checked_mul(size_of::<TermScorer>())?;
+        extra.checked_add(groups.checked_mul(size_of::<CorpusStats>() + size_of::<DocumentCount>())?)
+    }
+
     pub fn new(query: Query) -> Result<Self, Error> {
         let terms = query.boosts.len();
         let is_boolean = matches!(query.rule, MatchRule::Boolean(_));
@@ -557,7 +646,7 @@ impl Ranker {
                 .boosts
                 .iter()
                 .any(|boost| !boost.is_finite() || *boost <= 0.0)
-            || (matches!(query.mode, Mode::TopK(_)) && (!query.score || query.lookup.is_some()))
+            || (query.mode.top_k_size().is_some() && (!query.score || query.lookup.is_some()))
             || (is_boolean && (matches!(query.mode, Mode::Accumulate) || !query.score))
             || matches!(&query.rule, MatchRule::Boolean(tree) if tree.term_count() != terms)
         {
@@ -582,6 +671,7 @@ impl Ranker {
             scoring: Scoring {
                 rule: query.rule,
                 scorers: Vec::new(),
+                groups: 1,
                 boosts: query.boosts,
                 field_boost: query.field_boost,
                 boolean_scores,
@@ -589,7 +679,10 @@ impl Ranker {
             mode: query.mode,
             need_score: query.score,
             stats_ready: false,
-            top: TopHits::default(),
+            top: TopHits {
+                stable_ties: matches!(query.mode, Mode::StableTopK(_)),
+                ..TopHits::default()
+            },
             staged: reserved(FILTER_ROWS)?,
             staged_index: 0,
             offset: query.offset,
@@ -605,14 +698,32 @@ impl Ranker {
     fn stats(&mut self, source: &mut impl Source) -> Result<(), Error> {
         if !self.stats_ready {
             if self.need_score && !self.scoring.boosts.is_empty() {
-                let corpus = source.corpus_stats()?;
-                let mut scorers = Vec::new();
-                scorers
-                    .try_reserve_exact(self.scoring.boosts.len())
-                    .map_err(|_| Error::NoMemory)?;
-                for term in 0..self.scoring.boosts.len() {
-                    scorers.push(corpus.term(source.document_frequency(term)?));
+                let groups = source.scoring_groups();
+                if groups == 0 { return Err(Error::Invalid); }
+                let terms = self.scoring.boosts.len();
+                let mut scorers = reserved(terms.checked_mul(groups).ok_or(Error::NoMemory)?)?;
+                if groups == 1 {
+                    let corpus = source.corpus_stats()?;
+                    for term in 0..terms {
+                        scorers.push(corpus.term(source.document_frequency(term)?));
+                    }
+                } else {
+                    let mut corpora = reserved(groups)?;
+                    let mut frequencies = reserved(groups)?;
+                    corpora.resize(groups, CorpusStats {
+                        document_count: DocumentCount::Exact(0),
+                        average_length: AverageLength::Default,
+                    });
+                    frequencies.resize(groups, DocumentCount::Exact(0));
+                    source.group_statistics(&mut corpora)?;
+                    for term in 0..terms {
+                        source.group_frequencies(term, &mut frequencies)?;
+                        scorers.extend(corpora.iter().zip(&frequencies).map(|(corpus, frequency)| {
+                            corpus.term(*frequency)
+                        }));
+                    }
                 }
+                self.scoring.groups = groups;
                 self.scoring.scorers = scorers;
             }
             self.stats_ready = true;
@@ -628,13 +739,12 @@ impl Ranker {
             self.failure = Some(error);
             return Err(error);
         }
-        Ok(self
-            .scoring
-            .scorers
-            .iter()
+        Ok(self.scoring.scorers.chunks_exact(self.scoring.groups)
             .zip(&self.scoring.boosts)
-            .map(|(scorer, boost)| scorer.max_score() * self.scoring.field_boost * boost)
-            .sum())
+            .map(|(scorers, boost)| {
+                scorers.iter().map(|scorer| scorer.max_score()).fold(0.0, f64::max)
+                    * self.scoring.field_boost * boost
+            }).sum())
     }
 
     fn stage(
@@ -680,7 +790,7 @@ impl Ranker {
 
     fn rank_top(&mut self, source: &mut impl Source, size: usize) -> Result<(), Error> {
         while !self.end {
-            let missing = size - self.top.0.len();
+            let missing = size - self.top.hits.len();
             let rows = if missing == 0 {
                 FILTER_ROWS
             } else {
@@ -726,6 +836,44 @@ impl Ranker {
         Ok(())
     }
 
+    /// Evaluate one known document against the same query and snapshot.
+    pub fn score_document(&mut self, source: &mut impl PointSource, id: DocId) -> Result<f64, Error> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        let result = self.score_document_inner(source, id);
+        if let Err(error) = result {
+            self.failure = Some(error);
+        }
+        result
+    }
+
+    fn score_document_inner(&mut self, source: &mut impl PointSource, id: DocId) -> Result<f64, Error> {
+        if !self.need_score {
+            return Err(Error::Invalid);
+        }
+        self.stats(source)?;
+        let group = self.scoring.group(source, id)?;
+        let mut failure = None;
+        let postings = (0..self.scoring.boosts.len()).map_while(|term| {
+            match source.posting(term, id) {
+                Ok(posting) => Some(posting.map(|posting| (term, posting))),
+                Err(error) => {
+                    failure = Some(error);
+                    None
+                }
+            }
+        });
+        let score = self.scoring.collect(group, postings.flatten());
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        if !score.is_finite() {
+            return Err(Error::Invalid);
+        }
+        Ok(score.max(0.0))
+    }
+
     pub fn pull(&mut self, source: &mut impl Source, out: &mut [Hit]) -> Result<usize, Error> {
         if let Some(error) = self.failure {
             return Err(error);
@@ -738,7 +886,7 @@ impl Ranker {
     }
 
     fn pull_inner(&mut self, source: &mut impl Source, out: &mut [Hit]) -> Result<usize, Error> {
-        if out.is_empty() || self.remaining == Some(0) || self.mode == Mode::TopK(0) {
+        if out.is_empty() || self.remaining == Some(0) || self.mode.top_k_size() == Some(0) {
             return Ok(0);
         }
         self.stats(source)?;
@@ -752,9 +900,9 @@ impl Ranker {
             self.lookup_frontier += count;
             return Ok(count);
         }
-        if let Mode::TopK(size) = self.mode {
+        if let Some(size) = self.mode.top_k_size() {
             self.rank_top(source, size)?;
-            let count = out.len().min(self.top.0.len());
+            let count = out.len().min(self.top.hits.len());
             for slot in &mut out[..count] {
                 *slot = self.top.pop().ok_or(Error::Invalid)?;
             }
@@ -881,6 +1029,13 @@ mod tests {
         }
     }
 
+    impl PointSource for Lists {
+        fn posting(&mut self, term: usize, id: DocId) -> Result<Option<Posting>, Error> {
+            let rows = &self.rows[term];
+            Ok(rows.binary_search_by_key(&id, |row| row.id).ok().map(|index| rows[index]))
+        }
+    }
+
     fn default_query(terms: usize, mode: Mode) -> Query {
         Query {
             boosts: vec![1.0; terms],
@@ -916,6 +1071,34 @@ mod tests {
             frequency,
             length: 10,
         }
+    }
+
+    #[test]
+    fn point_scoring_preserves_the_ordered_posting_cursor() {
+        let lists = vec![
+            (1..=160).map(|n| posting(n, 2)).collect(),
+            (1..=160).step_by(2).map(|n| posting(n, 3)).collect(),
+        ];
+        let expected = all(default_query(2, Mode::Ordered), &mut Lists::new(lists.clone()));
+        let mut source = Lists::new(lists);
+        let mut ranker = Ranker::new(default_query(2, Mode::Ordered)).unwrap();
+        let mut hit = [Hit { id: key(0), score: 0.0 }];
+        assert_eq!(ranker.pull(&mut source, &mut hit).unwrap(), 1);
+        assert_eq!(hit[0].id, expected[0].id);
+
+        for id in [key(137), key(1)] {
+            let score = expected.iter().find(|hit| hit.id == id).unwrap().score;
+            assert!(score > 0.0);
+            assert_eq!(ranker.score_document(&mut source, id).unwrap(), score);
+        }
+        assert_eq!(ranker.score_document(&mut source, key(161)).unwrap(), 0.0);
+
+        for expected in &expected[1..] {
+            assert_eq!(ranker.pull(&mut source, &mut hit).unwrap(), 1);
+            assert_eq!(hit[0].id, expected.id);
+            assert_eq!(hit[0].score, expected.score);
+        }
+        assert_eq!(ranker.pull(&mut source, &mut hit).unwrap(), 0);
     }
 
     #[test]
@@ -981,6 +1164,15 @@ mod tests {
         }
         let ids = std::iter::from_fn(|| top.pop().map(|hit| hit.id)).collect::<Vec<_>>();
         assert_eq!(ids, [key(3), key(2), key(4)]);
+    }
+
+    #[test]
+    fn stable_top_k_preserves_the_earliest_document_at_the_score_boundary() {
+        let rows = vec![posting(1, 1), posting(2, 1), posting(3, 2)];
+        let query = default_query(1, Mode::StableTopK(2));
+        let hits = all(query, &mut Lists::new(vec![rows]));
+        let ids = hits.into_iter().map(|hit| hit.id).collect::<Vec<_>>();
+        assert_eq!(ids, [key(1), key(3)]);
     }
 
     #[test]

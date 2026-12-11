@@ -14,6 +14,7 @@
 
 mod postgres;
 mod maintenance;
+mod metadata_rows;
 mod rows;
 mod session;
 mod settings_view;
@@ -88,9 +89,9 @@ fn main() -> io::Result<()> {
     let mut connections = Connections(Vec::new());
     let result = connections.accept(&listener, &instance, &config, &authentication);
     drop(listener);
-    let admission = instance.engine().close_admission();
     drop(connections);
     drop(maintenance);
+    let admission = instance.engine().close_admission();
     result?;
     admission
         .map_err(|error| io::Error::other(format!("close transaction admission: {error:?}")))?;

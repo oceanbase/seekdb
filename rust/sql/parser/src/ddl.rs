@@ -653,10 +653,18 @@ pub struct PartitionSyntax<'a> {
     pub span: crate::Span,
 }
 
-impl PartitionSyntax<'_> {
+impl<'a> PartitionSyntax<'a> {
+    pub fn expressions(&self) -> &'a [Node] {
+        match self.kind {
+            PartitionKind::Hash | PartitionKind::Key => {
+                crate::expression::call_arguments(self.expression)
+            }
+            _ => &self.expression.children,
+        }
+    }
+
     pub fn implicit_key(&self) -> bool {
-        matches!(self.kind, PartitionKind::Key)
-            && crate::expression::call_arguments(self.expression).is_empty()
+        matches!(self.kind, PartitionKind::Key) && self.expressions().is_empty()
     }
 }
 
@@ -897,13 +905,11 @@ impl Node {
             let kind = match node.kind {
                 Kind::ParserMinTokenSize => Property::MinTokenSize,
                 Kind::ParserMaxTokenSize => Property::MaxTokenSize,
-                Kind::ParserNgramTokenSize => Property::NgramTokenSize,
                 Kind::ParserMinNgramSize => Property::MinNgramSize,
                 Kind::ParserMaxNgramSize => Property::MaxNgramSize,
                 Kind::ParserStopwordTable => Property::StopwordTable,
                 Kind::ParserDictTable => Property::DictTable,
                 Kind::ParserQuantifierTable => Property::QuantifierTable,
-                Kind::ParserIkMode => Property::IkMode,
                 _ => unreachable!("parser property"),
             };
             crate::IndexParserProperty {
@@ -1158,7 +1164,7 @@ impl<'a> TableIndexSyntax<'a> {
 pub enum TableIndexSource<'a> {
     Explicit(TableIndexSyntax<'a>),
     PrimaryKey(&'a [Node]),
-    Column { name: &'a Node, primary: bool },
+    Column { name: &'a Node, primary: bool, unique: bool },
 }
 
 impl<'a> CreateIndexSyntax<'a> {
@@ -1174,7 +1180,7 @@ impl<'a> CreateIndexSyntax<'a> {
         self.options.iter().any(|option| option.kind == Kind::BlockSize)
     }
 
-    pub fn columns(&self) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'_>> {
+    pub fn columns(&self) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'a>> {
         index_key_parts(self.columns)
     }
 }
@@ -1204,7 +1210,8 @@ impl Node {
                 let definition = column_definition(self);
                 let name = crate::query::name_parts(definition.name).last()?;
                 let primary = definition.attributes.iter().any(|attr| attr.kind == Kind::ColumnPrimaryKey);
-                Some(TableIndexSource::Column { name, primary })
+                let unique = definition.attributes.iter().any(|attr| attr.kind == Kind::UniqueKey);
+                Some(TableIndexSource::Column { name, primary, unique })
             }
             _ => None,
         }
@@ -1321,8 +1328,8 @@ impl Node {
 
 pub struct TableRenameSyntax<'a>(&'a [Node]);
 
-impl TableRenameSyntax<'_> {
-    pub fn pairs(&self) -> impl Iterator<Item = (TableNameSyntax<'_>, TableNameSyntax<'_>)> {
+impl<'a> TableRenameSyntax<'a> {
+    pub fn pairs(&self) -> impl Iterator<Item = (TableNameSyntax<'a>, TableNameSyntax<'a>)> + 'a {
         self.0.iter().map(|action| (
             TableNameSyntax::from_relation(rename_source(action)),
             TableNameSyntax::from_relation(rename_destination(action)),
@@ -1403,6 +1410,10 @@ pub struct AlterTableSyntax<'a> {
 }
 
 impl Node {
+    pub fn table_rename_target(&self) -> Option<TableNameSyntax<'_>> {
+        (self.kind == Kind::TableRename).then(|| TableNameSyntax::from_relation(&self.children[0]))
+    }
+
     pub fn alter_table(&self) -> Option<AlterTableSyntax<'_>> {
         (self.kind == Kind::AlterTable).then(|| AlterTableSyntax {
             name: TableNameSyntax::from_relation(alter_table_relation(self)),

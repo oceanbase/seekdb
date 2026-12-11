@@ -107,6 +107,40 @@ pub struct WriteSource<'sql> {
     pub(crate) settings: CompileSettings,
 }
 
+pub struct InsertSelectSource<'sql> {
+    pub table: TableReference<'sql>,
+    pub(crate) columns: &'sql [Node],
+    pub(crate) query: QuerySource<'sql>,
+    pub(crate) statement: WriteSource<'sql>,
+    pub(crate) replace: bool,
+}
+
+impl<'sql> WriteSource<'sql> {
+    pub fn is_joined_write(self) -> bool {
+        fn two_sources(sources: &[Node]) -> bool {
+            matches!(sources, [left, right] if left.as_named_table().is_some() && right.as_named_table().is_some())
+                || matches!(sources, [source] if source.as_joined_table().is_some())
+        }
+        self.node.as_update().is_some_and(|update| {
+            update.has_only_source_assignments_filter() && two_sources(update.sources())
+        }) || self.node.as_delete().is_some_and(|delete| {
+            delete.targets().len() != 0 && delete.order().len() == 0
+                && delete.limit().is_none() && two_sources(delete.sources())
+        })
+    }
+
+    pub fn insert_select(self) -> Option<InsertSelectSource<'sql>> {
+        let (table, columns, query, replace) = self.node.native_select_insert_target()?;
+        Some(InsertSelectSource {
+            table: TableReference::from(&table),
+            columns,
+            query: QuerySource { node: query, source: self.source, settings: self.settings },
+            statement: self,
+            replace,
+        })
+    }
+}
+
 impl QuerySource<'_> {
     pub fn single_table(&self) -> Option<TableReference<'_>> {
         let query = self.node.as_query()?;
@@ -118,9 +152,43 @@ impl QuerySource<'_> {
 pub enum Statement<'sql> {
     Transaction(TransactionCommand),
     Session(SessionCommand<'sql>),
+    ShowIndexes(ShowIndexes<'sql>),
     Select { query: QuerySource<'sql>, explain: Option<parser::query::ExplainFormat> },
     Ddl { command: DdlStatement<'sql>, source: &'sql [u8] },
     Write(WriteSource<'sql>),
+}
+
+pub struct ShowIndexes<'sql> {
+    syntax: parser::ShowIndexes<'sql>,
+    source: &'sql [u8],
+    settings: CompileSettings,
+}
+
+impl<'sql> ShowIndexes<'sql> {
+    pub const VIEW_DATABASE: &'static str = "information_schema";
+    pub const VIEW_TABLE: &'static str = "statistics";
+
+    pub fn table(&self) -> TableReference<'sql> {
+        TableReference {
+            database: self.syntax.table.database.map(Node::as_text),
+            name: self.syntax.table.table.as_text(),
+        }
+    }
+
+    pub fn extended(&self) -> bool {
+        self.syntax.extended
+    }
+
+    pub fn prepare<C: crate::ReadCatalog>(
+        &self,
+        parameters: bool,
+        catalog: impl FnOnce() -> Result<C, C::Error>,
+    ) -> Result<crate::CompiledQuery<C::Table, C::Index>, StatementError<C::Error>> {
+        let node = self.syntax.select_from(Self::VIEW_DATABASE, Self::VIEW_TABLE)
+            .map_err(|_| StatementError::Unsupported)?;
+        let query = QuerySource { node: &node, source: self.source, settings: self.settings };
+        crate::prepare_select(Self::VIEW_DATABASE.as_bytes(), query, parameters, catalog)
+    }
 }
 
 pub fn parse_statement(sql: &[u8], bounds: StackBounds, settings: CompileSettings) -> Result<ParsedStatement<'_>, SyntaxError> {
@@ -170,6 +238,9 @@ impl ParsedStatement<'_> {
         };
         if let Some(command) = session_command(node, self.source) {
             return Ok(Statement::Session(command));
+        }
+        if let Some(syntax) = node.show_indexes() {
+            return Ok(Statement::ShowIndexes(ShowIndexes { syntax, source: self.source, settings: self.settings }));
         }
         let explained = node.explained_select();
         if node.kind() == NodeKind::Select || explained.is_some() {

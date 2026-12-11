@@ -15,7 +15,8 @@
 //! SQL type declarations and their qualifiers, shared by schemas and expressions.
 
 use crate::{
-    LobKind, TextLobType, BinaryStringType, CharacterType, CollationCoercibility, DecimalType, FractionalSecondsPrecision,
+    LobKind, TextLobType, BinaryStringType, CharacterType, CollationCoercibility, DecimalType,
+    FloatingType, FloatingWidth, FractionalSecondsPrecision,
     SqlCollation, SqlType, TemporalType, TextCollation, TextType,
     IntegerType::{self, Signed, Unsigned},
     IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64},
@@ -39,7 +40,19 @@ impl ColumnType {
     /// Translate a declaration when its value type is representable by `SqlType`.
     pub fn sql_type(self, coercibility: CollationCoercibility) -> Option<SqlType> {
         Some(match self.scalar {
+            ScalarType::Json => SqlType::Json,
             ScalarType::Integer(ty) => SqlType::Integer(ty),
+            ScalarType::Float32 | ScalarType::Float64 | ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64
+                if self.precision < 0 && self.scale < 0 =>
+            {
+                let width = if matches!(self.scalar, ScalarType::Float32 | ScalarType::UnsignedFloat32) {
+                    FloatingWidth::Single
+                } else {
+                    FloatingWidth::Double
+                };
+                let unsigned = matches!(self.scalar, ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64);
+                SqlType::Floating(FloatingType::unscaled(width, unsigned))
+            }
             ScalarType::Decimal => SqlType::Decimal(DecimalType::new(
                 u8::try_from(self.precision).ok()?,
                 u8::try_from(self.scale).ok()?,

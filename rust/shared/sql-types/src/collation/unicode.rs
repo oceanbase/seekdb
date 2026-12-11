@@ -13,9 +13,8 @@
 // limitations under the License.
 
 use super::weights::{UNICODE_WEIGHTS, UNICODE_WIDTHS};
-use super::{decode_utf8, hash_padded_weights};
+use super::decode_utf8;
 use std::cmp::Ordering;
-use std::hash::Hasher;
 
 pub(super) fn compare(left: &[u8], right: &[u8], pad_space: bool) -> Ordering {
     let mut left = Scanner::new(left);
@@ -23,7 +22,7 @@ pub(super) fn compare(left: &[u8], right: &[u8], pad_space: bool) -> Ordering {
     if !pad_space {
         return left.cmp(right);
     }
-    let pad = character(0x20)[0];
+    let pad = space_weight();
     loop {
         match (left.next(), right.next()) {
             (Some(l), Some(r)) if l == r => {}
@@ -35,8 +34,12 @@ pub(super) fn compare(left: &[u8], right: &[u8], pad_space: bool) -> Ordering {
     }
 }
 
-pub(super) fn hash(text: &str, state: &mut impl Hasher) {
-    hash_padded_weights(Scanner::new(text.as_bytes()), character(0x20)[0], state);
+pub(super) fn weights(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
+    Scanner::new(bytes)
+}
+
+pub(super) fn space_weight() -> u16 {
+    character(0x20)[0]
 }
 
 fn compare_suffix(first: u16, rest: Scanner<'_>, pad: u16) -> Ordering {

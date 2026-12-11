@@ -11,6 +11,7 @@ sql-engine:
     catalog-metadata
     dev/fulltext
     executor
+    fulltext-analysis
     parser
     physical-plan
     codegen
@@ -37,9 +38,9 @@ codegen:
     row-data
     scalar
     sql-types
-physical-plan: scalar
+physical-plan: scalar sql-types
 executor: fulltext physical-plan row-data scalar
-scalar: row-data sql-decimal sql-types
+scalar: fulltext-analysis json row-data sql-decimal sql-types
 pl-runtime: parser row-data scalar sql-decimal sql-types
 
 # Shared types and row data (rust/shared)
@@ -68,7 +69,7 @@ wal: file-io
 # Retrieval (rust/retrieval)
 fulltext: fulltext-query
 fulltext-query:
-fulltext-analysis:
+fulltext-analysis: sql-types
 
 # Runtime (rust/runtime)
 variables: build/sql-decimal sql-decimal
@@ -77,7 +78,7 @@ local: dev/file-io kv
 path-utils:
 
 # Services (rust/service)
-server: catalog-metadata engine-runtime executor fulltext parser physical-plan row-data scalar sql-engine sql-types tablet-storage transaction variables
+server: catalog-metadata engine-runtime executor fulltext fulltext-analysis json parser physical-plan row-data scalar sql-engine sql-types tablet-storage transaction variables
 
 # Libraries (rust/libraries)
 uuid-generator:

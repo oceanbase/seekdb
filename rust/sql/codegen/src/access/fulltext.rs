@@ -12,51 +12,85 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use bound_statement::{
+    BoundColumnRef, BoundExpr, BoundParameter, BoundPredicate, ColumnRef, FulltextMode,
+    LiteralForm, RelationId,
+};
 use catalog_metadata::FulltextIndex;
-use bound_statement::{LiteralForm, FulltextMatch, FulltextMode, BoundPredicate,BoundExpr, OutputColumn, RelationId, BoundColumnRef};
-use sql_types::{column::ScalarType, IntegerType};
-
 use logical_plan::Unsupported;
-use super::AccessStrategy;
+use sql_types::CollationCoercibility;
 
-pub(crate) fn fulltext_search<I>(
-    matched: FulltextMatch, projection: &[OutputColumn<'_>], relation: RelationId,
-    indexes: impl IntoIterator<Item = FulltextIndex>,
-) -> Result<AccessStrategy<I>, Unsupported> {
-    let [OutputColumn { expression: BoundExpr::Column(BoundColumnRef::Column(output)), .. }] =
-        projection else {
-        return Err(Unsupported);
-    };
-    if output.generated
-        || output.relation != relation
-        || !matches!(output.ty.scalar, ScalarType::Integer(IntegerType::Signed(_))) {
-        return Err(Unsupported);
-    }
-    let output = output.catalog_id().ok_or(Unsupported)?.0;
-    if matched.column.relation != relation {
-        return Err(Unsupported);
-    }
-    let indexed_column = matched.column.catalog_id().ok_or(Unsupported)?;
-    let index = indexes.into_iter()
-        .filter(|index| index.column == indexed_column.0)
-        .min_by_key(|index| index.id)
-        .ok_or(Unsupported)?;
-    Ok(AccessStrategy::Fulltext { index, matched, output })
+#[derive(Clone, Copy)]
+pub(crate) struct FulltextMatch<'a> {
+    pub(crate) column: ColumnRef,
+    columns: &'a [BoundColumnRef],
+    search: &'a BoundExpr,
+    mode: FulltextMode,
 }
 
-pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(bound_statement::ColumnRef, &[u8])> {
-    let [BoundPredicate::Truth(BoundExpr::MatchAgainst { mode: FulltextMode::Natural, columns, search })] =
-        filter else {
-        return None;
-    };
-    let [BoundColumnRef::Column(column)] = columns.as_ref() else {
-        return None;
-    };
-    let BoundExpr::Literal(literal) = search.as_ref() else {
-        return None;
-    };
-    if literal.form != LiteralForm::Text {
-        return None;
+pub(crate) struct FulltextAccess {
+    pub(crate) index: FulltextIndex,
+    pub(crate) search: BoundExpr,
+    pub(crate) mode: FulltextMode,
+}
+
+pub(crate) fn fulltext_search<'a>(
+    matched: FulltextMatch<'_>,
+    relation: RelationId,
+    indexes: impl IntoIterator<Item = &'a FulltextIndex>,
+) -> Result<FulltextAccess, Unsupported> {
+    let FulltextMatch { column, columns, search, mode } = matched;
+    if column.relation != relation || column.generated {
+        return Err(Unsupported);
     }
-    Some((*column, &literal.bytes))
+    let mut selected = columns.iter().map(|reference| {
+        let BoundColumnRef::Column(column) = reference else { return Err(Unsupported) };
+        if column.relation != relation || column.generated {
+            return Err(Unsupported);
+        }
+        Ok(column.catalog_id().ok_or(Unsupported)?.0)
+    }).collect::<Result<Vec<_>, _>>()?;
+    selected.sort_unstable();
+    selected.dedup();
+    let index = indexes
+        .into_iter()
+        .filter(|index| index.columns.len() == selected.len()
+            && index.columns.iter().all(|column| selected.binary_search(column).is_ok()))
+        .min_by_key(|index| index.id)
+        .cloned()
+        .ok_or(Unsupported)?;
+    let search = match search {
+        BoundExpr::Parameter(BoundParameter::Prepare { index, .. }) => {
+            let ty = column
+                .ty
+                .sql_type(CollationCoercibility::Coercible)
+                .ok_or(Unsupported)?;
+            BoundExpr::Parameter(BoundParameter::Prepare {
+                index: *index,
+                expected: Some(ty),
+            })
+        }
+        search => search.clone(),
+    };
+    Ok(FulltextAccess { index, search, mode })
+}
+
+pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(usize, &BoundExpr, FulltextMatch<'_>)> {
+    filter.iter().enumerate().find_map(|(position, predicate)| {
+        let BoundPredicate::Truth(expression) = predicate else { return None };
+        Some((position, expression, match_expression(expression)?))
+    })
+}
+
+pub(crate) fn match_expression(expression: &BoundExpr) -> Option<FulltextMatch<'_>> {
+    let BoundExpr::MatchAgainst { mode: mode @ (FulltextMode::Natural | FulltextMode::Boolean | FulltextMode::Phrase), columns, search } = expression
+        else { return None };
+    let Some(BoundColumnRef::Column(column)) = columns.first() else { return None };
+    let search = search.as_ref();
+    let matched = FulltextMatch { column: *column, columns, search, mode: *mode };
+    match search {
+        BoundExpr::Literal(literal) if literal.form == LiteralForm::Text => Some(matched),
+        BoundExpr::Null | BoundExpr::Parameter(_) => Some(matched),
+        _ => None,
+    }
 }

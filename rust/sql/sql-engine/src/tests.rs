@@ -24,7 +24,7 @@ use executor::{
     AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
     PartitionReader, PartitionedReader, ExecContext, ReadInterruption, ReadTypes, ScanBounds, ScanReader,
 };
-use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as RankError, Posting, Source, Start}};
+use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as RankError, PointSource, Posting, Source, Start}};
 use physical_plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use sql_types::{IntegerType, IntegerWidth, SqlType, column::{BINARY_COLLATION, ScalarType}};
@@ -175,7 +175,10 @@ impl AnnReader for PointReader {
 }
 
 impl FulltextReader for PointReader {
-    fn fulltext(&self, _: &(), _: &FulltextSearch) -> Result<impl FulltextSource<Error = StorageError>, StorageError> {
+    fn fulltext<'a>(
+        &'a self, _: &'a (), _: &FulltextSearch, _: row_data::ValueRef<'_>, _: ExecContext<'a>,
+        _: &mut impl FnMut(usize) -> Result<(), executor::MemoryLimit>,
+    ) -> Result<impl FulltextSource<Error = StorageError> + 'a, StorageError> {
         Err::<Self, _>(StorageError::Storage)
     }
 }
@@ -210,10 +213,16 @@ impl Source for PointReader {
     }
 }
 
+impl PointSource for PointReader {
+    fn posting(&mut self, _: usize, _: DocId) -> Result<Option<Posting>, RankError> {
+        panic!("unexpected fulltext read")
+    }
+}
+
 impl FulltextSource for PointReader {
     type Error = StorageError;
     fn terms(&self) -> usize { panic!("unexpected fulltext read") }
-    fn lookup_document(&mut self, _: DocId) -> Result<Option<Value>, StorageError> { Err(StorageError::Storage) }
+    fn lookup_document(&mut self, _: DocId) -> Result<Option<Vec<Value>>, StorageError> { Err(StorageError::Storage) }
     fn rank_error(&self, _: RankError) -> StorageError { StorageError::Storage }
 }
 
@@ -425,7 +434,7 @@ fn extended_explain_describes_the_physical_operators() {
         .unwrap_or_else(|_| panic!("expected executable SQL"));
     let access = plan.explain(|_| b"the_index").unwrap();
     assert_eq!((access.access, access.key), (b"PRIMARY KEY LOOKUP".as_slice(), Some(b"PRIMARY".as_slice())));
-    let description = plan.explain_extended(|_| b"sample", |_| b"the_index");
+    let description = plan.explain_extended(|_| b"sample", |_, _| b"the_index");
     let lines = description.lines().collect::<Vec<_>>();
     assert!(matches!(lines.as_slice(), [projection, filter, scan]
         if projection.starts_with("Projection") && projection.contains("AddSigned")

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::rows::{table_name, Access, Table};
+use crate::rows::{index_metadata, table_name, Access, FulltextBackfill, Table};
 use variables::instance::{Config, Input};
 use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use row_data::Value;
@@ -28,7 +28,7 @@ use sql_engine::{
 };
 use transaction::{Isolation, Transaction};
 
-use crate::settings_view;
+use crate::{metadata_rows, settings_view};
 
 mod point_reads;
 mod write;
@@ -42,12 +42,15 @@ pub(crate) enum QueryError {
     ChangedResultType,
     FailedTransaction,
     TooManyParameters,
+    TooManyIndexColumns,
     Unsupported,
     Storage(Arc<engine_runtime::Error>),
     Tablet(Arc<tablet_storage::Error>),
     InvalidRow,
+    NoPartition,
     RowTooLarge,
     UnknownTable,
+    InvalidView,
     UnknownVariable,
     Configuration(Arc<io::Error>),
     ActiveTransaction,
@@ -75,12 +78,18 @@ impl From<executor::MemoryLimit> for QueryError {
     }
 }
 
+impl From<tablet_storage::Error> for QueryError {
+    fn from(error: tablet_storage::Error) -> Self {
+        Self::tablet(error)
+    }
+}
+
 pub(crate) enum Reply {
     Command(&'static str, Option<u64>),
     Rows,
 }
 
-pub(crate) type SettingsResult = (Vec<sql_engine::SelectColumn>, Vec<Vec<Value>>);
+pub(crate) type ResultRows = (Vec<sql_engine::SelectColumn>, Vec<Vec<Value>>);
 
 impl From<io::Error> for QueryError {
     fn from(error: io::Error) -> Self {
@@ -109,6 +118,7 @@ impl QueryError {
             sql_engine::StatementError::Catalog(error) => error,
             sql_engine::StatementError::Evaluation(error) => Self::Evaluation(error),
             sql_engine::StatementError::Syntax => Self::Syntax,
+            sql_engine::StatementError::TooManyIndexColumns => Self::TooManyIndexColumns,
             _ => Self::Unsupported,
         }
     }
@@ -156,6 +166,28 @@ fn compile_read(access: &Access<'_>, query: sql_engine::QuerySource<'_>, paramet
     })).map_err(QueryError::plan)
 }
 
+fn explain_column() -> sql_engine::SelectColumn {
+    metadata_rows::column(b"QUERY PLAN", &metadata_rows::text(""))
+}
+
+fn compile_insert_select(
+    access: &Access<'_>, source: sql_engine::InsertSelectSource<'_>, parameters: bool,
+) -> Result<sql_engine::CompiledInsertSelect<Table, transaction::TabletId>, QueryError> {
+    let target = access.write_table(source.table)?;
+    sql_engine::prepare_insert_select(access.database, source, target, parameters, || Ok(Access {
+        instance: access.instance,
+        snapshot: access.snapshot.clone(),
+        database: access.database,
+    })).map_err(QueryError::plan)
+}
+
+fn compile_joined_write(
+    access: &Access<'_>, source: sql_engine::WriteSource<'_>, parameters: bool,
+) -> Result<sql_engine::CompiledJoinedWrite<Table>, QueryError> {
+    sql_engine::prepare_joined_write(access.database, source, parameters, |table| access.write_table(table))
+        .map_err(QueryError::plan)
+}
+
 fn compile_write(access: &Access<'_>, source: sql_engine::WriteSource<'_>, parameters: bool)
     -> Result<sql_engine::CompiledWrite<Table>, QueryError>
 {
@@ -172,6 +204,7 @@ pub(crate) struct Session {
     started: bool,
     config: Arc<Config>,
     active: Option<Transaction>,
+    next_heap_row: u64,
     settings: SessionSettings,
     next: TransactionOverrides,
     point_reads: PointReads,
@@ -194,6 +227,7 @@ impl Session {
             started: false,
             config,
             active: None,
+            next_heap_row: 0,
             settings: SessionSettings::inherit(Arc::clone(&snapshot.effective)),
             next: TransactionOverrides::default(),
             point_reads: PointReads::default(),
@@ -208,6 +242,15 @@ impl Session {
             self.started = true;
         }
         Ok(())
+    }
+
+    fn supports_relation_destination(&self, destination: sql_engine::TableReference<'_>) -> bool {
+        let database = destination.database.unwrap_or(self.database.as_bytes());
+        sql_engine::supports_table_reference(database, destination.name)
+            && !settings_view::matches(sql_engine::TableReference {
+                database: Some(database),
+                name: destination.name,
+            })
     }
 
     fn select_database(&mut self, database: &[u8]) -> Result<(), QueryError> {
@@ -258,14 +301,31 @@ impl Session {
             Statement::Transaction(_) | Statement::Ddl { .. } | Statement::Session(_) if count == 0 => {
                 (Vec::new(), Vec::new())
             }
-            Statement::Select { query, explain: None } => {
+            Statement::ShowIndexes(command) => {
+                self.read_access(self.database.as_bytes())?.table(command.table())?;
+                let plan = index_metadata::prepare(&command, true)?;
+                (plan.parameter_types(count), plan.columns().to_vec())
+            }
+            Statement::Select { query, explain } => {
                 let access = self.read_access(self.database.as_bytes())?;
                 let plan = compile_read(&access, query, true)?;
-                (plan.parameter_types(count), plan.columns().to_vec())
+                let columns = if explain.is_some() {
+                    vec![explain_column()]
+                } else {
+                    plan.columns().to_vec()
+                };
+                (plan.parameter_types(count), columns)
             }
             Statement::Write(write) => {
                 let access = self.read_access(self.database.as_bytes())?;
-                (compile_write(&access, write, true)?.parameter_types(count), Vec::new())
+                let types = if let Some(source) = write.insert_select() {
+                    compile_insert_select(&access, source, true)?.parameter_types(count)
+                } else if write.is_joined_write() {
+                    compile_joined_write(&access, write, true)?.parameter_types(count)
+                } else {
+                    compile_write(&access, write, true)?.parameter_types(count)
+                };
+                (types, Vec::new())
             }
             _ => return Err(QueryError::Unsupported),
         };
@@ -343,11 +403,16 @@ impl Session {
             }
             Statement::Session(SessionCommand::ReadVariables { projections, has_row }) => {
                 let rows = self.read_variables(projections, has_row.ok_or(QueryError::Unsupported)?)?;
-                self.emit_settings(rows, &mut emit)
+                self.emit_rows(rows, &mut emit)
             }
             Statement::Session(SessionCommand::ShowVariables { scope, like }) => {
                 let rows = self.show_variables(scope, like)?;
-                self.emit_settings(rows, &mut emit)
+                self.emit_rows(rows, &mut emit)
+            }
+            Statement::ShowIndexes(command) => {
+                let access = self.read_access(database)?;
+                let rows = index_metadata::show(&access, &command, parameters)?;
+                self.emit_rows(rows, &mut emit)
             }
             Statement::Session(SessionCommand::SetTransaction(settings)) => {
                 self.set_transaction(settings).map(|()| Reply::Command("SET", None))
@@ -363,11 +428,20 @@ impl Session {
             Statement::Ddl { command, source } => {
                 let tag = match &command {
                     DdlStatement::CreateTable(_) => "CREATE TABLE",
+                    DdlStatement::CreateUpdatableView { .. } => "CREATE VIEW",
+                    DdlStatement::DropViews { .. } => "DROP VIEW",
                     DdlStatement::DropTables { .. } => "DROP TABLE",
-                    DdlStatement::CreateIndex(_) => "CREATE INDEX",
+                    DdlStatement::RenameTables { alter: true, .. } => "ALTER TABLE",
+                    DdlStatement::RenameTables { .. } => "RENAME TABLE",
+                    DdlStatement::CreateFulltextIndex(index) if index.alter => "ALTER TABLE",
+                    DdlStatement::CreateIndex(_) | DdlStatement::CreateFulltextIndex(_) => "CREATE INDEX",
                     DdlStatement::DropIndex { .. } => "DROP INDEX",
                     DdlStatement::CreateDatabase { .. } => "CREATE DATABASE",
                     DdlStatement::DropDatabase { .. } => "DROP DATABASE",
+                    DdlStatement::RebuildTable { optimize: true, .. } => "OPTIMIZE TABLE",
+                    DdlStatement::RebuildTable { .. } => "ALTER TABLE",
+                    DdlStatement::ForkTable { .. } => "FORK TABLE",
+                    DdlStatement::Freeze { .. } => "ALTER SYSTEM",
                 };
                 self.ddl(command, source).map(|()| Reply::Command(tag, None))
             }
@@ -375,6 +449,13 @@ impl Session {
                 query,
                 explain: None,
             } => self.read(database, query, parameters, point, &mut emit),
+            Statement::Select { query, explain: Some(_) } => {
+                let access = self.read_access(database)?;
+                let plan = compile_read(&access, query, parameters.is_some())?;
+                let description = plan.explain_extended(Table::name, Table::index_name);
+                let rows = description.lines().map(|line| vec![metadata_rows::text(line)]).collect();
+                self.emit_rows((vec![explain_column()], rows), &mut emit)
+            }
             Statement::Write(write) => self.write(database, write, parameters),
             _ => Err(QueryError::Unsupported),
         }
@@ -393,7 +474,7 @@ impl Session {
     ) -> Result<Reply, QueryError> {
         if parameters.is_none() && query.single_table().is_some_and(settings_view::matches) {
             let rows = settings_view::select(database, query, &self.config.snapshot())?;
-            return self.emit_settings(rows, emit);
+            return self.emit_rows(rows, emit);
         }
         let settings = self.compile_settings();
         self.execute_read(database, emit, |access, cache| {
@@ -455,6 +536,11 @@ impl Session {
 
     fn ddl(&mut self, command: DdlStatement<'_>, source: &[u8]) -> Result<(), QueryError> {
         match command {
+            DdlStatement::Freeze { major } => {
+                self.begin_ddl()?;
+                let control = self.ddl_control();
+                crate::maintenance::freeze(&self.instance, major, || self.check_ddl(control))
+            }
             DdlStatement::CreateDatabase {
                 name,
                 if_not_exists,
@@ -479,17 +565,97 @@ impl Session {
                     Err(error) => Err(QueryError::storage(error)),
                 }
             }
-            DdlStatement::CreateTable(table) => {
-                let columns = table
-                    .bind_elements_for_storage::<()>(true)
-                    .map_err(|_| QueryError::Unsupported)?;
-                if !columns.indexes.is_empty() {
+            DdlStatement::RebuildTable { target, .. } => {
+                self.begin_ddl()?;
+                let control = self.ddl_control();
+                let name = table_name(self.database.as_bytes(), target)?;
+                let snapshot = self.instance.engine().snapshot(None).map_err(QueryError::Transaction)?;
+                let stored = self.instance.find_table(&snapshot, name)
+                    .map_err(QueryError::storage)?.ok_or(QueryError::UnknownTable)?;
+                drop(snapshot);
+                let table = Table::from_catalog(stored.clone())?;
+                let analyzers = stored.indexes.iter().filter(|index| {
+                    matches!(index.kind, engine_runtime::IndexKind::Fulltext { .. })
+                }).map(|index| {
+                    let analyzer = FulltextBackfill::new(&table, index.column, &index.kind, control)?;
+                    Ok((index.tablet, analyzer))
+                }).collect::<Result<std::collections::BTreeMap<_, _>, QueryError>>()?;
+                self.instance.rebuild_table(
+                    name, &stored, &[crate::rows::FULLTEXT_STATISTICS_KEY],
+                    || self.check_ddl(control),
+                    |index, primary, row, write| {
+                        let analyzer = analyzers.get(&index).ok_or(QueryError::InvalidRow)?;
+                        analyzer.project(primary, None, Some(row), write)
+                    },
+                )
+            }
+            DdlStatement::ForkTable { source, destination } => {
+                if !self.supports_relation_destination(destination) {
                     return Err(QueryError::Unsupported);
                 }
-                Table::layout_for(columns.columns)?;
+                self.begin_ddl()?;
+                let control = self.ddl_control();
+                let database = self.database.as_bytes();
+                self.instance.fork_table(table_name(database, source)?, table_name(database, destination)?,
+                    || self.check_ddl(control))
+            }
+            DdlStatement::CreateUpdatableView { name, source, replace } => {
+                if !self.supports_relation_destination(name) {
+                    return Err(QueryError::Unsupported);
+                }
+                self.begin_ddl()?;
+                let database = self.database.as_bytes();
+                let name = table_name(database, name)?;
+                let source = table_name(database, source)?;
+                let snapshot = self.instance.engine().snapshot(None).map_err(QueryError::Transaction)?;
+                let stored = self.instance.find_table(&snapshot, source).map_err(QueryError::storage)?
+                    .ok_or(QueryError::UnknownTable)?;
+                let table = Table::from_catalog(stored.clone())?;
+                let columns = table.visible_columns().map(|column| column.name.clone()).collect::<Vec<_>>();
+                self.instance.create_updatable_view(name, source, &stored, &columns, replace)
+                    .map_err(QueryError::storage)
+            }
+            DdlStatement::DropViews { relations, if_exists } => {
+                self.begin_ddl()?;
+                let database = self.database.as_bytes();
+                let names = relations.into_iter().map(|name| table_name(database, name)).collect::<Result<Vec<_>,_>>()?;
+                self.instance.drop_views(&names, if_exists).map_err(QueryError::storage)
+            }
+            DdlStatement::CreateTable(table) => {
+                use catalog_metadata::column_history::ColumnKind;
+                use engine_runtime::{IndexDefinition, IndexKind};
+                use sql_engine::InlineIndexKind;
+
+                let elements = table
+                    .bind_elements_for_storage::<QueryError>(true)
+                    .map_err(QueryError::plan)?;
+                let mut indexes = Vec::with_capacity(elements.indexes.len());
+                for index in elements.indexes {
+                    let column = &elements.columns[index.first_slot];
+                    let kind = match index.kind {
+                        InlineIndexKind::Ordinary { unique } if matches!(column.data_type, ColumnKind::Signed(_)) => {
+                            IndexKind::Secondary { unique }
+                        }
+                        InlineIndexKind::Ordinary { .. } => return Err(QueryError::Unsupported),
+                        InlineIndexKind::Fulltext { additional_slots, parser, properties } => IndexKind::Fulltext {
+                            additional_columns: additional_slots.into_iter().map(|slot| elements.columns[slot].storage.id).collect(),
+                            parser,
+                            properties,
+                        },
+                    };
+                    indexes.push(IndexDefinition { column: column.storage.id, name: index.name, kind });
+                }
+                let partition_count = elements.partition.map_or(1, |partition| partition.count());
+                if partition_count > engine_runtime::MAX_PARTITIONS {
+                    return Err(QueryError::Unsupported);
+                }
+                let storage = Table::layout_for(elements.columns)?;
+                if let Some(column) = storage.document_column() {
+                    indexes.push(IndexDefinition::document_mapping(column));
+                }
                 self.begin_ddl()?;
                 let name = table_name(self.database.as_bytes(), table.target)?;
-                match self.instance.create_table(name, source) {
+                match self.instance.create_partitioned_table(name, source, indexes, partition_count) {
                     Ok(_) => Ok(()),
                     Err(engine_runtime::Error::TableExists) if table.if_not_exists => Ok(()),
                     Err(error) => Err(QueryError::storage(error)),
@@ -513,10 +679,13 @@ impl Session {
                 };
                 let table = access.table(reference)?;
                 let name = table_name(access.database, reference)?;
+                if table.partition_count() != 1 {
+                    return Err(QueryError::Unsupported);
+                }
                 let column = table.index_column(&index.column)?;
                 match self.instance.create_index(
                     name,
-                    table.revision(),
+                    table.write_target(),
                     index.name,
                     column,
                     index.unique,
@@ -527,12 +696,59 @@ impl Session {
                     Err(error) => Err(QueryError::storage(error)),
                 }
             }
+            DdlStatement::CreateFulltextIndex(index) => {
+                self.begin_ddl()?;
+                let control = self.ddl_control();
+                let snapshot = self.instance.engine().snapshot(None)
+                    .map_err(QueryError::Transaction)?;
+                let name = table_name(self.database.as_bytes(), index.table)?;
+                let catalog_table = self.instance.find_table(&snapshot, name)
+                    .map_err(QueryError::storage)?
+                    .ok_or(QueryError::UnknownTable)?;
+                drop(snapshot);
+                let table = Table::from_catalog(catalog_table.clone())?;
+                let mut columns = index.columns.into_iter().map(|column| table.fulltext_index_column(column));
+                let column = columns.next().ok_or(QueryError::InvalidRow)??;
+                let definition = engine_runtime::IndexDefinition {
+                    column,
+                    name: index.name.to_vec(),
+                    kind: engine_runtime::IndexKind::Fulltext {
+                        additional_columns: columns.collect::<Result<_, _>>()?,
+                        parser: index.parser,
+                        properties: index.properties,
+                    },
+                };
+                let backfill = FulltextBackfill::new(&table, definition.column, &definition.kind, control)?;
+                match self.instance.create_resumable_index(
+                    name,
+                    &catalog_table,
+                    definition,
+                    || self.check_ddl(control),
+                    crate::shutdown::requested,
+                    |primary, before, after, write| backfill.project(primary, before, after, write),
+                ) {
+                    Err(QueryError::Storage(error))
+                        if index.if_not_exists && matches!(*error, engine_runtime::Error::IndexExists) => Ok(()),
+                    result => result,
+                }
+            }
             DdlStatement::DropIndex { table, name } => {
                 self.begin_ddl()?;
                 let table = table_name(self.database.as_bytes(), table)?;
                 self.instance
                     .drop_index(table, name)
                     .map_err(QueryError::storage)
+            }
+            DdlStatement::RenameTables { tables, .. } => {
+                if tables.iter().any(|(_, destination)| !self.supports_relation_destination(*destination)) {
+                    return Err(QueryError::Unsupported);
+                }
+                self.begin_ddl()?;
+                let database = self.database.as_bytes();
+                let pairs = tables.into_iter().map(|(source, destination)| {
+                    Ok((table_name(database, source)?, table_name(database, destination)?))
+                }).collect::<Result<Vec<_>, QueryError>>()?;
+                self.instance.rename_tables(&pairs).map_err(QueryError::storage)
             }
             DdlStatement::DropTables {
                 relations,
@@ -550,6 +766,23 @@ impl Session {
                 }
             }
         }
+    }
+
+    fn ddl_control(&self) -> executor::ExecContext<'static> {
+        self.timeout(b"ob_query_timeout")
+            .and_then(|timeout| Instant::now().checked_add(timeout))
+            .map(|deadline| executor::ExecContext::new(deadline, None))
+            .unwrap_or_default()
+    }
+
+    fn check_ddl(&self, control: executor::ExecContext<'_>) -> Result<(), QueryError> {
+        if crate::shutdown::requested() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "stopping DDL during shutdown").into());
+        }
+        if crate::postgres::closed(&self.socket) {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "connection closed during DDL").into());
+        }
+        control.check().map_err(QueryError::from)
     }
 
     fn begin_ddl(&mut self) -> Result<(), QueryError> {
@@ -603,9 +836,9 @@ impl Session {
         self.settings.boolean(Key::TRANSACTION_READ_ONLY)
     }
 
-    fn emit_settings(
+    fn emit_rows(
         &self,
-        (columns, rows): SettingsResult,
+        (columns, rows): ResultRows,
         emit: &mut impl FnMut(&[sql_engine::SelectColumn], Vec<Vec<Value>>) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
         emit(&columns, rows)?;
@@ -613,7 +846,7 @@ impl Session {
     }
 
     fn read_variables(&self, projections: Vec<VariableProjection<'_>>, has_row: bool)
-        -> Result<SettingsResult, QueryError>
+        -> Result<ResultRows, QueryError>
     {
         let snapshot = self.config.snapshot();
         let mut columns = Vec::with_capacity(projections.len());
@@ -634,14 +867,14 @@ impl Session {
                     }
                 },
             };
-            columns.push(settings_view::column(projection.name.ok_or(QueryError::Unsupported)?, &value));
+            columns.push(metadata_rows::column(projection.name.ok_or(QueryError::Unsupported)?, &value));
             row.push(value);
         }
         Ok((columns, if has_row { vec![row] } else { Vec::new() }))
     }
 
     fn show_variables(&self, scope: VariableScope, like: Option<(&[u8], &[u8])>)
-        -> Result<SettingsResult, QueryError>
+        -> Result<ResultRows, QueryError>
     {
         let snapshot = self.config.snapshot();
         let mut rows = Vec::new();
@@ -656,12 +889,12 @@ impl Session {
             } else {
                 self.settings.get(key).unwrap_or_else(|| snapshot.effective.get(key))
             };
-            rows.push(vec![settings_view::text(key.name()), settings_view::text(value.to_string())]);
+            rows.push(vec![metadata_rows::text(key.name()), metadata_rows::text(value.to_string())]);
         }
-        let text = settings_view::text("");
+        let text = metadata_rows::text("");
         Ok((vec![
-            settings_view::column(b"Variable_name", &text),
-            settings_view::column(b"Value", &text),
+            metadata_rows::column(b"Variable_name", &text),
+            metadata_rows::column(b"Value", &text),
         ], rows))
     }
 
@@ -817,8 +1050,8 @@ fn sql_value(value: &Setting) -> Value {
         Setting::Integer(value) | Setting::DurationMicros(value) => {
             i64::try_from(*value).map_or(Value::Unsigned(*value), Value::Signed)
         }
-        Setting::Text(value) => settings_view::text(value.as_bytes()),
-        other => settings_view::text(other.to_string()),
+        Setting::Text(value) => metadata_rows::text(value.as_bytes()),
+        other => metadata_rows::text(other.to_string()),
     }
 }
 

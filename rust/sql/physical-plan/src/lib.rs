@@ -13,6 +13,8 @@
 // limitations under the License.
 
 use scalar::{InputSlot, PhysicalExpr, RowLayout};
+use sql_types::query::FulltextMode;
+use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -44,8 +46,28 @@ pub struct FulltextSearch {
     pub index_id: u64,
     pub index_version: i64,
     pub index_name: Vec<u8>,
-    pub output_column: u64,
-    pub search: Box<[u8]>,
+    pub search: Arc<PhysicalExpr>,
+    pub mode: FulltextMode,
+    pub output: FulltextOutput,
+}
+
+impl FulltextSearch {
+    pub fn has_phrase_filter(&self) -> bool {
+        self.mode == FulltextMode::Phrase
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum FulltextOutput {
+    Matches,
+    Scores,
+    TopK(NonZeroUsize),
+}
+
+pub struct FulltextLookup<T> {
+    pub table: T,
+    pub search: FulltextSearch,
+    pub first_table_slot: usize,
 }
 
 pub enum ScanAccess<I> {
@@ -75,6 +97,7 @@ pub enum AggregateExpr {
     CountAll,
     Count(InputSlot),
     Sum { slot: InputSlot, ty: scalar::DecimalType },
+    DoubleExtremum { slot: InputSlot, maximum: bool },
 }
 
 /// The inner child of an index nested loop is a correlated scan. Its key
@@ -101,18 +124,25 @@ pub struct PhysicalPlan<T, I> {
     pub output: RowLayout,
 }
 
+#[derive(Clone, Copy)]
+pub struct RowLimit {
+    pub count: u64,
+    pub offset: u64,
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
     ScalarSubquery { input: Box<Self> },
     Scan { table: T, access: ScanAccess<I> },
     Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
+    FulltextLookup { input: Box<Self>, searches: Vec<FulltextLookup<T>> },
     Projection { input: Box<Self>, expressions: Projection, output: RowLayout },
     Sort { input: Box<Self>, keys: Vec<SortKey> },
     Distinct { input: Box<Self>, keys: Vec<SortKey> },
     Aggregate { input: Box<Self>, keys: Vec<SortKey>, expressions: Vec<AggregateExpr> },
     RowNumber { input: Box<Self>, partition: Vec<SortKey>, output: InputSlot },
-    Limit { input: Box<Self>, count: u64 },
+    Limit { input: Box<Self>, limit: RowLimit },
     IndexNestedLoopJoin(IndexNestedLoopJoin<T, I>),
 }
 
@@ -122,6 +152,7 @@ impl<T, I> PhysicalNode<T, I> {
             Self::Filter { input, .. } | Self::Projection { input, .. } |
             Self::Sort { input, .. } | Self::Distinct { input, .. } |
             Self::Aggregate { input, .. } | Self::Limit { input, .. } | Self::ScalarSubquery { input }
+            | Self::FulltextLookup { input, .. }
             | Self::RowNumber { input, .. } => Some(input),
             Self::OneRow | Self::Values { .. } | Self::Scan { .. } | Self::IndexNestedLoopJoin(_) => None,
         }

@@ -349,13 +349,23 @@ impl TabletRead {
     }
 
     fn scan_in_window<'a>(&'a self, range: ScanRange<'_>, window: ScanWindow) -> Result<TabletScan<'a>, Error> {
+        let bounds = self.physical.key_range(range.lower, range.upper);
+        let disk = self.physical.disk_rows(bounds, range.reverse);
+        self.merge_scan(range, window, disk, transaction::PhysicalReadLease::scan_point_changes)
+    }
+
+    fn merge_scan<'a, D, V>(
+        &'a self,
+        range: ScanRange<'_>,
+        window: ScanWindow,
+        disk: disk_rows::Rows<'a, D>,
+        scan_overlay: OverlayScan<V>,
+    ) -> Result<TabletScan<'a, D, V>, Error> {
         let live = self
             .overlay
             .read_live_changes(&[])
             .map_err(Error::Transaction)?
             .is_some();
-        let bounds = self.physical.key_range(range.lower, range.upper);
-        let disk = self.physical.disk_rows(bounds, range.reverse);
         Ok(TabletScan {
             read: self,
             window,
@@ -369,6 +379,7 @@ impl TabletRead {
             overlay_done: window.base_only,
             done: !live,
             overlay: Vec::new().into_iter().peekable(),
+            scan_overlay,
             resume: None,
             returned: 0,
         })
@@ -386,17 +397,37 @@ impl TabletRead {
         upper: Bound<&[u8]>,
         row_budget: usize,
     ) -> Result<(usize, bool), Error> {
-        let mut scan = self.scan(ScanRange {
+        self.count_range_rows_with(lower, upper, row_budget, || Ok(()))
+    }
+
+    /// Count visible keys without decoding row values, checking for interruption
+    /// between candidates.
+    pub fn count_range_rows_with<E: From<Error>>(
+        &self,
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+        row_budget: usize,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<(usize, bool), E> {
+        check()?;
+        let range = ScanRange {
             lower,
             upper,
             reverse: false,
             limit: usize::MAX,
-        })?;
+        };
+        let window = self.scan_window(ScanScope::All)?;
+        let bounds = self.physical.key_range(lower, upper);
+        let disk = self.physical.disk_presence(bounds, false);
+        let mut scan = self.merge_scan(
+            range, window, disk, transaction::PhysicalReadLease::scan_point_presence,
+        )?;
         let mut rows = 0;
         while let Some(candidate) = scan.next_change()? {
+            check()?;
             let present = match candidate.change.as_ref() {
                 Some(change) => self.resolve_presence(&candidate.key, change)?,
-                None => candidate.disk.is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))),
+                None => candidate.disk.is_some_and(|row| row.data),
             };
             if present {
                 if rows == row_budget {
@@ -408,7 +439,7 @@ impl TabletRead {
         Ok((rows, true))
     }
 
-    fn resolve_presence(&self, key: &[u8], change: &PointChange) -> Result<bool, Error> {
+    fn resolve_presence(&self, key: &[u8], change: &PointChange<()>) -> Result<bool, Error> {
         if change.is_delta {
             let version = change.base_version.checked_sub(1).unwrap_or(self.version);
             if !self.physical.has_row_at(key, version.min(self.version))? {
@@ -503,30 +534,35 @@ impl TabletRead {
     }
 }
 
-pub struct TabletScan<'a> {
+type OverlayScan<V> = fn(
+    &transaction::PhysicalReadLease, ScanRange<'_>,
+) -> transaction::Result<Vec<(Vec<u8>, PointChange<V>)>>;
+
+pub struct TabletScan<'a, D = FrozenTabletData, V = Vec<u8>> {
     read: &'a TabletRead,
     window: ScanWindow,
-    disk: std::iter::Peekable<disk_rows::Rows<'a>>,
+    disk: std::iter::Peekable<disk_rows::Rows<'a, D>>,
     lower: Bound<Vec<u8>>,
     upper: Bound<Vec<u8>>,
     reverse: bool,
     limit: usize,
-    disk_row: Option<PhysicalRow>,
+    disk_row: Option<PhysicalRow<D>>,
     disk_done: bool,
     overlay_done: bool,
     done: bool,
-    overlay: std::iter::Peekable<std::vec::IntoIter<(Vec<u8>, PointChange)>>,
+    overlay: std::iter::Peekable<std::vec::IntoIter<(Vec<u8>, PointChange<V>)>>,
+    scan_overlay: OverlayScan<V>,
     resume: Option<Vec<u8>>,
     returned: usize,
 }
 
-struct ScanCandidate {
+struct ScanCandidate<D, V> {
     key: Vec<u8>,
-    disk: Option<PhysicalRow>,
-    change: Option<PointChange>,
+    disk: Option<PhysicalRow<D>>,
+    change: Option<PointChange<V>>,
 }
 
-impl TabletScan<'_> {
+impl<D, V> TabletScan<'_, D, V> {
     fn advance_disk(&mut self) -> Result<(), Error> {
         if self.disk_done || self.disk_row.is_some() {
             return Ok(());
@@ -571,18 +607,14 @@ impl TabletScan<'_> {
                 range.lower = Bound::Excluded(key);
             }
         }
-        let page = self
-            .read
-            .overlay
-            .scan_point_changes(range)
-            .map_err(Error::Transaction)?;
+        let page = (self.scan_overlay)(&self.read.overlay, range).map_err(Error::Transaction)?;
         self.overlay_done = page.len() < PAGE_ROWS;
         self.resume = page.last().map(|(key, _)| key.clone());
         self.overlay = page.into_iter().peekable();
         Ok(())
     }
 
-    fn next_change(&mut self) -> Result<Option<ScanCandidate>, Error> {
+    fn next_change(&mut self) -> Result<Option<ScanCandidate<D, V>>, Error> {
         if self.done {
             return Ok(None);
         }
@@ -620,7 +652,9 @@ impl TabletScan<'_> {
             return Ok(Some(ScanCandidate { key, disk, change }));
         }
     }
+}
 
+impl TabletScan<'_> {
     fn next_row(&mut self) -> Result<Option<(Vec<u8>, VisibleRow)>, Error> {
         while self.returned < self.limit {
             let Some(ScanCandidate { key, disk, change }) = self.next_change()? else {
@@ -653,10 +687,10 @@ impl Iterator for TabletScan<'_> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct PhysicalRow {
+pub struct PhysicalRow<D = FrozenTabletData> {
     pub key: Vec<u8>,
     pub version: u64,
-    pub data: FrozenTabletData,
+    pub data: D,
 }
 
 impl PhysicalRow {
@@ -1063,8 +1097,12 @@ impl TabletView {
 
     fn has_row_at(&self, key: &[u8], version: u64) -> Result<bool, Error> {
         self.check_history(version)?;
-        Ok(self.read_version_at(key, version.min(self.published_through()))?
-            .is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))))
+        let upper = version.min(self.published_through());
+        if upper == 0 {
+            return Ok(false);
+        }
+        Ok(self.disk_presence(point_range(self.tablet, key, upper), false)
+            .next().transpose()?.is_some_and(|row| row.data))
     }
 
     fn check_history(&self, version: u64) -> Result<(), Error> {

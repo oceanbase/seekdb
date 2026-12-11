@@ -75,12 +75,17 @@ where
 
 struct Limit<S> {
     input: Option<S>,
+    skip: u64,
     remaining: u64,
 }
 
 impl<S> Limit<S> {
-    pub fn new(input: S, remaining: u64) -> Self {
-        Self { input: (remaining != 0).then_some(input), remaining }
+    pub fn new(input: S, limit: physical_plan::RowLimit) -> Self {
+        Self {
+            input: (limit.count != 0).then_some(input),
+            skip: limit.offset,
+            remaining: limit.count,
+        }
     }
 }
 
@@ -89,16 +94,28 @@ impl<S: BatchSource> BatchSource for Limit<S> {
     type Error = S::Error;
 
     fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, Self::Error> {
-        let Some(input) = &mut self.input else { return Ok(None) };
-        let request = max_rows.min(NonZeroUsize::new(usize::try_from(self.remaining).unwrap_or(usize::MAX)).unwrap());
-        let rows = input.next_batch(request)?;
-        if let Some(rows) = &rows {
+        while let Some(input) = &mut self.input {
+            let pending = self.remaining.saturating_add(self.skip);
+            let request = max_rows.min(NonZeroUsize::new(usize::try_from(pending).unwrap_or(usize::MAX)).unwrap());
+            let Some(mut rows) = input.next_batch(request)? else {
+                self.input = None;
+                break;
+            };
+            let skipped = rows.len().min(usize::try_from(self.skip).unwrap_or(usize::MAX));
+            if skipped != 0 {
+                self.skip -= skipped as u64;
+                rows.drain(..skipped);
+            }
+            if rows.is_empty() {
+                continue;
+            }
             self.remaining -= rows.len() as u64;
+            if self.remaining == 0 {
+                self.input = None;
+            }
+            return Ok(Some(rows));
         }
-        if rows.is_none() || self.remaining == 0 {
-            self.input = None;
-        }
-        Ok(rows)
+        Ok(None)
     }
 }
 
@@ -150,7 +167,7 @@ mod tests {
                 input: &mut input,
                 evaluate: |row| Ok((row % 3 == 0).then_some(row)),
             };
-            let mut limit = Limit::new(filter, 2);
+            let mut limit = Limit::new(filter, physical_plan::RowLimit { count: 2, offset: 0 });
             let request = NonZeroUsize::new(64).unwrap();
             assert_eq!(limit.next_batch(request), Ok(Some(vec![3])));
             assert_eq!(limit.next_batch(request), Ok(Some(vec![6])));
@@ -161,4 +178,6 @@ mod tests {
 }
 
 mod write;
-pub use write::{execute_write, StatementWriter};
+mod joined_write;
+pub use joined_write::execute_joined_write;
+pub use write::{execute_write, insert_projected_row, StatementWriter};

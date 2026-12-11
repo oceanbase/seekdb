@@ -170,14 +170,8 @@ pub struct AnnOrder {
 
 pub use sql_types::query::FulltextMode;
 
-/// One fulltext predicate satisfied by a chosen index.
-pub struct FulltextMatch {
-    pub column: ColumnRef,
-    pub search: Box<[u8]>,
-}
-
 mod predicate_rules;
 pub use predicate_rules::same_comparison_type;
 
 mod write;
-pub use write::{Assignment, AssignmentValue, BoundWrite};
+pub use write::{DuplicateAction, Assignment, AssignmentValue, BoundWrite};

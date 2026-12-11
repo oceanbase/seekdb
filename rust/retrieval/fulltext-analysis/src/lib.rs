@@ -13,17 +13,16 @@
 // limitations under the License.
 
 mod config;
-mod dictionary;
-mod ik;
 mod segment;
-
+mod utf8mb4;
 
 pub use config::{AnalyzerConfig, ConfigError, Parser};
 
-use std::collections::HashMap;
+use std::collections::{HashMap, TryReserveError};
 use std::ops::Range;
 
 use config::AnalyzerKind;
+use sql_types::{CharacterSet, TextCollation};
 
 const STOP_WORDS: &[&[u8]] = &[
     b"a", b"about", b"an", b"are", b"as", b"at", b"be", b"by", b"com", b"de", b"en", b"for",
@@ -31,14 +30,23 @@ const STOP_WORDS: &[&[u8]] = &[
     b"this", b"to", b"und", b"was", b"what", b"when", b"where", b"who", b"will", b"with", b"www",
 ];
 
+const MAX_ASCII_STOP_WORD_BYTES: usize = {
+    let mut words = STOP_WORDS;
+    let mut longest = 0;
+    while let Some((word, rest)) = words.split_first() {
+        if word.len() > longest {
+            longest = word.len();
+        }
+        words = rest;
+    }
+    longest
+};
+
 #[derive(Clone, Copy)]
 pub struct Character {
     pub start: usize,
     pub end: usize,
     pub word: bool,
-    pub english_delimiter: bool,
-    pub first_alnum: Option<usize>,
-    pub last_alnum: Option<usize>,
     pub valid: bool,
 }
 
@@ -46,9 +54,7 @@ pub struct NormalizedTerm {
     pub span: Range<usize>,
     /// Keys remain stable across all batches of this document.
     pub equality_key: usize,
-    /// An index into the supplied stopword list, or its length on a miss.
-    /// None means these bytes are ASCII under the stopword collation.
-    pub stop_key: Option<usize>,
+    pub is_stopword: bool,
 }
 
 pub struct NormalizedBatch {
@@ -58,9 +64,23 @@ pub struct NormalizedBatch {
 
 #[derive(Debug)]
 pub enum AnalysisError<E> {
+    UnsupportedCharset,
     InvalidEncoding,
     Allocation,
     TextSemantics(E),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum TextError<Interruption> {
+    Allocation,
+    InvalidToken,
+    Interrupted(Interruption),
+}
+
+impl<Interruption> From<TryReserveError> for TextError<Interruption> {
+    fn from(_: TryReserveError) -> Self {
+        Self::Allocation
+    }
 }
 
 /// Supplies database character and collation semantics for one document.
@@ -99,7 +119,6 @@ struct Terms<'a, T> {
     input: &'a [u8],
     text: &'a mut T,
     stop_words: &'static [&'static [u8]],
-    english_length: Option<std::ops::RangeInclusive<usize>>,
     spans: Vec<Range<usize>>,
     span_bytes: usize,
     indices: HashMap<usize, usize>,
@@ -131,16 +150,7 @@ impl<T: TextSemantics> Terms<'_, T> {
             .map_err(AnalysisError::TextSemantics)?;
         for term in normalized.terms {
             let bytes = &normalized.bytes[term.span];
-            if self
-                .english_length
-                .as_ref()
-                .is_some_and(|range| !range.contains(&bytes.len()))
-                || !self.stop_words.is_empty()
-                    && match term.stop_key {
-                        Some(key) => key < self.stop_words.len(),
-                        None => is_ascii_stopword(bytes),
-                    }
-            {
+            if term.is_stopword {
                 continue;
             }
             let index = if let Some(&index) = self.indices.get(&term.equality_key) {
@@ -187,6 +197,22 @@ impl<T: TextSemantics> Terms<'_, T> {
 }
 
 impl AnalyzerConfig {
+    /// Analyze text encoded in the character set of the supplied collation.
+    pub fn analyze_text<Interruption>(
+        self,
+        input: &[u8],
+        collation: TextCollation,
+        check: impl FnMut() -> Result<(), Interruption>,
+        reserve: impl FnMut(usize) -> Result<(), Interruption>,
+    ) -> Result<TermBatch, AnalysisError<TextError<Interruption>>> {
+        match collation.character_set() {
+            CharacterSet::Utf8mb4 => {
+                self.analyze(input, &mut utf8mb4::Utf8mb4::new(collation, check, reserve))
+            }
+            CharacterSet::Binary => Err(AnalysisError::UnsupportedCharset),
+        }
+    }
+
     pub fn analyze<T: TextSemantics>(
         self,
         input: &[u8],
@@ -196,16 +222,14 @@ impl AnalyzerConfig {
             return Ok(TermBatch::default());
         }
 
-        let (english_length, stop_words) = match self.kind {
-            AnalyzerKind::English { min, max } => (Some(min..=max), STOP_WORDS),
-            AnalyzerKind::Space { .. } => (None, STOP_WORDS),
-            _ => (None, &[][..]),
+        let stop_words = match self.kind {
+            AnalyzerKind::Space { .. } => STOP_WORDS,
+            AnalyzerKind::Ngram { .. } => &[],
         };
         let mut terms = Terms {
             input,
             text,
             stop_words,
-            english_length,
             spans: Vec::new(),
             span_bytes: 0,
             indices: HashMap::new(),
@@ -215,44 +239,28 @@ impl AnalyzerConfig {
             .spans
             .try_reserve(input.len().min(TERM_BATCH))
             .map_err(|_| AnalysisError::Allocation)?;
-        if let AnalyzerKind::Ik { smart } = self.kind {
-            let input = std::str::from_utf8(input).map_err(|_| AnalysisError::InvalidEncoding)?;
-            ik::segment(input, smart, |span| terms.add(span))?;
-        } else {
-            let mut segmenter = segment::Segmenter::new(self.kind);
-            let mut offset = 0;
-            'document: while offset < input.len() {
-                let characters = terms
-                    .text
-                    .characters(&input[offset..], CHARACTER_BATCH)
-                    .map_err(AnalysisError::TextSemantics)?;
-                let consumed = characters.last().map_or(0, |unit| unit.end);
-                if consumed == 0 {
-                    return Err(AnalysisError::InvalidEncoding);
-                }
-                for unit in characters {
-                    if !segmenter.push(unit, offset, &mut |span| terms.add(span))? {
-                        break 'document;
-                    }
-                }
-                offset += consumed;
+        let mut segmenter = segment::Segmenter::new(self.kind);
+        let mut offset = 0;
+        'document: while offset < input.len() {
+            let characters = terms
+                .text
+                .characters(&input[offset..], CHARACTER_BATCH)
+                .map_err(AnalysisError::TextSemantics)?;
+            let consumed = characters.last().map_or(0, |unit| unit.end);
+            if consumed == 0 {
+                return Err(AnalysisError::InvalidEncoding);
             }
-            segmenter.finish(&mut |span| terms.add(span))?;
+            for unit in characters {
+                if !segmenter.push(unit, offset, &mut |span| terms.add(span))? {
+                    break 'document;
+                }
+            }
+            offset += consumed;
         }
+        segmenter.finish(&mut |span| terms.add(span))?;
         terms.flush()?;
         Ok(terms.batch)
     }
-}
-
-fn is_ascii_stopword(bytes: &[u8]) -> bool {
-    let mut lowercase = [0; 5];
-    if bytes.len() > lowercase.len() {
-        return false;
-    }
-    let word = &mut lowercase[..bytes.len()];
-    word.copy_from_slice(bytes);
-    word.make_ascii_lowercase();
-    STOP_WORDS.binary_search(&&*word).is_ok()
 }
 
 #[cfg(test)]
@@ -277,18 +285,11 @@ mod tests {
                 .iter()
                 .copied()
                 .enumerate()
-                .map(|(start, byte)| {
-                    let alnum = byte.is_ascii_alphanumeric().then_some(start);
-                    Character {
-                        start,
-                        end: start + 1,
-                        word: alnum.is_some() || byte == b'_' || byte == 0x80,
-                        english_delimiter: byte.is_ascii_whitespace()
-                            || byte.is_ascii_punctuation(),
-                        first_alnum: alnum,
-                        last_alnum: alnum,
-                        valid: true,
-                    }
+                .map(|(start, byte)| Character {
+                    start,
+                    end: start + 1,
+                    word: byte.is_ascii_alphanumeric() || byte == b'_' || byte == 0x80,
+                    valid: true,
                 })
                 .collect())
         }
@@ -297,7 +298,7 @@ mod tests {
             &mut self,
             text: &[u8],
             spans: &[Range<usize>],
-            _stop_words: &[&[u8]],
+            stop_words: &[&[u8]],
         ) -> Result<NormalizedBatch, Self::Error> {
             let mut bytes = Vec::new();
             self.longest_normalization = self.longest_normalization.max(spans.len());
@@ -316,7 +317,7 @@ mod tests {
                     NormalizedTerm {
                         span: start..bytes.len(),
                         equality_key: *self.keys.entry(key).or_insert(new_id),
-                        stop_key: None,
+                        is_stopword: stop_words.binary_search(&word.as_slice()).is_ok(),
                     }
                 })
                 .collect();
@@ -357,7 +358,7 @@ mod tests {
 
     #[test]
     fn ngram_range_emits_overlapping_terms_without_crossing_delimiters() {
-        let config = AnalyzerConfig::parse(Parser::NgramRange, b"").unwrap();
+        let config = AnalyzerConfig::parse(Parser::Ngram, b"").unwrap();
         let batch = config.analyze(b"Abab ab", &mut Ascii::default()).unwrap();
         assert_eq!(
             batch,
@@ -388,7 +389,7 @@ mod tests {
     #[test]
     fn long_ngram_range_keeps_bounded_batches_and_latest_representative() {
         let config = AnalyzerConfig::parse(
-            Parser::NgramRange,
+            Parser::Ngram,
             br#"{"min_ngram_size":1,"max_ngram_size":16}"#,
         )
         .unwrap();
@@ -411,13 +412,13 @@ mod tests {
     }
 
     #[test]
-    fn index_and_tokenize_configuration_reject_inert_dictionary_tables() {
+    fn ngram_rejects_legacy_options_and_inverted_sizes() {
         assert_eq!(
-            AnalyzerConfig::parse(Parser::Ik, br#"{"dict_table":"unread_terms"}"#),
+            AnalyzerConfig::parse(Parser::Ngram, br#"{"ngram_token_size":3}"#),
             Err(ConfigError::UnsupportedOptions),
         );
         assert_eq!(
-            AnalyzerConfig::parse(Parser::NgramRange, br#"{"min_ngram_size":5}"#),
+            AnalyzerConfig::parse(Parser::Ngram, br#"{"min_ngram_size":5}"#),
             Err(ConfigError::NgramSizeRange),
         );
     }

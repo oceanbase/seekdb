@@ -15,7 +15,7 @@
 use scalar::{InputSlot, PhysicalExpr};
 use std::sync::Arc;
 
-use crate::PrimaryKeySelection;
+use crate::{FulltextSearch, PrimaryKeyOperand, PrimaryKeySelection};
 
 pub struct Assignment {
     pub slot: InputSlot,
@@ -23,15 +23,43 @@ pub struct Assignment {
 }
 
 pub struct WriteRows {
-    pub selection: PrimaryKeySelection,
+    pub access: WriteAccess,
     pub condition: Vec<Arc<PhysicalExpr>>,
+    pub lookups: Vec<FulltextSearch>,
+}
+
+pub enum WriteAccess {
+    Primary(PrimaryKeySelection),
+    PrimaryMatch { key: PrimaryKeyOperand, search: FulltextSearch },
+    Fulltext(FulltextSearch),
 }
 
 pub enum WriteOperation {
-    Insert(Vec<Vec<Assignment>>),
+    Insert { rows: Vec<Vec<Assignment>>, duplicate: DuplicateAction },
     Update {
         rows: WriteRows,
         assignments: Vec<Assignment>,
     },
     Delete(WriteRows),
+}
+
+pub enum DuplicateAction {
+    Error,
+    Replace,
+    Update(Vec<Assignment>),
+}
+
+pub struct JoinedWrite {
+    pub on: Vec<Arc<PhysicalExpr>>,
+    pub filter: Vec<Arc<PhysicalExpr>>,
+    pub right_key_from_left: Option<usize>,
+    pub left_join: bool,
+    pub targets: [JoinedTarget; 2],
+    pub lookups: Vec<crate::FulltextLookup<usize>>,
+}
+
+pub enum JoinedTarget {
+    Keep,
+    Delete,
+    Update(Vec<Assignment>),
 }

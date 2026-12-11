@@ -134,7 +134,7 @@ struct StoredRow {
     key: Vec<u8>,
     version: u64,
     deleted: bool,
-    payload: Payload,
+    payload: Option<Payload>,
 }
 
 enum Payload {
@@ -142,38 +142,45 @@ enum Payload {
     Overflow(u64),
 }
 
-impl StoredRow {
-    fn decode(self, table: &Sstable) -> Result<PhysicalRow> {
-        let payload = match self.payload {
-            Payload::Inline(bytes) => bytes,
-            Payload::Overflow(ordinal) => Arc::from(table.read_overflow(ordinal)?),
-        };
-        let data = if self.deleted {
-            FrozenTabletData::Delete(payload)
-        } else {
-            FrozenTabletData::Value(payload)
-        };
-        Ok(PhysicalRow {
-            key: self.key,
-            version: self.version,
-            data,
-        })
-    }
+fn decode_payload(
+    table: &Sstable, deleted: bool, payload: Option<Payload>,
+) -> Result<FrozenTabletData> {
+    let value = match payload.ok_or(micro_block::Error::InvalidData)? {
+        Payload::Inline(bytes) => bytes,
+        Payload::Overflow(ordinal) => Arc::from(table.read_overflow(ordinal)?),
+    };
+    Ok(if deleted { FrozenTabletData::Delete(value) } else { FrozenTabletData::Value(value) })
 }
 
 /// Visits each macroblock once, retaining only that block's inline rows and LOB references.
-pub struct Rows<'a> {
+pub struct Rows<'a, D = FrozenTabletData> {
     table: &'a Sstable,
     bounds: kv::Range,
     blocks: std::ops::Range<usize>,
     rows: std::vec::IntoIter<StoredRow>,
     reverse: bool,
     failed: bool,
+    include_payload: bool,
+    decode: fn(&Sstable, bool, Option<Payload>) -> Result<D>,
 }
 
 impl Sstable {
     /// Scan physical versions over encoded composite keys (key ascending, version descending).
     pub fn rows(&self, bounds: kv::Range, reverse: bool) -> Rows<'_> {
+        self.row_scan(bounds, reverse, true, decode_payload)
+    }
+
+    pub(crate) fn row_presence(&self, bounds: kv::Range, reverse: bool) -> Rows<'_, bool> {
+        self.row_scan(bounds, reverse, false, |_, deleted, _| Ok(!deleted))
+    }
+
+    fn row_scan<D>(
+        &self,
+        bounds: kv::Range,
+        reverse: bool,
+        include_payload: bool,
+        decode: fn(&Sstable, bool, Option<Payload>) -> Result<D>,
+    ) -> Rows<'_, D> {
         let blocks = self.block_range(&bounds);
         Rows {
             table: self,
@@ -182,6 +189,8 @@ impl Sstable {
             rows: Vec::new().into_iter(),
             reverse,
             failed: false,
+            include_payload,
+            decode,
         }
     }
 
@@ -214,7 +223,7 @@ impl Sstable {
     }
 }
 
-impl Rows<'_> {
+impl<D> Rows<'_, D> {
     fn load(&self, index: usize) -> Result<Vec<StoredRow>> {
         let block = self.table.read_macroblock(index)?;
         let block = block.open()?;
@@ -247,15 +256,19 @@ impl Rows<'_> {
                     [1] => true,
                     _ => return Err(micro_block::Error::InvalidData.into()),
                 };
-                let payload = match micro.cell(position, 2)? {
-                    Cell::Bytes(bytes) => Payload::Inline(Arc::from(bytes)),
-                    Cell::Outrow(bytes) => {
-                        let raw = bytes
-                            .try_into()
-                            .map_err(|_| micro_block::Error::InvalidData)?;
-                        Payload::Overflow(u64::from_le_bytes(raw))
-                    }
-                    _ => return Err(micro_block::Error::InvalidData.into()),
+                let payload = if self.include_payload {
+                    Some(match micro.cell(position, 2)? {
+                        Cell::Bytes(bytes) => Payload::Inline(Arc::from(bytes)),
+                        Cell::Outrow(bytes) => {
+                            let raw = bytes
+                                .try_into()
+                                .map_err(|_| micro_block::Error::InvalidData)?;
+                            Payload::Overflow(u64::from_le_bytes(raw))
+                        }
+                        _ => return Err(micro_block::Error::InvalidData.into()),
+                    })
+                } else {
+                    None
                 };
                 rows.push(StoredRow {
                     key,
@@ -268,7 +281,7 @@ impl Rows<'_> {
         Ok(rows)
     }
 
-    fn advance(&mut self) -> Result<Option<PhysicalRow>> {
+    fn advance(&mut self) -> Result<Option<PhysicalRow<D>>> {
         loop {
             let row = if self.reverse {
                 self.rows.next_back()
@@ -276,7 +289,8 @@ impl Rows<'_> {
                 self.rows.next()
             };
             if let Some(row) = row {
-                return Ok(Some(row.decode(self.table)?));
+                let data = (self.decode)(self.table, row.deleted, row.payload)?;
+                return Ok(Some(PhysicalRow { key: row.key, version: row.version, data }));
             }
             let block = if self.reverse {
                 self.blocks.next_back()
@@ -291,8 +305,8 @@ impl Rows<'_> {
     }
 }
 
-impl Iterator for Rows<'_> {
-    type Item = Result<PhysicalRow>;
+impl<D> Iterator for Rows<'_, D> {
+    type Item = Result<PhysicalRow<D>>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.failed {

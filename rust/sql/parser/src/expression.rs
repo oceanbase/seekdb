@@ -642,6 +642,7 @@ impl Node {
             ("json_merge_patch", 2, usize::MAX, JsonDocument(JsonDocumentFunction::MergePatch)),
             ("json_merge_preserve", 2, usize::MAX, JsonDocument(JsonDocumentFunction::MergePreserve)),
             ("json_search", 3, usize::MAX, JsonDocument(JsonDocumentFunction::Search)),
+            ("tokenize", 0, usize::MAX, JsonDocument(JsonDocumentFunction::Tokenize)),
             ("elt", 2, usize::MAX, StringEdit(StringEditFunction::Elt)),
             ("make_set", 2, usize::MAX, StringEdit(StringEditFunction::MakeSet)),
             ("export_set", 3, 5, StringEdit(StringEditFunction::ExportSet)),

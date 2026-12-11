@@ -5,6 +5,8 @@ edition = "2021"
 publish = false
 
 [dependencies]
+fulltext-analysis = { workspace = true }
+json = { workspace = true }
 row-data = { workspace = true }
 sql-decimal = { workspace = true }
 sql-types = { workspace = true }

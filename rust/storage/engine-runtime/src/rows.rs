@@ -15,11 +15,30 @@
 use tablet_storage::TabletRead;
 use transaction::{Mutation, Snapshot, Statement, TabletId, Transaction, WriteTarget};
 
-use crate::{Error, Index, Instance};
+use crate::{Error, Index, IndexKind, Instance};
 
 pub struct PinnedRows {
     pub table: TabletRead,
     pub indexes: Vec<(TabletId, TabletRead)>,
+}
+
+#[derive(Clone, Copy)]
+pub struct RowWriteTarget {
+    pub(crate) target: WriteTarget,
+    pub(crate) capture: Option<IndexCapture>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct IndexCapture {
+    pub base: TabletId,
+    pub target: TabletId,
+    pub partition: Option<u16>,
+}
+
+impl RowWriteTarget {
+    pub fn write_target(self) -> WriteTarget {
+        self.target
+    }
 }
 
 pub enum RowWrite<'a> {
@@ -45,6 +64,7 @@ pub struct IndexKeys<'a> {
 }
 
 impl Instance {
+    /// Pin the base and ordinary secondary indexes for row access.
     pub fn pin_table(
         &self,
         snapshot: &Snapshot,
@@ -57,6 +77,7 @@ impl Instance {
             .map_err(Error::Tablet)?;
         let indexes = indexes
             .iter()
+            .filter(|index| matches!(&index.kind, IndexKind::Secondary { .. }))
             .map(|index| {
                 self.tablets
                     .pin_read(index.tablet, snapshot)
@@ -73,7 +94,7 @@ impl Instance {
         &self,
         tx: &Transaction,
         statement: &Statement,
-        target: WriteTarget,
+        target: RowWriteTarget,
         row: RowWrite<'_>,
         indexes: impl IntoIterator<Item = Result<IndexKeys<'index>, E>>,
     ) -> Result<(), E>
@@ -89,11 +110,20 @@ impl Instance {
                 (Mutation::delete_row(key, Some(key), before), false)
             }
         };
-        self.stage_row(tx, statement, target, mutation, check_absent)?;
+        self.stage_row(tx, statement, target.target, mutation, check_absent)?;
         let primary = mutation.key();
+
+        if let Some(capture) = target.capture {
+            self.capture_index_change(tx, statement, capture, primary)?;
+        }
 
         for keys in indexes {
             let keys = keys?;
+            let unique = match keys.index.kind {
+                IndexKind::Secondary { unique } => unique,
+                IndexKind::DocumentMapping => true,
+                IndexKind::Fulltext { .. } => return Err(Error::InvalidCatalog.into()),
+            };
             if keys.before == keys.after {
                 continue;
             }
@@ -107,7 +137,7 @@ impl Instance {
                 )?;
             }
             if let Some(key) = &keys.after {
-                let mutation = if keys.index.unique {
+                let mutation = if unique {
                     Mutation::insert(key, primary)
                 } else {
                     Mutation::put(key, primary)
@@ -117,11 +147,22 @@ impl Instance {
                     statement,
                     keys.index.tablet.into(),
                     mutation,
-                    keys.index.unique,
+                    unique,
                 )?;
             }
         }
         Ok(())
+    }
+
+    /// Stage a derived index record in the same statement as its base row.
+    pub fn write_index_row(
+        &self,
+        tx: &Transaction,
+        statement: &Statement,
+        index: &Index,
+        mutation: Mutation<'_>,
+    ) -> Result<(), Error> {
+        self.stage_row(tx, statement, index.tablet.into(), mutation, false)
     }
 
     fn stage_row(

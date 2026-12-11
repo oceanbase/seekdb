@@ -19,14 +19,17 @@ mod replication;
 mod rows;
 mod startup;
 
-pub use catalog::{Index, Table, TableName, DEFAULT_DATABASE};
+pub use catalog::{
+    Index, IndexBuildId, IndexBuildJob, IndexBuildProgress, IndexBuildSource, IndexBuildWrite,
+    IndexDefinition, IndexKind, Table, TableName, View, DEFAULT_DATABASE, MAX_PARTITIONS,
+};
 pub use maintenance::{Maintenance, MaintenanceReport};
 pub use replication::{Baseline, Standby};
-pub use rows::{IndexKeys, PinnedRows, RowWrite};
+pub use rows::{IndexKeys, PinnedRows, RowWrite, RowWriteTarget};
 
-use std::io;
+use std::{collections::BTreeMap, io};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use file_io::ExclusiveFile;
 use tablet_storage::TabletStore;
@@ -53,7 +56,9 @@ pub enum Error {
     DatabaseNotFound,
     TableExists,
     IndexExists,
+    TooManyIndexes,
     IndexNotFound,
+    IndexBuildCancelled,
     TableNotFound,
     CommitUnknown(Box<Error>),
 }
@@ -64,9 +69,13 @@ impl From<io::Error> for Error {
     }
 }
 
+type IndexCancellationNotifier = Box<dyn Fn(IndexBuildId) + Send + Sync>;
+
 pub struct Instance {
     engine: Arc<Engine>,
     ddl: Mutex<()>,
+    capture_attempts: Mutex<BTreeMap<transaction::TabletId, usize>>,
+    index_cancel_notifier: OnceLock<IndexCancellationNotifier>,
     tablets: TabletStore,
     stream: Stream,
     wal: Env,

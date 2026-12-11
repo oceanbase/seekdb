@@ -51,11 +51,12 @@ pub struct AnnIndex {
     pub dimension: u16,
 }
 
+#[derive(Clone)]
 pub struct FulltextIndex {
     pub id: u64,
     pub version: i64,
     pub name: Vec<u8>,
-    pub column: u64,
+    pub columns: Vec<u64>,
 }
 
 pub struct View {

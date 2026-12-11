@@ -100,10 +100,10 @@ use scalar::OperandInput;
 pub use scalar::CastOutput;
 pub use set::{BoundSet, SetInput};
 use sources::{BoundFrom, SourceInput};
-pub use statement::BoundStatement;
+pub use statement::{BoundStatement, BoundWriteFrom};
 pub(crate) use statement::{
     BitwiseOperator, BoundQuery, BoundRelation, BoundTable, BoundValuesColumn,
-    BoundWriteFrom, ConcatSyntax, OutputColumn, Source, Sources,
+    ConcatSyntax, OutputColumn, Source, Sources,
 };
 pub(crate) use bound_statement::{CatalogColumnId, ColumnIdentity, OutputOrdinal, ColumnScope, BoundExpr, BoundLiteral, ColumnRef, LiteralForm, RelationId, SourceId, BoundColumnRef};
 pub use tail::{BoundLimit, BoundOrder, BoundTail, LimitValue, OrderParameter};
@@ -360,14 +360,20 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
             return None;
         }
     }
-    let limit = match query.limit() {
-        None => None,
-        Some(limit) if limit.offset.is_none() => Some(limit.count.literal()
-            .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?
-            .integer),
-        _ => return None,
-    };
-    if query.is_approximate() && (parallel || !limit.is_some_and(|count| count <= u64::from(u32::MAX))) {
+    if let Some(limit) = query.limit() {
+        let integer = |value: &parser::Node| value.literal().filter(|literal| {
+            matches!(literal.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned)
+        }).map(|literal| literal.integer);
+        let count = integer(limit.count)?;
+        if let Some(offset) = limit.offset {
+            integer(offset)?;
+        }
+        if query.is_approximate()
+            && (parallel || limit.offset.is_some() || count > u64::from(u32::MAX))
+        {
+            return None;
+        }
+    } else if query.is_approximate() {
         return None;
     }
     Some((parallel, timeout))
@@ -1186,8 +1192,7 @@ fn source_names<'sql>(
         .map_or(context.default_database, Node::as_text);
     let name = source.name.as_text();
     let alias = source.alias.map(Node::as_text);
-    if (!database.is_empty() && !supported_identifier(database))
-        || !supported_identifier(name)
+    if !supports_table_reference(database, name)
         || alias.is_some_and(|name| !supported_identifier(name))
     {
         return None;
@@ -1229,6 +1234,11 @@ fn column_path(node: &Node, hidden_rowid_visible: bool, valid_name: fn(&[u8]) ->
         && valid_name(column)
         && !column.eq_ignore_ascii_case(b"ora_rowscn")
         && (hidden_rowid_visible || !column.eq_ignore_ascii_case(b"__pk_increment"))).then_some(path)
+}
+
+/// Check the name components accepted when binding a table reference.
+pub fn supports_table_reference(database: &[u8], table: &[u8]) -> bool {
+    (database.is_empty() || supported_identifier(database)) && supported_identifier(table)
 }
 
 fn supported_identifier(name: &[u8]) -> bool {
@@ -1312,4 +1322,4 @@ pub fn integral_literal_precision(
 }
 
 mod write;
-pub use write::{write_target, WriteKind};
+pub use write::{bind_insert_select_duplicate, write_target, WriteKind};

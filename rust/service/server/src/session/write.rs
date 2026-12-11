@@ -22,7 +22,7 @@ use executor::{ExecContext, ScanReader};
 use transaction::Isolation;
 use variables::{Key, Value as Setting};
 
-use super::{compile_write, QueryError, Reply, Session};
+use super::{compile_insert_select, compile_joined_write, compile_write, QueryError, Reply, Session};
 use crate::rows::{Access, Writer};
 
 #[derive(Clone, Copy)]
@@ -69,6 +69,26 @@ impl Session {
         parameters: Option<&[Value]>,
     ) -> Result<Reply, QueryError> {
         self.with_statement(database, |access, writer, control| {
+            if let Some(source) = write.insert_select() {
+                let plan = compile_insert_select(access, source, parameters.is_some())?;
+                if writer.tx.is_read_only() {
+                    return Err(QueryError::Transaction(transaction::Error::ReadOnly));
+                }
+                let storage = access.prepare(&plan.table)?;
+                let changed = plan.execute(access, writer, &storage, parameters.unwrap_or_default(), control)?;
+                return Ok(Reply::Command("INSERT", Some(changed)));
+            }
+            if write.is_joined_write() {
+                let plan = compile_joined_write(access, write, parameters.is_some())?;
+                if writer.tx.is_read_only() {
+                    return Err(QueryError::Transaction(transaction::Error::ReadOnly));
+                }
+                let [left, right] = &plan.tables;
+                let (left, right) = (access.prepare(left)?, access.prepare(right)?);
+                let changed = plan.execute(writer, [&left, &right], parameters.unwrap_or_default(), control)?;
+                let tag = if matches!(plan.kind, sql_engine::WriteKind::Update) { "UPDATE" } else { "DELETE" };
+                return Ok(Reply::Command(tag, Some(changed)));
+            }
             let plan = compile_write(access, write, parameters.is_some())?;
             if writer.tx.is_read_only() {
                 return Err(QueryError::Transaction(transaction::Error::ReadOnly));
@@ -78,7 +98,7 @@ impl Session {
             let (_, changed) =
                 plan.execute(writer, &storage, parameters, Default::default(), control)?;
             let tag = match plan.kind {
-                sql_engine::WriteKind::Insert => "INSERT",
+                sql_engine::WriteKind::Insert | sql_engine::WriteKind::Replace => "INSERT",
                 sql_engine::WriteKind::Update => "UPDATE",
                 sql_engine::WriteKind::Delete => "DELETE",
             };
@@ -137,6 +157,8 @@ impl Session {
                     instance: &instance,
                     tx: &txn,
                     statement: &statement,
+                    next_heap_row: &mut self.next_heap_row,
+                    control,
                 };
                 operation(&mut access, &mut writer, control)
             })();

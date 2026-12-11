@@ -17,8 +17,8 @@
 pub enum ColumnKind {
     Signed(sql_types::IntegerWidth),
     Varbinary,
-    Utf8mb4,
-    Utf8mb4Char,
+    Varchar,
+    Char,
     Timestamp,
     MysqlDateTime,
     Text(sql_types::LobKind),
@@ -27,23 +27,35 @@ pub enum ColumnKind {
 }
 
 impl ColumnKind {
+    pub fn supports_native_fulltext(self) -> bool {
+        matches!(self, Self::Varchar | Self::Char | Self::Text(_))
+    }
+
     pub fn supports_native_index_key(self) -> bool {
-        matches!(self, Self::Signed(_) | Self::Varbinary | Self::Utf8mb4 | Self::Utf8mb4Char)
+        matches!(self, Self::Signed(_) | Self::Varbinary | Self::Varchar | Self::Char)
     }
 }
+
+pub const CATALOG_VARCHAR: i64 = 22;
+pub const CATALOG_CHAR: i64 = 23;
+const CATALOG_BINARY_COLLATION: i64 = sql_types::column::BINARY_COLLATION as i64;
 
 pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
     if let Some(sql_types::IntegerType::Signed(width)) = catalog_integer_type(column_type) {
         return ColumnKind::Signed(width);
     }
     match (column_type, collation) {
-        (22, 63) => ColumnKind::Varbinary,
-        (22, 45) => ColumnKind::Utf8mb4,
-        (23, 45) => ColumnKind::Utf8mb4Char,
+        (CATALOG_VARCHAR, CATALOG_BINARY_COLLATION) => ColumnKind::Varbinary,
+        (CATALOG_VARCHAR, _) if catalog_text_collation(collation).is_some() => ColumnKind::Varchar,
+        (CATALOG_CHAR, _) if catalog_text_collation(collation).is_some() => ColumnKind::Char,
         (18, 63) => ColumnKind::Timestamp,
         (42, 63) => ColumnKind::MysqlDateTime,
         _ => ColumnKind::Other,
     }
+}
+
+pub fn catalog_text_collation(id: i64) -> Option<sql_types::TextCollation> {
+    sql_types::TextCollation::from_catalog_id(u16::try_from(id).ok()?)
 }
 
 pub fn catalog_integer_type(physical_id: i64) -> Option<sql_types::IntegerType> {
@@ -69,6 +81,7 @@ pub struct ColumnDefinition {
     pub id: i64,
     pub name: Vec<u8>,
     pub data_type: ColumnKind,
+    pub text_collation: Option<sql_types::TextCollation>,
     pub size: u32,
     pub key_position: i64,
     pub nullable: bool,
@@ -100,6 +113,7 @@ impl ColumnDefinition {
         id: i64,
         name: Vec<u8>,
         data_type: ColumnKind,
+        text_collation: Option<sql_types::TextCollation>,
         size: u32,
         key_position: i64,
         nullable: bool,
@@ -108,6 +122,7 @@ impl ColumnDefinition {
             id,
             name,
             data_type,
+            text_collation,
             size,
             key_position,
             nullable,

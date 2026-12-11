@@ -27,7 +27,7 @@ pub struct Assignment {
 }
 
 pub enum BoundWrite {
-    Insert(Vec<Vec<Assignment>>),
+    Insert { rows: Vec<Vec<Assignment>>, duplicate: DuplicateAction },
     Update {
         filter: Vec<BoundPredicate>,
         assignments: Vec<Assignment>,
@@ -35,4 +35,10 @@ pub enum BoundWrite {
     Delete {
         filter: Vec<BoundPredicate>,
     },
+}
+
+pub enum DuplicateAction {
+    Error,
+    Replace,
+    Update(Vec<Assignment>),
 }

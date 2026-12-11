@@ -1,0 +1,268 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::collections::HashMap;
+use std::hash::{BuildHasher, Hasher};
+use std::ops::Range;
+
+use sql_types::TextCollation;
+use sql_types::collation::{compare, decode_utf8, hash_text, utf8mb4};
+
+use crate::{
+    Character, MAX_ASCII_STOP_WORD_BYTES, NormalizedBatch, NormalizedTerm, TextError, TextSemantics,
+};
+
+pub(super) struct Utf8mb4<Check, Reserve> {
+    collation: TextCollation,
+    check: Check,
+    reserve: Reserve,
+    by_hash: HashMap<u64, usize>,
+    representatives: Vec<Representative>,
+}
+
+struct Representative {
+    bytes: Vec<u8>,
+    collision: Option<usize>,
+}
+
+impl<Check, Reserve> Utf8mb4<Check, Reserve> {
+    pub(super) fn new(collation: TextCollation, check: Check, reserve: Reserve) -> Self {
+        Self {
+            collation,
+            check,
+            reserve,
+            by_hash: HashMap::new(),
+            representatives: Vec::new(),
+        }
+    }
+
+    fn equality_key<Interruption>(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<usize, TextError<Interruption>>
+    where
+        Reserve: FnMut(usize) -> Result<(), Interruption>,
+    {
+        let mut hasher = self.by_hash.hasher().build_hasher();
+        hash_text(self.collation, bytes, &mut hasher);
+        let hash = hasher.finish();
+        let collision = self.by_hash.get(&hash).copied();
+        let mut candidate = collision;
+        while let Some(key) = candidate {
+            let found = &self.representatives[key];
+            if compare(self.collation, bytes, &found.bytes).is_eq() {
+                return Ok(key);
+            }
+            candidate = found.collision;
+        }
+
+        // Include the representative, result term, and both hash indexes.
+        // The extra capacity accounts for collection growth between reallocations.
+        let term_bytes = 2 * (size_of::<Representative>() + size_of::<crate::Term>()
+            + size_of::<(u64, usize)>() + size_of::<(usize, usize)>() + 2);
+        (self.reserve)(term_bytes.saturating_add(bytes.len().saturating_mul(3)))
+            .map_err(TextError::Interrupted)?;
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(bytes.len())?;
+        copy.extend_from_slice(bytes);
+        self.by_hash.try_reserve(1)?;
+        self.representatives.try_reserve(1)?;
+        let key = self.representatives.len();
+        self.representatives.push(Representative {
+            bytes: copy,
+            collision,
+        });
+        self.by_hash.insert(hash, key);
+        Ok(key)
+    }
+}
+
+impl<Check, Reserve, Interruption> TextSemantics for Utf8mb4<Check, Reserve>
+where
+    Check: FnMut() -> Result<(), Interruption>,
+    Reserve: FnMut(usize) -> Result<(), Interruption>,
+{
+    type Error = TextError<Interruption>;
+
+    fn characters(&mut self, text: &[u8], limit: usize) -> Result<Vec<Character>, Self::Error> {
+        (self.check)().map_err(TextError::Interrupted)?;
+        let mut characters = Vec::new();
+        characters.try_reserve(text.len().min(limit))?;
+        let mut start = 0;
+        while start < text.len() && characters.len() < limit {
+            let rest = &text[start..];
+            let lead = rest[0];
+            // The charset obtains width from the leading byte and classifies the
+            // decoded code point separately. An incomplete unit consumes its
+            // remaining bytes unless the lead byte itself is illegal.
+            let width = utf8mb4::leading_byte_width(lead);
+            let valid = width != 0 && width <= rest.len();
+            let consumed = if valid {
+                width
+            } else if width > rest.len() && lead < 0xf5 {
+                rest.len()
+            } else {
+                1
+            };
+            let end = start + consumed;
+            let decoded_alnum =
+                decode_utf8(rest).is_some_and(|(code, _)| utf8mb4::is_alphanumeric(code));
+            characters.push(Character {
+                start,
+                end,
+                word: decoded_alnum || lead == b'_',
+                valid,
+            });
+            start = end;
+        }
+        Ok(characters)
+    }
+
+    fn normalize(
+        &mut self,
+        text: &[u8],
+        spans: &[Range<usize>],
+        stop_words: &[&[u8]],
+    ) -> Result<NormalizedBatch, Self::Error> {
+        (self.check)().map_err(TextError::Interrupted)?;
+        let capacity = spans
+            .iter()
+            .try_fold(0usize, |total, span| total.checked_add(span.len()))
+            .ok_or(TextError::Allocation)?;
+        let mut bytes = Vec::new();
+        let mut terms = Vec::new();
+        bytes.try_reserve(capacity)?;
+        terms.try_reserve(spans.len())?;
+        for span in spans {
+            let start = bytes.len();
+            utf8mb4::append_lowercase(&mut bytes, &text[span.clone()]);
+            if start == bytes.len() {
+                return Err(TextError::InvalidToken);
+            }
+            let encoded = start..bytes.len();
+            let term = &bytes[encoded.clone()];
+            let is_stopword = !stop_words.is_empty()
+                && if term.is_ascii() {
+                    term.len() <= MAX_ASCII_STOP_WORD_BYTES && stop_words.binary_search(&term).is_ok()
+                } else {
+                    stop_words.iter().any(|stop| {
+                        compare(TextCollation::Utf8mb4GeneralCi, term, stop).is_eq()
+                    })
+                };
+            terms.push(NormalizedTerm {
+                span: encoded,
+                equality_key: self.equality_key(term)?,
+                is_stopword,
+            });
+        }
+        Ok(NormalizedBatch { bytes, terms })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use TextCollation::{Utf8mb4Bin, Utf8mb4GeneralCi, Utf8mb4UnicodeCi};
+    use crate::{AnalysisError, AnalyzerConfig, Parser, Term, TermBatch};
+    use std::convert::Infallible;
+
+    #[test]
+    fn interrupt_tokenization_between_batches() {
+        let document = "database engine ".repeat(1024);
+        let config = AnalyzerConfig::parse(Parser::Space, b"").unwrap();
+        let mut batches = 0;
+        let result = config.analyze_text(
+            document.as_bytes(),
+            TextCollation::Utf8mb4GeneralCi,
+            || {
+                batches += 1;
+                if batches < 3 {
+                    Ok(())
+                } else {
+                    Err("cancelled")
+                }
+            },
+            |_| Ok(()),
+        );
+        assert!(matches!(
+            result,
+            Err(AnalysisError::TextSemantics(TextError::Interrupted(
+                "cancelled"
+            )))
+        ));
+        assert_eq!(batches, 3);
+    }
+
+    fn analyze(parser: Parser, collation: TextCollation, text: &str, props: &[u8]) -> TermBatch {
+        AnalyzerConfig::parse(parser, props)
+            .unwrap()
+            .analyze_text(text.as_bytes(), collation, || Ok::<_, Infallible>(()), |_| Ok(()))
+            .unwrap()
+    }
+
+    fn term(word: &str, frequency: usize) -> Term {
+        Term {
+            bytes: word.as_bytes().to_vec(),
+            frequency,
+        }
+    }
+
+    #[test]
+    fn space_combines_general_ci_tokens_and_uses_general_ci_stopwords() {
+        let batch = analyze(
+            Parser::Space,
+            Utf8mb4GeneralCi,
+            "DATABASE databáse thé 资料库；资料库 TOP_K",
+            b"",
+        );
+        assert_eq!(
+            batch,
+            TermBatch {
+                terms: vec![term("databáse", 2), term("资料库", 2), term("top_k", 1)],
+                document_length: 5,
+            }
+        );
+        let batch = analyze(Parser::Space, Utf8mb4Bin, "Café CAFE thé", b"");
+        assert_eq!(batch.terms, vec![term("café", 1), term("cafe", 1)]);
+        assert_eq!(batch.document_length, 2);
+    }
+
+    #[test]
+    fn lowercase_and_word_boundaries_follow_database_character_tables() {
+        let text = "İSTANBUL𐐀DATABASE";
+        for collation in [Utf8mb4GeneralCi, Utf8mb4Bin, Utf8mb4UnicodeCi] {
+            let batch = analyze(Parser::Space, collation, text, b"");
+            assert_eq!(batch.terms, vec![term("istanbul", 1), term("database", 1)]);
+            assert_eq!(batch.document_length, 2);
+        }
+    }
+
+    #[test]
+    fn ngram_range_keeps_frequency_and_cjk_boundaries() {
+        let batch = analyze(Parser::Ngram, Utf8mb4GeneralCi, "数据库，数据", b"");
+        assert_eq!(
+            batch.terms,
+            vec![term("数据", 2), term("数据库", 1), term("据库", 1)]
+        );
+        assert_eq!(batch.document_length, 4);
+    }
+
+    #[test]
+    fn unicode_ci_folds_equivalent_words_across_analysis_batches() {
+        let text = "Straße STRASSE ".repeat(600);
+        let result = analyze(Parser::Space, Utf8mb4UnicodeCi, &text, b"");
+        assert_eq!(result.terms, vec![term("strasse", 1200)]);
+        assert_eq!(result.document_length, 1200);
+    }
+}

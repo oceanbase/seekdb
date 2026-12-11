@@ -6,3 +6,4 @@ publish = false
 
 [dependencies]
 scalar = { workspace = true }
+sql-types = { workspace = true }

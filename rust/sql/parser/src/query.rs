@@ -266,15 +266,35 @@ impl Node {
         Some(rows.children.iter().map(row_elements))
     }
 
-    pub fn plain_values_target(&self) -> Option<(NamedTable<'_>, &[Node])> {
+    pub fn native_values_target(&self) -> Option<(NamedTable<'_>, bool)> {
         if !self.children.iter().all(|child| {
-            matches!(child.kind, Kind::InsertTarget | Kind::InsertColumns | Kind::InsertRows)
-                || is_timeout_hint_clause(child)
+            matches!(child.kind, Kind::InsertTarget | Kind::InsertColumns | Kind::InsertRows
+                | Kind::Replace | Kind::DuplicateKeyAssignments) || is_timeout_hint_clause(child)
+        }) {
+            return None;
+        }
+        let (table, _) = self.simple_insert_target()?;
+        let replace = child(self, Kind::Replace).is_some();
+        if replace && self.insert_duplicate_assignments().is_some() {
+            return None;
+        }
+        table.partitions.is_empty().then_some((table, replace))
+    }
+
+    pub fn native_select_insert_target(&self) -> Option<(NamedTable<'_>, &[Node], &Node, bool)> {
+        if !self.children.iter().all(|child| {
+            matches!(child.kind, Kind::InsertTarget | Kind::InsertColumns | Kind::InsertQuery
+                | Kind::Replace | Kind::DuplicateKeyAssignments) || is_timeout_hint_clause(child)
         }) {
             return None;
         }
         let (table, columns) = self.simple_insert_target()?;
-        table.partitions.is_empty().then_some((table, columns))
+        let query = self.insert_select()?;
+        let replace = child(self, Kind::Replace).is_some();
+        if replace && self.insert_duplicate_assignments().is_some() {
+            return None;
+        }
+        table.partitions.is_empty().then_some((table, columns, query, replace))
     }
 
     pub fn insert_set_assignments(&self) -> Option<impl ExactSizeIterator<Item = (&Node, &Node)>> {
@@ -691,6 +711,11 @@ impl<'a> Projection<'a> {
 
     pub fn expression(self) -> AstExpr<'a> {
         AstExpr(projection_expression(self.0))
+    }
+
+    pub fn is_plain_star(self) -> bool {
+        let expression = projection_expression(self.0);
+        expression.is_wildcard() && name_parts(expression).is_empty() && self.alias().is_none()
     }
 
     pub fn alias(self) -> Option<&'a Node> {

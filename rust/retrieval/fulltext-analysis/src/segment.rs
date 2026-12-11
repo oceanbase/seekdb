@@ -27,7 +27,6 @@ pub(super) enum Segmenter {
         count: usize,
         word: Range<usize>,
     },
-    English(Option<Range<usize>>),
     Ngram {
         min: usize,
         max: usize,
@@ -46,7 +45,6 @@ impl Segmenter {
                 count: 0,
                 word: 0..0,
             },
-            AnalyzerKind::English { .. } => Self::English(None),
             AnalyzerKind::Ngram { min, max } => Self::Ngram {
                 min,
                 max,
@@ -54,7 +52,6 @@ impl Segmenter {
                 count: 0,
                 window: [(0, 0); 16],
             },
-            AnalyzerKind::Ik { .. } => unreachable!("IK uses separate arbitration"),
         }
     }
 
@@ -73,14 +70,7 @@ impl Segmenter {
                 word.end = base + unit.end;
             }
             Self::Space { .. } => self.finish(emit)?,
-            _ if !unit.valid => return Ok(false),
-            Self::English(word) if !unit.english_delimiter => {
-                if let Some(first) = unit.first_alnum {
-                    let last = unit.last_alnum.unwrap_or(first);
-                    word.get_or_insert(base + first..base + first).end = base + last + 1;
-                }
-            }
-            Self::English(_) => self.finish(emit)?,
+            Self::Ngram { .. } if !unit.valid => return Ok(false),
             Self::Ngram {
                 count,
                 head,
@@ -116,11 +106,6 @@ impl Segmenter {
                     emit(word.clone())?;
                 }
                 *count = 0;
-            }
-            Self::English(word) => {
-                if let Some(span) = word.take() {
-                    emit(span)?;
-                }
             }
             Self::Ngram {
                 min,

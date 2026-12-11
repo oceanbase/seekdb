@@ -26,7 +26,10 @@ use sql_types::collation;
 
 mod enumset;
 mod control;
+mod tokenize;
 pub use control::{ExecControl, ExecutionInterruption};
+pub use tokenize::TokenizeError;
+pub use fulltext_analysis::ConfigError as TokenizeConfigError;
 pub use row_data::{
     CalendarDate, CalendarDateTime, ColumnDesc, DateRepresentation, EnumSetInner, FractionalSecondsMode,
     NullOrder, OverflowPolicy, OwnedRow, Row, RowLayout, Temporal, TimestampTimeZone,
@@ -78,11 +81,25 @@ fn compare_with_collation(
     right: ValueRef<'_>,
     collation: Option<TextCollation>,
 ) -> Result<Ordering, Error> {
-    match collation {
-        None => Ok(left.compare(right)?),
-        Some(collation) => match (left, right) {
-            (ValueRef::Text(left, _), ValueRef::Text(right, _)) => Ok(collation::compare(collation, left, right)),
-            _ => Err(Error::TypeMismatch),
+    use ValueRef::{Bit, Decimal as DecimalValue, Float32, Float64, Signed, Unsigned};
+    match (left, right) {
+        (Float32(_) | Float64(_), _) | (_, Float32(_) | Float64(_)) => {
+            Ok(Float64(left.to_double()?).compare(Float64(right.to_double()?))?)
+        }
+        (Signed(value), DecimalValue(decimal)) => Ok(Decimal::from_integer(i128::from(value)).compare(decimal)),
+        (DecimalValue(decimal), Signed(value)) => Ok(decimal.compare(&Decimal::from_integer(i128::from(value)))),
+        (Unsigned(value) | Bit(value), DecimalValue(decimal)) => {
+            Ok(Decimal::from_integer(i128::from(value)).compare(decimal))
+        }
+        (DecimalValue(decimal), Unsigned(value) | Bit(value)) => {
+            Ok(decimal.compare(&Decimal::from_integer(i128::from(value))))
+        }
+        _ => match collation {
+            None => Ok(left.compare(right)?),
+            Some(collation) => match (left, right) {
+                (ValueRef::Text(left, _), ValueRef::Text(right, _)) => Ok(collation::compare(collation, left, right)),
+                _ => Err(Error::TypeMismatch),
+            },
         },
     }
 }
@@ -97,18 +114,7 @@ fn equals_in_choice(
     if let Some(scale) = fixed_scale {
         return Ok(compare_fixed_double(left, right, scale)?.is_eq());
     }
-    use ValueRef::{Bit, Decimal as DecimalValue, Float32, Float64, Signed, Unsigned};
     Ok(match (left, right) {
-        (Float32(_) | Float64(_), _) | (_, Float32(_) | Float64(_)) => {
-            ValueRef::Float64(left.to_double()?).compare(ValueRef::Float64(right.to_double()?))?.is_eq()
-        }
-        (Signed(value), DecimalValue(decimal)) | (DecimalValue(decimal), Signed(value)) => {
-            Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
-        }
-        (Unsigned(value) | Bit(value), DecimalValue(decimal))
-        | (DecimalValue(decimal), Unsigned(value) | Bit(value)) => {
-            Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
-        }
         (ValueRef::Temporal(left), ValueRef::Temporal(right)) => compare_temporal_in_choice(left, right, zone)?.is_eq(),
         _ => compare_with_collation(left, right, collation)?.is_eq(),
     })
@@ -184,6 +190,7 @@ pub enum Error {
     InvalidRow,
     TypeMismatch,
     InvalidTemporal,
+    Tokenize(TokenizeError),
     Assignment(AssignmentDiagnostic),
     SpillMemory,
     SpillLimit,
@@ -570,7 +577,7 @@ impl BinaryOp {
         let order = match self {
             Self::CompareText(_, collation) => compare_with_collation(left, right, Some(collation))?,
             Self::CompareFixedDouble(_, scale) => compare_fixed_double(left, right, scale)?,
-            _ => left.compare(right)?,
+            _ => compare_with_collation(left, right, None)?,
         };
         Ok(Truth::from(operator.test(order)).into())
     }
@@ -774,6 +781,18 @@ fn numeric_function(value: Value, result: SqlType, places: Option<i64>) -> Resul
             })?;
             Ok(Value::Decimal(Arc::new(result)))
         }
+        (value @ (Value::Float32(_) | Value::Float64(_)), SqlType::Floating(ty)) => {
+            let Some(places) = places else { return Err(Error::TypeMismatch) };
+            let value = value.as_ref().to_double()?;
+            let factor = 10.0_f64.powf(places.unsigned_abs() as f64);
+            let number = if places < 0 {
+                if factor.is_infinite() { 0.0 } else { (value / factor).round_ties_even() * factor }
+            } else {
+                let units = value * factor;
+                if units.is_finite() { units.round_ties_even() / factor } else { value }
+            };
+            assign_floating(Value::Float64(number), ty, OverflowPolicy::Error)
+        }
         _ => Err(Error::TypeMismatch),
     }
 }
@@ -884,6 +903,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision, dates: DateRepresentation },
     FromUnixTime { seconds: T, precision: FractionalSecondsPrecision },
     UnixTimestamp { local: Option<T>, decimal: Option<DecimalType> },
+    Tokenize { input: T, parser: Option<T>, options: Option<T> },
     Binary(BinaryOp, T, T),
     /// A reached procedural WHEN evaluates its expression even for a NULL selector.
     CaseWhenEqual {
@@ -1040,6 +1060,11 @@ impl<T> PhysicalExprKind<T> {
                 local: local.map(&mut map).transpose()?,
                 decimal,
             },
+            Self::Tokenize { input, parser, options } => PhysicalExprKind::Tokenize {
+                input: map(input)?,
+                parser: parser.map(&mut map).transpose()?,
+                options: options.map(&mut map).transpose()?,
+            },
             Self::Binary(op, left, right) => PhysicalExprKind::Binary(op, map(left)?, map(right)?),
             Self::CaseWhenEqual { selector, candidate, operator } => PhysicalExprKind::CaseWhenEqual {
                 selector: map(selector)?,
@@ -1179,6 +1204,11 @@ impl<T> PhysicalExprKind<T> {
 
     fn visit_children(&self, mut visit: impl FnMut(&T)) {
         match self {
+            Self::Tokenize { input, parser, options } => {
+                visit(input);
+                parser.iter().for_each(&mut visit);
+                options.iter().for_each(&mut visit);
+            }
             Self::UnixTimestamp { local, .. } => {
                 if let Some(value) = local {
                     visit(value);
@@ -1490,6 +1520,17 @@ impl PhysicalExpr {
         match kind {
             PhysicalExprKind::Input(_) | PhysicalExprKind::Parameter { .. } | PhysicalExprKind::Constant(_) =>
                 Ok(self.operand(input, parameters, context, memo)?.into_owned()),
+            PhysicalExprKind::Tokenize { input, parser, options } => {
+                let input = operand(input)?;
+                let parser = parser.as_ref().map(operand).transpose()?;
+                let options = options.as_ref().map(operand).transpose()?;
+                tokenize::evaluate(
+                    input.as_ref(),
+                    parser.as_ref().map(EvalValue::as_ref),
+                    options.as_ref().map(EvalValue::as_ref),
+                    context.control,
+                )
+            }
             PhysicalExprKind::FromUnixTime { seconds, precision } => {
                 const MICROS_PER_SECOND: i64 = 1_000_000;
                 let seconds = operand(seconds)?;
