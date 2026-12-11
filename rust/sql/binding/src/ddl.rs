@@ -73,7 +73,7 @@ pub fn create_table(node: &Node) -> Result<CreateTable<'_>, CreateTableError> {
 fn validate_table_options<'a>(
     ddl: &parser::CreateTableSyntax<'a>,
 ) -> Result<Vec<&'a [u8]>, CreateTableError> {
-    if ddl.temporary || ddl.partition.is_some() || ddl.query.is_some() || !ddl.hints.is_empty() {
+    if ddl.temporary || ddl.query.is_some() || !ddl.hints.is_empty() {
         return Err(CreateTableError::Unsupported);
     }
     let mut ignored_engines = Vec::new();
@@ -225,7 +225,7 @@ pub fn bind_columns_with_lobs<'a>(
         columns.iter_mut().find(|column| catalog_metadata::name_matches(false, &column.name, name))
             .ok_or(ColumnError::UnknownColumn)?.key_position = 1;
     }
-    if columns.iter().filter(|column| column.key_position != 0).count() != 1 {
+    if columns.is_empty() || columns.iter().filter(|column| column.key_position != 0).count() > 1 {
         return Err(ColumnError::Unsupported);
     }
     for (column, explicit_null) in columns.iter_mut().zip(explicit_nullable) {

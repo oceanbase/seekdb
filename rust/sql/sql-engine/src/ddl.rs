@@ -15,7 +15,7 @@
 use parser::{DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource, TableMutationSyntax, TableNameSyntax};
 
 pub use binding::ddl::CreateIndex;
-use catalog_metadata::column_history::ColumnDefinition;
+use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 
 use crate::{StatementError, TableReference};
 
@@ -45,6 +45,7 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 if_not_exists: syntax.if_not_exists,
                 ignored_engines: ddl.ignored_engines,
                 elements: syntax.elements,
+                partition: syntax.partition,
             })
         }
         NodeKind::DropTable => {
@@ -97,11 +98,41 @@ pub struct CreateTable<'sql> {
     pub if_not_exists: bool,
     pub ignored_engines: Vec<&'sql [u8]>,
     elements: &'sql [Node],
+    partition: Option<&'sql Node>,
 }
 
 pub struct CreateTableElements {
     pub columns: Vec<ColumnDefinition>,
     pub indexes: Vec<InlineIndex>,
+    pub partition: Option<HashPartition>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HashPartition {
+    pub slot: usize,
+    pub count: usize,
+}
+
+impl HashPartition {
+    fn bind<E>(node: &Node, columns: &[ColumnDefinition]) -> Result<Self, StatementError<E>> {
+        let partition = node.partition().ok_or(StatementError::Unsupported)?;
+        if !partition.elements.is_empty() || partition.subpartition.is_some() {
+            return Err(StatementError::Unsupported);
+        }
+        let name = partition.hash_column().ok_or(StatementError::Unsupported)?;
+        let slot = columns.iter().position(|column| catalog_metadata::name_matches(false, &column.name, name))
+            .ok_or(StatementError::UnknownColumn)?;
+        if !matches!(columns[slot].data_type, ColumnKind::Signed(_))
+            || columns.iter().enumerate().any(|(i, column)| column.key_position != 0 && i != slot)
+        {
+            return Err(StatementError::Unsupported);
+        }
+        let count = partition.count.ok_or(StatementError::Unsupported)?;
+        if !(1..=65_536).contains(&count) {
+            return Err(StatementError::InvalidArgument);
+        }
+        Ok(Self { slot, count: count as usize })
+    }
 }
 
 pub struct InlineIndex {
@@ -123,7 +154,8 @@ impl CreateTable<'_> {
             binding::ddl::ColumnError::UnknownColumn => StatementError::UnknownColumn,
         })?;
         let indexes = bind_inline_indexes(&indexes, &columns)?;
-        Ok(CreateTableElements { columns, indexes })
+        let partition = self.partition.map(|node| HashPartition::bind(node, &columns)).transpose()?;
+        Ok(CreateTableElements { columns, indexes, partition })
     }
 }
 

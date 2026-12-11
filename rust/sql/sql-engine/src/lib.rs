@@ -24,7 +24,7 @@ pub use settings::{CompileSettings, SqlMode, SqlModeError};
 mod write;
 mod transaction;
 pub use transaction::{run_retryable_statement, run_statement, StatementAttempt, StatementHost};
-pub use ddl::{CreateIndex, CreateTable, CreateTableElements, DdlStatement, InlineIndex};
+pub use ddl::{CreateIndex, CreateTable, CreateTableElements, DdlStatement, HashPartition, InlineIndex};
 pub use select::{prepare_select, QueryBatches, ReadCatalog, ReadTable, SelectColumn, SelectExplanation, CompiledQuery};
 pub use statement::{parse_statement, ParsedStatement,
     PrepareError, QuerySource, SavepointCommand, RoleActivation, SessionCommand, SessionValue, StackBounds, Statement, StatementDeadline, StatementTime,
