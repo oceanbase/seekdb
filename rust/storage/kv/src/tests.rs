@@ -124,6 +124,8 @@ fn binary_keys_empty_values_and_scan_bounds() {
             .collect::<Vec<_>>(),
         keys
     );
+    assert_eq!(snapshot.get(b"").unwrap(), Some(Vec::new()));
+    assert_eq!(snapshot.get(b"missing").unwrap(), None);
     assert_eq!(rows(&snapshot, Range::prefix(b"a")).len(), 3);
     assert_eq!(rows(&snapshot, Range::prefix(b"\xff\xff")).len(), 2);
     assert_eq!(rows(&snapshot, Range::prefix(b"")).len(), keys.len());
@@ -661,6 +663,12 @@ fn stale_point_and_range_reads_cannot_commit_dependent_writes() {
     other.put(b"limit", b"new").unwrap();
     other.put(b"pending/one", b"item").unwrap();
     other.commit().unwrap();
+    assert_eq!(point.get(b"limit").unwrap().unwrap(), b"old");
+    assert!(range
+        .scan(Range::prefix(b"pending/"))
+        .unwrap()
+        .next()
+        .is_none());
 
     for (mut tx, key) in [(point, b"from-point".as_slice()), (range, b"from-range")] {
         let result = tx
