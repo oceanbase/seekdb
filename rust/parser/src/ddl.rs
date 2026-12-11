@@ -654,6 +654,15 @@ pub struct PartitionSyntax<'a> {
 }
 
 impl PartitionSyntax<'_> {
+    pub fn hash_column(&self) -> Option<&[u8]> {
+        if self.kind != PartitionKind::Hash {
+            return None;
+        }
+        let [argument] = crate::expression::call_arguments(self.expression) else { return None };
+        let [column] = argument.column_path()? else { return None };
+        Some(column.as_text())
+    }
+
     pub fn implicit_key(&self) -> bool {
         matches!(self.kind, PartitionKind::Key)
             && crate::expression::call_arguments(self.expression).is_empty()
