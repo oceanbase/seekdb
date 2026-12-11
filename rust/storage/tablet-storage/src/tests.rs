@@ -941,8 +941,8 @@ fn check_history_compaction(directory: &Path) {
     store.flush(&engine, adjacent).unwrap().unwrap();
     engine.advance_history_floor(idle_version).unwrap();
     let busy = store.lock_publisher(tablet).unwrap();
-    assert_eq!(store.compact_next_tablet_history(engine.reader()).unwrap(), 0);
-    assert_eq!(store.compact_next_tablet_history(engine.reader()).unwrap(), 1);
+    assert_eq!(store.compact_next_tablet_history(&engine).unwrap(), 0);
+    assert_eq!(store.compact_next_tablet_history(&engine).unwrap(), 1);
     assert_eq!(store.pin(adjacent).unwrap().versions().unwrap().count(), 1);
     drop(busy);
     assert!(!store.remove_retired_tablet(tablet, NonZeroUsize::MIN).unwrap());

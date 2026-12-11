@@ -101,6 +101,30 @@ pub struct TabletRestorePoint {
 
 
 impl crate::TabletView {
+    fn pending_delta_base(
+        &self,
+        key: &[u8],
+        earlier: Option<(transaction::TxId, u64)>,
+        through: u64,
+    ) -> Result<Arc<[u8]>, Error> {
+        let data = if let Some((transaction, sequence)) = earlier {
+            let mut encoded = crate::row_prefix(self.tablet, key);
+            crate::append_pending_identity(&mut encoded, transaction, sequence);
+            let range = kv::Range {
+                start: std::ops::Bound::Included(encoded.clone()),
+                end: std::ops::Bound::Included(encoded),
+            };
+            self.tables.iter().rev().find_map(|table| table.version_rows(range.clone(), false).next())
+                .transpose()?.map(|row| row.data)
+        } else {
+            self.read_version_at(key, through)?.map(|row| row.data)
+        };
+        match data {
+            Some(FrozenTabletData::Value(base)) => Ok(base),
+            _ => Err(Error::Transaction(transaction::Error::PhysicalMergeRequired)),
+        }
+    }
+
     pub fn major_baseline(&self) -> Result<Option<u64>, Error> {
         Ok(self.major_baseline)
     }
@@ -163,6 +187,10 @@ impl TabletStore {
         tablet: TabletId,
     ) -> Result<Option<InstalledFlush>, Error> {
         let _guard = self.lock_publisher(tablet)?;
+        self.flush_locked(engine, tablet)
+    }
+
+    pub(crate) fn flush_locked(&self, engine: &transaction::Engine, tablet: TabletId) -> Result<Option<InstalledFlush>, Error> {
         let physical = self.pin(tablet)?;
         if physical.backfill.is_some_and(Backfill::is_pending) {
             return Ok(None);
@@ -176,6 +204,9 @@ impl TabletStore {
     }
 
     pub fn publish(&self, frozen: FrozenTablet) -> Result<InstalledFlush, Error> {
+        if !frozen.boundary.includes_retired_history() {
+            return Err(Error::InvalidExport);
+        }
         let tablet = frozen.tablet_id();
         let _guard = self.lock_publisher(tablet)?;
         let physical = self.pin(tablet)?;
@@ -505,7 +536,15 @@ impl TabletStore {
         for row in rows {
             let row = row.map_err(Error::Transaction)?;
             if matches!(row.version, FrozenRowVersion::Pending { .. }) {
-                writer.append_version(&row.key, row.version, &row.data)?;
+                let data = match &row.data {
+                    FrozenTabletData::Delta(delta) => {
+                        let base = old.pending_delta_base(&row.key, row.physical_base, coverage.through)?;
+                        let value = transaction::apply_column_delta(&base, delta).map_err(Error::Transaction)?;
+                        FrozenTabletData::Value(value.into())
+                    }
+                    _ => row.data,
+                };
+                writer.append_version(&row.key, row.version, &data)?;
             } else {
                 writer.append(&prepare_row(&old, row, lower, coverage.through)?)?;
             }

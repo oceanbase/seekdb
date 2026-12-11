@@ -1446,6 +1446,7 @@ impl State {
             include_pending.then_some(&self.transactions),
             self.published_writes(tablet),
             sparse_history,
+            false,
         )
     }
 
@@ -2761,9 +2762,11 @@ impl Engine {
         } else {
             None
         };
-        Ok(CommittedTablet::new(
+        let mut frozen = CommittedTablet::new(
             Arc::clone(&self.reader.owner), tablet, position, lower_exclusive, latest_version, export,
-        ))
+        );
+        frozen.boundary.omitted_retired_history = state.tablet_retired_at(tablet, latest_version);
+        Ok(frozen)
     }
 
     /// Read one applied WAL boundary for a future storage effect.
@@ -2819,7 +2822,12 @@ impl Engine {
                         return Err(Error::InvalidVersion);
                     }
                     let latest = upper.min(position.prev_scn);
-                    let rows = state.freeze_tablet_rows(tablet, lower, latest, true, false)?;
+                    let rows = if state.can_export_tablet(tablet, lower, latest, true)? {
+                        state.rows.freeze_tablet_rows(tablet, lower, latest, Some(&state.transactions),
+                            state.published_writes(tablet), false, true)?
+                    } else {
+                        TabletRowsExport { rows: Vec::new(), logical_row_delta: Some(0) }
+                    };
                     let frozen = FrozenTablet::new(self.reader.owner.clone(), tablet, position, lower, latest, rows);
                     return Ok((frozen.boundary, Box::new(frozen.rows.map(Ok))));
                 }
@@ -2857,14 +2865,16 @@ impl Engine {
             return Err(Error::InvalidVersion);
         }
         let rows = state.freeze_tablet_rows(tablet, lower_exclusive, latest_version, true, sparse_history)?;
-        Ok(FrozenTablet::new(
+        let mut frozen = FrozenTablet::new(
             Arc::clone(&self.reader.owner),
             tablet,
             position,
             lower_exclusive,
             latest_version,
             rows,
-        ))
+        );
+        frozen.boundary.omitted_retired_history = state.tablet_retired_at(tablet, latest_version);
+        Ok(frozen)
     }
 
     /// Bound private redo within the instance's existing memory budget.

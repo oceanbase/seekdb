@@ -688,6 +688,10 @@ pub struct FrozenTabletRow {
     /// Materialized image for the shadow row at the head of a sparse chain.
     pub shadow: Option<FrozenTabletData>,
     pub version: FrozenRowVersion,
+    /// Exact previously published write from the same active transaction
+    /// underneath an exported delta. Its identity is captured before undo
+    /// ranges can change.
+    pub physical_base: Option<(TxId, u64)>,
     /// Net change across this freeze interval, attached only to the newest version.
     pub logical_row_delta: Option<i8>,
 }
@@ -778,7 +782,7 @@ impl CommittedTabletExport {
         };
         let mut export = TabletRowsExport { rows: Vec::new(), logical_row_delta: Some(0) };
         Rows::freeze_row_chains(batch.iter().map(|(key, chain)| (key, chain)),
-            lower, through, None, None, sparse, &mut export)?;
+            lower, through, None, None, sparse, false, &mut export)?;
         Ok(Some(export))
     }
 }
@@ -1385,12 +1389,13 @@ impl Rows {
         pending: Option<&TransactionDirectory>,
         installing: Option<&BTreeMap<TxId, u64>>,
         sparse_history: bool,
+        export_pending_deltas: bool,
     ) -> Result<TabletRowsExport> {
         let Some(rows) = self.tablets.get(&tablet).map(|r| r.read().unwrap()) else {
             return Ok(TabletRowsExport { rows: Vec::new(), logical_row_delta: Some(0) });
         };
         let mut export = TabletRowsExport { rows: Vec::new(), logical_row_delta: Some(0) };
-        Self::freeze_row_chains(rows.range(..), lower_exclusive, through, pending, installing, sparse_history, &mut export)?;
+        Self::freeze_row_chains(rows.range(..), lower_exclusive, through, pending, installing, sparse_history, export_pending_deltas, &mut export)?;
         Ok(export)
     }
 
@@ -1401,6 +1406,7 @@ impl Rows {
         pending: Option<&TransactionDirectory>,
         installing: Option<&BTreeMap<TxId, u64>>,
         sparse_history: bool,
+        export_pending_deltas: bool,
         export: &mut TabletRowsExport,
     ) -> Result<()> {
         let mut incomplete_transactions = BTreeSet::new();
@@ -1445,14 +1451,21 @@ impl Rows {
                         && !row.visibility.is_undone(row.sequence)
                 }) {
                     let data = frozen_data(index, None, false)?;
-                    if matches!(data, FrozenTabletData::Delta(_)) {
-                        incomplete_transactions.insert(row.visibility.id());
-                        continue;
-                    }
+                    let physical_base = if matches!(data, FrozenTabletData::Delta(_)) {
+                        if !export_pending_deltas {
+                            incomplete_transactions.insert(row.visibility.id());
+                            continue;
+                        }
+                        chain[..index].iter().rev().find(|older| {
+                            older.published_presence.is_some() && older.visibility.id() == row.visibility.id()
+                                && !older.visibility.is_undone(older.sequence)
+                        }).map(|base| (base.visibility.id(), base.sequence))
+                    } else { None };
                     export.rows.push(FrozenTabletRow {
                         key: Arc::clone(key),
                         data,
                         shadow: None,
+                        physical_base,
                         version: FrozenRowVersion::Pending {
                             transaction: row.visibility.id(),
                             sequence: row.sequence,
@@ -1494,6 +1507,7 @@ impl Rows {
                     data,
                     shadow,
                     version: FrozenRowVersion::Committed { version },
+                    physical_base: None,
                     logical_row_delta: delta.take(),
                 });
             }

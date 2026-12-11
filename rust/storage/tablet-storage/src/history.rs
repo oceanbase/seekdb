@@ -26,7 +26,7 @@ pub(crate) fn decode_floor(value: Option<Vec<u8>>) -> Result<u64, Error> {
 impl TabletStore {
     /// Try one registered tablet per maintenance tick without waiting for its publisher.
     /// Compaction rewrites the whole tablet before selecting replacement roots.
-    pub fn compact_next_tablet_history(&self, reader: &Reader) -> Result<usize, Error> {
+    pub fn compact_next_tablet_history(&self, engine: &transaction::Engine) -> Result<usize, Error> {
         let Some(tablet) = self.next_history_tablet()? else {
             return Ok(0);
         };
@@ -35,7 +35,27 @@ impl TabletStore {
             Err(TryLockError::WouldBlock) => return Ok(0),
             Err(TryLockError::Poisoned(_)) => return Err(kv::Error::Poisoned.into()),
         };
-        match self.compact_history_locked(reader, tablet) {
+        let work = || {
+            let physical = self.pin(tablet)?;
+            for table in &physical.tables {
+                let mut needs_flush = false;
+                for id in table.pending_transactions() {
+                    if matches!(table.transaction_outcome(id).map_err(Error::Transaction)?,
+                        Outcome::Committed { version } if version > physical.published_through()) {
+                        needs_flush = true;
+                        break;
+                    }
+                }
+                if needs_flush {
+                    if let Some(installed) = self.flush_locked(engine, tablet)? {
+                        installed.evict(engine, NonZeroUsize::new(256).unwrap())?;
+                    }
+                    break;
+                }
+            }
+            self.compact_history_locked(engine.reader(), tablet)
+        };
+        match work() {
             // Tablet GC may have completed between root selection and locking.
             Err(Error::UnregisteredTablet(_)) => Ok(0),
             result => result,

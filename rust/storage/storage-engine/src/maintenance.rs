@@ -66,7 +66,7 @@ impl Maintenance {
         // commits on other tablets keep the flush path busy.
         instance
             .tablets()
-            .compact_next_tablet_history(instance.transaction_engine().reader())
+            .compact_next_tablet_history(instance.transaction_engine())
             .map_err(Error::Tablet)?;
         Ok(report)
     }
@@ -476,6 +476,80 @@ mod tests {
     }
 
     #[test]
+    fn checkpointed_pending_deltas_recover_and_release_the_decision_during_quiet_maintenance() {
+        let directory = tempfile::tempdir().unwrap();
+        let columns = |pairs: &[(u32, u8)]| {
+            let mut image = (-1_i32).to_be_bytes().to_vec();
+            image.extend((pairs.len() as u32).to_be_bytes());
+            for &(id, value) in pairs {
+                image.extend(id.to_be_bytes());
+                image.extend(2_u32.to_be_bytes());
+                image.push(value);
+            }
+            image
+        };
+        let expected = columns(&[(16, 2), (17, 3), (18, 1)]);
+        let (tablet, id, commit) = {
+            let instance = StorageEngine::open(directory.path()).unwrap();
+            let tablet = instance.allocate_test_tablet();
+            let engine = instance.transaction_engine();
+            engine.set_memory_budget(0);
+            let write = |tx, mutation| {
+                let stmt = engine.begin_statement(tx).unwrap();
+                engine.write_statement_batch(tx, &stmt, tablet, &[mutation]).unwrap();
+                engine.end_statement(tx, &stmt, false).unwrap();
+            };
+            let seed = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            let base = columns(&[(16, 1), (17, 1), (18, 1)]);
+            write(&seed, Mutation::put(b"k", &base));
+            engine.commit(&seed).unwrap();
+            instance.checkpoint().unwrap();
+            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            let first = columns(&[(16, 2)]);
+            let before = columns(&[(16, 1)]);
+            write(&tx, Mutation::patch_columns(b"k", &first, &before));
+            instance.checkpoint().unwrap();
+            let save = engine.savepoint(&tx).unwrap();
+            let canceled = columns(&[(18, 9)]);
+            let before_cancel = columns(&[(18, 1)]);
+            write(&tx, Mutation::patch_columns(b"k", &canceled, &before_cancel));
+            instance.checkpoint().unwrap();
+            engine.rollback_to(&tx, &save).unwrap();
+            let second = columns(&[(17, 3)]);
+            let before_second = columns(&[(17, 1)]);
+            write(&tx, Mutation::patch_columns(b"k", &second, &before_second));
+            instance.checkpoint().unwrap();
+            let own = engine.snapshot(Some(&tx)).unwrap();
+            let read = instance.tablets().pin_read(tablet, &own).unwrap();
+            assert_eq!(read.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value.as_ref(), &expected);
+            let id = tx.id();
+            let commit = engine.commit(&tx).unwrap();
+            assert!(commit > instance.tablets().pin(tablet).unwrap().coverage().unwrap().through);
+            (tablet, id, commit)
+        };
+        let instance = StorageEngine::open_existing(directory.path()).unwrap();
+        let engine = instance.transaction_engine();
+        assert!(!engine.tablets_for_publication().unwrap().contains(&tablet));
+        let snap = engine.snapshot(None).unwrap();
+        let old = instance.tablets().pin_read(tablet, &snap).unwrap();
+        let applied = engine.applied_wal_position(0).unwrap();
+        let has_tx = || instance.tablets().recovery_records().unwrap().unwrap().entries.keys().any(|key|
+            transaction::CheckpointRecords::is_transaction_key(key) && key[1..] == id.0.to_be_bytes());
+        for _ in 0..4 { instance.maintain(0).unwrap(); }
+        assert!(instance.tablets().pin(tablet).unwrap().coverage().unwrap().through >= commit);
+        assert_eq!(old.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value.as_ref(), &expected);
+        assert!(has_tx());
+        drop(old);
+        drop(snap);
+        for _ in 0..4 { instance.maintain(0).unwrap(); }
+        assert_eq!(engine.applied_wal_position(0).unwrap(), applied);
+        assert!(!has_tx());
+        let snap = engine.snapshot(None).unwrap();
+        let read = instance.tablets().pin_read(tablet, &snap).unwrap();
+        assert_eq!(read.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value.as_ref(), &expected);
+    }
+
+    #[test]
     fn held_snapshot_reads_retired_unflushed_tablet_after_checkpoint_and_restart() {
         let directory = tempfile::tempdir().unwrap();
         let id = transaction::SnapshotId(std::num::NonZeroU64::new(42).unwrap());
@@ -493,6 +567,8 @@ mod tests {
             instance.commit(&hold).unwrap();
             instance.retire_test_tablet(tablet);
             assert!(instance.tablets().pin(tablet).unwrap().coverage().is_none());
+            let frozen = engine.freeze_tablet(tablet, 0).unwrap();
+            assert!(matches!(instance.tablets().publish(frozen), Err(tablet_storage::Error::InvalidExport)));
             instance.checkpoint().unwrap();
             assert!(instance.tablets().pin(tablet).unwrap().coverage().is_some());
             tablet

@@ -71,9 +71,7 @@ impl<'a> RowWriter<'a> {
             FrozenRowVersion::Pending { transaction, sequence } if transaction.0 != 0 && sequence != 0 => {
                 let last = self.table.transactions.entry(transaction).or_default();
                 *last = (*last).max(sequence);
-                key.extend_from_slice(&[0; 8]);
-                key.extend_from_slice(&transaction.0.to_be_bytes());
-                key.extend_from_slice(&(!sequence).to_be_bytes());
+                crate::append_pending_identity(&mut key, transaction, sequence);
             }
             _ => return Err(micro_block::Error::InvalidArgument.into()),
         }

@@ -93,7 +93,7 @@ impl FrozenTablet {
         }
         Self {
             boundary: TabletFreezeBoundary { owner, tablet, position, lower_exclusive,
-                pending: std::sync::Mutex::new(pending) },
+                omitted_retired_history: false, pending: std::sync::Mutex::new(pending) },
             latest_version,
             logical_row_delta: export.logical_row_delta,
             rows: export.rows.into_iter(),
@@ -129,10 +129,13 @@ pub struct TabletFreezeBoundary {
     pub(crate) tablet: TabletId,
     pub(crate) position: BaseInfo,
     pub(crate) lower_exclusive: u64,
+    pub(crate) omitted_retired_history: bool,
     pub(crate) pending: std::sync::Mutex<BTreeMap<TxId, u64>>,
 }
 
 impl TabletFreezeBoundary {
+    pub fn includes_retired_history(&self) -> bool { !self.omitted_retired_history }
+
     pub fn tablet_id(&self) -> TabletId {
         self.tablet
     }
@@ -149,7 +152,7 @@ impl TabletFreezeBoundary {
 /// A committed export at a fixed WAL boundary. Its cursor pins the row history
 /// and releases it on exhaustion or drop.
 pub struct CommittedTablet {
-    boundary: TabletFreezeBoundary,
+    pub(crate) boundary: TabletFreezeBoundary,
     latest_version: u64,
     export: Option<CommittedTabletExport>,
 }
@@ -165,7 +168,7 @@ impl CommittedTablet {
     ) -> Self {
         Self {
             boundary: TabletFreezeBoundary {
-                owner, tablet, position, lower_exclusive, pending: Default::default(),
+                owner, tablet, position, lower_exclusive, omitted_retired_history: false, pending: Default::default(),
             },
             latest_version,
             export,

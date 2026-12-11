@@ -1225,6 +1225,12 @@ fn row_prefix(tablet: TabletId, row: &[u8]) -> Vec<u8> {
     key
 }
 
+fn append_pending_identity(key: &mut Vec<u8>, transaction: transaction::TxId, sequence: u64) {
+    key.extend_from_slice(&[0; 8]);
+    key.extend_from_slice(&transaction.0.to_be_bytes());
+    key.extend_from_slice(&(!sequence).to_be_bytes());
+}
+
 fn point_range(tablet: TabletId, key: &[u8], version: u64) -> kv::Range {
     let mut start = row_prefix(tablet, key);
     let end = Bound::Excluded(row_end(tablet, key));
