@@ -367,6 +367,38 @@ mod tests {
     }
 
     #[test]
+    fn held_snapshot_reads_retired_unflushed_tablet_after_checkpoint_and_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let id = transaction::SnapshotId(std::num::NonZeroU64::new(42).unwrap());
+        let tablet = {
+            let instance = StorageEngine::open(directory.path()).unwrap();
+            let tablet = instance.allocate_test_tablet();
+            let engine = instance.transaction_engine();
+            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            let stmt = engine.begin_statement(&tx).unwrap();
+            engine.write_statement_batch(&tx, &stmt, tablet, &[Mutation::put(b"k", b"before retirement")]).unwrap();
+            engine.end_statement(&tx, &stmt, false).unwrap();
+            engine.commit(&tx).unwrap();
+            let hold = engine.begin(Isolation::ReadCommitted, false).unwrap();
+            engine.stage_hold_snapshot(&hold, id).unwrap();
+            instance.commit(&hold).unwrap();
+            instance.retire_test_tablet(tablet);
+            assert!(instance.tablets().pin(tablet).unwrap().coverage().is_none());
+            instance.checkpoint().unwrap();
+            assert!(instance.tablets().pin(tablet).unwrap().coverage().is_some());
+            tablet
+        };
+        let instance = StorageEngine::open_existing(directory.path()).unwrap();
+        let engine = instance.transaction_engine();
+        let held = engine.open_held_snapshot(id).unwrap().unwrap();
+        let read = instance.tablets().pin_read(tablet, &held).unwrap();
+        assert_eq!(read.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value.as_ref(), b"before retirement");
+        let current = engine.snapshot(None).unwrap();
+        let read = instance.tablets().pin_read(tablet, &current).unwrap();
+        assert!(read.get_many(&[b"k"]).unwrap()[0].is_none());
+    }
+
+    #[test]
     fn retirement_must_be_in_the_selected_checkpoint_before_physically_reclaiming() {
         let directory = tempfile::tempdir().unwrap();
         let tablet = {
@@ -473,35 +505,3 @@ mod tests {
         pending.mark_applied().unwrap();
     }
 }
-    #[test]
-    fn held_snapshot_reads_retired_unflushed_tablet_after_checkpoint_and_restart() {
-        let directory = tempfile::tempdir().unwrap();
-        let id = transaction::SnapshotId(std::num::NonZeroU64::new(42).unwrap());
-        let tablet = {
-            let instance = StorageEngine::open(directory.path()).unwrap();
-            let tablet = instance.allocate_test_tablet();
-            let engine = instance.transaction_engine();
-            let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
-            let stmt = engine.begin_statement(&tx).unwrap();
-            engine.write_statement_batch(&tx, &stmt, tablet, &[Mutation::put(b"k", b"before retirement")]).unwrap();
-            engine.end_statement(&tx, &stmt, false).unwrap();
-            engine.commit(&tx).unwrap();
-            let hold = engine.begin(Isolation::ReadCommitted, false).unwrap();
-            engine.stage_hold_snapshot(&hold, id).unwrap();
-            instance.commit(&hold).unwrap();
-            instance.retire_test_tablet(tablet);
-            assert!(instance.tablets().pin(tablet).unwrap().coverage().is_none());
-            instance.checkpoint().unwrap();
-            assert!(instance.tablets().pin(tablet).unwrap().coverage().is_some());
-            tablet
-        };
-        let instance = StorageEngine::open_existing(directory.path()).unwrap();
-        let engine = instance.transaction_engine();
-        let held = engine.open_held_snapshot(id).unwrap().unwrap();
-        let read = instance.tablets().pin_read(tablet, &held).unwrap();
-        assert_eq!(read.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value.as_ref(), b"before retirement");
-        let current = engine.snapshot(None).unwrap();
-        let read = instance.tablets().pin_read(tablet, &current).unwrap();
-        assert!(read.get_many(&[b"k"]).unwrap()[0].is_none());
-    }
-
