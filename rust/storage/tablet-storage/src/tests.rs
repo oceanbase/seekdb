@@ -414,6 +414,7 @@ fn publishes_real_frozen_rows_and_reopens_the_installed_root() {
     check_history_compaction(&directory.join("native-history"));
     check_interrupted_restore(&directory.join("interrupted-restore"));
     check_major_sums(&directory.join("major-sums"));
+    check_pending_images(&engine, &directory);
 }
 
 fn check_sstable_rows(path: &Path) {
@@ -1617,4 +1618,60 @@ fn check_major_sums(directory: &Path) {
         assert!(receiver.remove_retired_tablet(tablet, NonZeroUsize::MAX).unwrap());
         assert!(receiver.is_empty().unwrap());
     }
+}
+
+
+fn check_pending_images(engine: &Engine, directory: &Path) {
+    let tablet = TabletId(964);
+    let dir = directory.join("pending-tablet");
+    let store = TabletStore::open(&dir).unwrap();
+    store.register(tablet).unwrap();
+    engine.set_memory_budget(0);
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let write = |value: &[u8]| {
+        let stmt = engine.begin_statement(&writer).unwrap();
+        engine.write_statement_batch(&writer, &stmt, tablet, &[Mutation::put(b"k", value)]).unwrap();
+        engine.end_statement(&writer, &stmt, false).unwrap();
+    };
+    write(b"first");
+    let save = engine.savepoint(&writer).unwrap();
+    write(b"second");
+    let installed = store.flush(engine, tablet).unwrap().unwrap();
+    assert_eq!(installed.evict(engine, NonZeroUsize::MAX).unwrap().0, 2);
+    // Start with only the durable SSTable and the transaction directory.
+    drop(store);
+    let store = TabletStore::open(&dir).unwrap();
+    store.bind_pending_transactions(engine.reader()).unwrap();
+    store.compact_history(engine.reader(), tablet).unwrap();
+    let current = |own: bool| {
+        let snap = engine.snapshot(own.then_some(&writer)).unwrap();
+        let read = store.pin_read(tablet, &snap).unwrap();
+        let point = read.get_many(&[b"k"]).unwrap().pop().unwrap();
+        let scan = read.scan(ScanRange { lower: Bound::Unbounded, upper: Bound::Unbounded,
+            reverse: true, limit: 10 }).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(point.as_ref(), scan.first().map(|(_, row)| row));
+        point.map(|row| row.value.to_vec())
+    };
+    assert_eq!(current(true), Some(b"second".to_vec()));
+    assert_eq!(current(false), None);
+    engine.rollback_to(&writer, &save).unwrap();
+    assert_eq!(current(true), Some(b"first".to_vec()));
+    let id = writer.id();
+    let commit = engine.commit(&writer).unwrap();
+    drop(writer);
+    let old = store.pin(tablet).unwrap();
+    engine.checkpoint().unwrap();
+    assert_eq!(old.get(b"k", commit).unwrap().unwrap().data.payload(), b"first");
+    assert!(old.get(b"k", commit - 1).unwrap().is_none());
+    store.flush(engine, tablet).unwrap().unwrap().evict(engine, NonZeroUsize::MAX).unwrap();
+    store.compact_history(engine.reader(), tablet).unwrap();
+    assert_eq!(old.get(b"k", commit).unwrap().unwrap().data.payload(), b"first");
+    assert!(engine.outcome(id).unwrap().is_some());
+    drop(old);
+    drop(store);
+    let store = TabletStore::open(&dir).unwrap();
+    store.bind_pending_transactions(engine.reader()).unwrap();
+    assert_eq!(store.pin(tablet).unwrap().get(b"k", commit).unwrap().unwrap().data.payload(), b"first");
+    engine.checkpoint().unwrap();
+    assert_eq!(engine.outcome(id).unwrap(), None);
 }

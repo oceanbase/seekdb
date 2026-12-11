@@ -12,11 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::iter::Peekable;
+use std::{collections::BTreeMap, iter::Peekable, ops::{Bound, RangeBounds}};
+
+use transaction::{FrozenRowVersion, Outcome, PhysicalReadLease, VisibleVersion};
+
 
 use crate::{Error, PhysicalRow, TabletView, sstable};
 
-pub(crate) struct Rows<'a> {
+pub(crate) struct CommittedRows<'a> {
     streams: Vec<Peekable<sstable::Rows<'a>>>,
     reverse: bool,
 }
@@ -27,18 +30,42 @@ impl TabletView {
     }
 
     pub(crate) fn disk_rows(&self, range: kv::Range, reverse: bool) -> Rows<'_> {
-        Rows {
+        self.disk_rows_with_snapshot(range, reverse, None)
+    }
+
+    pub(crate) fn disk_rows_with_snapshot<'a>(&'a self, range: kv::Range, reverse: bool, lease: Option<&'a PhysicalReadLease>) -> Rows<'a> {
+        self.disk_rows_for_base(range, reverse, lease, None)
+    }
+
+    pub(crate) fn disk_rows_for_base<'a>(&'a self, range: kv::Range, reverse: bool, lease: Option<&'a PhysicalReadLease>, before: Option<(u64, u64)>) -> Rows<'a> {
+        if self.tables.iter().any(|table| table.has_pending()) {
+            let mut raw = range.clone();
+            if let Bound::Included(start) | Bound::Excluded(start) = &range.start {
+                if let Ok((key, _)) = crate::decode_key(start) {
+                    raw.start = Bound::Included(crate::row_prefix(self.tablet, &key));
+                }
+            }
+            if let Bound::Included(end) | Bound::Excluded(end) = &range.end {
+                if let Ok((key, _)) = crate::decode_key(end) {
+                    raw.end = Bound::Excluded(crate::row_end(self.tablet, &key));
+                }
+            }
+            return Rows::Mixed(MixedRows { streams: self.tables.iter().map(|table|
+                (table.as_ref(), table.version_rows(raw.clone(), reverse).peekable())).collect(),
+                range, reverse, lease, before, buffered: Vec::new().into_iter() });
+        }
+        Rows::Committed(CommittedRows {
             streams: self
                 .tables
                 .iter()
                 .map(|table| table.rows(range.clone(), reverse).peekable())
                 .collect(),
             reverse,
-        }
+        })
     }
 }
 
-impl Iterator for Rows<'_> {
+impl Iterator for CommittedRows<'_> {
     type Item = Result<PhysicalRow, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -71,6 +98,100 @@ impl Iterator for Rows<'_> {
         self.streams[index]
             .next()
             .map(|row| row.map_err(Error::from))
+    }
+}
+
+pub(crate) enum Rows<'a> {
+    Committed(CommittedRows<'a>),
+    Mixed(MixedRows<'a>),
+}
+
+impl Iterator for Rows<'_> {
+    type Item = Result<PhysicalRow, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Committed(rows) => rows.next(),
+            Self::Mixed(rows) => rows.next(),
+        }
+    }
+}
+
+pub(crate) struct MixedRows<'a> {
+    streams: Vec<(&'a sstable::Sstable, Peekable<sstable::VersionRows<'a>>)>,
+    reverse: bool,
+    range: kv::Range,
+    lease: Option<&'a PhysicalReadLease>,
+    before: Option<(u64, u64)>,
+    buffered: std::vec::IntoIter<PhysicalRow>,
+}
+
+impl Iterator for MixedRows<'_> {
+    type Item = Result<PhysicalRow, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.advance().transpose()
+    }
+}
+
+impl MixedRows<'_> {
+    fn advance(&mut self) -> Result<Option<PhysicalRow>, Error> {
+        loop {
+            if let Some(row) = self.buffered.next() {
+                return Ok(Some(row));
+            }
+            let mut key: Option<&Vec<u8>> = None;
+            for (_, stream) in &mut self.streams {
+                if let Some(row) = stream.peek() {
+                    let Ok(row) = row else { return Err(stream.next().unwrap().unwrap_err().into()) };
+                    if key.is_none_or(|old| if self.reverse { row.key > *old } else { row.key < *old }) {
+                        key = Some(&row.key);
+                    }
+                }
+            }
+            let Some(key) = key.cloned() else { return Ok(None) };
+            let mut versions = BTreeMap::new();
+            let tablet = self.streams[0].0.tablet();
+            for (table, stream) in &mut self.streams {
+                while stream.peek().is_some_and(|row| row.as_ref().is_ok_and(|row| row.key == key)) {
+                    let row = stream.next().unwrap()?;
+                    let (version, sequence) = match row.version {
+                        FrozenRowVersion::Committed { version } => (version, u64::MAX),
+                        FrozenRowVersion::Pending { transaction, sequence } => {
+                            let version = if let Some(lease) = self.lease {
+                                match lease.resolve_pending_row(transaction, sequence).map_err(Error::Transaction)? {
+                                    None => continue,
+                                    Some(VisibleVersion::OwnWrite) => u64::MAX,
+                                    Some(VisibleVersion::Committed { version }) => version,
+                                }
+                            } else {
+                                match table.pending_outcome(transaction, sequence).map_err(Error::Transaction)? {
+                                    Outcome::Committed { version } => version,
+                                    _ => continue,
+                                }
+                            };
+                            (version, sequence)
+                        }
+                    };
+                    if self.before.is_some_and(|(base_version, base_sequence)|
+                        version > base_version || (version == base_version && sequence >= base_sequence)) {
+                        continue;
+                    }
+                    let mut encoded = crate::row_prefix(tablet, &key);
+                    encoded.extend_from_slice(&(!version).to_be_bytes());
+                    let bounds = (self.range.start.as_ref().map(Vec::as_slice), self.range.end.as_ref().map(Vec::as_slice));
+                    if !RangeBounds::<[u8]>::contains(&bounds, encoded.as_slice()) {
+                        continue;
+                    }
+                    if versions.get(&version).is_none_or(|(previous, _)| sequence > *previous) {
+                        versions.insert(version, (sequence, PhysicalRow { key: row.key, version, data: row.data }));
+                    }
+                }
+            }
+            let mut rows: Vec<_> = versions.into_values().map(|(_, row)| row).collect();
+            if !self.reverse { rows.reverse(); }
+            self.buffered = rows.into_iter();
+        }
     }
 }
 

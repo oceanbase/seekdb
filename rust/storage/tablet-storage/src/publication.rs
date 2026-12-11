@@ -126,6 +126,15 @@ impl crate::TabletView {
 }
 
 impl TabletStore {
+    pub fn bind_pending_transactions(&self, reader: &transaction::Reader) -> Result<(), Error> {
+        for tablet in self.pin_all()? {
+            for table in &tablet.tables {
+                table.bind_transactions(reader).map_err(Error::Transaction)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Record a major cutoff only after its rows have been published.
     pub fn install_major_baseline(&self, tablet: TabletId, version: u64) -> Result<(), Error> {
         if version == 0 {
@@ -159,14 +168,11 @@ impl TabletStore {
             return Ok(None);
         }
         let lower = physical.published_through();
-        let (boundary, rows) = engine
-            .freeze_committed_tablet(tablet, lower)
-            .map_err(Error::Transaction)?
-            .into_rows();
+        let (boundary, rows) = engine.freeze_for_publication(tablet, lower).map_err(Error::Transaction)?;
         if boundary.applied_position().prev_scn == lower {
             return Ok(None);
         }
-        self.publish_locked(boundary, rows, physical).map(Some)
+        self.publish_locked(boundary, rows, physical, Some(engine.reader())).map(Some)
     }
 
     pub fn publish(&self, frozen: FrozenTablet) -> Result<InstalledFlush, Error> {
@@ -176,7 +182,7 @@ impl TabletStore {
         if physical.backfill.is_some_and(Backfill::is_pending) {
             return Err(Error::StaleRoot);
         }
-        self.publish_locked(frozen.boundary, frozen.rows.map(Ok), physical)
+        self.publish_locked(frozen.boundary, frozen.rows.map(Ok), physical, None)
     }
 
     /// Reserve an unavailable index before its DDL task holds a snapshot.
@@ -460,6 +466,7 @@ impl TabletStore {
         boundary: TabletFreezeBoundary,
         rows: impl Iterator<Item = transaction::Result<FrozenTabletRow>>,
         old: PhysicalTablet,
+        reader: Option<&transaction::Reader>,
     ) -> Result<InstalledFlush, Error> {
         let tablet = boundary.tablet_id();
         let lower = boundary.lower_exclusive();
@@ -480,12 +487,20 @@ impl TabletStore {
 
         let mut writer = self.row_writer(tablet)?;
         for row in rows {
-            writer.append(&prepare_row(&old, row.map_err(Error::Transaction)?, lower, coverage.through)?)?;
+            let row = row.map_err(Error::Transaction)?;
+            if matches!(row.version, FrozenRowVersion::Pending { .. }) {
+                writer.append_version(&row.key, row.version, &row.data)?;
+            } else {
+                writer.append(&prepare_row(&old, row, lower, coverage.through)?)?;
+            }
         }
         let expected = old.table_references();
         let root = TabletRoot { coverage: Some(coverage), backfill: old.backfill }.encode();
         let mut tables = old.tables.clone();
         if let Some(table) = writer.finish()? {
+            if table.has_pending() {
+                table.bind_transactions(reader.ok_or(Error::InvalidExport)?).map_err(Error::Transaction)?;
+            }
             tables.push(Arc::new(table));
         }
         self.tables.publish(tablet, &expected, &tables, |write| {
@@ -513,7 +528,7 @@ fn prepare_row(
         FrozenTabletData::Delta(delta) => {
             old.check_history(lower)?;
             let base = old
-                .read_version_at(&row.key, lower)?
+                .read_version_at(&row.key, version)?
                 .and_then(PhysicalRow::into_visible)
                 .ok_or(Error::Transaction(
                     transaction::Error::PhysicalMergeRequired,

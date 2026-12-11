@@ -14,7 +14,8 @@
 
 //! Native SSTable storage. A durable Flat root index addresses immutable macroblocks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 use std::num::NonZeroU64;
 
 use micro_block::{FlatBlock, FlatDatum, FlatWriter};
@@ -22,15 +23,15 @@ use storage_io::{
     BlockError, BlockFile, BlockId, BlockKind, BlockObject, BlockObjectRef, BlockObjectWriter,
     GrowthPolicy, SpaceBudget, UnmarkedBlockFile,
 };
-use transaction::TabletId;
+use transaction::{PhysicalTxPin, Reader, TabletId, TxId};
 
 use crate::macro_block::{self, append_index, finish_index, index_writer};
 
 mod rows;
-pub use rows::{RowWriter, Rows};
+pub use rows::{RowWriter, Rows, VersionRows};
 
-const MAGIC: [u8; 8] = *b"STROOT02";
-const HEADER: usize = 24;
+const MAGIC: [u8; 8] = *b"STROOT03";
+const HEADER: usize = 32;
 const INDEX_COLUMNS: usize = 4;
 const MAX_INDEX_BYTES: usize = u32::MAX as usize - HEADER;
 const REFERENCE_BYTES: usize = 24;
@@ -65,6 +66,7 @@ pub struct Writer<'a> {
     index: FlatWriter,
     macros: Vec<Macro>,
     overflow: Vec<BlockObject>,
+    transactions: BTreeMap<TxId, u64>,
     failed: bool,
 }
 
@@ -77,6 +79,8 @@ struct Macro {
 pub struct Sstable {
     tablet: TabletId,
     root: BlockObject,
+    transactions: BTreeMap<TxId, u64>,
+    pins: OnceLock<BTreeMap<TxId, PhysicalTxPin>>,
     macros: Vec<Macro>,
     overflow: Vec<BlockObject>,
 }
@@ -102,6 +106,7 @@ impl<'a> Writer<'a> {
             index: index_writer(INDEX_COLUMNS, MAX_INDEX_BYTES)?,
             macros: Vec::new(),
             overflow: Vec::new(),
+            transactions: BTreeMap::new(),
             failed: false,
         })
     }
@@ -180,6 +185,7 @@ impl<'a> Writer<'a> {
         }
         let index = finish_index(&mut self.index)?;
         let root_size = (HEADER + index.len())
+            .checked_add(self.transactions.len().saturating_mul(16)).ok_or(micro_block::Error::SizeOverflow)?
             .checked_add(self.overflow.len().saturating_mul(REFERENCE_BYTES))
             .filter(|&size| size <= u32::MAX as usize)
             .ok_or(micro_block::Error::SizeOverflow)?;
@@ -188,7 +194,12 @@ impl<'a> Writer<'a> {
         root.append(&MAGIC)?;
         root.append(&self.tablet.0.to_le_bytes())?;
         root.append(&(index.len() as u64).to_le_bytes())?;
+        root.append(&(self.transactions.len() as u64).to_le_bytes())?;
         root.append(&index)?;
+        for (id, sequence) in &self.transactions {
+            root.append(&id.0.to_le_bytes())?;
+            root.append(&sequence.to_le_bytes())?;
+        }
         for value in &self.overflow {
             root.append(&value.reference().encode())?;
         }
@@ -197,6 +208,8 @@ impl<'a> Writer<'a> {
         Ok(Some(Sstable {
             tablet: self.tablet,
             root,
+            transactions: self.transactions,
+            pins: OnceLock::new(),
             macros: self.macros,
             overflow: self.overflow,
         }))
@@ -204,6 +217,34 @@ impl<'a> Writer<'a> {
 }
 
 impl Sstable {
+    pub(crate) fn bind_transactions(&self, reader: &Reader) -> transaction::Result<()> {
+        if !self.transactions.is_empty() && self.pins.get().is_none() {
+            let pins = self.transactions.iter().map(|(&id, &sequence)| {
+                Ok((id, reader.pin_pending_transaction(id, sequence)?))
+            }).collect::<transaction::Result<_>>()?;
+            let _ = self.pins.set(pins);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn pending_outcome(&self, id: TxId, sequence: u64) -> transaction::Result<transaction::Outcome> {
+        self.pins.get().and_then(|pins| pins.get(&id))
+            .map(|pin| pin.outcome(sequence)).ok_or(transaction::Error::ReplayIncomplete)
+    }
+
+    pub(crate) fn pending_transactions(&self) -> impl Iterator<Item = TxId> + '_ {
+        self.transactions.keys().copied()
+    }
+
+    pub(crate) fn transaction_outcome(&self, id: TxId) -> transaction::Result<transaction::Outcome> {
+        self.pins.get().and_then(|pins| pins.get(&id))
+            .map(PhysicalTxPin::transaction_outcome).ok_or(transaction::Error::ReplayIncomplete)
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.transactions.is_empty()
+    }
+
     pub(crate) fn tablet(&self) -> TabletId {
         self.tablet
     }
@@ -248,6 +289,18 @@ impl Sstable {
         let (index, refs) = rest
             .split_at_checked(index_size)
             .ok_or(micro_block::Error::InvalidData)?;
+        let count = usize::try_from(u64::from_le_bytes(header[24..32].try_into().unwrap()))
+            .map_err(|_| micro_block::Error::InvalidData)?;
+        let (ids, refs) = refs.split_at_checked(count.checked_mul(16).ok_or(micro_block::Error::InvalidData)?)
+            .ok_or(micro_block::Error::InvalidData)?;
+        let mut transactions = BTreeMap::new();
+        for pair in ids.chunks_exact(16) {
+            let id = TxId(u64::from_le_bytes(pair[..8].try_into().unwrap()));
+            let sequence = u64::from_le_bytes(pair[8..].try_into().unwrap());
+            if id.0 == 0 || sequence == 0 || transactions.insert(id, sequence).is_some() {
+                return Err(micro_block::Error::InvalidData.into());
+            }
+        }
         let index = FlatBlock::new(index)?;
         if !refs.len().is_multiple_of(REFERENCE_BYTES) {
             return Err(micro_block::Error::InvalidData.into());
@@ -302,6 +355,8 @@ impl Sstable {
         Ok(Self {
             tablet,
             root,
+            transactions,
+            pins: OnceLock::new(),
             macros,
             overflow,
         })

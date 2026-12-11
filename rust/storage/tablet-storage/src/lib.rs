@@ -188,7 +188,7 @@ struct ScanWindow {
 
 impl ScanWindow {
     fn contains(self, version: u64) -> bool {
-        self.after < version && version <= self.through
+        (version == u64::MAX && !self.base_only) || (self.after < version && version <= self.through)
     }
 }
 
@@ -295,12 +295,11 @@ impl TabletRead {
                 .physical_row(key, self.version)?
                 .and_then(PhysicalRow::into_visible));
         };
+        if let Some(row) = self.newer_physical_row(key, change.version)? {
+            return Ok(row.into_visible());
+        }
         let value = if change.is_delta {
-            // Disk versions are committed, so an own-write delta can use
-            // any visible base, and a committed delta needs an older SCN.
-            let upper = change.base_version.checked_sub(1).unwrap_or(self.version);
-            let base = self
-                .physical_row(key, upper)?
+            let base = self.physical_delta_base(key, &change)?
                 .and_then(PhysicalRow::into_visible)
                 .ok_or(Error::Transaction(
                     transaction::Error::PhysicalMergeRequired,
@@ -334,7 +333,7 @@ impl TabletRead {
     fn scan_window(&self, scope: ScanScope) -> Result<ScanWindow, Error> {
         let mut window = ScanWindow {
             after: 0,
-            through: self.physical.published_through().min(self.version),
+            through: if self.physical.coverage.is_some() { self.version } else { 0 },
             base_only: false,
         };
         match scope {
@@ -355,7 +354,7 @@ impl TabletRead {
             .map_err(Error::Transaction)?
             .is_some();
         let bounds = self.physical.key_range(range.lower, range.upper);
-        let disk = self.physical.disk_rows(bounds, range.reverse);
+        let disk = self.physical.disk_rows_with_snapshot(bounds, range.reverse, Some(&self.overlay));
         Ok(TabletScan {
             read: self,
             window,
@@ -408,10 +407,31 @@ impl TabletRead {
         Ok((rows, true))
     }
 
+    fn newer_physical_row(&self, key: &[u8], overlay: VisibleVersion) -> Result<Option<PhysicalRow>, Error> {
+        let VisibleVersion::Committed { version } = overlay else { return Ok(None) };
+        if self.physical.tables.iter().all(|table| !table.has_pending()) {
+            return Ok(None);
+        }
+        Ok(self.physical_row(key, self.version)?.filter(|row| row.version > version))
+    }
+
+    fn physical_delta_base(&self, key: &[u8], change: &PointChange) -> Result<Option<PhysicalRow>, Error> {
+        if self.physical.tables.iter().all(|table| !table.has_pending()) {
+            return self.physical_row(key, change.base_version.checked_sub(1).unwrap_or(self.version));
+        }
+        let before = (if change.base_version == 0 { u64::MAX } else { change.base_version }, change.base_sequence);
+        let bounds = self.physical.key_range(Bound::Included(key), Bound::Included(key));
+        self.physical.disk_rows_for_base(bounds, false, Some(&self.overlay), Some(before))
+            .find(|row| row.as_ref().map_or(true, |row| row.version == u64::MAX || row.version <= self.version))
+            .transpose()
+    }
+
     fn resolve_presence(&self, key: &[u8], change: &PointChange) -> Result<bool, Error> {
+        if let Some(row) = self.newer_physical_row(key, change.version)? {
+            return Ok(matches!(row.data, FrozenTabletData::Value(_)));
+        }
         if change.is_delta {
-            let version = change.base_version.checked_sub(1).unwrap_or(self.version);
-            if !self.physical.has_row_at(key, version.min(self.version))? {
+            if !self.physical_delta_base(key, change)?.is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))) {
                 return Err(Error::Transaction(transaction::Error::PhysicalMergeRequired));
             }
             if change.value.is_none() {
@@ -448,7 +468,10 @@ impl TabletRead {
         let mut starts = Vec::new();
         if window.through > window.after {
             let bounds = self.physical.key_range(lower, upper);
-            let keep = |key: &[u8]| key_version(key).map_or(true, |version| window.contains(version));
+            let keep = |key: &[u8]| match decode_key(key) {
+                Ok((_, transaction::FrozenRowVersion::Committed { version })) => window.contains(version),
+                _ => true,
+            };
             starts = self.physical.native_estimate(&bounds, keep)?.split_keys;
             let lower = bounds.start.as_ref().map(Vec::as_slice);
             let upper = bounds.end.as_ref().map(Vec::as_slice);
@@ -499,7 +522,18 @@ impl TabletRead {
         key: &[u8],
         upper_version: u64,
     ) -> Result<Option<PhysicalRow>, Error> {
-        self.physical.get(key, upper_version.min(self.version))
+        let upper = upper_version.min(self.version);
+        self.physical.check_history(upper)?;
+        if self.physical.coverage.is_none() {
+            return Ok(None);
+        }
+        if !self.physical.tables.iter().any(|table| table.has_pending()) {
+            return self.physical.read_version_at(key, upper.min(self.physical.published_through()));
+        }
+        let range = self.physical.key_range(Bound::Included(key), Bound::Included(key));
+        self.physical.disk_rows_with_snapshot(range, false, Some(&self.overlay)).find(|row| {
+            row.as_ref().map_or(true, |row| row.version <= upper || (upper == self.version && row.version == u64::MAX))
+        }).transpose()
     }
 }
 
@@ -653,9 +687,9 @@ impl Iterator for TabletScan<'_> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct PhysicalRow {
+pub struct PhysicalRow<V = u64> {
     pub key: Vec<u8>,
-    pub version: u64,
+    pub version: V,
     pub data: FrozenTabletData,
 }
 
@@ -663,9 +697,7 @@ impl PhysicalRow {
     fn into_visible(self) -> Option<VisibleRow> {
         match self.data {
             FrozenTabletData::Value(value) => Some(VisibleRow {
-                version: VisibleVersion::Committed {
-                    version: self.version,
-                },
+                version: if self.version == u64::MAX { VisibleVersion::OwnWrite } else { VisibleVersion::Committed { version: self.version } },
                 value,
             }),
             _ => None,
@@ -1051,7 +1083,8 @@ impl TabletView {
 
     pub fn get(&self, key: &[u8], version: u64) -> Result<Option<PhysicalRow>, Error> {
         self.check_history(version)?;
-        self.read_version_at(key, version.min(self.published_through()))
+        if self.coverage.is_none() { return Ok(None); }
+        self.read_version_at(key, version)
     }
 
     fn read_version_at(&self, key: &[u8], upper: u64) -> Result<Option<PhysicalRow>, Error> {
@@ -1059,12 +1092,6 @@ impl TabletView {
             return Ok(None);
         }
         self.disk_rows(point_range(self.tablet, key, upper), false).next().transpose()
-    }
-
-    fn has_row_at(&self, key: &[u8], version: u64) -> Result<bool, Error> {
-        self.check_history(version)?;
-        Ok(self.read_version_at(key, version.min(self.published_through()))?
-            .is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))))
     }
 
     fn check_history(&self, version: u64) -> Result<(), Error> {
@@ -1236,14 +1263,7 @@ impl TabletRoot {
     }
 }
 
-fn key_version(encoded: &[u8]) -> Result<u64, Error> {
-    if encoded.len() < 19 {
-        return Err(Error::Corrupt);
-    }
-    Ok(!u64::from_be_bytes(*encoded.last_chunk().unwrap()))
-}
-
-fn decode_key(key: &[u8]) -> Result<(Vec<u8>, u64), Error> {
+fn decode_key(key: &[u8]) -> Result<(Vec<u8>, transaction::FrozenRowVersion), Error> {
     let mut encoded_key = key.get(9..).ok_or(Error::Corrupt)?.iter();
     let mut key = Vec::new();
     loop {
@@ -1257,12 +1277,21 @@ fn decode_key(key: &[u8]) -> Result<(Vec<u8>, u64), Error> {
             None => return Err(Error::Corrupt),
         }
     }
-    let version = !u64::from_be_bytes(
-        encoded_key
-            .as_slice()
-            .try_into()
-            .map_err(|_| Error::Corrupt)?,
-    );
+    let bytes = encoded_key.as_slice();
+    let version = match bytes.len() {
+        8 => {
+            let version = !u64::from_be_bytes(bytes.try_into().unwrap());
+            if version == 0 { return Err(Error::Corrupt); }
+            transaction::FrozenRowVersion::Committed { version }
+        }
+        24 if bytes[..8] == [0; 8] => {
+            let transaction = transaction::TxId(u64::from_be_bytes(bytes[8..16].try_into().unwrap()));
+            let sequence = !u64::from_be_bytes(bytes[16..].try_into().unwrap());
+            if transaction.0 == 0 || sequence == 0 { return Err(Error::Corrupt); }
+            transaction::FrozenRowVersion::Pending { transaction, sequence }
+        }
+        _ => return Err(Error::Corrupt),
+    };
     Ok((key, version))
 }
 

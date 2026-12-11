@@ -16,7 +16,7 @@ use std::ops::{Bound, RangeBounds};
 use std::sync::Arc;
 
 use micro_block::{Cell, FlatDatum, FlatFinishOptions, FlatWriter};
-use transaction::FrozenTabletData;
+use transaction::{FrozenRowVersion, FrozenTabletData};
 
 use super::{Result, Sstable, Writer, append_index, index_writer};
 use crate::{PhysicalRow, decode_key, row_namespace, row_prefix};
@@ -30,6 +30,7 @@ pub struct RowWriter<'a> {
     microblock_limit: usize,
     last_key: Option<Vec<u8>>,
     has_overflow: bool,
+    has_pending: bool,
 }
 
 impl<'a> RowWriter<'a> {
@@ -43,26 +44,43 @@ impl<'a> RowWriter<'a> {
             microblock_limit,
             last_key: None,
             has_overflow: false,
+            has_pending: false,
         })
     }
 
     /// Rows arrive in ascending key order and descending commit version order.
     pub fn append(&mut self, row: &PhysicalRow) -> Result<()> {
+        self.append_version(&row.key, FrozenRowVersion::Committed { version: row.version }, &row.data)
+    }
+
+    pub fn append_version(&mut self, key: &[u8], version: FrozenRowVersion, data: &FrozenTabletData) -> Result<()> {
         if self.table.failed {
             return Err(micro_block::Error::InvalidData.into());
         }
-        let result = self.append_row(row);
+        let result = self.append_row(key, version, data);
         self.table.failed = result.is_err();
         result
     }
 
-    fn append_row(&mut self, row: &PhysicalRow) -> Result<()> {
-        let mut key = row_prefix(self.table.tablet, &row.key);
-        key.extend_from_slice(&(!row.version).to_be_bytes());
-        if row.version == 0 || self.last_key.as_ref().is_some_and(|last| last >= &key) {
+    fn append_row(&mut self, key: &[u8], version: FrozenRowVersion, data: &FrozenTabletData) -> Result<()> {
+        let mut key = row_prefix(self.table.tablet, key);
+        match version {
+            FrozenRowVersion::Committed { version } if version != 0 && version != u64::MAX => {
+                key.extend_from_slice(&(!version).to_be_bytes());
+            }
+            FrozenRowVersion::Pending { transaction, sequence } if transaction.0 != 0 && sequence != 0 => {
+                let last = self.table.transactions.entry(transaction).or_default();
+                *last = (*last).max(sequence);
+                key.extend_from_slice(&[0; 8]);
+                key.extend_from_slice(&transaction.0.to_be_bytes());
+                key.extend_from_slice(&(!sequence).to_be_bytes());
+            }
+            _ => return Err(micro_block::Error::InvalidArgument.into()),
+        }
+        if self.last_key.as_ref().is_some_and(|last| last >= &key) {
             return Err(micro_block::Error::InvalidArgument.into());
         }
-        let (tag, payload) = match &row.data {
+        let (tag, payload) = match data {
             FrozenTabletData::Value(payload) => (0, payload),
             FrozenTabletData::Delete(payload) => (1, payload),
             _ => return Err(micro_block::Error::InvalidArgument.into()),
@@ -96,6 +114,7 @@ impl<'a> RowWriter<'a> {
         }
         self.last_key = Some(key);
         self.has_overflow |= spill;
+        self.has_pending |= matches!(version, FrozenRowVersion::Pending { .. });
         Ok(())
     }
 
@@ -104,7 +123,7 @@ impl<'a> RowWriter<'a> {
             let bytes = self.microblock.finish(
                 FlatFinishOptions {
                     single_version_rows: false,
-                    contain_uncommitted_rows: false,
+                    contain_uncommitted_rows: self.has_pending,
                     is_last_row_last_flag: false,
                     has_string_out_row: false,
                     all_lob_in_row: !self.has_overflow,
@@ -117,6 +136,7 @@ impl<'a> RowWriter<'a> {
             self.table.append_microblock(&bytes)?;
             self.microblock = index_writer(COLUMNS, self.microblock_limit)?;
             self.has_overflow = false;
+            self.has_pending = false;
         }
         Ok(())
     }
@@ -132,7 +152,7 @@ impl<'a> RowWriter<'a> {
 
 struct StoredRow {
     key: Vec<u8>,
-    version: u64,
+    version: FrozenRowVersion,
     deleted: bool,
     payload: Payload,
 }
@@ -143,7 +163,7 @@ enum Payload {
 }
 
 impl StoredRow {
-    fn decode(self, table: &Sstable) -> Result<PhysicalRow> {
+    fn decode(self, table: &Sstable) -> Result<PhysicalRow<FrozenRowVersion>> {
         let payload = match self.payload {
             Payload::Inline(bytes) => bytes,
             Payload::Overflow(ordinal) => Arc::from(table.read_overflow(ordinal)?),
@@ -162,7 +182,7 @@ impl StoredRow {
 }
 
 /// Visits each macroblock once, retaining only that block's inline rows and LOB references.
-pub struct Rows<'a> {
+pub struct VersionRows<'a> {
     table: &'a Sstable,
     bounds: kv::Range,
     blocks: std::ops::Range<usize>,
@@ -174,8 +194,12 @@ pub struct Rows<'a> {
 impl Sstable {
     /// Scan physical versions over encoded composite keys (key ascending, version descending).
     pub fn rows(&self, bounds: kv::Range, reverse: bool) -> Rows<'_> {
+        Rows(self.version_rows(bounds, reverse))
+    }
+
+    pub fn version_rows(&self, bounds: kv::Range, reverse: bool) -> VersionRows<'_> {
         let blocks = self.block_range(&bounds);
-        Rows {
+        VersionRows {
             table: self,
             bounds,
             blocks,
@@ -214,7 +238,7 @@ impl Sstable {
     }
 }
 
-impl Rows<'_> {
+impl VersionRows<'_> {
     fn load(&self, index: usize) -> Result<Vec<StoredRow>> {
         let block = self.table.read_macroblock(index)?;
         let block = block.open()?;
@@ -239,9 +263,6 @@ impl Rows<'_> {
                 }
                 let (key, version) =
                     decode_key(key).map_err(|_| micro_block::Error::InvalidData)?;
-                if version == 0 {
-                    return Err(micro_block::Error::InvalidData.into());
-                }
                 let deleted = match micro.cell(position, 1)?.bytes()? {
                     [0] => false,
                     [1] => true,
@@ -268,7 +289,7 @@ impl Rows<'_> {
         Ok(rows)
     }
 
-    fn advance(&mut self) -> Result<Option<PhysicalRow>> {
+    fn advance(&mut self) -> Result<Option<PhysicalRow<FrozenRowVersion>>> {
         loop {
             let row = if self.reverse {
                 self.rows.next_back()
@@ -291,8 +312,8 @@ impl Rows<'_> {
     }
 }
 
-impl Iterator for Rows<'_> {
-    type Item = Result<PhysicalRow>;
+impl Iterator for VersionRows<'_> {
+    type Item = Result<PhysicalRow<FrozenRowVersion>>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.failed {
@@ -301,5 +322,21 @@ impl Iterator for Rows<'_> {
         let next = self.advance();
         self.failed = next.is_err();
         next.transpose()
+    }
+}
+
+pub struct Rows<'a>(VersionRows<'a>);
+
+impl Iterator for Rows<'_> {
+    type Item = Result<PhysicalRow>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|row| {
+            let PhysicalRow { key, version, data } = row?;
+            match version {
+                FrozenRowVersion::Committed { version } => Ok(PhysicalRow { key, version, data }),
+                FrozenRowVersion::Pending { .. } => Err(micro_block::Error::InvalidData.into()),
+            }
+        })
     }
 }

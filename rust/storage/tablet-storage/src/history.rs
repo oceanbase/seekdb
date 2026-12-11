@@ -10,9 +10,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{num::NonZeroUsize, ops::Bound, sync::TryLockError};
+use std::{cmp::Reverse, collections::BTreeMap, num::NonZeroUsize, ops::Bound, sync::{Arc, TryLockError}};
 
-use transaction::{Reader, TabletId};
+use transaction::{FrozenRowVersion, Outcome, Reader, TabletId};
 
 use crate::{Error, TabletStore, metadata::Key};
 
@@ -147,7 +147,20 @@ impl TabletStore {
         let floor = reader.oldest_readable_version().map_err(Error::Transaction)?
             .min(physical.published_through())
             .max(physical.history_floor);
-        if floor <= physical.history_floor && physical.tables.len() < 4 {
+        // Keep one decision per writer for the entire merge. An active writer
+        // may commit while the new macroblocks are being built.
+        let mut outcomes = BTreeMap::new();
+        for table in &physical.tables {
+            for id in table.pending_transactions() {
+                if let std::collections::btree_map::Entry::Vacant(slot) = outcomes.entry(id) {
+                    let outcome = table.transaction_outcome(id).map_err(Error::Transaction)?;
+                    slot.insert(matches!(outcome, Outcome::Active)
+                        || matches!(outcome, Outcome::Committed { version } if version > physical.published_through()));
+                }
+            }
+        }
+        let resolved = outcomes.values().any(|&keep_pending| !keep_pending);
+        if !resolved && floor <= physical.history_floor && physical.tables.len() < 4 {
             return Ok(0);
         }
 
@@ -177,7 +190,45 @@ impl TabletStore {
             writer.append(&row)?;
         }
         let expected = physical.table_references();
-        let replacement = writer.finish()?.map(std::sync::Arc::new).into_iter().collect::<Vec<_>>();
+        let mut replacement = writer.finish()?.map(Arc::new).into_iter().collect::<Vec<_>>();
+        if outcomes.values().any(|&keep_pending| keep_pending) {
+            let mut pending_writer = self.row_writer(tablet)?;
+            let mut streams: Vec<_> = physical.tables.iter().filter(|table| table.has_pending()).map(|table|
+                table.version_rows(kv::Range::all(), false).filter_map(|row| match row {
+                    Ok(row) => match row.version {
+                        FrozenRowVersion::Pending { transaction, sequence } if outcomes[&transaction] =>
+                            Some(Ok(((row.key, transaction, Reverse(sequence)), row.data))),
+                        _ => None,
+                    },
+                    Err(error) => Some(Err(error)),
+                }).peekable()
+            ).collect();
+            let mut previous = None;
+            loop {
+                let mut first = None;
+                for (index, stream) in streams.iter_mut().enumerate() {
+                    match stream.peek() {
+                        Some(Ok((key, _))) if first.is_none_or(|(_, other)| key < other) =>
+                            first = Some((index, key)),
+                        Some(Err(_)) => return Err(stream.next().unwrap().unwrap_err().into()),
+                        _ => (),
+                    }
+                }
+                let Some((index, _)) = first else { break };
+                let (key, data) = streams[index].next().unwrap()?;
+                if previous.as_ref() != Some(&key) {
+                    let (row_key, transaction, Reverse(sequence)) = &key;
+                    pending_writer.append_version(row_key, FrozenRowVersion::Pending {
+                        transaction: *transaction, sequence: *sequence,
+                    }, &data)?;
+                    previous = Some(key);
+                }
+            }
+            if let Some(table) = pending_writer.finish()? {
+                table.bind_transactions(reader).map_err(Error::Transaction)?;
+                replacement.push(Arc::new(table));
+            }
+        }
         self.tables.publish(tablet, &expected, &replacement, |write| {
             write.put(&Key::HistoryFloor.for_tablet(tablet), &floor.to_be_bytes())
         })?;

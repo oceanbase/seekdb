@@ -2698,6 +2698,10 @@ impl Engine {
     ) -> Result<CommittedTablet> {
         let state = self.reader.state.read().unwrap();
         state.running()?;
+        self.committed_tablet_at_boundary(&state, tablet, lower_exclusive)
+    }
+
+    fn committed_tablet_at_boundary(&self, state: &State, tablet: TabletId, lower_exclusive: u64) -> Result<CommittedTablet> {
         let position = self.applied_wal_boundary(lower_exclusive)?;
         if lower_exclusive > position.prev_scn {
             return Err(Error::InvalidVersion);
@@ -2748,6 +2752,34 @@ impl Engine {
             }),
             result => result,
         }.map_err(Error::Wal)
+    }
+
+    /// Stream the committed prefix when all active writes are private or the
+    /// WAL tail still has an in-flight application. Pending identities may be
+    /// exported only while State and the fully applied WAL tail agree.
+    pub fn freeze_for_publication(
+        &self, tablet: TabletId, lower: u64,
+    ) -> Result<(crate::TabletFreezeBoundary, Box<dyn Iterator<Item = Result<FrozenTabletRow>>>)> {
+        let state = self.reader.state.read().unwrap();
+        state.running()?;
+        if state.transactions.active_entries().any(|(_, entry)| entry.checkpoint_sequence() != 0) {
+            match self.wal.applied_tail() {
+                Ok(position) => {
+                    if lower > position.prev_scn {
+                        return Err(Error::InvalidVersion);
+                    }
+                    let latest = state.latest_version.min(position.prev_scn);
+                    let rows = state.freeze_tablet_rows(tablet, lower, latest, true, false)?;
+                    let frozen = FrozenTablet::new(self.reader.owner.clone(), tablet, position, lower, latest, rows);
+                    return Ok((frozen.boundary, Box::new(frozen.rows.map(Ok))));
+                }
+                Err(wal::Error::ApplyPending) => (),
+                Err(error) => return Err(Error::Wal(error)),
+            }
+        }
+        let frozen = self.committed_tablet_at_boundary(&state, tablet, lower)?;
+        let (boundary, rows) = frozen.into_rows();
+        Ok((boundary, Box::new(rows)))
     }
 
     /// Capture the committed interval and all currently active writes with redo
