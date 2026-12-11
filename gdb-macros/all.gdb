@@ -250,10 +250,11 @@ end
 
 # 
 define buckets
+    set $bucket_count = sizeof(this->buckets_) / sizeof(this->buckets_[0])
     set $i = 0
-    while $i != 10001
+    while $i < $bucket_count
         printf "bucket: %d\n", $i
-        dlink &(this.buckets_[$i].list_.header_)
+        dlink &(this->buckets_[$i].list_.header_)
         set $i = $i + 1
     end
 end
