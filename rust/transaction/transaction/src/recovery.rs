@@ -413,6 +413,10 @@ impl Recovery {
         self.reader.fence();
     }
 
+    pub fn reader(&self) -> &Arc<Reader> {
+        &self.reader
+    }
+
     pub fn pending_row_outcome(&self, transaction: TxId, sequence: u64) -> Result<Outcome> {
         self.reader.pending_row_outcome(transaction, sequence)
     }

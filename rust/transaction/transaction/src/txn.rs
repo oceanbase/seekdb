@@ -988,6 +988,7 @@ pub(crate) struct TxVisibility {
     commit_version: AtomicU64,
     buffered_rows: AtomicU64,
     pub(crate) resident_rows: AtomicUsize,
+    pub(crate) physical_refs: AtomicUsize,
     undo: OnceLock<Box<RwLock<BTreeMap<u64, u64>>>>,
 }
 
@@ -1000,6 +1001,7 @@ impl TxVisibility {
             commit_version: AtomicU64::new(0),
             buffered_rows: AtomicU64::new(0),
             resident_rows: AtomicUsize::new(0),
+            physical_refs: AtomicUsize::new(0),
             undo: OnceLock::new(),
         }
     }
@@ -1714,6 +1716,35 @@ pub struct Reader {
     snapshots: Arc<SnapshotReservations>,
     physical_read_pins: PhysicalReadPins,
     fenced: AtomicBool,
+}
+
+/// Keeps a transaction decision and its savepoint undo ranges until the last
+/// immutable table that references the transaction is released.
+pub struct PhysicalTxPin(Arc<TxVisibility>);
+
+impl PhysicalTxPin {
+    pub fn transaction_outcome(&self) -> Outcome { self.0.outcome() }
+
+    pub fn outcome(&self, sequence: u64) -> Outcome {
+        let outcome = self.0.outcome();
+        if self.0.is_undone(sequence) { Outcome::Aborted } else { outcome }
+    }
+}
+
+impl Drop for PhysicalTxPin {
+    fn drop(&mut self) {
+        self.0.physical_refs.fetch_sub(1, Ordering::Release);
+    }
+}
+
+impl Reader {
+    pub fn pin_pending_transaction(&self, id: TxId, last_sequence: u64) -> Result<PhysicalTxPin> {
+        let state = self.state.read().unwrap();
+        let entry = state.transactions.get(&id).ok_or(Error::ReplayIncomplete)?;
+        entry.check_physical_sequence(last_sequence)?;
+        entry.visibility.physical_refs.fetch_add(1, Ordering::Relaxed);
+        Ok(PhysicalTxPin(entry.visibility.clone()))
+    }
 }
 
 impl Reader {
