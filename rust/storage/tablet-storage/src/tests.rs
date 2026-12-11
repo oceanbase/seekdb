@@ -1314,6 +1314,19 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
         engine.commit(&tx).unwrap()
     };
     let store = TabletStore::open(directory).unwrap();
+    let conflict = store.tables.update_metadata(&[], |write| {
+        assert!(write.get(b"observed")?.is_none());
+        let mut other = store.store.begin()?;
+        other.put(b"observed", b"concurrent")?;
+        other.commit()?;
+        write.put(b"dependent", b"stale")?;
+        Ok(())
+    });
+    assert!(matches!(
+        conflict,
+        Err(Error::Manifest(sstable_manifest::Error::Metadata(kv::Error::Conflict)))
+    ));
+    assert!(store.store.get(b"dependent").unwrap().is_none());
     store.register(tablet).unwrap();
     let initial = store.flush(engine, tablet).unwrap().unwrap();
     let base = initial.coverage();

@@ -698,7 +698,12 @@ dependencies = [
 name = "kv"
 version = "0.1.0"
 dependencies = [
+ "checksum",
  "file-io",
+ "sstable",
+ "storage-io",
+ "transaction",
+ "wal",
 ]
 
 [[package]]

@@ -13,299 +13,21 @@
 // limitations under the License.
 
 use super::*;
-use std::cell::{Cell, RefCell};
-use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
-use std::sync::atomic::AtomicU64;
-use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    ops::Bound,
+    path::PathBuf,
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc, Arc,
+    },
+    thread,
+    time::Duration,
+};
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-thread_local! {
-    static FAILURE: Cell<Option<&'static str>> = const { Cell::new(None) };
-    static SKIP_CRASH: Cell<bool> = const { Cell::new(false) };
-    static PAUSE: RefCell<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = const { RefCell::new(None) };
-}
-
-pub(super) fn is_crash_stage(stage: &str) -> bool {
-    !SKIP_CRASH.get()
-        && std::env::var("KV_TEST_CRASH_STAGE").is_ok_and(|selected| selected == stage)
-}
-
-pub(super) fn at(stage: &str) -> Result<()> {
-    if stage == "before-data-sync" {
-        if let Some((entered, resume)) = PAUSE.take() {
-            entered.send(()).unwrap();
-            resume.recv_timeout(Duration::from_secs(10)).unwrap();
-            if FAILURE.get() == Some("panic") {
-                panic!("injected publisher panic");
-            }
-        }
-    }
-    if is_crash_stage(stage) {
-        std::process::exit(91);
-    }
-    if FAILURE.with(|selected| selected.get() == Some(stage)) {
-        return Err(Error::Io(io::Error::other("injected write failure")));
-    }
-    Ok(())
-}
-
-#[test]
-fn concurrent_commits_prepare_while_another_commit_syncs() {
-    let directory = Directory::new();
-    let store = directory.open();
-    let (entered, syncing) = mpsc::channel();
-    let (resume, proceed) = mpsc::channel();
-    let first_store = store.clone();
-    let first = thread::spawn(move || {
-        PAUSE.set(Some((entered, proceed)));
-        write(&first_store, b"first", b"value")
-    });
-    syncing.recv_timeout(Duration::from_secs(10)).unwrap();
-    let (prepared, preparing) = mpsc::channel();
-    let mut followers = Vec::new();
-    for i in 0..8u8 {
-        let store = store.clone();
-        let prepared = prepared.clone();
-        followers.push(thread::spawn(move || {
-            let mut tx = store.begin().unwrap();
-            tx.put(&[i], &[i]).unwrap();
-            prepared.send(()).unwrap();
-            tx.commit().unwrap()
-        }));
-    }
-    let progressed = (0..8).all(|_| preparing.recv_timeout(Duration::from_secs(1)).is_ok());
-    assert_eq!(store.get(b"first").unwrap(), None);
-    if progressed {
-        wait_staged(&store, 9);
-    }
-    resume.send(()).unwrap();
-    let mut pages = first.join().unwrap().pages_written;
-    for follower in followers {
-        pages += follower.join().unwrap().pages_written;
-    }
-    // Nine leaf writes and only two root publications (first + eight followers).
-    assert_eq!(pages, 11);
-    let writer = store.shared.writer.lock().unwrap();
-    assert_eq!(
-        writer.roots[writer.slot].unwrap().generation
-            - writer.roots[1 - writer.slot].unwrap().generation,
-        8
-    );
-    drop(writer);
-    assert!(
-        progressed,
-        "writers stalled behind another transaction's fsync"
-    );
-    drop(store);
-    let store = directory.open();
-    for i in 0..8u8 {
-        assert_eq!(store.get(&[i]).unwrap(), Some(vec![i]));
-    }
-}
-
-// Wait for staging, not commit completion: the publisher is deliberately paused.
-fn wait_staged(store: &Store, count: u64) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let writer = store.shared.writer.lock().unwrap();
-        if writer.head.generation - writer.roots[writer.slot].unwrap().generation == count {
-            return;
-        }
-        drop(writer);
-        assert!(
-            std::time::Instant::now() < deadline,
-            "staging did not progress"
-        );
-        thread::yield_now();
-    }
-}
-
-#[test]
-fn failed_publisher_wakes_writers_and_dependent_read_only_commits() {
-    for stage in ["before-data-sync", "after-root-sync", "panic"] {
-        let directory = Directory::new();
-        let store = directory.open();
-        let (entered, syncing) = mpsc::channel();
-        let (resume, proceed) = mpsc::channel();
-        let first_store = store.clone();
-        let first = thread::spawn(move || {
-            PAUSE.set(Some((entered, proceed)));
-            FAILURE.with(|failure| failure.set(Some(stage)));
-            let mut tx = first_store.begin().unwrap();
-            tx.put(b"first", b"value").unwrap();
-            tx.commit()
-        });
-        syncing.recv_timeout(Duration::from_secs(10)).unwrap();
-        let (prepared, preparing) = mpsc::channel();
-        let (finished, finishing) = mpsc::channel();
-        let mut followers = Vec::new();
-        for readonly in [true, false] {
-            let store = store.clone();
-            let prepared = prepared.clone();
-            let finished = finished.clone();
-            followers.push(thread::spawn(move || {
-                let mut tx = store.begin().unwrap();
-                assert_eq!(tx.get(b"first").unwrap(), Some(b"value".to_vec()));
-                if !readonly {
-                    tx.put(b"dependent", b"value").unwrap();
-                }
-                prepared.send(()).unwrap();
-                let result = tx.commit();
-                finished.send(()).unwrap();
-                result
-            }));
-        }
-        for _ in 0..2 {
-            preparing.recv_timeout(Duration::from_secs(5)).unwrap();
-        }
-        wait_staged(&store, 2);
-        assert!(
-            finishing.try_recv().is_err(),
-            "commit returned before durability"
-        );
-        assert_eq!(store.get(b"first").unwrap(), None);
-        // A rolled back modification must not replace the staged head.
-        let mut rollback = store.begin().unwrap();
-        rollback.put(b"first", b"rolled back").unwrap();
-        rollback.rollback();
-        resume.send(()).unwrap();
-        let result = first.join();
-        if stage == "panic" {
-            assert!(result.is_err());
-        } else {
-            assert!(matches!(result.unwrap(), Err(Error::Io(_))));
-        }
-        for follower in followers {
-            finishing.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert!(matches!(follower.join().unwrap(), Err(Error::Poisoned)));
-        }
-        assert!(matches!(store.begin(), Err(Error::Poisoned)));
-        drop(store);
-        let store = directory.open();
-        assert_eq!(store.get(b"dependent").unwrap(), None);
-        assert_eq!(
-            store.get(b"first").unwrap(),
-            if stage == "after-root-sync" {
-                Some(b"value".to_vec())
-            } else {
-                None
-            }
-        );
-    }
-}
-
-#[test]
-fn group_crash_child() {
-    let Ok(directory) = std::env::var("KV_TEST_GROUP_DIRECTORY") else {
-        return;
-    };
-    let store = Store::open(directory).unwrap();
-    let (entered, syncing) = mpsc::channel();
-    let (resume, proceed) = mpsc::channel();
-    let first_store = store.clone();
-    let first = thread::spawn(move || {
-        SKIP_CRASH.set(true);
-        PAUSE.set(Some((entered, proceed)));
-        write(&first_store, b"acknowledged", b"value")
-    });
-    syncing.recv_timeout(Duration::from_secs(10)).unwrap();
-    let mut followers = Vec::new();
-    for i in 0..8u8 {
-        let store = store.clone();
-        followers.push(thread::spawn(move || write(&store, &[i], &vec![2; 65_537])));
-    }
-    wait_staged(&store, 9);
-    resume.send(()).unwrap();
-    first.join().unwrap();
-    for follower in followers {
-        follower.join().unwrap();
-    }
-    panic!("group crash stage was not reached");
-}
-
-#[test]
-fn interrupted_group_preserves_acknowledged_root_and_atomic_batch() {
-    for stage in [
-        "before-data-sync",
-        "after-data-sync",
-        "during-root-write",
-        "after-root-write",
-        "after-root-sync",
-    ] {
-        let directory = Directory::new();
-        let store = directory.open();
-        for i in 0..8u8 {
-            write(&store, &[i], &vec![1; 65_537]);
-        }
-        drop(store);
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::group_crash_child", "--nocapture"])
-            .env("KV_TEST_GROUP_DIRECTORY", &directory.0)
-            .env("KV_TEST_CRASH_STAGE", stage)
-            .output()
-            .unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(91),
-            "{stage}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        if stage == "during-root-write" {
-            assert!(matches!(Store::open_existing(&directory.0), Err(Error::Corrupt(_))));
-            continue;
-        }
-        let store = directory.open();
-        assert_eq!(store.get(b"acknowledged").unwrap(), Some(b"value".to_vec()));
-        let value = store.get(&[0]).unwrap().unwrap();
-        for i in 1..8u8 {
-            assert_eq!(store.get(&[i]).unwrap().unwrap(), value);
-        }
-        match stage {
-            "after-root-sync" => assert_eq!(value, vec![2; 65_537]),
-            "after-root-write" => assert!(value == vec![1; 65_537] || value == vec![2; 65_537]),
-            _ => assert_eq!(value, vec![1; 65_537]),
-        }
-    }
-}
-
-#[test]
-fn pending_limit_allows_publisher_to_drain_waiting_writers() {
-    let directory = Directory::new();
-    let store = directory.open();
-    let (entered, syncing) = mpsc::channel();
-    let (resume, proceed) = mpsc::channel();
-    let first_store = store.clone();
-    let first = thread::spawn(move || {
-        PAUSE.set(Some((entered, proceed)));
-        write(&first_store, b"first", b"value")
-    });
-    syncing.recv_timeout(Duration::from_secs(10)).unwrap();
-    let followers: Vec<_> = (0..MAX_PENDING_COMMITS + 8)
-        .map(|i| {
-            let store = store.clone();
-            thread::spawn(move || write(&store, &i.to_be_bytes(), b"value"))
-        })
-        .collect();
-    wait_staged(&store, MAX_PENDING_COMMITS);
-    assert_eq!(store.get(b"first").unwrap(), None);
-    resume.send(()).unwrap();
-    first.join().unwrap();
-    for follower in followers {
-        follower.join().unwrap();
-    }
-    drop(store);
-    let store = directory.open();
-    for i in 0..MAX_PENDING_COMMITS + 8 {
-        assert_eq!(
-            store.get(&i.to_be_bytes()).unwrap(),
-            Some(b"value".to_vec())
-        );
-    }
-}
 
 struct Directory(PathBuf);
 
@@ -320,10 +42,6 @@ impl Directory {
 
     fn open(&self) -> Store {
         Store::open(&self.0).unwrap()
-    }
-
-    fn size(&self) -> u64 {
-        fs::metadata(self.0.join("data")).unwrap().len()
     }
 }
 
@@ -397,6 +115,7 @@ fn binary_keys_empty_values_and_scan_bounds() {
         transaction.put(key, b"").unwrap();
     }
     transaction.commit().unwrap();
+    store.maintain().unwrap();
     let snapshot = store.snapshot().unwrap();
     assert_eq!(
         rows(&snapshot, Range::all())
@@ -433,15 +152,10 @@ fn binary_keys_empty_values_and_scan_bounds() {
 fn overflow_values_survive_replacement_deletion_and_restart() {
     let directory = Directory::new();
     let store = directory.open();
-    for length in [
-        INLINE_VALUE_SIZE,
-        INLINE_VALUE_SIZE + 1,
-        PAYLOAD_SIZE - 8,
-        PAYLOAD_SIZE - 7,
-        65_537,
-    ] {
+    for length in [1024, 4096, 65_537, 512 * 1024] {
         let value: Vec<_> = (0..length).map(|index| index as u8).collect();
         write(&store, b"large", &value);
+        store.maintain().unwrap();
         assert_eq!(store.get(b"large").unwrap().unwrap(), value);
         let previous = store.snapshot().unwrap();
         write(&store, b"large", b"small");
@@ -460,7 +174,7 @@ fn overflow_values_survive_replacement_deletion_and_restart() {
 }
 
 #[test]
-fn overflow_keys_preserve_ranges_and_separator_lifetimes() {
+fn long_keys_preserve_ranges_and_snapshots() {
     let directory = Directory::new();
     let store = directory.open();
     let prefix = vec![0x90; 100];
@@ -488,8 +202,7 @@ fn overflow_keys_preserve_ranges_and_separator_lifetimes() {
     let expected = records[35..70].to_vec();
     assert_eq!(rows(&before, range), expected);
 
-    // Delete the first keys of multiple leaves and replace a long value while
-    // the original tree remains pinned. A second reopen also walks the fallback root.
+    // The old snapshot still owns the view from before these deletions.
     let mut transaction = store.begin().unwrap();
     transaction.delete(&prefix).unwrap();
     for key in &keys[..51] {
@@ -515,19 +228,19 @@ fn overflow_keys_preserve_ranges_and_separator_lifetimes() {
 }
 
 #[test]
-fn splits_deletions_and_snapshots_match_ordered_reference() {
+fn ordered_scans_and_snapshots_match_the_reference() {
     let directory = Directory::new();
     let store = directory.open();
     let mut reference = BTreeMap::new();
     let mut random = 37u64;
-    for round in 0..80 {
+    for round in 0..32 {
         let previous = store.snapshot().unwrap();
         let previous_rows = rows(&previous, Range::all());
         let mut transaction = store.begin().unwrap();
         for index in 0..80 {
             random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
             let number = (random >> 32) % 600;
-            let mut key = vec![b'k'; INLINE_KEY_SIZE];
+            let mut key = vec![b'k'; 64];
             key[..8].copy_from_slice(&number.to_be_bytes());
             if random & 3 == 0 {
                 assert_eq!(
@@ -541,6 +254,9 @@ fn splits_deletions_and_snapshots_match_ordered_reference() {
             }
         }
         transaction.commit().unwrap();
+        if round % 4 == 0 {
+            store.maintain().unwrap();
+        }
         assert_eq!(rows(&previous, Range::all()), previous_rows);
         assert_eq!(
             rows(&store.snapshot().unwrap(), Range::all()),
@@ -558,42 +274,6 @@ fn splits_deletions_and_snapshots_match_ordered_reference() {
     assert!(rows(&store.snapshot().unwrap(), Range::all()).is_empty());
     drop(store);
     assert!(rows(&directory.open().snapshot().unwrap(), Range::all()).is_empty());
-}
-
-#[test]
-fn independent_writers_serialize_read_modify_write() {
-    let directory = Directory::new();
-    let store = directory.open();
-    write(&store, b"counter", &0u64.to_le_bytes());
-    let workers: Vec<_> = (0..4)
-        .map(|_| {
-            let store = store.clone();
-            thread::spawn(move || {
-                for _ in 0..40 {
-                    let mut transaction = store.begin().unwrap();
-                    let value = u64::from_le_bytes(
-                        transaction
-                            .get(b"counter")
-                            .unwrap()
-                            .unwrap()
-                            .try_into()
-                            .unwrap(),
-                    );
-                    transaction
-                        .put(b"counter", &(value + 1).to_le_bytes())
-                        .unwrap();
-                    transaction.commit().unwrap();
-                }
-            })
-        })
-        .collect();
-    for worker in workers {
-        worker.join().unwrap();
-    }
-    assert_eq!(
-        store.get(b"counter").unwrap().unwrap(),
-        160u64.to_le_bytes()
-    );
 }
 
 #[test]
@@ -630,7 +310,7 @@ fn readers_never_observe_partial_transactions() {
 }
 
 #[test]
-fn limits_abort_the_whole_transaction_and_release_unpublished_pages() {
+fn limits_abort_the_whole_transaction() {
     let directory = Directory::new();
     let store = Store::open_with_options(
         &directory.0,
@@ -664,30 +344,6 @@ fn limits_abort_the_whole_transaction_and_release_unpublished_pages() {
     ));
     drop(transaction);
     assert_eq!(store.get(b"existing").unwrap().unwrap(), b"accepted");
-}
-
-#[test]
-fn pinned_roots_and_fallback_roots_protect_pages_then_allow_reuse() {
-    let directory = Directory::new();
-    let store = directory.open();
-    write(&store, b"key", &vec![1; 20_000]);
-    let snapshot = store.snapshot().unwrap();
-    for number in 2..40 {
-        write(&store, b"key", &vec![number; 20_000]);
-    }
-    assert_eq!(snapshot.get(b"key").unwrap().unwrap(), vec![1; 20_000]);
-    drop(snapshot);
-    let size = directory.size();
-    for number in 40..100 {
-        write(&store, b"key", &vec![number; 20_000]);
-    }
-    assert_eq!(directory.size(), size);
-    drop(store);
-    let store = directory.open();
-    for number in 100..140 {
-        write(&store, b"key", &vec![number; 20_000]);
-    }
-    assert_eq!(directory.size(), size);
 }
 
 #[test]
@@ -726,7 +382,7 @@ fn closing_store_releases_lock_while_a_child_waits_to_exec() {
     let process = thread::spawn(move || {
         let fd = child.as_raw_fd();
         let mut command = Command::new(std::env::current_exe().unwrap());
-        command.args(["--exact", "tests::crash_child"]);
+        command.args(["--exact", "tests::interrupted_writer"]);
         unsafe {
             command.pre_exec(move || {
                 // Use only async-signal-safe syscalls between fork and exec.
@@ -756,280 +412,526 @@ fn closing_store_releases_lock_while_a_child_waits_to_exec() {
 }
 
 #[test]
-fn damaged_committed_root_prevents_reopen() {
+fn idle_writer_does_not_hold_up_an_independent_commit() {
     let directory = Directory::new();
     let store = directory.open();
-    for number in 0..100u64 {
-        write(&store, b"key", &number.to_le_bytes());
+    let mut held = store.begin().unwrap();
+    held.put(b"held", b"uncommitted").unwrap();
+
+    let other = store.clone();
+    let (done, result) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut tx = other.begin().unwrap();
+        assert_eq!(tx.get(b"held").unwrap(), None);
+        tx.put(b"independent", b"committed").unwrap();
+        tx.commit().unwrap();
+        done.send(()).unwrap();
+    });
+    // Release the held writer even when the timeout fires.
+    let progressed = result.recv_timeout(Duration::from_secs(10)).is_ok();
+    assert_eq!(store.get(b"held").unwrap(), None);
+    held.rollback();
+    worker.join().unwrap();
+    assert!(progressed, "an unrelated commit waited for the held writer");
+    drop(store);
+    let reopened = directory.open();
+    assert_eq!(reopened.get(b"independent").unwrap().unwrap(), b"committed");
+    assert_eq!(reopened.get(b"held").unwrap(), None);
+}
+
+#[test]
+fn conflicting_updates_cannot_overwrite_each_other() {
+    let directory = Directory::new();
+    let store = directory.open();
+    write(&store, b"counter", b"0");
+    store.maintain().unwrap();
+
+    let mut stale = store.begin().unwrap();
+    assert_eq!(stale.get(b"counter").unwrap().unwrap(), b"0");
+    write(&store, b"counter", b"1");
+    let result = stale
+        .put(b"counter", b"lost update")
+        .and_then(|()| stale.commit().map(|_| ()));
+    assert!(matches!(result, Err(Error::Conflict)));
+
+    let mut first = store.begin().unwrap();
+    first.put(b"counter", b"2").unwrap();
+    let mut second = store.begin().unwrap();
+    let result = second
+        .put(b"counter", b"3")
+        .and_then(|()| second.commit().map(|_| ()));
+    assert!(matches!(result, Err(Error::Conflict)));
+    first.commit().unwrap();
+    assert_eq!(store.get(b"counter").unwrap().unwrap(), b"2");
+}
+
+#[test]
+fn snapshots_keep_their_values_across_flush_and_compaction() {
+    let directory = Directory::new();
+    let store = directory.open();
+    write(&store, b"a", b"old");
+    store.maintain().unwrap();
+    let before = store.snapshot().unwrap();
+    for n in 0..12u8 {
+        let mut tx = store.begin().unwrap();
+        tx.put(b"a", &[n]).unwrap();
+        tx.put(&[b'b', n], b"new").unwrap();
+        tx.commit().unwrap();
+        store.maintain().unwrap();
     }
-    let slot = store.shared.writer.lock().unwrap().slot;
-    drop(store);
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(directory.0.join("data"))
-        .unwrap();
-    write_all_at(&file, &[0; 8], slot as u64 * PAGE_SIZE as u64).unwrap();
-    file.sync_all().unwrap();
-    drop(file);
-    assert!(matches!(Store::open_existing(&directory.0), Err(Error::Corrupt(_))));
+    // The old snapshot still reads its original value after resident versions
+    // were driven out. This also catches inadvertently retaining each rewrite.
+    assert_eq!(store.runtime.engine.reader().retained_row_bytes(), 0);
+    let copy = before.pin_same_root().unwrap();
+    drop(before);
+    assert_eq!(
+        rows(&copy, Range::all()),
+        [(b"a".to_vec(), b"old".to_vec())]
+    );
+    let mut tx = store.begin().unwrap();
+    assert!(tx.delete(b"a").unwrap());
+    assert!(tx.delete(&[b'b', 0]).unwrap());
+    tx.put(b"", b"").unwrap();
+    tx.commit().unwrap();
+    let overlay = store.snapshot().unwrap();
+    assert_eq!(overlay.get(b"a").unwrap(), None);
+    assert_eq!(overlay.get(b"").unwrap(), Some(Vec::new()));
+    let expected: Vec<_> = std::iter::once((Vec::new(), Vec::new()))
+        .chain((1..12u8).map(|n| (vec![b'b', n], b"new".to_vec())))
+        .collect();
+    assert_eq!(rows(&overlay, Range::all()), expected);
+    store.maintain().unwrap();
+    assert_eq!(
+        rows(&copy, Range::all()),
+        [(b"a".to_vec(), b"old".to_vec())]
+    );
+    drop((copy, overlay, store));
+    assert_eq!(
+        rows(&directory.open().snapshot().unwrap(), Range::all()),
+        expected
+    );
 }
 
 #[test]
-fn corrupted_storage_is_rejected_without_reinitializing_it() {
+fn missing_store_and_invalid_options_do_not_create_data() {
     let directory = Directory::new();
-    let store = directory.open();
-    write(&store, b"important", b"record");
-    let root = store.shared.visible.lock().unwrap().root;
-    drop(store);
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(directory.0.join("data"))
-        .unwrap();
-    write_all_at(&file, b"broken", root.page * PAGE_SIZE as u64 + 30).unwrap();
-    file.sync_all().unwrap();
-    drop(file);
-    let bytes = fs::read(directory.0.join("data")).unwrap();
-    assert!(matches!(Store::open(&directory.0), Err(Error::Corrupt(_))));
-    assert_eq!(fs::read(directory.0.join("data")).unwrap(), bytes);
+    assert!(Store::open_existing(&directory.0).is_err());
+    assert!(!directory.0.exists());
+    assert!(matches!(
+        Store::open_with_options(
+            &directory.0,
+            Options {
+                max_transaction_pages: 0
+            },
+            file_io::DirectoryDurability::Required,
+            &mut file_io::DirectorySyncSummary::default()
+        ),
+        Err(Error::InvalidOptions)
+    ));
+    assert!(!directory.0.exists());
 }
 
 #[test]
-fn partial_uncommitted_append_is_discarded_after_recovery() {
+fn maximum_key_and_value_survive_checkpoint_and_reopen() {
     let directory = Directory::new();
-    let store = directory.open();
-    write(&store, b"key", b"committed");
+    let open = || {
+        Store::open_with_options(
+            &directory.0,
+            Options {
+                max_transaction_pages: 16384,
+            },
+            file_io::DirectoryDurability::Required,
+            &mut file_io::DirectorySyncSummary::default(),
+        )
+        .unwrap()
+    };
+    let store = open();
+    // A zero byte occupies two bytes in an encoded SSTable key.
+    let key = vec![0; MAX_KEY_SIZE];
+    let value = vec![17; MAX_VALUE_SIZE];
+    write(&store, &key, &value);
+    store.maintain().unwrap();
     drop(store);
-    let size = directory.size();
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(directory.0.join("data"))
-        .unwrap();
-    write_all_at(&file, &[42; 100], size).unwrap();
-    file.sync_all().unwrap();
-    drop(file);
-    let store = directory.open();
-    assert_eq!(store.get(b"key").unwrap().unwrap(), b"committed");
-    assert_eq!(directory.size(), size);
+    let store = open();
+    assert_eq!(store.get(&key).unwrap().as_deref(), Some(&value[..]));
+    let mut tx = store.begin().unwrap();
+    assert!(matches!(
+        tx.put(b"oversized", &vec![0; MAX_VALUE_SIZE + 1]),
+        Err(Error::ValueTooLarge)
+    ));
+    assert!(matches!(tx.commit(), Err(Error::TransactionAborted)));
 }
 
 #[test]
-fn two_invalid_roots_are_rejected_without_overwriting_data() {
-    let directory = Directory::new();
-    let store = directory.open();
-    write(&store, b"key", b"committed");
-    drop(store);
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(directory.0.join("data"))
-        .unwrap();
-    for slot in 0..2 {
-        write_all_at(&file, &[0; 8], slot * PAGE_SIZE as u64).unwrap();
-    }
-    file.sync_all().unwrap();
-    drop(file);
-    let bytes = fs::read(directory.0.join("data")).unwrap();
-    assert!(matches!(Store::open(&directory.0), Err(Error::Corrupt(_))));
-    assert_eq!(fs::read(directory.0.join("data")).unwrap(), bytes);
-}
-
-#[test]
-fn failed_commit_requires_reopen_and_never_frees_published_pages() {
-    for stage in ["before-data-sync", "after-root-sync"] {
-        let directory = Directory::new();
-        let store = directory.open();
-        write(&store, b"key", b"old");
-        let mut transaction = store.begin().unwrap();
-        transaction.put(b"key", b"new").unwrap();
-        FAILURE.with(|failure| failure.set(Some(stage)));
-        assert!(matches!(transaction.commit(), Err(Error::Io(_))));
-        FAILURE.with(|failure| failure.set(None));
-        assert!(matches!(store.get(b"key"), Err(Error::Poisoned)));
-        assert!(matches!(store.begin(), Err(Error::Poisoned)));
-        drop(store);
-        let expected = if stage == "before-data-sync" {
-            b"old"
-        } else {
-            b"new"
-        };
-        assert_eq!(directory.open().get(b"key").unwrap().unwrap(), expected);
-    }
-}
-
-#[test]
-fn crash_child() {
-    let Ok(directory) = std::env::var("KV_TEST_CRASH_DIRECTORY") else {
+fn interrupted_writer() {
+    let Some(directory) = std::env::var_os("KV_TEST_INTERRUPTED_WRITER") else {
         return;
     };
-    let store = Store::open(directory).unwrap();
-    let mut transaction = store.begin().unwrap();
-    transaction.put(b"a", &vec![2; 65_537]).unwrap();
-    transaction.put(b"b", &vec![2; 65_537]).unwrap();
-    transaction.commit().unwrap();
-    panic!("crash stage was not reached");
+    let store = Store::open_existing(directory).unwrap();
+    let mut held = store.begin().unwrap();
+    held.put(b"unfinished", b"never committed").unwrap();
+    let mut pair = store.begin().unwrap();
+    for key in [b"left".as_slice(), b"right"] {
+        pair.put(key, &vec![2; 65_537]).unwrap();
+    }
+    let cut = std::env::var("KV_TEST_COMMIT_PAIR").unwrap();
+    if cut == "during" {
+        use std::io::Write;
+        println!("ready to commit");
+        std::io::stdout().flush().unwrap();
+    }
+    if cut != "before" {
+        pair.commit().unwrap();
+    }
+    if cut == "during" {
+        // The parent kills this process while commit is running or after it
+        // finishes. A clean exit here would fail to exercise process death.
+        thread::sleep(Duration::from_secs(30));
+    }
+    std::process::exit(91);
 }
 
 #[test]
-fn interrupted_commit_recovers_all_or_none_in_a_new_process() {
-    for stage in [
-        "before-data-sync",
-        "after-data-sync",
-        "during-root-write",
-        "after-root-write",
-        "after-root-sync",
-    ] {
+fn abrupt_exit_recovers_acknowledged_transactions_and_discards_unfinished_ones() {
+    use std::io::BufRead;
+    use std::process::Stdio;
+    for cut in ["before", "during", "after"] {
         let directory = Directory::new();
         let store = directory.open();
-        let mut transaction = store.begin().unwrap();
-        transaction.put(b"a", &vec![1; 65_537]).unwrap();
-        transaction.put(b"b", &vec![1; 65_537]).unwrap();
-        transaction.commit().unwrap();
+        let mut tx = store.begin().unwrap();
+        for key in [b"left".as_slice(), b"right"] {
+            tx.put(key, &vec![1; 65_537]).unwrap();
+        }
+        tx.commit().unwrap();
+        store.maintain().unwrap();
         drop(store);
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::crash_child", "--nocapture"])
-            .env("KV_TEST_CRASH_DIRECTORY", &directory.0)
-            .env("KV_TEST_CRASH_STAGE", stage)
-            .output()
-            .unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(91),
-            "stage {stage}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        if stage == "during-root-write" {
-            assert!(matches!(Store::open_existing(&directory.0), Err(Error::Corrupt(_))));
-            continue;
-        }
-        let store = directory.open();
-        let snapshot = store.snapshot().unwrap();
-        let left = snapshot.get(b"a").unwrap().unwrap();
-        let right = snapshot.get(b"b").unwrap().unwrap();
-        assert_eq!(left, right, "partially committed transaction at {stage}");
-        match stage {
-            "after-root-sync" => assert_eq!(left, vec![2; 65_537]),
-            "after-root-write" => assert!(left == vec![1; 65_537] || left == vec![2; 65_537]),
-            _ => assert_eq!(left, vec![1; 65_537]),
-        }
-    }
-}
-
-#[test]
-fn each_directory_sync_site_preserves_failure_stage_and_path() {
-    use crate::file::{SyncFault, SYNC_FAULT};
-    use file_io::DirectorySyncError;
-    for site in 0..4 {
-        for stage in 0..4 {
-            let directory = Directory::new();
-            let source = std::io::Error::from_raw_os_error(13);
-            let failure = match stage {
-                0 => DirectorySyncError::Open(source),
-                1 => DirectorySyncError::Flush {
-                    source,
-                    close_error: None,
-                },
-                2 => DirectorySyncError::Flush {
-                    source,
-                    close_error: Some(std::io::Error::from_raw_os_error(5)),
-                },
-                _ => DirectorySyncError::Close(source),
-            };
-            SYNC_FAULT.with(|slot| {
-                *slot.borrow_mut() = SyncFault {
-                    fail_at: Some(site),
-                    failure: Some(failure),
-                    calls: 0,
-                }
-            });
-            let mut summary = file_io::DirectorySyncSummary::default();
-            let error = Store::open_with_options(
-                &directory.0,
-                Options::default(),
-                file_io::DirectoryDurability::Required,
-                &mut summary,
-            )
-            .err()
-            .unwrap();
-            let Error::DirectorySync { path, source } = error else {
-                panic!("sync failure lost");
-            };
-            let parent = directory.0.parent().unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "tests::interrupted_writer", "--nocapture"])
+            .env("KV_TEST_INTERRUPTED_WRITER", &directory.0)
+            .env("KV_TEST_COMMIT_PAIR", cut);
+        if cut == "during" {
+            let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+            let mut lines = io::BufReader::new(child.stdout.take().unwrap()).lines();
+            assert!(lines.any(|line| line.unwrap().ends_with("ready to commit")));
+            child.kill().unwrap();
+            assert!(!child.wait().unwrap().success());
+        } else {
+            let output = command.output().unwrap();
             assert_eq!(
-                path,
-                match site {
-                    0 => parent.parent().unwrap(),
-                    1 => parent,
-                    _ => &directory.0,
-                }
+                output.status.code(),
+                Some(91),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
             );
-            assert_eq!(source.primary().raw_os_error(), Some(13));
-            match stage {
-                0 => assert!(matches!(source, DirectorySyncError::Open(_))),
-                1 => assert!(matches!(
-                    source,
-                    DirectorySyncError::Flush {
-                        close_error: None,
-                        ..
+        }
+        let store = Store::open_existing(&directory.0).unwrap();
+        let snap = store.snapshot().unwrap();
+        assert_eq!(snap.get(b"unfinished").unwrap(), None);
+        let left = snap.get(b"left").unwrap().unwrap();
+        assert_eq!(
+            snap.get(b"right").unwrap().as_deref(),
+            Some(left.as_slice())
+        );
+        match cut {
+            "before" => assert_eq!(left, vec![1; 65_537]),
+            "after" => assert_eq!(left, vec![2; 65_537]),
+            _ => assert!(left == vec![1; 65_537] || left == vec![2; 65_537]),
+        }
+    }
+}
+
+#[test]
+fn stale_point_and_range_reads_cannot_commit_dependent_writes() {
+    let directory = Directory::new();
+    let store = directory.open();
+    write(&store, b"limit", b"old");
+    store.maintain().unwrap();
+
+    let point = store.begin().unwrap();
+    assert_eq!(point.get(b"limit").unwrap().unwrap(), b"old");
+    let range = store.begin().unwrap();
+    assert!(range
+        .scan(Range::prefix(b"pending/"))
+        .unwrap()
+        .next()
+        .is_none());
+
+    let mut other = store.begin().unwrap();
+    other.put(b"limit", b"new").unwrap();
+    other.put(b"pending/one", b"item").unwrap();
+    other.commit().unwrap();
+
+    for (mut tx, key) in [(point, b"from-point".as_slice()), (range, b"from-range")] {
+        let result = tx
+            .put(key, b"stale decision")
+            .and_then(|()| tx.commit().map(|_| ()));
+        assert!(matches!(result, Err(Error::Conflict)), "{result:?}");
+        assert_eq!(store.get(key).unwrap(), None);
+    }
+}
+
+#[test]
+fn simultaneous_transactions_on_the_same_counter_preserve_increments() {
+    let directory = Directory::new();
+    let store = directory.open();
+    write(&store, b"counter", &0u64.to_le_bytes());
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            let store = store.clone();
+            thread::spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                for _ in 0..16 {
+                    loop {
+                        let mut tx = store.begin().unwrap();
+                        let bytes = tx.get(b"counter").unwrap().unwrap();
+                        let old = u64::from_le_bytes(bytes.try_into().unwrap());
+                        let result = tx
+                            .put(b"counter", &(old + 1).to_le_bytes())
+                            .and_then(|()| tx.commit());
+                        match result {
+                            Ok(_) => break,
+                            Err(Error::Conflict) => {
+                                assert!(
+                                    std::time::Instant::now() < deadline,
+                                    "counter stopped progressing"
+                                );
+                                thread::yield_now();
+                            }
+                            Err(error) => panic!("{error}"),
+                        }
                     }
-                )),
-                2 => assert!(
-                    matches!(source, DirectorySyncError::Flush { close_error: Some(e), .. } if e.raw_os_error() == Some(5))
-                ),
-                _ => assert!(matches!(source, DirectorySyncError::Close(_))),
-            }
-            assert_eq!(summary.count(), 0);
-            SYNC_FAULT.with(|slot| assert_eq!(slot.borrow().calls, site + 1));
-        }
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    assert_eq!(store.get(b"counter").unwrap().unwrap(), 64u64.to_le_bytes());
+}
+
+#[test]
+fn corrupted_published_state_is_rejected_without_reinitialization() {
+    for name in ["manifest", "data.sst"] {
+        let directory = Directory::new();
+        let store = directory.open();
+        write(&store, b"durable", b"value");
+        store.maintain().unwrap();
+        drop(store);
+        let path = directory.0.join(name);
+        assert!(fs::metadata(&path).unwrap().len() > 3);
+        fs::write(&path, b"bad").unwrap();
+        assert!(
+            Store::open_existing(&directory.0).is_err(),
+            "accepted damaged {name}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"bad");
+        assert!(
+            Store::open(&directory.0).is_err(),
+            "reinitialized damaged {name}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"bad");
     }
 }
 
 #[test]
-fn failed_publication_sync_keeps_data_and_reopen_retries_sync() {
-    use crate::file::{SyncFault, SYNC_FAULT};
+fn background_maintenance_publishes_committed_data_while_idle() {
     let directory = Directory::new();
-    SYNC_FAULT.with(|slot| {
-        *slot.borrow_mut() = SyncFault {
-            fail_at: Some(2),
-            failure: Some(file_io::DirectorySyncError::Flush {
-                source: std::io::Error::from_raw_os_error(5),
-                close_error: None,
-            }),
-            calls: 0,
-        }
-    });
-    assert!(matches!(
-        Store::open(&directory.0),
-        Err(Error::DirectorySync { .. })
-    ));
-    let before = fs::read(directory.0.join("data")).unwrap();
-    SYNC_FAULT.with(|slot| *slot.borrow_mut() = SyncFault::default());
-    drop(Store::open(&directory.0).unwrap());
-    SYNC_FAULT.with(|slot| assert_eq!(slot.borrow().calls, 2));
-    assert_eq!(fs::read(directory.0.join("data")).unwrap(), before);
-}
+    let store = directory.open();
+    let manifest = directory.0.join("manifest");
+    let initial = fs::read(&manifest).unwrap();
+    let previous = store.snapshot().unwrap();
+    let payload = vec![0xa5; 512 * 1024];
+    write(&store, b"background", &payload);
 
-#[cfg(windows)]
-#[test]
-fn compatibility_summary_remains_available_after_later_corruption() {
-    let directory = Directory::new();
-    fs::create_dir_all(&directory.0).unwrap();
-    fs::write(directory.0.join("data"), [0_u8; PAGE_SIZE * 3]).unwrap();
-    let mut summary = file_io::DirectorySyncSummary::default();
-    let result = Store::open_with_options(
-        &directory.0,
-        Options::default(),
-        file_io::DirectoryDurability::WindowsCompatible,
-        &mut summary,
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while fs::read(&manifest).unwrap() == initial {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no published SSTable while idle"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(previous.get(b"background").unwrap(), None);
+    assert_eq!(
+        store.get(b"background").unwrap().as_deref(),
+        Some(&payload[..])
     );
-    assert!(matches!(result, Err(Error::Corrupt(_))));
-    eprintln!("Windows failed-open directory observations: {summary:?}");
-    assert_eq!(summary.first().is_none(), summary.count() == 0);
-    if let Some(first) = summary.first() {
-        assert!(summary.count() >= 1);
-        assert!(first.source.raw_os_error().is_some());
-        assert!(!first.path.as_os_str().is_empty());
+    drop((previous, store));
+    assert_eq!(
+        Store::open_existing(&directory.0)
+            .unwrap()
+            .get(b"background")
+            .unwrap()
+            .as_deref(),
+        Some(&payload[..])
+    );
+}
+
+#[test]
+fn disjoint_point_and_prefix_reads_can_both_commit() {
+    let directory = Directory::new();
+    let store = directory.open();
+    let mut first = store.begin().unwrap();
+    assert!(first
+        .scan(Range::prefix(b"orders/"))
+        .unwrap()
+        .next()
+        .is_none());
+    let mut second = store.begin().unwrap();
+    assert_eq!(second.get(b"customers/one").unwrap(), None);
+    first.put(b"orders/one", b"one").unwrap();
+    second.put(b"customers/one", b"two").unwrap();
+    second.commit().unwrap();
+    first.commit().unwrap();
+    assert_eq!(store.get(b"orders/one").unwrap().unwrap(), b"one");
+    assert_eq!(store.get(b"customers/one").unwrap().unwrap(), b"two");
+}
+
+#[test]
+fn failed_manifest_publication_fences_live_store_and_recovers_committed_wal() {
+    let directory = Directory::new();
+    let store = directory.open();
+    write(&store, b"base", b"old");
+    store.maintain().unwrap();
+    let manifest = fs::read(directory.0.join("manifest")).unwrap();
+
+    // Opening the manifest staging file for writing must fail, even when
+    // these tests run as root. The published manifest remains accessible.
+    let obstacle = directory.0.join("metadata.tmp");
+    fs::create_dir(&obstacle).unwrap();
+    write(&store, b"new", b"acknowledged");
+    assert!(store.maintain().is_err());
+    assert!(store.check_health().is_err());
+    assert!(store.begin().is_err());
+    assert_eq!(fs::read(directory.0.join("manifest")).unwrap(), manifest);
+
+    drop(store);
+    fs::remove_dir(obstacle).unwrap();
+    let reopened = Store::open_existing(&directory.0).unwrap();
+    assert_eq!(reopened.get(b"base").unwrap().unwrap(), b"old");
+    assert_eq!(reopened.get(b"new").unwrap().unwrap(), b"acknowledged");
+    reopened.maintain().unwrap();
+}
+
+#[test]
+fn compacted_blocks_are_reused_after_releasing_a_snapshot() {
+    let directory = Directory::new();
+    let store = directory.open();
+    let path = directory.0.join("data.sst");
+    let overwrite = |value: u8| {
+        write(&store, b"one key", &vec![value; 65_537]);
+        store.maintain().unwrap();
+    };
+    overwrite(0);
+    let first = store.snapshot().unwrap();
+    for value in 1..=16 {
+        overwrite(value);
     }
+    assert_eq!(first.get(b"one key").unwrap().unwrap(), vec![0; 65_537]);
+    drop(first);
+    // Let every run pinned by the reader participate in a full compaction.
+    // Repeating the same workload should then reuse the freed blocks.
+    for value in 17..=48 {
+        overwrite(value);
+    }
+    let steady_size = fs::metadata(&path).unwrap().len();
+    for value in 49..=80 {
+        overwrite(value);
+    }
+    assert_eq!(fs::metadata(path).unwrap().len(), steady_size);
+    drop(store);
+    assert_eq!(
+        directory.open().get(b"one key").unwrap().unwrap(),
+        vec![80; 65_537]
+    );
+}
+
+#[test]
+fn key_only_and_value_reads_share_one_merged_cursor_position() {
+    let directory = Directory::new();
+    let store = directory.open();
+    let big = vec![0x77; 512 * 1024];
+    let mut tx = store.begin().unwrap();
+    for key in [b"a", b"b", b"c", b"e"] {
+        tx.put(key, &big).unwrap();
+    }
+    tx.commit().unwrap();
+    store.maintain().unwrap();
+    let mut tx = store.begin().unwrap();
+    tx.put(b"b", b"new b").unwrap();
+    assert!(tx.delete(b"c").unwrap());
+    tx.put(b"d", b"new d").unwrap();
+    tx.commit().unwrap();
+    let snapshot = store.snapshot().unwrap();
+    let mut scan = snapshot.scan(Range::all()).unwrap();
+    assert_eq!(scan.next_key().unwrap().unwrap(), b"a");
+    assert_eq!(
+        scan.next().unwrap().unwrap(),
+        (b"b".to_vec(), b"new b".to_vec())
+    );
+    assert_eq!(scan.next_key().unwrap().unwrap(), b"d");
+    assert_eq!(scan.next().unwrap().unwrap(), (b"e".to_vec(), big));
+    assert!(scan.next_key().is_none());
+    assert!(scan.next().is_none());
+}
+
+#[test]
+fn tier_compaction_keeps_a_delete_that_masks_an_older_run() {
+    let directory = Directory::new();
+    let store = directory.open();
+    for batch in 0..17u8 {
+        let mut tx = store.begin().unwrap();
+        tx.put(&[b'z', batch], b"filler").unwrap();
+        if batch == 0 {
+            tx.put(b"deleted", b"base value").unwrap();
+        }
+        if batch == 8 {
+            assert!(tx.delete(b"deleted").unwrap());
+        }
+        tx.commit().unwrap();
+        store.maintain().unwrap();
+    }
+    drop(store);
+    let reopened = directory.open();
+    assert_eq!(reopened.get(b"deleted").unwrap(), None);
+    let snapshot = reopened.snapshot().unwrap();
+    let expected: Vec<_> = (0..17)
+        .map(|n| (vec![b'z', n], b"filler".to_vec()))
+        .collect();
+    assert_eq!(rows(&snapshot, Range::all()), expected);
+}
+
+#[test]
+fn interrupted_bootstrap_is_retried_and_published_data_is_preserved() {
+    let directory = Directory::new();
+    fs::create_dir_all(directory.0.join("wal.init")).unwrap();
+    fs::write(directory.0.join("wal.init/manifest"), b"torn").unwrap();
+    fs::write(directory.0.join("data.sst.init"), b"torn").unwrap();
+    let store = directory.open();
+    write(&store, b"durable", b"value");
+    store.maintain().unwrap();
+    drop(store);
+    fs::remove_file(directory.0.join("manifest")).unwrap();
+    fs::remove_dir_all(directory.0.join("wal")).unwrap();
+    assert!(Store::open(&directory.0).is_err());
+    assert!(!directory.0.join("wal").exists());
+    assert!(!directory.0.join("manifest").exists());
+}
+
+#[test]
+fn reads_progress_while_the_worker_owns_the_disk() {
+    let directory = Directory::new();
+    let store = directory.open();
+    write(&store, b"key", b"value");
+    store.maintain().unwrap();
+    let worker = store.runtime.maintenance_disk_guard();
+    let reader = store.clone();
+    let (send, recv) = mpsc::channel();
+    let join = thread::spawn(move || send.send(reader.get(b"key")).unwrap());
+    let result = recv.recv_timeout(Duration::from_secs(5));
+    drop(worker);
+    join.join().unwrap();
+    assert_eq!(result.unwrap().unwrap().as_deref(), Some(&b"value"[..]));
 }

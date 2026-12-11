@@ -174,7 +174,7 @@ pub(super) fn flush_applied_tablets(instance: &StorageEngine) -> Result<(), Erro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::io::Write;
     use transaction::{Isolation, Mutation};
 
     #[test]
@@ -374,24 +374,12 @@ mod tests {
     }
 
     fn tear_latest_tablet_root(directory: &std::path::Path) {
-        // Tear the newer of the two on-disk KV superblocks.
         let mut file = std::fs::OpenOptions::new()
-            .read(true)
             .write(true)
-            .open(directory.join("tablet/data"))
+            .open(directory.join("tablet/manifest"))
             .unwrap();
-        let mut generation = |offset| {
-            file.seek(SeekFrom::Start(offset)).unwrap();
-            let mut header = [0; 24];
-            file.read_exact(&mut header).unwrap();
-            assert_eq!(&header[..8], b"KVROOT01");
-            u64::from_le_bytes(header[16..].try_into().unwrap())
-        };
-        let latest = if generation(0) > generation(4096) { 0 } else { 4096 };
-        file.seek(SeekFrom::Start(latest)).unwrap();
         file.write_all(&[0; 8]).unwrap();
         file.sync_all().unwrap();
-        drop(file);
     }
 
     #[test]

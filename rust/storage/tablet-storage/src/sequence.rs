@@ -94,15 +94,15 @@ impl TabletStore {
             return Err(Error::InvalidExport);
         }
 
-        let mut write = self.store.begin()?;
-        if write.get(&Key::Root.for_tablet(tablet))?.is_some() {
-            let key = Key::Sequence.for_tablet(tablet);
-            let current = write.get(&key)?.map_or(Ok(1), |bytes| decode_sequence(&bytes))?;
-            if reserved > current {
-                write.put(&key, &reserved.to_be_bytes())?;
+        self.tables.update_metadata(&[], |write| {
+            if write.get(&Key::Root.for_tablet(tablet))?.is_some() {
+                let key = Key::Sequence.for_tablet(tablet);
+                let current = write.get(&key)?.map_or(Ok(1), |bytes| decode_sequence(&bytes))?;
+                if reserved > current {
+                    write.put(&key, &reserved.to_be_bytes())?;
+                }
             }
-        }
-        write.commit()?;
-        Ok(())
+            Ok(())
+        })
     }
 }

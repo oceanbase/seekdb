@@ -306,6 +306,9 @@ impl State {
 
     fn commit(&mut self, txn: kv::Transaction<'_>, changes: ViewChanges) -> Result<()> {
         if let Err(error) = txn.commit() {
+            if matches!(error, kv::Error::Conflict | kv::Error::TransactionAborted) {
+                return Err(error.into());
+            }
             self.uncertain = Some(changes);
             return Err(Error::CommitUnknown(Box::new(error.into())));
         }

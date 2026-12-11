@@ -3,10 +3,15 @@ name = "kv"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Local transactional storage with a disk backed copy-on-write B+ tree"
+description = "Concurrent local transactions over WAL and immutable SSTables"
 
 [lib]
 crate-type = ["rlib"]
 
 [dependencies]
 file-io = { workspace = true }
+checksum = { workspace = true }
+sstable = { workspace = true }
+storage-io = { workspace = true }
+transaction = { workspace = true }
+wal = { workspace = true }
