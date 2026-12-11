@@ -1,0 +1,8 @@
+test: test_setup
+test: boolean char name varchar text int2 int4 int8 oid float4 float8 bit numeric uuid
+test: strings date time timestamp timestamptz interval
+test: insert insert_conflict
+test: create_misc create_table create_schema
+test: create_index
+test: constraints select updatable_views
+test: select_distinct select_having subselect union case join transactions btree_index update delete
