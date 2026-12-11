@@ -86,3 +86,28 @@ select * from information_schema.statistics where table_schema in ('oceanbase', 
 select * from information_schema.views where table_schema in ('oceanbase', 'mysql', 'information_schema', 'test1') order by TABLE_CATALOG, TABLE_SCHEMA, TABLE_NAME;
 
 drop database test1;
+
+# Additional assertions merged from the pipeline collection.
+--disable_warnings
+drop database if exists ci_dictionary;
+--enable_warnings
+create database ci_dictionary;
+create table ci_dictionary.base_table(id int primary key, value int);
+insert into ci_dictionary.base_table values (1,10),(2,20);
+create view ci_dictionary.updatable_view as select id,value from ci_dictionary.base_table;
+create view ci_dictionary.aggregate_view as select sum(value) total from ci_dictionary.base_table;
+select TABLE_SCHEMA,TABLE_NAME from INFORMATION_SCHEMA.TABLES where TABLE_SCHEMA='ci_dictionary' order by TABLE_NAME;
+select table_schema,table_name,column_name from information_schema.columns where table_schema='ci_dictionary' order by table_name,ordinal_position;
+select table_name,is_updatable from information_schema.views where table_schema='ci_dictionary' order by table_name;
+update ci_dictionary.updatable_view set value=11 where id=1;
+select * from ci_dictionary.base_table order by id;
+--error 1288
+update ci_dictionary.aggregate_view set total=0;
+--error 1049
+prepare ci_missing_database from 'SHOW TABLES FROM ci_dictionary_missing';
+--error 1243
+deallocate prepare ci_missing_database;
+drop database ci_dictionary;
+
+
+--source cases/information_schema/include/dictionary_compatibility.inc
