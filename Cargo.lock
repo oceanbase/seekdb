@@ -698,10 +698,10 @@ dependencies = [
 name = "kv"
 version = "0.1.0"
 dependencies = [
- "checksum",
  "file-io",
- "sstable",
- "storage-io",
+ "storage-engine",
+ "storage-metadata",
+ "tablet-storage",
  "transaction",
  "wal",
 ]
@@ -757,7 +757,6 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 name = "local"
 version = "0.1.0"
 dependencies = [
- "file-io",
  "kv",
 ]
 
@@ -1552,6 +1551,7 @@ dependencies = [
  "executor",
  "fulltext",
  "futures-util",
+ "kv",
  "libc",
  "native-catalog",
  "parser",
@@ -1564,6 +1564,7 @@ dependencies = [
  "sql-engine",
  "sql-types",
  "storage-engine",
+ "storage-metadata",
  "tablet-storage",
  "tempfile",
  "tokio",
@@ -1705,8 +1706,8 @@ name = "storage-engine"
 version = "0.1.0"
 dependencies = [
  "file-io",
- "kv",
  "rustix",
+ "storage-metadata",
  "tablet-storage",
  "tempfile",
  "transaction",
@@ -1721,6 +1722,14 @@ dependencies = [
  "file-io",
  "libc",
  "tokio",
+]
+
+[[package]]
+name = "storage-metadata"
+version = "0.1.0"
+dependencies = [
+ "checksum",
+ "file-io",
 ]
 
 [[package]]
@@ -1767,10 +1776,10 @@ name = "tablet-storage"
 version = "0.1.0"
 dependencies = [
  "file-io",
- "kv",
  "micro-block",
  "sstable",
  "storage-io",
+ "storage-metadata",
  "transaction",
  "wal",
 ]

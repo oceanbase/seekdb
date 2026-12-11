@@ -144,7 +144,7 @@ def run_startup_validation(binary, work):
     assert not tablets.exists(), "recovery must leave the missing tablet directory absent"
     saved.rename(tablets)
 
-    metadata = tablets / "manifest"
+    metadata = tablets / "tablet" / "manifest"
     saved_metadata = work / "saved-tablet-metadata"
     metadata.rename(saved_metadata)
     reject_start(binary, directory, password, "NotFound")

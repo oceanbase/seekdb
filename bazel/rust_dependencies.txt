@@ -52,13 +52,15 @@ catalog-metadata: sql-types
 native-catalog: storage-engine tablet-storage transaction
 
 # Storage (rust/storage)
-storage-engine: file-io tablet-storage transaction wal
+storage-engine: file-io storage-metadata tablet-storage transaction wal
 file-io:
-kv: file-io
+kv: file-io storage-engine storage-metadata tablet-storage transaction wal
+sstable: dev/file-io dev/wal micro-block storage-io transaction
+storage-metadata: checksum file-io
 micro-block: checksum
 storage-io: checksum file-io
 tmp-file: file-io
-tablet-storage: dev/wal file-io kv micro-block storage-io transaction
+tablet-storage: dev/wal file-io micro-block sstable storage-io storage-metadata transaction
 
 # Transactions (rust/transaction)
 transaction: wal
@@ -74,11 +76,11 @@ fulltext-analysis:
 # Runtime (rust/runtime)
 variables: build/sql-decimal sql-decimal
 id-allocator:
-local: dev/file-io kv
+local: kv
 path-utils:
 
 # Services (rust/service)
-server: catalog-metadata dev/wal executor fulltext native-catalog parser physical-plan row-data scalar sql-engine sql-types storage-engine tablet-storage transaction variables
+server: catalog-metadata dev/wal executor fulltext kv native-catalog parser physical-plan row-data scalar sql-engine sql-types storage-engine storage-metadata tablet-storage transaction variables
 
 # Libraries (rust/libraries)
 uuid-generator:
