@@ -1,0 +1,996 @@
+# Estimates are not contracts; keep operator/name, casts, filters, results and warnings.
+--disable_query_log
+let $ci_restore_sql_mode = query_get_value(select @@session.sql_mode as value, value, 1);
+--enable_query_log
+#owner: zongmei.zzm
+#owner group: sql2
+#tags: datatype
+
+#--disable_abort_on_error TODO: rm
+--result_format 4
+
+connect (conn_admin, $OBMYSQL_MS0,admin,$OBMYSQL_PWD,test,$OBMYSQL_PORT);
+
+connection default;
+
+#case0: cast expr with const values
+--enable_warnings
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(12.3456 as number(10, 3)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(12.2354 as number(10, 3)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(12.2545 as number(4, 2)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(12.2555 as number(4, 2)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(123.456 as number(4, 2)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(99999.999994 as number(10, 5)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(99999.999999 as number(10, 5)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(-99999.999994 as number(10, 5)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(-99999.999995 as number(10, 5)) from dual;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain select cast(12.3456 as number(10, 3)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain select cast(12.2545 as number(4, 2)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain select cast(99999.999994 as number(10, 5)) from dual;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(1234567890123456789.1234567890123456789 as character(32)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(1234567890123456789.1234567890123456789 as character(38)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(1234567890123456789.1234567890123456789 as character(39)) from dual;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(99.49 as signed) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(99.54 as signed) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(-99.49 as signed) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(-99.54 as signed) from dual;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(999.49 as unsigned) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(-999.49 as unsigned) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(999.59 as unsigned) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(-999.59 as unsigned) from dual;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain select cast(1234567890123456789.1234567890123456789 as character(32)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain select cast(99.49 as signed) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain select cast(999.49 as unsigned) from dual;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(12 as binary(4)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(123 as binary(1)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(12.234 as binary(4)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(123.34 as binary(1)) from dual;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(99999.99999 as double) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(9999999999999999999999999999999999999.9 as double) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(9999999999999999999999999999999999999.9 as float(5)) from dual;
+
+--disable_warnings
+drop table if exists decimalint_t;
+--enable_warnings
+#case1
+create table decimalint_t(c0 number(10, 5));
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (1.12345);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (1.123456);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (1.123454);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values ('1.23e4');
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (1.23e4);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values ('00012.345');
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values ('   001.2345e3  ');
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (+.12e-3);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (-.23e+5);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (99999.999994);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (-99999.999994);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+--error 1264
+insert into decimalint_t values (1.23e5);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+--error 1366
+insert into decimalint_t values ('1e4;');
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+--error 1366
+insert into decimalint_t values ('1;.23e4');
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+--error 1366
+insert into decimalint_t values ('  ');
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+--error 1264
+insert into decimalint_t values (99999.999995);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+--error 1264
+insert into decimalint_t values (-99999.999995);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t;
+--explain_protocol 1
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where c0 = 1.12345;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where c0 = 1.123451;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where c0 = '1.123454123456789';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where c0 = '1.123455';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where c0 = 1.23e4;
+
+drop table decimalint_t;
+--explain_protocol 0
+create table decimalint_t(c0 number(10, 5), c1 number(15, 6));
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (1234.123, 112345.1234567);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (99999.99999, 100);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (100, 999999999.999999);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (99999.99999, 999999999.999999);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t;
+--explain_protocol 1
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where c0 + 1 = 1235.123;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where c0 + 100.12345678 = 1334.24645678;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where c0 + c1 = 100099.99999 or c0 + c1 = 1000000099.999999;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where c0 + c1 = 1000099999.999989;
+--explain_protocol 0
+
+drop table decimalint_t;
+create table decimalint_t (pk number(9, 5) primary key, c1 number(10, 5));
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (100.0, 1234.12345);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (111.222, 10000.1234);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (200.0, 1.12345);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (1.0, 100);
+
+--explain_protocol 3
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk > 100.12;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk >= 100 and pk < 111.22194;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk = 200 or pk >= 200;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk = 100 or pk = 200 or pk > 300;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk = 100;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk = 111.222;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk = 100.000000000;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk = '100.00';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk = '100.00000000000';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk = '-4294967295';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk = '99.9999999';
+
+--explain_protocol 0
+drop table decimalint_t;
+create table decimalint_t(pk number(10, 3) primary key, c0 number(10, 3));
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (12.234, 12.234);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (-12.234, -12.234);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (12.235, 12.235);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t values (-12.235, -12.245);
+
+--explain_protocol 3
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk = 12.2341;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk = '12.2345';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk = '-12.2341';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk = '-12.2345';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk = 10000000;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk != 12.2341;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk != '12.2345';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk != '-12.2341';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk != '-12.2345';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk != 10000000;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk >=12.2341;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk > 12.2345;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk >='-12.2345';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk > '-12.2341';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk > 12345678;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk > 12345678.0;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk < -12345678.0;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk > -12345678;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk < 12.2345;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk < '-12.2341';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk <= 12.2341;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk < '-12.2345';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk < 12345678;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t where pk < '-12345678';
+
+--explain_protocol 0
+drop table decimalint_t;
+
+--disable_warnings
+drop table if exists decimalint_t1;
+drop table if exists decimalint_t2;
+--enable_warnings
+
+create table decimalint_t1(c0 number(12, 2));
+create table decimalint_t2(pk int(10) primary key, c1 number(12, 2));
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t1 values (1), (2), (3);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t2 values (3, 3), (4, 4);
+
+--explain_protocol 3
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t2 where pk = (select max(c0) from decimalint_t1);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t2 where cast(pk as number(12, 2)) >= 3;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decimalint_t2 where cast(pk as number(11, 2)) >= 3;
+
+--explain_protocol 0
+drop table decimalint_t1, decimalint_t2;
+
+create table decimalint_t1 as select 0/1 as c0 from dual;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t1 values (1), (2), (3);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain select * from decimalint_t1 where c0 = 1.0;
+
+alter system flush plan cache;
+sleep 1;
+create table decimalint_t2(pk number primary key, c1 number);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decimalint_t2 values (3, 3), (4, 4);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain select * from decimalint_t2 where c1 = 3.0;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain select * from decimalint_t2 where pk = (select max(c0) from decimalint_t1);
+
+drop table decimalint_t1, decimalint_t2;
+
+--disable_warnings
+drop table if exists decimalint_misc_t;
+--enable_warnings
+
+create table decimalint_misc_t (a decimal(10, 2));
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast('1e1234' as decimal(10, 2)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast('100000000000000000000000' as decimal(10, 2)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(0.000000 as decimal) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+--error 1366
+insert into decimalint_misc_t values ('');
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+--error 1366
+insert into decimalint_misc_t values ('112.12.11');
+drop table decimalint_misc_t;
+
+--disable_warnings
+drop table if exists decint_misc0;
+drop table if exists decint_misc1;
+drop table if exists decint_misc2;
+drop table if exists decint_misc3;
+--enable_warnings
+
+create table decint_misc0 as select 0.035 as a from dual;
+create table decint_misc1 as select 00.0035 as a from dual;
+create table decint_misc2 as select 12.003500 as a from dual;
+create table decint_misc3 as select 0012.003500 as a from dual;
+desc decint_misc0;
+desc decint_misc1;
+desc decint_misc2;
+desc decint_misc3;
+
+drop table decint_misc0;
+drop table decint_misc1;
+drop table decint_misc2;
+
+--disable_warnings
+drop table if exists decint_in_t;
+--enable_warnings
+
+create table decint_in_t (a number(10, 2), b varchar(10));
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decint_in_t values (1.1, '1.1');
+
+
+--explain_protocol 1
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_in_t where a in (1.234, 2.345, 1.100000);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_in_t where (a, b) in ((1.1, 1.1), (1.2, 1.2));
+
+drop table decint_in_t;
+
+--disable_warnings
+drop table if exists decint_btw_t;
+--enable_warnings
+
+--explain_protocol 0
+create table decint_btw_t (pk decimal(10, 2) primary key, a decimal(10, 2), b varchar(64));
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decint_btw_t values (1.23, 1.23, '1.23');
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decint_btw_t values (1.24, 1.24, '1.24');
+--explain_protocol 1
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_btw_t where pk between 1.23 and 1.235;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_btw_t where pk between 1.231 and 1.245;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_btw_t where pk between '1.235' and 1.241;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_btw_t where b between '1.221' and 1.234;
+
+drop table decint_btw_t;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(-3.4 as decimal(2, 1));
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(-13.4 as decimal(2, 1));
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(3.4 as decimal(2, 1));
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(13.4 as decimal(2, 1));
+
+--disable_warnings
+drop table if exists decint_t;
+--enable_warnings
+
+create table decint_t (a bigint unsigned);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decint_t values (1), (2), (3), (1234), (5678), (12345678), (12345678901);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(a as decimal(10, 0)) from decint_t;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(a as decimal(4, 0)) from decint_t;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(a as decimal(19, 0)) from decint_t;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(a as decimal(10, 2)) from decint_t;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(a as decimal(4, 2)) from decint_t;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(a as decimal(19, 2)) from decint_t;
+
+drop table decint_t;
+
+create table decint_t(a number(10, 2), b varchar(128));
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decint_t values (1.23, '1.231');
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decint_t values (1.24, '1.235');
+
+--explain_protocol 1
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t where a > b;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t where a <= b;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t where b >= 1.24;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t where b >= 1.23;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t where a > 1.230;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t where a > 1.240;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t where a < '1.230';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t where a < '1.240';
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t where a >= 1.230;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t where a >= 1.240;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t where a <= '1.230';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t where a <= '1.240';
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t where a not between '1.234' and 1.245;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t where a not between 1.241 and '1.242';
+
+--explain_protocol 0
+drop table decint_t;
+
+connection conn_admin;
+alter system flush plan cache;
+connection default;
+set @test_var = 12.345;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select @test_var from dual;
+
+set @test_var = 123.345;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select @test_var from dual;
+
+set @test_var = 12.3456;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select @test_var from dual;
+
+set @test_var = 123.3456;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select @test_var from dual;
+
+set @test_var = 1234.3456;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select @test_var from dual;
+
+set @test_var = 123456790.12345678;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select @test_var from dual;
+
+set @test_var = 1234567890.12345678;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select @test_var from dual;
+
+set @test_var = 1234567.12345678;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select @test_var from dual;
+
+set @test_var = 123456.12345678;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select @test_var from dual;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select query_sql, hit_count from oceanbase.v$ob_plan_cache_plan_stat where statement = 'select @test_var from dual';
+
+connection conn_admin;
+alter system flush plan cache;
+
+connection default;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(1.0 * 2.0 as decimal(8, 0)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(1.0 * 9.0 as decimal(8, 0)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(32.0 * 33554432.0 as decimal(8, 0)) from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select cast(64.0 * 33554432.0 as decimal(8, 0)) from dual;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select query_sql, hit_count from oceanbase.v$ob_plan_cache_plan_stat where statement = 'select cast(? * ? as decimal(8, 0)) from dual';
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select 123 + 1.234 from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select 123456789 + 1.234 from dual;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select query_sql, hit_count from oceanbase.v$ob_plan_cache_plan_stat where statement = 'select ? + ? from dual';
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select 123 + 11.234 from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select query_sql, hit_count from oceanbase.v$ob_plan_cache_plan_stat where statement = 'select ? + ? from dual';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select 123456789 + 11.234 from dual;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select query_sql, hit_count from oceanbase.v$ob_plan_cache_plan_stat where statement = 'select ? + ? from dual';
+
+create table decint_t as select 1234 as a from dual;
+desc decint_t;
+drop table decint_t;
+
+create table decint_t as select -1234 as a from dual;
+desc decint_t;
+drop table decint_t;
+
+create table decint_t as select 1.23 + 1234 as a from dual;
+desc decint_t;
+drop table decint_t;
+
+create table decint_t as select 1.23 * 1234 as a from dual;
+desc decint_t;
+drop table decint_t;
+
+--disable_warnings
+drop table if exists decint_t2;
+--enable_warnings
+
+create table decint_t(a int(10), b bigint(10), c decimal(10, 2));
+
+create table decint_t2 as select a as a0, a + 123 as a1, a + 1.23 as a2, a * 123 as a3, a * 1.23 as a4, b as b0, b + 123 as b1, b + 1.23 as b2,  b * 123 as b3, b * 1.23 as b4, c + 123 as c0, c + 1.23 as c1, c * 123 as c2, c * 1.23 as c3 from decint_t;
+desc decint_t2;
+
+create view decint_v as select a as a0, a + 123 as a1, a + 1.23 as a2, a * 123 as a3, a * 1.23 as a4, b as b0, b + 123 as b1, b + 1.23 as b2,  b * 123 as b3, b * 1.23 as b4, c + 123 as c0, c + 1.23 as c1, c * 123 as c2, c * 1.23 as c3 from decint_t;
+desc decint_v;
+
+drop view decint_v;
+
+# cast to json
+--disable_warnings
+DROP TABLE IF EXISTS T1;
+DROP TABLE IF EXISTS T2;
+--enable_warnings
+CREATE TABLE T1(C1 DECIMAL,C2 DECIMAL(10,10),C3 DECIMAL(0)UNSIGNED,C4 DECIMAL(65),C5 DECIMAL(65,30),C6 DECIMAL(3,2),C7 DECIMAL(0,0)ZEROFILL);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+INSERT INTO T1 VALUES (NULL,NULL,NULL,NULL,NULL,NULL,NULL);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+INSERT INTO T1 VALUES (0,0,0,0,0,0,0);
+
+CREATE TABLE T2(C1 JSON);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+INSERT INTO T2 SELECT C1 FROM T1 WHERE C1 = 0;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+SELECT CAST(C1 AS DECIMAL),CAST(C1 AS DECIMAL(65,0)) FROM T2;
+
+DROP TABLE T1;
+DROP TABLE T2;
+
+--disable_warnings
+DROP TABLE IF EXISTS T4;
+--enable_warnings
+CREATE TABLE T4(C1 DECIMAL(10,10));
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+INSERT INTO T4 VALUES (-0.1);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+SELECT CASE WHEN ! C1 NOT LIKE (1) THEN 1 END RE FROM T4;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+SELECT CASE WHEN NOT C1 NOT LIKE (1) THEN 1 END RE FROM T4;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+SELECT !C1 from t4;
+
+DROP TABLE T4;
+
+drop table if exists decint_t;
+create table decint_t(a decimal(15, 12) primary key);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert ignore into decint_t values (NULL);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from decint_t;
+drop table decint_t;
+
+create table decint_t (c1 decimal(64, 2) primary key, c2 decimal(64, 2), c3 int);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decint_t values (1, 2, 3);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decint_t values (2, 2, 3);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decint_t values (3, 2, 3);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into decint_t values (4, 2, 3);
+create index i1 on decint_t(c2) global;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select c1 from decint_t where c1 = 1.00;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select c1 from decint_t where c1 = 1.0;
+
+--disable_warnings
+drop table if exists t1;
+--enable_warnings
+
+#bug:
+CREATE TABLE `t1` (
+  `c0` double unsigned zerofill NOT NULL,
+  PRIMARY KEY (`c0`),
+  UNIQUE KEY `c0` (`c0`) BLOCK_SIZE 16384 LOCAL,
+  KEY `i180` (`c0`) BLOCK_SIZE 16384 LOCAL
+) DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+INSERT INTO `t1` VALUES (00000000000000000000000);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain INSERT /*+parallel(3) enable_parallel_dml*/   INTO t1(c0) VALUES(0.0) ON DUPLICATE KEY UPDATE c0=0.0;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+INSERT /*+parallel(3) enable_parallel_dml*/   INTO t1(c0) VALUES(0.0) ON DUPLICATE KEY UPDATE c0=0.0;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t1;
+
+drop table t1;
+CREATE TABLE `t1` (
+  `c0` float unsigned zerofill NOT NULL,
+  PRIMARY KEY (`c0`),
+  UNIQUE KEY `c0` (`c0`) BLOCK_SIZE 16384 LOCAL,
+  KEY `i180` (`c0`) BLOCK_SIZE 16384 LOCAL
+) DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd' BLOCK_SIZE = 16384 TABLET_SIZE = 134217728 PCTFREE = 0;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+INSERT INTO `t1` VALUES (00000000000000000000000);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain INSERT /*+parallel(3) enable_parallel_dml*/   INTO t1(c0) VALUES(0.0) ON DUPLICATE KEY UPDATE c0=0.0;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+INSERT /*+parallel(3) enable_parallel_dml*/   INTO t1(c0) VALUES(0.0) ON DUPLICATE KEY UPDATE c0=0.0;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t1;
+
+drop table t1;
+
+CREATE TABLE `t1` (
+  `c0` decimal(10,0) DEFAULT NULL COMMENT 'asdf',
+  UNIQUE KEY `c0` (`c0`) BLOCK_SIZE 16384 LOCAL,
+  KEY `i750` (`c0`) BLOCK_SIZE 16384 LOCAL
+);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+SELECT ALL * FROM t1 WHERE CAST(GREATEST( EXISTS (SELECT 1), t1.c0) AS SIGNED);
+
+drop table t1;
+
+#bug:
+--disable_warnings
+drop table if exists t0;
+
+CREATE TABLE t0(c0 DECIMAL  NULL, c1 BIGINT  COMMENT 'asdf'  , c2 DATETIME  COMMENT 'asdf'  NULL, c3 MEDIUMINT ZEROFILL ) PARTITION BY HASH(c3)  SUBPARTITION BY KEY (c1, c2, c3) subpartitions 17 partitions 15;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+INSERT INTO `t0` VALUES (NULL,NULL,'2023-10-21 12:04:33',NULL),(NULL,NULL,'2023-10-21 12:04:33',NULL),(NULL,NULL,'2023-10-21 12:04:33',NULL),(NULL,-9223372036854775808,'2023-10-21 12:04:32',08015610),(NULL,-9223372036854775808,'2023-10-21 12:04:32',NULL),(NULL,-9223372036854775808,'2023-10-21 12:04:32',NULL),(NULL,-9223372036854775808,'2023-10-21 12:04:32',NULL),(NULL,-9223372036854775808,'2023-10-21 12:04:32',NULL),(NULL,-9223372036854775808,'2023-10-21 12:04:32',NULL),(9305492205,-9223372036854775808,NULL,NULL),(NULL,-9223372036854775808,NULL,NULL),(NULL,-9223372036854775808,NULL,NULL),(NULL,-9223372036854775808,NULL,NULL),(NULL,-9223372036854775808,NULL,NULL),(-1824481219,-9223372036854775808,NULL,NULL),(-918827243,-9223372036854775808,NULL,NULL),(-2816655604,-9223372036854775808,NULL,NULL),(-3086517,-9223372036854775808,NULL,NULL),(NULL,NULL,NULL,NULL),(5827834355,NULL,NULL,NULL),(1932554768,NULL,NULL,NULL),(NULL,NULL,'2023-10-21 12:04:27',NULL),(NULL,NULL,'2023-10-21 12:04:27',NULL),(5827834355,NULL,NULL,NULL),(NULL,NULL,'2023-10-21 12:04:27',NULL),(NULL,NULL,NULL,NULL),(NULL,NULL,NULL,NULL),(NULL,NULL,NULL,NULL),(NULL,NULL,NULL,NULL),(9999999999,NULL,NULL,NULL),(-1732953623,NULL,NULL,NULL),(2781483,-9223372036854775808,'2023-10-21 12:04:27',05966385),(4663403524,NULL,NULL,03337965),(NULL,-9223372036854775808,'2023-10-21 12:04:27',NULL),(NULL,-9223372036854775808,'2023-10-21 12:04:27',NULL),(-3437353999,-9223372036854775808,'2023-10-21 12:04:27',NULL),(NULL,NULL,NULL,05290005),(9976447453,NULL,'2023-10-21 12:04:33',06400035),(NULL,-9223372036854775808,'2023-10-21 12:04:33',03206116),(-1732953623,-9223372036854775808,'2023-10-21 12:04:32',05763691),(NULL,-9223372036854775808,'2023-10-21 12:04:32',07584917),(NULL,-9223372036854775808,NULL,05363133),(-4686551355,-9223372036854775808,'2023-10-21 12:04:32',03279259),(NULL,-9223372036854775808,'2023-10-21 12:04:32',03939109),(NULL,NULL,'2023-10-21 12:04:32',05881504),(-8486593270,-9223372036854775808,'2023-10-21 12:04:32',01949749),(3358063738,-9223372036854775808,'2023-10-21 12:04:33',02121304),(7059819000,-9223372036854775808,'2023-10-21 12:04:27',05235260),(NULL,-9223372036854775808,'2023-10-21 12:04:27',05235260),(NULL,-9223372036854775808,'2023-10-21 12:04:27',05235260),(-3253434989,-9223372036854775808,'2023-10-21 12:04:32',05406005),(-5179229285,-9223372036854775808,'2023-10-21 12:04:27',06432230),(-49925,-9223372036854775808,'2023-10-21 12:04:27',00184790),(-6072749402,-9223372036854775808,NULL,01097780),(-5401794531,-9223372036854775808,'2023-10-21 12:04:32',08388607),(9534071165,-9223372036854775808,'2023-10-21 12:04:33',08384452),(-2074625279,-9223372036854775808,'2023-10-21 12:04:27',07544197),(NULL,-9223372036854775808,'2023-10-21 12:04:32',05951887),(3582434636,-9223372036854775808,'2023-10-21 12:04:33',07020142),(NULL,NULL,'2023-10-21 12:04:32',05522123),(NULL,-9223372036854775808,'2023-10-21 12:04:32',07631258),(NULL,-9223372036854775808,'2023-10-21 12:04:32',04155698),(NULL,-9223372036854775808,'2023-10-21 12:04:32',03929484),(9999999999,NULL,'2023-10-21 12:04:27',05434419),(NULL,NULL,NULL,04376859),(1932554768,-9223372036854775808,'2023-10-21 12:04:27',01469485),(-5391915861,NULL,'2023-10-21 12:04:27',08141515),(3558088,NULL,NULL,02871190),(5827834355,-9223372036854775808,'2023-10-21 12:04:27',08356301),(-9178937023,-9223372036854775808,'2023-10-21 12:04:32',07551371),(-9778632228,-9223372036854775808,'2023-10-21 12:04:27',05039291),(NULL,-9223372036854775808,'2023-10-21 12:04:27',05039291),(NULL,-9223372036854775808,'2023-10-21 12:04:27',05039291),(1390215032,-9223372036854775808,'2023-10-21 12:04:33',03971593),(4535170452,-9223372036854775808,'2023-10-21 12:04:33',01599824),(-8234520225,-9223372036854775808,'2023-10-21 12:04:33',03734189),(837361960,-9223372036854775808,'2023-10-21 12:04:32',04212704);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+SELECT * FROM t0 WHERE (((((((CAST(t0.c2 AS SIGNED)) | (CAST(t0.c0 AS SIGNED)))) NOT IN (LEAST(t0.c0, -3697150, t0.c1), t0.c0)) OR ((((CAST(concat(t0.c3,'') AS SIGNED)) ^ (CAST('' AS SIGNED)))) NOT IN (IFNULL(t0.c1, concat(t0.c3,''))))) OR ((t0.c0) IN ((t0.c1) IN (concat(t0.c3,''), 1272724566)))) || ((length('')) IN ((t0.c1) NOT IN ("2023-10-21 12:07:34", t0.c1), (NULL) = (t0.c2)))) IS UNKNOWN;
+
+drop table t0;
+--enable_warnings
+
+#bug:
+CREATE TABLE t0(c0 FLOAT(13, 0)  COMMENT 'asdf' , c1 TINYTEXT  NULL, c2 FLOAT ZEROFILL , c3 FLOAT(38, 0) ZEROFILL ) AUTO_INCREMENT = 3356122272904196 PARTITION BY KEY(c3)  partitions 12;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+INSERT INTO `t0` VALUES (3787018993664,'s*xOJ\'{q-wg',001769240000,00000000000000000000117305168990568450),(-5208685412352,'',001769240000,00000000000000000000000000381109862400),(1019299392,'ki5a8e{*a zEscPSn#ty4^C/VB',NULL,00000000000000000000614166235835269100),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(1769240064,'BRu',003.35612e15,00000000000000000000299046065875714050),(-8694419423232,'\\%8bLRg6|6Pg,gD(m3}%*|xZ2',003.35612e15,00000000000000000000003356122341703680),(-4793813172224,'dl/64eE6\')YjEZ^xWCzm<u32VTqqm',001769240000,00000000000000000000000000001769240064),(-2898091048960,'+6',001769240000,00000000000000000000000000001769240064),(-4518449250304,'{',4348650000000,00000000000000000000003356122341703680),(NULL,'RlzgDH',004.34876e17,00000000000000000000046116498376228860),(NULL,NULL,NULL,00000000000000000000003356122341703680),(NULL,' /&gbxDQuFomzbTvV',NULL,00000000000000000000003356122341703680),(NULL,'7.09232292536E12',001769240000,00000000000000000000003356122341703680),(NULL,'{',NULL,00000000000000000000147369038119436300),(-8739238707200,'p&xm/u1n4M.omC6d8#*9-W',001769240000,00000000000000000000285103347902447600),(5209405259776,'6?y',003.35612e15,00000000000000000000557927315586154500),(1769240064,'bousuU',001769240000,00000000000000000000486372301441335300),(NULL,'1019299387',NULL,00000000000000000000371461069912145900),(NULL,' &4_zCR>!',NULL,00000000000000000000543264365957087200),(9381547606016,NULL,NULL,00000000000000000000000000000000000000),(-4020783808512,'IS>jSDA3jW&i3Q',001769240000,00000000000000000000357308087519936500),(NULL,'wk\'wg_H9_6\\aJi*Zh1E<S3yI',NULL,00000000000000000000540397320668184600),(8523034394624,'',7782710000000,00000000000000000000130871871167004670),(-7464166096896,'v,',001019300000,00000000000000000000000000000000000000),(1019299392,'1769240110',NULL,00000000000000000000109922549705474050),(NULL,'1769240110',NULL,00000000000000000000128281129714188290),(4428514459648,'-6.1843137473362611E17',NULL,00000000000000000000520877999977922560),(NULL,NULL,NULL,00000000000000000000000000001019299392),(1684585054208,'}b0jJ/WjF-<7ZEYA5Y~q_[',NULL,00000000000000000000564602210160214000),(NULL,'F',NULL,00000000000000000000000000001019299392),(NULL,'7.09232292536E12',NULL,00000000000000000000000000001019299392),(2731012521984,'r',003.35612e15,00000000000000000000194999297719140350),(1019299392,'3356122272904196',NULL,00000000000000000000213612655187853300),(7482135019520,NULL,381110000000,NULL),(NULL,'3356122272904196',001769240000,NULL),(1213059432448,'3356122272904196',001769240000,NULL),(NULL,NULL,NULL,00000000000000000000259393312891338750),(-8531291406336,NULL,004.06347e17,NULL),(5846667362304,NULL,NULL,NULL),(NULL,NULL,003.35612e15,NULL),(2045513433088,'1019299387',NULL,NULL),(-6448681582592,'*kfHL',NULL,NULL),(-4103475560448,'',NULL,NULL),(5983578882048,'1019299387',NULL,NULL),(NULL,'kz!,5H(SL\'<',NULL,NULL),(NULL,'1769240110',NULL,NULL),(NULL,'CW ',NULL,NULL),(NULL,'Pq',NULL,NULL),(NULL,'',001019300000,NULL),(985321242624,NULL,NULL,NULL),(NULL,NULL,003.35612e15,NULL),(NULL,NULL,001019300000,NULL),(NULL,NULL,001769240000,NULL),(NULL,NULL,003.35612e15,NULL),(NULL,NULL,004.56942e17,NULL),(NULL,NULL,003.35612e15,NULL),(7552935919616,NULL,NULL,NULL),(-9554001657856,'R',001769240000,00000000000000000000462853713363468300);
+
+--disable_warnings
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain SELECT ALL * FROM t0 WHERE (((IFNULL('-1612738832', t0.c1)) IN ('', (+ (concat(t0.c3,''))))) OR (('Jg>[L*l%?zX)C''_e') NOT IN (COALESCE(concat(t0.c3,''), '2023-10-29 11:10:03'), (NULL) OR (t0.c1), (concat(t0.c3,'')) NOT IN ('ov?Ze)BZX4Z&E[i>4E?h', NULL, concat(t0.c3,''), concat(t0.c0,''))))) || ((((concat(t0.c2,'')) IS NOT FALSE) IN (CAST("2023-10-29 11:10:03" AS SIGNED))) >= ((concat(t0.c0,'')) && (concat(t0.c0,''))));
+--echo # Guarded predicate result 1
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select count(*) as guarded_rows_1 from (SELECT ALL * FROM t0 WHERE (((IFNULL('-1612738832', t0.c1)) IN ('', (+ (concat(t0.c3,''))))) OR (('Jg>[L*l%?zX)C''_e') NOT IN (COALESCE(concat(t0.c3,''), '2023-10-29 11:10:03'), (NULL) OR (t0.c1), (concat(t0.c3,'')) NOT IN ('ov?Ze)BZX4Z&E[i>4E?h', NULL, concat(t0.c3,''), concat(t0.c0,''))))) || ((((concat(t0.c2,'')) IS NOT FALSE) IN (CAST("2023-10-29 11:10:03" AS SIGNED))) >= ((concat(t0.c0,'')) && (concat(t0.c0,''))))) guarded_result;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select count(*) as reference_rows_1 from (select /*+ NO_REWRITE */ ALL * FROM t0 WHERE (((IFNULL('-1612738832', t0.c1)) IN ('', (+ (concat(t0.c3,''))))) OR (('Jg>[L*l%?zX)C''_e') NOT IN (COALESCE(concat(t0.c3,''), '2023-10-29 11:10:03'), (NULL) OR (t0.c1), (concat(t0.c3,'')) NOT IN ('ov?Ze)BZX4Z&E[i>4E?h', NULL, concat(t0.c3,''), concat(t0.c0,''))))) || ((((concat(t0.c2,'')) IS NOT FALSE) IN (CAST("2023-10-29 11:10:03" AS SIGNED))) >= ((concat(t0.c0,'')) && (concat(t0.c0,''))))) guarded_result;
+
+--enable_warnings
+drop table t0;
+
+#bug:
+--disable_warnings
+drop table if exists t_time;
+drop table if exists t_tiny;
+--enable_warnings
+create table t_time(a time);
+create table t_tiny(a tinyint unsigned);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into t_tiny values (1);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into t_time values ('1996-04-20 19:12:13');
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain (select a from t_tiny) union (select sum(a) as a from t_time);
+(select a from t_tiny) union (select sum(a) as a from t_time);
+
+drop table t_time;
+drop table t_tiny;
+
+#bug
+--disable_warnings
+drop table if exists t_bit;
+--enable_warnings
+
+create table t_bit (a bit(10));
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into t_bit values (1);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain select sum(a) from t_bit;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select sum(a) from t_bit;
+
+drop table t_bit;
+
+#bug aone bug 54275865
+--disable_warnings
+drop table if exists xy_t;
+--enable_warnings
+
+ CREATE TABLE `xy_t` (
+  `c1` decimal(17,0) DEFAULT NULL
+);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into xy_t values(30394296620871388),(-948546322),(48398962701996616),(1668328613),(-5850916809818564),(-1536187485);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select c1, 0|c1, ((0 | c1)) != c1 FROM xy_t;
+
+drop table xy_t;
+
+#bug 54343096
+--disable_warnings
+drop table if exists t9;
+--enable_warnings
+create table t9 (c11  decimal(64,7) DEFAULT NULL, c47 decimal(64,16) DEFAULT NULL, c34 int(127) DEFAULT NULL);
+create index u_3_JRh on t9(c11, c34, c47);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into t9 values (17551.9221266197930001, 17550.9221266197930000, 99705318);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into t9 values (17550.9221266197930001, 17550.9221266197930000, 99705318);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+explain SELECT /* expect one row */
+  t9_25.c11,
+  t9_25.c47,
+  t9_25.c34
+FROM t9 AS t9_25
+WHERE
+ t9_25.c11 >= (
+   (
+     SELECT t9_25.c47 FROM t9 AS t9_25 ORDER BY 1 ASC LIMIT 1
+   )
+   UNION
+   (
+     SELECT t9_25.c34 FROM t9 AS t9_25 ORDER BY 1 DESC LIMIT 1
+   )
+   ORDER BY 1 LIMIT 1
+ );
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+SELECT /* expect one row */
+  t9_25.c11,
+  t9_25.c47,
+  t9_25.c34
+FROM t9 AS t9_25
+WHERE
+ t9_25.c11 >= (
+   (
+     SELECT t9_25.c47 FROM t9 AS t9_25 ORDER BY 1 ASC LIMIT 1
+   )
+   UNION
+   (
+     SELECT t9_25.c34 FROM t9 AS t9_25 ORDER BY 1 DESC LIMIT 1
+   )
+   ORDER BY 1 LIMIT 1
+ );
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+SELECT /* expect one row */
+  t9_25.c11,
+  t9_25.c47,
+  t9_25.c34
+FROM t9 AS t9_25
+WHERE
+ t9_25.c11 <= (
+   (
+     SELECT t9_25.c47 FROM t9 AS t9_25 ORDER BY 1 ASC LIMIT 1
+   )
+   UNION
+   (
+     SELECT t9_25.c34 FROM t9 AS t9_25 ORDER BY 1 DESC LIMIT 1
+   )
+   ORDER BY 1 LIMIT 1
+ );
+
+drop table t9;
+
+create table t9(c1 number(10, 2), c2 number(10, 3), c3 int);
+create index idx_t9 on t9(c1, c2, c3);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into t9 values (100, 8888888.999, 100);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t9 where c1 != (select c2 from t9 limit 1);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t9 where c1 = (select c2 from t9 limit 1);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t9 where c1 >= (select c2 from t9 limit 1);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t9 where c1 <= (select c2 from t9 limit 1);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t9 where c1 < (select c2 from t9 limit 1);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t9 where c1 > (select c2 from t9 limit 1);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t9 where c1 != (select c3 from t9 limit 1);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t9 where c1 = (select c3 from t9 limit 1);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t9 where c1 >= (select c3 from t9 limit 1);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t9 where c1 <= (select c3 from t9 limit 1);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t9 where c1 < (select c3 from t9 limit 1);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t9 where c1 > (select c3 from t9 limit 1);
+
+drop table t9;
+
+set @a3 = 12;
+set @a4 =  ((@a3 ^ false ^ 2) % 1.95);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select @a4;
+
+--disable_warnings
+DROP TABLE /*! IF EXISTS*/ table10_key_pk_parts_10_int_not_null;
+--enable_warnings
+CREATE TABLE table10_key_pk_parts_10_int_not_null (
+pk int not null,
+col_double_index double,
+col_varchar_20 varchar(20),
+col_bigint bigint,
+col_decimal_20_0_index decimal(20,0),
+col_timestamp timestamp NULL DEFAULT NULL,
+col_timestamp_index timestamp NULL DEFAULT NULL,
+col_double_unique_index double,
+col_decimal_20_0 decimal(20,0),
+col_varchar_20_unique_index varchar(20),
+col_bigint_unique_index bigint,
+col_double double,
+col_decimal_20_0_unique_index decimal(20,0),
+col_timestamp_unique_index timestamp NULL DEFAULT NULL,
+col_bigint_index bigint,
+col_varchar_20_index varchar(20),
+/*Indices*/
+primary key (pk) ,
+index idx4(pk, col_double_index ),
+index idx7(pk, col_decimal_20_0_index ),
+index idx13(pk, col_timestamp_index ),
+unique index idx5(pk, col_double_unique_index ),
+unique index idx11(pk, col_varchar_20_unique_index ),
+unique index idx2(pk, col_bigint_unique_index ),
+unique index idx8(pk, col_decimal_20_0_unique_index ),
+unique index idx14(pk, col_timestamp_unique_index ),
+index idx1(pk, col_bigint_index ),
+index idx10(pk, col_varchar_20_index ))    PARTITION BY key (pk) partitions 10;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+INSERT INTO table10_key_pk_parts_10_int_not_null VALUES  (1, 0, 'u', -2775624745343778816, 0, '2009-01-24 01:20:57.058189', NULL, 2, 0, '', -4934256341737799680, 5, 0, NULL, 3558688130552823808, '') ,  (2, 8, '', 1838313072897294336, 0, NULL, NULL, 5, 0, 'h', -9017332353902575616, 0, 0, '2007-07-20 04:56:34.040475', 9, 'qv') ,  (3, 2, 'h', 0, 0, '2001-04-21 02:20:38.048434', '2005-11-27 05:17:02.045987', 0, 0, 'q', 5, 0, 9, '2003-06-04 10:24:59.059360', 4373839663106883584, 's') ,  (4, 0, '', 6, 0, '2004-05-10 02:51:58.001214', NULL, 3, 4, 'ps', 3074551170610495488, 0, 6, NULL, 0, 'h') ,  (5, 0, 'i', 3, 9, '2003-02-14 11:32:02.037825', '2003-02-11 15:14:41.030749', 0, 0, '', 7699466512943284224, 0, 9, '2006-02-10 23:42:25.029146', 7, NULL) ,  (6, 3, 'z', 4, 9, NULL, NULL, 0, 0, 'p', 7, 2, 0, NULL, 3, 'c') ,  (7, 0, 'o', -2266436512474202112, 0, NULL, NULL, 0, 0, '', 7, 0, 7, NULL, 0, NULL) ,  (8, 7, '', 1, 0, NULL, '2001-05-18 18:11:39.004219', 0, 7, '', 7, 0, 1, NULL, 0, '') ,  (9, 0, 'g', -7494834204874637312, 7, '2004-02-05 13:18:47.003537', NULL, 7, 0, 'o', 5, 0, 0, NULL, -5273996638627561472, 'sg') ,  (10, 0, 't', 7, 9, '2005-09-03 19:48:18.003816', NULL, 0, 0, 'w', 5, 3, 0, '2002-09-04 17:21:44.060939', 6, 'wt');
+
+set sql_mode = '';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+update table10_key_pk_parts_10_int_not_null SET col_decimal_20_0 = 'm', col_varchar_20_index = 'w' where col_bigint_index >= 1;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from table10_key_pk_parts_10_int_not_null order by 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 limit 100;
+
+--disable_warnings
+drop table if exists t;
+--enable_warnings
+
+set sql_mode = 'STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_AUTO_CREATE_USER';
+create table t (a decimal(20, 0));
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into t values (1), (2), (3);
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+--error 1366
+update t set a = '';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+--error 1366
+update t set a = '1w';
+
+set sql_mode = '';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+update t set a = '';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into t values (123);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+update t set a = '1w';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t;
+
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into t values (123);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+update t set a = 'm';
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select * from t;
+
+set sql_mode = 'STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_AUTO_CREATE_USER';
+
+set @a = 1.23;
+# invalid decimal int
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select 1 from dual where @a = 'h';
+
+use test;
+
+--result_format 4
+--echo # Guarded predicates with nonempty boundary data.
+create table guarded_nvl(c1 tinytext);
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+insert into guarded_nvl values (NULL),(''),('x');
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select count(*) as guarded_rows from (select c1 from guarded_nvl where ifnull('-1612738832',c1)='-1612738832') guarded_result;
+--replace_regex /(?m)^(\|[ ]*[0-9]+[ ]*\|[A-Z _()-]+\|[^|\r\n]*\|)[ ]*[0-9]+[ ]*\|[ ]*[0-9]+[ ]*\|$/\1EST_ROWS|EST_TIME|/
+select count(*) as guarded_rows from (select /*+ NO_REWRITE */ c1 from guarded_nvl where ifnull('-1612738832',c1)='-1612738832') guarded_result;
+drop table guarded_nvl;
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+disconnect conn_admin;
+--enable_query_log
+
+--delimiter ;
+--disable_query_log
+connection default;
+eval set session sql_mode='$ci_restore_sql_mode';
+--enable_query_log
