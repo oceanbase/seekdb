@@ -133,7 +133,7 @@ impl crate::TabletView {
     /// snapshot floor has passed it. History compaction retains that anchor.
     pub fn major_row(&self, key: &[u8]) -> Result<Option<crate::VisibleRow>, Error> {
         match self.major_baseline()? {
-            Some(version) => Ok(self.read_version_at(key, version)?.and_then(PhysicalRow::into_visible)),
+            Some(version) => Ok(self.read_version_at(key, version)?.and_then(crate::visible_row)),
             None => Ok(None),
         }
     }
@@ -584,7 +584,7 @@ fn prepare_row(
             old.check_history(lower)?;
             let base = old
                 .read_version_at(&row.key, version)?
-                .and_then(PhysicalRow::into_visible)
+                .and_then(crate::visible_row)
                 .ok_or(Error::Transaction(
                     transaction::Error::PhysicalMergeRequired,
                 ))?;

@@ -6,6 +6,7 @@ package(default_visibility = ["//rust:__subpackages__"])
 native_rust_library(
     crate_name = "tablet_storage",
     deps = [
+        "//rust/storage/sstable:sstable",
         "//rust/storage/file-io:file_io",
         "//rust/storage/kv:kv",
         "//rust/storage/micro-block:micro_block",

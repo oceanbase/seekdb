@@ -25,7 +25,21 @@ use storage_io::{
 };
 use transaction::{PhysicalTxPin, Reader, TabletId, TxId};
 
-use crate::macro_block::{self, append_index, finish_index, index_writer};
+use crate::macro_block::{append_index, finish_index, index_writer};
+
+pub mod macro_block;
+mod key;
+pub use key::{append_pending_identity, decode_key, row_namespace, row_prefix};
+
+/// Largest logical row that leaves room for its physical record tag.
+pub const MAX_ROW_BYTES: usize = 16 * 1024 * 1024 - 1;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PhysicalRow<V = u64> {
+    pub key: Vec<u8>,
+    pub version: V,
+    pub data: transaction::FrozenTabletData,
+}
 
 mod rows;
 pub use rows::{RowWriter, Rows, VersionRows};
@@ -217,7 +231,7 @@ impl<'a> Writer<'a> {
 }
 
 impl Sstable {
-    pub(crate) fn bind_transactions(&self, reader: &Reader) -> transaction::Result<()> {
+    pub fn bind_transactions(&self, reader: &Reader) -> transaction::Result<()> {
         if !self.transactions.is_empty() && self.pins.get().is_none() {
             let pins = self.transactions.iter().map(|(&id, &sequence)| {
                 Ok((id, reader.pin_pending_transaction(id, sequence)?))
@@ -227,29 +241,29 @@ impl Sstable {
         Ok(())
     }
 
-    pub(crate) fn pending_outcome(&self, id: TxId, sequence: u64) -> transaction::Result<transaction::Outcome> {
+    pub fn pending_outcome(&self, id: TxId, sequence: u64) -> transaction::Result<transaction::Outcome> {
         self.pins.get().and_then(|pins| pins.get(&id))
             .map(|pin| pin.outcome(sequence)).ok_or(transaction::Error::ReplayIncomplete)
     }
 
-    pub(crate) fn pending_transactions(&self) -> impl Iterator<Item = TxId> + '_ {
+    pub fn pending_transactions(&self) -> impl Iterator<Item = TxId> + '_ {
         self.transactions.keys().copied()
     }
 
-    pub(crate) fn transaction_outcome(&self, id: TxId) -> transaction::Result<transaction::Outcome> {
+    pub fn transaction_outcome(&self, id: TxId) -> transaction::Result<transaction::Outcome> {
         self.pins.get().and_then(|pins| pins.get(&id))
             .map(PhysicalTxPin::transaction_outcome).ok_or(transaction::Error::ReplayIncomplete)
     }
 
-    pub(crate) fn has_pending(&self) -> bool {
+    pub fn has_pending(&self) -> bool {
         !self.transactions.is_empty()
     }
 
-    pub(crate) fn tablet(&self) -> TabletId {
+    pub fn tablet(&self) -> TabletId {
         self.tablet
     }
 
-    pub(crate) fn belongs_to(&self, file: &BlockFile) -> bool {
+    pub fn belongs_to(&self, file: &BlockFile) -> bool {
         self.root.belongs_to(file)
     }
 

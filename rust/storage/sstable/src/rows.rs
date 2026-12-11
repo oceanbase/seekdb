@@ -182,7 +182,7 @@ impl StoredRow {
 /// Visits each macroblock once, retaining only that block's inline rows and LOB references.
 pub struct VersionRows<'a> {
     table: &'a Sstable,
-    bounds: kv::Range,
+    bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
     blocks: std::ops::Range<usize>,
     rows: std::vec::IntoIter<StoredRow>,
     reverse: bool,
@@ -191,12 +191,13 @@ pub struct VersionRows<'a> {
 
 impl Sstable {
     /// Scan physical versions over encoded composite keys (key ascending, version descending).
-    pub fn rows(&self, bounds: kv::Range, reverse: bool) -> Rows<'_> {
+    pub fn rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> Rows<'_> {
         Rows(self.version_rows(bounds, reverse))
     }
 
-    pub fn version_rows(&self, bounds: kv::Range, reverse: bool) -> VersionRows<'_> {
-        let blocks = self.block_range(&bounds);
+    pub fn version_rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> VersionRows<'_> {
+        let bounds = bounds.into();
+        let blocks = self.block_range(&bounds.0, &bounds.1);
         VersionRows {
             table: self,
             bounds,
@@ -207,14 +208,14 @@ impl Sstable {
         }
     }
 
-    fn block_range(&self, bounds: &kv::Range) -> std::ops::Range<usize> {
-        let first = match &bounds.start {
+    fn block_range(&self, start: &Bound<Vec<u8>>, end: &Bound<Vec<u8>>) -> std::ops::Range<usize> {
+        let first = match start {
             Bound::Included(key) | Bound::Excluded(key) => {
                 self.lower_bound(key).unwrap_or(self.macros.len())
             }
             Bound::Unbounded => 0,
         };
-        let end = match &bounds.end {
+        let end = match end {
             Bound::Included(key) | Bound::Excluded(key) => self
                 .lower_bound(key)
                 .map_or(self.macros.len(), |index| index + 1),
@@ -223,12 +224,13 @@ impl Sstable {
         first..end
     }
 
-    pub(crate) fn visit_blocks(
+    pub fn visit_blocks(
         &self,
-        range: &kv::Range,
+        start: &Bound<Vec<u8>>,
+        end: &Bound<Vec<u8>>,
         mut visit: impl FnMut(crate::macro_block::Block<'_>, u64) -> Result<()>,
     ) -> Result<()> {
-        for index in self.block_range(range) {
+        for index in self.block_range(start, end) {
             let len = self.macros[index].object.reference().length.get();
             visit(self.read_macroblock(index)?.open()?, len)?;
         }
@@ -242,8 +244,8 @@ impl VersionRows<'_> {
         let block = block.open()?;
         let owner = row_namespace(self.table.tablet);
         let bounds = (
-            self.bounds.start.as_ref().map(Vec::as_slice),
-            self.bounds.end.as_ref().map(Vec::as_slice),
+            self.bounds.0.as_ref().map(Vec::as_slice),
+            self.bounds.1.as_ref().map(Vec::as_slice),
         );
         let mut rows = Vec::new();
         for position in 0..block.microblock_count() {

@@ -227,7 +227,7 @@ impl TabletView {
         let mut bytes: u64 = 0;
         let mut split_keys = Vec::new();
         for table in &self.tables {
-            table.visit_blocks(range, |block, len| {
+            table.visit_blocks(&range.start, &range.end, |block, len| {
                 bytes = bytes.saturating_add(len);
                 for position in 0..block.microblock_count() {
                     let key = block.microblock(position)?.cell(0, 0)?.bytes()?;

@@ -123,6 +123,12 @@ pub struct Range {
     pub end: Bound<Vec<u8>>,
 }
 
+impl From<Range> for (Bound<Vec<u8>>, Bound<Vec<u8>>) {
+    fn from(range: Range) -> Self {
+        (range.start, range.end)
+    }
+}
+
 impl Default for Range {
     fn default() -> Self {
         Self::all()

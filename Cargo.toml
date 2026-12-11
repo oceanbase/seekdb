@@ -51,6 +51,7 @@ sql-types = { path = "rust/shared/sql-types" }
 standby-rpc = { path = "rust/replication/standby-rpc" }
 storage-io = { path = "rust/storage/storage-io" }
 table-access = { path = "rust/catalog/table-access" }
+sstable = { path = "rust/storage/sstable" }
 tablet-storage = { path = "rust/storage/tablet-storage" }
 table-scan = { path = "rust/storage/table-scan" }
 tmp-file = { path = "rust/storage/tmp-file" }

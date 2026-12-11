@@ -23,7 +23,7 @@ pub use backfill_log::{BackfillAttempt, BackfillBuild, BackfillSource};
 mod history;
 mod metadata;
 mod image;
-pub mod macro_block;
+pub use sstable::macro_block;
 mod major_sum;
 pub use major_sum::{MajorColumnSum, MajorSumBuild};
 mod publication;
@@ -32,7 +32,9 @@ pub use verification::{IndexCheck, IndexColumn, IndexVerification, RowDigest};
 mod sequence;
 mod disk_rows;
 pub mod row_merge;
-pub mod sstable;
+pub use ::sstable;
+pub use sstable::{PhysicalRow, MAX_ROW_BYTES};
+use sstable::{append_pending_identity, decode_key, row_namespace, row_prefix};
 pub mod sstable_manifest;
 mod checkpoint_records;
 pub use checkpoint_records::RecoveryRecords;
@@ -97,8 +99,6 @@ impl From<sstable_manifest::Error> for Error {
     }
 }
 
-/// Largest logical row that leaves room for its physical record tag.
-pub const MAX_ROW_BYTES: usize = 16 * 1024 * 1024 - 1;
 const MAX_ENCODED_KEY_BYTES: usize = 2 * 1024 * 1024;
 
 // A wide encoded key can appear in both the row and its macroblock index.
@@ -296,14 +296,14 @@ impl TabletRead {
         let Some(change) = change else {
             return Ok(self
                 .physical_row(key, self.version)?
-                .and_then(PhysicalRow::into_visible));
+                .and_then(visible_row));
         };
         if let Some(row) = self.newer_physical_row(key, change.version)? {
-            return Ok(row.into_visible());
+            return Ok(visible_row(row));
         }
         let value = if change.is_delta {
             let base = self.physical_delta_base(key, &change)?
-                .and_then(PhysicalRow::into_visible)
+                .and_then(visible_row)
                 .ok_or(Error::Transaction(
                     transaction::Error::PhysicalMergeRequired,
                 ))?;
@@ -494,7 +494,7 @@ impl TabletRead {
                     let Some(encoded) = leaves.next() else {
                         break range_upper.clone();
                     };
-                    let key = match decode_key(&encoded) {
+                    let key = match decode_key(&encoded).map_err(|_| Error::Corrupt) {
                         Ok((key, _)) => key,
                         Err(error) => return Some(Err(error)),
                     };
@@ -665,7 +665,7 @@ impl TabletScan<'_> {
             };
             let row = match change {
                 Some(change) => self.read.resolve(&key, Some(change))?,
-                None => disk.and_then(PhysicalRow::into_visible),
+                None => disk.and_then(visible_row),
             };
             if let Some(row) = row {
                 self.returned += 1;
@@ -689,22 +689,13 @@ impl Iterator for TabletScan<'_> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct PhysicalRow<V = u64> {
-    pub key: Vec<u8>,
-    pub version: V,
-    pub data: FrozenTabletData,
-}
-
-impl PhysicalRow {
-    fn into_visible(self) -> Option<VisibleRow> {
-        match self.data {
-            FrozenTabletData::Value(value) => Some(VisibleRow {
-                version: if self.version == u64::MAX { VisibleVersion::OwnWrite } else { VisibleVersion::Committed { version: self.version } },
-                value,
-            }),
-            _ => None,
-        }
+fn visible_row(row: PhysicalRow) -> Option<VisibleRow> {
+    match row.data {
+        FrozenTabletData::Value(value) => Some(VisibleRow {
+            version: if row.version == u64::MAX { VisibleVersion::OwnWrite } else { VisibleVersion::Committed { version: row.version } },
+            value,
+        }),
+        _ => None,
     }
 }
 
@@ -899,7 +890,7 @@ impl TabletStore {
             .map(|row| {
                 let present = read
                     .physical_row(row.key(), snapshot.version())?
-                    .and_then(PhysicalRow::into_visible)
+                    .and_then(visible_row)
                     .is_some();
                 Ok(if present {
                     transaction::BaseRow::Present
@@ -1034,7 +1025,7 @@ impl TabletView {
         let mut split_rows = Vec::new();
         let mut previous = None;
         for encoded in estimate.split_keys {
-            let (key, _) = decode_key(&encoded)?;
+            let (key, _) = decode_key(&encoded).map_err(|_| Error::Corrupt)?;
             if previous.as_ref() == Some(&key)
                 || matches!(lower, Bound::Included(bound) | Bound::Excluded(bound) if key.as_slice() <= bound)
                 || matches!(upper, Bound::Included(bound) | Bound::Excluded(bound) if key.as_slice() >= bound)
@@ -1209,28 +1200,6 @@ fn scan_task_ends(ranges: &[kv::Range], weights: &[u64], parts: usize) -> Vec<us
     ends
 }
 
-fn row_namespace(tablet: TabletId) -> [u8; 9] {
-    metadata::tablet_prefix(1, tablet)
-}
-
-fn row_prefix(tablet: TabletId, row: &[u8]) -> Vec<u8> {
-    let mut key = row_namespace(tablet).to_vec();
-    for &byte in row {
-        key.push(byte);
-        if byte == 0 {
-            key.push(255);
-        }
-    }
-    key.extend_from_slice(&[0, 0]);
-    key
-}
-
-fn append_pending_identity(key: &mut Vec<u8>, transaction: transaction::TxId, sequence: u64) {
-    key.extend_from_slice(&[0; 8]);
-    key.extend_from_slice(&transaction.0.to_be_bytes());
-    key.extend_from_slice(&(!sequence).to_be_bytes());
-}
-
 fn point_range(tablet: TabletId, key: &[u8], version: u64) -> kv::Range {
     let mut start = row_prefix(tablet, key);
     let end = Bound::Excluded(row_end(tablet, key));
@@ -1278,38 +1247,6 @@ impl TabletRoot {
         let backfill = Backfill::decode(bytes[16..].try_into().unwrap())?;
         Ok(Self { coverage, backfill })
     }
-}
-
-fn decode_key(key: &[u8]) -> Result<(Vec<u8>, transaction::FrozenRowVersion), Error> {
-    let mut encoded_key = key.get(9..).ok_or(Error::Corrupt)?.iter();
-    let mut key = Vec::new();
-    loop {
-        match encoded_key.next().copied() {
-            Some(0) => match encoded_key.next().copied() {
-                Some(0) => break,
-                Some(255) => key.push(0),
-                _ => return Err(Error::Corrupt),
-            },
-            Some(byte) => key.push(byte),
-            None => return Err(Error::Corrupt),
-        }
-    }
-    let bytes = encoded_key.as_slice();
-    let version = match bytes.len() {
-        8 => {
-            let version = !u64::from_be_bytes(bytes.try_into().unwrap());
-            if version == 0 { return Err(Error::Corrupt); }
-            transaction::FrozenRowVersion::Committed { version }
-        }
-        24 if bytes[..8] == [0; 8] => {
-            let transaction = transaction::TxId(u64::from_be_bytes(bytes[8..16].try_into().unwrap()));
-            let sequence = !u64::from_be_bytes(bytes[16..].try_into().unwrap());
-            if transaction.0 == 0 || sequence == 0 { return Err(Error::Corrupt); }
-            transaction::FrozenRowVersion::Pending { transaction, sequence }
-        }
-        _ => return Err(Error::Corrupt),
-    };
-    Ok((key, version))
 }
 
 #[cfg(test)]

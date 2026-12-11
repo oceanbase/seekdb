@@ -1685,6 +1685,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sstable"
+version = "0.1.0"
+dependencies = [
+ "file-io",
+ "micro-block",
+ "storage-io",
+ "transaction",
+ "wal",
+]
+
+[[package]]
 name = "storage-engine"
 version = "0.1.0"
 dependencies = [
@@ -1752,6 +1763,7 @@ dependencies = [
  "file-io",
  "kv",
  "micro-block",
+ "sstable",
  "storage-io",
  "transaction",
  "wal",
