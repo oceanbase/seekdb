@@ -1,0 +1,21 @@
+#owner: zongmei.zzm
+#owner group: SQL-优化器
+#description: mysql case迁移
+#tags: ddl,dml,pl
+
+
+SET NAMES utf8;
+
+--let $required_icu_version=58
+
+SELECT regexp_like( 'abc\n123\n456\nxyz\n', '(?m)^\\d+\\R\\d+$' );
+#--error ER_REGEXP_RULE_SYNTAX
+--error 1139
+SELECT regexp_like( 'a\nb', '(*CR)a.b' );
+SELECT regexp_like( 'a\nb', 'a\\vb' );
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+--enable_query_log

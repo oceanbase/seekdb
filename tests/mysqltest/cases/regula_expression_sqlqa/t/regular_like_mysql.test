@@ -1,0 +1,458 @@
+#owner:zongmei.zzm
+#owner group:sql2
+#description: regexp_like
+
+--echo #Environmental cleaning
+--disable_warnings
+--error 0,1396
+drop user wmj456@'%';
+--error 0,1008
+drop database obwmjtest;
+create database obwmjtest;
+create user wmj456 identified by 'wmj456';
+grant all on *.* to wmj456 WITH GRANT OPTION;
+--enable_warnings
+--source include/check_schema_sync.inc
+connect (conn,$OBMYSQL_MS0,wmj456,wmj456,test,$OBMYSQL_PORT);
+connection conn;
+
+
+--echo mysql_regexp_like-1
+--echo REGEXP_LIKE
+--echo 
+--echo # 数字，字符串，符号，特殊符号，号码，日期，中文，邮箱
+--error 0,1051
+drop table t1;
+create table t1(a int, b varchar(50));
+insert into t1 values(1,'qqqqqqqdqqqqq');
+insert into t1 values(2,'(020)12345678');
+insert into t1 values(3,'192.168.0.1');
+insert into t1 values(4,'123a34cc');
+insert into t1 values(5,'A7007');
+insert into t1 values(6,'001517729C28');
+insert into t1 values(7,'人民日报');
+insert into t1 values(8,'DNF*cf（QQ华夏');
+insert into t1 values(9,'12345678cc');
+insert into t1 values(10,'14844887@sina.com');
+insert into t1 values(11,'http');
+insert into t1 values(12,'ftp');
+insert into t1 values(13,'https');
+insert into t1 values(14,'ftps');
+insert into t1 values(15,'qqq fff 223XO酱');
+insert into t1 values(16,'，……；');
+insert into t1 values(17,'\n');
+insert into t1 values(18,'ab 12 cd');
+insert into t1 values(19,'ab\ncd');
+
+--echo 
+--echo # 忽略大小写查找含有‘d’的字符
+select * from t1 where REGEXP_LIKE(b,'d','i');
+
+--echo 
+--echo # 匹配中文 / 内部模式修饰符
+select * from t1 where regexp_like(b,'人民','m');
+select * from t1 where regexp_like(ascii(b),'149','m');
+select * from t1 where regexp_like(b,'149','m');
+select * from t1 where regexp_like(b,'(?m)^ab.*$');
+
+--echo 
+--echo # 区分大小写查找含有‘D’的字符
+select * from t1 where REGEXP_LIKE(b,'D','c');
+
+--echo 
+--echo # 1开头，匹配3次
+select * from t1 where regexp_like(b,'^1{1,3}');
+
+--echo # 开发回复：正常
+--echo # 无匹配项，匹配2次
+--error 0,5820
+select * from t1 where regexp_like(b,'^{0,2}');
+
+--echo 
+--echo # 匹配 cc 末尾,最少0次 最多3次
+select * from t1 where regexp_like(b,'.*cc{0,3}$');
+
+--echo 
+--echo # 匹配 c 末尾, 匹配一次 / 多次
+select * from t1 where regexp_like(b,'.*c+$');
+
+--echo 
+--echo # 匹配 cc 末尾, 匹配一次
+select * from t1 where regexp_like(b,'.*cc{1}$');
+
+--echo 
+--echo # 匹配 c 
+select * from t1 where regexp_like(b,'.*c');
+
+--echo 
+--echo # a 开头，7结尾，忽略大小写
+select * from t1 where regexp_like(b,'^a.*7$','i');
+
+--echo 
+--echo # 匹配 cc 0或1 次，忽略大小写
+select * from t1 where regexp_like(b,'cc?','i');
+
+--echo 
+--echo # 匹配 cc 0或1 次，区分大小写
+select * from t1 where regexp_like(b,'cc?','c');
+
+--echo 
+--echo # 元字符匹配
+select * from t1 where regexp_like(b,'(f|ht)tps?');
+
+--echo # 
+--echo # 匹配小写，数字，不区分大小写
+select * from t1 where regexp_like(b,'^[[:lower:][:digit:]]','i');
+
+--echo 
+--echo # 小写，数字，区分大小写
+select * from t1 where regexp_like(b,'^[[:lower:].[:digit:]]','c');
+
+--echo # 
+--echo # 大写，数字，不区分大小写
+select * from t1 where regexp_like(b,'^[[:upper:],[:digit:]]','i');
+
+--echo # 
+--echo # 大写，数字，区分大小写
+select * from t1 where regexp_like(b,'^[[:upper:],[:digit:]]','c');
+
+--echo # 
+--echo # 大写，数字
+select * from t1 where regexp_like(b,'[[:upper:],[:digit:]]');
+
+--echo # 
+--echo # 非 大写，任意数字字母
+select * from t1 where regexp_like(b,'[^[:upper:][:alnum:]]');
+
+--echo # 
+--echo # 不匹配 abcdefghigklmnopqrst 
+select * from t1 where regexp_like(b,'[^abcdefghigklmnopqrst]+$');
+
+--echo # 开发回复正则表达式引擎没有抛出错误则正常
+--echo # 错误的匹配模式，表达式
+--error 5812
+select * from t1 where regexp_like(b,'\d[[^a-z],[A-Z]+$','i');
+--error 0,5813
+select * from t1 where regexp_like(b,'^(ab].*$','m');
+--error 0,5812
+select * from t1 where regexp_like(b,'[ab,{NULL}*$','m');
+--error 0,1064
+select * from t1 where regexp_like(b,'[ab,{NULL}*$',);
+
+--echo #
+--echo # 不匹配字母
+select * from t1 where regexp_like(b,'^[^a-zA-Z]{1,}$','m');
+
+--echo #
+--echo # 匹配空格
+select * from t1 where regexp_like(b,'[[:space:]]','m');
+
+--echo #
+--echo # 匹配任意字母
+select * from t1 where regexp_like(b,'^[[:alpha:]]+$','m');
+
+--echo #
+--echo # 匹配16进制数字
+select * from t1 where regexp_like(b,'^[[:xdigit:]]+$','m');
+
+--echo #
+--echo # 匹配标点符号
+select * from t1 where regexp_like(b,'^[[:punct:]]+$','m');
+
+--echo #
+--echo # 匹配标点符号
+select * from t1 where regexp_like(b,'[[:punct:]]+','m');
+
+--echo # 
+--echo # 忽略空格匹配数字字母
+select * from t1 where regexp_like(b,'^[A-Za-z0-9]+$','n');
+select * from t1 where regexp_like(b,'^[A-Za-z0-9]+$','m');
+
+--echo #
+--echo # 匹配空白字符
+select * from t1 where regexp_like(b,'\s');
+
+--echo #
+--echo # 匹配非\f\n\r\t\v空白字符
+select * from t1 where regexp_like(b,'^[^\f\n\r\t\v[:space:]]+$','m');
+
+--echo # bug n 字符未生效。开发备注：已知问题，等待合并分支修复
+--echo # 匹配换行符
+select * from t1 where regexp_like(b,'^ab.cd+$','n');
+
+--error 0,1051
+drop table t1;
+create table t1(a int, b varchar(50));
+insert into t1 values(1,'ab cd ef');
+insert into t1 values(2,'ghijkl');
+insert into t1 values(3,'fo\r\nfo');
+insert into t1 values(4,'opq \r');
+insert into t1 values(5,'abc\ndef');
+insert into t1 values(6,'ghi\rjkl');
+insert into t1 values(7,'12/31/2020');
+insert into t1 values(8,'cfddns');
+insert into t1 values(9,'MM');
+
+--echo # 
+--echo # 忽略空格字符
+--error 0,1210
+select * from t1 where regexp_like(b,'gh ij kl','x');
+
+--echo # 
+--echo # aisii码
+select * from t1 where regexp_like(ascii(b),'99','m');
+select * from t1 where regexp_like(ascii(b),'\d','m');
+
+--echo # 
+--echo # lower函数
+select * from t1 where regexp_like(LOWER(b),'mm','m');
+
+--echo # 
+--echo # 匹配'fo\r\nfo'
+select * from t1 where regexp_like(b,'^f.*$','m');
+
+--echo # 
+--echo # 匹配 'abcdef'
+select * from t1 where regexp_like(b,'^a.*$','m');  
+
+--echo # 
+--echo # 匹配ghi开头 / n 参数示例
+select * from t1 where regexp_like(b,'^ghi.jkl$','n');
+select * from t1 where regexp_like(b,'^ghi.jkl$');
+
+--echo # 
+--echo # 匹配 'ghi'||chr(10)||'jkl'
+select * from t1 where regexp_like(b,'.*i$','m');
+
+--echo # 
+--echo # 不支持回车，只支持换行
+select * from t1 where regexp_like(b,'^d.*$','m');
+
+--echo # 
+--echo # 匹配日期
+select * from t1 where regexp_like(b,'^([0-9]{2})/([0-9]{2})/([0-9]{4})$');
+select * from t1 where regexp_like(b,'^1{1,3}');
+
+--echo # 
+--echo # 匹配 fo\r\nfo 和 opq \r
+select * from t1 where regexp_like(b,'o{1,3}');
+
+--echo # 
+--echo # 匹配 ghijkl
+select * from t1 where regexp_like(b,'[.ij.]');
+
+--echo # 
+--echo # 忽略换行符
+select * from t1 where regexp_like(b,'[.cd.]');
+
+--echo # 
+--echo # 匹配fo字符
+select * from t1 where regexp_like(b,'[=fo=]');
+select * from t1 where regexp_like(b,'[=fo1=]');
+
+--echo # 
+--echo # 匹配日期
+select * from t1 where regexp_like(b,'^[^a-zA-Z]+?','m');
+
+--echo # 
+--echo # 除日期外匹配
+select * from t1 where regexp_like(b,'^[^0-9]{1,}$');
+
+--error 0,1051
+drop table t2;
+CREATE TABLE t2(
+a tinyint,a1 smallint,a2 mediumint,a3 int,a4 bigint,a5 float,a6 double,
+b char(20),b1 varchar(20),b2 tinytext,b3 text, b4 mediumtext, b5 mediumtext,
+c date,c1 time,c2 datetime,c3 timestamp
+);
+
+insert into t2 values(56,-451,547,262,498,121.6598,13.596,'尔晴看','快递','秦岭路','反馈卡','#$%咖啡','01223555','2020-01-12','23:59:59','2020-01-23 21:29:31','2020-01-13 21:29:31'),
+(0,-959,1245,-1233,899,236.785,237.966,'##@$`12`','fsf231','疯狂起来','#付款卡#','过滤器','18u8328','2019-01-12','21:00:00','2018-11-13 17:16:25','2015-07-05 20:18:18'),
+(95,599,-432,5955,4452,0.123,15.293,'蔻千人','3可可粉','呸呸呸','￥@#','料工费','59595分','2019-05-23','11:29:29','2012-12-19 01:59:03','2008-05-13 10:25:19'),
+(null,653,-6567,5687,-23654,11.265445,45.123456,'哈哈哈','酷酷的','Adkg','#@#@','咳咳咳','噢噢噢','2020-01-07','13:59:12','2020-01-07 13:59:59','2020-09-23 11:22:33'),
+(-126,3256,8388605,-21474836,45787845,12.25656,15.46556,'ADK','欧派','反馈卡','','覆盖掉开发',null,'1995-01-07','23:59:59','1995-12-07 18:59:59','1998-09-23 11:22:33'),
+(-0,565,123412,4123,345,123412.5664,null,'防范','咖啡','dml','ipad','华为','ssoq','2010-05-09','07:59:19','2011-11-01 23:59:59','2015-07-21 10:11:23');
+
+--echo # 
+--echo # 匹配日期类型的数据
+select c from t2 where regexp_like(c,'([0-9]{4})-([0-9]{2})-([0-9]{2})');
+select c1 from t2 where regexp_like(c1,'^([0-9]{2}):([0-9]{2}):([0-9]{2}).*$');
+select a from t2 where regexp_like(a,'\\d');
+select b from t2 where regexp_like(b,'\\d');
+select a1 from t2 where regexp_like(a1,'\\d');
+select a2 from t2 where regexp_like(a2,'\\d');
+select a3 from t2 where regexp_like(a3,'\\d');
+select a4 from t2 where regexp_like(a4,'\\d');
+select a5 from t2 where regexp_like(a5,'\\d');
+select a6 from t2 where regexp_like(a6,'\\d');
+select b  from t2 where regexp_like(b,'\\S');
+select b1 from t2 where regexp_like(b1,'\\S');
+select b2 from t2 where regexp_like(b2,'\\S');
+select b3 from t2 where regexp_like(b3,'\\S');
+select b4 from t2 where regexp_like(b4,'\\S');
+select b5 from t2 where regexp_like(b5,'\\S');
+select c2 from t2 where regexp_like(c2,'\\S');
+select c3 from t2 where regexp_like(c3,'\\S');
+
+--echo #
+--echo # 视图数据
+--error 0,1051
+drop view t1_view;
+create view t1_view as select * from t1;
+
+--echo # 忽略空格字符
+select * from t1_view where regexp_like(b,'gh ij kl','m');
+
+--echo # 匹配'fo\r\nfo'
+select * from t1_view where regexp_like(b,'^f.*$','m');
+
+--echo # 匹配 'abcdef'
+select * from t1_view where regexp_like(b,'^a.*$','m');  
+
+--echo # 匹配ghi开头
+select * from t1_view where regexp_like(b,'^ghi.jkl$','n');
+
+--echo #
+--echo # 值类型匹配
+--error 0,1051
+drop table t4;
+CREATE TABLE t4(a bigint,b float, c double);
+INSERT INTO t4 VALUES(0,10.12,-11.21);
+INSERT INTO t4 VALUES(NULL,0,43.565656);
+INSERT INTO t4 VALUES(100,12.12654,0);
+INSERT INTO t4 VALUES(120,120.1111111,121.000000001);
+
+select * from t4 where regexp_like(a,'\\d','m');
+select * from t4 where regexp_like(b,'^[+]{0,1}(\\d+)$','m');
+select * from t4 where regexp_like(c,'^[^\-].*$','m');
+select * from t4 where regexp_like(a,'\\d\d\d\d\d','m');
+select * from t4 where regexp_like(a,'\\d\\d','m');
+select * from t4 where regexp_like(sign(a),'0','m');
+select * from t4 where regexp_like(sign(b),'0','m');
+select * from t4 where regexp_like(abs(c),'\d','m');
+select * from t4 where regexp_like(round(c,2),'11.21','m');
+select * from t4 where regexp_like(a,' ','m');
+--error 0,1139
+select * from t4 where regexp_like(a,'','m');
+select * from t4 where regexp_like(a,'[=NULL=]','m');
+select * from t4 where regexp_like(a,'[= =]','m');
+select * from t4 where regexp_like(a,'[.NULL.]','m');
+select * from t4 where regexp_like(a,'NULL','m');
+
+--echo 
+--echo # unicode 转换
+--error 0,1051
+drop table t6;
+CREATE TABLE t6(a int,b varchar(300));
+insert into t6 values(1,'\u82f1\u56fd\u738b\u5ba4\u9996\u6b21\u56de\u5e94');
+insert into t6 values(2,'\u65cf\u95ee\u9898\u5c06\u5f97\u5230\u89e3\u51b3');
+insert into t6 values(3,'\u54c8\u91cc\u6885\u6839\u7206\u6599\uff1a\u79cd');
+
+--echo 
+--echo # 查询unicode
+select * from t6 where regexp_like(b,'\u65cf','i');
+
+--echo #
+--echo # 左右组合连接查询
+--error 0,1051
+drop table t1_duplicate;
+create table t1_duplicate(a int ,b varchar(50));
+insert into t1_duplicate values(1,'ffxfoxing');
+insert into t1_duplicate values(2,'luozhixiang');
+insert into t1_duplicate values(3,'ghijkl');
+insert into t1_duplicate values(4,'(0991)8477 7755');
+insert into t1_duplicate values(5,'abc');
+insert into t1_duplicate values(6,'2020');
+
+select * from t1_duplicate where regexp_like(b,'^gh.*l$','n');
+select * from t1 left join t1_duplicate on regexp_like(t1.b,'ghijkl','n') order by t1.a;
+select * from t1 right join t1_duplicate on regexp_like(t1_duplicate.b,'^gh.*$','n') order by t1.a;
+select * from t1,t1_duplicate where regexp_like(t1.b,'^ab.*$','m') order by t1.a;
+
+--echo #
+--echo # 子查询
+select * from t1 where t1.b in ( select b from t1_duplicate where regexp_like(t1_duplicate.b,'^gh.*l$','n'));
+
+--echo #
+--echo # pl/sql
+--echo # 无参函数
+DELIMITER //;
+--error 0,1305
+DROP FUNCTION f_test ;//
+CREATE FUNCTION f_test()
+RETURNS varchar(200)
+BEGIN
+	DECLARE RESULT varchar(200);
+	SELECT b INTO RESULT FROM t1_duplicate WHERE regexp_like(b,'^gh.*l$','n');
+	RETURN(RESULT);
+END;
+//
+DELIMITER ;//
+
+SELECT f_test() FROM dual;
+
+--echo #
+--echo # 有一个 in 参数的函数
+DELIMITER //;
+--error 0,1305
+DROP FUNCTION f_test ;//
+CREATE FUNCTION f_test(samplename VARCHAR(200)) 
+RETURNS varchar(200)
+BEGIN
+	DECLARE RESULT VARCHAR(200);
+	SELECT b INTO RESULT FROM t1_duplicate  WHERE regexp_like(b, samplename, 'n');
+	RETURN(RESULT);
+END;
+//
+DELIMITER ;//
+
+SELECT f_test('^gh.*l$') FROM dual;
+SELECT f_test('ffxfoxing') FROM dual;
+
+--echo #
+--echo # 无参数存储过程
+DELIMITER //;
+--error 0,1305
+drop procedure p_test;//
+CREATE PROCEDURE p_test()
+BEGIN
+	declare a varchar(200);
+	declare b varchar(200);
+	SELECT b into a FROM t1_duplicate e WHERE regexp_like(b, '^gh.*l$','n');
+	SELECT b into b FROM t1_duplicate e WHERE regexp_like(b, 'ffxfoxing', 'm');
+END;
+//
+
+DELIMITER ;//
+
+CALL p_test();
+
+--echo #
+--echo # out参数存储过程
+DELIMITER //;
+--error 0,1305
+drop procedure p_test;//
+CREATE PROCEDURE p_test(OUT wb varchar(100),OUT  wb1 varchar(200)) 
+BEGIN
+	SELECT b into wb FROM t1_duplicate e WHERE regexp_like(b, '^gh.*l$','n');
+	SELECT b into wb1 FROM t1_duplicate e WHERE regexp_like(b, 'ffxfoxing', 'm');
+END ;
+//
+delimiter ;//
+
+call p_test(@wb,@wb1);
+
+
+--echo # Clean up users
+connection default;
+--disable_warnings
+--error 0,1396
+drop user wmj456@'%';
+--enable_warnings
+
+# Restore case-owned state and connections.
+--delimiter ;
+--disable_query_log
+connection default;
+disconnect conn;
+--enable_query_log
