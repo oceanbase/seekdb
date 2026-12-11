@@ -130,12 +130,6 @@ def run_startup_validation(binary, work):
             cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT)")
             cursor.execute("INSERT INTO events VALUES (1, 10)")
 
-    for name in ("standby.role", "demoted.role"):
-        marker = directory / name
-        marker.touch()
-        reject_start(binary, directory, password, "replica data directory")
-        marker.unlink()
-
     wal = directory / "wal"
     saved_wal = work / "saved-wal"
     wal.rename(saved_wal)

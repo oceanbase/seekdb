@@ -76,9 +76,6 @@ impl StorageEngine {
         }
         let directory = directory.canonicalize()?;
         let lock = lock_instance(&directory)?;
-        if directory.join("standby.role").try_exists()? || directory.join("demoted.role").try_exists()? {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "replica data directory").into());
-        }
         let wal_path = directory.join("wal");
         if !allow_create && !wal_path.try_exists()? {
             return Err(Error::MissingWal);
