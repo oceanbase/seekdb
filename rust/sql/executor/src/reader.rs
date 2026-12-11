@@ -70,7 +70,7 @@ impl<'a> ExecContext<'a> {
         self.execution.deadline()
     }
 
-    pub(crate) fn check(self) -> Result<(), ReadInterruption> {
+    pub fn check(self) -> Result<(), ReadInterruption> {
         self.execution.check()
     }
 }
@@ -100,8 +100,8 @@ pub trait ScanReader: ReadTypes {
     ) -> Result<Self::Cursor<'a>, Self::Error>;
 }
 
-/// Lookup returns candidate primary keys. SQL fetches base rows from the
-/// same snapshot and rechecks the index predicate or join conditions.
+/// Lookup resolves local index entries to base rows in the same statement snapshot.
+/// SQL rechecks the index predicate or join conditions.
 pub trait IndexReader: ScanReader {
     type Index;
     const INVALID_ROW: Self::Error;

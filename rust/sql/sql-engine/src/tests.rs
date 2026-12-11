@@ -102,7 +102,7 @@ impl ReadCatalog for LocalCatalog {
     }
 
     fn find_index<V>(
-        &mut self, _: &(), _: u64, _: impl Fn(&[u8]) -> bool, _: impl FnMut(u64) -> Option<V>,
+        &mut self, _: &(), _: impl Fn(&[u8]) -> bool, _: impl FnMut(u64) -> Option<V>,
     ) -> Result<Option<((), V)>, StorageError> {
         panic!("primary key lookup must not open a secondary index")
     }

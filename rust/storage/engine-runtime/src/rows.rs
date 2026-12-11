@@ -46,7 +46,7 @@ pub struct IndexKeys<'a> {
 
 impl Instance {
     pub fn reserve_row_ids(
-        &self, tablet: TabletId, count: std::num::NonZeroU64, deadline: std::time::Instant,
+        &self, tablet: TabletId, count: std::num::NonZeroU64, deadline: impl Into<Option<std::time::Instant>>,
     ) -> Result<std::ops::Range<u64>, Error> {
         self.tablets.reserve_sequence(&self.engine, tablet, count, deadline).map_err(Error::Tablet)
     }

@@ -486,10 +486,17 @@ impl Session {
                 if !columns.indexes.is_empty() {
                     return Err(QueryError::Unsupported);
                 }
+                let partitions = columns.partition.map_or(1, |hash| hash.count);
+                if columns.partition.is_some() {
+                    let limit = Key::named(b"max_partition_num").ok_or(QueryError::UnknownVariable)?;
+                    if matches!(self.config.snapshot().effective.get(limit), Setting::Signed(max) if partitions as i64 > *max) {
+                        return Err(QueryError::Unsupported);
+                    }
+                }
                 Table::layout_for(columns.columns)?;
                 self.begin_ddl()?;
                 let name = table_name(self.database.as_bytes(), table.target)?;
-                match self.instance.create_table(name, source) {
+                match self.instance.create_partitioned_table(name, source, partitions) {
                     Ok(_) => Ok(()),
                     Err(engine_runtime::Error::TableExists) if table.if_not_exists => Ok(()),
                     Err(error) => Err(QueryError::storage(error)),
@@ -513,7 +520,7 @@ impl Session {
                 };
                 let table = access.table(reference)?;
                 let name = table_name(access.database, reference)?;
-                let column = table.index_column(&index.column)?;
+                let column = table.index_column(&index.column, index.unique)?;
                 match self.instance.create_index(
                     name,
                     table.revision(),

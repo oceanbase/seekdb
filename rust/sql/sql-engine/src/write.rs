@@ -24,6 +24,7 @@ pub use codegen::{ColumnDefault, WriteColumn};
 
 pub struct WriteTable<T> {
     pub handle: T,
+    pub primary_key: Option<u64>,
     pub catalog: Table,
     pub name: Vec<u8>,
     pub database: Vec<u8>,
@@ -60,7 +61,7 @@ pub fn prepare_write<T, E>(
         })
     }, parameters);
     let bound = target.bind(node, source, context, &snapshot)?.ok_or(StatementError::Unsupported)?;
-    let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
+    let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns, table.primary_key)?;
     Ok(CompiledWrite {
         table: table.handle,
         kind: target.kind,

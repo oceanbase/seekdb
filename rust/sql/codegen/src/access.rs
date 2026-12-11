@@ -51,16 +51,14 @@ pub(super) fn read_access<I, E>(
     filter: &[BoundPredicate],
     base_key: Option<u64>,
     policy: IndexPolicy,
-    find_index: impl FnOnce(u64) -> Result<Option<(I, Value)>, E>,
+    find_index: impl FnOnce() -> Result<Option<(I, Value)>, E>,
 ) -> Result<Option<AccessStrategy<I>>, E> {
     let base = primary_access(filter, base_key);
     if !matches!(base, PrimaryKeySelection::Full) && matches!(policy, IndexPolicy::Automatic) {
         return Ok(Some(AccessStrategy::Base(base)));
     }
-    if let Some(key) = base_key {
-        if let Some((storage, value)) = find_index(key)? {
-            return Ok(Some(AccessStrategy::Index { storage, value }));
-        }
+    if let Some((storage, value)) = find_index()? {
+        return Ok(Some(AccessStrategy::Index { storage, value }));
     }
     Ok(match policy {
         IndexPolicy::ForceIndex => None,

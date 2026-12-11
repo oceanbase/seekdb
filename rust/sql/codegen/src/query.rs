@@ -70,7 +70,6 @@ pub trait PlanCatalog {
     fn index<V>(
         &mut self,
         table: &Self::Table,
-        primary: u64,
         allowed: impl Fn(&[u8]) -> bool,
         key: impl FnMut(u64) -> Option<V>,
     ) -> Result<Option<(Self::Index, V)>, Self::Error>;
@@ -173,8 +172,7 @@ pub fn generate<'sql, C: PlanCatalog>(
             }
             let outer = catalog.take_table(&outer)?;
             let inner = catalog.take_table(&inner)?;
-            let primary = inner.origin.primary_key.ok_or(Unsupported)?;
-            if outer.origin.primary_key.is_none() || !outer.ordinary || !inner.ordinary {
+            if !outer.ordinary || !inner.ordinary {
                 return Err(Unsupported.into());
             }
             catalog.require_base(&outer.handle)?;
@@ -183,7 +181,6 @@ pub fn generate<'sql, C: PlanCatalog>(
             let (index, ()) = catalog
                 .index(
                     &inner.handle,
-                    primary,
                     |_| true,
                     |id| (id == key).then_some(()),
                 )?
@@ -321,8 +318,8 @@ fn scan<C: PlanCatalog>(
         _ => IndexPolicy::ExcludePrimary,
     };
     Ok(
-        match access::read_access(&spec.filter, input.origin.primary_key, policy, |primary| {
-            catalog.index(&input.handle, primary, allowed, |id| {
+        match access::read_access(&spec.filter, input.origin.primary_key, policy, || {
+            catalog.index(&input.handle, allowed, |id| {
                 access::index_search_key(&spec.filter, id)
             })
         })?

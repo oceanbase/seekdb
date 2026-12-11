@@ -353,7 +353,7 @@ impl BackfillWriter {
     }
 
     fn commit_effect(&self, effect: StorageEffect<Vec<u8>>) -> Result<(), Error> {
-        self.store.commit_storage_effect(&self.engine, self.deadline,
+        self.store.commit_storage_effect(&self.engine, Some(self.deadline),
             StorageEffect { kind: effect.kind, payload: &effect.payload }, |commit| {
                 if effect.kind == EffectKind::StageTabletBackfill {
                     self.store.apply_backfill_record(&effect.payload, commit.version())

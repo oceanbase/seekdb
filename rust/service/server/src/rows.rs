@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 use std::ops::{
     Bound::{Included, Unbounded},
     RangeInclusive,
@@ -41,25 +43,33 @@ pub(crate) struct TableLayout {
     layout: RowLayout,
     columns: Vec<Column>,
     defaults: Vec<Option<Value>>,
+    primary_key: Option<u64>,
 }
 
 #[derive(Clone)]
 pub(crate) struct Table {
-    tablet: TabletId,
-    write_target: transaction::WriteTarget,
-    revision: i64,
-    indexes: Vec<engine_runtime::Index>,
+    partitions: Vec<Partition>,
+    hash_slot: Option<usize>,
+    revision: NonZeroU64,
     layout: RowLayout,
     columns: Vec<Column>,
     defaults: Vec<Option<Value>>,
+    primary_key: Option<u64>,
+}
+
+#[derive(Clone)]
+struct Partition {
+    target: transaction::WriteTarget,
+    indexes: Vec<engine_runtime::Index>,
 }
 
 impl Table {
     pub(crate) fn identity(&self) -> (TabletId, u64) {
-        (self.tablet, self.revision as u64)
+        (self.partitions[0].target.tablet, self.revision.get())
     }
 
     pub(crate) fn max_primary_key(&self) -> Option<u64> {
+        self.primary_key?;
         match self.layout.column(0)?.ty {
             SqlType::Integer(IntegerType::Signed(width)) => Some(width.unsigned_max() >> 1),
             _ => None,
@@ -69,20 +79,15 @@ impl Table {
     pub(crate) fn layout_for(
         columns: Vec<ColumnDefinition>,
     ) -> Result<TableLayout, QueryError> {
-        if columns
-            .first()
-            .is_none_or(|column| column.key_position != 1)
-            || columns
-                .iter()
-                .skip(1)
-                .any(|column| column.key_position != 0)
-        {
+        let first = columns.first().ok_or(QueryError::Unsupported)?;
+        let primary_key = (first.key_position == 1).then_some(first.storage.id);
+        if columns.iter().skip(1).any(|column| column.key_position != 0) {
             return Err(QueryError::Unsupported);
         }
         let mut typed = Vec::new();
         let mut metadata = Vec::new();
         let mut defaults = Vec::new();
-        for (slot, c) in columns.into_iter().enumerate() {
+        for c in columns {
             if c.generated
                 || !c.visible
                 || c.storage.autoincrement
@@ -95,14 +100,14 @@ impl Table {
                 ColumnKind::Signed(width) => {
                     (ScalarType::Integer(IntegerType::Signed(width)), 63, false)
                 }
-                ColumnKind::Utf8mb4 if slot != 0 => (ScalarType::Varchar, 45, true),
-                ColumnKind::Utf8mb4Char if slot != 0 => (ScalarType::Character, 45, true),
-                ColumnKind::Varbinary if slot != 0 => (ScalarType::Varchar, 63, false),
-                ColumnKind::Text(kind) if slot != 0 => (lob_scalar(kind), 45, false),
-                ColumnKind::Blob(kind) if slot != 0 => (lob_scalar(kind), 63, false),
+                ColumnKind::Utf8mb4 if c.key_position == 0 => (ScalarType::Varchar, 45, true),
+                ColumnKind::Utf8mb4Char if c.key_position == 0 => (ScalarType::Character, 45, true),
+                ColumnKind::Varbinary if c.key_position == 0 => (ScalarType::Varchar, 63, false),
+                ColumnKind::Text(kind) if c.key_position == 0 => (lob_scalar(kind), 45, false),
+                ColumnKind::Blob(kind) if c.key_position == 0 => (lob_scalar(kind), 63, false),
                 _ => return Err(QueryError::Unsupported),
             };
-            let nullable = c.nullable && slot != 0;
+            let nullable = c.nullable && c.key_position == 0;
             let ty = ColumnType {
                 scalar,
                 nullable,
@@ -147,18 +152,31 @@ impl Table {
             layout: RowLayout::new(typed),
             columns: metadata,
             defaults,
+            primary_key,
         })
     }
 
     pub(crate) fn revision(&self) -> std::num::NonZeroU64 {
-        self.write_target
-            .schema_version
-            .expect("catalog tables have a revision")
+        self.revision
     }
 
-    pub(crate) fn index_column(&self, name: &[u8]) -> Result<u64, QueryError> {
-        for (slot, column) in self.columns.iter().enumerate().skip(1) {
+    fn partition_for(&self, row: &[Value]) -> Result<usize, QueryError> {
+        let Some(slot) = self.hash_slot else { return Ok(0) };
+        match row.get(slot) {
+            Some(Value::Signed(value)) => Ok(self.hash_partition(*value)),
+            Some(Value::Null) => Ok(0),
+            _ => Err(QueryError::InvalidRow),
+        }
+    }
+
+    fn hash_partition(&self, value: i64) -> usize {
+        value.rem_euclid(self.partitions.len() as i64) as usize
+    }
+
+    pub(crate) fn index_column(&self, name: &[u8], unique: bool) -> Result<u64, QueryError> {
+        for (slot, column) in self.columns.iter().enumerate().filter(|(_, c)| Some(c.id) != self.primary_key) {
             if catalog_metadata::name_matches(false, &column.name, name)
+                && (!unique || self.hash_slot.is_none_or(|hash| hash == slot))
                 && matches!(
                     self.layout.column(slot).map(|column| column.ty),
                     Some(SqlType::Integer(IntegerType::Signed(_)))
@@ -212,8 +230,8 @@ impl Table {
 
     fn metadata(&self) -> catalog_metadata::Table {
         catalog_metadata::Table {
-            id: self.tablet.0,
-            version: self.revision,
+            id: self.partitions[0].target.tablet.0,
+            version: self.revision.get() as i64,
             has_triggers: false,
             columns: self.columns.clone(),
         }
@@ -380,16 +398,24 @@ impl Access<'_> {
         let columns = create
             .bind_elements_for_storage::<()>(true)
             .map_err(|_| QueryError::InvalidRow)?;
-        let TableLayout { layout, columns, defaults } =
-            Table::layout_for(columns.columns)?;
+        let partitioning = columns.partition;
+        let TableLayout { layout, columns, defaults, primary_key } = Table::layout_for(columns.columns)?;
+        let partitions = table.data_tablets().enumerate().map(|(ordinal, tablet)| Partition {
+            target: transaction::WriteTarget { tablet, schema_version: Some(table.revision) },
+            indexes: table.indexes.iter().map(|index| index.for_partition(ordinal)).collect(),
+        }).collect::<Vec<_>>();
+        if partitions.len() != partitioning.as_ref().map_or(1, |hash| hash.count)
+            || table.revision.get() > i64::MAX as u64 {
+            return Err(QueryError::InvalidRow);
+        }
         Ok(Table {
-            tablet: table.tablet,
-            write_target: table.write_target(),
-            revision: i64::try_from(table.revision.get()).map_err(|_| QueryError::InvalidRow)?,
+            partitions,
+            hash_slot: partitioning.map(|hash| hash.slot),
+            revision: table.revision,
             layout,
             columns,
             defaults,
-            indexes: table.indexes,
+            primary_key,
         })
     }
 
@@ -411,6 +437,7 @@ impl Access<'_> {
             })
             .collect();
         Ok(WriteTable {
+            primary_key: table.primary_key,
             catalog: table.metadata(),
             handle: table,
             name: source.name.to_vec(),
@@ -438,7 +465,7 @@ impl ReadCatalog for Access<'_> {
             name: source.name.to_vec(),
             columns: table.metadata(),
             slots: table.columns.iter().map(|c| c.id).collect(),
-            primary_key: Some(table.columns[0].id),
+            primary_key: table.primary_key,
             ann_indexes: Vec::new(),
             ordinary_columns: true,
             fulltext_columns: false,
@@ -459,11 +486,10 @@ impl ReadCatalog for Access<'_> {
     fn find_index<V>(
         &mut self,
         table: &Table,
-        _: u64,
         allowed: impl Fn(&[u8]) -> bool,
         mut match_column: impl FnMut(u64) -> Option<V>,
     ) -> Result<Option<(TabletId, V)>, QueryError> {
-        Ok(table
+        Ok(table.partitions[0]
             .indexes
             .iter()
             .filter(|index| allowed(&index.name))
@@ -473,82 +499,108 @@ impl ReadCatalog for Access<'_> {
 
 pub(crate) struct PinnedTable {
     table: Table,
-    rows: PinnedRows,
+    partitions: Vec<PinnedRows>,
 }
 
-impl PinnedTable {
-    fn scan(&self, selection: ScanBounds) -> Result<RowCursor<'_>, QueryError> {
-        let (first, last) = match selection {
-            ScanBounds::Full => (None, None),
-            ScanBounds::PrimaryKey(key) => (Some(key), Some(key)),
-            ScanBounds::PrimaryRange { first, last } => (Some(first), Some(last)),
-        };
-        let first = first.map(key);
-        let last = last.map(key);
-        let lower = first
-            .as_ref()
-            .map_or(Unbounded, |key| Included(key.as_slice()));
-        let upper = last
-            .as_ref()
-            .map_or(Unbounded, |key| Included(key.as_slice()));
-        let rows = self
-            .rows
-            .table
-            .scan(ScanRange {
-                lower,
-                upper,
+#[derive(Clone, Copy)]
+enum Lookup {
+    Base(ScanBounds),
+    Index { ordinal: usize, value: i64 },
+}
+
+impl Lookup {
+    fn open<'a>(self, partition: &'a PinnedRows) -> Result<TabletScan<'a>, QueryError> {
+        let open = |read: &'a tablet_storage::TabletRead, lower: Option<&[u8]>, upper: Option<&[u8]>| {
+            read.scan(ScanRange {
+                lower: lower.map_or(Unbounded, Included),
+                upper: upper.map_or(Unbounded, Included),
                 reverse: false,
                 limit: usize::MAX,
-            })
-            .map_err(QueryError::tablet)?;
-        Ok(RowCursor {
-            table: &self.table,
-            rows,
-            index_key: None,
-        })
+            }).map_err(QueryError::tablet)
+        };
+        match self {
+            Self::Base(ScanBounds::Full) => open(&partition.table, None, None),
+            Self::Base(ScanBounds::PrimaryKey(value)) => {
+                let point = key(value);
+                open(&partition.table, Some(&point), Some(&point))
+            }
+            Self::Base(ScanBounds::PrimaryRange { first, last }) => {
+                open(&partition.table, Some(&key(first)), Some(&key(last)))
+            }
+            Self::Index { ordinal, value } => {
+                let prefix = key(value);
+                let mut upper = [0xff; 16];
+                upper[..8].copy_from_slice(&prefix);
+                open(&partition.indexes[ordinal].1, Some(&prefix), Some(&upper))
+            }
+        }
     }
 }
 
-static INDEX_LAYOUT: std::sync::LazyLock<RowLayout> = std::sync::LazyLock::new(|| {
-    RowLayout::new(vec![
-        ColumnDesc {
-            ty: SqlType::Integer(IntegerType::Signed(sql_types::IntegerWidth::Bits64)),
-            nullable: false,
+impl PinnedTable {
+    fn cursor(&self, lookup: Lookup) -> RowCursor<'_> {
+        let hash_value = self.table.hash_slot.and_then(|slot| match lookup {
+            Lookup::Base(ScanBounds::PrimaryKey(value)) => Some(value),
+            Lookup::Index { ordinal, value }
+                if self.table.partitions[0].indexes[ordinal].column == self.table.columns[slot].id => Some(value),
+            _ => None,
+        });
+        let partitions = match hash_value {
+            Some(value) => {
+                let ordinal = self.table.hash_partition(value);
+                ordinal..ordinal + 1
+            }
+            None => 0..self.partitions.len(),
         };
-        2
-    ])
-});
+        RowCursor { storage: self, lookup, partitions, current: None }
+    }
+}
 
 pub(crate) struct RowCursor<'a> {
-    table: &'a Table,
-    rows: TabletScan<'a>,
-    index_key: Option<i64>,
+    storage: &'a PinnedTable,
+    lookup: Lookup,
+    partitions: std::ops::Range<usize>,
+    current: Option<(usize, TabletScan<'a>)>,
+}
+
+pub(crate) struct RowLocation {
+    partition: usize,
+    key: [u8; 8],
+}
+
+impl<'a> RowCursor<'a> {
+    fn next_row(&mut self) -> Result<Option<(RowLocation, OwnedRow<'a>)>, QueryError> {
+        loop {
+            if let Some((ordinal, scan)) = &mut self.current {
+                if let Some((key, row)) = scan.next().transpose().map_err(QueryError::tablet)? {
+                    let partition = *ordinal;
+                    let (key, row) = match self.lookup {
+                        Lookup::Base(_) => (key, row),
+                        Lookup::Index { .. } => {
+                            let base = &self.storage.partitions[partition].table;
+                            let Some(found) = base.get_many(&[&row.value]).map_err(QueryError::tablet)?.pop().flatten() else {
+                                continue;
+                            };
+                            (row.value.to_vec(), found)
+                        }
+                    };
+                    let location = RowLocation {
+                        partition,
+                        key: key.try_into().map_err(|_| QueryError::InvalidRow)?,
+                    };
+                    return Ok(Some((location, self.storage.table.decode(&row.value)?)));
+                }
+            }
+            let Some(ordinal) = self.partitions.next() else { return Ok(None) };
+            self.current = Some((ordinal, self.lookup.open(&self.storage.partitions[ordinal])?));
+        }
+    }
 }
 
 impl Cursor for RowCursor<'_> {
     type Error = QueryError;
     fn advance(&mut self) -> Result<Option<impl Row + '_>, QueryError> {
-        let Some((_, row)) = self.rows.next().transpose().map_err(QueryError::tablet)? else {
-            return Ok(None);
-        };
-        if let Some(secondary) = self.index_key {
-            let primary = u64::from_be_bytes(
-                row.value
-                    .as_ref()
-                    .try_into()
-                    .map_err(|_| QueryError::InvalidRow)?,
-            );
-            return OwnedRow::new(
-                &INDEX_LAYOUT,
-                vec![
-                    Value::Signed(secondary),
-                    Value::Signed((primary ^ (1 << 63)) as i64),
-                ],
-            )
-            .map(Some)
-            .map_err(|_| QueryError::InvalidRow);
-        }
-        self.table.decode(&row.value).map(Some)
+        Ok(self.next_row()?.map(|(_, row)| row))
     }
 }
 
@@ -562,14 +614,11 @@ impl ScanReader for Access<'_> {
     type Cursor<'a> = RowCursor<'a> where Self: 'a;
 
     fn prepare(&self, table: &Table) -> Result<PinnedTable, QueryError> {
-        let rows = self
-            .instance
-            .pin_table(&self.snapshot, table.tablet, &table.indexes)
-            .map_err(QueryError::storage)?;
-        Ok(PinnedTable {
-            table: table.clone(),
-            rows,
-        })
+        let partitions = table.partitions.iter().map(|part| {
+            self.instance.pin_table(&self.snapshot, part.target.tablet, &part.indexes)
+                .map_err(QueryError::storage)
+        }).collect::<Result<_, _>>()?;
+        Ok(PinnedTable { table: table.clone(), partitions })
     }
 
     fn scan<'a>(
@@ -577,7 +626,7 @@ impl ScanReader for Access<'_> {
         table: &'a PinnedTable,
         selection: ScanBounds,
     ) -> Result<RowCursor<'a>, QueryError> {
-        table.scan(selection)
+        Ok(table.cursor(Lookup::Base(selection)))
     }
 
  }
@@ -595,28 +644,9 @@ impl IndexReader for Access<'_> {
         let Value::Signed(value) = value else {
             return Err(QueryError::Unsupported);
         };
-        let (_, index) = table
-            .rows
-            .indexes
-            .iter()
-            .find(|(id, _)| id == index)
-            .ok_or(QueryError::InvalidRow)?;
-        let mut upper = [u8::MAX; 16];
-        let prefix = key(*value);
-        upper[..8].copy_from_slice(&prefix);
-        let rows = index
-            .scan(ScanRange {
-                lower: Included(&prefix),
-                upper: Included(&upper),
-                reverse: false,
-                limit: usize::MAX,
-            })
-            .map_err(QueryError::tablet)?;
-        Ok(RowCursor {
-            table: &table.table,
-            rows,
-            index_key: Some(*value),
-        })
+        let ordinal = table.table.partitions[0].indexes.iter()
+            .position(|candidate| candidate.tablet == *index).ok_or(QueryError::InvalidRow)?;
+        Ok(table.cursor(Lookup::Index { ordinal, value: *value }))
     }
 
  }
@@ -720,11 +750,12 @@ impl From<engine_runtime::Error> for QueryError {
 
 fn index_keys<'a>(
     table: &'a Table,
+    partition: usize,
     primary: &'a [u8],
     before: Option<&'a [Value]>,
     after: Option<&'a [Value]>,
 ) -> impl Iterator<Item = Result<IndexKeys<'a>, QueryError>> + 'a {
-    table.indexes.iter().map(move |index| {
+    table.partitions[partition].indexes.iter().map(move |index| {
         let encode = |row| table.index_key(index.column, index.unique, primary, row);
         Ok(IndexKeys {
             index,
@@ -734,8 +765,26 @@ fn index_keys<'a>(
     })
 }
 
+impl Writer<'_> {
+    fn reserve(
+        &self, table: &Table, partition: usize, count: NonZeroU64, control: executor::ExecContext<'_>,
+    ) -> Result<std::ops::Range<u64>, QueryError> {
+        Ok(self.instance.reserve_row_ids(table.partitions[partition].target.tablet, count, control.deadline())?)
+    }
+
+    fn insert_at(&self, table: &Table, at: RowLocation, row: &[Value]) -> Result<(), QueryError> {
+        let value = table.encode(row)?;
+        self.instance.write_row(
+            self.tx, self.statement, table.partitions[at.partition].target,
+            RowWrite::Insert { key: &at.key, value: &value },
+            index_keys(table, at.partition, &at.key, None, Some(row)),
+        )
+    }
+}
+
 impl StatementWriter for Writer<'_> {
     type Storage = PinnedTable;
+    type Key = RowLocation;
     type Row<'row> = OwnedRow<'row>;
     type Error = QueryError;
     fn layout(storage: &PinnedTable) -> &RowLayout {
@@ -749,66 +798,89 @@ impl StatementWriter for Writer<'_> {
         &mut self,
         storage: &PinnedTable,
         selection: ScanBounds,
-        mut consume: impl FnMut(Self::Row<'_>) -> Result<(), QueryError>,
+        mut consume: impl FnMut(Self::Key, Self::Row<'_>) -> Result<(), QueryError>,
     ) -> Result<(), QueryError> {
-        let mut rows = storage.scan(selection)?;
-        for item in &mut rows.rows {
-            let (_, row) = item.map_err(QueryError::tablet)?;
-            consume(storage.table.decode(&row.value)?)?;
+        let mut cursor = storage.cursor(Lookup::Base(selection));
+        while let Some((location, row)) = cursor.next_row()? {
+            consume(location, row)?;
         }
         Ok(())
     }
 
-    fn insert(&mut self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
-        let key = row_key(row)?;
-        let value = storage.table.encode(row)?;
-        self.instance.write_row(
-            self.tx,
-            self.statement,
-            storage.table.write_target,
-            RowWrite::Insert {
-                key: &key,
-                value: &value,
-            },
-            index_keys(&storage.table, &key, None, Some(row)),
-        )
+    fn insert_batch(
+        &mut self, storage: &PinnedTable, rows: &[OwnedRow<'_>], control: executor::ExecContext<'_>,
+    ) -> Result<(), QueryError> {
+        let table = &storage.table;
+        if table.primary_key.is_some() {
+            for row in rows {
+                control.check()?;
+                let values = row.values();
+                let partition = table.partition_for(values)?;
+                self.insert_at(table, RowLocation { partition, key: row_key(values)? }, values)?;
+            }
+            return Ok(());
+        }
+        let mut groups = BTreeMap::<usize, Vec<&[Value]>>::new();
+        for row in rows {
+            let partition = table.partition_for(row.values())?;
+            groups.entry(partition).or_default().push(row.values());
+        }
+        for (partition, group) in groups {
+            let count = NonZeroU64::new(group.len() as u64).expect("each partition group contains a row");
+            let ids = self.reserve(table, partition, count, control)?;
+            for (row, id) in group.into_iter().zip(ids) {
+                control.check()?;
+                self.insert_at(table, RowLocation { partition, key: id.to_be_bytes() }, row)?;
+            }
+        }
+        Ok(())
     }
 
-    fn delete(&mut self, storage: &PinnedTable, row: &[Value]) -> Result<(), QueryError> {
-        let key = row_key(row)?;
+    fn delete(&mut self, storage: &PinnedTable, at: RowLocation, row: &[Value]) -> Result<(), QueryError> {
         let old = storage.table.encode(row)?;
         self.instance.write_row(
             self.tx,
             self.statement,
-            storage.table.write_target,
+            storage.table.partitions[at.partition].target,
             RowWrite::Delete {
-                key: &key,
+                key: &at.key,
                 before: &old,
             },
-            index_keys(&storage.table, &key, Some(row), None),
+            index_keys(&storage.table, at.partition, &at.key, Some(row), None),
         )
     }
 
     fn update(
         &mut self,
         storage: &PinnedTable,
+        at: RowLocation,
         before: &[Value],
         after: &[Value],
-        _: &[u64],
+        control: executor::ExecContext<'_>,
     ) -> Result<(), QueryError> {
-        let key = row_key(before)?;
+        let table = &storage.table;
+        let partition = table.partition_for(after)?;
+        if partition != at.partition || (table.primary_key.is_some() && row_key(after)? != at.key) {
+            let key = if table.primary_key.is_some() {
+                row_key(after)?
+            } else {
+                self.reserve(table, partition, NonZeroU64::MIN, control)?.start.to_be_bytes()
+            };
+            self.delete(storage, at, before)?;
+            return self.insert_at(table, RowLocation { partition, key }, after);
+        }
         let old = storage.table.encode(before)?;
         let new = storage.table.encode(after)?;
         self.instance.write_row(
             self.tx,
             self.statement,
-            storage.table.write_target,
+            storage.table.partitions[at.partition].target,
             RowWrite::Update {
-                key: &key,
+                key: &at.key,
                 before: &old,
                 after: &new,
             },
-            index_keys(&storage.table, &key, Some(before), Some(after)),
+            index_keys(&storage.table, at.partition, &at.key, Some(before), Some(after)),
         )
     }
 }

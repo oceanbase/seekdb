@@ -24,7 +24,7 @@ use physical_plan::{
 use row_data::{OwnedRow, Row, RowLayout, Truth, Value, ValueRef};
 
 use crate::retrieval::{AnnScan, FulltextScan};
-use crate::{Cursor, IndexReader, PartitionReader, ExecContext, ReadInterruption, ScanBounds, StatementReader};
+use crate::{Cursor, IndexReader, PartitionReader, ExecContext, ReadInterruption, StatementReader};
 use crate::operators::{Aggregate, Distinct, RowNumber, Sort};
 use crate::memory::{MemoryBudget, row_bytes};
 use scalar::{EvalContext, PhysicalExpr};
@@ -168,21 +168,14 @@ fn index_rows<'a, R: IndexReader>(
     mut consume: impl FnMut(&dyn Row) -> Result<Option<Vec<Value>>, R::Error> + 'a,
 ) -> Result<impl BatchSource<Row = Vec<Value>, Error = R::Error> + 'a, R::Error> {
     control.check()?;
-    let mut keys = reader.lookup(table, index, key)?;
+    let mut rows = reader.lookup(table, index, key)?;
     Ok(Scan(move || loop {
         control.check()?;
-        let Some(entry) = keys.advance()? else {
+        let Some(row) = rows.advance()? else {
             return Ok(None);
         };
-        let ValueRef::Signed(key) = entry.value(1).map_err(scalar::Error::from)? else {
-            return Err(R::INVALID_ROW);
-        };
-        let mut point = reader.scan(table, ScanBounds::PrimaryKey(key))?;
-        let row = point.advance()?;
-        if let Some(row) = row {
-            if let Some(output) = consume(&row)? {
-                return Ok(Some(output));
-            }
+        if let Some(output) = consume(&row)? {
+            return Ok(Some(output));
         }
     }))
 }

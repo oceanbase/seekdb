@@ -683,12 +683,14 @@ impl TabletStore {
     fn commit_storage_effect(
         &self,
         engine: &Arc<Engine>,
-        deadline: std::time::Instant,
+        deadline: Option<std::time::Instant>,
         effect: StorageEffect<&[u8]>,
         install: impl FnOnce(&EffectCommit) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let tx = engine.begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, false)
-            .map_err(Error::Transaction)?;
+        let tx = match deadline {
+            Some(deadline) => engine.begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, false),
+            None => engine.begin(Isolation::ReadCommitted, false),
+        }.map_err(Error::Transaction)?;
         if let Err(error) = engine.stage_storage_effect(&tx, effect) {
             let _ = engine.abort(&tx);
             return Err(Error::Transaction(error));

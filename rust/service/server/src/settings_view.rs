@@ -197,7 +197,6 @@ impl ReadCatalog for View {
     fn find_index<V>(
         &mut self,
         _: &(),
-        _: u64,
         _: impl Fn(&[u8]) -> bool,
         _: impl FnMut(u64) -> Option<V>,
     ) -> Result<Option<((), V)>, QueryError> {
