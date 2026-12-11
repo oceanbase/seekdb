@@ -31,7 +31,7 @@ use std::{
 
 use file_io::{DirectoryDurability, DirectorySyncSummary, ExclusiveFile};
 use transaction::{Engine, PhysicalReadLease, Recovery, Snapshot, TabletPublication, Transaction};
-use wal::{BaseInfo, Next, Stream};
+use wal::{BaseInfo, Next, SegmentSize, Stream};
 
 use crate::{
     disk::{Disk, View, DATASET, DATA_FILE, MANIFEST},
@@ -451,7 +451,12 @@ fn bootstrap_wal(dir: &Path, destination: &Path) -> Result<Stream> {
         }
         Err(err) => return Err(err.into()),
     }
-    drop(Stream::create(&staged, BaseInfo::ORIGIN, 0)?);
+    drop(Stream::create_with_segment_size(
+        &staged,
+        BaseInfo::ORIGIN,
+        0,
+        SegmentSize::Small,
+    )?);
     file_io::publish_file(&staged, destination)?;
     Ok(Stream::open(destination)?)
 }

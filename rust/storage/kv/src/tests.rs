@@ -935,3 +935,100 @@ fn reads_progress_while_the_worker_owns_the_disk() {
     join.join().unwrap();
     assert_eq!(result.unwrap().unwrap().as_deref(), Some(&b"value"[..]));
 }
+
+fn cross_segment_value() -> Vec<u8> {
+    // Deliberately below the old global redo threshold and above the entire
+    // small segment. Each quarter MiB has different bytes.
+    (0..(2 * 1024 * 1024 + 113))
+        .map(|offset| (offset >> 18) as u8)
+        .collect()
+}
+
+#[test]
+fn large_value_writer() {
+    let Some(dir) = std::env::var_os("KV_TEST_LARGE_VALUE_DIR") else {
+        return;
+    };
+    let store = Store::open(dir).unwrap();
+    // Keep maintenance away from the WAL until the parent reopens it.
+    let _held = store.begin().unwrap();
+    write(&store, b"anchor", b"acknowledged");
+    let mut tx = store.begin().unwrap();
+    tx.put(b"large", &cross_segment_value()).unwrap();
+    if std::env::var("KV_TEST_LARGE_DECISION").unwrap() == "commit" {
+        tx.commit().unwrap();
+    }
+    std::process::exit(91);
+}
+
+#[test]
+fn large_value_crosses_private_wal_segments_and_partial_redo_stays_invisible() {
+    for committed in [true, false] {
+        let directory = Directory::new();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::large_value_writer", "--nocapture"])
+            .env("KV_TEST_LARGE_VALUE_DIR", &directory.0)
+            .env(
+                "KV_TEST_LARGE_DECISION",
+                if committed { "commit" } else { "incomplete" },
+            )
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(91),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let wal_path = directory.0.join("wal");
+        let mut segments = fs::read_dir(&wal_path)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
+            .collect::<Vec<_>>();
+        segments.sort();
+        assert!(
+            segments.len() >= 3,
+            "value must span several physical segments"
+        );
+        for segment in &segments {
+            assert_eq!(fs::metadata(segment).unwrap().len(), 1024 * 1024);
+        }
+
+        let staged = wal_path.join("segment.log.tmp");
+        if !committed {
+            // Interrupt creation of the segment holding the final redo chunk.
+            // Its unpublished file has a torn header. The older, fully written
+            // chunks and the unrelated committed transaction stay on disk.
+            fs::rename(segments.last().unwrap(), &staged).unwrap();
+            let torn = fs::OpenOptions::new().write(true).open(&staged).unwrap();
+            torn.set_len(17).unwrap();
+            torn.sync_all().unwrap();
+        }
+        let store = Store::open_existing(&directory.0).unwrap();
+        assert!(!staged.exists());
+        assert_eq!(store.get(b"anchor").unwrap().unwrap(), b"acknowledged");
+        let expected = committed.then(cross_segment_value);
+        assert_eq!(store.get(b"large").unwrap().as_deref(), expected.as_deref());
+        write(&store, b"after recovery", b"durable");
+        store.maintain().unwrap();
+        drop(store);
+        assert!(
+            !segments[0].exists(),
+            "checkpoint did not release the old small segment"
+        );
+        let wal = wal::Stream::open(&wal_path).unwrap();
+        assert_eq!(wal.segment_size(), wal::SegmentSize::Small);
+        assert!(wal.progress().unwrap().base_lsn > 0);
+        drop(wal);
+        let reopened = Store::open_existing(&directory.0).unwrap();
+        assert_eq!(
+            reopened.get(b"large").unwrap().as_deref(),
+            expected.as_deref()
+        );
+        assert_eq!(
+            reopened.get(b"after recovery").unwrap().unwrap(),
+            b"durable"
+        );
+    }
+}

@@ -108,8 +108,13 @@ impl Baseline<'_> {
 
         let wal_path = directory.join("wal");
         fs::create_dir(&wal_path)?;
-        let stream = Stream::create(&wal_path, self.wal_base, self.wal_base.prev_scn)
-            .map_err(Error::Wal)?;
+        let stream = Stream::create_with_segment_size(
+            &wal_path,
+            self.wal_base,
+            self.wal_base.prev_scn,
+            self.stream.segment_size(),
+        )
+        .map_err(Error::Wal)?;
         stream.set_local_append_enabled(false).map_err(Error::Wal)?;
         copy_wal(self.stream, &stream, self.wal_base, self.position)?;
         replay(&tablets, &stream, Some(self.image.bytes()))?;
@@ -148,7 +153,8 @@ impl Baseline<'_> {
 }
 
 fn copy_wal(source: &Stream, target: &Stream, start: BaseInfo, end: BaseInfo) -> Result<(), Error> {
-    if start.curr_lsn > end.curr_lsn
+    if source.segment_size() != target.segment_size()
+        || start.curr_lsn > end.curr_lsn
         || source.base_info(start.curr_lsn).map_err(Error::Wal)? != start
     {
         return Err(Error::ReplicationPosition);
@@ -277,6 +283,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("primary");
         let target = dir.path().join("standby");
+        let wal = source.join("wal");
+        fs::create_dir_all(&wal).unwrap();
+        drop(Stream::create_with_segment_size(&wal, BaseInfo::ORIGIN, 0, wal::SegmentSize::Small).unwrap());
         let tablet = {
             let primary = StorageEngine::open(&source).unwrap();
             let tablet = primary.allocate_test_tablet();
@@ -290,6 +299,7 @@ mod tests {
             let baseline = primary.capture_baseline().unwrap();
             baseline.seed(&target).unwrap();
             let mut standby = Standby::open(&target).unwrap();
+            assert_eq!(standby.stream.segment_size(), wal::SegmentSize::Small);
             standby.verify().unwrap();
             engine.commit(&tx).unwrap();
             baseline.catch_up(&mut standby).unwrap();
