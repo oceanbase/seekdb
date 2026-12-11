@@ -107,8 +107,9 @@ fn compaction_keeps_pinned_roots_and_reopens_the_latest_large_batch() {
         Some(previous.as_slice())
     );
     assert_eq!(pinned.get(&[0]).unwrap(), None);
-    drop(pinned);
     drop(store);
+    assert!(matches!(Store::open_existing(&dir.0), Err(Error::Busy)));
+    drop(pinned);
 
     let store = Store::open_existing(&dir.0).unwrap();
     assert_eq!(

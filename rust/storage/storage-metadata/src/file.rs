@@ -96,6 +96,8 @@ type Index = BTreeMap<Vec<u8>, Location>;
 struct View {
     file: Arc<File>,
     index: Arc<Index>,
+    // Pins protect the file ownership claim as long as a retired root can be read.
+    _claim: Arc<ExclusiveFile>,
 }
 
 impl View {
@@ -156,7 +158,6 @@ pub(super) struct FileStore {
     dir: PathBuf,
     durability: DirectoryDurability,
     state: Mutex<State>,
-    _lock: ExclusiveFile,
 }
 
 impl FileStore {
@@ -255,6 +256,7 @@ impl FileStore {
             view: View {
                 file: Arc::new(file),
                 index: Arc::new(index),
+                _claim: Arc::new(lock),
             },
             fenced: false,
         };
@@ -262,7 +264,6 @@ impl FileStore {
             dir,
             durability,
             state: Mutex::new(state),
-            _lock: lock,
         })
     }
 
