@@ -38,7 +38,7 @@ pub trait ReadCatalog {
     fn require_base_storage(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
     fn find_index<V>(
-        &mut self, table: &Self::Table, primary: u64,
+        &mut self, table: &Self::Table,
         allowed: impl Fn(&[u8]) -> bool,
         match_column: impl FnMut(u64) -> Option<V>,
     ) -> Result<Option<(Self::Index, V)>, Self::Error>;
@@ -275,9 +275,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         self.catalog.fulltext_indexes(table).map_err(StatementError::Catalog)
     }
 
-    fn index<V>(&mut self, table: &C::Table, primary: u64, allowed: impl Fn(&[u8]) -> bool,
+    fn index<V>(&mut self, table: &C::Table, allowed: impl Fn(&[u8]) -> bool,
         key: impl FnMut(u64) -> Option<V>) -> Result<Option<(C::Index, V)>, Self::Error> {
-        self.catalog.find_index(table, primary, allowed, key).map_err(StatementError::Catalog)
+        self.catalog.find_index(table, allowed, key).map_err(StatementError::Catalog)
     }
 }
 

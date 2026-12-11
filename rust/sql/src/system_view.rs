@@ -15,111 +15,26 @@
 use std::num::NonZeroUsize;
 use std::sync::LazyLock;
 
-use crate::rows::Access;
-use native_catalog::Catalog;
-
 use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
-use executor::{
-    AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
-    PartitionReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader,
-};
-use executor::plan::{AnnSearch, FulltextSearch};
-use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
-use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
-use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, IntegerWidth, SqlType};
 use variables::{instance::Snapshot, Key};
+use executor::{CandidateLookup, Cursor, FulltextSource, PartitionReader, AnnReader, FulltextReader, IndexReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader};
+use physical_plan::{AnnSearch, FulltextSearch};
+use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
+use sql_engine::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
+use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, IntegerWidth, SqlType};
 
 use crate::rows::NoIndex;
-use crate::session::{QueryError, QueryRows};
+use crate::session::{QueryError, SettingsResult};
 
-const INFORMATION_SCHEMA: &[u8] = b"information_schema";
-const PG_CATALOG: &[u8] = b"pg_catalog";
-const PUBLIC_NAMESPACE_OID: i64 = 2200;
-const PG_CATALOG_NAMESPACE_OID: i64 = 11;
-const SETTINGS_FIELDS: [&[u8]; 5] = [
+const SCHEMA: &[u8] = b"information_schema";
+const TABLE: &[u8] = b"instance_settings";
+const FIELDS: [&[u8]; 5] = [
     b"name",
     b"current_value",
     b"file_value",
     b"source",
     b"pending_restart",
 ];
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Relation {
-    InstanceSettings,
-    Class,
-    Namespace,
-}
-
-impl Relation {
-    fn schema(self) -> &'static [u8] {
-        match self {
-            Self::InstanceSettings => INFORMATION_SCHEMA,
-            Self::Class | Self::Namespace => PG_CATALOG,
-        }
-    }
-
-    fn name(self) -> &'static [u8] {
-        match self {
-            Self::InstanceSettings => b"instance_settings",
-            Self::Class => b"pg_class",
-            Self::Namespace => b"pg_namespace",
-        }
-    }
-
-    fn fields(self) -> &'static [&'static [u8]] {
-        match self {
-            Self::InstanceSettings => &SETTINGS_FIELDS,
-            Self::Class => &[b"oid", b"relname", b"relnamespace", b"relkind"],
-            Self::Namespace => &[b"oid", b"nspname"],
-        }
-    }
-
-    fn field_type(self, slot: usize) -> ColumnType {
-        match (self, slot) {
-            (Self::InstanceSettings, 4) | (Self::Class, 0 | 2) | (Self::Namespace, 0) => {
-                ColumnType {
-                    scalar: ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits64)),
-                    ..text_type(false)
-                }
-            }
-            (Self::InstanceSettings, 2) => text_type(true),
-            _ => text_type(false),
-        }
-    }
-
-    fn layout(self) -> &'static RowLayout {
-        static SETTINGS: LazyLock<RowLayout> =
-            LazyLock::new(|| row_layout(Relation::InstanceSettings));
-        static CLASS: LazyLock<RowLayout> = LazyLock::new(|| row_layout(Relation::Class));
-        static NAMESPACE: LazyLock<RowLayout> = LazyLock::new(|| row_layout(Relation::Namespace));
-        match self {
-            Self::InstanceSettings => &SETTINGS,
-            Self::Class => &CLASS,
-            Self::Namespace => &NAMESPACE,
-        }
-    }
-}
-
-pub(crate) fn reserved_schema(schema: &[u8]) -> bool {
-    schema.eq_ignore_ascii_case(INFORMATION_SCHEMA) || schema.eq_ignore_ascii_case(PG_CATALOG)
-}
-
-pub(crate) fn resolve(source: TableReference<'_>) -> Option<Relation> {
-    [
-        Relation::InstanceSettings,
-        Relation::Class,
-        Relation::Namespace,
-    ]
-    .into_iter()
-    .find(|relation| {
-        source.name.eq_ignore_ascii_case(relation.name())
-            && match source.database {
-                Some(schema) => schema.eq_ignore_ascii_case(relation.schema()),
-                None => relation.schema() == PG_CATALOG,
-            }
-    })
-}
 
 fn text_type(nullable: bool) -> ColumnType {
     ColumnType {
@@ -135,6 +50,17 @@ fn text_type(nullable: bool) -> ColumnType {
 
 fn integer_type() -> SqlType {
     SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64))
+}
+
+fn field_type(slot: usize) -> ColumnType {
+    if slot == FIELDS.len() - 1 {
+        ColumnType {
+            scalar: ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits64)),
+            ..text_type(false)
+        }
+    } else {
+        text_type(slot == 2)
+    }
 }
 
 pub(crate) fn text(value: impl AsRef<[u8]>) -> Value {
@@ -172,132 +98,85 @@ pub(crate) fn column(name: &[u8], value: &Value) -> SelectColumn {
     }
 }
 
-pub(crate) fn select_plan(
-    query: QuerySource<'_>,
-    relation: Relation,
-    parameters: bool,
-) -> Result<crate::CompiledQuery<Relation, ()>, QueryError> {
-    crate::prepare_select(relation.schema(), query, parameters, || {
-        Ok(View {
-            relation,
-            rows: Vec::new(),
-        })
-    })
-    .map_err(QueryError::plan)
+pub(crate) fn matches(source: TableReference<'_>) -> bool {
+    source
+        .database
+        .is_some_and(|db| db.eq_ignore_ascii_case(SCHEMA))
+        && source.name.eq_ignore_ascii_case(TABLE)
 }
 
 pub(crate) fn select(
-    access: &Access<'_>,
+    database: &[u8],
     query: QuerySource<'_>,
-    relation: Relation,
-    config: &Snapshot,
-    parameters: Option<&[Value]>,
-) -> Result<QueryRows, QueryError> {
-    let plan = select_plan(query, relation, parameters.is_some())?;
+    snapshot: &Snapshot,
+) -> Result<SettingsResult, QueryError> {
+    let plan = sql_engine::prepare_select(database, query, false, || Ok(View { rows: Vec::new() }))
+        .map_err(QueryError::plan)?;
     let view = View {
-        relation,
-        rows: match relation {
-            Relation::InstanceSettings => Key::all()
-                .filter(|key| key.global())
-                .map(|key| {
-                    vec![
-                        text(key.name()),
-                        text(config.effective.get(key).to_string()),
-                        config
-                            .file_value(key)
-                            .map_or(Value::Null, |value| text(value.to_string())),
-                        text(config.source(key)),
-                        Value::Signed(i64::from(config.pending_restart(key))),
-                    ]
-                })
-                .collect(),
-            Relation::Class => {
-                let database =
-                    std::str::from_utf8(access.database).map_err(|_| QueryError::Syntax)?;
-                Catalog::new(access.instance.engine())
-                    .list_tables(&access.snapshot, database)
-                    .map_err(QueryError::catalog)?
-                    .into_iter()
-                    .map(|(name, oid)| {
-                        vec![
-                            Value::Signed(i64::from(oid)),
-                            text(name),
-                            Value::Signed(PUBLIC_NAMESPACE_OID),
-                            text("r"),
-                        ]
-                    })
-                    .collect()
-            }
-            Relation::Namespace => vec![
-                vec![Value::Signed(PUBLIC_NAMESPACE_OID), text("public")],
-                vec![Value::Signed(PG_CATALOG_NAMESPACE_OID), text("pg_catalog")],
-            ],
-        },
+        rows: Key::all()
+            .filter(|key| key.global())
+            .map(|key| {
+                vec![
+                    text(key.name()),
+                    text(snapshot.effective.get(key).to_string()),
+                    snapshot.file_value(key).map_or(Value::Null, |value| text(value.to_string())),
+                    text(snapshot.source(key)),
+                    Value::Signed(i64::from(snapshot.pending_restart(key))),
+                ]
+            })
+            .collect(),
     };
     let mut rows = Vec::new();
-    plan.execute(
-        parameters.unwrap_or_default(),
-        &view,
-        Default::default(),
-        Default::default(),
-        |mut batches| {
-            while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
-                rows.extend(batch);
-            }
-            Ok(())
-        },
-    )?;
+    plan.execute(&[], &view, Default::default(), Default::default(), |mut batches| {
+        while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
+            rows.extend(batch);
+        }
+        Ok(())
+    })?;
     Ok((plan.columns().to_vec(), rows))
 }
 
 struct View {
-    relation: Relation,
     rows: Vec<Vec<Value>>,
 }
 
 impl ReadCatalog for View {
-    type Metadata = Relation;
-    type Table = Relation;
+    type Metadata = ();
+    type Table = ();
     type Index = ();
     type Error = QueryError;
 
     fn lookup_table(
         &mut self,
         source: TableReference<'_>,
-    ) -> Result<ReadTable<Relation>, crate::StatementError<QueryError>> {
-        if resolve(source) != Some(self.relation) {
-            return Err(crate::StatementError::Catalog(
-                QueryError::UnknownTable,
-            ));
+    ) -> Result<ReadTable<()>, sql_engine::StatementError<QueryError>> {
+        if !matches(source) {
+            return Err(sql_engine::StatementError::Catalog(QueryError::UnknownTable));
         }
-        let fields = self.relation.fields();
-        let columns = fields
+        let columns = FIELDS
             .iter()
             .enumerate()
-            .map(|(slot, name)| {
-                let ty = self.relation.field_type(slot);
-                Column {
-                    id: slot as u64,
-                    name: name.to_vec(),
-                    visibility: ColumnVisibility::Visible,
-                    not_null_for_read: !ty.nullable,
-                    auto_increment: false,
-                    generated: false,
-                    ty,
-                }
+            .map(|(slot, name)| Column {
+                id: slot as u64,
+                name: name.to_vec(),
+                visibility: ColumnVisibility::Visible,
+                not_null_for_read: slot != 2,
+                auto_increment: false,
+                generated: false,
+                ty: field_type(slot),
             })
             .collect();
         Ok(ReadTable {
-            handle: self.relation,
-            database: self.relation.schema().to_vec(),
-            name: self.relation.name().to_vec(),
+            handle: (),
+            database: SCHEMA.to_vec(),
+            name: TABLE.to_vec(),
             columns: Table {
                 id: 0,
                 version: 0,
                 has_triggers: false,
                 columns,
             },
-            slots: (0..fields.len() as u64).collect(),
+            slots: (0..FIELDS.len() as u64).collect(),
             primary_key: None,
             ann_indexes: Vec::new(),
             ordinary_columns: true,
@@ -305,20 +184,19 @@ impl ReadCatalog for View {
         })
     }
 
-    fn authorize_select(&mut self, relation: Relation) -> Result<Relation, QueryError> {
-        Ok(relation)
+    fn authorize_select(&mut self, table: ()) -> Result<(), QueryError> {
+        Ok(table)
     }
 
-    fn require_base_storage(&mut self, _: &Relation) -> Result<(), QueryError> {
+    fn require_base_storage(&mut self, _: &()) -> Result<(), QueryError> {
         Ok(())
     }
-    fn fulltext_indexes(&mut self, _: &Relation) -> Result<Vec<FulltextIndex>, QueryError> {
+    fn fulltext_indexes(&mut self, _: &()) -> Result<Vec<FulltextIndex>, QueryError> {
         Ok(Vec::new())
     }
     fn find_index<V>(
         &mut self,
-        _: &Relation,
-        _: u64,
+        _: &(),
         _: impl Fn(&[u8]) -> bool,
         _: impl FnMut(u64) -> Option<V>,
     ) -> Result<Option<((), V)>, QueryError> {
@@ -326,27 +204,24 @@ impl ReadCatalog for View {
     }
 }
 
-struct ViewCursor<'a> {
-    rows: std::slice::Iter<'a, Vec<Value>>,
-    layout: &'static RowLayout,
-}
+struct ViewCursor<'a>(std::slice::Iter<'a, Vec<Value>>);
 
 impl Cursor for ViewCursor<'_> {
     type Error = QueryError;
 
     fn advance(&mut self) -> Result<Option<impl Row + '_>, QueryError> {
-        self.rows
+        self.0
             .next()
-            .map(|row| OwnedRow::new(self.layout, row.clone()).map_err(|_| QueryError::InvalidRow))
+            .map(|row| OwnedRow::new(&LAYOUT, row.clone()).map_err(|_| QueryError::InvalidRow))
             .transpose()
     }
 }
 
-fn row_layout(relation: Relation) -> RowLayout {
+static LAYOUT: LazyLock<RowLayout> = LazyLock::new(|| {
     RowLayout::new(
-        (0..relation.fields().len())
+        (0..FIELDS.len())
             .map(|slot| {
-                let column = relation.field_type(slot);
+                let column = field_type(slot);
                 ColumnDesc {
                     ty: column.sql_type(CollationCoercibility::Implicit).unwrap(),
                     nullable: column.nullable,
@@ -354,81 +229,70 @@ fn row_layout(relation: Relation) -> RowLayout {
             })
             .collect(),
     )
-}
+});
 
 impl ReadTypes for View {
-    type Table = Relation;
+    type Table = ();
     type Error = QueryError;
 }
 
 impl ScanReader for View {
-    type Storage = Relation;
-    type Cursor<'a>
-        = ViewCursor<'a>
-    where
-        Self: 'a;
+    type Storage = ();
+    type Cursor<'a> = ViewCursor<'a> where Self: 'a;
 
-    fn prepare(&self, relation: &Relation) -> Result<Relation, QueryError> {
-        Ok(*relation)
+    fn prepare(&self, _: &()) -> Result<(), QueryError> {
+        Ok(())
     }
     fn scan<'a>(
         &'a self,
-        relation: &'a Relation,
+        _: &'a (),
         selection: ScanBounds,
     ) -> Result<ViewCursor<'a>, QueryError> {
         if !matches!(selection, ScanBounds::Full) {
             return Err(QueryError::Unsupported);
         }
-        Ok(ViewCursor {
-            rows: self.rows.iter(),
-            layout: relation.layout(),
-        })
+        Ok(ViewCursor(self.rows.iter()))
     }
-}
+ }
 
 impl IndexReader for View {
     type Index = ();
     const INVALID_ROW: QueryError = QueryError::InvalidRow;
 
-    fn lookup<'a>(
-        &'a self,
-        _: &'a Relation,
-        _: &'a (),
-        _: &Value,
-    ) -> Result<ViewCursor<'a>, QueryError> {
+    fn lookup<'a>(&'a self, _: &'a (), _: &'a (), _: &Value) -> Result<ViewCursor<'a>, QueryError> {
         Err(QueryError::Unsupported)
     }
-}
+ }
 
 impl AnnReader for View {
     fn ann(
         &self,
-        _: &Relation,
+        _: &(),
         _: &AnnSearch,
     ) -> Result<(Vec<u64>, impl CandidateLookup<Error = QueryError>), QueryError> {
         Err::<(Vec<u64>, NoIndex), _>(QueryError::Unsupported)
     }
-}
+ }
 
 impl FulltextReader for View {
     fn fulltext(
         &self,
-        _: &Relation,
+        _: &(),
         _: &FulltextSearch,
     ) -> Result<impl FulltextSource<Error = QueryError>, QueryError> {
         Err::<NoIndex, _>(QueryError::Unsupported)
     }
-}
+ }
 
 impl PartitionedReader for View {
     const WORKER_UNAVAILABLE: QueryError = QueryError::Unsupported;
 
-    fn layout(relation: &Relation) -> &RowLayout {
-        relation.layout()
+    fn layout(_: &()) -> &RowLayout {
+        &LAYOUT
     }
     fn snapshot<'a>(
         &'a self,
-        _: &'a Relation,
+        _: &'a (),
     ) -> Result<impl PartitionReader<Error = QueryError> + 'a, QueryError> {
         Err::<NoIndex, _>(QueryError::Unsupported)
     }

@@ -12,87 +12,60 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::rows::{Access, RelationDependency};
+use crate::rows::{table_name, Access, Table};
 use variables::instance::{Config, Input};
 use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use row_data::Value;
-use std::cell::RefCell;
+use std::net::TcpStream;
 use std::time::Instant;
 use std::{io, num::NonZeroUsize, sync::Arc};
 
-use native_catalog::Catalog;
-use crate::{PointRead, RowStore, Table};
-use crate::{
+use engine_runtime::Instance;
+use sql_engine::{
     DdlStatement, SavepointCommand, SessionCommand, Statement,
     TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,
     SessionValue, VariableAssignment, VariableProjection, VariableScope, VariableValue,
 };
-use engine::{Isolation, Transaction};
+use transaction::{Isolation, Transaction};
 
-use crate::system_view;
+use crate::settings_view;
 
-mod ddl;
 mod point_reads;
 mod write;
-#[cfg(test)]
-mod tests;
 
-use point_reads::PointReads;
+use point_reads::{PointRead, PointReads};
 
 #[derive(Debug, Clone)]
-pub enum QueryError {
+pub(crate) enum QueryError {
     Syntax,
     InvalidParameters,
     ChangedResultType,
-    ChangedRelation,
     FailedTransaction,
     TooManyParameters,
     Unsupported,
-    Storage(Arc<engine::Error>),
-    Catalog(Arc<native_catalog::Error>),
-    Tablet(Arc<engine::TabletError>),
+    Storage(Arc<engine_runtime::Error>),
+    Tablet(Arc<tablet_storage::Error>),
     InvalidRow,
     RowTooLarge,
     UnknownTable,
-    UnknownColumn,
-    DuplicateColumn,
     UnknownVariable,
     Configuration(Arc<io::Error>),
     ActiveTransaction,
     Output(Arc<io::Error>),
-    StatementTimeout,
-    TransactionTimeout,
-    Cancelled,
-    DivisionByZero,
-    NumericOverflow,
-    Evaluation(String),
-    Transaction(engine::TransactionError),
-    RowConflict(Option<engine::LockRelease>),
+    Evaluation(scalar::Error),
+    Transaction(transaction::Error),
+    RowConflict(Option<transaction::LockRelease>),
 }
 
 impl From<scalar::Error> for QueryError {
     fn from(error: scalar::Error) -> Self {
-        use scalar::{Error as Eval, ExecutionInterruption};
-        match error {
-            Eval::Interrupted(ExecutionInterruption::TransactionTimedOut) => Self::TransactionTimeout,
-            Eval::Interrupted(ExecutionInterruption::TimedOut) => Self::StatementTimeout,
-            Eval::Interrupted(_) => Self::Cancelled,
-            Eval::DivisionByZero => Self::DivisionByZero,
-            Eval::Overflow { .. }
-            | Eval::UnsignedOverflow { .. }
-            | Eval::NegationOverflow
-            | Eval::NumericFunctionOverflow
-            | Eval::FloatingOverflow { .. }
-            | Eval::SignedSubtractOverflow { .. }
-            | Eval::MixedIntegerOverflow { .. } => Self::NumericOverflow,
-            other => Self::Evaluation(format!("{other:?}")),
-        }
+        Self::Evaluation(error)
     }
 }
 
 impl From<executor::ReadInterruption> for QueryError {
     fn from(error: executor::ReadInterruption) -> Self {
-        scalar::Error::Interrupted(error).into()
+        Self::Evaluation(scalar::Error::Interrupted(error))
     }
 }
 
@@ -102,12 +75,12 @@ impl From<executor::MemoryLimit> for QueryError {
     }
 }
 
-pub enum Reply {
+pub(crate) enum Reply {
     Command(&'static str, Option<u64>),
     Rows,
 }
 
-pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<Value>>);
+pub(crate) type SettingsResult = (Vec<sql_engine::SelectColumn>, Vec<Vec<Value>>);
 
 impl From<io::Error> for QueryError {
     fn from(error: io::Error) -> Self {
@@ -116,34 +89,26 @@ impl From<io::Error> for QueryError {
 }
 
 impl QueryError {
-    pub(crate) fn storage(error: engine::Error) -> Self {
+    pub(crate) fn storage(error: engine_runtime::Error) -> Self {
         match error {
-            engine::Error::Transaction(error) => Self::Transaction(error),
-            engine::Error::Tablet(error) => Self::tablet(error),
+            engine_runtime::Error::Transaction(error) => Self::Transaction(error),
+            engine_runtime::Error::RowConflict(release) => Self::RowConflict(release),
+            engine_runtime::Error::Tablet(error) => Self::tablet(error),
             error => Self::Storage(Arc::new(error)),
         }
     }
-    pub(crate) fn catalog(error: native_catalog::Error) -> Self {
+    pub(crate) fn tablet(error: tablet_storage::Error) -> Self {
         match error {
-            native_catalog::Error::Transaction(error) => Self::Transaction(error),
-            native_catalog::Error::Tablet(error) => Self::tablet(error),
-            error => Self::Catalog(Arc::new(error)),
-        }
-    }
-
-    pub(crate) fn tablet(error: engine::TabletError) -> Self {
-        match error {
-            engine::TabletError::Transaction(error) => Self::Transaction(error),
+            tablet_storage::Error::Transaction(error) => Self::Transaction(error),
             error => Self::Tablet(Arc::new(error)),
         }
     }
 
-    pub(crate) fn plan(error: crate::StatementError<Self>) -> Self {
+    pub(crate) fn plan(error: sql_engine::StatementError<Self>) -> Self {
         match error {
-            crate::StatementError::Catalog(error) => error,
-            crate::StatementError::Evaluation(error) => error.into(),
-            crate::StatementError::Syntax => Self::Syntax,
-            crate::StatementError::UnknownColumn => Self::UnknownColumn,
+            sql_engine::StatementError::Catalog(error) => error,
+            sql_engine::StatementError::Evaluation(error) => Self::Evaluation(error),
+            sql_engine::StatementError::Syntax => Self::Syntax,
             _ => Self::Unsupported,
         }
     }
@@ -151,22 +116,21 @@ impl QueryError {
 }
 
 #[derive(Clone)]
-pub struct PreparedMetadata {
-    database: String,
-    dependencies: Vec<RelationDependency>,
+pub(crate) struct PreparedMetadata {
+    pub database: String,
     pub parameters: Vec<Option<sql_types::SqlType>>,
-    pub columns: Vec<crate::SelectColumn>,
+    pub columns: Vec<sql_engine::SelectColumn>,
 }
 
-fn parse(source: &[u8], settings: crate::CompileSettings) -> Result<crate::ParsedStatement<'_>, QueryError> {
-    crate::parse_statement(
+fn parse(source: &[u8], settings: sql_engine::CompileSettings) -> Result<sql_engine::ParsedStatement<'_>, QueryError> {
+    sql_engine::parse_statement(
         source,
-        crate::StackBounds { low: 0, high: usize::MAX },
+        sql_engine::StackBounds { low: 0, high: usize::MAX },
         settings,
     ).map_err(|_| QueryError::Syntax)
 }
 
-type ReadPlan = crate::CompiledQuery<Table, engine::TabletId>;
+type ReadPlan = sql_engine::CompiledQuery<Table, transaction::TabletId>;
 
 enum ReadExecution {
     Ordinary(ReadPlan, Vec<Value>),
@@ -182,28 +146,27 @@ impl ReadExecution {
     }
 }
 
-fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: bool)
+fn compile_read(access: &Access<'_>, query: sql_engine::QuerySource<'_>, parameters: bool)
     -> Result<ReadPlan, QueryError>
 {
-    crate::prepare_select(access.database, query, parameters, || Ok(Access {
+    sql_engine::prepare_select(access.database, query, parameters, || Ok(Access {
         instance: access.instance,
         snapshot: access.snapshot.clone(),
         database: access.database,
-        dependencies: access.dependencies,
     })).map_err(QueryError::plan)
 }
 
-fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: bool)
-    -> Result<crate::CompiledWrite<Table>, QueryError>
+fn compile_write(access: &Access<'_>, source: sql_engine::WriteSource<'_>, parameters: bool)
+    -> Result<sql_engine::CompiledWrite<Table>, QueryError>
 {
-    crate::prepare_write(source, parameters, |table, _| {
-        access.write_table(table).map_err(crate::StatementError::Catalog)
+    sql_engine::prepare_write(source, parameters, |table, _| {
+        access.write_table(table).map_err(sql_engine::StatementError::Catalog)
     }).map_err(QueryError::plan)
 }
 
-pub struct Session {
-    instance: RowStore,
-    disconnected: Box<dyn Fn() -> bool + Send + Sync>,
+pub(crate) struct Session {
+    instance: Arc<Instance>,
+    socket: TcpStream,
     client_id: u32,
     database: String,
     started: bool,
@@ -220,28 +183,14 @@ struct TransactionOverrides {
     read_only: Option<bool>,
 }
 
-impl RowStore {
-    pub fn database_exists(&self, database: &str) -> Result<bool, QueryError> {
-        let snapshot = self.engine().snapshot(None).map_err(QueryError::Transaction)?;
-        Catalog::new(self.engine())
-            .database_exists(&snapshot, database)
-            .map_err(QueryError::catalog)
-    }
-}
-
 impl Session {
-    pub fn new(
-        instance: RowStore,
-        config: Arc<Config>,
-        disconnected: impl Fn() -> bool + Send + Sync + 'static,
-        client_id: u32,
-    ) -> Self {
+    pub(crate) fn new(instance: Arc<Instance>, config: Arc<Config>, socket: TcpStream, client_id: u32) -> Self {
         let snapshot = config.snapshot();
         Self {
             instance,
-            disconnected: Box::new(disconnected),
+            socket,
             client_id,
-            database: native_catalog::DEFAULT_DATABASE.to_owned(),
+            database: engine_runtime::DEFAULT_DATABASE.to_owned(),
             started: false,
             config,
             active: None,
@@ -251,7 +200,7 @@ impl Session {
         }
     }
 
-    pub fn start(&mut self, database: Option<&str>) -> Result<(), QueryError> {
+    pub(crate) fn start(&mut self, database: Option<&str>) -> Result<(), QueryError> {
         if !self.started {
             if let Some(database) = database {
                 self.select_database(database.as_bytes())?;
@@ -263,32 +212,40 @@ impl Session {
 
     fn select_database(&mut self, database: &[u8]) -> Result<(), QueryError> {
         let database = std::str::from_utf8(database).map_err(|_| QueryError::Syntax)?;
-        if !self.instance.database_exists(database)? {
-            return Err(QueryError::catalog(native_catalog::Error::DatabaseNotFound));
+        let snapshot = self
+            .instance
+            .engine()
+            .snapshot(None)
+            .map_err(QueryError::Transaction)?;
+        if !self
+            .instance
+            .database_exists(&snapshot, database)
+            .map_err(QueryError::storage)?
+        {
+            return Err(QueryError::storage(engine_runtime::Error::DatabaseNotFound));
         }
         self.database = database.to_owned();
         Ok(())
     }
 
-    fn compile_settings(&self) -> crate::CompileSettings {
-        crate::CompileSettings::default()
+    fn compile_settings(&self) -> sql_engine::CompileSettings {
+        sql_engine::CompileSettings::default()
     }
 
-    pub fn rolls_back_to_savepoint(&self, sql: &[u8]) -> bool {
+    pub(crate) fn rolls_back_to_savepoint(&self, sql: &[u8]) -> bool {
         parse(sql, self.compile_settings()).is_ok_and(|statement| {
             matches!(statement.classify::<QueryError>(),
                 Ok(Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_)))))
         })
     }
 
-    pub fn describe_prepared(&self, source: &[u8]) -> Result<PreparedMetadata, QueryError> {
+    pub(crate) fn describe_prepared(&self, source: &[u8]) -> Result<PreparedMetadata, QueryError> {
         let parsed = parse(source, self.compile_settings())?;
         let count = usize::from(parsed.parameter_count().map_err(|error| match error {
-            crate::PrepareError::Unsupported => QueryError::Unsupported,
-            crate::PrepareError::TooManyParameters => QueryError::TooManyParameters,
+            sql_engine::PrepareError::Unsupported => QueryError::Unsupported,
+            sql_engine::PrepareError::TooManyParameters => QueryError::TooManyParameters,
         })?);
         let statement = parsed.classify::<QueryError>().map_err(QueryError::plan)?;
-        let dependencies = RefCell::new(Vec::new());
         let (parameters, columns) = match statement {
             Statement::Session(SessionCommand::ReadVariables { projections, has_row }) if count == 0 => {
                 let (columns, _) = self.read_variables(projections, has_row.ok_or(QueryError::Unsupported)?)?;
@@ -298,59 +255,42 @@ impl Session {
                 let (columns, _) = self.show_variables(scope, like)?;
                 (Vec::new(), columns)
             }
-            Statement::Transaction(_) | Statement::Ddl(_) | Statement::Session(_) if count == 0 => {
+            Statement::Transaction(_) | Statement::Ddl { .. } | Statement::Session(_) if count == 0 => {
                 (Vec::new(), Vec::new())
             }
             Statement::Select { query, explain: None } => {
-                if let Some(relation) = query.single_table().and_then(system_view::resolve) {
-                    let plan = system_view::select_plan(query, relation, true)?;
-                    (plan.parameter_types(count), plan.columns().to_vec())
-                } else {
-                    let access = self.read_access(self.database.as_bytes(), Some(&dependencies))?;
-                    let plan = compile_read(&access, query, true)?;
-                    (plan.parameter_types(count), plan.columns().to_vec())
-                }
+                let access = self.read_access(self.database.as_bytes())?;
+                let plan = compile_read(&access, query, true)?;
+                (plan.parameter_types(count), plan.columns().to_vec())
             }
             Statement::Write(write) => {
-                let access = self.read_access(self.database.as_bytes(), Some(&dependencies))?;
+                let access = self.read_access(self.database.as_bytes())?;
                 (compile_write(&access, write, true)?.parameter_types(count), Vec::new())
             }
             _ => return Err(QueryError::Unsupported),
         };
-        Ok(PreparedMetadata {
-            database: self.database.clone(),
-            dependencies: dependencies.into_inner(),
-            parameters,
-            columns,
-        })
+        Ok(PreparedMetadata { database: self.database.clone(), parameters, columns })
     }
 
-    fn read_access<'s>(
-        &'s self,
-        database: &'s [u8],
-        dependencies: Option<&'s RefCell<Vec<RelationDependency>>>,
-    ) -> Result<Access<'s>, QueryError> {
+    fn read_access<'s>(&'s self, database: &'s [u8]) -> Result<Access<'s>, QueryError> {
         let snapshot = self.instance.engine().snapshot(self.active.as_ref())
             .map_err(QueryError::Transaction)?;
-        Ok(Access { instance: &self.instance, snapshot, database, dependencies })
+        Ok(Access { instance: &self.instance, snapshot, database })
     }
 
-    pub fn query(
+    pub(crate) fn query(
         &mut self,
         query: &[u8],
-        prepared: Option<(&PreparedMetadata, &[Value])>,
+        prepared: Option<(&str, &[Value])>,
         failed_transaction: bool,
         mut emit: impl FnMut(
-            &[crate::SelectColumn],
+            &[sql_engine::SelectColumn],
             Vec<Vec<Value>>,
         ) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
         let settings = self.compile_settings();
         let current_database = self.database.clone();
-        let (database, parameters, dependencies) = prepared.map_or(
-            (current_database.as_str(), None, &[][..]),
-            |(metadata, values)| (metadata.database.as_str(), Some(values), metadata.dependencies.as_slice()),
-        );
+        let (database, parameters) = prepared.map_or((current_database.as_str(), None), |(db, values)| (db, Some(values)));
         let database = database.as_bytes();
         let point = (!failed_transaction && parameters.is_none()).then(|| PointRead::recognize(query)).flatten();
         if let Some(point) = point.filter(|point| self.point_reads.contains(database, *point, settings)) {
@@ -403,11 +343,11 @@ impl Session {
             }
             Statement::Session(SessionCommand::ReadVariables { projections, has_row }) => {
                 let rows = self.read_variables(projections, has_row.ok_or(QueryError::Unsupported)?)?;
-                self.emit_rows(rows, &mut emit)
+                self.emit_settings(rows, &mut emit)
             }
             Statement::Session(SessionCommand::ShowVariables { scope, like }) => {
                 let rows = self.show_variables(scope, like)?;
-                self.emit_rows(rows, &mut emit)
+                self.emit_settings(rows, &mut emit)
             }
             Statement::Session(SessionCommand::SetTransaction(settings)) => {
                 self.set_transaction(settings).map(|()| Reply::Command("SET", None))
@@ -420,23 +360,22 @@ impl Session {
                 };
                 self.savepoint(point).map(|()| Reply::Command(tag, None))
             }
-            Statement::Ddl(command) => {
+            Statement::Ddl { command, source } => {
                 let tag = match &command {
                     DdlStatement::CreateTable(_) => "CREATE TABLE",
-                    DdlStatement::RenameTable { .. } | DdlStatement::AlterColumn { .. } => "ALTER TABLE",
                     DdlStatement::DropTables { .. } => "DROP TABLE",
                     DdlStatement::CreateIndex(_) => "CREATE INDEX",
                     DdlStatement::DropIndex { .. } => "DROP INDEX",
                     DdlStatement::CreateDatabase { .. } => "CREATE DATABASE",
                     DdlStatement::DropDatabase { .. } => "DROP DATABASE",
                 };
-                self.ddl(command).map(|()| Reply::Command(tag, None))
+                self.ddl(command, source).map(|()| Reply::Command(tag, None))
             }
             Statement::Select {
                 query,
                 explain: None,
-            } => self.read(database, query, parameters, dependencies, point, &mut emit),
-            Statement::Write(write) => self.write(database, write, parameters, dependencies),
+            } => self.read(database, query, parameters, point, &mut emit),
+            Statement::Write(write) => self.write(database, write, parameters),
             _ => Err(QueryError::Unsupported),
         }
     }
@@ -444,33 +383,23 @@ impl Session {
     fn read(
         &mut self,
         database: &[u8],
-        query: crate::QuerySource<'_>,
+        query: sql_engine::QuerySource<'_>,
         parameters: Option<&[Value]>,
-        dependencies: &[RelationDependency],
         point: Option<PointRead<'_>>,
         emit: &mut impl FnMut(
-            &[crate::SelectColumn],
+            &[sql_engine::SelectColumn],
             Vec<Vec<Value>>,
         ) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
-        if let Some(relation) = query.single_table().and_then(system_view::resolve) {
-            let config = self.config.snapshot();
-            let select = |access: &Access<'_>| {
-                system_view::select(access, query, relation, &config, parameters)
-            };
-            let rows = if relation == system_view::Relation::InstanceSettings {
-                select(&self.read_access(database, None)?)?
-            } else {
-                self.with_read_access(database, |access, _| select(access))?
-            };
-            return self.emit_rows(rows, emit);
+        if parameters.is_none() && query.single_table().is_some_and(settings_view::matches) {
+            let rows = settings_view::select(database, query, &self.config.snapshot())?;
+            return self.emit_settings(rows, emit);
         }
         let settings = self.compile_settings();
         self.execute_read(database, emit, |access, cache| {
             if let Some(point) = point {
                 return cache.compile(access, point, Some(query), settings);
             }
-            access.check_dependencies(dependencies)?;
             let plan = compile_read(access, query, parameters.is_some())?;
             let parameters = parameters.unwrap_or_default().to_vec();
             Ok(ReadExecution::Ordinary(plan, parameters))
@@ -481,34 +410,11 @@ impl Session {
         &mut self,
         database: &[u8],
         emit: &mut impl FnMut(
-            &[crate::SelectColumn],
+            &[sql_engine::SelectColumn],
             Vec<Vec<Value>>,
         ) -> Result<(), QueryError>,
         compile: impl FnOnce(&Access<'_>, &mut PointReads) -> Result<ReadExecution, QueryError>,
     ) -> Result<Reply, QueryError> {
-        let columns = self.with_read_access(database, |access, cache| {
-            let execution = compile(access, cache)?;
-            let (plan, parameters) = execution.parts();
-            // A single row can contain a large LOB. Let socket backpressure
-            // suspend the scan before the executor materializes the next row.
-            let columns = plan.columns();
-            plan.execute(parameters, access, Default::default(), Default::default(), |mut batches| {
-                while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
-                    emit(columns, batch)?;
-                }
-                Ok(())
-            })?;
-            Ok(columns.to_vec())
-        })?;
-        emit(&columns, Vec::new())?;
-        Ok(Reply::Rows)
-    }
-
-    fn with_read_access<T>(
-        &mut self,
-        database: &[u8],
-        operation: impl FnOnce(&Access<'_>, &mut PointReads) -> Result<T, QueryError>,
-    ) -> Result<T, QueryError> {
         let temporary = self.active.is_none()
             && self.autocommit()
             && (self.next.isolation.is_some() || self.next.read_only.is_some());
@@ -516,26 +422,152 @@ impl Session {
             self.begin()?;
         }
         let result = (|| {
-            let access = Access {
-                instance: &self.instance,
-                snapshot: self.instance.engine().snapshot(self.active.as_ref())
-                    .map_err(QueryError::Transaction)?,
-                database,
-                dependencies: None,
-            };
-            operation(&access, &mut self.point_reads)
+            let snapshot = self.instance.engine().snapshot(self.active.as_ref())
+                .map_err(QueryError::Transaction)?;
+            let access = Access { instance: &self.instance, snapshot, database };
+            let execution = compile(&access, &mut self.point_reads)?;
+            let (plan, parameters) = execution.parts();
+            // A single row can contain a large LOB. Let socket backpressure
+            // suspend the scan before the executor materializes the next row.
+            let columns = plan.columns();
+            plan.execute(parameters, &access, Default::default(), Default::default(), |mut batches| {
+                while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+                    emit(columns, batch)?;
+                }
+                Ok(())
+            })?;
+            Ok(columns.to_vec())
         })();
-        if temporary {
+        let columns = if temporary {
             let command = if result.is_ok() {
                 TransactionCommand::Commit
             } else {
                 TransactionCommand::Rollback
             };
             let finish = self.transaction(command);
-            result.and_then(|value| finish.map(|()| value))
+            result.and_then(|columns| finish.map(|()| columns))?
         } else {
-            result
+            result?
+        };
+        emit(&columns, Vec::new())?;
+        Ok(Reply::Rows)
+    }
+
+    fn ddl(&mut self, command: DdlStatement<'_>, source: &[u8]) -> Result<(), QueryError> {
+        match command {
+            DdlStatement::CreateDatabase {
+                name,
+                if_not_exists,
+            } => {
+                let database = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
+                self.begin_ddl()?;
+                match self.instance.create_database(database) {
+                    Ok(()) => Ok(()),
+                    Err(engine_runtime::Error::DatabaseExists) if if_not_exists => Ok(()),
+                    Err(error) => Err(QueryError::storage(error)),
+                }
+            }
+            DdlStatement::DropDatabase { name, if_exists } => {
+                let database = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
+                if database == engine_runtime::DEFAULT_DATABASE {
+                    return Err(QueryError::Unsupported);
+                }
+                self.begin_ddl()?;
+                match self.instance.drop_database(database) {
+                    Ok(()) => Ok(()),
+                    Err(engine_runtime::Error::DatabaseNotFound) if if_exists => Ok(()),
+                    Err(error) => Err(QueryError::storage(error)),
+                }
+            }
+            DdlStatement::CreateTable(table) => {
+                let columns = table
+                    .bind_elements_for_storage::<()>(true)
+                    .map_err(|_| QueryError::Unsupported)?;
+                if !columns.indexes.is_empty() {
+                    return Err(QueryError::Unsupported);
+                }
+                let partitions = columns.partition.map_or(1, |hash| hash.count);
+                if columns.partition.is_some() {
+                    let limit = Key::named(b"max_partition_num").ok_or(QueryError::UnknownVariable)?;
+                    if matches!(self.config.snapshot().effective.get(limit), Setting::Signed(max) if partitions as i64 > *max) {
+                        return Err(QueryError::Unsupported);
+                    }
+                }
+                Table::layout_for(columns.columns)?;
+                self.begin_ddl()?;
+                let name = table_name(self.database.as_bytes(), table.target)?;
+                match self.instance.create_partitioned_table(name, source, partitions) {
+                    Ok(_) => Ok(()),
+                    Err(engine_runtime::Error::TableExists) if table.if_not_exists => Ok(()),
+                    Err(error) => Err(QueryError::storage(error)),
+                }
+            }
+            DdlStatement::CreateIndex(index) => {
+                self.begin_ddl()?;
+                let snapshot = self
+                    .instance
+                    .engine()
+                    .snapshot(None)
+                    .map_err(QueryError::Transaction)?;
+                let access = Access {
+                    instance: &self.instance,
+                    snapshot,
+                    database: self.database.as_bytes(),
+                };
+                let reference = sql_engine::TableReference {
+                    database: index.database,
+                    name: index.table,
+                };
+                let table = access.table(reference)?;
+                let name = table_name(access.database, reference)?;
+                let column = table.index_column(&index.column, index.unique)?;
+                match self.instance.create_index(
+                    name,
+                    table.revision(),
+                    index.name,
+                    column,
+                    index.unique,
+                    |primary, row| table.backfill_key(column, index.unique, primary, row),
+                ) {
+                    Ok(()) => Ok(()),
+                    Err(engine_runtime::Error::IndexExists) if index.if_not_exists => Ok(()),
+                    Err(error) => Err(QueryError::storage(error)),
+                }
+            }
+            DdlStatement::DropIndex { table, name } => {
+                self.begin_ddl()?;
+                let table = table_name(self.database.as_bytes(), table)?;
+                self.instance
+                    .drop_index(table, name)
+                    .map_err(QueryError::storage)
+            }
+            DdlStatement::DropTables {
+                relations,
+                if_exists,
+            } => {
+                let [table] = relations.as_slice() else {
+                    return Err(QueryError::Unsupported);
+                };
+                self.begin_ddl()?;
+                let name = table_name(self.database.as_bytes(), *table)?;
+                match self.instance.drop_table(name) {
+                    Ok(_) => Ok(()),
+                    Err(engine_runtime::Error::TableNotFound) if if_exists => Ok(()),
+                    Err(error) => Err(QueryError::storage(error)),
+                }
+            }
         }
+    }
+
+    fn begin_ddl(&mut self) -> Result<(), QueryError> {
+        let active_read_only = self.active.as_ref().is_some_and(Transaction::is_read_only);
+        self.transaction(TransactionCommand::Commit)?;
+        // Catalog DDL commits separately and uses the session access mode.
+        self.next.read_only = None;
+        if active_read_only || self.read_only() {
+            return Err(QueryError::Transaction(transaction::Error::ReadOnly));
+        }
+        Ok(())
     }
 
     fn update_global(&self, changes: &[(Key, Option<Input>)]) -> Result<(), QueryError> {
@@ -578,17 +610,17 @@ impl Session {
         self.settings.boolean(Key::TRANSACTION_READ_ONLY)
     }
 
-    fn emit_rows(
+    fn emit_settings(
         &self,
-        (columns, rows): QueryRows,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<Value>>) -> Result<(), QueryError>,
+        (columns, rows): SettingsResult,
+        emit: &mut impl FnMut(&[sql_engine::SelectColumn], Vec<Vec<Value>>) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
         emit(&columns, rows)?;
         Ok(Reply::Rows)
     }
 
     fn read_variables(&self, projections: Vec<VariableProjection<'_>>, has_row: bool)
-        -> Result<QueryRows, QueryError>
+        -> Result<SettingsResult, QueryError>
     {
         let snapshot = self.config.snapshot();
         let mut columns = Vec::with_capacity(projections.len());
@@ -609,14 +641,14 @@ impl Session {
                     }
                 },
             };
-            columns.push(system_view::column(projection.name.ok_or(QueryError::Unsupported)?, &value));
+            columns.push(settings_view::column(projection.name.ok_or(QueryError::Unsupported)?, &value));
             row.push(value);
         }
         Ok((columns, if has_row { vec![row] } else { Vec::new() }))
     }
 
     fn show_variables(&self, scope: VariableScope, like: Option<(&[u8], &[u8])>)
-        -> Result<QueryRows, QueryError>
+        -> Result<SettingsResult, QueryError>
     {
         let snapshot = self.config.snapshot();
         let mut rows = Vec::new();
@@ -631,12 +663,12 @@ impl Session {
             } else {
                 self.settings.get(key).unwrap_or_else(|| snapshot.effective.get(key))
             };
-            rows.push(vec![system_view::text(key.name()), system_view::text(value.to_string())]);
+            rows.push(vec![settings_view::text(key.name()), settings_view::text(value.to_string())]);
         }
-        let text = system_view::text("");
+        let text = settings_view::text("");
         Ok((vec![
-            system_view::column(b"Variable_name", &text),
-            system_view::column(b"Value", &text),
+            settings_view::column(b"Variable_name", &text),
+            settings_view::column(b"Value", &text),
         ], rows))
     }
 
@@ -689,7 +721,7 @@ impl Session {
         let isolation = self.next.isolation.unwrap_or(self.isolation());
         let read_only = self.next.read_only.unwrap_or(self.read_only());
         let deadline = self.timeout(b"ob_trx_timeout").and_then(|timeout| Instant::now().checked_add(timeout));
-        let tx = self.instance.engine().begin_client_transaction(
+        let tx = self.instance.begin_client_transaction(
             isolation, read_only, deadline, self.client_id, explicit,
         ).map_err(QueryError::Transaction)?;
         self.next = TransactionOverrides::default();
@@ -697,7 +729,7 @@ impl Session {
     }
 
     fn savepoint(&mut self, command: SavepointCommand<'_>) -> Result<(), QueryError> {
-        let instance = self.instance.clone();
+        let instance = Arc::clone(&self.instance);
         let engine = instance.engine();
         let result = match command {
             SavepointCommand::Create(name) => {
@@ -712,12 +744,12 @@ impl Session {
             SavepointCommand::Rollback(name) => self
                 .active
                 .as_ref()
-                .ok_or(engine::TransactionError::InvalidSavepoint)
+                .ok_or(transaction::Error::InvalidSavepoint)
                 .and_then(|tx| engine.rollback_to_named(tx, name)),
             SavepointCommand::Release(name) => self
                 .active
                 .as_ref()
-                .ok_or(engine::TransactionError::InvalidSavepoint)
+                .ok_or(transaction::Error::InvalidSavepoint)
                 .and_then(|tx| engine.release_savepoint_named(tx, name)),
         };
         result.map_err(QueryError::Transaction)
@@ -727,13 +759,13 @@ impl Session {
         let engine = self.instance.engine();
         if let Some(tx) = self.active.take() {
             let result = if matches!(command, TransactionCommand::Rollback) {
-                engine.abort(&tx).map_err(QueryError::Transaction)
+                engine.abort(&tx)
             } else {
-                engine.commit(&tx).map(drop).map_err(QueryError::storage)
+                engine.commit(&tx).map(|_| ())
             };
             if let Err(error) = result {
                 let _ = engine.abort(&tx);
-                return Err(error);
+                return Err(QueryError::Transaction(error));
             }
         }
         if matches!(command, TransactionCommand::Begin) {
@@ -792,8 +824,8 @@ fn sql_value(value: &Setting) -> Value {
         Setting::Integer(value) | Setting::DurationMicros(value) => {
             i64::try_from(*value).map_or(Value::Unsigned(*value), Value::Signed)
         }
-        Setting::Text(value) => system_view::text(value.as_bytes()),
-        other => system_view::text(other.to_string()),
+        Setting::Text(value) => settings_view::text(value.as_bytes()),
+        other => settings_view::text(other.to_string()),
     }
 }
 

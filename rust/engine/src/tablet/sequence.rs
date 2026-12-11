@@ -47,12 +47,12 @@ impl TabletStore {
         engine: &Arc<Engine>,
         tablet: TabletId,
         count: NonZeroU64,
-        deadline: Instant,
+        deadline: impl Into<Option<Instant>>,
     ) -> Result<Range<u64>, Error> {
         let _reservation = self.lock_sequence(tablet)?;
         let start = self.sequence_upper_bound(tablet)?;
         let end = start.checked_add(count.get()).ok_or(Error::InvalidExport)?;
-        self.commit_sequence_upper_bound(engine, tablet, end, deadline)?;
+        self.commit_sequence_upper_bound(engine, tablet, end, deadline.into())?;
         Ok(start..end)
     }
 
@@ -65,7 +65,7 @@ impl TabletStore {
     ) -> Result<(), Error> {
         let _reservation = self.lock_sequence(tablet)?;
         if upper_bound.get() > self.sequence_upper_bound(tablet)? {
-            self.commit_sequence_upper_bound(engine, tablet, upper_bound.get(), deadline)?;
+            self.commit_sequence_upper_bound(engine, tablet, upper_bound.get(), Some(deadline))?;
         }
         Ok(())
     }
@@ -76,7 +76,7 @@ impl TabletStore {
     }
 
     fn commit_sequence_upper_bound(
-        &self, engine: &Arc<Engine>, tablet: TabletId, end: u64, deadline: Instant,
+        &self, engine: &Arc<Engine>, tablet: TabletId, end: u64, deadline: Option<Instant>,
     ) -> Result<(), Error> {
         let mut payload = [0; 16];
         payload[..8].copy_from_slice(&tablet.0.to_be_bytes());
