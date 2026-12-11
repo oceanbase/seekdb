@@ -2698,15 +2698,24 @@ impl Engine {
     ) -> Result<CommittedTablet> {
         let state = self.reader.state.read().unwrap();
         state.running()?;
-        self.committed_tablet_at_boundary(&state, tablet, lower_exclusive)
+    /// Native checkpoint publication also owns rows of retired tablets while an
+    /// earlier catalog or data snapshot can still open them.
+    pub fn tablets_for_publication(&self) -> Result<Vec<TabletId>> {
+        let state = self.reader.state.read().unwrap();
+        state.running()?;
+        let floor = state.read_floor(&self.reader.snapshots);
+        Ok(state.rows.tablets().filter(|tablet| !state.tablet_retired_at(*tablet, floor)).collect())
     }
 
-    fn committed_tablet_at_boundary(&self, state: &State, tablet: TabletId, lower_exclusive: u64) -> Result<CommittedTablet> {
+        self.committed_tablet_at_boundary(&state, tablet, lower_exclusive, state.latest_version)
+    }
+
+    fn committed_tablet_at_boundary(&self, state: &State, tablet: TabletId, lower_exclusive: u64, upper: u64) -> Result<CommittedTablet> {
         let position = self.applied_wal_boundary(lower_exclusive)?;
         if lower_exclusive > position.prev_scn {
             return Err(Error::InvalidVersion);
         }
-        let latest_version = state.latest_version.min(position.prev_scn);
+        let latest_version = upper.min(position.prev_scn);
         let export = if state.can_export_tablet(tablet, lower_exclusive, latest_version, false)? {
             state.rows.committed_export(tablet)
         } else {
@@ -2768,7 +2777,7 @@ impl Engine {
                     if lower > position.prev_scn {
                         return Err(Error::InvalidVersion);
                     }
-                    let latest = state.latest_version.min(position.prev_scn);
+                    let latest = upper.min(position.prev_scn);
                     let rows = state.freeze_tablet_rows(tablet, lower, latest, true, false)?;
                     let frozen = FrozenTablet::new(self.reader.owner.clone(), tablet, position, lower, latest, rows);
                     return Ok((frozen.boundary, Box::new(frozen.rows.map(Ok))));
@@ -2777,7 +2786,7 @@ impl Engine {
                 Err(error) => return Err(Error::Wal(error)),
             }
         }
-        let frozen = self.committed_tablet_at_boundary(&state, tablet, lower)?;
+        let frozen = self.committed_tablet_at_boundary(&state, tablet, lower, upper)?;
         let (boundary, rows) = frozen.into_rows();
         Ok((boundary, Box::new(rows)))
     }
@@ -2802,6 +2811,7 @@ impl Engine {
         let state = self.reader.state.read().unwrap();
         state.running()?;
         let position = self.wal.applied_tail().map_err(Error::Wal)?;
+        let upper = state.retired_tablets.get(&tablet).map_or(state.latest_version, |retired| retired - 1);
         let latest_version = state.latest_version.min(position.prev_scn);
         if lower_exclusive > position.prev_scn {
             return Err(Error::InvalidVersion);
