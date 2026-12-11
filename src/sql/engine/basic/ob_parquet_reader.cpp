@@ -27,9 +27,12 @@
 #include <new>
 #include <optional>
 #include "rust/file_sql.h"
-#include <sys/stat.h>
-#include <unistd.h>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
+#include "lib/utility/ob_platform_io.h"
 #include "lib/oblog/ob_log.h"
 #include "lib/worker.h"
 #include "share/ob_errno.h"
@@ -227,7 +230,8 @@ int pread_all(const int fd, const int64_t offset, uint8_t *data, const size_t si
   int ret = OB_SUCCESS;
   size_t done = 0;
   while (OB_SUCC(ret) && done < size) {
-    const ssize_t count = pread(fd, data + done, size - done, offset + done);
+    const int64_t count = common::ob_pread_fd(fd, data + done, static_cast<int64_t>(size - done),
+                                              offset + static_cast<int64_t>(done));
     if (count > 0) done += static_cast<size_t>(count);
     else ret = OB_IO_ERROR;
   }
@@ -449,20 +453,25 @@ int open_verified(const std::string &path, const uint64_t expected_device,
                   const int64_t expected_mtime_ns, int &fd)
 {
   int ret = OB_SUCCESS;
-  fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  struct stat st;
-  if (fd < 0 || 0 != fstat(fd, &st) || !S_ISREG(st.st_mode)) {
-    if (fd >= 0) ::close(fd);
+  common::ObPlatformFileStat st;
+#ifdef _WIN32
+  const int open_flags = O_RDONLY;
+#else
+  const int open_flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW;
+#endif
+  fd = common::ob_open_utf8(path.c_str(), open_flags, 0);
+  if (fd < 0 || 0 != common::ob_fstat_utf8(fd, st)
+      || !common::ob_stat_is_file(st.mode)) {
+    if (fd >= 0) common::ob_close_fd(fd);
     fd = -1;
     ret = OB_FILE_NOT_OPENED;
   } else {
-    const int64_t mtime_ns = static_cast<int64_t>(st.st_mtim.tv_sec) * 1000000000L
-                           + static_cast<int64_t>(st.st_mtim.tv_nsec);
-    if ((0 != expected_device && static_cast<uint64_t>(st.st_dev) != expected_device)
-        || (0 != expected_inode && static_cast<uint64_t>(st.st_ino) != expected_inode)
-        || (expected_size >= 0 && static_cast<int64_t>(st.st_size) != expected_size)
+    const int64_t mtime_ns = st.mtime_sec * 1000000000L + st.mtime_nsec;
+    if ((0 != expected_device && st.dev != expected_device)
+        || (0 != expected_inode && st.inode != expected_inode)
+        || (expected_size >= 0 && st.size != expected_size)
         || (expected_mtime_ns >= 0 && mtime_ns != expected_mtime_ns)) {
-      ::close(fd); fd = -1; ret = OB_SCHEMA_EAGAIN;
+      common::ob_close_fd(fd); fd = -1; ret = OB_SCHEMA_EAGAIN;
     }
   }
   return ret;
@@ -639,7 +648,7 @@ public:
   void close()
   {
     source_.reset();
-    if (fd_ >= 0) ::close(fd_);
+    if (fd_ >= 0) common::ob_close_fd(fd_);
     fd_ = -1;
     file_size_ = 0;
     meta_ = FileMeta();
@@ -781,21 +790,21 @@ int ObParquetReader::infer_schema(const std::string &path,
 {
   int ret = OB_SUCCESS;
   int fd = -1;
-  struct stat st;
+  common::ObPlatformFileStat st;
   FileMeta meta;
   std::optional<rust::Box<file_sql::ParquetSource>> source;
   if (OB_FAIL(open_verified(path, 0, 0, -1, -1, fd))) {
     LOG_WARN("failed to open parquet file", K(ret));
-  } else if (0 != fstat(fd, &st)) {
+  } else if (0 != common::ob_fstat_utf8(fd, st)) {
     ret = OB_IO_ERROR;
-  } else if (OB_FAIL(read_file_metadata(fd, st.st_size, meta, source))) {
+  } else if (OB_FAIL(read_file_metadata(fd, st.size, meta, source))) {
     LOG_WARN("failed to read parquet metadata", K(ret));
   } else if (OB_FAIL(map_schema(meta, columns))) {
     LOG_WARN("unsupported parquet schema", K(ret));
   } else {
     row_count = meta.num_rows_;
   }
-  if (fd >= 0) ::close(fd);
+  if (fd >= 0) common::ob_close_fd(fd);
   return ret;
 }
 
@@ -822,11 +831,11 @@ int ObParquetReader::open(const std::string &path,
                               expected_modified_time_ns, impl_->fd_))) {
       LOG_WARN("failed to open verified parquet file", K(ret));
     } else {
-      struct stat st;
-      if (0 != fstat(impl_->fd_, &st)) {
+      common::ObPlatformFileStat st;
+      if (0 != common::ob_fstat_utf8(impl_->fd_, st)) {
         ret = OB_IO_ERROR;
       } else {
-        impl_->file_size_ = st.st_size;
+        impl_->file_size_ = st.size;
       }
     }
     if (OB_FAIL(ret)) {

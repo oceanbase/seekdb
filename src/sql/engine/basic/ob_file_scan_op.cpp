@@ -16,10 +16,18 @@
 #define USING_LOG_PREFIX SQL_ENG
 #include "sql/engine/basic/ob_file_scan_op.h"
 
+#include <cctype>
+#include <cstring>
+#include <string>
+
+#ifndef _WIN32
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+
+#include "lib/utility/ob_platform_io.h"
 
 #include "sql/engine/ob_exec_context.h"
 #include "sql/session/ob_sql_session_info.h"
@@ -29,6 +37,164 @@ namespace oceanbase
 using namespace common;
 namespace sql
 {
+#ifdef _WIN32
+namespace
+{
+// POSIX character class used inside a bracket expression, e.g. [[:digit:]]
+// or [[:^digit:]]. Returns false for an unknown class name.
+bool posix_class_member(const char *name, size_t name_len, char ch)
+{
+  bool negate = false;
+  if (name_len > 0 && '^' == name[0]) {
+    negate = true;
+    ++name;
+    --name_len;
+  }
+  const unsigned char value = static_cast<unsigned char>(ch);
+  bool matched = false;
+  if (5 == name_len && 0 == memcmp(name, "alpha", 5)) matched = 0 != isalpha(value);
+  else if (5 == name_len && 0 == memcmp(name, "digit", 5)) matched = 0 != isdigit(value);
+  else if (5 == name_len && 0 == memcmp(name, "alnum", 5)) matched = 0 != isalnum(value);
+  else if (5 == name_len && 0 == memcmp(name, "space", 5)) matched = 0 != isspace(value);
+  else if (5 == name_len && 0 == memcmp(name, "upper", 5)) matched = 0 != isupper(value);
+  else if (5 == name_len && 0 == memcmp(name, "lower", 5)) matched = 0 != islower(value);
+  else if (5 == name_len && 0 == memcmp(name, "punct", 5)) matched = 0 != ispunct(value);
+  else if (5 == name_len && 0 == memcmp(name, "print", 5)) matched = 0 != isprint(value);
+  else if (5 == name_len && 0 == memcmp(name, "graph", 5)) matched = 0 != isgraph(value);
+  else if (5 == name_len && 0 == memcmp(name, "cntrl", 5)) matched = 0 != iscntrl(value);
+  else if (6 == name_len && 0 == memcmp(name, "xdigit", 6)) matched = 0 != isxdigit(value);
+  else if (5 == name_len && 0 == memcmp(name, "blank", 5)) matched = ' ' == ch || '\t' == ch;
+  else return false;
+  return matched != negate;
+}
+
+// Matches one character against the bracket expression starting at
+// `pattern`. On success advances `pattern` past ']' and returns true; on
+// failure leaves `pattern` unchanged and returns false. An unterminated '['
+// is a literal '['.
+bool match_bracket(const char *&pattern, char ch)
+{
+  const char *cursor = pattern + 1;
+  bool negate = false;
+  if ('!' == *cursor || '^' == *cursor) {
+    negate = true;
+    ++cursor;
+  }
+  bool matched = false;
+  bool first = true;
+  while ('\0' != *cursor && (first || ']' != *cursor)) {
+    first = false;
+    if ('[' == *cursor && ':' == cursor[1]) {
+      const char *end = cursor + 2;
+      while ('\0' != *end && ':' != *end) {
+        ++end;
+      }
+      if (':' == *end && ']' == end[1]) {
+        if (posix_class_member(cursor + 2, static_cast<size_t>(end - cursor - 2), ch)) {
+          matched = true;
+        }
+        cursor = end + 2;
+        continue;
+      }
+    }
+    char low = *cursor;
+    if ('\\' == low && '\0' != cursor[1]) {
+      low = *++cursor;
+    }
+    char high = low;
+    if ('-' == cursor[1] && '\0' != cursor[2] && ']' != cursor[2]) {
+      ++cursor;
+      high = *++cursor;
+      if ('\\' == high && '\0' != cursor[1]) {
+        high = *++cursor;
+      }
+    }
+    const unsigned char value = static_cast<unsigned char>(ch);
+    if (value >= static_cast<unsigned char>(low)
+        && value <= static_cast<unsigned char>(high)) {
+      matched = true;
+    }
+    ++cursor;
+  }
+  if ('\0' == *cursor) {
+    // Unterminated class: fnmatch treats '[' as a literal character.
+    if ('[' != ch) {
+      return false;
+    }
+    ++pattern;
+    return true;
+  }
+  if (matched == negate) {
+    return false;
+  }
+  pattern = cursor + 1;
+  return true;
+}
+
+// fnmatch(pattern, name, 0) for one path component. glob() table patterns are
+// split at the last '/', so the pattern never contains a slash. Supports '*',
+// '?', '[...]' with '!' or '^' negation, 'a-z' ranges and POSIX character
+// classes, and '\' escaping. The matcher keeps one backtracking point per
+// pattern, so a pattern with many separated stars stays linear in the input
+// length instead of revisiting every suffix.
+bool glob_match(const char *pattern, const char *text)
+{
+  const char *star_pattern = nullptr;
+  const char *star_text = nullptr;
+  while ('\0' != *text) {
+    if ('*' == *pattern) {
+      while ('*' == *pattern) {
+        ++pattern;
+      }
+      star_pattern = pattern;
+      star_text = text;
+    } else if ('?' == *pattern) {
+      ++pattern;
+      ++text;
+    } else if ('[' == *pattern) {
+      if (match_bracket(pattern, *text)) {
+        ++text;
+      } else if (nullptr != star_pattern) {
+        pattern = star_pattern;
+        text = ++star_text;
+      } else {
+        return false;
+      }
+    } else if ('\\' == *pattern && '\0' != pattern[1]) {
+      ++pattern;
+      if (*pattern != *text) {
+        if (nullptr != star_pattern) {
+          pattern = star_pattern;
+          text = ++star_text;
+        } else {
+          return false;
+        }
+      } else {
+        ++pattern;
+        ++text;
+      }
+    } else {
+      if (*pattern != *text) {
+        if (nullptr != star_pattern) {
+          pattern = star_pattern;
+          text = ++star_text;
+        } else {
+          return false;
+        }
+      } else {
+        ++pattern;
+        ++text;
+      }
+    }
+  }
+  while ('*' == *pattern) {
+    ++pattern;
+  }
+  return '\0' == *pattern;
+}
+} // namespace
+#endif
+
 OB_SERIALIZE_MEMBER((ObFileScanSpec, ObOpSpec), kind_, file_path_, file_pattern_, secure_file_priv_, file_format_,
                     csv_delimiter_, csv_quote_, csv_escape_, csv_header_, all_varchar_, nullstr_,
                     device_, inode_, file_size_, modified_time_ns_,
@@ -68,6 +234,43 @@ int ObFileScanOp::open_scan()
   return ret;
 }
 
+#ifdef _WIN32
+int ObFileScanOp::open_directory()
+{
+  int ret = OB_SUCCESS;
+  std::string canonical_path;
+  uint64_t device = 0;
+  uint64_t inode = 0;
+  int64_t modified_time_ns = 0;
+  const std::string path(file_spec().file_path_.ptr(), file_spec().file_path_.length());
+  if (OB_FAIL(ObFileScanUtils::get_directory_fingerprint(
+        path, canonical_path, device, inode, modified_time_ns))) {
+    LOG_WARN("failed to verify file list directory", K(ret));
+  } else if (canonical_path != path || device != file_spec().device_
+             || inode != file_spec().inode_) {
+    ret = OB_SCHEMA_EAGAIN;
+    LOG_WARN("file list directory changed", K(ret));
+  } else {
+    common::ObPlatformFileStat opened_stat;
+    common::ObPlatformDir *opened = common::ob_opendir_verified_utf8(
+      path.c_str(), opened_stat);
+    if (OB_ISNULL(opened)) {
+      ret = OB_FILE_NOT_OPENED;
+      LOG_WARN("failed to open file list directory", K(ret), KCSTRING(path.c_str()));
+    } else if (opened_stat.dev != file_spec().device_
+               || opened_stat.inode != file_spec().inode_
+               || opened_stat.mtime_sec * 1000000000L + opened_stat.mtime_nsec
+                  != file_spec().modified_time_ns_) {
+      common::ob_closedir_utf8(opened);
+      ret = OB_SCHEMA_EAGAIN;
+      LOG_WARN("opened directory does not match resolved fingerprint", K(ret));
+    } else {
+      directory_ = opened;
+    }
+  }
+  return ret;
+}
+#else
 int ObFileScanOp::open_directory()
 {
   int ret = OB_SUCCESS;
@@ -85,14 +288,13 @@ int ObFileScanOp::open_directory()
     LOG_WARN("file list directory changed", K(ret));
   } else {
     const int fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    struct stat directory_stat;
+    common::ObPlatformFileStat directory_stat;
     if (fd < 0) {
       ret = OB_FILE_NOT_OPENED;
-    } else if (0 != fstat(fd, &directory_stat)
-               || static_cast<uint64_t>(directory_stat.st_dev) != file_spec().device_
-               || static_cast<uint64_t>(directory_stat.st_ino) != file_spec().inode_
-               || (static_cast<int64_t>(directory_stat.st_mtim.tv_sec) * 1000000000L
-                   + static_cast<int64_t>(directory_stat.st_mtim.tv_nsec))
+    } else if (0 != common::ob_fstat_utf8(fd, directory_stat)
+               || directory_stat.dev != file_spec().device_
+               || directory_stat.inode != file_spec().inode_
+               || directory_stat.mtime_sec * 1000000000L + directory_stat.mtime_nsec
                   != file_spec().modified_time_ns_) {
       ::close(fd);
       ret = OB_SCHEMA_EAGAIN;
@@ -104,6 +306,7 @@ int ObFileScanOp::open_directory()
   }
   return ret;
 }
+#endif
 
 int ObFileScanOp::verify_file_fingerprint()
 {
@@ -197,6 +400,57 @@ int ObFileScanOp::get_next_schema_row()
   return ret;
 }
 
+#ifdef _WIN32
+int ObFileScanOp::get_next_list_row()
+{
+  int ret = OB_SUCCESS;
+  common::ObPlatformDirEntry entry;
+  int read_ret = 0;
+  while (OB_SUCC(ret) && 1 == (read_ret = common::ob_readdir_entry_utf8(directory_, entry))) {
+    if (0 == strcmp(entry.name, ".") || 0 == strcmp(entry.name, "..")) {
+      continue;
+    }
+    const std::string pattern(file_spec().file_pattern_.ptr(), file_spec().file_pattern_.length());
+    if (!glob_match(pattern.c_str(), entry.name)) {
+      continue;
+    }
+    const std::string directory_path(file_spec().file_path_.ptr(), file_spec().file_path_.length());
+    const std::string full_path = directory_path == "/"
+                                ? directory_path + entry.name
+                                : directory_path + "/" + entry.name;
+    common::ObPlatformFileStat entry_stat;
+    if (0 != common::ob_stat_utf8(full_path.c_str(), entry_stat, false)
+        || !common::ob_stat_is_file(entry_stat.mode)) {
+      continue;
+    }
+    cells_.assign(1, ObFileCell());
+    cells_[0].is_null_ = false;
+    cells_[0].string_value_ = full_path;
+    break;
+  }
+  if (OB_SUCC(ret) && 0 == read_ret) {
+    // The listing is anchored to the verified directory handle opened in
+    // open_directory(); this pathname check only detects a replaced path so
+    // the query re-resolves instead of returning rows from a stale plan.
+    common::ObPlatformFileStat directory_stat;
+    const std::string path(file_spec().file_path_.ptr(), file_spec().file_path_.length());
+    if (0 != common::ob_stat_utf8(path.c_str(), directory_stat, true)
+        || directory_stat.dev != file_spec().device_
+        || directory_stat.inode != file_spec().inode_
+        || directory_stat.mtime_sec * 1000000000L + directory_stat.mtime_nsec
+           != file_spec().modified_time_ns_) {
+      ret = OB_SCHEMA_EAGAIN;
+      LOG_WARN("directory changed while listing", K(ret));
+    } else {
+      ret = OB_ITER_END;
+    }
+  } else if (OB_SUCC(ret) && read_ret < 0) {
+    ret = OB_FILE_NOT_OPENED;
+    LOG_WARN("failed to read file list directory", K(ret));
+  }
+  return ret;
+}
+#else
 int ObFileScanOp::get_next_list_row()
 {
   int ret = OB_SUCCESS;
@@ -224,12 +478,11 @@ int ObFileScanOp::get_next_list_row()
     break;
   }
   if (OB_SUCC(ret) && OB_ISNULL(entry)) {
-    struct stat directory_stat;
-    if (0 != fstat(dirfd(directory_), &directory_stat)
-        || static_cast<uint64_t>(directory_stat.st_dev) != file_spec().device_
-        || static_cast<uint64_t>(directory_stat.st_ino) != file_spec().inode_
-        || (static_cast<int64_t>(directory_stat.st_mtim.tv_sec) * 1000000000L
-            + static_cast<int64_t>(directory_stat.st_mtim.tv_nsec))
+    common::ObPlatformFileStat directory_stat;
+    if (0 != common::ob_fstat_utf8(dirfd(directory_), directory_stat)
+        || directory_stat.dev != file_spec().device_
+        || directory_stat.inode != file_spec().inode_
+        || directory_stat.mtime_sec * 1000000000L + directory_stat.mtime_nsec
            != file_spec().modified_time_ns_) {
       ret = OB_SCHEMA_EAGAIN;
       LOG_WARN("directory changed while listing", K(ret));
@@ -239,6 +492,7 @@ int ObFileScanOp::get_next_list_row()
   }
   return ret;
 }
+#endif
 
 int ObFileScanOp::project_cells()
 {
@@ -391,7 +645,11 @@ int ObFileScanOp::inner_close()
   batch_cells_.clear();
   schema_row_idx_ = 0;
   if (OB_NOT_NULL(directory_)) {
+#ifdef _WIN32
+    common::ob_closedir_utf8(directory_);
+#else
     closedir(directory_);
+#endif
     directory_ = nullptr;
   }
   return OB_SUCCESS;

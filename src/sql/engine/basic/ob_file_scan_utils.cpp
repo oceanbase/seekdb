@@ -33,17 +33,16 @@
 #include "rust/file_sql.h"
 #include <unordered_map>
 #include <fcntl.h>
-#include <unistd.h>
-#include <sys/stat.h>
 
 #ifdef _WIN32
-#include <direct.h>
 #include <stdlib.h>
 #else
+#include <unistd.h>
 #include <limits.h>
 #include <stdlib.h>
 #endif
 
+#include "lib/utility/ob_platform_io.h"
 #include "common/json_type/ob_json_base.h"
 #include "common/json_type/ob_json_parse.h"
 #include "common/timezone/ob_time_convert.h"
@@ -66,7 +65,7 @@ public:
   virtual ~SafeFileStreamBuf()
   {
     if (fd_ >= 0) {
-      close(fd_);
+      common::ob_close_fd(fd_);
     }
   }
   file_sql::CsvFile &csv(char delimiter, char quote, char escape)
@@ -83,7 +82,9 @@ protected:
     if (gptr() < egptr()) {
       result = traits_type::to_int_type(*gptr());
     } else {
-      const ssize_t read_size = read(fd_, buffer_, sizeof(buffer_));
+      // Advance the descriptor offset: the Rust CSV reader shares this
+      // descriptor and continues from the position reached here.
+      const int64_t read_size = common::ob_read_fd(fd_, buffer_, sizeof(buffer_));
       if (read_size > 0) {
         setg(buffer_, buffer_, buffer_ + read_size);
         result = traits_type::to_int_type(*gptr());
@@ -106,35 +107,35 @@ int open_safe_input_stream(const std::string &path,
                            int64_t *opened_mtime_ns = nullptr)
 {
   int ret = OB_SUCCESS;
-  const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  struct stat file_stat;
+  common::ObPlatformFileStat file_stat;
+#ifdef _WIN32
+  const int open_flags = O_RDONLY;
+#else
+  const int open_flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW;
+#endif
+  const int fd = common::ob_open_utf8(path.c_str(), open_flags, 0);
   if (fd < 0) {
     ret = OB_FILE_NOT_OPENED;
-  } else if (0 != fstat(fd, &file_stat) || !S_ISREG(file_stat.st_mode)) {
-    close(fd);
+  } else if (0 != common::ob_fstat_utf8(fd, file_stat)
+             || !common::ob_stat_is_file(file_stat.mode)) {
+    common::ob_close_fd(fd);
     ret = OB_INVALID_DATA;
   } else {
     if (nullptr != opened_device) {
-      *opened_device = static_cast<uint64_t>(file_stat.st_dev);
+      *opened_device = file_stat.dev;
     }
     if (nullptr != opened_inode) {
-      *opened_inode = static_cast<uint64_t>(file_stat.st_ino);
+      *opened_inode = file_stat.inode;
     }
     if (nullptr != opened_size) {
-      *opened_size = static_cast<int64_t>(file_stat.st_size);
+      *opened_size = file_stat.size;
     }
     if (nullptr != opened_mtime_ns) {
-#if defined(__APPLE__)
-      *opened_mtime_ns = static_cast<int64_t>(file_stat.st_mtimespec.tv_sec) * 1000000000L
-                       + static_cast<int64_t>(file_stat.st_mtimespec.tv_nsec);
-#else
-      *opened_mtime_ns = static_cast<int64_t>(file_stat.st_mtim.tv_sec) * 1000000000L
-                       + static_cast<int64_t>(file_stat.st_mtim.tv_nsec);
-#endif
+      *opened_mtime_ns = file_stat.mtime_sec * 1000000000L + file_stat.mtime_nsec;
     }
     buffer.reset(new (std::nothrow) SafeFileStreamBuf(fd));
     if (!buffer) {
-      close(fd);
+      common::ob_close_fd(fd);
       ret = OB_ALLOCATE_MEMORY_FAILED;
     } else {
       stream.reset(new (std::nothrow) std::istream(buffer.get()));
@@ -796,21 +797,19 @@ int ObFileScanUtils::detect_format(const std::string &path, ObFileFormat &format
 int ObFileScanUtils::canonicalize_path(const std::string &path, std::string &canonical_path)
 {
   int ret = OB_SUCCESS;
-#ifdef _WIN32
-  char resolved_path[_MAX_PATH];
-  if (nullptr == _fullpath(resolved_path, path.c_str(), sizeof(resolved_path))) {
-    ret = OB_FILE_NOT_OPENED;
-  } else {
-    canonical_path.assign(resolved_path);
+  std::vector<char> resolved_path(4096);
+  while (true) {
+    if (0 == common::ob_absolute_path_utf8(path.c_str(), resolved_path.data(),
+                                           static_cast<int64_t>(resolved_path.size()))) {
+      canonical_path.assign(resolved_path.data());
+      break;
+    }
+    if (ENAMETOOLONG != errno || resolved_path.size() >= 1024 * 1024) {
+      ret = OB_FILE_NOT_OPENED;
+      break;
+    }
+    resolved_path.resize(resolved_path.size() * 2);
   }
-#else
-  char resolved_path[PATH_MAX];
-  if (nullptr == realpath(path.c_str(), resolved_path)) {
-    ret = OB_FILE_NOT_OPENED;
-  } else {
-    canonical_path.assign(resolved_path);
-  }
-#endif
   return ret;
 }
 
@@ -836,27 +835,19 @@ int get_path_fingerprint(const std::string &path,
                          int64_t &modified_time_ns)
 {
   int ret = OB_SUCCESS;
-  struct stat path_stat;
+  common::ObPlatformFileStat path_stat;
   if (OB_FAIL(ObFileScanUtils::canonicalize_path(path, canonical_path))) {
     LOG_WARN("failed to canonicalize file path", K(ret));
-  } else if (0 != stat(canonical_path.c_str(), &path_stat)) {
+  } else if (0 != common::ob_stat_utf8(canonical_path.c_str(), path_stat, true)) {
     ret = OB_FILE_NOT_OPENED;
-  } else if ((require_directory && !S_ISDIR(path_stat.st_mode))
-             || (!require_directory && !S_ISREG(path_stat.st_mode))) {
+  } else if ((require_directory && !common::ob_stat_is_dir(path_stat.mode))
+             || (!require_directory && !common::ob_stat_is_file(path_stat.mode))) {
     ret = OB_INVALID_DATA;
   } else {
-    device = static_cast<uint64_t>(path_stat.st_dev);
-    inode = static_cast<uint64_t>(path_stat.st_ino);
-    file_size = static_cast<int64_t>(path_stat.st_size);
-#if defined(_WIN32)
-    modified_time_ns = static_cast<int64_t>(path_stat.st_mtime) * 1000000000L;
-#elif defined(__APPLE__)
-    modified_time_ns = static_cast<int64_t>(path_stat.st_mtimespec.tv_sec) * 1000000000L
-                     + static_cast<int64_t>(path_stat.st_mtimespec.tv_nsec);
-#else
-    modified_time_ns = static_cast<int64_t>(path_stat.st_mtim.tv_sec) * 1000000000L
-                     + static_cast<int64_t>(path_stat.st_mtim.tv_nsec);
-#endif
+    device = path_stat.dev;
+    inode = path_stat.inode;
+    file_size = path_stat.size;
+    modified_time_ns = path_stat.mtime_sec * 1000000000L + path_stat.mtime_nsec;
   }
   return ret;
 }

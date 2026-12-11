@@ -15,8 +15,13 @@
  */
 #pragma once
 
-#include <dirent.h>
 #include <vector>
+
+#ifdef _WIN32
+#include "lib/utility/ob_platform_io.h"
+#else
+#include <dirent.h>
+#endif
 
 #include "sql/engine/ob_operator.h"
 #include "sql/engine/basic/ob_file_scan_utils.h"
@@ -74,7 +79,16 @@ public:
     : ObOperator(ctx, spec, input), reader_(), cells_(), batch_cells_(), directory_(nullptr),
       schema_row_idx_(0)
   {}
-  virtual ~ObFileScanOp() { if (directory_ != nullptr) closedir(directory_); }
+  virtual ~ObFileScanOp()
+  {
+    if (directory_ != nullptr) {
+#ifdef _WIN32
+      common::ob_closedir_utf8(directory_);
+#else
+      closedir(directory_);
+#endif
+    }
+  }
 
   virtual int inner_open() override;
   virtual int inner_get_next_row() override;
@@ -99,7 +113,11 @@ private:
   ObFileScanReader reader_;
   std::vector<ObFileCell> cells_;
   std::vector<std::vector<ObFileCell> > batch_cells_;
+#ifdef _WIN32
+  common::ObPlatformDir *directory_;
+#else
   DIR *directory_;
+#endif
   int64_t schema_row_idx_;
 };
 } // namespace sql

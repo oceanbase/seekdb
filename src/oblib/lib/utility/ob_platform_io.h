@@ -53,6 +53,12 @@ int ob_open_dir_utf8(const char *path);
 int64_t ob_pread_fd(int fd, void *buf, int64_t count, int64_t offset);
 int64_t ob_pwrite_fd(int fd, const void *buf, int64_t count, int64_t offset);
 
+// read(2) from an open descriptor, advancing its file offset. Returns the
+// number of bytes transferred (0 at EOF) or -1 with errno set. Callers that
+// share the descriptor with another reader must use this instead of
+// ob_pread_fd(), which leaves the descriptor offset untouched.
+int64_t ob_read_fd(int fd, void *buf, int64_t count);
+
 // Flushes an open descriptor. POSIX: fsync(2). Windows: _commit, then
 // FlushFileBuffers on the underlying handle. A directory descriptor cannot be
 // flushed by the CRT; because NTFS journals directory metadata, the flush of a
@@ -77,8 +83,11 @@ struct ObPlatformFileStat
 {
   int64_t size;
   int64_t atime_sec;
+  int64_t atime_nsec;
   int64_t mtime_sec;
+  int64_t mtime_nsec;
   int64_t ctime_sec;
+  int64_t ctime_nsec;
   uint64_t dev;
   uint64_t inode;
   uint64_t rdev;
@@ -93,6 +102,14 @@ struct ObPlatformFileStat
 // stat(2)/lstat(2) of a UTF-8 path. `follow_link` selects stat(2) when true and
 // lstat(2) when false. Returns 0 or -1 with errno set.
 int ob_stat_utf8(const char *path, ObPlatformFileStat &stat, bool follow_link = true);
+
+// stat(2) of an open descriptor. Returns 0 or -1 with errno set. The
+// nanosecond fields are zero on Windows, where the CRT reports whole seconds.
+int ob_fstat_utf8(int fd, ObPlatformFileStat &stat);
+
+// Closes a descriptor returned by ob_open_utf8()/ob_open_dir_utf8(). Returns 0
+// or -1 with errno set.
+int ob_close_fd(int fd);
 
 // Predicates for ObPlatformFileStat::mode. They spell out the POSIX S_IS*
 // macros so call sites do not depend on platform stat headers.
@@ -120,6 +137,10 @@ int ob_unlink_utf8(const char *path);
 int ob_rename_utf8(const char *old_path, const char *new_path);
 int ob_symlink_utf8(const char *target_path, const char *link_path);
 int ob_truncate_utf8(const char *path, int64_t length);
+
+// Creates the hard link `new_path` for the existing file `old_path`
+// (POSIX link(2), Windows CreateHardLinkW). Returns 0 or -1 with errno set.
+int ob_link_utf8(const char *old_path, const char *new_path);
 
 // Directory-descriptor relative forms of the operations above, with the
 // openat(2)/fstatat(2)/renameat(2)/unlinkat(2) contract: `path` is relative to
@@ -190,6 +211,12 @@ struct ObPlatformDirEntry
 // that do not need the entry kind; it reports ENAMETOOLONG when the caller
 // buffer cannot hold the name.
 ObPlatformDir *ob_opendir_utf8(const char *path);
+// Opens the directory `path` for iteration and reports the identity of the
+// opened directory. Windows opens the directory without following reparse
+// points, queries the handle, and enumerates the final path of that handle,
+// so a pathname swapped between the identity query and the enumeration
+// cannot redirect the listing. Returns NULL with errno set on failure.
+ObPlatformDir *ob_opendir_verified_utf8(const char *path, ObPlatformFileStat &stat);
 int ob_readdir_entry_utf8(ObPlatformDir *dir, ObPlatformDirEntry &entry);
 int ob_readdir_utf8(ObPlatformDir *dir, char *name, int64_t name_size);
 int ob_closedir_utf8(ObPlatformDir *dir);
