@@ -344,8 +344,11 @@ int fill_stat_from_attributes(const wchar_t *extended_path, DWORD attributes,
     stat.size = (static_cast<int64_t>(data.nFileSizeHigh) << 32)
                 | static_cast<int64_t>(data.nFileSizeLow);
     stat.atime_sec = filetime_to_unix_seconds(data.ftLastAccessTime);
+    stat.atime_nsec = 0;
     stat.mtime_sec = filetime_to_unix_seconds(data.ftLastWriteTime);
+    stat.mtime_nsec = 0;
     stat.ctime_sec = filetime_to_unix_seconds(data.ftCreationTime);
+    stat.ctime_nsec = 0;
     stat.dev = 0;
     stat.inode = 0;
     stat.rdev = 0;
@@ -497,12 +500,18 @@ void fill_stat(const struct stat &src, ObPlatformFileStat &stat)
   stat.mode = static_cast<uint32_t>(src.st_mode);
 #if defined(__APPLE__)
   stat.atime_sec = static_cast<int64_t>(src.st_atimespec.tv_sec);
+  stat.atime_nsec = static_cast<int64_t>(src.st_atimespec.tv_nsec);
   stat.mtime_sec = static_cast<int64_t>(src.st_mtimespec.tv_sec);
+  stat.mtime_nsec = static_cast<int64_t>(src.st_mtimespec.tv_nsec);
   stat.ctime_sec = static_cast<int64_t>(src.st_ctimespec.tv_sec);
+  stat.ctime_nsec = static_cast<int64_t>(src.st_ctimespec.tv_nsec);
 #else
   stat.atime_sec = static_cast<int64_t>(src.st_atim.tv_sec);
+  stat.atime_nsec = static_cast<int64_t>(src.st_atim.tv_nsec);
   stat.mtime_sec = static_cast<int64_t>(src.st_mtim.tv_sec);
+  stat.mtime_nsec = static_cast<int64_t>(src.st_mtim.tv_nsec);
   stat.ctime_sec = static_cast<int64_t>(src.st_ctim.tv_sec);
+  stat.ctime_nsec = static_cast<int64_t>(src.st_ctim.tv_nsec);
 #endif
 }
 
@@ -678,6 +687,27 @@ int64_t ob_pwrite_fd(int fd, const void *buf, int64_t count, int64_t offset)
 #endif
 }
 
+int64_t ob_read_fd(int fd, void *buf, int64_t count)
+{
+  if (count < 0 || (NULL == buf && count > 0)) {
+    errno = EINVAL;
+    return -1;
+  }
+#ifdef _WIN32
+  if (0 > fd) {
+    // See ob_pread_fd: reject negative descriptors before the CRT validates them.
+    errno = EBADF;
+    return -1;
+  }
+  if (count > static_cast<int64_t>(0xFFFFFFFF)) {
+    count = static_cast<int64_t>(0xFFFFFFFF);
+  }
+  return static_cast<int64_t>(::_read(fd, buf, static_cast<unsigned int>(count)));
+#else
+  return static_cast<int64_t>(::read(fd, buf, static_cast<size_t>(count)));
+#endif
+}
+
 int ob_fsync_fd(int fd)
 {
   int ret = 0;
@@ -768,8 +798,11 @@ int ob_stat_utf8(const char *path, ObPlatformFileStat &stat, bool follow_link)
     } else {
       stat.size = os_stat.st_size;
       stat.atime_sec = os_stat.st_atime;
+      stat.atime_nsec = 0;
       stat.mtime_sec = os_stat.st_mtime;
+      stat.mtime_nsec = 0;
       stat.ctime_sec = os_stat.st_ctime;
+      stat.ctime_nsec = 0;
       stat.dev = os_stat.st_dev;
       stat.inode = os_stat.st_ino;
       stat.rdev = os_stat.st_dev;
@@ -798,6 +831,53 @@ int ob_stat_utf8(const char *path, ObPlatformFileStat &stat, bool follow_link)
   } else {
     platform_io_internal::fill_stat(os_stat, stat);
   }
+#endif
+  return ret;
+}
+
+int ob_fstat_utf8(int fd, ObPlatformFileStat &stat)
+{
+  int ret = 0;
+#ifdef _WIN32
+  struct _stat64 os_stat;
+  if (0 != ::_fstat64(fd, &os_stat)) {
+    ret = -1;
+  } else {
+    stat.size = os_stat.st_size;
+    stat.atime_sec = os_stat.st_atime;
+    stat.atime_nsec = 0;
+    stat.mtime_sec = os_stat.st_mtime;
+    stat.mtime_nsec = 0;
+    stat.ctime_sec = os_stat.st_ctime;
+    stat.ctime_nsec = 0;
+    stat.dev = os_stat.st_dev;
+    stat.inode = os_stat.st_ino;
+    stat.rdev = os_stat.st_dev;
+    stat.block_cnt = 0;
+    stat.block_size = 4096;
+    stat.mode = static_cast<uint32_t>(os_stat.st_mode);
+    stat.nlink = static_cast<uint32_t>(os_stat.st_nlink);
+    stat.uid = static_cast<uint32_t>(os_stat.st_uid);
+    stat.gid = static_cast<uint32_t>(os_stat.st_gid);
+  }
+#else
+  struct stat os_stat;
+  if (0 != ::fstat(fd, &os_stat)) {
+    ret = -1;
+  } else {
+    platform_io_internal::fill_stat(os_stat, stat);
+  }
+#endif
+  return ret;
+}
+
+int ob_close_fd(int fd)
+{
+  int ret = 0;
+#ifdef _WIN32
+  ret = ::_close(fd);
+#else
+  ret = ::close(fd);
 #endif
   return ret;
 }
@@ -962,6 +1042,28 @@ int ob_symlink_utf8(const char *target_path, const char *link_path)
   delete[] extended_link;
 #else
   ret = ::symlink(target_path, link_path);
+#endif
+  return ret;
+}
+
+int ob_link_utf8(const char *old_path, const char *new_path)
+{
+  int ret = 0;
+#ifdef _WIN32
+  wchar_t *extended_old = platform_io_internal::utf8_to_extended_path(old_path);
+  wchar_t *extended_new = NULL;
+  if (NULL == extended_old) {
+    ret = -1;
+  } else if (NULL == (extended_new = platform_io_internal::utf8_to_extended_path(new_path))) {
+    ret = -1;
+  } else if (FALSE == ::CreateHardLinkW(extended_new, extended_old, NULL)) {
+    errno = platform_io_internal::win32_error_to_errno(::GetLastError());
+    ret = -1;
+  }
+  delete[] extended_old;
+  delete[] extended_new;
+#else
+  ret = ::link(old_path, new_path);
 #endif
   return ret;
 }
@@ -1415,6 +1517,102 @@ ObPlatformDir *ob_opendir_utf8(const char *path)
       errno = ENOMEM;
     } else {
       dir->dir_ = os_dir;
+    }
+  }
+#endif
+  return dir;
+}
+
+ObPlatformDir *ob_opendir_verified_utf8(const char *path, ObPlatformFileStat &stat)
+{
+  ObPlatformDir *dir = NULL;
+#ifdef _WIN32
+  wchar_t *extended_path = platform_io_internal::utf8_to_extended_path(path);
+  if (NULL == extended_path) {
+    errno = ENOMEM;
+  } else {
+    const HANDLE handle = ::CreateFileW(
+      extended_path, FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (INVALID_HANDLE_VALUE == handle) {
+      errno = platform_io_internal::win32_error_to_errno(::GetLastError());
+    } else {
+      BY_HANDLE_FILE_INFORMATION info;
+      ::memset(&info, 0, sizeof(info));
+      if (FALSE == ::GetFileInformationByHandle(handle, &info)) {
+        errno = platform_io_internal::win32_error_to_errno(::GetLastError());
+      } else {
+        stat.size = 0;
+        stat.atime_sec = platform_io_internal::filetime_to_unix_seconds(info.ftLastAccessTime);
+        stat.atime_nsec = 0;
+        stat.mtime_sec = platform_io_internal::filetime_to_unix_seconds(info.ftLastWriteTime);
+        stat.mtime_nsec = 0;
+        stat.ctime_sec = platform_io_internal::filetime_to_unix_seconds(info.ftCreationTime);
+        stat.ctime_nsec = 0;
+        stat.dev = info.dwVolumeSerialNumber;
+        stat.inode = (static_cast<uint64_t>(info.nFileIndexHigh) << 32)
+                   | static_cast<uint64_t>(info.nFileIndexLow);
+        stat.rdev = 0;
+        stat.block_cnt = 0;
+        stat.block_size = 4096;
+        stat.mode = platform_io_internal::attributes_to_mode(info.dwFileAttributes);
+        stat.nlink = info.nNumberOfLinks;
+        stat.uid = 0;
+        stat.gid = 0;
+        // Enumerate the final path of the verified handle rather than the
+        // caller path: a pathname swapped between the identity query and the
+        // enumeration cannot redirect the listing.
+        char *final_path = platform_io_internal::handle_to_utf8(handle);
+        if (NULL == final_path) {
+          // errno was set by handle_to_utf8.
+        } else {
+          wchar_t *wide_final = platform_io_internal::utf8_to_extended_path(final_path);
+          if (NULL == wide_final) {
+            errno = ENOMEM;
+          } else {
+            const size_t final_len = ::wcslen(wide_final);
+            wchar_t *pattern = new (std::nothrow) wchar_t[final_len + 3];
+            if (NULL == pattern) {
+              errno = ENOMEM;
+            } else {
+              ::wmemcpy(pattern, wide_final, final_len);
+              ::wmemcpy(pattern + final_len, L"\\*", 3);
+              dir = new (std::nothrow) ObPlatformDir();
+              if (NULL == dir) {
+                errno = ENOMEM;
+              } else {
+                ::memset(&dir->find_data_, 0, sizeof(dir->find_data_));
+                dir->first_pending_ = true;
+                dir->handle_ = ::FindFirstFileW(pattern, &dir->find_data_);
+                if (INVALID_HANDLE_VALUE == dir->handle_) {
+                  errno = platform_io_internal::win32_error_to_errno(::GetLastError());
+                  delete dir;
+                  dir = NULL;
+                }
+              }
+              delete[] pattern;
+            }
+            delete[] wide_final;
+          }
+          delete[] final_path;
+        }
+      }
+      ::CloseHandle(handle);
+    }
+    delete[] extended_path;
+  }
+#else
+  dir = ob_opendir_utf8(path);
+  if (NULL != dir) {
+    struct stat os_stat;
+    if (0 != ::fstat(::dirfd(dir->dir_), &os_stat)) {
+      const int saved_errno = errno;
+      ob_closedir_utf8(dir);
+      errno = saved_errno;
+      dir = NULL;
+    } else {
+      platform_io_internal::fill_stat(os_stat, stat);
     }
   }
 #endif

@@ -21,9 +21,13 @@
 #include <inttypes.h>
 #include <cerrno>
 #include <memory>
-#include <sys/stat.h>
-#include <unistd.h>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
+#include "lib/utility/ob_platform_io.h"
+#include "lib/utility/ob_platform_utils.h"
 #include "ob_select_into_op.h"
 #include "sql/engine/cmd/ob_variable_set_executor.h"
 #include "lib/charset/ob_charset_string_helper.h"
@@ -199,9 +203,9 @@ int ObSelectIntoOp::calc_outfile_path()
 int ObSelectIntoOp::prepare_copy_temp_file()
 {
   int ret = OB_SUCCESS;
-  struct stat target_stat;
+  common::ObPlatformFileStat target_stat;
   const std::string target(basic_url_.ptr(), basic_url_.length());
-  if (0 == lstat(target.c_str(), &target_stat)) {
+  if (0 == common::ob_stat_utf8(target.c_str(), target_stat, false)) {
     ret = OB_FILE_ALREADY_EXIST;
     LOG_WARN("COPY target already exists", K(ret), K(basic_url_));
   } else if (ENOENT != errno) {
@@ -211,7 +215,7 @@ int ObSelectIntoOp::prepare_copy_temp_file()
     ObSqlString temp_path;
     if (OB_FAIL(temp_path.append_fmt("%.*s.seekdb-copy-%d-%p.tmp",
                                      basic_url_.length(), basic_url_.ptr(),
-                                     static_cast<int>(getpid()), this))) {
+                                     static_cast<int>(lib::ob_get_process_id()), this))) {
       LOG_WARN("failed to format COPY temporary path", K(ret));
     } else if (OB_FAIL(ob_write_string(ctx_.get_allocator(), temp_path.string(), copy_temp_url_))) {
       LOG_WARN("failed to store COPY temporary path", K(ret));
@@ -228,14 +232,14 @@ int ObSelectIntoOp::publish_or_cleanup_copy_file()
     const std::string temp(copy_temp_url_.ptr(), copy_temp_url_.length());
     const std::string target(basic_url_.ptr(), basic_url_.length());
     if (need_commit_ && !copy_published_) {
-      if (0 != link(temp.c_str(), target.c_str())) {
+      if (0 != common::ob_link_utf8(temp.c_str(), target.c_str())) {
         ret = EEXIST == errno ? OB_FILE_ALREADY_EXIST : OB_IO_ERROR;
         LOG_WARN("failed to atomically publish COPY target", K(ret), K(errno), K(basic_url_));
       } else {
         copy_published_ = true;
       }
     }
-    if (0 != unlink(temp.c_str()) && ENOENT != errno) {
+    if (0 != common::ob_unlink_utf8(temp.c_str()) && ENOENT != errno) {
       if (OB_SUCC(ret)) {
         ret = OB_IO_ERROR;
       }
