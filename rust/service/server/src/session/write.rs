@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use std::io;
-use std::sync::Arc;
 
 use row_data::Value;
 use std::time::{Duration, Instant};
@@ -104,7 +103,7 @@ impl Session {
             Some(txn) => txn,
             None => self.begin_transaction(!implicit)?,
         };
-        let instance = Arc::clone(&self.instance);
+        let instance = self.instance.clone();
         let engine = instance.transaction_engine();
         let mut deadlines = WriteDeadlines {
             transaction: txn.deadline(),

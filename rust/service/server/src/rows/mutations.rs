@@ -15,7 +15,7 @@
 use tablet_storage::TabletRead;
 use transaction::{Mutation, Snapshot, Statement, TabletId, Transaction, WriteTarget};
 
-use crate::instance::Instance;
+use crate::instance::Database;
 use crate::session::QueryError;
 
 pub(super) struct PinnedRows {
@@ -46,7 +46,7 @@ pub(super) struct IndexKeys {
     pub after: Option<Vec<u8>>,
 }
 
-impl Instance {
+impl Database {
     pub(super) fn pin_table(
         &self,
         snapshot: &Snapshot,

@@ -29,7 +29,7 @@ use std::thread::{self, JoinHandle};
 
 use variables::{instance::{Config, Values}, Key};
 use native_catalog::Catalog;
-use instance::Instance;
+use instance::{Database, Instance};
 
 const MAX_CONNECTIONS: usize = 128;
 
@@ -59,29 +59,28 @@ fn main() -> io::Result<()> {
         ));
     }
     shutdown::install()?;
-    let instance = Arc::new(
-        Instance::open(Path::new("."))
-            .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?,
-    );
-    Catalog::new(&instance)
+    let instance = Instance::open(Path::new("."))
+        .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?;
+    let database = &instance.main;
+    Catalog::new(database)
         .validate_storage_references()
         .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
-    let authentication = postgres::authentication(password.as_deref(), Arc::clone(&instance));
+    let authentication = postgres::authentication(password.as_deref(), database.clone());
     drop(password);
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
-    let maintenance = storage_maintenance::StorageMaintenanceWorker::start(Arc::clone(&instance), Arc::clone(&config))?;
+    let maintenance = storage_maintenance::StorageMaintenanceWorker::start(database.clone(), Arc::clone(&config))?;
     eprintln!("listening on {}", listener.local_addr()?);
     let mut connections = Connections(Vec::new());
-    let result = connections.accept(&listener, &instance, &config, &authentication);
+    let result = connections.accept(&listener, database, &config, &authentication);
     drop(listener);
-    let admission = instance.transaction_engine().close_admission();
+    let admission = database.transaction_engine().close_admission();
     drop(connections);
     drop(maintenance);
     result?;
     admission
         .map_err(|error| io::Error::other(format!("close transaction admission: {error:?}")))?;
-    let drained = instance
+    let drained = database
         .transaction_engine()
         .transactions_drained()
         .map_err(|error| io::Error::other(format!("drain transactions: {error:?}")))?;
@@ -125,7 +124,7 @@ impl Connections {
     fn accept(
         &mut self,
         listener: &TcpListener,
-        instance: &Arc<Instance>,
+        instance: &Database,
         config: &Arc<Config>,
         authentication: &Arc<postgres::Authentication>,
     ) -> io::Result<()> {
@@ -153,7 +152,7 @@ impl Connections {
             if self.0.len() < MAX_CONNECTIONS {
                 if let Err(error) = self.spawn(
                     stream,
-                    Arc::clone(instance),
+                    instance.clone(),
                     Arc::clone(config),
                     Arc::clone(authentication),
                     next_id,
@@ -169,7 +168,7 @@ impl Connections {
     fn spawn(
         &mut self,
         stream: TcpStream,
-        instance: Arc<Instance>,
+        instance: Database,
         config: Arc<Config>,
         authentication: Arc<postgres::Authentication>,
         id: u32,

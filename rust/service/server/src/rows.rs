@@ -40,7 +40,7 @@ use crate::session::QueryError;
 use native_catalog::Catalog;
 mod mutations;
 use mutations::{IndexKeys, PinnedRows, RowWrite};
-use crate::instance::Instance;
+use crate::instance::Database;
 
 pub(crate) struct TableLayout {
     layout: RowLayout,
@@ -421,7 +421,7 @@ pub(crate) struct RelationDependency {
 }
 
 pub(crate) struct Access<'a> {
-    pub instance: &'a Instance,
+    pub instance: &'a Database,
     pub snapshot: Snapshot,
     pub database: &'a [u8],
     pub dependencies: Option<&'a RefCell<Vec<RelationDependency>>>,
@@ -832,7 +832,7 @@ impl FulltextSource for NoIndex {
 }
 
 pub(crate) struct Writer<'a> {
-    pub instance: &'a Instance,
+    pub instance: &'a Database,
     pub tx: &'a Transaction,
     pub statement: &'a transaction::Statement,
 }

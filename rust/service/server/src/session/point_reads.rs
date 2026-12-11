@@ -294,7 +294,7 @@ mod tests {
         use super::super::ddl::Ddl;
 
         let directory = tempfile::tempdir().unwrap();
-        let instance = crate::instance::Instance::open(directory.path()).unwrap();
+        let instance = crate::instance::Instance::open(directory.path()).unwrap().main;
         let tablet = Ddl::new(&instance)
             .create_table(
                 "items",

@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use native_catalog::Catalog;
-use crate::instance::Instance;
+use crate::instance::Database;
 use futures_util::SinkExt;
 use pgwire::api::auth::sasl::scram::{gen_salted_password, ScramAuth, SCRAM_ITERATIONS};
 use pgwire::api::auth::sasl::SASLAuthStartupHandler;
@@ -49,7 +49,7 @@ use variables::instance::Config;
 use crate::session::{PreparedMetadata, Reply, Session};
 
 pub(crate) enum Authentication {
-    Local(Arc<Instance>),
+    Local(Database),
     Scram(SASLAuthStartupHandler<DefaultServerParameterProvider>),
 }
 
@@ -80,7 +80,7 @@ impl StartupHandler for Authentication {
 }
 
 struct RootPassword {
-    instance: Arc<Instance>,
+    instance: Database,
     salt: [u8; 16],
     salted_password: Vec<u8>,
 }
@@ -103,7 +103,7 @@ impl AuthSource for RootPassword {
 }
 
 fn validate_account(
-    instance: &Instance,
+    instance: &Database,
     user: Option<&str>,
     database: Option<&str>,
 ) -> PgWireResult<()> {
@@ -132,7 +132,7 @@ fn validate_account(
 
 pub(crate) fn authentication(
     password: Option<&str>,
-    instance: Arc<Instance>,
+    instance: Database,
 ) -> Arc<Authentication> {
     let Some(password) = password else {
         return Arc::new(Authentication::Local(instance));
@@ -153,7 +153,7 @@ pub(crate) fn authentication(
 
 pub(crate) fn serve(
     stream: &TcpStream,
-    instance: Arc<Instance>,
+    instance: Database,
     config: Arc<Config>,
     id: u32,
     authentication: Arc<Authentication>,

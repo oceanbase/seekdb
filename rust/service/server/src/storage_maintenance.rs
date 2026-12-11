@@ -20,7 +20,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use storage_engine::Error;
-use crate::instance::Instance;
+use crate::instance::Database;
 use variables::Key;
 
 pub(crate) struct StorageMaintenanceWorker {
@@ -30,7 +30,7 @@ pub(crate) struct StorageMaintenanceWorker {
 
 impl StorageMaintenanceWorker {
     pub(crate) fn start(
-        instance: Arc<Instance>,
+        instance: Database,
         config: Arc<variables::instance::Config>,
     ) -> io::Result<Self> {
         let (stop, receiver) = mpsc::channel();
@@ -71,7 +71,7 @@ impl Drop for StorageMaintenanceWorker {
     }
 }
 
-fn tick(instance: &Instance) -> Result<Option<storage_engine::MaintenanceReport>, Error> {
+fn tick(instance: &Database) -> Result<Option<storage_engine::MaintenanceReport>, Error> {
     // The SQL service does not expose historical reads. Active snapshots
     // continue to pin their actual read versions in the transaction engine.
     let floor = instance

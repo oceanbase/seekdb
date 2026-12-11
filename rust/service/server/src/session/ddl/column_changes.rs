@@ -115,14 +115,14 @@ mod tests {
     #[test]
     fn mixed_column_layouts_remain_readable_after_storage_rewrites() {
         let dir = tempfile::tempdir().unwrap();
-        let instance = Arc::new(Instance::open(dir.path()).unwrap());
+        let instance = Instance::open(dir.path()).unwrap().main;
         let config_path = dir.path().join("etc/test.conf");
         Config::install(&config_path, Default::default()).unwrap();
         let config = Arc::new(Config::open(&config_path, Default::default()).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (socket, _) = listener.accept().unwrap();
-        let mut session = Session::new(Arc::clone(&instance), config, socket, 1);
+        let mut session = Session::new(instance.clone(), config, socket, 1);
 
         query(
             &mut session,
