@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use file_io::ExclusiveFile;
 use tablet_storage::TabletStore;
 use transaction::{EffectCommitError, Recovery};
-use wal::{BaseInfo, Env, Next, Stream};
+use wal::{BaseInfo, Env, RecoveryLog, Stream};
 
 use crate::{Error, StorageEngine, checkpoint::CheckpointStore, replication, tablet_lifecycle};
 
@@ -105,7 +105,6 @@ impl StorageEngine {
             }
             Err(error) => return Err(Error::Tablet(error)),
         }
-        validate_tablet_wal(&tablets, &stream)?;
         let recovery = replay(&tablets, &stream, checkpoint.as_deref())?;
         let checkpoint_scn = recovery.checkpoint_scn();
         let engine = recovery.promote().map_err(Error::Transaction)?;
@@ -134,38 +133,18 @@ pub(super) fn lock_instance(directory: &Path) -> io::Result<ExclusiveFile> {
     )
 }
 
-fn validate_tablet_wal(tablets: &TabletStore, stream: &Stream) -> Result<(), Error> {
-    let wal = stream.recovery_bounds().map_err(Error::Wal)?;
-    let base = stream.base_info(wal.retained_lsn).map_err(Error::Wal)?;
-    for tablet in tablets.pin_all().map_err(Error::Tablet)? {
-        let Some(root) = tablet.coverage() else {
-            continue;
-        };
-        if root.replay_lsn > wal.durable_end_lsn || root.through > wal.durable_end_scn {
-            return Err(Error::TabletWalMismatch(root));
-        }
-        // WAL before the retained base is covered by the recovery checkpoint.
-        // A retained publication position can still be checked against its SCN.
-        let matches_wal = if root.replay_lsn < wal.retained_lsn {
-            root.through <= base.prev_scn
-        } else {
-            stream
-                .replay_boundary(root.replay_lsn)
-                .map_err(Error::Wal)?
-                .is_some_and(|position| position.prev_scn == root.through)
-        };
-        if !matches_wal {
-            return Err(Error::TabletWalMismatch(root));
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn replay(
     tablets: &TabletStore,
     stream: &Stream,
     image: Option<&[u8]>,
 ) -> Result<Recovery, Error> {
+    let log = RecoveryLog::open(stream)?;
+    for tablet in tablets.pin_all().map_err(Error::Tablet)? {
+        let Some(root) = tablet.coverage() else { continue };
+        if !log.matches_publication(root.replay_lsn, root.through)? {
+            return Err(Error::TabletWalMismatch(root));
+        }
+    }
     let mut recovery = Recovery::open(stream.clone(), image).map_err(Error::Transaction)?;
     let coverage = tablets
         .physical_coverage(&recovery.required_physical_tablets())
@@ -174,30 +153,19 @@ pub(super) fn replay(
         .validate_physical_coverage(&coverage)
         .map_err(|error| Error::Tablet(tablet_storage::Error::Transaction(error)))?;
     recovery.enable_history_retention();
-    let start = recovery.checkpoint_lsn();
-    let tail = stream.recovery_bounds().map_err(Error::Wal)?;
-    let mut cursor = stream.cursor(start, false);
-    loop {
-        match cursor.next(tail.durable_end_scn).map_err(Error::Wal)? {
-            Next::Entry if cursor.end_lsn() <= tail.durable_end_lsn => {
-                recovery
-                    .apply_record_with_effects(
-                        cursor.lsn(),
-                        cursor.scn(),
-                        cursor.payload(),
-                        |pending| tablet_lifecycle::install_effects(tablets, &pending.effects),
-                    )
-                    .map_err(|error| match error {
-                        EffectCommitError::Install(error) => error,
-                        EffectCommitError::Transaction(error) => Error::Transaction(error),
-                    })?;
-            }
-            Next::End => break,
-            _ => return Err(Error::Transaction(transaction::Error::InvalidLog)),
-        }
-    }
+    let end = log.replay_from(recovery.checkpoint_lsn(), |entry| {
+        recovery.apply_record_with_effects(entry.lsn, entry.scn, entry.payload, |pending| {
+            tablet_lifecycle::install_effects(
+                tablets, &pending.effects, pending.version, pending.lsn,
+                |tablet, lower, through| pending.stream_source_rows(tablet, lower, through),
+            )
+        }).map_err(|error| match error {
+            EffectCommitError::Install(error) => error,
+            EffectCommitError::Transaction(error) => Error::Transaction(error),
+        })
+    })?;
     tablets.bind_pending_transactions(recovery.reader()).map_err(Error::Tablet)?;
-    recovery.seal(tail.durable_end_lsn).map_err(Error::Transaction)?;
+    recovery.seal(end).map_err(Error::Transaction)?;
     for tablet in recovery.live_tablets() {
         tablets.pin(tablet).map_err(Error::Tablet)?;
     }

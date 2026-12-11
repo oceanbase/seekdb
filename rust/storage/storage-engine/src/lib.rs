@@ -57,6 +57,12 @@ impl From<io::Error> for Error {
     }
 }
 
+impl From<wal::Error> for Error {
+    fn from(error: wal::Error) -> Self {
+        Self::Wal(error)
+    }
+}
+
 impl From<kv::Error> for Error {
     fn from(error: kv::Error) -> Self {
         Self::Tablet(error.into())

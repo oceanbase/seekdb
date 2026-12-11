@@ -31,7 +31,7 @@ use std::{
 
 use file_io::{DirectoryDurability, DirectorySyncSummary, ExclusiveFile};
 use transaction::{Engine, PhysicalReadLease, Recovery, Snapshot, TabletPublication, Transaction};
-use wal::{BaseInfo, Next, SegmentSize, Stream};
+use wal::{BaseInfo, RecoveryLog, SegmentSize, Stream};
 
 use crate::{
     disk::{Disk, View, DATASET, DATA_FILE, MANIFEST},
@@ -389,35 +389,19 @@ fn recover(
     image: Option<&[u8]>,
     coverage: Option<TabletPublication>,
 ) -> Result<(Engine, u64)> {
-    let bounds = wal.recovery_bounds()?;
+    let log = RecoveryLog::open(wal)?;
     if let Some(root) = coverage {
-        let matches = if root.replay_lsn < bounds.retained_lsn {
-            root.through <= wal.base_info(bounds.retained_lsn)?.prev_scn
-        } else {
-            wal.replay_boundary(root.replay_lsn)?
-                .is_some_and(|position| position.prev_scn == root.through)
-        };
-        if !matches
-            || root.replay_lsn > bounds.durable_end_lsn
-            || root.through > bounds.durable_end_scn
-        {
+        if !log.matches_publication(root.replay_lsn, root.through)? {
             return Err(Error::Corrupt("SSTable coverage disagrees with the KV WAL"));
         }
     }
     let mut recovery = Recovery::open(wal.clone(), image)?;
     recovery.validate_physical_coverage(coverage.as_slice())?;
     let start = recovery.checkpoint_lsn();
-    let mut cursor = wal.cursor(start, false);
-    loop {
-        match cursor.next(bounds.durable_end_scn)? {
-            Next::Entry if cursor.end_lsn() <= bounds.durable_end_lsn => {
-                recovery.apply_record(cursor.lsn(), cursor.scn(), cursor.payload())?
-            }
-            Next::End => break,
-            _ => return Err(Error::Corrupt("incomplete KV WAL replay")),
-        }
-    }
-    recovery.seal(bounds.durable_end_lsn)?;
+    let end = log.replay_from(start, |entry| {
+        recovery.apply_record(entry.lsn, entry.scn, entry.payload).map_err(Error::from)
+    })?;
+    recovery.seal(end)?;
     let engine = recovery.promote()?;
     if let Some(root) = coverage {
         let budget = NonZeroUsize::new(256).unwrap();

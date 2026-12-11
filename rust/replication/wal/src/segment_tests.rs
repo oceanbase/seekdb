@@ -197,3 +197,62 @@ fn import_rejects_a_group_too_large_for_the_destination() {
     assert_eq!(small.progress().unwrap().end_lsn, 0);
     small.append(b"valid after rejected import", 10).unwrap();
 }
+
+#[test]
+fn recovery_checks_publications_and_replays_only_the_captured_tail() {
+    use crate::RecoveryLog;
+
+    for size in [SegmentSize::Standard, SegmentSize::Small] {
+        let directory = Directory::new();
+        let base = BaseInfo {
+            curr_lsn: size.data_bytes(),
+            prev_scn: 10,
+            ..BaseInfo::ORIGIN
+        };
+        let stream = Stream::create_with_segment_size(&directory.0, base, 10, size).unwrap();
+        let first = stream.append(b"first", 20).unwrap();
+        let second = stream.append(b"second", 30).unwrap();
+        let log = RecoveryLog::open(&stream).unwrap();
+        let third = stream.append(b"later", 40).unwrap();
+
+        assert!(log.matches_publication(base.curr_lsn - 1, 9).unwrap());
+        assert!(!log.matches_publication(base.curr_lsn - 1, 11).unwrap());
+        assert!(log.matches_publication(base.curr_lsn, 10).unwrap());
+        assert!(!log.matches_publication(base.curr_lsn, 9).unwrap());
+        assert!(log.matches_publication(first.end_lsn, 20).unwrap());
+        assert!(!log.matches_publication(first.end_lsn - 1, 20).unwrap());
+        assert!(!log.matches_publication(second.end_lsn, 31).unwrap());
+        assert!(!log.matches_publication(third.end_lsn, 40).unwrap());
+
+        let mut records = Vec::new();
+        let end = log.replay_from(first.end_lsn, |entry| {
+            records.push((entry.scn, entry.payload.to_vec()));
+            Ok::<(), Error>(())
+        }).unwrap();
+        assert_eq!(end, second.end_lsn);
+        assert_eq!(records, [(30, b"second".to_vec())]);
+        assert_eq!(log.replay_from(base.curr_lsn - 1, |_| Ok(())), Err(Error::OutLower));
+        assert_eq!(log.replay_from(third.end_lsn, |_| Ok(())), Err(Error::OutUpper));
+    }
+}
+
+#[test]
+fn recovery_propagates_bad_wal_bytes_and_short_reads_before_the_tail() {
+    use std::io::{Seek, SeekFrom, Write};
+    use crate::RecoveryLog;
+
+    for size in [SegmentSize::Standard, SegmentSize::Small] {
+        let directory = Directory::new();
+        let stream = Stream::create_with_segment_size(&directory.0, BaseInfo::ORIGIN, 0, size).unwrap();
+        stream.append(b"first", 10).unwrap();
+        stream.append(b"second", 20).unwrap();
+        let log = RecoveryLog::open(&stream).unwrap();
+        let mut file = fs::OpenOptions::new().write(true).open(segment_path(&directory.0, 0)).unwrap();
+        let offset = SEGMENT_HEADER_SIZE + (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE) as u64;
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        file.write_all(b"X").unwrap();
+        assert_eq!(log.replay_from(0, |_| Ok(())), Err(Error::Corrupt));
+        file.set_len(offset).unwrap();
+        assert!(log.replay_from(0, |_| Ok::<(), Error>(())).is_err());
+    }
+}
