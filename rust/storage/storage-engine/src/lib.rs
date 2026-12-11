@@ -15,14 +15,10 @@
 mod tablet_lifecycle;
 mod checkpoint;
 mod maintenance;
-#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "redox"))]
-mod replication;
 mod startup;
 
 pub use tablet_lifecycle::METADATA_TABLET;
 pub use maintenance::MaintenanceReport;
-#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "redox"))]
-pub use replication::{Baseline, Standby};
 
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -43,9 +39,6 @@ pub enum Error {
     Tablet(tablet_storage::Error),
     TabletWalMismatch(transaction::TabletPublication),
     MissingWal,
-    StandbyRole,
-    DemotedRole,
-    ReplicationPosition,
     InvalidTabletEffect,
     CommitUnknown(Box<Error>),
 }

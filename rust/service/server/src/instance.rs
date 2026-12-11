@@ -24,6 +24,7 @@ impl Instance {
         StorageEngine::open_with_metadata(path, true, open_metadata).map(Self)
     }
 
+    #[cfg(test)]
     pub(crate) fn open_existing(path: &Path) -> Result<Self, Error> {
         StorageEngine::open_with_metadata(path, false, open_metadata).map(Self)
     }

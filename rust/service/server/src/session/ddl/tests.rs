@@ -14,7 +14,6 @@
 
 use super::{Catalog, Ddl, QueryError};
 use crate::instance::{Instance, open_metadata};
-use storage_engine::Standby;
 use std::time::{Duration, Instant};
 use transaction::{Isolation, Mutation, TabletId};
 
@@ -436,129 +435,6 @@ fn dropping_a_database_reclaims_its_table_and_index_after_restart() {
             Err(tablet_storage::Error::UnregisteredTablet(id)) if id == retired
         ));
     }
-}
-
-#[test]
-fn standby_seeds_from_physical_roots_and_resumes_after_restart() {
-    let directory = tempfile::tempdir().unwrap();
-    let primary_path = directory.path().join("primary");
-    let primary = Instance::open(&primary_path).unwrap();
-    let destination = directory.path().join("standby");
-    let tablet = Ddl::new(&primary).create_table("events", b"initial").unwrap();
-    insert(&primary, tablet, b"flushed", b"baseline", true);
-    let payload = vec![0x42; 1024 * 1024];
-    for index in 0..18_u8 {
-        insert(&primary, tablet, &[index], &payload, true);
-    }
-    primary
-        .tablets()
-        .flush_and_reclaim(
-            primary.transaction_engine(),
-            tablet,
-            0,
-            Instant::now() + Duration::from_secs(10),
-        )
-        .result
-        .unwrap();
-    assert!(primary.checkpoint().unwrap() >= wal::BLOCK_SIZE);
-
-    let baseline = primary.capture_baseline().unwrap();
-    baseline.seed(&destination, tablet_storage::TableLayout::default(), open_metadata).unwrap();
-    let mut standby = Standby::open(&destination, tablet_storage::TableLayout::default(), open_metadata).unwrap();
-    let base = standby.verify().unwrap();
-    assert!(base.curr_lsn > wal::BLOCK_SIZE);
-    assert_ne!(base.curr_lsn % wal::BLOCK_SIZE, 0);
-    drop(standby);
-    assert!(matches!(
-        Instance::open(&destination),
-        Err(storage_engine::Error::StandbyRole)
-    ));
-    assert!(matches!(
-        baseline.seed(&destination, tablet_storage::TableLayout::default(), open_metadata),
-        Err(storage_engine::Error::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists
-    ));
-    let empty = directory.path().join("empty");
-    std::fs::create_dir(&empty).unwrap();
-    assert!(matches!(
-        baseline.seed(&empty, tablet_storage::TableLayout::default(), open_metadata),
-        Err(storage_engine::Error::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists
-    ));
-    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
-
-    insert(&primary, tablet, b"tail", b"after backup", true);
-    let tail_tablet = Ddl::new(&primary).create_table("tail", b"new").unwrap();
-    insert(&primary, tail_tablet, b"new", b"tail tablet", true);
-    for index in 20..38_u8 {
-        insert(&primary, tablet, &[index], &payload, true);
-    }
-    assert!(primary.checkpoint().unwrap() <= base.curr_lsn);
-    let mut standby = Standby::open(&destination, tablet_storage::TableLayout::default(), open_metadata).unwrap();
-    let end = baseline.catch_up(&mut standby).unwrap();
-    assert!(end.curr_lsn > base.curr_lsn + wal::BLOCK_SIZE);
-    assert_eq!(standby.verify().unwrap(), end);
-    drop(standby);
-
-    let mut standby = Standby::open(&destination, tablet_storage::TableLayout::default(), open_metadata).unwrap();
-    assert_eq!(standby.verify().unwrap(), end);
-    assert_eq!(baseline.catch_up(&mut standby).unwrap(), end);
-    insert(&primary, tablet, b"resume", b"after restart", true);
-    let resumed = baseline.catch_up(&mut standby).unwrap();
-    assert!(resumed.curr_lsn > end.curr_lsn);
-    assert_eq!(standby.verify().unwrap(), resumed);
-    assert!(matches!(
-        standby.switchover(&primary_path),
-        Err(storage_engine::Error::Io(_))
-    ));
-
-    insert(&primary, tablet, b"before stop", b"final tail", true);
-    drop(baseline);
-    drop(primary);
-    let standby = Standby::open(&destination, tablet_storage::TableLayout::default(), open_metadata).unwrap();
-    assert!(standby.switchover(&primary_path).unwrap().curr_lsn > resumed.curr_lsn);
-    assert!(matches!(
-        Instance::open(&primary_path),
-        Err(storage_engine::Error::DemotedRole)
-    ));
-    let promoted = Instance::open(&destination).unwrap();
-    insert(&promoted, tablet, b"promoted", b"new primary", true);
-    drop(promoted);
-
-    let promoted = Instance::open(&destination).unwrap();
-    let snapshot = promoted.transaction_engine().snapshot(None).unwrap();
-    assert_eq!(
-        Catalog::new(&promoted)
-            .find_table(&snapshot, "events")
-            .unwrap()
-            .unwrap()
-            .tablet,
-        tablet
-    );
-    assert_eq!(
-        Catalog::new(&promoted)
-            .find_table(&snapshot, "tail")
-            .unwrap()
-            .unwrap()
-            .tablet,
-        tail_tablet
-    );
-    let read = promoted.tablets().pin_read(tablet, &snapshot).unwrap();
-    let rows = read
-        .get_many(&[b"flushed", b"tail", b"resume", b"before stop", b"promoted"])
-        .unwrap();
-    for (row, expected) in rows.into_iter().zip([
-        b"baseline".as_slice(),
-        b"after backup",
-        b"after restart",
-        b"final tail",
-        b"new primary",
-    ]) {
-        assert_eq!(&*row.unwrap().value, expected);
-    }
-    let read = promoted.tablets().pin_read(tail_tablet, &snapshot).unwrap();
-    assert_eq!(
-        &*read.get_many(&[b"new"]).unwrap()[0].as_ref().unwrap().value,
-        b"tail tablet"
-    );
 }
 
 #[test]

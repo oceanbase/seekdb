@@ -909,13 +909,6 @@ impl TabletStore {
         self.tables.pin_with_metadata(tablet)
     }
 
-    /// Capture a transaction cutoff while the pinned physical generations cannot change.
-    pub fn capture_with_roots<T>(&self, capture: impl FnOnce() -> T) -> Result<(Vec<PhysicalTablet>, T), Error> {
-        let _publishers = self.publishers.iter().map(|lock| lock.lock().map_err(|_| Error::Corrupt))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok((self.tables.pin_all()?, capture()))
-    }
-
     pub fn pin_all(&self) -> Result<Vec<PhysicalTablet>, Error> {
         self.tables.pin_all()
     }

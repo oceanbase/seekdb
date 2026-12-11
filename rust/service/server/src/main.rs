@@ -29,31 +29,12 @@ use std::thread::{self, JoinHandle};
 
 use variables::{instance::{Config, Values}, Key};
 use native_catalog::Catalog;
-use instance::{Instance, open_metadata};
-use storage_engine::Standby;
+use instance::Instance;
 
 const MAX_CONNECTIONS: usize = 128;
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    if let [command, action, primary, standby] = args.as_slice() {
-        if command == "replica" {
-            let primary = Path::new(primary);
-            let standby = Path::new(standby);
-            return match action.to_str() {
-                Some("seed") => Instance::open_existing(primary)
-                    .and_then(|instance| instance.capture_baseline()?.seed(standby, tablet_storage::TableLayout::default(), open_metadata)),
-                Some("catch-up") => Standby::open(standby, tablet_storage::TableLayout::default(), open_metadata)
-                    .and_then(|mut receiver| receiver.catch_up_from(primary))
-                    .map(|_| ()),
-                Some("switchover") => Standby::open(standby, tablet_storage::TableLayout::default(), open_metadata)
-                    .and_then(|receiver| receiver.switchover(primary))
-                    .map(|_| ()),
-                _ => return Err(usage()),
-            }
-            .map_err(|error| io::Error::other(format!("replica {action:?}: {error:?}")));
-        }
-    }
     let (install, options) = match args.split_first() {
         Some((command, options)) if command == "init" => (true, options),
         _ => (false, args.as_slice()),
@@ -129,7 +110,7 @@ fn parse_options(args: &[std::ffi::OsString]) -> io::Result<Values> {
 
 fn usage() -> io::Error {
     io::Error::other(
-        "usage: seekdb [--pg-port PORT] [--listen-address IP]\n       seekdb init [--pg-port PORT] [--listen-address IP]\n       seekdb replica <seed|catch-up|switchover> STOPPED_PRIMARY_DIR STANDBY_DIR",
+        "usage: seekdb [--pg-port PORT] [--listen-address IP]\n       seekdb init [--pg-port PORT] [--listen-address IP]",
     )
 }
 

@@ -12,10 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fs;
 use std::io;
 use std::num::NonZeroUsize;
-use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use tablet_storage::TabletStore;
@@ -23,8 +21,6 @@ use transaction::{CheckpointRecords, Engine, TabletId};
 use wal::Stream;
 
 use crate::Error;
-
-pub(super) const FILE_NAME: &str = "transaction.checkpoint";
 
 /// Serializes checkpoint selection with physical removal of retired tablets.
 pub(super) struct CheckpointStore {
@@ -36,24 +32,10 @@ pub(super) struct SelectionGuard<'a> {
 }
 
 impl CheckpointStore {
-    fn load_seed(directory: &Path) -> Result<Option<Vec<u8>>, Error> {
-        match fs::read(directory.join(FILE_NAME)) {
-            Ok(image) => Ok(Some(image)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    pub(super) fn recovery_image(
-        tablets: &TabletStore,
-        directory: &Path,
-    ) -> Result<Option<Vec<u8>>, Error> {
-        match tablets.recovery_records().map_err(Error::Tablet)? {
-            None => Self::load_seed(directory),
-            Some(records) => CheckpointRecords::restore_image(&records.head, records.entries)
-                .map(Some)
-                .map_err(Error::Transaction),
-        }
+    pub(super) fn recovery_image(tablets: &TabletStore) -> Result<Option<Vec<u8>>, Error> {
+        tablets.recovery_records().map_err(Error::Tablet)?
+            .map(|records| CheckpointRecords::restore_image(&records.head, records.entries))
+            .transpose().map_err(Error::Transaction)
     }
 
     pub(super) fn new(selected_scn: u64) -> Self {

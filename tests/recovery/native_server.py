@@ -130,6 +130,12 @@ def run_startup_validation(binary, work):
             cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT)")
             cursor.execute("INSERT INTO events VALUES (1, 10)")
 
+    for name in ("standby.role", "demoted.role"):
+        marker = directory / name
+        marker.touch()
+        reject_start(binary, directory, password, "replica data directory")
+        marker.unlink()
+
     wal = directory / "wal"
     saved_wal = work / "saved-wal"
     wal.rename(saved_wal)
@@ -256,11 +262,6 @@ def run_streamed_lobs(binary, work):
                 cursor.execute("INSERT INTO payloads VALUES (4, X'02')")
                 cursor.execute("SELECT data FROM payloads WHERE id=4")
                 assert cursor.fetchall() == [(b"\x02",),]
-
-
-def replica(binary, action, primary, standby):
-    return subprocess.run([binary, "replica", action, primary, standby],
-                          capture_output=True, text=True, timeout=60)
 
 
 def expect_error(cursor, sql, code, message=None):
@@ -795,8 +796,8 @@ def increment_with_retry(cursor):
             return
 
 
-def run(binary, work, single_node):
-    primary, standby = work / "primary", work / "standby"
+def run(binary, work):
+    primary = work / "primary"
     password = secrets.token_hex(16)
     log = work / "server.log"
     payload = b"\x00\xff" * (512 * 1024)
@@ -838,12 +839,6 @@ def run(binary, work, single_node):
             old.execute("SELECT id, amount FROM events ORDER BY id")
             assert old.fetchall() == [(1, 11), (2, 200)]
 
-    if not single_node:
-        for action in ("seed", "catch-up"):
-            result = replica(binary, action, primary, standby)
-            assert result.returncode == 0, result.stderr
-        reject_start(binary, standby, password, "StandbyRole")
-
     with server(binary, primary, password, log) as (_, port):
         def increment(_):
             with closing(connect(port, password)) as client, client.cursor() as cursor:
@@ -852,17 +847,7 @@ def run(binary, work, single_node):
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(increment, range(8)))
-        if not single_node:
-            assert replica(binary, "switchover", primary, standby).returncode != 0
-
-    active = primary
-    if not single_node:
-        result = replica(binary, "switchover", primary, standby)
-        assert result.returncode == 0, result.stderr
-        reject_start(binary, primary, password, "DemotedRole")
-        active = standby
-
-    with server(binary, active, password, log) as (_, port):
+    with server(binary, primary, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
             assert cursor.fetchall() == [(1, 171), (2, 200)]
@@ -874,13 +859,13 @@ def run(binary, work, single_node):
             cursor.execute("INSERT INTO events VALUES (3, 30)")
 
     with ExitStack() as sessions:
-        with server(binary, active, password, log, stop=signal.SIGTERM) as (_, port):
+        with server(binary, primary, password, log, stop=signal.SIGTERM) as (_, port):
             client = sessions.enter_context(closing(connect(port, password)))
             with client.cursor() as cursor:
                 cursor.execute("START TRANSACTION")
                 cursor.execute("INSERT INTO events VALUES (4, 40)")
 
-    with server(binary, active, password, log) as (_, port):
+    with server(binary, primary, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
             assert cursor.fetchall() == [(1, 171), (2, 200), (3, 30)]
@@ -889,7 +874,6 @@ def run(binary, work, single_node):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--single-node", action="store_true", help="exercise recovery on a single server")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
         binary = options.binary.resolve(strict=True)
@@ -907,11 +891,10 @@ def main():
         run_char_defaults(binary, Path(directory))
         run_index_lifecycle(binary, Path(directory))
         run_unique_index(binary, Path(directory))
-        run(binary, Path(directory), options.single_node)
-    recovery = "single-node recovery" if options.single_node else "switchover"
+        run(binary, Path(directory))
     print("Native PostgreSQL startup validation, open-transaction crash, streamed LOBs, database "
           "namespaces, catalog identity, column changes, transaction modes, row lock waits, prepared statements, index lifecycle, savepoints, concurrent writes, "
-          f"WAL recycling with a near-limit LOB, {recovery}, and shutdown passed")
+          "WAL recycling with a near-limit LOB, single-node recovery, and shutdown passed")
 
 
 if __name__ == "__main__":

@@ -25,19 +25,30 @@ use wal::{BaseInfo, Env, RecoveryLog, SegmentSize, Stream};
 
 use crate::{Error, StorageEngine, checkpoint::CheckpointStore, tablet_lifecycle};
 
-pub(super) const STANDBY_ROLE: &str = "standby.role";
-pub(super) const DEMOTED_ROLE: &str = "demoted.role";
+struct InstanceSizing {
+    segment: SegmentSize,
+    tables: TableLayout,
+}
+
+impl InstanceSizing {
+    fn standard() -> Self {
+        Self { segment: SegmentSize::Standard, tables: TableLayout::default() }
+    }
+
+    fn compact() -> Self {
+        Self { segment: SegmentSize::Small, tables: TableLayout::compact() }
+    }
+}
 
 impl StorageEngine {
     /// Open an instance using terminal, file-backed metadata.
     pub fn open_file(
         directory: &Path,
         allow_create: bool,
-        segment: SegmentSize,
         durability: DirectoryDurability,
         summary: &mut DirectorySyncSummary,
     ) -> Result<Self, Error> {
-        Self::open_directory(directory, allow_create, segment, TableLayout::compact(), durability, summary,
+        Self::open_directory(directory, allow_create, InstanceSizing::compact(), durability, summary,
             |path, create, summary| Ok(Store::open_with_durability(path, create, durability, summary)?))
     }
 
@@ -47,7 +58,7 @@ impl StorageEngine {
         allow_create: bool,
         open_metadata: impl FnOnce(&Path, bool) -> Result<Store, Error>,
     ) -> Result<Self, Error> {
-        Self::open_directory(directory, allow_create, SegmentSize::Standard, TableLayout::default(),
+        Self::open_directory(directory, allow_create, InstanceSizing::standard(),
             DirectoryDurability::Required, &mut DirectorySyncSummary::default(),
             |path, create, _| open_metadata(path, create))
     }
@@ -55,8 +66,7 @@ impl StorageEngine {
     fn open_directory(
         directory: &Path,
         allow_create: bool,
-        segment: SegmentSize,
-        layout: TableLayout,
+        sizing: InstanceSizing,
         durability: DirectoryDurability,
         summary: &mut DirectorySyncSummary,
         open_metadata: impl FnOnce(&Path, bool, &mut DirectorySyncSummary) -> Result<Store, Error>,
@@ -66,26 +76,22 @@ impl StorageEngine {
         }
         let directory = directory.canonicalize()?;
         let lock = lock_instance(&directory)?;
-        if directory.join(STANDBY_ROLE).try_exists()? {
-            return Err(Error::StandbyRole);
-        }
-        if directory.join(DEMOTED_ROLE).try_exists()? {
-            return Err(Error::DemotedRole);
+        if directory.join("standby.role").try_exists()? || directory.join("demoted.role").try_exists()? {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "replica data directory").into());
         }
         let wal_path = directory.join("wal");
         if !allow_create && !wal_path.try_exists()? {
             return Err(Error::MissingWal);
         }
-        let can_bootstrap = allow_create && !directory.join(crate::checkpoint::FILE_NAME).try_exists()?;
         let bootstrap_metadata =
-            can_bootstrap && Stream::is_pristine_bootstrap(&wal_path).map_err(Error::Wal)?;
+            allow_create && Stream::is_pristine_bootstrap(&wal_path).map_err(Error::Wal)?;
         let tablet_path = directory.join("tablet");
         let metadata = open_metadata(&tablet_path, bootstrap_metadata, summary)?;
         let tablets = TabletStore::open_with_layout(
-            &tablet_path, metadata.clone(), layout, durability, summary,
+            &tablet_path, metadata.clone(), sizing.tables, durability, summary,
         ).map_err(Error::Tablet)?;
-        let checkpoint = CheckpointStore::recovery_image(&tablets, &directory)?;
-        let can_bootstrap_wal = can_bootstrap && tablets.is_empty().map_err(Error::Tablet)?;
+        let checkpoint = CheckpointStore::recovery_image(&tablets)?;
+        let can_bootstrap_wal = allow_create && tablets.is_empty().map_err(Error::Tablet)?;
         if can_bootstrap_wal {
             fs::create_dir_all(&wal_path)?;
         } else if !wal_path.try_exists()? {
@@ -103,14 +109,14 @@ impl StorageEngine {
                 if !can_bootstrap_wal {
                     return Err(Error::MissingWal);
                 }
-                wal.create_with_segment_size(BaseInfo::ORIGIN, 0, segment).map_err(Error::Wal)?
+                wal.create_with_segment_size(BaseInfo::ORIGIN, 0, sizing.segment).map_err(Error::Wal)?
             }
             Err(error) => return Err(Error::Wal(error)),
         };
         match tablets.pin(tablet_lifecycle::METADATA_TABLET) {
             Ok(_) => {}
             Err(tablet_storage::Error::UnregisteredTablet(_))
-                if can_bootstrap
+                if allow_create
                     && stream.recovery_bounds().map_err(Error::Wal)?.durable_end_lsn == 0
                     && tablets.is_empty().map_err(Error::Tablet)? =>
             {
@@ -135,7 +141,7 @@ impl StorageEngine {
     }
 }
 
-pub(super) fn lock_instance(directory: &Path) -> io::Result<ExclusiveFile> {
+fn lock_instance(directory: &Path) -> io::Result<ExclusiveFile> {
     ExclusiveFile::try_new(
         OpenOptions::new()
             .read(true)
@@ -146,7 +152,7 @@ pub(super) fn lock_instance(directory: &Path) -> io::Result<ExclusiveFile> {
     )
 }
 
-pub(super) fn replay(
+fn replay(
     tablets: &TabletStore,
     stream: &Stream,
     image: Option<&[u8]>,
@@ -188,12 +194,15 @@ pub(super) fn replay(
 #[cfg(test)]
 impl StorageEngine {
     pub(crate) fn open(directory: &Path) -> Result<Self, Error> {
-        Self::open_file(directory, true, SegmentSize::Standard, DirectoryDurability::Required,
-            &mut DirectorySyncSummary::default())
+        Self::open_with_metadata(directory, true, open_test_metadata)
     }
 
     pub(crate) fn open_existing(directory: &Path) -> Result<Self, Error> {
-        Self::open_file(directory, false, SegmentSize::Standard, DirectoryDurability::Required,
-            &mut DirectorySyncSummary::default())
+        Self::open_with_metadata(directory, false, open_test_metadata)
     }
+}
+
+#[cfg(test)]
+fn open_test_metadata(path: &Path, create: bool) -> Result<Store, Error> {
+    Ok(if create { Store::open(path)? } else { Store::open_existing(path)? })
 }

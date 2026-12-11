@@ -65,7 +65,6 @@ impl Runtime {
         let instance = StorageEngine::open_file(
             directory,
             create,
-            wal::SegmentSize::Small,
             durability,
             summary,
         )?;

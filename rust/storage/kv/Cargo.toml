@@ -14,4 +14,6 @@ storage-engine = { workspace = true }
 storage-metadata = { workspace = true }
 tablet-storage = { workspace = true }
 transaction = { workspace = true }
+
+[dev-dependencies]
 wal = { workspace = true }
