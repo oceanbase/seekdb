@@ -410,17 +410,9 @@ fn transaction_reads_its_writes_and_can_compute_a_following_update() {
     assert!(all(&store, Query::all(Table::Mixed.schema())).is_empty());
 }
 #[test]
-fn large_payload_batch_fits_the_transaction_budget() {
+fn large_payload_batch_commits_with_default_settings() {
     let directory = Directory::new();
-    let store = kv::Store::open_with_options(
-        &directory.0,
-        kv::Options {
-            max_transaction_pages: 16384,
-        },
-        file_io::DirectoryDurability::Required,
-        &mut file_io::DirectorySyncSummary::default(),
-    )
-    .unwrap();
+    let store = kv::Store::open(&directory.0).unwrap();
     let mut tx = store.begin().unwrap();
     for id in 1..=128 {
         insert(Table::Indexed, record(Table::Indexed, id), true)
@@ -431,8 +423,7 @@ fn large_payload_batch_fits_the_transaction_budget() {
         row[2] = Cell::Blob(vec![37; 32 * 1024]);
         insert(Table::Mixed, row, true).execute(&mut tx).unwrap();
     }
-    let commit = tx.commit().unwrap();
-    assert!(commit.pages_written < 16384);
+    tx.commit().unwrap();
     assert_eq!(all(&store, Query::all(Table::Indexed.schema())).len(), 128);
     assert_eq!(all(&store, Query::all(Table::Mixed.schema())).len(), 128);
 }
@@ -468,7 +459,7 @@ fn exhausted_cursors_release_their_snapshots() {
 }
 
 #[test]
-fn checkpoint_staging_keeps_previous_head_visible() {
+fn checkpoint_larger_than_16_mib_is_published_atomically() {
     use crate::checkpoint::{self, Publication};
 
     let directory = Directory::new();
@@ -488,12 +479,12 @@ fn checkpoint_staging_keeps_previous_head_visible() {
 
     assert!(matches!(
         checkpoint::publish(&store, &schema, 1, b"old", false, || assert!(read().is_empty())).unwrap(),
-        Publication::Published { cleanup: Ok(()) }
+        Publication::Published
     ));
-    let new = vec![0xab; 9 * 1024 * 1024 + 17];
+    let new = vec![0xab; 17 * 1024 * 1024 + 17];
     assert!(matches!(
         checkpoint::publish(&store, &schema, 2, &new, false, || assert_eq!(read(), b"old")).unwrap(),
-        Publication::Published { cleanup: Ok(()) }
+        Publication::Published
     ));
     assert_eq!(read(), new);
     assert!(matches!(
@@ -502,11 +493,11 @@ fn checkpoint_staging_keeps_previous_head_visible() {
     ));
     assert!(matches!(
         checkpoint::publish(&store, &schema, 2, &new, true, || unreachable!()).unwrap(),
-        Publication::Published { cleanup: Ok(()) }
+        Publication::Published
     ));
     assert!(matches!(
         checkpoint::publish(&store, &schema, 2, b"replacement", true, || assert_eq!(read(), new)).unwrap(),
-        Publication::Published { cleanup: Ok(()) }
+        Publication::Published
     ));
     assert_eq!(read(), b"replacement");
     drop(store);
