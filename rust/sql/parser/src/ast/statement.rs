@@ -506,6 +506,7 @@ pub struct TableDefinition<'a> {
     pub options: &'a [Node],
     pub hints: &'a [Node],
     pub temporary: bool,
+    pub unlogged: bool,
     pub if_not_exists: bool,
     pub select_mode: TableSelectMode,
     pub has_partition: bool,

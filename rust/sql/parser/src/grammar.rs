@@ -1444,7 +1444,8 @@ peg::parser! {
             / kw("rollback") kw("work")? { Node::new(Kind::Rollback,vec![]) }
         rule if_not_exists() -> Node = kw("if") kw("not") kw("exists") { Node::new(Kind::IfNotExists, vec![]) }
         rule if_exists() -> Node = kw("if") kw("exists") { Node::new(Kind::IfExists, vec![]) }
-        rule temporary() -> Node = kw("temporary") { Node::new(Kind::Temporary,vec![]) }
+        rule temporary() -> Node = (kw("temporary") / kw("temp")) { Node::new(Kind::Temporary,vec![]) }
+        rule unlogged() -> Node = kw("unlogged") { Node::new(Kind::Unlogged,vec![]) }
         rule geometry_type() -> Node = start:position!() kind:(kw("geometry") { 0 }
             / kw("point") { 1 } / kw("linestring") { 2 } / kw("polygon") { 3 }
             / kw("multipoint") { 4 } / kw("multilinestring") { 5 } / kw("multipolygon") { 6 }
@@ -1794,7 +1795,6 @@ peg::parser! {
             / { (None,None) }
         rule partition_option() -> Node = kw("partition") kw("by") header:partition_header(false) options:partition_options()
             elements:partition_elements(header.kind,options.1.as_ref().map(|sub| sub.kind))? {?
-                if matches!(header.kind,Kind::ListPartition|Kind::ListColumnsPartition) && elements.is_none() { return Err("list partitions"); }
                 let partition=ddl::Partition { count:options.0, subpartition:options.1, elements, ..header };
                 Ok(Node::new(Kind::PartitionOption,vec![partition.into_node()]))
             }
@@ -1846,6 +1846,10 @@ peg::parser! {
             }
             / kw("alter") kw("column")? name:column() value:(kw("set") kw("default") value:column_default_value(false) { Node::new(Kind::ColumnDefault,vec![value]) }
                 / kw("drop") kw("default") { Node::new(Kind::Nullable,vec![]) }) { Node::new(Kind::ColumnAlter,vec![name,value]) }
+            / kw("alter") kw("column")? name:column() kw("type") data_type:data_type() {
+                let definition = ddl::Column { name, data_type, tail:ddl::ColumnTail::default() }.into_node();
+                Node::new(Kind::ColumnModify,vec![definition]).value(1)
+            }
         rule alter_key_definition() -> Node
             = !kw("vector") value:index_definition(true) { value.with_kind(Kind::IndexAdd) }
             / primary_key_header() "(" _ names:(ident() ++ ("," _)) ")" _ options:index_options(false) {
@@ -1998,16 +2002,18 @@ peg::parser! {
                 Ok(ddl::TableLike { relation:Node::relation(name)?, source:Node::relation(source)?,
                     temporary:temporary.is_some(), if_not_exists:absent.is_some() }.into_node())
             }
-            / keyword("create") hints:hint_slot() temporary:temporary()? kw("table") absent:if_not_exists()? name:relation_name()
-                elements:("(" _ elements:(table_element() ++ ("," _)) ")" _ { elements })?
+            / keyword("create") hints:hint_slot() persistence:(temporary() / unlogged())? kw("table") absent:if_not_exists()? name:relation_name()
+                elements:("(" _ elements:(table_element() ** ("," _)) ")" _ { elements })?
                 options:((value:table_option() ("," _)? { value })*) partition:partition_option()?
                 query:(modifier:(kw("ignore") { Kind::Ignore } / kw("replace") { Kind::Replace })? kw("as")? query:select(0) { (modifier,query) })? {?
                 if elements.is_none() && query.is_none() { return Err("table columns or SELECT"); }
+                let temporary = persistence.as_ref().is_some_and(|node| node.kind == Kind::Temporary);
+                let unlogged = persistence.as_ref().is_some_and(|node| node.kind == Kind::Unlogged);
                 Ok(ddl::CreateTable {
                     relation:Node::relation(name)?, elements:elements.unwrap_or_default(),
                     options:options.into_iter().filter(|option| option.kind!=Kind::Missing).collect(), partition,
                     query:query.map(|(modifier,query)| ddl::TableQuery { query, modifier, hints:hints.unwrap_or_default() }),
-                    temporary:temporary.is_some(), if_not_exists:absent.is_some(),
+                    temporary, unlogged, if_not_exists:absent.is_some(),
                 }.into_node())
             }
             / keyword("create") hints:hint_slot() kind:index_kind()? kw("index") absent:if_not_exists()? name:name() method:index_method()? kw("on") table:relation_name()

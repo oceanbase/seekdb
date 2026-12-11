@@ -13,6 +13,8 @@
 // limitations under the License.
 
 mod postgres;
+mod postgres_catalog;
+mod postgres_ddl;
 mod maintenance;
 mod rows;
 mod session;

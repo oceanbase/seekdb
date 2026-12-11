@@ -244,9 +244,13 @@ impl QueryHandler {
         session.start(database).map_err(errors::query_error)?;
         let parameters =
             prepared.map(|(statement, values)| (statement.metadata.database.as_str(), values));
-        match session.query(sql.as_bytes(), parameters, failed, |columns, batch| {
+        let result = session.query(sql.as_bytes(), parameters, failed, |columns, batch| {
             output.write(columns, batch)
-        }) {
+        });
+        for notice in session.take_notices() {
+            output.notice(&notice).map_err(errors::query_error)?;
+        }
+        match result {
             Ok(Reply::Rows) => Ok(Response::Execution(
                 Tag::new("SELECT").with_rows(output.count()),
             )),

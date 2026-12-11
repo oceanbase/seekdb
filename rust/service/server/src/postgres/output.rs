@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 use bytes::BytesMut;
 use pgwire::api::portal::Format;
 use pgwire::api::results::DataRowEncoder;
+use pgwire::error::ErrorInfo;
 use pgwire::messages::data::RowDescription;
+use pgwire::messages::response::NoticeResponse;
 use pgwire::messages::Message;
 use row_data::Value;
 use sql_engine::SelectColumn;
@@ -56,6 +58,14 @@ impl<'a> Rows<'a> {
 
     pub(super) fn count(&self) -> usize {
         self.count
+    }
+
+    pub(super) fn notice(&mut self, message: &str) -> Result<(), QueryError> {
+        self.send(&NoticeResponse::from(ErrorInfo::new(
+            "NOTICE".into(),
+            "42P07".into(),
+            message.into(),
+        )))
     }
 
     pub(super) fn write(

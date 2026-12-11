@@ -21,6 +21,11 @@ use crate::{StatementError, TableReference};
 
 pub enum DdlStatement<'sql> {
     CreateTable(CreateTable<'sql>),
+    AlterColumnType {
+        table: TableReference<'sql>,
+        column: &'sql [u8],
+        data_type: &'sql Node,
+    },
     DropTables { relations: Vec<TableReference<'sql>>, if_exists: bool },
     CreateIndex(CreateIndex<'sql>),
     DropIndex { table: TableReference<'sql>, name: &'sql [u8] },
@@ -43,10 +48,35 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                     name: syntax.name.table.as_text(),
                 },
                 if_not_exists: syntax.if_not_exists,
+                temporary: syntax.temporary,
+                unlogged: syntax.unlogged,
                 ignored_engines: ddl.ignored_engines,
                 elements: syntax.elements,
                 partition: syntax.partition,
+                query: syntax.query,
             })
+        }
+        NodeKind::AlterTable => {
+            let syntax = node.alter_table().ok_or(StatementError::Unsupported)?;
+            let [action] = syntax.actions else { return Err(StatementError::Unsupported); };
+            if !action.is_postgres_column_type_change() {
+                return Err(StatementError::Unsupported);
+            }
+            let Some(parser::AlterColumnDeclarationSyntax::Modify([definition])) =
+                action.alter_column_declarations()
+            else {
+                return Err(StatementError::Unsupported);
+            };
+            let column = definition.as_column_definition().ok_or(StatementError::Unsupported)?;
+            let [name] = parser::name_parts(column.name) else { return Err(StatementError::Unsupported); };
+            DdlStatement::AlterColumnType {
+                table: TableReference {
+                    database: syntax.name.database.map(Node::as_text),
+                    name: syntax.name.table.as_text(),
+                },
+                column: name.as_text(),
+                data_type: column.data_type,
+            }
         }
         NodeKind::DropTable => {
             let Some(TableMutationSyntax::Drop { relations, view: false, temporary: false, if_exists }) =
@@ -96,9 +126,12 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
 pub struct CreateTable<'sql> {
     pub target: TableReference<'sql>,
     pub if_not_exists: bool,
+    pub temporary: bool,
+    pub unlogged: bool,
     pub ignored_engines: Vec<&'sql [u8]>,
     elements: &'sql [Node],
     partition: Option<&'sql Node>,
+    pub query: Option<parser::CreateTableQuery<'sql>>,
 }
 
 pub struct CreateTableElements {
@@ -111,6 +144,7 @@ pub struct CreateTableElements {
 pub struct HashPartition {
     pub slot: usize,
     pub count: usize,
+    pub hash: bool,
 }
 
 impl HashPartition {
@@ -119,19 +153,21 @@ impl HashPartition {
         if !partition.elements.is_empty() || partition.subpartition.is_some() {
             return Err(StatementError::Unsupported);
         }
-        let name = partition.hash_column().ok_or(StatementError::Unsupported)?;
+        let hash = !matches!(partition.kind, parser::PartitionKind::Range | parser::PartitionKind::List);
+        let name = if hash { partition.hash_column() } else { partition.declared_column() }
+            .ok_or(StatementError::Unsupported)?;
         let slot = columns.iter().position(|column| catalog_metadata::name_matches(false, &column.name, name))
             .ok_or(StatementError::UnknownColumn)?;
-        if !matches!(columns[slot].data_type, ColumnKind::Signed(_))
+        if (hash && !matches!(columns[slot].data_type, ColumnKind::Signed(_)))
             || columns.iter().enumerate().any(|(i, column)| column.key_position != 0 && i != slot)
         {
             return Err(StatementError::Unsupported);
         }
-        let count = partition.count.ok_or(StatementError::Unsupported)?;
+        let count = if hash { partition.count.ok_or(StatementError::Unsupported)? } else { 1 };
         if !(1..=65_536).contains(&count) {
             return Err(StatementError::InvalidArgument);
         }
-        Ok(Self { slot, count: count as usize })
+        Ok(Self { slot, count: count as usize, hash })
     }
 }
 
@@ -140,19 +176,45 @@ pub struct InlineIndex {
     pub slot: usize,
 }
 
-impl CreateTable<'_> {
+impl<'sql> CreateTable<'sql> {
+    pub fn query_source(&self, source: &'sql [u8], settings: crate::CompileSettings) -> Option<crate::QuerySource<'sql>> {
+        self.query.as_ref().map(|query| crate::QuerySource {
+            node: query.statement,
+            source,
+            settings,
+        })
+    }
+
+    pub fn is_partitioned(&self) -> bool {
+        self.partition.is_some()
+    }
+
     /// Bind column and inline index declarations after the caller authorizes the target.
     pub fn bind_elements<E>(&self) -> Result<CreateTableElements, StatementError<E>> {
         self.bind_elements_for_storage(false)
     }
 
     pub fn bind_elements_for_storage<E>(&self, allow_lobs: bool) -> Result<CreateTableElements, StatementError<E>> {
-        let (indexes, columns): (Vec<_>, Vec<_>) = self.elements.iter()
+        let (indexes, elements): (Vec<_>, Vec<_>) = self.elements.iter()
             .partition(|element| matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
+        let (checks, columns): (Vec<_>, Vec<_>) = elements.into_iter()
+            .partition(|element| element.check_constraint().is_some());
         let columns = binding::ddl::bind_columns_with_lobs(columns, allow_lobs).map_err(|error| match error {
             binding::ddl::ColumnError::Unsupported => StatementError::Unsupported,
             binding::ddl::ColumnError::UnknownColumn => StatementError::UnknownColumn,
         })?;
+        for check in checks {
+            let check = check.check_constraint().ok_or(StatementError::Unsupported)?;
+            let Some((subject, true)) = check.expression.null_test() else {
+                return Err(StatementError::Unsupported);
+            };
+            let Some([name]) = subject.column_path() else { return Err(StatementError::Unsupported); };
+            if !check.enforced || !columns.iter().any(|column| !column.nullable
+                && catalog_metadata::name_matches(false, &column.name, name.as_text()))
+            {
+                return Err(StatementError::Unsupported);
+            }
+        }
         let indexes = bind_inline_indexes(&indexes, &columns)?;
         let partition = self.partition.map(|node| HashPartition::bind(node, &columns)).transpose()?;
         Ok(CreateTableElements { columns, indexes, partition })

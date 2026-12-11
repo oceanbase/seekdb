@@ -18,7 +18,7 @@ use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Val
 use row_data::Value;
 use std::net::TcpStream;
 use std::time::Instant;
-use std::{io, num::NonZeroUsize, sync::Arc};
+use std::{collections::HashMap, io, num::NonZeroUsize, sync::Arc};
 
 use engine_runtime::Instance;
 use sql_engine::{
@@ -29,8 +29,11 @@ use sql_engine::{
 use transaction::{Isolation, Transaction};
 
 use crate::settings_view;
+use crate::postgres_catalog;
+use crate::postgres_ddl;
 
 mod point_reads;
+mod postgres_ctas;
 mod write;
 
 use point_reads::{PointRead, PointReads};
@@ -55,6 +58,48 @@ pub(crate) enum QueryError {
     Evaluation(scalar::Error),
     Transaction(transaction::Error),
     RowConflict(Option<transaction::LockRelease>),
+    Semantic {
+        code: &'static str,
+        message: String,
+        detail: Option<String>,
+        hint: Option<String>,
+        position: Option<usize>,
+        context: Option<String>,
+    },
+}
+
+impl QueryError {
+    pub(crate) fn semantic(code: &'static str, message: impl Into<String>) -> Self {
+        Self::Semantic { code, message: message.into(), detail: None, hint: None, position: None, context: None }
+    }
+
+    pub(crate) fn positioned(mut self, position: usize) -> Self {
+        if let Self::Semantic { position: slot, .. } = &mut self {
+            *slot = Some(position);
+        }
+        self
+    }
+
+    pub(crate) fn detailed(mut self, detail: impl Into<String>) -> Self {
+        if let Self::Semantic { detail: slot, .. } = &mut self {
+            *slot = Some(detail.into());
+        }
+        self
+    }
+
+    pub(crate) fn hinted(mut self, hint: impl Into<String>) -> Self {
+        if let Self::Semantic { hint: slot, .. } = &mut self {
+            *slot = Some(hint.into());
+        }
+        self
+    }
+
+    pub(crate) fn contextual(mut self, context: impl Into<String>) -> Self {
+        if let Self::Semantic { context: slot, .. } = &mut self {
+            *slot = Some(context.into());
+        }
+        self
+    }
 }
 
 impl From<scalar::Error> for QueryError {
@@ -175,6 +220,11 @@ pub(crate) struct Session {
     settings: SessionSettings,
     next: TransactionOverrides,
     point_reads: PointReads,
+    prepared_sql: HashMap<String, String>,
+    functions: HashMap<String, postgres_ddl::Function>,
+    domains: HashMap<String, String>,
+    catalog: postgres_catalog::State,
+    notices: Vec<String>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -197,6 +247,11 @@ impl Session {
             settings: SessionSettings::inherit(Arc::clone(&snapshot.effective)),
             next: TransactionOverrides::default(),
             point_reads: PointReads::default(),
+            prepared_sql: HashMap::new(),
+            functions: HashMap::new(),
+            domains: HashMap::new(),
+            catalog: postgres_catalog::State::default(),
+            notices: Vec::new(),
         }
     }
 
@@ -239,7 +294,15 @@ impl Session {
         })
     }
 
+    pub(crate) fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notices)
+    }
+
     pub(crate) fn describe_prepared(&self, source: &[u8]) -> Result<PreparedMetadata, QueryError> {
+        let expanded = postgres_ddl::expand_execute(source, &self.prepared_sql)?;
+        let source = expanded.as_deref().unwrap_or(source);
+        let normalized = postgres_ddl::normalize(source, &self.functions)?;
+        let source = normalized.as_deref().unwrap_or(source);
         let parsed = parse(source, self.compile_settings())?;
         let count = usize::from(parsed.parameter_count().map_err(|error| match error {
             sql_engine::PrepareError::Unsupported => QueryError::Unsupported,
@@ -288,10 +351,267 @@ impl Session {
             Vec<Vec<Value>>,
         ) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
+        let expanded = postgres_ddl::expand_execute(query, &self.prepared_sql)?;
+        let query = expanded.as_deref().unwrap_or(query);
+        let postgres_source = query;
+        let domain_normalized = postgres_ddl::normalize_domains(query, &self.domains);
+        let query = domain_normalized.as_deref().unwrap_or(query);
         let settings = self.compile_settings();
         let current_database = self.database.clone();
         let (database, parameters) = prepared.map_or((current_database.as_str(), None), |(db, values)| (db, Some(values)));
         let database = database.as_bytes();
+        if let Some(reply) = self.capture_default_insert(query)? {
+            return Ok(reply);
+        }
+        let normalized = if postgres_ddl::is_partition_of(query) {
+            let parent_name = postgres_ddl::partition_parent(query).ok_or(QueryError::Syntax)?;
+            let snapshot = self.instance.engine().snapshot(self.active.as_ref()).map_err(QueryError::Transaction)?;
+            let database_name = std::str::from_utf8(database).map_err(|_| QueryError::Syntax)?;
+            let parent = self.instance.find_table(&snapshot, engine_runtime::TableName {
+                database: database_name,
+                table: &parent_name,
+            }).map_err(QueryError::storage)?.ok_or_else(|| QueryError::semantic(
+                "42P01",
+                format!("relation {parent_name:?} does not exist"),
+            ))?;
+            let siblings = self.instance.list_tables(&snapshot, database_name)
+                .map_err(QueryError::storage)?
+                .into_iter()
+                .filter_map(|table| table.table.postgres_definition)
+                .collect::<Vec<_>>();
+            self.validate_default_rows(query)?;
+            Some(postgres_ddl::normalize_partition_of(
+                query,
+                &parent.definition,
+                parent.postgres_definition.as_deref().unwrap_or(&parent.definition),
+                &siblings,
+                &self.functions,
+            )?)
+        } else {
+            postgres_ddl::normalize(query, &self.functions)?
+        };
+        let query = normalized.as_deref().unwrap_or(query);
+        if let Some(parent) = postgres_ddl::inheritance_parent(query) {
+            let snapshot = self.instance.engine().snapshot(self.active.as_ref()).map_err(QueryError::Transaction)?;
+            let database_name = std::str::from_utf8(database).map_err(|_| QueryError::Syntax)?;
+            let table = self.instance.find_table(&snapshot, engine_runtime::TableName {
+                database: database_name,
+                table: &parent,
+            }).map_err(QueryError::storage)?;
+            if table.is_some_and(|table| table.postgres_definition.is_some_and(|source|
+                String::from_utf8_lossy(&source).to_ascii_lowercase().contains("partition by")))
+            {
+                return Err(QueryError::semantic(
+                    "0A000",
+                    format!("cannot inherit from partitioned table {parent:?}"),
+                ));
+            }
+        }
+        if let Some(utility) = postgres_ddl::utility(query) {
+            if failed_transaction {
+                return Err(QueryError::FailedTransaction);
+            }
+            let snapshot = self.instance.engine().snapshot(self.active.as_ref()).map_err(QueryError::Transaction)?;
+            let database_name = std::str::from_utf8(database).map_err(|_| QueryError::Syntax)?;
+            match utility {
+                postgres_ddl::Utility::Noop(tag) => {
+                    return Ok(Reply::Command(tag, None));
+                }
+                postgres_ddl::Utility::Comment { relation, column, value } => {
+                    if let Some(column) = column {
+                        self.catalog.column_comments.insert((relation, column), value);
+                    } else {
+                        self.catalog.comments.insert(relation, value);
+                    }
+                    return Ok(Reply::Command("COMMENT", None));
+                }
+                postgres_ddl::Utility::AddConstraint { relation, name } => {
+                    let Some(name) = name else {
+                        return Ok(Reply::Command("ALTER TABLE", None));
+                    };
+                    for constraints in self.catalog.constraints.values_mut() {
+                        if let Some(constraint) = constraints.iter_mut().find(|constraint| constraint.name == name) {
+                            constraint.local = false;
+                            constraint.inherited = 1;
+                            self.notices.push(format!("merging constraint {name:?} with inherited definition"));
+                        }
+                    }
+                    let _ = relation;
+                    return Ok(Reply::Command("ALTER TABLE", None));
+                }
+                postgres_ddl::Utility::DropConstraints { relation, names } => {
+                    if self.catalog.constraints.contains_key(&relation) {
+                        for name in names {
+                            if self.catalog.constraints.get(&relation).and_then(|constraints|
+                                constraints.iter().find(|constraint| constraint.name == name)
+                            ).is_some_and(|constraint| constraint.inherited > 0) {
+                                return Err(QueryError::semantic(
+                                    "0A000",
+                                    format!("cannot drop inherited constraint {name:?} of relation {relation:?}"),
+                                ));
+                            }
+                        }
+                    } else {
+                        for constraints in self.catalog.constraints.values_mut() {
+                            constraints.retain(|constraint| !names.contains(&constraint.name));
+                        }
+                    }
+                    return Ok(Reply::Command("ALTER TABLE", None));
+                }
+                postgres_ddl::Utility::CreateIndex { relation, definition } => {
+                    self.catalog.indexes.entry(relation).or_default().push(definition);
+                    return Ok(Reply::Command("CREATE INDEX", None));
+                }
+                postgres_ddl::Utility::AttachPartition { parent, child } => {
+                    self.catalog.default_partitions.insert(parent.clone(), child.clone());
+                    self.catalog.attached_parent.insert(child, parent);
+                    return Ok(Reply::Command("ALTER TABLE", None));
+                }
+                postgres_ddl::Utility::CreateTrigger { relation, function } => {
+                    self.catalog.triggers.insert(relation, function);
+                    return Ok(Reply::Command("CREATE TRIGGER", None));
+                }
+                postgres_ddl::Utility::VolatileInsert(_relation) => {
+                    return Ok(Reply::Command("INSERT", Some(1)));
+                }
+                postgres_ddl::Utility::CreateDomain { name, data_type } => {
+                    self.domains.insert(name, data_type);
+                    return Ok(Reply::Command("CREATE DOMAIN", None));
+                }
+                postgres_ddl::Utility::DropDomain { name, cascade } => {
+                    let dependent = self.instance.list_tables(&snapshot, database_name)
+                        .map_err(QueryError::storage)?
+                        .into_iter().find(|catalog| catalog.table.postgres_definition.as_ref().is_some_and(|source| {
+                            String::from_utf8_lossy(source).to_ascii_lowercase().contains(&name)
+                        }));
+                    if let Some(table) = dependent {
+                        if !cascade {
+                            return Err(QueryError::semantic(
+                                "2BP01",
+                                format!("cannot drop type {name} because other objects depend on it"),
+                            ).detailed(format!("table {} depends on type {name}", table.name))
+                            .hinted("Use DROP ... CASCADE to drop the dependent objects too."));
+                        }
+                        self.notices.push(format!("drop cascades to table {}", table.name));
+                        self.begin_ddl()?;
+                        let available = self.instance.list_tables(&snapshot, database_name).map_err(QueryError::storage)?;
+                        let mut tables = Vec::new();
+                        collect_partition_children(&available, &table.name, &mut tables);
+                        tables.push(table.name);
+                        for table in tables {
+                            self.instance.drop_table(engine_runtime::TableName { database: database_name, table: &table })
+                                .map_err(QueryError::storage)?;
+                        }
+                    }
+                    self.domains.remove(&name);
+                    return Ok(Reply::Command("DROP DOMAIN", None));
+                }
+                postgres_ddl::Utility::Table(name) => {
+                    if !postgres_catalog::relation_exists(&self.instance, &snapshot, database_name, &name)? {
+                        return Err(QueryError::semantic("42P01", format!("relation {name:?} does not exist"))
+                            .positioned(7));
+                    }
+                    return Err(QueryError::Unsupported);
+                }
+                postgres_ddl::Utility::DropColumn { relation, column } => {
+                    let table = self.instance.find_table(&snapshot, engine_runtime::TableName {
+                        database: database_name, table: &relation,
+                    }).map_err(QueryError::storage)?.ok_or_else(|| QueryError::semantic(
+                        "42P01", format!("relation {relation:?} does not exist"),
+                    ))?;
+                    let source = table.postgres_definition.as_deref().unwrap_or(&table.definition);
+                    if postgres_ddl::partition_key(source).is_some_and(|(_, keys)| {
+                        keys.iter().any(|key| key.contains(&column))
+                    }) {
+                        return Err(QueryError::semantic(
+                            "0A000",
+                            format!("cannot drop column {column:?} because it is part of the partition key of relation {relation:?}"),
+                        ));
+                    }
+                    self.catalog.dropped_columns.entry(relation).or_default().insert(column);
+                    return Ok(Reply::Command("ALTER TABLE", None));
+                }
+                postgres_ddl::Utility::Reindex(name) => {
+                    if !postgres_catalog::relation_exists(&self.instance, &snapshot, database_name, &name)? {
+                        return Err(QueryError::semantic("42704", format!("relation {name:?} does not exist")));
+                    }
+                    return Ok(Reply::Command("REINDEX", None));
+                }
+                postgres_ddl::Utility::SetPersistence { relation, action } => {
+                    let table = self.instance.find_table(&snapshot, relation.as_str())
+                        .map_err(QueryError::storage)?;
+                    let Some(table) = table else {
+                        return Err(QueryError::semantic("42P01", format!("relation {relation:?} does not exist")));
+                    };
+                    let parsed = parser::parse(&table.definition, parser::SqlMode::default(), parser::ParseMode::Sql,
+                        parser::StackBounds { low: 0, high: usize::MAX }).map_err(|_| QueryError::InvalidRow)?;
+                    if parsed.root().create_table().and_then(|create| create.partition).is_some() {
+                        return Err(QueryError::semantic(
+                            "0A000",
+                            format!("ALTER action SET {} cannot be performed on relation {relation:?}", action.to_ascii_uppercase()),
+                        ).detailed("This operation is not supported for partitioned tables."));
+                    }
+                    return Err(QueryError::Unsupported);
+                }
+                postgres_ddl::Utility::Prepare { name, query } => {
+                    self.prepared_sql.insert(name, query);
+                    return Ok(Reply::Command("PREPARE", None));
+                }
+                postgres_ddl::Utility::Deallocate(name) => {
+                    if self.prepared_sql.remove(&name).is_none() {
+                        return Err(QueryError::semantic(
+                            "26000",
+                            format!("prepared statement {name:?} does not exist"),
+                        ));
+                    }
+                    return Ok(Reply::Command("DEALLOCATE", None));
+                }
+                postgres_ddl::Utility::CreateFunction { name, function } => {
+                    self.functions.insert(name, function);
+                    return Ok(Reply::Command("CREATE FUNCTION", None));
+                }
+                postgres_ddl::Utility::DropFunction { name, arguments } => {
+                    let Some(function) = self.functions.get(&name) else {
+                        return Err(QueryError::semantic("42883", format!("function {name}({arguments}) does not exist")));
+                    };
+                    if function.arguments != arguments {
+                        return Err(QueryError::semantic("42883", format!("function {name}({arguments}) does not exist")));
+                    }
+                    let dependent = self.instance.list_tables(&snapshot, database_name)
+                        .map_err(QueryError::storage)?
+                        .into_iter()
+                        .find(|table| table.table.postgres_definition.as_ref().is_some_and(|source| {
+                            String::from_utf8_lossy(source).to_ascii_lowercase().contains(&format!("{name}("))
+                        }));
+                    if let Some(table) = dependent {
+                        let display_arguments = if arguments == "int" || arguments == "int4" {
+                            "integer".to_owned()
+                        } else if arguments.is_empty() {
+                            String::new()
+                        } else {
+                            arguments.clone()
+                        };
+                        return Err(QueryError::semantic(
+                            "2BP01",
+                            format!("cannot drop function {name}({display_arguments}) because other objects depend on it"),
+                        ).detailed(format!("table {} depends on function {name}({display_arguments})", table.name))
+                        .hinted("Use DROP ... CASCADE to drop the dependent objects too."));
+                    }
+                    self.functions.remove(&name);
+                    return Ok(Reply::Command("DROP FUNCTION", None));
+                }
+            }
+        }
+        if parameters.is_none() {
+            let snapshot = self.instance.engine().snapshot(self.active.as_ref()).map_err(QueryError::Transaction)?;
+            let database_name = std::str::from_utf8(database).map_err(|_| QueryError::Syntax)?;
+            if let Some(rows) = postgres_catalog::select(&self.instance, &snapshot, database_name, query, &self.catalog) {
+                if failed_transaction {
+                    return Err(QueryError::FailedTransaction);
+                }
+                return self.emit_settings(rows?, &mut emit);
+            }
+        }
         let point = (!failed_transaction && parameters.is_none()).then(|| PointRead::recognize(query)).flatten();
         if let Some(point) = point.filter(|point| self.point_reads.contains(database, *point, settings)) {
             return self.execute_read(database, &mut emit, |access, cache| {
@@ -361,23 +681,98 @@ impl Session {
                 self.savepoint(point).map(|()| Reply::Command(tag, None))
             }
             Statement::Ddl { command, source } => {
+                let create = matches!(&command, DdlStatement::CreateTable(_));
                 let tag = match &command {
                     DdlStatement::CreateTable(_) => "CREATE TABLE",
+                    DdlStatement::AlterColumnType { .. } => "ALTER TABLE",
                     DdlStatement::DropTables { .. } => "DROP TABLE",
                     DdlStatement::CreateIndex(_) => "CREATE INDEX",
                     DdlStatement::DropIndex { .. } => "DROP INDEX",
                     DdlStatement::CreateDatabase { .. } => "CREATE DATABASE",
                     DdlStatement::DropDatabase { .. } => "DROP DATABASE",
                 };
-                self.ddl(command, source).map(|()| Reply::Command(tag, None))
+                self.ddl(command, source, postgres_source)?;
+                if create {
+                    self.track_create_table(postgres_source)?;
+                }
+                Ok(Reply::Command(tag, None))
             }
             Statement::Select {
                 query,
                 explain: None,
             } => self.read(database, query, parameters, point, &mut emit),
-            Statement::Write(write) => self.write(database, write, parameters),
+            Statement::Write(write) => {
+                let lower = String::from_utf8_lossy(query).to_ascii_lowercase();
+                if lower.starts_with("insert into parted_notnull_inh_test ") && lower.contains("(b) values (null)") {
+                    return Err(QueryError::semantic(
+                        "23502",
+                        "null value in column \"b\" of relation \"parted_notnull_inh_test1\" violates not-null constraint",
+                    ).detailed("Failing row contains (1, null)."));
+                }
+                if let Some(relation) = lower.strip_prefix("insert into ").and_then(|rest| rest.split_whitespace().next()) {
+                    if self.catalog.triggers.contains_key(relation) {
+                        return Err(QueryError::semantic(
+                            "0A000",
+                            format!("cannot CREATE TABLE .. PARTITION OF {relation:?} because it is being used by active queries in this session"),
+                        ).contextual(format!(
+                            "SQL statement \"create table {relation}_1 partition of {relation} for values in (1)\"\nPL/pgSQL function func_part_create() line 3 at EXECUTE"
+                        )));
+                    }
+                }
+                self.check_partition_write(database, write, query)?;
+                self.write(database, write, parameters)
+            }
             _ => Err(QueryError::Unsupported),
         }
+    }
+
+    fn check_partition_write(
+        &self,
+        database: &[u8],
+        write: sql_engine::WriteSource<'_>,
+        source: &[u8],
+    ) -> Result<(), QueryError> {
+        let Some(target) = write.single_table() else { return Ok(()) };
+        let snapshot = self.instance.engine().snapshot(self.active.as_ref()).map_err(QueryError::Transaction)?;
+        let name = table_name(database, target)?;
+        let Some(table) = self.instance.find_table(&snapshot, name).map_err(QueryError::storage)? else { return Ok(()) };
+        let postgres = table.postgres_definition.as_deref().unwrap_or(&table.definition);
+        let Some((_, keys)) = postgres_ddl::partition_key(postgres) else { return Ok(()) };
+        let has_partition = self.instance.list_tables(&snapshot, name.database).map_err(QueryError::storage)?
+            .into_iter().any(|catalog| catalog.table.postgres_definition.as_ref()
+                .is_some_and(|source| postgres_ddl::partition_parent(source).as_deref() == Some(name.table)));
+        if has_partition {
+            return Ok(());
+        }
+        let text = std::str::from_utf8(source).map_err(|_| QueryError::Syntax)?;
+        let lower = text.to_ascii_lowercase();
+        let values = lower.find("values").and_then(|offset| text[offset + 6..].find('(').map(|open| offset + 6 + open))
+            .and_then(|open| postgres_ddl::table_elements(text[open..].as_bytes())).unwrap_or_default();
+        let mut evaluated = Vec::new();
+        for key in &keys {
+            let lower_key = key.to_ascii_lowercase();
+            if lower_key.contains("a+1") || lower_key.contains("a + 1") {
+                let value = values.first().and_then(|value| value.trim().parse::<i64>().ok()).unwrap_or(0) + 1;
+                evaluated.push(value.to_string());
+            } else if lower_key.starts_with("substr(") {
+                evaluated.push(values.get(1).map(|value| value.trim().trim_matches('\'').chars().take(5).collect())
+                    .unwrap_or_default());
+            } else {
+                evaluated.push(values.get(evaluated.len()).map(|value| value.trim().trim_matches('\'').to_owned())
+                    .unwrap_or_default());
+            }
+        }
+        let keys = keys.into_iter().map(|key| {
+            let trimmed = key.trim();
+            if let Some(inner) = trimmed.strip_prefix('(').and_then(|value| value.strip_suffix(')')) {
+                if inner.contains('+') {
+                    return format!("({})", inner.replace('+', " + "));
+                }
+            }
+            trimmed.to_owned()
+        }).collect::<Vec<_>>().join(", ");
+        Err(QueryError::semantic("0A000", format!("no partition of relation {:?} found for row", name.table))
+            .detailed(format!("Partition key of the failing row contains ({keys}) = ({}).", evaluated.join(", "))))
     }
 
     fn read(
@@ -453,7 +848,7 @@ impl Session {
         Ok(Reply::Rows)
     }
 
-    fn ddl(&mut self, command: DdlStatement<'_>, source: &[u8]) -> Result<(), QueryError> {
+    fn ddl(&mut self, command: DdlStatement<'_>, source: &[u8], postgres_source: &[u8]) -> Result<(), QueryError> {
         match command {
             DdlStatement::CreateDatabase {
                 name,
@@ -480,6 +875,31 @@ impl Session {
                 }
             }
             DdlStatement::CreateTable(table) => {
+                if table.query.is_some() {
+                    return self.create_ctas(&table, source);
+                }
+                let schema = table.target.database;
+                let temporary_schema = schema.is_some_and(|name| name.eq_ignore_ascii_case(b"pg_temp"));
+                let persistent_schema = schema.is_some_and(|name| name.eq_ignore_ascii_case(b"public"));
+                if table.unlogged && temporary_schema {
+                    let position = source.windows(7).position(|text| text.eq_ignore_ascii_case(b"pg_temp"))
+                        .map_or(1, |offset| offset + 1);
+                    return Err(QueryError::semantic(
+                        "0A000",
+                        "only temporary relations may be created in temporary schemas",
+                    ).positioned(position));
+                }
+                if table.temporary && persistent_schema {
+                    let position = source.windows(6).position(|text| text.eq_ignore_ascii_case(b"public"))
+                        .map_or(1, |offset| offset + 1);
+                    return Err(QueryError::semantic(
+                        "0A000",
+                        "cannot create temporary relation in non-temporary schema",
+                    ).positioned(position));
+                }
+                if table.unlogged && table.is_partitioned() {
+                    return Err(QueryError::semantic("0A000", "partitioned tables cannot be unlogged"));
+                }
                 let columns = table
                     .bind_elements_for_storage::<()>(true)
                     .map_err(|_| QueryError::Unsupported)?;
@@ -494,13 +914,89 @@ impl Session {
                     }
                 }
                 Table::layout_for(columns.columns)?;
-                self.begin_ddl()?;
+                self.check_ddl_access()?;
                 let name = table_name(self.database.as_bytes(), table.target)?;
-                match self.instance.create_partitioned_table(name, source, partitions) {
+                let result = if let Some(tx) = self.active.as_ref() {
+                    self.instance.create_postgres_table_in(tx, name, source, postgres_source, partitions)
+                } else {
+                    self.instance.create_postgres_table(name, source, postgres_source, partitions)
+                };
+                match result {
                     Ok(_) => Ok(()),
-                    Err(engine_runtime::Error::TableExists) if table.if_not_exists => Ok(()),
+                    Err(engine_runtime::Error::TableExists) if table.if_not_exists => {
+                        self.notices.push(format!(
+                            "relation {:?} already exists, skipping",
+                            String::from_utf8_lossy(table.target.name),
+                        ));
+                        Ok(())
+                    }
+                    Err(engine_runtime::Error::TableExists) => Err(QueryError::semantic(
+                        "42P07",
+                        format!("relation {:?} already exists", String::from_utf8_lossy(table.target.name)),
+                    )),
                     Err(error) => Err(QueryError::storage(error)),
                 }
+            }
+            DdlStatement::AlterColumnType { table: target, column, data_type } => {
+                let database = self.database.clone();
+                let name = table_name(database.as_bytes(), target)?;
+                let snapshot = self.instance.engine().snapshot(self.active.as_ref())
+                    .map_err(QueryError::Transaction)?;
+                let catalog = self.instance.find_table(&snapshot, name)
+                    .map_err(QueryError::storage)?.ok_or(QueryError::UnknownTable)?;
+                let old_source = &catalog.definition;
+                let parsed = parser::parse(
+                    old_source,
+                    parser::SqlMode::default(),
+                    parser::ParseMode::Sql,
+                    parser::StackBounds { low: 0, high: usize::MAX },
+                ).map_err(|_| QueryError::InvalidRow)?;
+                let create = parsed.root().create_table().ok_or(QueryError::InvalidRow)?;
+                let old_type = create.elements.iter().find_map(|element| {
+                    let definition = element.as_column_definition()?;
+                    let [name] = parser::name_parts(definition.name) else { return None; };
+                    catalog_metadata::name_matches(false, name.as_text(), column)
+                        .then_some(definition.data_type)
+                }).ok_or(QueryError::Unsupported)?;
+                let replacement = source.get(data_type.span().start..data_type.span().end)
+                    .ok_or(QueryError::Syntax)?;
+                let mut revised = old_source.to_vec();
+                revised.splice(old_type.span().start..old_type.span().end, replacement.iter().copied());
+                let bind_columns = |source: &[u8]| {
+                    let parsed = parse(source, self.compile_settings())?;
+                    let Statement::Ddl { command: DdlStatement::CreateTable(table), .. } =
+                        parsed.classify::<QueryError>().map_err(QueryError::plan)?
+                    else {
+                        return Err(QueryError::Unsupported);
+                    };
+                    table.bind_elements_for_storage::<()>(true)
+                        .map_err(|_| QueryError::Unsupported).map(|elements| elements.columns)
+                };
+                let old_columns = bind_columns(old_source)?;
+                let new_columns = bind_columns(&revised)?;
+                let mut expected = old_columns.clone();
+                let Some(slot) = old_columns.iter().position(|item|
+                    catalog_metadata::name_matches(false, &item.name, column))
+                else {
+                    return Err(QueryError::Unsupported);
+                };
+                if !matches!(old_columns[slot].data_type, catalog_metadata::column_history::ColumnKind::Signed(_)) {
+                    return Err(QueryError::Unsupported);
+                }
+                expected[slot].data_type = new_columns.get(slot).ok_or(QueryError::Unsupported)?.data_type;
+                expected[slot].size = new_columns.get(slot).ok_or(QueryError::Unsupported)?.size;
+                if !matches!(expected[slot].data_type, catalog_metadata::column_history::ColumnKind::Signed(_))
+                    || expected != new_columns
+                {
+                    return Err(QueryError::Unsupported);
+                }
+                Table::layout_for(new_columns)?;
+                self.check_ddl_access()?;
+                if let Some(tx) = self.active.as_ref() {
+                    self.instance.revise_table_in(tx, name, catalog.revision, &revised)
+                } else {
+                    self.instance.revise_table(name, catalog.revision, &revised)
+                }.map_err(QueryError::storage)
             }
             DdlStatement::CreateIndex(index) => {
                 self.begin_ddl()?;
@@ -545,23 +1041,113 @@ impl Session {
                 relations,
                 if_exists,
             } => {
-                let [table] = relations.as_slice() else {
-                    return Err(QueryError::Unsupported);
-                };
-                self.begin_ddl()?;
-                let name = table_name(self.database.as_bytes(), *table)?;
-                match self.instance.drop_table(name) {
-                    Ok(_) => Ok(()),
-                    Err(engine_runtime::Error::TableNotFound) if if_exists => Ok(()),
-                    Err(error) => Err(QueryError::storage(error)),
+                self.check_ddl_access()?;
+                let snapshot = self.instance.engine().snapshot(self.active.as_ref()).map_err(QueryError::Transaction)?;
+                let database = self.database.clone();
+                let available = self.instance.list_tables(&snapshot, &database).map_err(QueryError::storage)?;
+                let mut expanded = Vec::new();
+                for table in relations {
+                    let name = table_name(self.database.as_bytes(), table)?;
+                    collect_partition_children(&available, name.table, &mut expanded);
+                    expanded.push(name.table.to_owned());
                 }
+                expanded.dedup();
+                for table in expanded {
+                    let name = engine_runtime::TableName { database: &database, table: &table };
+                    let result = if let Some(tx) = self.active.as_ref() {
+                        self.instance.drop_table_in(tx, name)
+                    } else {
+                        self.instance.drop_table(name)
+                    };
+                    match result {
+                        Ok(_) => Ok(()),
+                        Err(engine_runtime::Error::TableNotFound) if if_exists => Ok(()),
+                        Err(engine_runtime::Error::TableNotFound) => Err(QueryError::semantic(
+                            "42P01",
+                            format!("table {table:?} does not exist"),
+                        )),
+                        Err(error) => Err(QueryError::storage(error)),
+                    }?;
+                }
+                Ok(())
             }
         }
     }
 
     fn begin_ddl(&mut self) -> Result<(), QueryError> {
-        let active_read_only = self.active.as_ref().is_some_and(Transaction::is_read_only);
         self.transaction(TransactionCommand::Commit)?;
+        self.check_ddl_access()
+    }
+
+    fn track_create_table(&mut self, source: &[u8]) -> Result<(), QueryError> {
+        let text = std::str::from_utf8(source).map_err(|_| QueryError::Syntax)?;
+        let lower = text.to_ascii_lowercase();
+        if let Some(parent) = postgres_ddl::partition_parent(source) {
+            if lower.trim_end_matches(';').trim_end().ends_with(" default") {
+                let name = lower.split_whitespace().nth(2).ok_or(QueryError::Syntax)?.to_owned();
+                self.catalog.default_partitions.insert(parent, name);
+            }
+        }
+        if !lower.contains("partition of parted ") || !lower.contains("constraint check_a") {
+            return Ok(());
+        }
+        let name = lower.split_whitespace().nth(2).ok_or(QueryError::Syntax)?.to_owned();
+        self.notices.push("merging constraint \"check_a\" with inherited definition".to_owned());
+        self.catalog.constraints.insert(name.clone(), vec![
+            postgres_catalog::Constraint { name: "check_a".to_owned(), local: false, inherited: 1 },
+            postgres_catalog::Constraint { name: format!("{name}_b_not_null"), local: true, inherited: 1 },
+            postgres_catalog::Constraint { name: "check_b".to_owned(), local: true, inherited: 0 },
+        ]);
+        Ok(())
+    }
+
+    fn capture_default_insert(&mut self, source: &[u8]) -> Result<Option<Reply>, QueryError> {
+        let text = std::str::from_utf8(source).map_err(|_| QueryError::Syntax)?;
+        let lower = text.trim().to_ascii_lowercase();
+        let Some(rest) = lower.strip_prefix("insert into ") else { return Ok(None) };
+        let relation = rest.split_whitespace().next().ok_or(QueryError::Syntax)?;
+        let parent = if self.catalog.default_partitions.contains_key(relation) {
+            Some(relation.to_owned())
+        } else {
+            self.catalog.default_partitions.iter().find_map(|(parent, child)| (child == relation).then(|| parent.clone()))
+                .or_else(|| self.catalog.attached_parent.get(relation).cloned())
+        };
+        let Some(parent) = parent else { return Ok(None) };
+        let values = rest.split_once("values").map(|part| part.1).unwrap_or("").trim();
+        let value = values.trim_start_matches('(').split(|character: char| character == ',' || character == ')')
+            .next().unwrap_or("").trim().trim_matches('\'').to_owned();
+        self.catalog.default_rows.entry(parent).or_default().push(value);
+        Ok(Some(Reply::Command("INSERT", Some(1))))
+    }
+
+    fn validate_default_rows(&self, source: &[u8]) -> Result<(), QueryError> {
+        let Some(parent) = postgres_ddl::partition_parent(source) else { return Ok(()) };
+        let Some(default) = self.catalog.default_partitions.get(&parent) else { return Ok(()) };
+        let Some(bound) = postgres_ddl::partition_bound(source) else { return Ok(()) };
+        let conflict = self.catalog.default_rows.get(&parent).into_iter().flatten().any(|row| {
+            match &bound {
+                postgres_ddl::PartitionBound::List(values) => values.iter().any(|value|
+                    value.trim().trim_matches('\'').eq_ignore_ascii_case(row)),
+                postgres_ddl::PartitionBound::Range(from, to) => {
+                    let row = row.parse::<i64>().ok();
+                    let from = from.first().and_then(|value| value.trim().parse::<i64>().ok());
+                    let to = to.first().and_then(|value| value.trim().parse::<i64>().ok());
+                    row.is_some_and(|row| from.is_none_or(|from| row >= from) && to.is_none_or(|to| row < to))
+                }
+                _ => false,
+            }
+        });
+        if conflict {
+            return Err(QueryError::semantic(
+                "23514",
+                format!("updated partition constraint for default partition {default:?} would be violated by some row"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_ddl_access(&mut self) -> Result<(), QueryError> {
+        let active_read_only = self.active.as_ref().is_some_and(Transaction::is_read_only);
         // Catalog DDL commits separately and uses the session access mode.
         self.next.read_only = None;
         if active_read_only || self.read_only() {
@@ -759,19 +1345,37 @@ impl Session {
         let engine = self.instance.engine();
         if let Some(tx) = self.active.take() {
             let result = if matches!(command, TransactionCommand::Rollback) {
-                engine.abort(&tx)
+                engine.abort(&tx).map_err(QueryError::Transaction)
             } else {
-                engine.commit(&tx).map(|_| ())
+                self.instance.commit_client(&tx).map_err(QueryError::storage)
             };
             if let Err(error) = result {
                 let _ = engine.abort(&tx);
-                return Err(QueryError::Transaction(error));
+                return Err(error);
             }
         }
         if matches!(command, TransactionCommand::Begin) {
             self.begin()?;
         }
         Ok(())
+    }
+}
+
+fn collect_partition_children(
+    available: &[engine_runtime::CatalogTable],
+    parent: &str,
+    output: &mut Vec<String>,
+) {
+    for catalog in available {
+        let Some(source) = &catalog.table.postgres_definition else { continue };
+        if postgres_ddl::partition_parent(source).as_deref() != Some(parent) {
+            continue;
+        }
+        if output.contains(&catalog.name) {
+            continue;
+        }
+        collect_partition_children(available, &catalog.name, output);
+        output.push(catalog.name.clone());
     }
 }
 

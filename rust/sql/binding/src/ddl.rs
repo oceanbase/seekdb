@@ -73,7 +73,7 @@ pub fn create_table(node: &Node) -> Result<CreateTable<'_>, CreateTableError> {
 fn validate_table_options<'a>(
     ddl: &parser::CreateTableSyntax<'a>,
 ) -> Result<Vec<&'a [u8]>, CreateTableError> {
-    if ddl.temporary || ddl.query.is_some() || !ddl.hints.is_empty() {
+    if !ddl.hints.is_empty() {
         return Err(CreateTableError::Unsupported);
     }
     let mut ignored_engines = Vec::new();
@@ -225,7 +225,7 @@ pub fn bind_columns_with_lobs<'a>(
         columns.iter_mut().find(|column| catalog_metadata::name_matches(false, &column.name, name))
             .ok_or(ColumnError::UnknownColumn)?.key_position = 1;
     }
-    if columns.is_empty() || columns.iter().filter(|column| column.key_position != 0).count() > 1 {
+    if columns.iter().filter(|column| column.key_position != 0).count() > 1 {
         return Err(ColumnError::Unsupported);
     }
     for (column, explicit_null) in columns.iter_mut().zip(explicit_nullable) {
@@ -324,6 +324,18 @@ fn native_collation(name: &[u8]) -> bool {
 mod tests {
     use super::*;
     use parser::{parse, ParseMode, SqlMode, StackBounds};
+
+    #[test]
+    fn postgres_create_table_forms_parse() {
+        for sql in [
+            "CREATE TABLE as_select1 AS SELECT * FROM pg_class WHERE relkind = 'r'",
+            "CREATE TABLE as_select1 AS SELECT 1 as a",
+        ] {
+            let parsed = parse(sql.as_bytes(), SqlMode::default(), ParseMode::Sql,
+                StackBounds { low: 0, high: usize::MAX }).unwrap();
+            assert!(parsed.root().create_table().unwrap().query.is_some());
+        }
+    }
 
     #[test]
     fn fixed_text_default_distinguishes_empty_string_from_no_default() {

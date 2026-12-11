@@ -30,6 +30,7 @@ pub(crate) const TABLET: TabletId = TabletId(1);
 pub const DEFAULT_DATABASE: &str = "test";
 const TABLE_FORMAT: &[u8; 4] = b"STB3";
 const PARTITIONED_TABLE_FORMAT: &[u8; 4] = b"STB4";
+const POSTGRES_TABLE_FORMAT: &[u8; 4] = b"STB5";
 const DATABASE_MARKER: &[u8] = b"SDB1";
 
 #[derive(Clone, Copy)]
@@ -83,7 +84,13 @@ pub struct Table {
     additional_tablets: Vec<TabletId>,
     pub revision: NonZeroU64,
     pub definition: Vec<u8>,
+    pub postgres_definition: Option<Vec<u8>>,
     pub indexes: Vec<Index>,
+}
+
+pub struct CatalogTable {
+    pub name: String,
+    pub table: Table,
 }
 
 #[derive(Clone)]
@@ -98,7 +105,7 @@ pub struct Index {
 type IndexKey<'a> = dyn FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error> + 'a;
 
 enum Change<'a> {
-    Create { definition: &'a [u8], partitions: usize },
+    Create { definition: &'a [u8], postgres_definition: Option<&'a [u8]>, partitions: usize },
     Drop,
     Truncate,
     AddIndex {
@@ -112,6 +119,7 @@ enum Change<'a> {
     Revise {
         expected: NonZeroU64,
         definition: &'a [u8],
+        postgres_definition: Option<&'a [u8]>,
     },
 }
 
@@ -151,7 +159,15 @@ impl Table {
 
     fn encode(&self) -> Vec<u8> {
         let mut value = Vec::with_capacity(TABLE_FORMAT.len() + 16 + self.definition.len());
-        if self.additional_tablets.is_empty() {
+        if let Some(postgres) = &self.postgres_definition {
+            value.extend_from_slice(POSTGRES_TABLE_FORMAT);
+            value.extend_from_slice(&(self.additional_tablets.len() as u32).to_le_bytes());
+            for tablet in &self.additional_tablets {
+                value.extend_from_slice(&tablet.0.to_le_bytes());
+            }
+            value.extend_from_slice(&(self.definition.len() as u32).to_le_bytes());
+            value.extend_from_slice(&(postgres.len() as u32).to_le_bytes());
+        } else if self.additional_tablets.is_empty() {
             value.extend_from_slice(TABLE_FORMAT);
         } else {
             value.extend_from_slice(PARTITIONED_TABLE_FORMAT);
@@ -173,19 +189,30 @@ impl Table {
             value.extend_from_slice(&index.name);
         }
         value.extend_from_slice(&self.definition);
+        if let Some(postgres) = &self.postgres_definition {
+            value.extend_from_slice(postgres);
+        }
         value
     }
 
     fn decode(value: &[u8]) -> Result<Self, Error> {
-        let (additional_tablets, value) = if let Some(rest) = value.strip_prefix(PARTITIONED_TABLE_FORMAT) {
+        let (additional_tablets, value, postgres_lengths) = if let Some(rest) = value.strip_prefix(POSTGRES_TABLE_FORMAT) {
+            let (count, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+            let count = u32::from_le_bytes(*count) as usize;
+            let (tablets, rest) = decode_tablets(rest, count)?;
+            let (definition, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+            let (postgres, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+            (tablets, rest, Some((u32::from_le_bytes(*definition) as usize, u32::from_le_bytes(*postgres) as usize)))
+        } else if let Some(rest) = value.strip_prefix(PARTITIONED_TABLE_FORMAT) {
             let (count, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
             let count = u32::from_le_bytes(*count) as usize;
             if count == 0 {
                 return Err(Error::InvalidCatalog);
             }
-            decode_tablets(rest, count)?
+            let (tablets, rest) = decode_tablets(rest, count)?;
+            (tablets, rest, None)
         } else {
-            (Vec::new(), value.strip_prefix(TABLE_FORMAT).ok_or(Error::InvalidCatalog)?)
+            (Vec::new(), value.strip_prefix(TABLE_FORMAT).ok_or(Error::InvalidCatalog)?, None)
         };
         let (id, rest) = value
             .split_first_chunk::<8>()
@@ -215,12 +242,23 @@ impl Table {
             });
             rest = tail;
         }
+        let (definition, postgres_definition) = if let Some((definition, postgres)) = postgres_lengths {
+            let (native, rest) = rest.split_at_checked(definition).ok_or(Error::InvalidCatalog)?;
+            let (postgres, rest) = rest.split_at_checked(postgres).ok_or(Error::InvalidCatalog)?;
+            if !rest.is_empty() {
+                return Err(Error::InvalidCatalog);
+            }
+            (native.to_vec(), Some(postgres.to_vec()))
+        } else {
+            (rest.to_vec(), None)
+        };
         Ok(Self {
             tablet: decode_tablet(id)?,
             additional_tablets,
             revision: NonZeroU64::new(u64::from_le_bytes(*revision))
                 .ok_or(Error::InvalidCatalog)?,
-            definition: rest.to_vec(),
+            definition,
+            postgres_definition,
             indexes,
         })
     }
@@ -293,6 +331,30 @@ fn has_database(read: &tablet_storage::TabletRead, database: &str) -> Result<boo
 }
 
 impl Instance {
+    pub fn list_tables(&self, snapshot: &Snapshot, database: &str) -> Result<Vec<CatalogTable>, Error> {
+        let read = self.tablets.pin_read(TABLET, snapshot).map_err(Error::Tablet)?;
+        if !has_database(&read, database)? {
+            return Err(Error::DatabaseNotFound);
+        }
+        let prefix = table_prefix(database)?;
+        let mut upper = prefix.clone();
+        *upper.last_mut().unwrap() = 1;
+        let rows = read.scan(ScanRange {
+            lower: Included(&prefix),
+            upper: Excluded(&upper),
+            reverse: false,
+            limit: usize::MAX,
+        }).map_err(Error::Tablet)?;
+        let mut tables = Vec::new();
+        for row in rows {
+            let (key, row) = row.map_err(Error::Tablet)?;
+            let name = key.strip_prefix(prefix.as_slice()).ok_or(Error::InvalidCatalog)?;
+            let name = std::str::from_utf8(name).map_err(|_| Error::InvalidCatalog)?.to_owned();
+            tables.push(CatalogTable { name, table: Table::decode(&row.value)? });
+        }
+        Ok(tables)
+    }
+
     pub fn database_exists(&self, snapshot: &Snapshot, database: &str) -> Result<bool, Error> {
         let read = self
             .tablets
@@ -405,12 +467,54 @@ impl Instance {
         if partitions == 0 || partitions >= wal::MAX_LOG_BODY_SIZE / size_of::<u64>() {
             return Err(Error::InvalidCatalog);
         }
-        self.change_table(name.into(), Change::Create { definition, partitions })
+        self.change_table(name.into(), Change::Create { definition, postgres_definition: None, partitions })
+    }
+
+    pub fn create_partitioned_table_in<'a>(
+        &self,
+        tx: &Transaction,
+        name: impl Into<TableName<'a>>,
+        definition: &[u8],
+        partitions: usize,
+    ) -> Result<TabletId, Error> {
+        if partitions == 0 || partitions >= wal::MAX_LOG_BODY_SIZE / size_of::<u64>() {
+            return Err(Error::InvalidCatalog);
+        }
+        self.change_table_with(tx, name.into(), Change::Create { definition, postgres_definition: None, partitions })
+    }
+
+    pub fn create_postgres_table_in<'a>(
+        &self,
+        tx: &Transaction,
+        name: impl Into<TableName<'a>>,
+        definition: &[u8],
+        postgres_definition: &[u8],
+        partitions: usize,
+    ) -> Result<TabletId, Error> {
+        self.change_table_with(tx, name.into(), Change::Create {
+            definition, postgres_definition: Some(postgres_definition), partitions,
+        })
+    }
+
+    pub fn create_postgres_table<'a>(
+        &self,
+        name: impl Into<TableName<'a>>,
+        definition: &[u8],
+        postgres_definition: &[u8],
+        partitions: usize,
+    ) -> Result<TabletId, Error> {
+        self.change_table(name.into(), Change::Create {
+            definition, postgres_definition: Some(postgres_definition), partitions,
+        })
     }
 
     /// Retire the tablet and remove the name. Pinned readers retain the old view.
     pub fn drop_table<'a>(&self, name: impl Into<TableName<'a>>) -> Result<TabletId, Error> {
         self.change_table(name.into(), Change::Drop)
+    }
+
+    pub fn drop_table_in<'a>(&self, tx: &Transaction, name: impl Into<TableName<'a>>) -> Result<TabletId, Error> {
+        self.change_table_with(tx, name.into(), Change::Drop)
     }
 
     /// Replace the base and secondary index tablets in one catalog commit.
@@ -431,6 +535,26 @@ impl Instance {
             Change::Revise {
                 expected,
                 definition,
+                postgres_definition: None,
+            },
+        )
+        .map(|_| ())
+    }
+
+    pub fn revise_table_in<'a>(
+        &self,
+        tx: &Transaction,
+        name: impl Into<TableName<'a>>,
+        expected: NonZeroU64,
+        definition: &[u8],
+    ) -> Result<(), Error> {
+        self.change_table_with(
+            tx,
+            name.into(),
+            Change::Revise {
+                expected,
+                definition,
+                postgres_definition: Some(definition),
             },
         )
         .map(|_| ())
@@ -666,15 +790,17 @@ impl Instance {
     }
 
     fn change_table(&self, name: TableName<'_>, change: Change<'_>) -> Result<TabletId, Error> {
+        let tx = self.engine.begin(Isolation::ReadCommitted, false).map_err(Error::Transaction)?;
+        let staged = self.change_table_with(&tx, name, change);
+        self.finish_catalog(&tx, staged)
+    }
+
+    fn change_table_with(&self, tx: &Transaction, name: TableName<'_>, change: Change<'_>) -> Result<TabletId, Error> {
         let key = name.key()?;
         let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
-        let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
+        let snapshot = self.engine.snapshot(Some(tx)).map_err(Error::Transaction)?;
         let table = self.find_table(&snapshot, name)?;
-        let tx = self
-            .engine
-            .begin(Isolation::ReadCommitted, false)
-            .map_err(Error::Transaction)?;
-        let staged = (|| {
+        (|| {
             let key = key.as_slice();
             let (next, tablet) = match (change, table.as_ref()) {
                 (Change::Create { .. }, Some(_)) => return Err(Error::TableExists),
@@ -686,7 +812,7 @@ impl Instance {
                     | Change::DropIndex(_),
                     None,
                 ) => return Err(Error::TableNotFound),
-                (Change::Create { definition, partitions }, None) => {
+                (Change::Create { definition, postgres_definition, partitions }, None) => {
                     let tablets = self.stage_create_tablets(&tx, partitions - 1)?;
                     let tablet = tablets[0];
                     (
@@ -695,6 +821,7 @@ impl Instance {
                             additional_tablets: tablets[1..].to_vec(),
                             revision: NonZeroU64::MIN,
                             definition: definition.to_vec(),
+                            postgres_definition: postgres_definition.map(<[u8]>::to_vec),
                             indexes: Vec::new(),
                         }),
                         tablet,
@@ -729,6 +856,7 @@ impl Instance {
                             additional_tablets: data[1..].to_vec(),
                             revision,
                             definition: table.definition.clone(),
+                            postgres_definition: table.postgres_definition.clone(),
                             indexes,
                         }),
                         tablet,
@@ -754,6 +882,7 @@ impl Instance {
                             additional_tablets: table.additional_tablets.clone(),
                             revision,
                             definition: table.definition.clone(),
+                            postgres_definition: table.postgres_definition.clone(),
                             indexes,
                         }),
                         table.tablet,
@@ -763,6 +892,7 @@ impl Instance {
                     Change::Revise {
                         expected,
                         definition,
+                        postgres_definition,
                     },
                     Some(table),
                 ) => {
@@ -779,6 +909,10 @@ impl Instance {
                             additional_tablets: table.additional_tablets.clone(),
                             revision,
                             definition: definition.to_vec(),
+                            postgres_definition: postgres_definition.map_or_else(
+                                || table.postgres_definition.clone(),
+                                |definition| Some(definition.to_vec()),
+                            ),
                             indexes: table.indexes.clone(),
                         }),
                         table.tablet,
@@ -824,6 +958,7 @@ impl Instance {
                             additional_tablets: table.additional_tablets.clone(),
                             revision,
                             definition: table.definition.clone(),
+                            postgres_definition: table.postgres_definition.clone(),
                             indexes,
                         }),
                         table.tablet,
@@ -834,8 +969,20 @@ impl Instance {
             let after = next.as_ref().map(Table::encode);
             self.change_catalog_record(&tx, key, before.as_deref(), after.as_deref())?;
             Ok(tablet)
-        })();
-        self.finish_catalog(&tx, staged)
+        })()
+    }
+
+    pub fn commit_client(&self, tx: &Transaction) -> Result<(), Error> {
+        if let CommitProgress::Install(commit) = self.engine.commit_with_storage(tx).map_err(Error::Transaction)? {
+            commit.install(|commit| install_effects(&self.tablets, commit.effects())).map_err(|error| {
+                let cause = match error {
+                    EffectCommitError::Install(error) => error,
+                    EffectCommitError::Transaction(error) => Error::Transaction(error),
+                };
+                Error::CommitUnknown(Box::new(cause))
+            })?;
+        }
+        Ok(())
     }
 
     fn change_catalog_record(
@@ -1075,6 +1222,7 @@ mod tests {
                         additional_tablets: vec![roots[1]],
                         revision: NonZeroU64::MIN,
                         definition: vec![],
+                        postgres_definition: None,
                         indexes: vec![Index {
                             tablet: roots[2],
                             additional_tablets: vec![roots[3]],

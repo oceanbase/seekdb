@@ -33,6 +33,14 @@ pub(super) fn worker_error(error: impl std::fmt::Display) -> PgWireError {
 
 pub(super) fn query_error(query: QueryError) -> PgWireError {
     let (code, message) = match query {
+        QueryError::Semantic { code, message, detail, hint, position, context } => {
+            let mut info = ErrorInfo::new("ERROR".into(), code.into(), message);
+            info.detail = detail;
+            info.hint = hint;
+            info.position = position.map(|value| value.to_string());
+            info.where_context = context;
+            return PgWireError::UserError(Box::new(info));
+        }
         QueryError::Syntax => ("42601", "invalid SQL"),
         QueryError::ChangedResultType => ("0A000", "cached statement cannot change result type"),
         QueryError::InvalidParameters => ("08P01", "incorrect statement parameters"),
