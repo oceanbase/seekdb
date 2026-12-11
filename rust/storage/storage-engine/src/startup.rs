@@ -59,12 +59,12 @@ impl StorageEngine {
         let bootstrap_metadata =
             can_bootstrap && Stream::is_pristine_bootstrap(&wal_path).map_err(Error::Wal)?;
         let tablet_path = directory.join("tablet");
-        let tablets = if bootstrap_metadata {
-            TabletStore::open(tablet_path)
+        let metadata = if bootstrap_metadata {
+            kv::Store::open(&tablet_path)?
         } else {
-            TabletStore::open_existing(tablet_path)
-        }
-        .map_err(Error::Tablet)?;
+            kv::Store::open_existing(&tablet_path)?
+        };
+        let tablets = TabletStore::open_with_store(&tablet_path, metadata.clone()).map_err(Error::Tablet)?;
         let checkpoint = CheckpointStore::recovery_image(&tablets, &directory)?;
         let can_bootstrap_wal = can_bootstrap && tablets.is_empty().map_err(Error::Tablet)?;
         if can_bootstrap_wal {
@@ -114,6 +114,7 @@ impl StorageEngine {
             tablet_lifecycle: Mutex::new(()),
             maintenance: Mutex::new(Default::default()),
             tablets,
+            metadata,
             stream,
             wal,
             checkpoint: CheckpointStore::new(checkpoint_scn),
@@ -201,4 +202,36 @@ pub(super) fn replay(
         tablets.pin(tablet).map_err(Error::Tablet)?;
     }
     Ok(recovery)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instance_metadata_and_tablets_share_one_store_across_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let key = b"another-component/state";
+        // A component can have local data before the main WAL is bootstrapped.
+        {
+            let metadata = kv::Store::open(directory.path().join("tablet")).unwrap();
+            let mut write = metadata.begin().unwrap();
+            write.put(key, b"initial").unwrap();
+            write.commit().unwrap();
+        }
+        let tablet = {
+            let instance = StorageEngine::open(directory.path()).unwrap();
+            let metadata = instance.metadata().clone();
+            assert_eq!(metadata.get(key).unwrap().as_deref(), Some(b"initial".as_slice()));
+            let tablet = instance.allocate_test_tablet();
+            let mut write = metadata.begin().unwrap();
+            write.put(key, b"updated").unwrap();
+            write.commit().unwrap();
+            instance.checkpoint().unwrap();
+            tablet
+        };
+        let instance = StorageEngine::open_existing(directory.path()).unwrap();
+        assert_eq!(instance.metadata().get(key).unwrap().as_deref(), Some(b"updated".as_slice()));
+        instance.tablets().pin(tablet).unwrap();
+    }
 }

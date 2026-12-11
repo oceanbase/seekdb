@@ -44,6 +44,7 @@ pub struct Baseline<'a> {
 /// A durable physical receiver which normal instance startup cannot open for writes.
 pub struct Standby {
     directory: PathBuf,
+    metadata: kv::Store,
     stream: Stream,
     _lock: ExclusiveFile,
 }
@@ -90,7 +91,8 @@ impl Baseline<'_> {
         let directory = stage.path();
 
         let tablet_path = directory.join("tablet");
-        let tablets = TabletStore::open(&tablet_path).map_err(Error::Tablet)?;
+        let metadata = kv::Store::open(&tablet_path)?;
+        let tablets = TabletStore::open_with_store(&tablet_path, metadata).map_err(Error::Tablet)?;
         for root in &self.roots {
             let mut image = tempfile::tempfile_in(directory)?;
             root.write_image(
@@ -188,7 +190,9 @@ impl Standby {
         }
         let stream = Stream::open(directory.join("wal")).map_err(Error::Wal)?;
         stream.set_local_append_enabled(false).map_err(Error::Wal)?;
+        let metadata = kv::Store::open_existing(directory.join("tablet"))?;
         Ok(Self {
+            metadata,
             directory,
             stream,
             _lock: lock,
@@ -202,7 +206,8 @@ impl Standby {
     /// Replay the durable WAL and validate physical coverage at the receiver.
     pub fn verify(&mut self) -> Result<BaseInfo, Error> {
         let image = fs::read(self.directory.join(CHECKPOINT))?;
-        let tablets = TabletStore::open(self.directory.join("tablet")).map_err(Error::Tablet)?;
+        let tablets = TabletStore::open_with_store(&self.directory.join("tablet"), self.metadata.clone())
+            .map_err(Error::Tablet)?;
         replay(&tablets, &self.stream, Some(&image))?;
         self.position()
     }

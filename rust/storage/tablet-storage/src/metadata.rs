@@ -29,6 +29,15 @@ pub(super) enum Key {
 
 
 impl Key {
+    /// Includes all tablet metadata families, even before the first root exists.
+    pub(super) fn storage_range() -> kv::Range {
+        use std::ops::Bound::{Excluded, Included};
+        kv::Range {
+            start: Included(vec![Self::Root as u8]),
+            end: Excluded(vec![1 + Self::Recovery as u8]),
+        }
+    }
+
     pub(super) fn for_tablet(self, tablet: TabletId) -> [u8; 9] {
         tablet_prefix(self as u8, tablet)
     }

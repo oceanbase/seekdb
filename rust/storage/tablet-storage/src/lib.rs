@@ -744,7 +744,8 @@ impl TabletStore {
         Self::open_with_store(directory, kv::Store::open_existing(directory)?)
     }
 
-    fn open_with_store(directory: &Path, store: kv::Store) -> Result<Self, Error> {
+    /// Open the tablet files using the instance's already-open metadata store.
+    pub fn open_with_store(directory: &Path, store: kv::Store) -> Result<Self, Error> {
         let tables = sstable_manifest::Store::open(
             store.clone(),
             &directory.join("sstables"),
@@ -769,7 +770,7 @@ impl TabletStore {
     }
 
     pub fn is_empty(&self) -> Result<bool, Error> {
-        Ok(self.store.snapshot()?.scan(kv::Range::all())?.next_key().transpose()?.is_none())
+        Ok(self.store.snapshot()?.scan(Key::storage_range())?.next_key().transpose()?.is_none())
     }
 
     /// Select this store as the physical owner before admitting operations.

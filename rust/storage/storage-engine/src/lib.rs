@@ -57,10 +57,17 @@ impl From<io::Error> for Error {
     }
 }
 
+impl From<kv::Error> for Error {
+    fn from(error: kv::Error) -> Self {
+        Self::Tablet(error.into())
+    }
+}
+
 pub struct StorageEngine {
     engine: Arc<Engine>,
     tablet_lifecycle: Mutex<()>,
     tablets: TabletStore,
+    metadata: kv::Store,
     stream: Stream,
     wal: Env,
     checkpoint: CheckpointStore,
@@ -81,6 +88,12 @@ impl StorageEngine {
             Some(deadline) => self.engine.begin_for_client_until(isolation, read_only, deadline, client_id, explicit),
             None => self.engine.begin(isolation, read_only),
         }
+    }
+
+    /// Instance-local metadata shared by components. First key bytes 0 through
+    /// 11 are reserved for tablet storage.
+    pub fn metadata(&self) -> &kv::Store {
+        &self.metadata
     }
 
     pub fn tablets(&self) -> &TabletStore {

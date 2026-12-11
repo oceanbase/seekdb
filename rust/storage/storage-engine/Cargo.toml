@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 file-io = { workspace = true }
+kv = { workspace = true }
 tablet-storage = { workspace = true }
 transaction = { workspace = true }
 wal = { workspace = true }

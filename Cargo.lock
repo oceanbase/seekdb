@@ -1705,6 +1705,7 @@ name = "storage-engine"
 version = "0.1.0"
 dependencies = [
  "file-io",
+ "kv",
  "rustix",
  "tablet-storage",
  "tempfile",
