@@ -776,6 +776,13 @@ impl PhysicalReadLease {
         self.scan_page(range).map(ScanPage::into_changes)
     }
 
+    /// Page through overlay keys without copying their values. The flag distinguishes
+    /// a present row from a tombstone that hides the key in physical storage.
+    pub fn scan_key_changes(&self, range: ScanRange<'_>) -> Result<Vec<(Vec<u8>, bool)>> {
+        let page = self.scan_borrowed_page(range)?;
+        Ok(page.rows.iter().map(|row| (row.key().to_vec(), row.value().is_some())).collect())
+    }
+
     /// Return ordered overlay mutations, retaining physical predecessor bounds.
     pub fn scan_point_changes(&self, range: ScanRange<'_>) -> Result<Vec<(Vec<u8>, PointChange)>> {
         let page = self.scan_borrowed_page(range)?;
@@ -2519,6 +2526,12 @@ impl Drop for Engine {
     }
 }
 
+enum CheckpointMode {
+    InlineRows,
+    PhysicalRows,
+    IncrementalRecords,
+}
+
 struct DurableCommit {
     decision: DurableApply,
     redo: Vec<DurableApply>,
@@ -2540,7 +2553,16 @@ impl Engine {
     /// pending row belonged to an active transaction. Include table versions
     /// held by readers. The storage owner serializes this boundary with installs.
     pub fn checkpoint_with_pending_rows(&self, oldest_pending: Option<u64>) -> Result<Checkpoint> {
-        Ok(self.capture_checkpoint(oldest_pending, true, &BTreeMap::new())?.into_checkpoint())
+        Ok(self.capture_checkpoint(oldest_pending, CheckpointMode::InlineRows, &BTreeMap::new())?.into_checkpoint())
+    }
+
+    /// Capture a complete row-free recovery image for storage that publishes
+    /// checkpoint bytes alongside immutable tablet roots.
+    pub fn checkpoint_with_publications(
+        &self,
+        installed: &BTreeMap<TabletId, TabletPublication>,
+    ) -> Result<Checkpoint> {
+        Ok(self.capture_checkpoint(None, CheckpointMode::PhysicalRows, installed)?.into_checkpoint())
     }
 
     /// Probe a bounded slice of terminal outcomes for a native maintenance pass.
@@ -2559,10 +2581,10 @@ impl Engine {
     /// A reader may still keep a covered row in memory past physical installation.
     pub fn checkpoint_records_with_publications(&self, oldest_pending: Option<u64>,
         installed: &BTreeMap<TabletId, TabletPublication>) -> Result<CheckpointRecords> {
-        Ok(self.capture_checkpoint(oldest_pending, false, installed)?.into_records())
+        Ok(self.capture_checkpoint(oldest_pending, CheckpointMode::IncrementalRecords, installed)?.into_records())
     }
 
-    fn capture_checkpoint(&self, oldest_pending: Option<u64>, include_rows: bool, installed: &BTreeMap<TabletId, TabletPublication>) -> Result<FrozenCheckpoint> {
+    fn capture_checkpoint(&self, oldest_pending: Option<u64>, mode: CheckpointMode, installed: &BTreeMap<TabletId, TabletPublication>) -> Result<FrozenCheckpoint> {
         const RECLAIM_VERSIONS_PER_CHECKPOINT: usize = 4_096;
 
         let (through, closed) = {
@@ -2596,7 +2618,8 @@ impl Engine {
             // Only admit holds that every such image can recover.
             state.checkpoint_read_floor = state.checkpoint_read_floor
                 .max(state.read_floor(&self.reader.snapshots));
-            let cut = (!include_rows).then(|| state.transactions.records.capture(generation));
+            let cut = matches!(mode, CheckpointMode::IncrementalRecords).then(|| state.transactions.records.capture(generation));
+            let include_rows = matches!(mode, CheckpointMode::InlineRows);
             let state = RwLockWriteGuard::downgrade(state);
             FrozenCheckpoint::capture(Arc::clone(&self.reader.owner), generation, position, &state, include_rows, cut, installed)?
         };

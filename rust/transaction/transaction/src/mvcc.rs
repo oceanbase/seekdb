@@ -171,6 +171,11 @@ impl<'a> Mutation<'a> {
         }
     }
 
+    /// Delete an ordered byte key whose storage rowkey is the same byte string.
+    pub fn delete_storage_key(key: &'a [u8]) -> Self {
+        Self { key, data: RowData::Delete(Some(key)), dml: None }
+    }
+
     pub fn delete(key: &'a [u8]) -> Self {
         Self {
             key,

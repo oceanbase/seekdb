@@ -56,6 +56,12 @@ impl PhysicalReadPins {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Eviction {
+    SnapshotFloor { no_pending_sstables: bool },
+    DurableHistory,
+}
+
 fn require_coverage(required: Option<&TabletPublication>, supplied: Option<TabletPublication>) -> Result<()> {
     if required.is_some_and(|required| !supplied.is_some_and(|proof| proof.covers(*required))) {
         return Err(Error::PhysicalMergeRequired);
@@ -206,7 +212,7 @@ impl Engine {
                 publication.after = None;
             }
         }
-        self.evict_at_applied_position(installed, budget, Some(boundary.position), no_pending_sstables)
+        self.evict_at_applied_position(installed, budget, Some(boundary.position), Eviction::SnapshotFloor { no_pending_sstables })
     }
 
     /// Resume eviction from the durable Tablet root, including after restart.
@@ -217,7 +223,18 @@ impl Engine {
         installed: TabletPublication,
         budget: NonZeroUsize,
     ) -> Result<(usize, bool)> {
-        self.evict_at_applied_position(installed, budget, None, false)
+        self.evict_at_applied_position(installed, budget, None, Eviction::SnapshotFloor { no_pending_sstables: false })
+    }
+
+    /// Release rows after their complete committed MVCC history has been
+    /// installed on disk. The storage owner must serve older snapshots from
+    /// those versions and retain them through the oldest admitted snapshot.
+    /// A transaction still using resident write-conflict history or a physical
+    /// lease predating this root keeps its rows. Retry after it completes.
+    pub fn evict_installed_history(
+        &self, installed: TabletPublication, budget: NonZeroUsize,
+    ) -> Result<(usize, bool)> {
+        self.evict_at_applied_position(installed, budget, None, Eviction::DurableHistory)
     }
 
     /// Nominate installed tablets once their previously protected interval is readable from disk.
@@ -233,9 +250,9 @@ impl Engine {
         }).collect()
     }
 
-    pub(crate) fn evict_at_applied_position(
+    fn evict_at_applied_position(
         &self, installed: TabletPublication, budget: NonZeroUsize, certified: Option<wal::BaseInfo>,
-        no_pending_sstables: bool,
+        policy: Eviction,
     ) -> Result<(usize, bool)> {
         // A live export certifies its applied position even while later
         // appends are pending. Recovery must establish its own applied cutoff.
@@ -267,7 +284,13 @@ impl Engine {
                 return Ok((0, false));
             }
             let target = state.latest_version.min(installed.through);
-            let through = target.min(self.reader.snapshots.oldest().unwrap_or(u64::MAX));
+            let (through, no_pending_sstables) = match policy {
+                Eviction::DurableHistory if state.live.undecided.load(Ordering::Relaxed) == 0 => (target, false),
+                Eviction::DurableHistory => return Ok((0, false)),
+                Eviction::SnapshotFloor { no_pending_sstables } => (
+                    target.min(self.reader.snapshots.oldest().unwrap_or(u64::MAX)), no_pending_sstables,
+                ),
+            };
             let mut pins = self.reader.physical_read_pins.shard(installed.tablet).write().unwrap();
             state.require_physical_coverage(installed.tablet, Some(installed))?;
             if pins.blocks(installed) || state.rows.tablet_images_are_borrowed(installed.tablet) {
