@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{Catalog, Ddl, QueryError};
-use crate::instance::{Instance, open_metadata};
+use crate::instance::Instance;
 use std::time::{Duration, Instant};
 use transaction::{Isolation, Mutation, TabletId};
 
@@ -105,7 +105,7 @@ fn startup_requires_tablet_roots_to_match_installed_wal() {
     ];
     for (name, lsn) in invalid_positions {
         let dest = path.join(name);
-        let metadata = open_metadata(&dest, true).unwrap();
+        let metadata = kv::Store::open(&dest).unwrap().as_metadata();
         let store = tablet_storage::TabletStore::open_with_store(&dest, metadata).unwrap();
         for root in instance.tablets().pin_all().unwrap() {
             let (through, replay_lsn) = if root.id() == tablet {

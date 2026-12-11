@@ -14,10 +14,13 @@
 
 use std::{ops::Deref, path::Path};
 
-use storage_engine::{DirectoryDurability, Error, SegmentSize, StorageEngine, StorageOptions};
+use storage_engine::{DirectoryDurability, Error, SegmentSize, StorageDirectory, StorageEngine, StorageOptions};
 
-/// User-table instance backed by a private metadata KV instance.
-pub(crate) struct Instance(StorageEngine);
+/// Process-owned handles. Storage metadata shares the local KV instance.
+pub(crate) struct Instance {
+    main: StorageEngine,
+    pub(crate) kv: kv::Store,
+}
 
 impl Instance {
     pub(crate) fn open(path: &Path) -> Result<Self, Error> {
@@ -35,9 +38,15 @@ impl Instance {
             table_layout: tablet_storage::TableLayout::default(),
             directory_durability: DirectoryDurability::Required,
         };
-        StorageEngine::open_directory(path, create, options, &mut Default::default(), |path, create, _| {
-            open_metadata(path, create)
-        }).map(Self)
+        let directory = StorageDirectory::open(path, create)?;
+        let path = directory.metadata_path();
+        let kv = if directory.can_create_metadata() {
+            kv::Store::open(path)
+        } else {
+            kv::Store::open_existing(path)
+        }.map_err(storage_metadata::Error::from)?;
+        let main = StorageEngine::open_directory(directory, options, kv.as_metadata(), &mut Default::default())?;
+        Ok(Self { main, kv })
     }
 }
 
@@ -45,19 +54,8 @@ impl Deref for Instance {
     type Target = StorageEngine;
 
     fn deref(&self) -> &StorageEngine {
-        &self.0
+        &self.main
     }
-}
-
-pub(crate) fn open_metadata(path: &Path, create: bool) -> Result<storage_metadata::Store, Error> {
-    let store = if create {
-        kv::Store::open(path)
-    } else {
-        kv::Store::open_existing(path)
-    };
-    store
-        .map(|store| store.as_metadata())
-        .map_err(|error| Error::from(storage_metadata::Error::from(error)))
 }
 
 #[cfg(test)]
@@ -77,7 +75,7 @@ mod tests {
         }
         let tablet = {
             let instance = Instance::open(directory.path()).unwrap();
-            let metadata = instance.metadata().clone();
+            let metadata = instance.kv.clone();
             assert_eq!(
                 metadata.get(key).unwrap().as_deref(),
                 Some(b"initial".as_slice())
@@ -96,7 +94,7 @@ mod tests {
         };
         let instance = Instance::open_existing(directory.path()).unwrap();
         assert_eq!(
-            instance.metadata().get(key).unwrap().as_deref(),
+            instance.kv.get(key).unwrap().as_deref(),
             Some(b"updated".as_slice())
         );
         instance.tablets().pin(tablet).unwrap();

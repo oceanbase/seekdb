@@ -14,7 +14,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use file_io::{DirectoryDurability, DirectorySyncSummary, ExclusiveFile};
@@ -31,16 +31,16 @@ pub struct StorageOptions {
     pub directory_durability: DirectoryDurability,
 }
 
-impl StorageEngine {
-    /// The metadata factory runs under the instance lock once creation is known to be safe.
-    pub fn open_directory(
-        directory: &Path,
-        allow_create: bool,
-        options: StorageOptions,
-        summary: &mut DirectorySyncSummary,
-        open_metadata: impl FnOnce(&Path, bool, &mut DirectorySyncSummary) -> Result<Store, Error>,
-    ) -> Result<Self, Error> {
-        let durability = options.directory_durability;
+/// Holds the instance lock while the caller opens the selected metadata backend.
+pub struct StorageDirectory {
+    path: PathBuf,
+    lock: ExclusiveFile,
+    allow_create: bool,
+    create_metadata: bool,
+}
+
+impl StorageDirectory {
+    pub fn open(directory: &Path, allow_create: bool) -> Result<Self, Error> {
         if allow_create {
             fs::create_dir_all(directory)?;
         }
@@ -52,10 +52,31 @@ impl StorageEngine {
         }
         let bootstrap_metadata =
             allow_create && Stream::is_pristine_bootstrap(&wal_path).map_err(Error::Wal)?;
-        let tablet_path = directory.join("tablet");
-        let metadata = open_metadata(&tablet_path, bootstrap_metadata, summary)?;
+        Ok(Self { path: directory, lock, allow_create, create_metadata: bootstrap_metadata })
+    }
+
+    pub fn metadata_path(&self) -> PathBuf {
+        self.path.join("tablet")
+    }
+
+    pub fn can_create_metadata(&self) -> bool {
+        self.create_metadata
+    }
+}
+
+impl StorageEngine {
+    pub fn open_directory(
+        directory: StorageDirectory,
+        options: StorageOptions,
+        metadata: Store,
+        summary: &mut DirectorySyncSummary,
+    ) -> Result<Self, Error> {
+        let durability = options.directory_durability;
+        let tablet_path = directory.metadata_path();
+        let StorageDirectory { path: directory, lock, allow_create, .. } = directory;
+        let wal_path = directory.join("wal");
         let tablets = TabletStore::open_with_layout(
-            &tablet_path, metadata.clone(), options.table_layout, durability, summary,
+            &tablet_path, metadata, options.table_layout, durability, summary,
         ).map_err(Error::Tablet)?;
         let checkpoint = CheckpointStore::recovery_image(&tablets)?;
         let can_bootstrap_wal = allow_create && tablets.is_empty().map_err(Error::Tablet)?;
@@ -99,7 +120,6 @@ impl StorageEngine {
             tablet_lifecycle: Mutex::new(()),
             maintenance: Mutex::new(Default::default()),
             tablets,
-            metadata,
             stream,
             wal,
             checkpoint: CheckpointStore::new(checkpoint_scn),
@@ -174,8 +194,9 @@ impl StorageEngine {
             table_layout: TableLayout::default(),
             directory_durability: DirectoryDurability::Required,
         };
-        Self::open_directory(directory, create, options, &mut Default::default(), |path, create, _| {
-            Ok(if create { Store::open(path)? } else { Store::open_existing(path)? })
-        })
+        let directory = StorageDirectory::open(directory, create)?;
+        let path = directory.metadata_path();
+        let metadata = if directory.can_create_metadata() { Store::open(path)? } else { Store::open_existing(path)? };
+        Self::open_directory(directory, options, metadata, &mut Default::default())
     }
 }

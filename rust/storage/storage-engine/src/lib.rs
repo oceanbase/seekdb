@@ -19,7 +19,7 @@ mod startup;
 
 pub use tablet_lifecycle::METADATA_TABLET;
 pub use maintenance::MaintenanceReport;
-pub use startup::StorageOptions;
+pub use startup::{StorageDirectory, StorageOptions};
 pub use file_io::DirectoryDurability;
 pub use wal::SegmentSize;
 
@@ -68,7 +68,6 @@ pub struct StorageEngine {
     engine: Arc<Engine>,
     tablet_lifecycle: Mutex<()>,
     tablets: TabletStore,
-    metadata: storage_metadata::Store,
     stream: Stream,
     wal: Env,
     checkpoint: CheckpointStore,
@@ -89,12 +88,6 @@ impl StorageEngine {
             Some(deadline) => self.engine.begin_for_client_until(isolation, read_only, deadline, client_id, explicit),
             None => self.engine.begin(isolation, read_only),
         }
-    }
-
-    /// Instance-local metadata shared by components. First key bytes 0 through
-    /// 11 are reserved for tablet storage.
-    pub fn metadata(&self) -> &storage_metadata::Store {
-        &self.metadata
     }
 
     pub fn tablets(&self) -> &TabletStore {
