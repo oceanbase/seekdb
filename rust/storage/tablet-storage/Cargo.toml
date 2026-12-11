@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 sstable = { workspace = true }
 file-io = { workspace = true }
-kv = { workspace = true }
+storage-metadata = { workspace = true }
 micro-block = { workspace = true }
 storage-io = { workspace = true }
 transaction = { workspace = true }

@@ -160,7 +160,7 @@ impl BackfillBuild {
 
     fn writer(&self, tablet: TabletId) -> Result<MutexGuard<'_, Option<BackfillWriter>>, Error> {
         self.writers.get(&tablet).ok_or(Error::InvalidTablet)?
-            .lock().map_err(|_| kv::Error::Poisoned.into())
+            .lock().map_err(|_| storage_metadata::Error::Poisoned.into())
     }
 
     pub fn append<'a>(
@@ -191,7 +191,7 @@ impl BackfillBuild {
         if remaining == 1 {
             let mut writers = Vec::new();
             for slot in self.writers.values() {
-                if let Some(writer) = slot.lock().map_err(|_| kv::Error::Poisoned)?.take() {
+                if let Some(writer) = slot.lock().map_err(|_| storage_metadata::Error::Poisoned)?.take() {
                     writers.push(writer);
                 }
             }
@@ -242,9 +242,9 @@ impl TabletStore {
         deadline: Instant,
     ) -> Result<Option<BackfillWriter>, Error> {
         let BackfillSource { snapshot: source, version: base_version, execution } = source;
-        let mut writers = self.backfill_writers.lock().map_err(|_| kv::Error::Poisoned)?;
+        let mut writers = self.backfill_writers.lock().map_err(|_| storage_metadata::Error::Poisoned)?;
         if writers.contains(&tablet) {
-            return Err(kv::Error::Busy.into());
+            return Err(storage_metadata::Error::Busy.into());
         }
         let root = self.pin(tablet)?;
         let state = root.backfill.ok_or(Error::StaleRoot)?;

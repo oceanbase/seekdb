@@ -110,7 +110,7 @@ impl crate::TabletView {
         let data = if let Some((transaction, sequence)) = earlier {
             let mut encoded = crate::row_prefix(self.tablet, key);
             crate::append_pending_identity(&mut encoded, transaction, sequence);
-            let range = kv::Range {
+            let range = storage_metadata::Range {
                 start: std::ops::Bound::Included(encoded.clone()),
                 end: std::ops::Bound::Included(encoded),
             };
@@ -317,7 +317,7 @@ impl TabletStore {
                     let tablet = coverage.tablet;
                     write.put(&Key::HistoryFloor.for_tablet(tablet), &staged.floor.to_be_bytes())?;
                     if staged.clear_attempt && !write.delete(&Key::BackfillAttempt.for_tablet(tablet))? {
-                        return Err(kv::Error::Corrupt("missing finishing backfill attempt"));
+                        return Err(storage_metadata::Error::Corrupt("missing finishing backfill attempt"));
                     }
                     let complete = Backfill::Published { source: attempt.source, version: attempt.base_version };
                     let root = TabletRoot { coverage: Some(*coverage), backfill: Some(complete) };
@@ -477,7 +477,7 @@ impl TabletStore {
 
     pub(crate) fn lock_publisher(&self, tablet: TabletId) -> Result<MutexGuard<'_, ()>, Error> {
         // A second flush must observe the published root before capturing rows.
-        self.publisher(tablet)?.lock().map_err(|_| kv::Error::Poisoned.into())
+        self.publisher(tablet)?.lock().map_err(|_| storage_metadata::Error::Poisoned.into())
     }
 
     pub(crate) fn publisher(&self, tablet: TabletId) -> Result<&std::sync::Mutex<()>, Error> {
@@ -497,7 +497,7 @@ impl TabletStore {
             .iter()
             .zip(selected)
             .filter(|(_, selected)| *selected)
-            .map(|(publisher, _)| publisher.lock().map_err(|_| kv::Error::Poisoned.into()))
+            .map(|(publisher, _)| publisher.lock().map_err(|_| storage_metadata::Error::Poisoned.into()))
             .collect()
     }
 

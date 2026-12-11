@@ -60,7 +60,7 @@ use transaction::{
 
 #[derive(Debug)]
 pub enum Error {
-    Store(kv::Error),
+    Store(storage_metadata::Error),
     Sstable(sstable::Error),
     Manifest(sstable_manifest::Error),
     Transaction(transaction::Error),
@@ -76,8 +76,8 @@ pub enum Error {
     Corrupt,
 }
 
-impl From<kv::Error> for Error {
-    fn from(error: kv::Error) -> Self {
+impl From<storage_metadata::Error> for Error {
+    fn from(error: storage_metadata::Error) -> Self {
         Self::Store(error)
     }
 }
@@ -106,7 +106,7 @@ const MAX_ENCODED_KEY_BYTES: usize = 2 * 1024 * 1024;
 const TABLE_BLOCK_BYTES: u64 = (2 * MAX_ENCODED_KEY_BYTES + 2 * storage_io::HEADER_PAGE_SIZE) as u64;
 
 pub struct TabletStore {
-    store: kv::Store,
+    store: storage_metadata::Store,
     recovery_publisher: Mutex<()>,
     tables: sstable_manifest::Store,
     publishers: [Mutex<()>; 64],
@@ -140,7 +140,7 @@ impl InstalledFlush {
 
 /// Pins a consistent view of the physical rows and their coverage.
 pub struct PhysicalTablet {
-    snapshot: Arc<kv::Snapshot>,
+    snapshot: Arc<storage_metadata::Snapshot>,
     view: Arc<TabletView>,
 }
 
@@ -709,16 +709,25 @@ pub struct VisibleRow {
 impl TabletStore {
     pub fn open(directory: impl AsRef<Path>) -> Result<Self, Error> {
         let directory = directory.as_ref();
-        Self::open_with_store(directory, kv::Store::open(directory)?)
+        Self::open_with_store(directory, storage_metadata::Store::open(directory)?)
     }
 
     pub fn open_existing(directory: impl AsRef<Path>) -> Result<Self, Error> {
         let directory = directory.as_ref();
-        Self::open_with_store(directory, kv::Store::open_existing(directory)?)
+        Self::open_with_store(directory, storage_metadata::Store::open_existing(directory)?)
     }
 
     /// Open the tablet files using the instance's already-open metadata store.
-    pub fn open_with_store(directory: &Path, store: kv::Store) -> Result<Self, Error> {
+    pub fn open_with_store(directory: &Path, store: storage_metadata::Store) -> Result<Self, Error> {
+        Self::open_with_store_durability(directory, store, file_io::DirectoryDurability::Required, &mut Default::default())
+    }
+
+    pub fn open_with_store_durability(
+        directory: &Path,
+        store: storage_metadata::Store,
+        durability: file_io::DirectoryDurability,
+        summary: &mut file_io::DirectorySyncSummary,
+    ) -> Result<Self, Error> {
         let tables = sstable_manifest::Store::open(
             store.clone(),
             &directory.join("sstables"),
@@ -729,6 +738,7 @@ impl TabletStore {
                 punch_holes: true,
             },
             storage_io::SpaceBudget::default(),
+            durability, summary,
         )?;
         Ok(Self {
             store,
@@ -810,7 +820,7 @@ impl TabletStore {
     }
 
     fn root_coverage(
-        snapshot: &kv::Snapshot,
+        snapshot: &storage_metadata::Snapshot,
         tablet: TabletId,
     ) -> Result<Option<TabletPublication>, Error> {
         Ok(snapshot
@@ -931,7 +941,7 @@ impl TabletView {
     fn load(
         tablet: TabletId,
         tables: Vec<Arc<sstable::Sstable>>,
-        mut get: impl FnMut(&[u8]) -> kv::Result<Option<Vec<u8>>>,
+        mut get: impl FnMut(&[u8]) -> storage_metadata::Result<Option<Vec<u8>>>,
     ) -> Result<Option<Self>, Error> {
         let Some(root) = get(&Key::Root.for_tablet(tablet))? else {
             return if tables.is_empty() { Ok(None) } else { Err(Error::Corrupt) };
@@ -1102,8 +1112,8 @@ impl TabletView {
         }))
     }
 
-    fn key_range(&self, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> kv::Range {
-        let mut range = kv::Range::prefix(&row_namespace(self.tablet));
+    fn key_range(&self, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> storage_metadata::Range {
+        let mut range = storage_metadata::Range::prefix(&row_namespace(self.tablet));
         range.start = match lower {
             Bound::Unbounded => range.start,
             Bound::Included(key) => Bound::Included(row_prefix(self.tablet, key)),
@@ -1118,7 +1128,7 @@ impl TabletView {
     }
 }
 
-fn scan_task_ends(ranges: &[kv::Range], weights: &[u64], parts: usize) -> Vec<usize> {
+fn scan_task_ends(ranges: &[storage_metadata::Range], weights: &[u64], parts: usize) -> Vec<usize> {
     // Tablet key ranges are half-open and have finite bounds after encoding.
     let mut intervals = ranges.iter().enumerate().filter_map(|(index, range)| {
         match (&range.start, &range.end) {
@@ -1174,11 +1184,11 @@ fn scan_task_ends(ranges: &[kv::Range], weights: &[u64], parts: usize) -> Vec<us
     ends
 }
 
-fn point_range(tablet: TabletId, key: &[u8], version: u64) -> kv::Range {
+fn point_range(tablet: TabletId, key: &[u8], version: u64) -> storage_metadata::Range {
     let mut start = row_prefix(tablet, key);
     let end = Bound::Excluded(row_end(tablet, key));
     start.extend_from_slice(&(!version).to_be_bytes());
-    kv::Range {
+    storage_metadata::Range {
         start: Bound::Included(start),
         end,
     }

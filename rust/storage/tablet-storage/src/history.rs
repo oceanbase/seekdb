@@ -33,7 +33,7 @@ impl TabletStore {
         let _guard = match self.publisher(tablet)?.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::WouldBlock) => return Ok(0),
-            Err(TryLockError::Poisoned(_)) => return Err(kv::Error::Poisoned.into()),
+            Err(TryLockError::Poisoned(_)) => return Err(storage_metadata::Error::Poisoned.into()),
         };
         let work = || {
             let physical = self.pin(tablet)?;
@@ -66,12 +66,12 @@ impl TabletStore {
         let mut after = match self.history_next_after.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::WouldBlock) => return Ok(None),
-            Err(TryLockError::Poisoned(_)) => return Err(kv::Error::Poisoned.into()),
+            Err(TryLockError::Poisoned(_)) => return Err(storage_metadata::Error::Poisoned.into()),
         };
         let snapshot = self.store.snapshot()?;
         let root_range = Key::Root.range();
         let key = if let Some(last) = *after {
-            let range = kv::Range { start: Bound::Excluded(Key::Root.for_tablet(last).to_vec()), ..root_range.clone() };
+            let range = storage_metadata::Range { start: Bound::Excluded(Key::Root.for_tablet(last).to_vec()), ..root_range.clone() };
             snapshot.scan(range)?.next_key().transpose()?
         } else {
             None
@@ -127,7 +127,7 @@ impl TabletStore {
         }
 
         let snapshot = self.store.snapshot()?;
-        let range = kv::Range::prefix(&Key::MajorSum.for_tablet(tablet));
+        let range = storage_metadata::Range::prefix(&Key::MajorSum.for_tablet(tablet));
         let mut records = snapshot.scan(range)?;
         let mut keys = Vec::new();
         for _ in 0..budget.get().min(256) {
@@ -214,7 +214,7 @@ impl TabletStore {
         if outcomes.values().any(|&keep_pending| keep_pending) {
             let mut pending_writer = self.row_writer(tablet)?;
             let mut streams: Vec<_> = physical.tables.iter().filter(|table| table.has_pending()).map(|table|
-                table.version_rows(kv::Range::all(), false).filter_map(|row| match row {
+                table.version_rows(storage_metadata::Range::all(), false).filter_map(|row| match row {
                     Ok(row) => match row.version {
                         FrozenRowVersion::Pending { transaction, sequence } if outcomes[&transaction] =>
                             Some(Ok(((row.key, transaction, Reverse(sequence)), row.data))),

@@ -29,15 +29,15 @@ impl TabletView {
         self.tables.iter().map(|table| table.reference()).collect()
     }
 
-    pub(crate) fn disk_rows(&self, range: kv::Range, reverse: bool) -> Rows<'_> {
+    pub(crate) fn disk_rows(&self, range: storage_metadata::Range, reverse: bool) -> Rows<'_> {
         self.disk_rows_with_snapshot(range, reverse, None)
     }
 
-    pub(crate) fn disk_rows_with_snapshot<'a>(&'a self, range: kv::Range, reverse: bool, lease: Option<&'a PhysicalReadLease>) -> Rows<'a> {
+    pub(crate) fn disk_rows_with_snapshot<'a>(&'a self, range: storage_metadata::Range, reverse: bool, lease: Option<&'a PhysicalReadLease>) -> Rows<'a> {
         self.disk_rows_for_base(range, reverse, lease, None)
     }
 
-    pub(crate) fn disk_rows_for_base<'a>(&'a self, range: kv::Range, reverse: bool, lease: Option<&'a PhysicalReadLease>, before: Option<(u64, u64)>) -> Rows<'a> {
+    pub(crate) fn disk_rows_for_base<'a>(&'a self, range: storage_metadata::Range, reverse: bool, lease: Option<&'a PhysicalReadLease>, before: Option<(u64, u64)>) -> Rows<'a> {
         if self.tables.iter().any(|table| table.has_pending()) {
             let mut raw = range.clone();
             if let Bound::Included(start) | Bound::Excluded(start) = &range.start {
@@ -120,7 +120,7 @@ impl Iterator for Rows<'_> {
 pub(crate) struct MixedRows<'a> {
     streams: Vec<(&'a sstable::Sstable, Peekable<sstable::VersionRows<'a>>)>,
     reverse: bool,
-    range: kv::Range,
+    range: storage_metadata::Range,
     lease: Option<&'a PhysicalReadLease>,
     before: Option<(u64, u64)>,
     buffered: std::vec::IntoIter<PhysicalRow>,
@@ -221,7 +221,7 @@ pub(crate) struct RangeEstimate {
 impl TabletView {
     pub(crate) fn native_estimate(
         &self,
-        range: &kv::Range,
+        range: &storage_metadata::Range,
         keep: impl Fn(&[u8]) -> bool,
     ) -> Result<RangeEstimate, Error> {
         let mut bytes: u64 = 0;
@@ -245,7 +245,7 @@ impl TabletView {
 
     pub(crate) fn estimate_disk(
         &self,
-        range: &kv::Range,
+        range: &storage_metadata::Range,
         parts: usize,
     ) -> Result<RangeEstimate, Error> {
         let mut estimate = self.native_estimate(range, |_| true)?;

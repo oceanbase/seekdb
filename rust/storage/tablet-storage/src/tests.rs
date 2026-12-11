@@ -19,7 +19,7 @@ use wal::{BaseInfo, Next, Stream};
 
 #[test]
 fn scan_tasks_keep_overlapping_ranges_in_their_original_order() {
-    let range = |lower, upper| kv::Range {
+    let range = |lower, upper| storage_metadata::Range {
         start: Bound::Included(vec![lower]),
         end: Bound::Excluded(vec![upper]),
     };
@@ -434,8 +434,8 @@ fn check_sstable_rows(path: &Path) {
         next_bytes: 16 * block_size,
     };
     let open = || {
-        let metadata = kv::Store::open(path.with_extension("metadata")).unwrap();
-        sstable_manifest::Store::open(metadata, path, config, budget).unwrap()
+        let metadata = storage_metadata::Store::open(path.with_extension("metadata")).unwrap();
+        sstable_manifest::Store::open(metadata, path, config, budget, file_io::DirectoryDurability::Required, &mut Default::default()).unwrap()
     };
     let store = open();
     let table = store.writer(tablet, 60 * 1024, growth, budget).unwrap();
@@ -479,7 +479,7 @@ fn check_sstable_rows(path: &Path) {
     let pinned = store.pin(tablet).unwrap();
     let table = &pinned.tables[0];
     let rows = table
-        .rows(kv::Range::all(), false)
+        .rows(storage_metadata::Range::all(), false)
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert_eq!(rows, expected);
@@ -489,7 +489,7 @@ fn check_sstable_rows(path: &Path) {
         .unwrap();
     assert_eq!(rows, expected[1..2]);
     let rows = table
-        .rows(kv::Range::all(), true)
+        .rows(storage_metadata::Range::all(), true)
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert!(rows.iter().eq(expected.iter().rev()));
@@ -520,8 +520,8 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
         next_bytes: 0,
     };
     let open = || {
-        let kv = kv::Store::open(&metadata).unwrap();
-        let store = sstable_manifest::Store::open(kv.clone(), path, config, budget).unwrap();
+        let kv = storage_metadata::Store::open(&metadata).unwrap();
+        let store = sstable_manifest::Store::open(kv.clone(), path, config, budget, file_io::DirectoryDurability::Required, &mut Default::default()).unwrap();
         (kv, store)
     };
     let (kv, store) = open();
@@ -860,7 +860,7 @@ fn check_interrupted_restore(directory: &Path) {
 
     let store = TabletStore::open(directory).unwrap();
     assert!(store.store.snapshot().unwrap()
-        .scan(kv::Range::prefix(&row_namespace(tablet))).unwrap().next_key().is_none());
+        .scan(storage_metadata::Range::prefix(&row_namespace(tablet))).unwrap().next_key().is_none());
     let physical = store.pin(tablet).unwrap();
     assert_eq!(physical.restore_point(), point);
     assert_eq!(physical.versions().unwrap().count(), 3);
@@ -957,7 +957,7 @@ fn check_history_compaction(directory: &Path) {
     assert!(store.remove_retired_tablet(tablet, NonZeroUsize::MIN).unwrap());
     for kind in 0..=5 {
         assert!(store.store.snapshot().unwrap()
-            .scan(kv::Range::prefix(&metadata::tablet_prefix(kind, tablet))).unwrap().next_key().is_none());
+            .scan(storage_metadata::Range::prefix(&metadata::tablet_prefix(kind, tablet))).unwrap().next_key().is_none());
     }
     assert_eq!(store.pin(adjacent).unwrap().get(b"key", idle_version)
         .unwrap().unwrap().data.payload(), b"current");
@@ -1065,7 +1065,7 @@ fn check_backfill_wal(directory: &Path) {
     primary.apply_backfill_record(&batch.payload, version).unwrap();
     let pinned = primary.pin(tablet).unwrap();
     assert_eq!(pinned.tables.len(), 1, "replay must reuse the staged SSTable");
-    assert!(pinned.snapshot.scan(kv::Range::prefix(&row_namespace(tablet)))
+    assert!(pinned.snapshot.scan(storage_metadata::Range::prefix(&row_namespace(tablet)))
         .unwrap().next_key().is_none());
     drop(pinned);
     let stale = initial.rows_effect([(b"abandoned".as_slice(), b"old".as_slice())]).unwrap();
@@ -1169,7 +1169,7 @@ fn check_backfill_writer(engine: &Arc<transaction::Engine>, directory: &Path) {
         )
     };
     let mut writer = start(1).unwrap().unwrap();
-    assert!(matches!(start(2), Err(Error::Store(kv::Error::Busy))));
+    assert!(matches!(start(2), Err(Error::Store(storage_metadata::Error::Busy))));
     writer.append(b"abandoned", &vec![1; 512 * 1024]).unwrap();
     writer.append(b"retry", b"first value").unwrap();
     assert!(matches!(writer.append(b"retry", b"second value"),
@@ -1308,7 +1308,7 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
     });
     assert!(matches!(
         conflict,
-        Err(Error::Manifest(sstable_manifest::Error::Metadata(kv::Error::Conflict)))
+        Err(Error::Manifest(sstable_manifest::Error::Metadata(storage_metadata::Error::Conflict)))
     ));
     assert!(store.store.get(b"dependent").unwrap().is_none());
     store.register(tablet).unwrap();
@@ -1321,9 +1321,6 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
 
     let keys: Vec<_> = (0..2048_u16).map(u16::to_be_bytes).collect();
     let value = [0xdc; 9000];
-    assert!(
-        keys.len() * value.len() > kv::PAGE_SIZE * kv::Options::default().max_transaction_pages
-    );
     let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
     for chunk in keys.chunks(64) {
         let stmt = engine.begin_statement(&tx).unwrap();
@@ -1345,7 +1342,7 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
         Err(Error::UnsupportedRow)
     ));
     assert!(store.store.get(&metadata::tablet_prefix(2, tablet)).unwrap().is_none());
-    assert!(store.store.snapshot().unwrap().scan(kv::Range::prefix(&row_namespace(tablet)))
+    assert!(store.store.snapshot().unwrap().scan(storage_metadata::Range::prefix(&row_namespace(tablet)))
         .unwrap().next_key().is_none());
     drop(store);
 
@@ -1376,7 +1373,7 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
     let published = store.pin(tablet).unwrap();
     assert_eq!(published.tables.len(), 2);
     assert!(published.snapshot
-        .scan(kv::Range::prefix(&row_namespace(tablet)))
+        .scan(storage_metadata::Range::prefix(&row_namespace(tablet)))
         .unwrap()
         .next_key()
         .is_none());

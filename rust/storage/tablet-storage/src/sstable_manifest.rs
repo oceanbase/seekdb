@@ -30,7 +30,7 @@ const REFERENCE_SIZE: usize = 24;
 
 #[derive(Debug)]
 pub enum Error {
-    Metadata(kv::Error),
+    Metadata(storage_metadata::Error),
     Storage(sstable::Error),
     Corrupt,
     Stale,
@@ -38,8 +38,8 @@ pub enum Error {
     CommitUnknown(Box<Error>),
 }
 
-impl From<kv::Error> for Error {
-    fn from(error: kv::Error) -> Self {
+impl From<storage_metadata::Error> for Error {
+    fn from(error: storage_metadata::Error) -> Self {
         Self::Metadata(error)
     }
 }
@@ -61,7 +61,7 @@ type Views = BTreeMap<TabletId, Arc<TabletView>>;
 type ViewChanges = Vec<(TabletId, Option<Arc<TabletView>>)>;
 
 pub struct Store {
-    metadata: kv::Store,
+    metadata: storage_metadata::Store,
     data: BlockFile,
     state: RwLock<State>,
 }
@@ -74,10 +74,12 @@ struct State {
 
 impl Store {
     pub fn open(
-        metadata: kv::Store,
+        metadata: storage_metadata::Store,
         path: &Path,
         config: BlockConfig,
         budget: SpaceBudget,
+        durability: file_io::DirectoryDurability,
+        summary: &mut file_io::DirectorySyncSummary,
     ) -> Result<Self> {
         let snapshot = metadata.snapshot()?;
         let mut references = BTreeMap::new();
@@ -94,8 +96,8 @@ impl Store {
                 path,
                 config,
                 budget,
-                file_io::DirectoryDurability::Required,
-                &mut file_io::DirectorySyncSummary::default(),
+                durability,
+                summary,
             )?
         } else {
             UnmarkedBlockFile::open_existing(path, config)?
@@ -206,7 +208,7 @@ impl Store {
     pub(crate) fn update_metadata(
         &self,
         tablets: &[TabletId],
-        update: impl FnOnce(&mut kv::Transaction<'_>) -> std::result::Result<(), crate::Error>,
+        update: impl FnOnce(&mut storage_metadata::Transaction<'_>) -> std::result::Result<(), crate::Error>,
     ) -> std::result::Result<(), crate::Error> {
         let mut state = self.write_state()?;
         let mut txn = self.metadata.begin()?;
@@ -240,7 +242,7 @@ impl Store {
         tablet: TabletId,
         expected: &[BlockObjectRef],
         tables: &[Arc<sstable::Sstable>],
-        update_metadata: impl FnOnce(&mut kv::Transaction<'_>) -> kv::Result<()>,
+        update_metadata: impl FnOnce(&mut storage_metadata::Transaction<'_>) -> storage_metadata::Result<()>,
     ) -> Result<()> {
         self.publish_group([(tablet, expected, tables)], update_metadata)
     }
@@ -250,7 +252,7 @@ impl Store {
         replacements: impl IntoIterator<
             Item = (TabletId, &'a [BlockObjectRef], &'a [Arc<sstable::Sstable>]),
         >,
-        update_metadata: impl FnOnce(&mut kv::Transaction<'_>) -> kv::Result<()>,
+        update_metadata: impl FnOnce(&mut storage_metadata::Transaction<'_>) -> storage_metadata::Result<()>,
     ) -> Result<()> {
         let mut state = self.write_state()?;
         let mut changed = BTreeMap::new();
@@ -304,9 +306,9 @@ impl State {
             .ok_or(crate::Error::UnregisteredTablet(tablet))
     }
 
-    fn commit(&mut self, txn: kv::Transaction<'_>, changes: ViewChanges) -> Result<()> {
+    fn commit(&mut self, txn: storage_metadata::Transaction<'_>, changes: ViewChanges) -> Result<()> {
         if let Err(error) = txn.commit() {
-            if matches!(error, kv::Error::Conflict | kv::Error::TransactionAborted) {
+            if matches!(error, storage_metadata::Error::Conflict | storage_metadata::Error::TransactionAborted) {
                 return Err(error.into());
             }
             self.uncertain = Some(changes);
@@ -329,7 +331,7 @@ impl State {
 fn load_view(
     tablet: TabletId,
     tables: Vec<Arc<sstable::Sstable>>,
-    get: impl FnMut(&[u8]) -> kv::Result<Option<Vec<u8>>>,
+    get: impl FnMut(&[u8]) -> storage_metadata::Result<Option<Vec<u8>>>,
 ) -> Result<Option<Arc<TabletView>>> {
     TabletView::load(tablet, tables, get)
         .map(|view| view.map(Arc::new))
