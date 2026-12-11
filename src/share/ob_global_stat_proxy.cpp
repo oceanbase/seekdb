@@ -379,7 +379,7 @@ int ObGlobalStatProxy::advance_change_stream_applied_scn(
     ObSqlString sql;
     const uint64_t scn_val = applied_scn.get_val_for_inner_table_field();
     if (OB_FAIL(sql.assign_fmt(
-        "UPDATE %s SET column_value = %" PRIu64 " WHERE table_name = '%s' AND "
+        "UPDATE oceanbase.%s SET column_value = %" PRIu64 " WHERE table_name = '%s' AND "
         "column_name = '%s' AND column_value < %" PRIu64,
         OB_ALL_CORE_TABLE_TNAME, scn_val,
         "__all_global_stat", "change_stream_applied_scn", scn_val))) {
@@ -402,7 +402,7 @@ int ObGlobalStatProxy::get_change_stream_applied_scn(
     SMART_VAR(ObMySQLProxy::MySQLResult, res) {
       common::sqlclient::ObMySQLResult *result = nullptr;
       if (OB_FAIL(sql.assign_fmt(
-          "SELECT column_value FROM %s WHERE table_name = '%s' AND column_name = '%s' %s",
+          "SELECT column_value FROM oceanbase.%s WHERE table_name = '%s' AND column_name = '%s' %s",
           OB_ALL_CORE_TABLE_TNAME,
           "__all_global_stat", "change_stream_applied_scn", for_update_str))) {
       } else if (OB_FAIL(sql_client.read(res, sql.ptr()))) {

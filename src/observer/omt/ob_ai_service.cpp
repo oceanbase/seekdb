@@ -16,6 +16,7 @@
 
 #define USING_LOG_PREFIX SERVER_OMT
 #include "ob_ai_service.h"
+#include <cinttypes>
 #include "common/rowkey/ob_store_rowkey.h"
 #include "observer/ai_service/ob_ai_service_executor.h"
 #include "sql/privilege_check/ob_ai_model_priv_util.h"
@@ -605,7 +606,8 @@ int scan_ai_snapshot(observer::ObInnerSQLConnection &reader, observer::ObInnerSQ
     } else if (OB_FAIL(select.append(", "))) {
     }
   }
-  OZ(select.append_fmt("IFNULL(HEX(%s), ''), COALESCE(%s, 0) FROM %s WHERE COALESCE(%s, 0) < %ld",
+  OZ(select.append_fmt("IFNULL(HEX(%s), ''), COALESCE(%s, CAST(0 AS UNSIGNED))"
+                       " FROM %s WHERE COALESCE(%s, 0) < %ld",
                        request_name.ptr(), spec_name.ptr(), name.ptr(), spec_name.ptr(), definition.get_spec_version()));
   OZ(update.append_fmt("UPDATE %s SET ", name.ptr()));
   OZ(append_ai_identifier(update, output->get_column_name_str()));
@@ -628,21 +630,21 @@ int scan_ai_snapshot(observer::ObInnerSQLConnection &reader, observer::ObInnerSQ
     ObSEArray<ObObj, 4> values;
     ObStoreRowkey key;
     ObString observed_request;
-    int64_t observed_spec = 0;
+    uint64_t observed_spec = 0;
     OZ(values.prepare_allocate(key_count));
     for (int64_t k = 0; OB_SUCC(ret) && k < key_count; ++k) {
       OZ(result->get_obj(k, values.at(k), reader.get_session().get_timezone_info(), &scratch));
     }
     OZ(key.assign(values.get_data(), key_count));
     OZ(result->get_varchar(key_count, observed_request));
-    OZ(result->get_int(key_count + 1, observed_spec));
+    OZ(result->get_uint(key_count + 1, observed_spec));
     if (OB_SUCC(ret) && !observed_request.empty()
         && (observed_request.length() != 32 || !is_ai_hex_value(observed_request))) {
       ret = OB_INVALID_DATA;
     }
     OZ(conditions.append(count == 0 ? "(" : " OR ("));
     OZ(prepare_ai_key_predicate(writer.get_session(), table, key, scratch, conditions));
-    OZ(conditions.append_fmt(" AND COALESCE(%s, 0) = %ld AND %s ", spec_name.ptr(), observed_spec, request_name.ptr()));
+    OZ(conditions.append_fmt(" AND COALESCE(%s, 0) = %" PRIu64 " AND %s ", spec_name.ptr(), observed_spec, request_name.ptr()));
     if (observed_request.empty()) {
       OZ(conditions.append("IS NULL)"));
     } else {
