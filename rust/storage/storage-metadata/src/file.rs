@@ -128,11 +128,19 @@ impl Read for View {
 
     fn scan(&self, range: Range) -> Result<Cursor<'_>> {
         if empty(&range) {
-            return Ok(Cursor::new(std::iter::empty()));
+            return Ok(Cursor::new(|_| None));
         }
-        Ok(Cursor::new(self.index.range((range.start, range.end)).map(
-            |(key, &entry)| self.load(entry).map(|v| (key.clone(), v)),
-        )))
+        let mut rows = self.index.range((range.start, range.end));
+        Ok(Cursor::new(move |with_value| {
+            rows.next().map(|(key, &entry)| {
+                let value = if with_value {
+                    self.load(entry)?
+                } else {
+                    Vec::new()
+                };
+                Ok((key.clone(), value))
+            })
+        }))
     }
 }
 
@@ -175,8 +183,13 @@ impl FileStore {
                 Error::Io(e)
             }
         })?;
-        let (head, file) = match fs::read(dir.join("manifest")) {
-            Ok(bytes) => {
+        let (head, file) = match File::open(dir.join("manifest")) {
+            Ok(mut manifest) => {
+                let mut bytes = [0; 40];
+                if manifest.metadata()?.len() != bytes.len() as u64 {
+                    return Err(Error::Corrupt("invalid metadata manifest size"));
+                }
+                manifest.read_exact(&mut bytes)?;
                 let head = Head::decode(&bytes)?;
                 let file = OpenOptions::new()
                     .read(true)
@@ -332,7 +345,6 @@ impl Backend for FileStore {
             base: self.state()?.view.clone(),
             changes: BTreeMap::new(),
             points: RefCell::default(),
-            ranges: RefCell::default(),
         }))
     }
 }
@@ -343,9 +355,8 @@ struct Batch<'a> {
     base: View,
     changes: Changes,
     points: RefCell<BTreeSet<Vec<u8>>>,
-    ranges: RefCell<Vec<Range>>,
 }
-impl Read for Batch<'_> {
+impl Write for Batch<'_> {
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         self.points.borrow_mut().insert(key.to_vec());
         match self.changes.get(key) {
@@ -353,25 +364,6 @@ impl Read for Batch<'_> {
             None => self.base.get(key),
         }
     }
-    fn scan(&self, range: Range) -> Result<Cursor<'_>> {
-        if empty(&range) {
-            return Ok(Cursor::new(std::iter::empty()));
-        }
-        self.ranges.borrow_mut().push(range.clone());
-        let mut keys: BTreeSet<&Vec<u8>> = self
-            .base
-            .index
-            .range((range.start.clone(), range.end.clone()))
-            .map(|(k, _)| k)
-            .collect();
-        keys.extend(self.changes.range((range.start, range.end)).map(|(k, _)| k));
-        Ok(Cursor::new(keys.into_iter().filter_map(|k| {
-            self.get(k).transpose().map(|r| r.map(|v| (k.clone(), v)))
-        })))
-    }
-}
-
-impl Write for Batch<'_> {
     fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
         self.changes.insert(key.to_vec(), Some(value.to_vec()));
         Ok(())
@@ -392,7 +384,6 @@ impl Write for Batch<'_> {
             base,
             changes,
             points,
-            ranges,
         } = *self;
         let mut state = store.state()?;
         if !Arc::ptr_eq(&state.view.index, &base.index) {
@@ -400,18 +391,6 @@ impl Write for Batch<'_> {
                 if state.view.index.get(k).map(|v| v.revision)
                     != base.index.get(k).map(|v| v.revision)
                 {
-                    return Err(Error::Conflict);
-                }
-            }
-            for range in ranges.into_inner() {
-                let bounds = (range.start, range.end);
-                let new = state
-                    .view
-                    .index
-                    .range(bounds.clone())
-                    .map(|(k, v)| (k, v.revision));
-                let old = base.index.range(bounds).map(|(k, v)| (k, v.revision));
-                if new.ne(old) {
                     return Err(Error::Conflict);
                 }
             }
@@ -463,10 +442,14 @@ impl Appender<'_> {
 impl State {
     fn apply(&mut self, store: &FileStore, changes: Changes) -> Result<()> {
         self.revision += 1;
-        let mut handle = &*self.view.file;
+        // Windows positioned reads advance the descriptor cursor. Keep the
+        // append cursor independent from all pinned read handles.
+        let mut handle = OpenOptions::new()
+            .write(true)
+            .open(self.head.path(&store.dir))?;
         handle.seek(SeekFrom::Start(self.head.end))?;
         let mut append = Appender {
-            out: BufWriter::new(handle),
+            out: BufWriter::new(&handle),
             head: self.head,
         };
         let index = Arc::make_mut(&mut self.view.index);
@@ -503,7 +486,7 @@ impl State {
             };
             for (key, loc) in index.iter_mut() {
                 let mut bytes = vec![0; loc.size as usize];
-                file_io::read_exact_at(handle, &mut bytes, loc.offset)?;
+                file_io::read_exact_at(&self.view.file, &mut bytes, loc.offset)?;
                 *loc = writer.append(key, Some(&bytes), loc.revision)?.unwrap();
             }
             self.head = writer.finish()?;

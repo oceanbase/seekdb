@@ -93,19 +93,20 @@ impl Range {
     }
 }
 
-pub struct Cursor<'a>(Box<dyn Iterator<Item = Result<Record>> + 'a>);
+pub struct Cursor<'a>(Box<dyn FnMut(bool) -> Option<Result<Record>> + 'a>);
 impl<'a> Cursor<'a> {
-    pub fn new(iter: impl Iterator<Item = Result<Record>> + 'a) -> Self {
-        Self(Box::new(iter))
+    /// The backend may skip reading the value when `with_value` is false.
+    pub fn new(next: impl FnMut(bool) -> Option<Result<Record>> + 'a) -> Self {
+        Self(Box::new(next))
     }
     pub fn next_key(&mut self) -> Option<Result<Vec<u8>>> {
-        self.next().map(|r| r.map(|(key, _)| key))
+        (self.0)(false).map(|r| r.map(|(key, _)| key))
     }
 }
 impl Iterator for Cursor<'_> {
     type Item = Result<Record>;
     fn next(&mut self) -> Option<Self::Item> {
-        self.0.next()
+        (self.0)(true)
     }
 }
 
@@ -113,7 +114,9 @@ pub trait Read {
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>>;
     fn scan(&self, range: Range) -> Result<Cursor<'_>>;
 }
-pub trait Write: Read {
+/// Point reads used to choose a publication are validated with its writes.
+pub trait Write {
+    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>>;
     fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()>;
     fn delete(&mut self, key: &[u8]) -> Result<bool>;
     fn commit(self: Box<Self>) -> Result<()>;
@@ -190,9 +193,6 @@ impl<'a> Transaction<'a> {
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         self.0.get(key)
     }
-    pub fn scan(&self, range: Range) -> Result<Cursor<'_>> {
-        self.0.scan(range)
-    }
     pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
         self.0.put(key, value)
     }
@@ -203,3 +203,6 @@ impl<'a> Transaction<'a> {
         self.0.commit()
     }
 }
+
+#[cfg(test)]
+mod tests;
