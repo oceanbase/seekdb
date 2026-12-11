@@ -1,0 +1,65 @@
+tests/mysqltest/cases/dcl/r/use_database.result
+  s_712d9e8f5b2d61::t_3b933544622f54 1-17
+tests/mysqltest/cases/dcl/t/use_database.test
+  s_712d9e8f5b2d61::t_757b1543a8a6b8 1-46
+tests/mysqltest/cases/information_schema/r/information_schema-big.result
+  s_712d9e8f5b2d61::t_5ab3a4657f4298 1-386
+tests/mysqltest/cases/information_schema/r/information_schema_db.result
+  s_712d9e8f5b2d61::t_204d4490158521 1-176
+tests/mysqltest/cases/information_schema/t/information_schema-big.test
+  s_712d9e8f5b2d61::t_1d653091b2280a 1-192
+tests/mysqltest/cases/information_schema/t/information_schema_db.test
+  s_712d9e8f5b2d61::t_a9c55b6f54084a 1-317
+tests/mysqltest/cases/inner_table/r/all_virtual_data_type.result
+  s_712d9e8f5b2d61::t_eabee37c4f35c3 1-225
+tests/mysqltest/cases/inner_table/r/all_virtual_plan_stat.result
+  s_712d9e8f5b2d61::t_2701ef9c04be09 1-93
+tests/mysqltest/cases/inner_table/r/all_virtual_sys_parameter_stat.result
+  s_712d9e8f5b2d61::t_0ee03a638009ce 1-313
+tests/mysqltest/cases/inner_table/r/collations.result
+  s_712d9e8f5b2d61::t_8ee41fbba88f82 1-29
+tests/mysqltest/cases/inner_table/r/desc_sys_views_in_mysql.result
+  s_712d9e8f5b2d61::t_80e9019ce9dfb8 1-2613
+tests/mysqltest/cases/inner_table/r/show_sys_tables_in_sys.result
+  s_712d9e8f5b2d61::t_e72ff969c51913 1-3824
+tests/mysqltest/cases/inner_table/r/user_privileges.result
+  s_712d9e8f5b2d61::t_c9047a3d96c758 1-106
+tests/mysqltest/cases/inner_table/t/all_virtual_data_type.test
+  s_712d9e8f5b2d61::t_947f7329aadceb 1-51
+tests/mysqltest/cases/inner_table/t/all_virtual_plan_stat.test
+  s_712d9e8f5b2d61::t_4a4299a4664d1a 1-61
+tests/mysqltest/cases/inner_table/t/all_virtual_sys_parameter_stat.test
+  s_712d9e8f5b2d61::t_9684c17f6245f1 1-82
+tests/mysqltest/cases/inner_table/t/collations.test
+  s_712d9e8f5b2d61::t_e6eeacc040ec67 1-40
+tests/mysqltest/cases/inner_table/t/desc_sys_views_in_mysql.test
+  s_712d9e8f5b2d61::t_3a6ce4a81c5e45 1-123
+tests/mysqltest/cases/inner_table/t/show_sys_tables_in_sys.test
+  s_712d9e8f5b2d61::t_cde85349d7183a 1-66
+tests/mysqltest/cases/inner_table/t/user_privileges.test
+  s_712d9e8f5b2d61::t_24720ed259cf6d 1-85
+tests/mysqltest/cases/r/information_schema.result
+  s_712d9e8f5b2d61::t_8970d8e1615157 1649-1849
+tests/mysqltest/cases/r/zz_alter_sys.result
+  s_712d9e8f5b2d61::t_94fccc1f922310 1-62
+tests/mysqltest/cases/t/information_schema.test
+  s_712d9e8f5b2d61::t_f0a73dc179923b 89-113
+tests/mysqltest/cases/t/zz_alter_sys.test
+  s_712d9e8f5b2d61::t_65052dbda4cfd8 1-140
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ba988017e1d171e125ab32f5b16e710bccb8233f",
+  "prompts": {},
+  "sessions": {
+    "s_712d9e8f5b2d61": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23ade-7639-73d1-bc78-3211df4ed91c",
+        "model": "gpt-6.1-sol"
+      },
+      "human_author": "文田 <wentian@U-QLPQTXHR-0107.local>"
+    }
+  }
+}
