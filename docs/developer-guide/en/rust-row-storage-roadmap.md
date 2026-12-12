@@ -1,7 +1,7 @@
 # Native Rust row storage roadmap
 
 `seekrust` is the intended product mainline. P0 records the production paths at
-`7a7d281dc675d5a707b42f160cb9c02027119d97`. P1 through P7 describe planned work.
+`7a7d281dc675d5a707b42f160cb9c02027119d97`. The M1 report records subsequent changes.
 The scope covers the row store, its indexes, and the independent metadata KV
 instance. Both instances use the same engine code and own separate state.
 
@@ -9,6 +9,98 @@ Use the former product at `6e03f16f759b2f7e3c1f695b56c1cd7d46bc214f` as a
 reference for behavior. All changes, tests and release decisions belong to
 `seekrust`. Fresh deployments allow new formats. There is no branch
 synchronization, binary compatibility or dual-backend requirement.
+
+## M1 delivery report
+
+The implementation through `a924fd087` covers P1 through P3. The P0 matrix
+below remains a historical baseline. P4 through P7 are pending.
+
+### Contracts and changes
+
+* **P1, 3e7a39c42.** [storage-row](../../../rust/storage/storage-row/src/lib.rs)
+  owns ordered physical fields, validation, overlay, selection and encoding.
+  Borrowed field visits use slices into the image or the layout. Transaction
+  retains ownership of MVCC versions, shared bases and changed fields.
+  Physical IDs are strictly increasing nonzero u32 values. Conversion rejects
+  IDs outside the domain and reserves u32::MAX for the generation trailer.
+* **P2, dc3c6491a.** [Layout records](../../../rust/storage/storage-engine/src/layout.rs)
+  use prefix 3 followed by the big-endian tablet ID in the engine metadata
+  tablet. SQL catalog keys use prefixes 0 through 2. The DDL transaction stages
+  the table layout with its catalog edit and stages a tombstone on retirement.
+  A replacement tablet gets its own key. Write revision fencing remains
+  separate from row generation. A snapshot resolves a layout via ordinary MVCC
+  and the returned layout owns its bytes. Restart uses the same checkpoint
+  and WAL path as other rows. There is no second schema log or in-memory
+  registry of all layouts.
+* **P3, a924fd087.** [SQL writes](../../../rust/sql/row-store/src/mutations.rs)
+  and [KV writes](../../../rust/storage/kv/src/write.rs) carry their ordered
+  key separately. A complete value contains an eight-byte header, eight bytes
+  per field plus payloads, and a twelve-byte generation field. KV uses a
+  fixed binary key and non-null binary value. Its encoder allocates one
+  output buffer and adds 28 bytes, including for an empty value. The stored
+  value limit includes this framing so the public 16 MiB KV limit still works.
+  Catalog records and secondary index primary-key references keep their own
+  representations. Their callers explicitly select the corresponding decoder.
+* The SQL writer re-encodes the complete before image under the current
+  layout and sends assigned fields in ID order through `update_columns`.
+  This supplies newly added fields on the first update of an old row and
+  preserves the before image for replay and change streams. WAL still carries
+  that before image. Large unchanged values can still contribute to redo.
+  Key changes follow the executor's delete and insert path.
+* [Layout::visit](../../../rust/storage/storage-row/src/layout.rs) checks
+  writer generation and column lifetimes. Explicit NULL and empty bytes
+  survive independently. Missing historical fields use the original default.
+  The SQL binding path derives the same layout from the catalog definition.
+  A storage job can load it directly with `physical_layout(tablet, snapshot)`.
+  Jobs that must resume at an old snapshot still need a durable snapshot hold.
+  The current byte-preserving flush and compaction paths need no layout lookup.
+* **Checkpoint correction, 7a56741e2.** The first million-layout run published
+  the metadata tablet but exhausted the one-second maintenance budget before
+  eviction completed. Explicit checkpoint now permits eviction to finish.
+  Background maintenance keeps its per-tablet budget. Both still check
+  publication coverage before advancing recovery.
+
+Fresh databases are required for the changed catalog, SQL row and KV formats.
+M1 supports current native SQL types and ADD/DROP operations. It adds no
+ALTER DEFAULT or type-conversion syntax. Physical history retains closed
+column descriptions for the life of a layout so old images stay readable.
+SSTables still hold one framed value cell. Independent column IO, cursor
+projection pushdown, block encoding and compression belong to later milestones.
+
+### M1 measurements and verification
+
+A release probe created one million empty tablets, up to 128 per transaction.
+The second variant also staged a two-column signed layout per tablet. Each
+variant used a fresh directory, explicit checkpoint and a separate process
+for reopen. The probe verified all tablet IDs and sampled 20 layout records
+at intervals of 50,000. These were direct storage operations on a shared
+Linux host, one run per variant, with the OS cache retained.
+
+| Variant | Create s | RSS after create MiB | Checkpoint s | Reopen s | RSS after reopen MiB | Directory MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Empty tablets | 9.70 | 526.3 | 4.36 | 6.88 | 813.8 | 289 |
+| Empty tablets with layouts | 15.65 | 798.3 | 4.59 | 6.52 | 860.2 | 364 |
+
+Registration added about 272 MiB of resident memory before checkpoint and
+75 MiB of directory allocation. Reopen RSS includes expected IDs. The
+individual timings do not establish a speed advantage. This test excludes
+SQL catalog creation and populated user tablets.
+
+The native PostgreSQL recovery suite covered concurrent writes, savepoints,
+old readers across DDL, index lifecycle, LOBs, WAL recycling, process crashes
+and restart. The mixed-layout server test decoded values 7, 9 and 13 directly
+from a recovered layout after flush and history compaction. A separate test
+checks original default 3 with current default 7 and explicit NULL. A temporary
+mutation replacing a missing value with NULL failed the replacement-column test.
+Bazel built the native row, row-store and KV libraries and checked crate dependencies.
+
+The final Cargo run passed 265 tests. Reproduce it from the workspace root.
+
+```sh
+cargo test --locked --offline -p server -p storage-engine -p tablet-storage -p sstable \
+  -p row-store -p storage-row -p transaction -p kv -p storage-metadata \
+  -p catalog-metadata -p native-catalog
+```
 
 ## P0 findings
 
@@ -26,7 +118,7 @@ only the behavior named in its row.
 | Capability | Native evidence and gap | Acceptance on seekrust |
 | --- | --- | --- |
 | Keys and hidden version data | **Active**. [SSTable keys](../../../rust/storage/sstable/src/key.rs) escape binary keys and identify pending versions. [SQL keys](../../../rust/sql/row-store/src/table.rs) normalize signed integers. | P1/P4 preserve total order, prefix bounds, embedded zeroes, signed extremes, compound index suffixes and statement order across restart. |
-| Column identity and historical rows | **Partial**. [RowStore](../../../rust/sql/row-store/src/table.rs) decodes generations and column lifetimes. Its index API takes u64 IDs. [Fields](../../../rust/transaction/transaction/src/column_row.rs) consumes ordered u32 IDs. | P1 demonstrate lossless identity or checked rejection at every boundary. A reused name cannot inherit a dropped column's data. |
+| Column identity and historical rows | **Partial**. [RowStore](../../../rust/sql/row-store/src/table.rs) decodes generations and column lifetimes. Its index API takes u64 IDs. [Fields](../../../rust/storage/storage-row/src/lib.rs) consumes ordered u32 IDs. | P1 demonstrate lossless identity or checked rejection at every boundary. A reused name cannot inherit a dropped column's data. |
 | Durable physical schema | **Missing** for independent multi-column decoding. [Transaction](../../../rust/transaction/transaction/src/txn.rs) checks a minimum write version. That check cannot describe the columns of an old row. | P2 replay DDL and reopen, flush and compact without SQL catalog lookups. Check old and new readers across concurrent DDL. |
 | Per-column changes | **Partial**. [SQL mutations](../../../rust/sql/row-store/src/mutations.rs) send full before and after images. [ResidentImage](../../../rust/transaction/transaction/src/mvcc/image.rs) shares bases and patches. A delta currently requires each changed ID in the base. | P3 update a newly added column on an old row. Compare full writes, patches, index entries, rollback, [change events](../../../rust/transaction/transaction/src/change_stream.rs) and replay. |
 | Pending rows and flush | **Active**. [Publication](../../../rust/storage/tablet-storage/src/publication.rs) resolves pending and committed deltas against different bases before writing. Pending tables bind transaction outcomes. | P3/P4 flush before transaction end. Commit, abort or crash without a decision. Verify visibility before and after recovery and eventual outcome reclamation. |
