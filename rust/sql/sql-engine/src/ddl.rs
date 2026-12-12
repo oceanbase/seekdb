@@ -353,10 +353,11 @@ pub struct HashPartition {
     pub slot: usize,
     pub count: usize,
     pub hash: bool,
+    pub whole_row: bool,
 }
 
 impl HashPartition {
-    fn bind<E>(node: &Node, columns: &[ColumnDefinition]) -> Result<Self, StatementError<E>> {
+    fn bind<E>(node: &Node, columns: &[ColumnDefinition], table: &[u8]) -> Result<Self, StatementError<E>> {
         let partition = node.partition().ok_or(StatementError::Unsupported)?;
         if !partition.elements.is_empty() || partition.subpartition.is_some() {
             return Err(StatementError::Unsupported);
@@ -364,7 +365,17 @@ impl HashPartition {
         // Counted hash partitions are physical tablets. A declarative hash
         // parent routes through the modulus and remainder of its children.
         let hash = partition.kind == parser::PartitionKind::Hash && partition.count.is_some();
-        let slot = if let Some(name) = partition.hash_column().or_else(|| partition.declared_column()) {
+        let whole_row = partition.kind == parser::PartitionKind::List && match partition.key_expressions() {
+            [key] if key.row_cast().is_some() => key.row_cast().is_some_and(|(items,target)| {
+                target == table && items.len() == columns.len() && items.iter().zip(columns).all(|(item,field)|
+                    matches!(item.column_path(), Some([name]) if name.as_text() == field.name))
+            }),
+            [_] => partition.declared_column() == Some(table) && !columns.iter().any(|c| c.name == table),
+            _ => false,
+        };
+        let slot = if whole_row && !columns.is_empty() {
+            0
+        } else if let Some(name) = partition.hash_column().or_else(|| partition.declared_column()) {
             columns.iter().position(|column| catalog_metadata::name_matches(false, &column.name, name))
                 .ok_or(StatementError::UnknownColumn)?
         } else if partition.kind == parser::PartitionKind::Range {
@@ -383,7 +394,7 @@ impl HashPartition {
         if !(1..=65_536).contains(&count) {
             return Err(StatementError::InvalidArgument);
         }
-        Ok(Self { slot, count: count as usize, hash })
+        Ok(Self { slot, count: count as usize, hash, whole_row })
     }
 }
 
@@ -505,7 +516,7 @@ impl<'sql> CreateTable<'sql> {
             binding::ddl::ColumnError::UnknownColumn => StatementError::UnknownColumn,
         })?;
         let indexes = bind_inline_indexes(&indexes, &columns)?;
-        let partition = self.partition.map(|node| HashPartition::bind(node, &columns)).transpose()?;
+        let partition = self.partition.map(|node| HashPartition::bind(node, &columns, self.target.name)).transpose()?;
         Ok(CreateTableElements { columns, indexes, partition })
     }
 }

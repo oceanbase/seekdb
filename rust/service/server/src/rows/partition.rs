@@ -65,6 +65,15 @@ impl Access<'_> {
 }
 
 impl Key {
+    fn record(values: &[Value], record: &super::record::Record) -> Result<Self, QueryError> {
+        let fields = values
+            .iter()
+            .zip(&record.fields)
+            .map(|(value, column)| Self::from_value(value, column))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self::Tuple(fields))
+    }
+
     fn display(&self) -> String {
         match self {
             Self::Min => "MINVALUE".into(),
@@ -77,6 +86,49 @@ impl Key {
     }
 
     fn literal(node: &Node) -> Result<Self, QueryError> {
+        if let Some((operand, ty)) = node.cast_parts() {
+            if ty.name != parser::TypeName::Integer {
+                return Err(QueryError::Unsupported);
+            }
+            let value = match Self::literal(operand)? {
+                Self::Integer(n) => {
+                    i32::try_from(n).map_err(|_| QueryError::semantic("22003", "integer out of range"))?
+                }
+                Self::Text(bytes) => std::str::from_utf8(&bytes)
+                    .ok()
+                    .and_then(|s| s.trim().parse().ok())
+                    .ok_or_else(|| QueryError::semantic("22P02", "invalid input syntax for type integer"))?,
+                Self::Null => return Ok(Self::Null),
+                _ => return Err(QueryError::Unsupported),
+            };
+            return Ok(Self::Integer(i64::from(value)));
+        }
+        if let Some(("to_char", [number, pattern])) = node.unqualified_function() {
+            let Self::Integer(n) = Self::literal(number)? else {
+                return Err(QueryError::Unsupported);
+            };
+            let mask = pattern
+                .literal()
+                .filter(|l| l.kind == LiteralKind::String)
+                .ok_or(QueryError::Unsupported)?
+                .text;
+            if mask.is_empty() || !mask.iter().all(|byte| matches!(byte, b'9' | b'0')) {
+                return Err(QueryError::Unsupported);
+            }
+            let digits = n.unsigned_abs().to_string();
+            let mut text = vec![if n < 0 { b'-' } else { b' ' }];
+            if digits.len() > mask.len() {
+                text.resize(mask.len() + 1, b'#');
+            } else {
+                let mut zero = false;
+                for &byte in &mask[..mask.len() - digits.len()] {
+                    zero |= byte == b'0';
+                    text.push(if zero { b'0' } else { b' ' });
+                }
+                text.extend_from_slice(digits.as_bytes());
+            }
+            return Ok(Self::Text(text));
+        }
         if let Some(unary) = node.as_unary() {
             let Self::Integer(value) = Self::literal(unary.operand())? else {
                 return Err(QueryError::Unsupported);
@@ -275,7 +327,26 @@ impl Bound {
             PartitionBoundSyntax::List(values) => Self::List(
                 values
                     .iter()
-                    .map(|node| Key::typed(node, column))
+                    .map(|node| {
+                        if let Some(record) = &terms[0].record {
+                            let raw = if let Some((raw, ty)) = node.relation_cast() {
+                                if ty != terms[0].label.as_bytes() {
+                                    return Err(QueryError::semantic("42804", "partition row type mismatch"));
+                                }
+                                raw
+                            } else {
+                                node.literal()
+                                    .filter(|v| v.kind == LiteralKind::String)
+                                    .ok_or(QueryError::Unsupported)?
+                                    .text
+                            };
+                            let mut values = Vec::new();
+                            record.visit_fields(raw, &mut |field| values.push(field))?;
+                            Key::record(&values, record)
+                        } else {
+                            Key::typed(node, column)
+                        }
+                    })
                     .collect::<Result<_, _>>()?,
             ),
             PartitionBoundSyntax::Range(lower, upper) => Self::Range(
@@ -327,6 +398,7 @@ struct Term {
     column: Column,
     slot: usize,
     expression: Option<std::sync::Arc<scalar::PhysicalExpr>>,
+    record: Option<super::record::Record>,
     label: String,
 }
 
@@ -336,6 +408,7 @@ impl Term {
             column: column.clone(),
             slot,
             expression: None,
+            record: None,
             label: String::from_utf8_lossy(&column.name).into_owned(),
         }
     }
@@ -388,6 +461,7 @@ impl Term {
                     column,
                     slot,
                     expression: Some(expression),
+                    record: None,
                     label,
                 })
             })
@@ -395,6 +469,9 @@ impl Term {
     }
 
     fn evaluate(terms: &[Self], row: &[Value]) -> Result<Key, QueryError> {
+        if let Some(record) = terms.first().and_then(|term| term.record.as_ref()) {
+            return Key::record(row, record);
+        }
         let mut keys = Vec::with_capacity(terms.len());
         for term in terms {
             let value = match &term.expression {
@@ -412,26 +489,19 @@ impl Term {
 }
 
 impl Table {
-    pub(crate) fn supports_range(create: &sql_engine::CreateTable<'_>, source: &[u8]) -> bool {
-        let Ok(elements) = create.bind_elements_for_storage::<()>(true) else {
-            return false;
-        };
-        let Some(part) = elements.partition else {
-            return false;
-        };
-        Self::layout_for(elements.columns)
-            .is_ok_and(|layout| Term::compile(create, source, &layout.columns, part.slot).is_ok())
-    }
-
     pub(super) fn bind_children(
         &mut self,
         access: &Access<'_>,
         database: &str,
-        slot: usize,
+        partition: sql_engine::HashPartition,
         create: &sql_engine::CreateTable<'_>,
         source: &[u8],
     ) -> Result<(), QueryError> {
-        let terms = Term::compile(create, source, &self.columns, slot)?;
+        let mut terms = Term::compile(create, source, &self.columns, partition.slot)?;
+        if partition.whole_row {
+            terms[0].record = Some(access.record(0, create.target.name)?);
+            terms[0].label = self.name.clone();
+        }
         let mut nested = std::collections::BTreeMap::new();
         let mut destinations = Vec::new();
         let mut default = None;
@@ -743,17 +813,6 @@ impl Table {
             }
         }
         Ok(())
-    }
-
-    pub(crate) fn validate_default(
-        &self,
-        access: &Access<'_>,
-        default: &str,
-        slot: usize,
-        bound: PartitionBoundSyntax<'_>,
-    ) -> Result<(), QueryError> {
-        let terms = [Term::direct(&self.columns[slot], slot)];
-        self.validate_default_terms(access, default, &terms, &Bound::bind(bound, &terms)?)
     }
 
     fn validate_default_terms(

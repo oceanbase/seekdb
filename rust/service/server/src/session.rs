@@ -42,7 +42,7 @@ mod inheritance;
 mod point_reads;
 mod ctas;
 mod domain;
-mod partition;
+pub(crate) mod partition;
 mod write;
 
 use point_reads::{PointRead, PointReads};
@@ -350,8 +350,6 @@ impl Session {
     }
 
     pub(crate) fn describe_prepared(&self, source: &[u8]) -> Result<PreparedMetadata, QueryError> {
-        let normalized = postgres_ddl::normalize(source)?;
-        let source = normalized.as_deref().unwrap_or(source);
         let parsed = parse(source, self.compile_settings())?;
         let count = usize::from(parsed.parameter_count().map_err(|error| match error {
             sql_engine::PrepareError::Unsupported => QueryError::Unsupported,
@@ -450,10 +448,9 @@ impl Session {
             if let Ok(parsed) = parse(query, self.compile_settings()) {
                 if let Some(child) = parsed.create_partition() {
                     if failed_transaction { return Err(QueryError::FailedTransaction); }
-                    if self.create_partition(child, query.trim_ascii())? {
-                        self.next.read_only = None;
-                        return Ok(Reply::Command("CREATE TABLE", None));
-                    }
+                    self.create_partition(child, query.trim_ascii())?;
+                    self.next.read_only = None;
+                    return Ok(Reply::Command("CREATE TABLE", None));
                 }
                 let rebound;
                 let parsed = if let Ok(Statement::Ddl {command:DdlStatement::CreateTable(table),source}) = parsed.classify::<QueryError>() {
@@ -471,13 +468,7 @@ impl Session {
                         }
                     }
                     let native = match &command {
-                        DdlStatement::CreateTable(table) => table.invalid_default().is_some() || table.query.is_some() || table.execute.is_some()
-                            || table.partition_key().is_some_and(|key| key.kind == parser::PartitionKind::Range)
-                                && Table::supports_range(table, source)
-                            || table.has_hash_partition_count()
-                            || table.partition_key().is_some_and(|key| key.declared_column().is_some() || key.hash_column().is_some())
-                                && table.bind_elements_for_storage::<()>(true).is_ok()
-                            || !table.is_partitioned() && table.bind_elements_for_storage::<()>(true).is_ok(),
+                        DdlStatement::CreateTable(_) => true,
                         DdlStatement::ChangeColumn { .. } | DdlStatement::AlterColumnAttribute { .. }
                         | DdlStatement::AlterChecks { .. } | DdlStatement::CreateIndex(_)
                         | DdlStatement::Domain { .. } | DdlStatement::CreateComposite(_) | DdlStatement::DropComposite(_)
@@ -498,55 +489,6 @@ impl Session {
         let current_database = self.database.clone();
         let (database, parameters) = prepared.map_or((current_database.as_str(), None), |(db, values)| (db, Some(values)));
         let database = database.as_bytes();
-        let normalized = if postgres_ddl::is_partition_of(query) {
-            let parent_name = postgres_ddl::partition_parent(query).ok_or(QueryError::Syntax)?;
-            let snapshot = self.instance.engine().snapshot(self.active.as_ref()).map_err(QueryError::Transaction)?;
-            let database_name = std::str::from_utf8(database).map_err(|_| QueryError::Syntax)?;
-            let parent = self.instance.find_table(&snapshot, engine_runtime::TableName {
-                database: database_name,
-                table: &parent_name,
-            }).map_err(QueryError::storage)?.ok_or_else(|| QueryError::semantic(
-                "42P01",
-                format!("relation {parent_name:?} does not exist"),
-            ))?;
-            let siblings = self.instance.list_tables(&snapshot, database_name)
-                .map_err(QueryError::storage)?
-                .into_iter()
-                .filter_map(|table| table.table.postgres_definition)
-                .collect::<Vec<_>>();
-            let partition = parser::parse(query, parser::SqlMode::postgres(), parser::ParseMode::Sql,
-                parser::StackBounds { low: 0, high: usize::MAX });
-            if let Some(child) = partition.as_ref().ok().and_then(|parsed| parsed.root().create_partition())
-            {
-                let default = self.instance.list_tables(&snapshot, database_name).map_err(QueryError::storage)?
-                    .into_iter().find_map(|entry| {
-                        let parsed = parser::parse(entry.table.postgres_definition.as_deref()?, parser::SqlMode::postgres(),
-                            parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok()?;
-                        let partition = parsed.root().create_partition()?;
-                        (partition.parent.table.as_text() == parent_name.as_bytes()
-                            && matches!(partition.bound, parser::PartitionBoundSyntax::Default)).then_some(entry.name)
-                    });
-                if let Some(default) = default {
-                    let parsed = parse(&parent.definition, settings)?;
-                    let Statement::Ddl { command: DdlStatement::CreateTable(table), .. } =
-                        parsed.classify::<QueryError>().map_err(QueryError::plan)? else { return Err(QueryError::InvalidRow) };
-                    let elements = table.bind_elements_for_storage::<QueryError>(true).map_err(QueryError::plan)?;
-                    let slot = elements.partition.ok_or(QueryError::Unsupported)?.slot;
-                    let access = Access { instance: &self.instance, snapshot: snapshot.clone(), database };
-                    let table = access.table(TableReference { database: None, name: default.as_bytes() })?;
-                    table.validate_default(&access, &default, slot, child.bound)?;
-                }
-            }
-            Some(checks::partition_checks(postgres_ddl::normalize_partition_of(
-                postgres_source,
-                &parent.definition,
-                parent.postgres_definition.as_deref().unwrap_or(&parent.definition),
-                &siblings,
-            )?, query, &parent.definition, &mut self.notices)?)
-        } else {
-            postgres_ddl::normalize(query)?
-        };
-        let query = normalized.as_deref().unwrap_or(query);
         if let Some(utility) = postgres_ddl::utility(query) {
             if failed_transaction {
                 return Err(QueryError::FailedTransaction);
@@ -1404,7 +1346,7 @@ fn collect_partition_children(
 ) {
     for catalog in available {
         let Some(source) = &catalog.table.postgres_definition else { continue };
-        if postgres_ddl::partition_parent(source).as_deref() != Some(parent) {
+        if partition::parent_name(source).as_deref() != Some(parent) {
             continue;
         }
         if output.contains(&catalog.name) {

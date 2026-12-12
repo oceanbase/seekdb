@@ -822,6 +822,18 @@ def run_ddl_constraints(binary, work):
             cursor.execute("INSERT INTO zones VALUES (1, 'ok')")
             cursor.execute("SELECT * FROM east")
             assert cursor.fetchall() == [(1, "ok")]
+            cursor.execute("CREATE TABLE pair_partition(a int, b int) PARTITION BY LIST ((row(a,b)::pair_partition))")
+            cursor.execute("CREATE TABLE first_pair PARTITION OF pair_partition FOR VALUES IN ('(1,2)'::pair_partition)")
+            cursor.execute("CREATE TABLE second_pair PARTITION OF pair_partition FOR VALUES IN ('(1,3)'::pair_partition)")
+            expect_error(cursor, "CREATE TABLE duplicate_pair PARTITION OF pair_partition FOR VALUES IN ('(01,2)')", "42P17")
+            cursor.execute("INSERT INTO pair_partition VALUES (1,2), (1,3)")
+            cursor.execute("CREATE TABLE coordinate_partition(x int, y int) PARTITION BY LIST ((coordinate_partition))")
+            cursor.execute("CREATE TABLE origin_point PARTITION OF coordinate_partition FOR VALUES IN ('(0,0)')")
+            cursor.execute("INSERT INTO coordinate_partition VALUES (0,0)")
+            expect_error(cursor, "INSERT INTO coordinate_partition VALUES (0,1)", "23514")
+            cursor.execute("CREATE TABLE money_partition(p money) PARTITION BY LIST(p)")
+            cursor.execute("CREATE TABLE thirteen PARTITION OF money_partition FOR VALUES IN (to_char(13,'999')::int)")
+            expect_error(cursor, "CREATE TABLE price_conflict PARTITION OF money_partition FOR VALUES IN ('13')", "42P17")
             cursor.execute("CREATE TABLE tree(a text, b int DEFAULT 1) PARTITION BY LIST(a)")
             expect_error(cursor, "CREATE TABLE repeated PARTITION OF tree (b NOT NULL, b DEFAULT 5) DEFAULT", "42701")
             cursor.execute("CREATE TABLE branch PARTITION OF tree (b NOT NULL DEFAULT 2) FOR VALUES IN ('x') PARTITION BY RANGE(b)")
@@ -1096,6 +1108,11 @@ def run_ddl_constraints(binary, work):
             cursor.execute("SELECT b, tableoid::regclass FROM tree ORDER BY b")
             assert cursor.fetchall() == [(1, "leaf"), (2, "leaf"), (8, "spare")]
             cursor.execute("DROP TABLE tree")
+            cursor.execute("SELECT b, tableoid::regclass FROM pair_partition ORDER BY b")
+            assert cursor.fetchall() == [(2, "first_pair"), (3, "second_pair")]
+            cursor.execute("SELECT * FROM origin_point")
+            assert cursor.fetchall() == [(0, 0)]
+            cursor.execute("DROP TABLE pair_partition, coordinate_partition, money_partition")
             cursor.execute("SELECT * FROM catalog_copy")
             assert cursor.fetchall() == [("opt_out", "r")]
             cursor.execute("SELECT a FROM snapshot_copy")

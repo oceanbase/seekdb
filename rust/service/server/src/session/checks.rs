@@ -48,7 +48,7 @@ fn parents(table: &engine_runtime::Table) -> Result<Vec<String>, QueryError> {
     if let Some(parent) = table
         .postgres_definition
         .as_deref()
-        .and_then(super::postgres_ddl::partition_parent)
+        .and_then(super::partition::parent_name)
     {
         return Ok(vec![parent]);
     }
@@ -368,7 +368,7 @@ impl Session {
                     .table
                     .postgres_definition
                     .as_deref()
-                    .filter(|source| super::postgres_ddl::is_partition_of(source))
+                    .filter(|source| super::partition::parent_name(source).is_some())
                     .unwrap_or(&definition);
                 session.instance
                     .revise_table_definitions(

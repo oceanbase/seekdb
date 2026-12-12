@@ -12,12 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::session::QueryError;
-
 mod partition;
-mod partition_of;
-
-pub(crate) use partition_of::{is_partition_of, normalize_partition_of, partition_parent};
 
 pub(crate) fn table_elements(source: &[u8]) -> Option<Vec<String>> {
     let text = std::str::from_utf8(source).ok()?;
@@ -189,18 +184,4 @@ fn normalize_function_arguments(source: &str) -> String {
             _ => tokens[1..].join(" "),
         }
     }).collect::<Vec<_>>().join(", ")
-}
-
-pub(crate) fn normalize(source: &[u8]) -> Result<Option<Vec<u8>>, QueryError> {
-    let lower = String::from_utf8_lossy(source).to_ascii_lowercase();
-    if !(lower.starts_with("create table") || lower.starts_with("create unlogged table")
-        || lower.starts_with("create temp table") || lower.starts_with("create temporary table")
-        || lower.starts_with("create type"))
-    {
-        return Ok(None);
-    }
-    if lower.contains("partition by") {
-        return partition::normalize(source).map(Some);
-    }
-    Ok(None)
 }
