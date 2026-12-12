@@ -320,6 +320,8 @@ pub enum NodeKind {
     IfExists,
     IfNotExists,
     CreateTable,
+    CreatePartition,
+    Inherits,
     CreateView,
     CreateOutline,
     AlterOutline,
