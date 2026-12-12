@@ -231,8 +231,47 @@ impl Record {
 }
 
 impl Table {
-    // Add typed fields only to read plans. The heap and all write paths keep
-    // the original physical layout and a single value for each record.
+    // The planner sees extra typed slots. The physical row stores only the
+    // parent value, so combine all its field assignments before checking it.
+    pub(super) fn merge_record_updates(
+        &self,
+        before: &[Value],
+        after: &[Value],
+    ) -> Result<Vec<Value>, QueryError> {
+        let mut offset = self.defaults.len();
+        let mut row = after[..offset].to_vec();
+        for record in &self.records {
+            let end = offset + record.fields.len();
+            if before[offset..end] != after[offset..end] {
+                if before[record.slot] != after[record.slot] {
+                    return Err(QueryError::semantic(
+                        "42601",
+                        "multiple assignments to the same column",
+                    ));
+                }
+                let mut bytes = vec![b'('];
+                for (i, value) in after[offset..end].iter().enumerate() {
+                    if i != 0 {
+                        bytes.push(b',');
+                    }
+                    match value {
+                        Value::Null => {}
+                        Value::Signed(n) => bytes.extend(n.to_string().bytes()),
+                        Value::Float32(n) => bytes.extend(n.to_string().bytes()),
+                        Value::Float64(n) => bytes.extend(n.to_string().bytes()),
+                        Value::Text(text, _) => sql_types::append_record_field(&mut bytes, text),
+                        _ => return Err(QueryError::Unsupported),
+                    }
+                }
+                bytes.push(b')');
+                row[record.slot] = Value::Text(bytes.into(), sql_types::DomainType::Record.text_type());
+            }
+            offset = end;
+        }
+        Ok(row)
+    }
+
+    // Expand fields for scans while preserving the physical column order.
     pub(super) fn expose_record_fields(&mut self) -> Result<(), QueryError> {
         if self.records.is_empty() {
             return Ok(());

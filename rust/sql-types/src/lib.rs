@@ -68,6 +68,19 @@ pub enum DomainType {
     FloatArray(FloatingWidth),
 }
 
+/// Append one non-null field to a PostgreSQL composite literal.
+/// Empty strings need quotes to distinguish them from a null field.
+pub fn append_record_field(output: &mut Vec<u8>, text: &[u8]) {
+    let quote = text.is_empty() || text.iter().any(|c|
+        matches!(c, b',' | b'(' | b')' | b'"' | b'\\') || c.is_ascii_whitespace());
+    if quote { output.push(b'"'); }
+    for &c in text {
+        if matches!(c, b'"' | b'\\') { output.push(c); }
+        output.push(c);
+    }
+    if quote { output.push(b'"'); }
+}
+
 impl DomainType {
     pub const fn text_type(self) -> TextType {
         TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit)

@@ -72,7 +72,18 @@ impl<'sql> AssignmentInput<'sql> {
         context: BindingContext<'_>,
         catalog: &C,
     ) -> Result<Option<BoundAssignment>, BindError<C::Error>> {
-        let target = if context.unicode_column_names {
+        // On a single-table UPDATE, a composite column can qualify a field target.
+        let field = match (scope.tables, self.target) {
+            ([table], [parent, field]) => table.columns.iter().find_map(|column| {
+                let catalog_metadata::ColumnVisibility::RecordField(id) = column.visibility else { return None };
+                (column.name == field.as_text() && table.columns.iter().any(|c| c.id == id && c.name == parent.as_text()))
+                    .then(|| BoundColumnRef::Column(table.column_ref(column)))
+            }),
+            _ => None,
+        };
+        let target = if let Some(field) = field {
+            Ok(field)
+        } else if context.unicode_column_names {
             bind_catalog_column(self.target, scope, context, ColumnScope::FieldList, catalog)
         } else {
             bind_column(self.target, scope, context, ColumnScope::FieldList)

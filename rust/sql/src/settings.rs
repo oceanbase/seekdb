@@ -150,6 +150,7 @@ impl CompileSettings {
         if self.postgres_identifiers {
             mode.fold_identifiers = true;
             mode.ansi_quotes = true;
+            mode.pipes_as_concat = true;
         }
         mode
     }
