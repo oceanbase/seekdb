@@ -748,6 +748,7 @@ pub enum NodeKind {
     CreateTrigger,
     DropTrigger,
     TriggerSource,
+    TriggerExecute,
     TriggerDefinition,
     TriggerOrder,
     CreateFunction,

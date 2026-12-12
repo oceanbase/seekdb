@@ -161,3 +161,121 @@ pub(crate) fn select(
         rows,
     )
 }
+fn syntax(source: &[u8]) -> Option<parser::Parsed> {
+    parser::parse(
+        source,
+        parser::SqlMode::postgres(),
+        parser::ParseMode::Sql,
+        parser::StackBounds {
+            low: 0,
+            high: usize::MAX,
+        },
+    )
+    .ok()
+}
+
+fn fragment(source: &[u8], node: &parser::Node) -> Option<String> {
+    let span = node.span();
+    Some(
+        std::str::from_utf8(source.get(span.start..span.end)?)
+            .ok()?
+            .trim()
+            .to_owned(),
+    )
+}
+
+pub(crate) fn table_elements(source: &[u8]) -> Option<Vec<String>> {
+    let parsed = syntax(source)?;
+    parsed
+        .root()
+        .create_table()?
+        .elements
+        .iter()
+        .map(|element| fragment(source, element))
+        .collect()
+}
+
+pub(crate) fn partition_overrides(source: &[u8]) -> Vec<String> {
+    let Some(parsed) = syntax(source) else {
+        return vec![];
+    };
+    let Some(part) = parsed.root().create_partition() else {
+        return vec![];
+    };
+    part.overrides()
+        .map(|(column, attrs)| {
+            let mut text = String::from_utf8_lossy(column).into_owned();
+            for attr in attrs {
+                if let Some(value) = fragment(source, attr) {
+                    text.push(' ');
+                    text.push_str(&value);
+                }
+            }
+            text
+        })
+        .collect()
+}
+
+pub(crate) fn partition_key(source: &[u8]) -> Option<(String, Vec<String>)> {
+    let parsed = syntax(source)?;
+    let child = parsed.root().create_partition();
+    let key = if let Some(partition) = &child {
+        partition.partition_key()?
+    } else {
+        parsed.root().create_table()?.partition?.partition()?
+    };
+    let strategy = match key.kind {
+        parser::PartitionKind::List => "LIST",
+        parser::PartitionKind::Range => "RANGE",
+        parser::PartitionKind::Hash => "HASH",
+        _ => return None,
+    };
+    let keys = key
+        .key_expressions()
+        .iter()
+        .map(|term| {
+            let (expression, opclass) = term.partition_term();
+            let mut text = fragment(source, expression)?;
+            if let Some(opclass) = opclass {
+                text.push(' ');
+                text.push_str(&fragment(source, opclass)?);
+            }
+            Some(text)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((strategy.to_owned(), keys))
+}
+
+pub(crate) enum PartitionBound {
+    Default,
+    List(Vec<String>),
+    Range(Vec<String>, Vec<String>),
+    Hash(u64, u64),
+}
+
+pub(crate) fn partition_bound(source: &[u8]) -> Option<PartitionBound> {
+    use parser::PartitionBoundSyntax;
+    let parsed = syntax(source)?;
+    let part = parsed.root().create_partition()?;
+    let value = |node: &parser::Node| {
+        if let Some((_, expr)) = sql_engine::compile_index_expression(node, &[]) {
+            match expr.evaluate(&[]).ok()? {
+                row_data::Value::Signed(n) => return Some(n.to_string()),
+                row_data::Value::Unsigned(n) => return Some(n.to_string()),
+                _ => {}
+            }
+        }
+        fragment(source, node)
+    };
+    let values = |nodes: &[parser::Node]| nodes.iter().map(value).collect::<Option<Vec<_>>>();
+    Some(match part.bound {
+        PartitionBoundSyntax::Default => PartitionBound::Default,
+        PartitionBoundSyntax::Hash { modulus, remainder } => PartitionBound::Hash(modulus, remainder),
+        PartitionBoundSyntax::List(items) => PartitionBound::List(values(items)?),
+        PartitionBoundSyntax::Range(a, b) => PartitionBound::Range(
+            vec![a.and_then(value).unwrap_or_else(|| "MINVALUE".into())],
+            vec![b.and_then(value).unwrap_or_else(|| "MAXVALUE".into())],
+        ),
+        PartitionBoundSyntax::TupleRange(a, b) => PartitionBound::Range(values(a)?, values(b)?),
+    })
+}

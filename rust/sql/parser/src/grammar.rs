@@ -3017,7 +3017,14 @@ peg::parser! {
             }
             / &kw("alter") value:ddl() {value}
 
-        rule statement() -> Node = _ value:(record_block() / package_statement() / routine_statement(0) / pl_call() / anonymous_statement() / sql_statement()) { value }
+        rule trigger_execute() -> Node = enabled(mode.fold_identifiers) kw("create") (kw("or") kw("replace"))?
+            kw("function") name:ident() "(" _ ")" _ kw("returns") kw("trigger")
+            kw("language") kw("plpgsql") kw("as") "$$" body:position!() _ kw("begin")
+            start:position!() kw("execute") command:string() ";" _ kw("return") kw("null") ";" _
+            kw("end") ";"? _ "$$" _ {
+                Node::new(Kind::TriggerExecute,vec![Node::name(name),command]).at(body,start)
+            }
+        rule statement() -> Node = _ value:(trigger_execute() / record_block() / package_statement() / routine_statement(0) / pl_call() / anonymous_statement() / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]
         pub rule statement_end() -> usize = (statement() / _) (";" / ![_]) end:position!() { end }

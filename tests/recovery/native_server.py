@@ -822,6 +822,25 @@ def run_ddl_constraints(binary, work):
             cursor.execute("INSERT INTO zones VALUES (1, 'ok')")
             cursor.execute("SELECT * FROM east")
             assert cursor.fetchall() == [(1, "ok")]
+            cursor.execute("CREATE TABLE busy(k int) PARTITION BY LIST(k)")
+            cursor.execute("""CREATE FUNCTION try_attach() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    EXECUTE 'CREATE TABLE blue PARTITION OF busy FOR VALUES IN (7)';
+                    RETURN NULL;
+                END $$""")
+            cursor.execute("""CREATE TRIGGER guard BEFORE INSERT ON busy
+                              FOR EACH STATEMENT EXECUTE PROCEDURE try_attach()""")
+            try:
+                cursor.execute("INSERT INTO busy(k) VALUES (7)")
+            except psycopg.Error as error:
+                assert error.sqlstate == "0A000", error
+                assert "CREATE TABLE blue PARTITION OF busy FOR VALUES IN (7)" in error.diag.context
+                assert "try_attach() line 3" in error.diag.context
+            else:
+                raise AssertionError("trigger changed the routing of a running INSERT")
+            expect_error(cursor, "SELECT * FROM blue", "42P01")
+            cursor.execute("DROP TABLE busy")
+            cursor.execute("DROP FUNCTION try_attach()")
             cursor.execute("CREATE TABLE pair_partition(a int, b int) PARTITION BY LIST ((row(a,b)::pair_partition))")
             cursor.execute("CREATE TABLE first_pair PARTITION OF pair_partition FOR VALUES IN ('(1,2)'::pair_partition)")
             cursor.execute("CREATE TABLE second_pair PARTITION OF pair_partition FOR VALUES IN ('(1,3)'::pair_partition)")
