@@ -1,0 +1,147 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use crate::{TypedValue, Value, ValueRef};
+use arrow_array::{Array, Int64Array, RecordBatch};
+use arrow_schema::{DataType, Field, Schema};
+use sql_types::{IntegerType, IntegerWidth, SqlType, TypeTable};
+
+fn schema(names: &[&str]) -> Arc<Schema> {
+    Arc::new(Schema::new(
+        names
+            .iter()
+            .map(|&n| Field::new(n, DataType::Int64, true))
+            .collect::<Vec<_>>(),
+    ))
+}
+
+#[test]
+fn slices_forward_the_same_arrow_allocation_and_keep_validity_offsets() {
+    let source = Int64Array::from(vec![Some(99), None, Some(20), Some(30), None, Some(50)]);
+    let start = source.values()[1..].as_ptr();
+    let batch = RecordBatch::try_new(schema(&["original"]), vec![Arc::new(source)]).unwrap();
+    let input = Batch::from_arrow(&batch)
+        .unwrap()
+        .select(vec![1, 2, 3, 4])
+        .unwrap();
+    drop(batch);
+    let mut out = BatchWriter::new(4, 2);
+    out.forward(0, &input, 0).unwrap();
+    out.forward(1, &input, 0).unwrap();
+    drop(input);
+    let result = out.finish().unwrap().to_arrow(schema(&["x", "x"])).unwrap();
+    for column in result.columns() {
+        let a = column.as_any().downcast_ref::<Int64Array>().unwrap();
+        assert_eq!(a.values().as_ptr(), start);
+        assert_eq!(
+            a.iter().collect::<Vec<_>>(),
+            [None, Some(20), Some(30), None]
+        );
+    }
+}
+
+#[test]
+fn compose_selections_and_align_a_new_dense_column_by_logical_row() {
+    let input = Batch::from_rows(vec![
+        vec![Value::Signed(10)],
+        vec![Value::Null],
+        vec![Value::Signed(30)],
+    ])
+    .unwrap()
+    .select(vec![2, 0, 1, 2])
+    .unwrap()
+    .select(vec![2, 0, 0])
+    .unwrap();
+    let I64View::Indexed { indices, .. } = input.column(0).unwrap().i64_view().unwrap() else {
+        panic!()
+    };
+    assert_eq!(indices, [1, 2, 2]);
+    let mut out = BatchWriter::new(3, 2);
+    out.forward(0, &input, 0).unwrap();
+    let dense = out.column(1).unwrap().i64_output().unwrap();
+    dense.values.copy_from_slice(&[1, 2, 3]);
+    let result = out.finish().unwrap().to_arrow(schema(&["a", "b"])).unwrap();
+    let restored = Batch::from_arrow(&result).unwrap().into_rows();
+    assert_eq!(
+        restored,
+        [
+            vec![Value::Null, Value::Signed(1)],
+            vec![Value::Signed(30), Value::Signed(2)],
+            vec![Value::Signed(30), Value::Signed(3)]
+        ]
+    );
+}
+
+#[test]
+fn writer_rejects_incomplete_columns_and_distinguishes_null_from_missing() {
+    let input = Batch::empty_columns(2);
+    assert_eq!(input.clone().into_rows(), vec![Vec::<Value>::new(); 2]);
+    assert_eq!(input.select(vec![2]).unwrap_err(), Error::InvalidRow);
+    let mut out = BatchWriter::new(2, 1);
+    assert_eq!(out.column(0).unwrap().set_null(1), Err(Error::InvalidRow));
+    out.column(0).unwrap().set_null(0).unwrap();
+    assert_eq!(out.finish().unwrap_err(), Error::InvalidRow);
+    let mut out = BatchWriter::new(2, 1);
+    out.column(0).unwrap().set_null(0).unwrap();
+    out.column(0).unwrap().set_bytes(1, b"xyz").unwrap();
+    let result = out.finish().unwrap();
+    let col = result.column(0).unwrap();
+    assert_eq!(col.get(0), Ok(ValueRef::Null));
+    assert_eq!(col.get(1), Ok(ValueRef::Binary(b"xyz")));
+    assert_eq!(col.read_i64(1), Err(Error::TypeMismatch));
+    assert!(col.get(2).is_err());
+    let zero = Batch::empty_columns(7).to_arrow(schema(&[])).unwrap();
+    assert_eq!(Batch::from_arrow(&zero).unwrap().row_count(), 7);
+}
+
+#[test]
+fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
+    let mut types = TypeTable::default();
+    let bigint = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let id = types.intern(bigint).unwrap();
+    let value = TypedValue::new(id, Value::Signed(-7));
+    assert_eq!(types.get(value.type_id()), Some(bigint));
+    assert_eq!(value.as_ref(), ValueRef::Signed(-7));
+    let null = TypedValue::new(id, Value::Null);
+    assert_eq!(null.type_id(), value.type_id());
+    assert_eq!(null.as_ref(), ValueRef::Null);
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(size_of::<TypedValue>(), 16);
+}
+
+#[test]
+fn arrow_varchar_checks_the_bound_character_limit_and_collation() {
+    use crate::{ColumnDesc, RowLayout};
+    use sql_types::{CharacterType, CollationCoercibility, TextCollation, TextType};
+    let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit);
+    let ty = SqlType::Varchar(CharacterType { max_chars: 2, text });
+    let schema = RowLayout::new(vec![ColumnDesc { ty, nullable: true }])
+        .arrow_schema(&["显示名"])
+        .unwrap();
+    assert_eq!(schema.field(0).metadata()["seekdb.sql.max_chars"], "2");
+    let input = Batch::from_rows(vec![
+        vec![Value::Text("你好".as_bytes().into(), text)],
+        vec![Value::Null],
+    ])
+    .unwrap();
+    let batch = input.to_arrow(schema.clone()).unwrap();
+    assert_eq!(
+        Batch::from_arrow(&batch).unwrap().into_rows(),
+        input.into_rows()
+    );
+    let long = arrow_array::StringArray::from(vec!["你好啊"]);
+    let batch = RecordBatch::try_new(schema, vec![Arc::new(long)]).unwrap();
+    assert!(Batch::from_arrow(&batch).is_err());
+}

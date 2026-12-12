@@ -4,5 +4,9 @@ package(default_visibility = ["//rust:__subpackages__"])
 
 native_rust_library(
     crate_name = "physical_plan",
-    deps = ["//rust/sql/scalar:scalar"],
+    deps = [
+        "//rust/shared/row-data:row_data",
+        "//rust/shared/sql-types:sql_types",
+        "//rust/sql/scalar:scalar",
+    ],
 )

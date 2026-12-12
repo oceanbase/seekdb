@@ -48,6 +48,9 @@ pub enum SqlType {
     Temporal(TemporalType),
 }
 
+mod type_table;
+pub use type_table::{PhysicalType, SqlTypeId, TypeTable};
+
 /// A resolved definition in the type table of the current compilation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EnumSetId(pub usize);
