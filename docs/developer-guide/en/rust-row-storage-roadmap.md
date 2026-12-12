@@ -10,6 +10,10 @@ reference for behavior. All changes, tests and release decisions belong to
 `seekrust`. Fresh deployments allow new formats. There is no branch
 synchronization, binary compatibility or dual-backend requirement.
 
+The [space publication proposal](rust-space-publication.md) describes a
+future replacement for resident per-block ownership and eager startup
+validation. The delivery reports below describe implemented behavior.
+
 ## Macroblock metadata and paged SSTable indexes
 
 This work follows M9. It applies to both storage instances. Production code
