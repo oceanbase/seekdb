@@ -426,10 +426,10 @@ impl StatementWriter for Writer<'_> {
         storage: &PinnedTable,
         before: &[Value],
         after: &[Value],
-        _: &[u64],
+        assigned: &[u64],
     ) -> Result<(), QueryError> {
         Ok(self
             .instance
-            .update(self.tx, self.statement, storage.table(), before, after)?)
+            .update(self.tx, self.statement, storage.table(), before, after, assigned)?)
     }
 }

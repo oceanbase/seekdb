@@ -49,7 +49,9 @@ pub use rows::{RowWriter, Rows, VersionRows};
 /// An encoded row key must fit in one microblock along with its row metadata.
 pub const MAX_SPANNING_KEY_BYTES: usize = 4 * 1024 * 1024 + 4096;
 const MAX_SPANNING_MACRO_BYTES: usize = 2 * MAX_SPANNING_KEY_BYTES;
-pub const MAX_STORED_VALUE_BYTES: usize = 16 * 1024 * 1024;
+// Reserve framing for a maximum-size single field plus its generation.
+pub const MAX_STORED_VALUE_BYTES: usize = 16 * 1024 * 1024
+    + storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(None);
 
 const MAGIC: [u8; 8] = *b"STROOT03";
 const HEADER: usize = 32;

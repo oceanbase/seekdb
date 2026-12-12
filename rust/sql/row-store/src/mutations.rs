@@ -55,7 +55,7 @@ impl RowStore {
         let (mutation, check_absent) = match row {
             RowWrite::Insert { key, value } => (Mutation::insert(key, value), true),
             RowWrite::Update { key, before, after } => {
-                (Mutation::update(key, after, before), false)
+                (Mutation::update_columns(key, after, before), false)
             }
             RowWrite::Delete { key, before } => {
                 (Mutation::delete_row(key, Some(key), before), false)
@@ -154,7 +154,7 @@ impl RowStore {
         row: &[Value],
     ) -> Result<(), Error> {
         let key = row_key(row)?;
-        let value = table.encode(row)?;
+        let value = table.encode(row, None)?;
         self.write_row(
             tx,
             statement,
@@ -175,7 +175,7 @@ impl RowStore {
         row: &[Value],
     ) -> Result<(), Error> {
         let key = row_key(row)?;
-        let old = table.encode(row)?;
+        let old = table.encode(row, None)?;
         self.write_row(
             tx,
             statement,
@@ -195,10 +195,21 @@ impl RowStore {
         table: &Table,
         before: &[Value],
         after: &[Value],
+        assigned: &[u64],
     ) -> Result<(), Error> {
         let key = row_key(before)?;
-        let old = table.encode(before)?;
-        let new = table.encode(after)?;
+        if before.len() != after.len()
+            || before.first() != after.first()
+            || before
+                .iter()
+                .zip(after)
+                .zip(table.columns())
+                .any(|((old, new), c)| old != new && !assigned.contains(&c.id))
+        {
+            return Err(Error::InvalidRow);
+        }
+        let old = table.encode(before, None)?;
+        let new = table.encode(after, Some(assigned))?;
         self.write_row(
             tx,
             statement,

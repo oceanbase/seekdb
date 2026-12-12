@@ -148,11 +148,15 @@ mod tests {
             );
         };
         flush();
+        let pinned = engine.snapshot(None).unwrap();
 
         query(
             &mut session,
             "ALTER TABLE events ADD COLUMN score BIGINT NOT NULL DEFAULT 7",
         );
+        let layout = instance.physical_layout(tablet, &pinned).unwrap().unwrap();
+        assert_eq!(layout.generation(), 0);
+        drop(pinned);
         query(&mut session, "INSERT INTO events VALUES (3, 30, 13)");
         flush();
 
@@ -171,5 +175,25 @@ mod tests {
                 vec![Value::Signed(3), Value::Signed(13)],
             ]
         );
+        instance.checkpoint().unwrap();
+        drop(session);
+        drop(instance);
+        let reopened = Instance::open(dir.path()).unwrap().main;
+        let snapshot = reopened.transaction_engine().snapshot(None).unwrap();
+        let layout = reopened.physical_layout(tablet, &snapshot).unwrap().unwrap();
+        assert_eq!(layout.generation(), 2);
+        // The original and patched rows must decode using only the recovered
+        // physical layout, even after the history floor has advanced.
+        let read = reopened.tablets().pin_read(tablet, &snapshot).unwrap();
+        let keys = [1_u64, 2, 3].map(|id| (id ^ (1 << 63)).to_be_bytes());
+        let rows = read.get_many(&[&keys[0], &keys[1], &keys[2]]).unwrap();
+        let mut scores = Vec::new();
+        for row in rows {
+            layout.visit(&row.unwrap().value, Default::default(), |_, value| {
+                scores.push(i64::from_le_bytes(value?.try_into().ok()?));
+                Some(())
+            }).unwrap();
+        }
+        assert_eq!(scores, [7, 9, 13]);
     }
 }

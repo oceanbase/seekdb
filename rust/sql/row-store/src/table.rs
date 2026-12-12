@@ -14,10 +14,11 @@
 
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
-use catalog_metadata::native_table::{ColumnLifetime, VersionedColumns};
+use catalog_metadata::native_table::VersionedColumns;
 use catalog_metadata::{Column, ColumnType, ColumnVisibility};
 use row_data::{ColumnDesc, OwnedRow, RowLayout, Value, ValueRef};
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, LobKind, SqlType};
+use storage_row::{Encoder, Layout, Selection};
 use transaction::TabletId;
 
 use crate::Error;
@@ -26,20 +27,6 @@ struct TableLayout {
     layout: RowLayout,
     columns: Vec<Column>,
     defaults: Vec<Option<Value>>,
-}
-
-// Unversioned rows begin with the first column's null/present tag (0 or 1).
-const VERSIONED_ROW: u8 = 2;
-
-struct StoredColumn {
-    descriptor: ColumnDesc,
-    lifetime: ColumnLifetime,
-    visible: bool,
-}
-
-struct RowHistory {
-    generation: u32,
-    stored: Vec<StoredColumn>,
 }
 
 #[derive(Clone)]
@@ -52,7 +39,7 @@ pub struct Table {
     layout: RowLayout,
     columns: Vec<Column>,
     defaults: Vec<Option<Value>>,
-    history: Option<std::sync::Arc<RowHistory>>,
+    physical: std::sync::Arc<Layout>,
 }
 
 impl Table {
@@ -63,7 +50,7 @@ impl Table {
                 columns,
                 defaults,
             },
-            history,
+            physical,
         ) = Self::versioned_layout(schema)?;
         Ok(Table {
             relation: table.id,
@@ -74,7 +61,7 @@ impl Table {
             columns,
             defaults,
             indexes: table.indexes,
-            history: history.map(std::sync::Arc::new),
+            physical: std::sync::Arc::new(physical),
         })
     }
 
@@ -221,7 +208,7 @@ impl Table {
         primary: &[u8],
         row: &[u8],
     ) -> Result<Option<Vec<u8>>, Error> {
-        let row = self.decode(row)?;
+        let row = self.decode(primary, row)?;
         self.index_key(column, unique, primary, row.values())
     }
 
@@ -260,101 +247,99 @@ impl Table {
         }
     }
 
-    pub(super) fn encode(&self, values: &[Value]) -> Result<Vec<u8>, Error> {
-        let mut encoded = Vec::new();
-        if let Some(history) = &self.history {
-            encoded.push(VERSIONED_ROW);
-            encoded.extend_from_slice(&history.generation.to_le_bytes());
+    pub(super) fn encode(
+        &self,
+        values: &[Value],
+        assigned: Option<&[u64]>,
+    ) -> Result<Vec<u8>, Error> {
+        if values.len() != self.columns.len()
+            || assigned.is_some_and(|ids| {
+                ids.iter()
+                    .any(|id| !self.columns.iter().any(|c| c.id == *id))
+            })
+        {
+            return Err(Error::InvalidRow);
         }
+        let mut encoded =
+            Encoder::with_capacity(32 + assigned.map_or(values.len(), <[u64]>::len) * 16);
+        let mut size = storage_row::IMAGE_HEADER_BYTES;
         for (slot, value) in values.iter().enumerate() {
             let column = self.layout.column(slot).ok_or(Error::InvalidRow)?;
-            if matches!(value, Value::Null) && column.nullable {
-                encoded.push(0);
-                continue;
-            }
-            encoded.push(1);
-            match (column.ty, value) {
+            let integer;
+            let bytes: Option<&[u8]> = match (column.ty, value) {
+                (_, Value::Null) if column.nullable => None,
                 (SqlType::Integer(IntegerType::Signed(width)), Value::Signed(value))
                     if (*value << (64 - width as u32)) >> (64 - width as u32) == *value =>
                 {
-                    encoded.extend_from_slice(&value.to_le_bytes());
+                    integer = value.to_le_bytes();
+                    Some(&integer)
                 }
                 (SqlType::Varchar(ty) | SqlType::Char(ty), Value::Text(value, _)) => {
                     let text = std::str::from_utf8(value).map_err(|_| Error::InvalidRow)?;
                     if text.chars().count() > ty.max_chars as usize {
                         return Err(Error::InvalidRow);
                     }
-                    let stored = if matches!(column.ty, SqlType::Char(_)) {
-                        text.trim_end_matches(' ')
-                    } else {
-                        text
-                    };
-                    append_bytes(&mut encoded, stored.as_bytes())?;
+                    Some(
+                        if matches!(column.ty, SqlType::Char(_)) {
+                            text.trim_end_matches(' ')
+                        } else {
+                            text
+                        }
+                        .as_bytes(),
+                    )
                 }
                 (SqlType::Text(ty), Value::Text(value, _))
                     if value.len() <= ty.kind.max_bytes() as usize
                         && std::str::from_utf8(value).is_ok() =>
                 {
-                    append_bytes(&mut encoded, value)?
+                    Some(value)
                 }
                 (SqlType::Blob(kind), Value::Binary(value))
                     if value.len() <= kind.max_bytes() as usize =>
                 {
-                    append_bytes(&mut encoded, value)?
+                    Some(value)
                 }
                 (SqlType::Varbinary(ty), Value::Binary(value))
                     if value.len() <= ty.max_bytes as usize =>
                 {
-                    append_bytes(&mut encoded, value)?
+                    Some(value)
                 }
                 _ => return Err(Error::InvalidRow),
+            };
+            // The ordered primary key already travels with every mutation.
+            if slot == 0 {
+                continue;
             }
-            if encoded.len() > tablet_storage::MAX_ROW_BYTES {
+            size += storage_row::field_size(bytes);
+            if size > tablet_storage::MAX_ROW_BYTES {
                 return Err(Error::RowTooLarge);
             }
+            let id = self.columns[slot].id;
+            if assigned.is_none_or(|ids| ids.contains(&id)) {
+                encoded
+                    .push(u32::try_from(id).map_err(|_| Error::InvalidRow)?, bytes)
+                    .ok_or(Error::InvalidRow)?;
+            }
         }
-        Ok(encoded)
+        match assigned {
+            None => encoded
+                .finish_image(self.physical.generation())
+                .ok_or(Error::InvalidRow),
+            Some(_) => Ok(encoded.finish()),
+        }
     }
 
-    pub(super) fn decode(&self, mut bytes: &[u8]) -> Result<OwnedRow<'_>, Error> {
-        let generation = match bytes.strip_prefix(&[VERSIONED_ROW]) {
-            Some(rest) => {
-                bytes = rest;
-                u32::from_le_bytes(take(&mut bytes)?)
-            }
-            None => 0,
-        };
+    pub(super) fn decode(&self, key: &[u8], row: &[u8]) -> Result<OwnedRow<'_>, Error> {
+        let primary = u64::from_be_bytes(key.try_into().map_err(|_| Error::InvalidRow)?);
         let mut values = Vec::with_capacity(self.layout.len());
-        let current = self
-            .history
-            .as_ref()
-            .map_or(0, |history| history.generation);
-        if generation == current {
-            for slot in 0..self.layout.len() {
-                let column = self.layout.column(slot).ok_or(Error::InvalidRow)?;
-                values.push(decode_value(&mut bytes, column)?.into_owned());
-            }
-        } else {
-            let history = self
-                .history
-                .as_ref()
-                .filter(|history| generation < history.generation)
-                .ok_or(Error::InvalidRow)?;
-            for column in &history.stored {
-                if column.lifetime.contains(generation) {
-                    let value = decode_value(&mut bytes, &column.descriptor)?;
-                    if column.visible {
-                        values.push(value.into_owned());
-                    }
-                } else if column.visible {
-                    values.push(self.defaults[values.len()].clone().unwrap_or(Value::Null));
-                }
-            }
-        }
-
-        if !bytes.is_empty() {
-            return Err(Error::InvalidRow);
-        }
+        values.push(Value::Signed((primary ^ (1 << 63)) as i64));
+        self.physical
+            .visit(row, Selection::All, |_, bytes| {
+                let column = self.layout.column(values.len())?;
+                values.push(decode_value(bytes, column)?.into_owned());
+                Some(())
+            })
+            .ok_or(Error::InvalidRow)?;
         OwnedRow::new(&self.layout, values).map_err(|_| Error::InvalidRow)
     }
 
@@ -364,7 +349,10 @@ impl Table {
         Self::storage_layout(schema, &full)
     }
 
-    fn storage_layout(schema: &VersionedColumns, full: &TableLayout) -> Result<storage_row::Layout, Error> {
+    fn storage_layout(
+        schema: &VersionedColumns,
+        full: &TableLayout,
+    ) -> Result<storage_row::Layout, Error> {
         use storage_row::{Column, Kind, Layout};
         let mut columns = Vec::with_capacity(schema.columns.len());
         for (slot, column) in schema.columns.iter().enumerate() {
@@ -385,8 +373,11 @@ impl Table {
                         Ok(IntegerDefault::Signed(v)) => v.to_le_bytes().to_vec(),
                         _ => return Err(Error::Unsupported),
                     },
-                    SqlType::Char(_) => std::str::from_utf8(raw).map_err(|_| Error::InvalidRow)?
-                        .trim_end_matches(' ').as_bytes().to_vec(),
+                    SqlType::Char(_) => std::str::from_utf8(raw)
+                        .map_err(|_| Error::InvalidRow)?
+                        .trim_end_matches(' ')
+                        .as_bytes()
+                        .to_vec(),
                     _ => raw.clone(),
                 })
             };
@@ -406,17 +397,15 @@ impl Table {
         Self::layout_for(schema.columns.iter().map(|column| &column.definition)).map(|_| ())
     }
 
-    fn versioned_layout(
-        schema: VersionedColumns,
-    ) -> Result<(TableLayout, Option<RowHistory>), Error> {
+    fn versioned_layout(schema: VersionedColumns) -> Result<(TableLayout, Layout), Error> {
         let full = Self::layout_for(schema.columns.iter().map(|column| &column.definition))?;
+        let physical = Self::storage_layout(&schema, &full)?;
         if schema.generation == 0 {
-            return Ok((full, None));
+            return Ok((full, physical));
         }
         let mut descriptors = Vec::new();
         let mut columns = Vec::new();
         let mut defaults = Vec::new();
-        let mut stored = Vec::new();
         for (slot, ((metadata, default), lifetime)) in full
             .columns
             .into_iter()
@@ -426,11 +415,6 @@ impl Table {
         {
             let descriptor = *full.layout.column(slot).ok_or(Error::InvalidRow)?;
             let visible = lifetime.contains(schema.generation);
-            stored.push(StoredColumn {
-                descriptor,
-                lifetime,
-                visible,
-            });
             if visible {
                 descriptors.push(descriptor);
                 columns.push(metadata);
@@ -443,26 +427,21 @@ impl Table {
                 columns,
                 defaults,
             },
-            Some(RowHistory {
-                generation: schema.generation,
-                stored,
-            }),
+            physical,
         ))
     }
 }
 
-fn decode_value<'a>(bytes: &mut &'a [u8], column: &ColumnDesc) -> Result<ValueRef<'a>, Error> {
-    let (&tag, rest) = bytes.split_first().ok_or(Error::InvalidRow)?;
-    *bytes = rest;
-    Ok(match (tag, column.ty) {
-        (0, _) if column.nullable => ValueRef::Null,
-        (1, SqlType::Integer(_)) => ValueRef::Signed(i64::from_le_bytes(take(bytes)?)),
-        (1, SqlType::Varchar(ty) | SqlType::Char(ty)) => {
-            ValueRef::Text(read_bytes(bytes)?, ty.text)
+fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &ColumnDesc) -> Option<ValueRef<'a>> {
+    Some(match (bytes, column.ty) {
+        (None, _) if column.nullable => ValueRef::Null,
+        (Some(bytes), SqlType::Integer(_)) => {
+            ValueRef::Signed(i64::from_le_bytes(bytes.try_into().ok()?))
         }
-        (1, SqlType::Text(ty)) => ValueRef::Text(read_bytes(bytes)?, ty.text),
-        (1, SqlType::Blob(_) | SqlType::Varbinary(_)) => ValueRef::Binary(read_bytes(bytes)?),
-        _ => return Err(Error::InvalidRow),
+        (Some(bytes), SqlType::Varchar(ty) | SqlType::Char(ty)) => ValueRef::Text(bytes, ty.text),
+        (Some(bytes), SqlType::Text(ty)) => ValueRef::Text(bytes, ty.text),
+        (Some(bytes), SqlType::Blob(_) | SqlType::Varbinary(_)) => ValueRef::Binary(bytes),
+        _ => return None,
     })
 }
 
@@ -475,29 +454,6 @@ fn lob_scalar(kind: LobKind) -> ScalarType {
     }
 }
 
-fn append_bytes(encoded: &mut Vec<u8>, value: &[u8]) -> Result<(), Error> {
-    if encoded.len().saturating_add(4).saturating_add(value.len()) > tablet_storage::MAX_ROW_BYTES {
-        return Err(Error::RowTooLarge);
-    }
-    let len = u32::try_from(value.len()).map_err(|_| Error::RowTooLarge)?;
-    encoded.extend_from_slice(&len.to_le_bytes());
-    encoded.extend_from_slice(value);
-    Ok(())
-}
-
-fn read_bytes<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], Error> {
-    let size = u32::from_le_bytes(take(bytes)?) as usize;
-    let (value, rest) = bytes.split_at_checked(size).ok_or(Error::InvalidRow)?;
-    *bytes = rest;
-    Ok(value)
-}
-
-fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], Error> {
-    let (head, tail) = bytes.split_first_chunk().ok_or(Error::InvalidRow)?;
-    *bytes = tail;
-    Ok(*head)
-}
-
 pub(super) fn key(value: i64) -> [u8; 8] {
     ((value as u64) ^ (1 << 63)).to_be_bytes()
 }
@@ -506,5 +462,86 @@ pub(super) fn row_key(row: &[Value]) -> Result<[u8; 8], Error> {
     match row.first() {
         Some(Value::Signed(value)) => Ok(key(*value)),
         _ => Err(Error::InvalidRow),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use catalog_metadata::native_table::{ColumnLifetime, VersionedColumn};
+    use sql_types::IntegerWidth;
+
+    #[test]
+    fn default_changes_do_not_reinterpret_older_images() {
+        let column = |id, key| {
+            ColumnDefinition::for_create(
+                id,
+                vec![b'x'],
+                ColumnKind::Signed(IntegerWidth::Bits64),
+                8,
+                key,
+                key == 0,
+            )
+        };
+        let mut schema = VersionedColumns::initial(vec![column(16, 1)]);
+        let mut score = column(17, 0);
+        score.storage.has_original_default = true;
+        score.storage.original_default = b"3".to_vec();
+        score.storage.has_current_default = true;
+        score.storage.current_default = b"7".to_vec();
+        schema.columns.push(VersionedColumn {
+            definition: score,
+            lifetime: ColumnLifetime {
+                added: 1,
+                dropped: None,
+            },
+        });
+        schema.generation = 1;
+        let schema = VersionedColumns::decode(&schema.encode().unwrap())
+            .unwrap()
+            .unwrap();
+        let (logical, layout) = Table::versioned_layout(schema).unwrap();
+        assert_eq!(logical.defaults[1], Some(Value::Signed(7)));
+        let original = Encoder::with_capacity(20).finish_image(0).unwrap();
+        let mut seen = Vec::new();
+        layout
+            .visit(&original, Selection::All, |id, value| {
+                seen.push((id, i64::from_le_bytes(value?.try_into().ok()?)));
+                Some(())
+            })
+            .unwrap();
+        assert_eq!(seen, [(17, 3)]);
+        let mut null = Encoder::with_capacity(28);
+        null.push(17, None).unwrap();
+        let mut values = Vec::new();
+        layout
+            .visit(
+                &null.finish_image(1).unwrap(),
+                Selection::All,
+                |id, value| {
+                    values.push((id, value.is_none()));
+                    Some(())
+                },
+            )
+            .unwrap();
+        assert_eq!(values, [(17, true)]);
+    }
+
+    #[test]
+    fn invalid_or_reserved_catalog_ids_are_rejected_before_writing() {
+        for id in [0, u32::MAX as i64, u32::MAX as i64 + 1, -1] {
+            let column = ColumnDefinition::for_create(
+                id,
+                vec![b'k'],
+                ColumnKind::Signed(IntegerWidth::Bits64),
+                8,
+                1,
+                false,
+            );
+            assert!(matches!(
+                Table::physical_layout(&VersionedColumns::initial(vec![column])),
+                Err(Error::Unsupported)
+            ));
+        }
     }
 }

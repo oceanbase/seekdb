@@ -16,8 +16,9 @@
 
 use crate::{Fields, FORMAT};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Selection<'a> {
+    #[default]
     All,
     Only(&'a [u32]),
 }
@@ -28,6 +29,16 @@ impl Selection<'_> {
             Self::All => true,
             Self::Only(ids) => ids.contains(&id),
         }
+    }
+}
+
+/// Row header plus a fixed-width generation field.
+pub const IMAGE_HEADER_BYTES: usize = 8 + 8 + 4;
+
+pub const fn field_size(value: Option<&[u8]>) -> usize {
+    8 + match value {
+        Some(bytes) => bytes.len(),
+        None => 0,
     }
 }
 
@@ -60,6 +71,11 @@ impl Encoder {
         self.count += 1;
         self.last = id;
         Some(())
+    }
+
+    pub fn finish_image(mut self, generation: u32) -> Option<Vec<u8>> {
+        self.push(crate::Layout::GENERATION, Some(&generation.to_le_bytes()))?;
+        Some(self.finish())
     }
 
     pub fn finish(mut self) -> Vec<u8> {

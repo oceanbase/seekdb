@@ -173,7 +173,7 @@ pub struct RowCursor<'a> {
 
 impl<'a> RowCursor<'a> {
     pub fn advance(&mut self) -> Result<Option<OwnedRow<'a>>, Error> {
-        let Some((_, row)) = self.rows.next().transpose()? else {
+        let Some((key, row)) = self.rows.next().transpose()? else {
             return Ok(None);
         };
         if let Some(secondary) = self.index_key {
@@ -193,6 +193,6 @@ impl<'a> RowCursor<'a> {
             .map(Some)
             .map_err(|_| Error::InvalidRow);
         }
-        self.table.decode(&row.value).map(Some)
+        self.table.decode(&key, &row.value).map(Some)
     }
 }

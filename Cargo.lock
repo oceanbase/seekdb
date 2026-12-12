@@ -1714,6 +1714,7 @@ dependencies = [
  "file-io",
  "micro-block",
  "storage-io",
+ "storage-row",
  "transaction",
  "wal",
 ]

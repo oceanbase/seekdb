@@ -311,12 +311,43 @@ impl Snapshot {
     }
 }
 
+// The key travels separately in ordered form. The single value column is
+// non-nullable, so an empty byte string remains distinct from a missing key.
+static LAYOUT: std::sync::LazyLock<storage_row::Layout> = std::sync::LazyLock::new(|| {
+    let column = |id| storage_row::Column {
+        id,
+        kind: storage_row::Kind::Bytes,
+        nullable: false,
+        added: 0,
+        dropped: None,
+        missing: None,
+    };
+    storage_row::Layout::new(0, vec![column(1), column(2)]).unwrap()
+});
+
+fn encode_value(value: &[u8]) -> Result<Vec<u8>> {
+    let capacity = storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(Some(value));
+    let mut row = storage_row::Encoder::with_capacity(capacity);
+    row.push(LAYOUT.columns()[1].id, Some(value)).ok_or(Error::ValueTooLarge)?;
+    row.finish_image(LAYOUT.generation()).ok_or(Error::ValueTooLarge)
+}
+
+fn decode_value(row: &[u8]) -> Result<Vec<u8>> {
+    let mut value = None;
+    LAYOUT.visit(row, storage_row::Selection::All, |_, bytes| {
+        value = bytes;
+        Some(())
+    }).ok_or(Error::Corrupt("invalid value row"))?;
+    Ok(value.ok_or(Error::Corrupt("missing value"))?.to_vec())
+}
+
 fn read_point(read: &TabletRead, key: &[u8]) -> Result<Option<Vec<u8>>> {
-    Ok(read
+    read
         .get_many(&[key])?
         .pop()
         .flatten()
-        .map(|row| row.value.to_vec()))
+        .map(|row| decode_value(&row.value))
+        .transpose()
 }
 
 // Transaction row keys must be nonempty; one common prefix preserves byte order.

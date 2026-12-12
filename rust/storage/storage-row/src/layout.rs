@@ -162,7 +162,7 @@ impl Layout {
         &'a self,
         row: &'a [u8],
         selection: Selection<'_>,
-        mut emit: impl FnMut(u32, Option<&'a [u8]>),
+        mut emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<()> {
         let mut fields = Fields::new(row)?;
         let generation = if self.generation == 0 {
@@ -185,7 +185,7 @@ impl Layout {
                 c.missing.as_deref()
             };
             if c.present(self.generation) && selection.includes(c.id) {
-                emit(c.id, value);
+                emit(c.id, value)?;
             }
         }
         if fields.next_value()?? != (Self::GENERATION, Some(&generation.to_le_bytes()[..]))
@@ -194,5 +194,61 @@ impl Layout {
             return None;
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Encoder;
+
+    fn column(id: u32) -> Column {
+        Column {
+            id,
+            kind: Kind::Bytes,
+            nullable: false,
+            added: 0,
+            dropped: None,
+            missing: None,
+        }
+    }
+
+    #[test]
+    fn selecting_a_replacement_column_cannot_inherit_a_dropped_value() {
+        let mut retired = column(2);
+        retired.dropped = Some(1);
+        let mut replacement = column(3);
+        replacement.added = 2;
+        replacement.missing = Some(Vec::new());
+        let layout = Layout::new(2, vec![column(1), retired, replacement]).unwrap();
+        let bytes = layout.encode();
+        let layout = Layout::decode(&bytes).unwrap();
+        for len in 0..bytes.len() {
+            assert!(Layout::decode(&bytes[..len]).is_none());
+        }
+        let mut original = Encoder::with_capacity(32);
+        original.push(2, Some(b"old")).unwrap();
+        let row = original.finish_image(0).unwrap();
+        let mut seen = Vec::new();
+        layout
+            .visit(&row, Selection::Only(&[3]), |id, value| {
+                seen.push((id, value));
+                Some(())
+            })
+            .unwrap();
+        assert_eq!(seen, [(3, Some(&b""[..]))]);
+        layout
+            .visit(&row, Selection::Only(&[]), |_, _| {
+                panic!("unexpected field")
+            })
+            .unwrap();
+        let bad = Encoder::with_capacity(20).finish_image(0).unwrap();
+        assert!(layout
+            .visit(&bad, Selection::All, |_, _| Some(()))
+            .is_none());
+        let future = Encoder::with_capacity(20).finish_image(3).unwrap();
+        assert!(layout
+            .visit(&future, Selection::All, |_, _| Some(()))
+            .is_none());
     }
 }

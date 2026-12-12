@@ -72,7 +72,8 @@ impl<'a> Transaction<'a> {
         if value.is_some_and(|v| v.len() > MAX_VALUE_SIZE) {
             return Err(Error::ValueTooLarge);
         }
-        let mutation = match value {
+        let encoded = value.map(crate::encode_value).transpose()?;
+        let mutation = match encoded.as_deref() {
             Some(v) => Mutation::put(&key, v),
             None => Mutation::delete_storage_key(&key),
         };

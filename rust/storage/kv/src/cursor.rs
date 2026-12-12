@@ -46,7 +46,7 @@ impl<'a> Cursor<'a> {
             let Some((key, row)) = scan.next().transpose()? else {
                 return Ok(None);
             };
-            (key, row.value.to_vec())
+            (key, crate::decode_value(&row.value)?)
         } else {
             let Some(key) = scan.next_key().transpose()? else {
                 return Ok(None);
