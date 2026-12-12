@@ -68,6 +68,7 @@ impl Session {
         parameters: Option<&[Value]>,
         dependencies: &[RelationDependency],
     ) -> Result<Reply, QueryError> {
+        let clock = sql_engine::StatementTime::capture();
         self.with_statement(database, |access, writer, control| {
             access.check_dependencies(dependencies)?;
             let plan = compile_write(access, write, parameters.is_some())?;
@@ -77,7 +78,7 @@ impl Session {
             let storage = access.prepare(&plan.table)?;
             let parameters = parameters.unwrap_or_default();
             let (_, changed) =
-                plan.execute(writer, &storage, parameters, Default::default(), control)?;
+                plan.execute(writer, &storage, parameters, clock.evaluation(None), control)?;
             let tag = match plan.kind {
                 crate::WriteKind::Insert => "INSERT",
                 crate::WriteKind::Update => "UPDATE",

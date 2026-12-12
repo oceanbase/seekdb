@@ -16,6 +16,45 @@ use super::{checks, parse, table_name, DdlStatement, QueryError, Session, Statem
 use catalog_metadata::column_history::ColumnKind;
 use parser::{CreatePartitionSyntax, PartitionBoundSyntax, PartitionKind};
 
+fn validate_bound_expression(node: &parser::Node) -> Result<(), QueryError> {
+    use parser::NodeKind;
+    if let Some(bad) = node.invalid_stored_operand(false) {
+        let (code, message) = match bad.kind() {
+            NodeKind::Column => (
+                "42703",
+                "cannot use column reference in partition bound expression",
+            ),
+            NodeKind::Select => ("0A000", "cannot use subquery in partition bound"),
+            NodeKind::Function => (
+                "0A000",
+                "set-returning functions are not allowed in partition bound",
+            ),
+            NodeKind::WindowFunction => ("42P20", "window functions are not allowed in partition bound"),
+            _ => ("0A000", "aggregate functions are not allowed in partition bound"),
+        };
+        let position = if bad.kind() == NodeKind::Select {
+            node.span().start
+        } else {
+            bad.span().start
+        };
+        return Err(QueryError::semantic(code, message).positioned(position + 1));
+    }
+    if let Some((value, _)) = node.explicit_collation() {
+        if value
+            .literal()
+            .is_some_and(|v| v.kind == parser::LiteralKind::Integer)
+            || sql_engine::compile_index_expression(value, &[])
+                .is_some_and(|(ty, _)| matches!(ty, sql_types::SqlType::Integer(_)))
+        {
+            return Err(
+                QueryError::semantic("0A000", "collations are not supported by type integer")
+                    .positioned(node.collation_span().unwrap_or(node.span()).start + 1),
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_parent(table: &sql_engine::CreateTable<'_>) -> Result<(), QueryError> {
     if table.inheritance.is_some() {
         return Err(QueryError::semantic(
@@ -52,6 +91,23 @@ impl Session {
         child: CreatePartitionSyntax<'_>,
         source: &[u8],
     ) -> Result<bool, QueryError> {
+        match child.bound {
+            PartitionBoundSyntax::List([]) => {
+                return Err(QueryError::semantic("42601", "syntax error at or near \")\"")
+                    .positioned(child.bound_span.end + 1))
+            }
+            PartitionBoundSyntax::List(values) => {
+                for node in values {
+                    validate_bound_expression(node)?;
+                }
+            }
+            PartitionBoundSyntax::Range(lower, upper) => {
+                for node in lower.into_iter().chain(upper) {
+                    validate_bound_expression(node)?;
+                }
+            }
+            PartitionBoundSyntax::Default => {}
+        }
         if child.subpartition.is_some() || child.overrides().next().is_some() {
             return Ok(false);
         }
@@ -102,6 +158,18 @@ impl Session {
         match (key.kind, child.bound) {
             (PartitionKind::Range, PartitionBoundSyntax::Range(..) | PartitionBoundSyntax::Default)
             | (PartitionKind::List, PartitionBoundSyntax::List(_) | PartitionBoundSyntax::Default) => {}
+            (kind @ (PartitionKind::Range | PartitionKind::List), _) => {
+                let strategy = if kind == PartitionKind::Range {
+                    "range"
+                } else {
+                    "list"
+                };
+                return Err(QueryError::semantic(
+                    "0A000",
+                    format!("invalid bound specification for a {strategy} partition"),
+                )
+                .positioned(child.bound_span.start + 1));
+            }
             _ => return Ok(false),
         }
         let slot = schema
@@ -110,6 +178,46 @@ impl Session {
             .partition
             .ok_or(QueryError::InvalidRow)?
             .slot;
+        // Freeze statement-time bounds in the catalog so loading a partition
+        // after restart uses the same interval as the original validation.
+        let nodes: Vec<_> = match child.bound {
+            PartitionBoundSyntax::List(values) => values.iter().collect(),
+            PartitionBoundSyntax::Range(a, b) => a.into_iter().chain(b).collect(),
+            PartitionBoundSyntax::Default => vec![],
+        };
+        let mut frozen = None;
+        let clock = sql_engine::StatementTime::capture();
+        for node in nodes.into_iter().rev() {
+            let Some((_, precision)) = node.statement_timestamp() else {
+                continue;
+            };
+            if precision > 6 {
+                return Err(QueryError::Unsupported);
+            }
+            let micros = clock
+                .evaluation(None)
+                .statement_timestamp
+                .ok_or(QueryError::InvalidRow)?;
+            let unit = 10i64.pow(6 - precision as u32);
+            let dt = row_data::CalendarDateTime::from_epoch(Some((micros + unit / 2) / unit * unit))
+                .ok_or(QueryError::InvalidRow)?;
+            let literal = format!(
+                "'{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:06}'",
+                dt.date.year, dt.date.month, dt.date.day, dt.hour, dt.minute, dt.second, dt.microsecond
+            );
+            let span = node.span();
+            frozen
+                .get_or_insert_with(|| source.to_vec())
+                .splice(span.start..span.end, literal.bytes());
+        }
+        let source = frozen.as_deref().unwrap_or(source);
+        let parsed_bound;
+        let child = if frozen.is_some() {
+            parsed_bound = parse(source, self.compile_settings())?;
+            parsed_bound.create_partition().ok_or(QueryError::InvalidRow)?
+        } else {
+            child
+        };
         access
             .table(reference)?
             .validate_partition(&access, slot, &child)?;

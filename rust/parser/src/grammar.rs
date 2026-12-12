@@ -378,7 +378,12 @@ peg::parser! {
                 Node::new(Kind::UserVariable,vec![]).text(name.0).at(start,name.1)
         }} / expected!("user variable")
         rule atom(level: usize) -> Node
-            = enabled(mode.fold_identifiers) start:position!() "(" _ parent:ident() ")" _ "." _ "*" end:position!() _ {?
+            = enabled(mode.fold_identifiers) start:position!() name:ident() enabled(name.text=="tableoid") "::" _ kw("regclass") end:position!() {?
+                let mut name = Node::name(name);
+                name.children.push(Node::new(Kind::RelationCast,vec![]));
+                Node::new(Kind::Column,vec![name]).expression(start,end)
+            }
+            / enabled(mode.fold_identifiers) start:position!() "(" _ parent:ident() ")" _ "." _ "*" end:position!() _ {?
                 let mut parent = Node::name(parent);
                 parent.children.push(Node::new(Kind::RecordField,vec![]));
                 Node::new(Kind::Column,vec![parent, Node::new(Kind::Star,vec![]).at(end-1,end)]).expression(start,end)
@@ -487,7 +492,12 @@ peg::parser! {
                     None => {
                         let end=parts.last().unwrap().end;
                         let keyword_function=parts.len()==1 && !parts[0].quoted && keyword_function(&parts[0].text);
-                        if keyword_function { Node::call(parts,None,vec![],None,false,start,end) }
+                        if keyword_function {
+                            let args = if mode.fold_identifiers && parts[0].text.eq_ignore_ascii_case("current_timestamp") {
+                                vec![Node::new(Kind::Int,vec![]).value(6)]
+                            } else { vec![] };
+                            Node::call(parts,None,args,None,false,start,end)
+                        }
                         else { Node::column(parts,false,start,end) }
                     },
                     Some((None, end)) => Node::column(parts, true, start, end),
@@ -685,7 +695,10 @@ peg::parser! {
                 let mut arguments=vec![first];arguments.extend(rest);
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("interval".into()),arguments).expression(start,end)
             }
-        rule collated(level: usize) -> Node = value:atom(level) collations:(kw("collate") value:collation_name() { value.with_kind(Kind::Collation) })* {?
+        rule collated(level: usize) -> Node = value:atom(level) collations:(start:position!() kw("collate") value:collation_name() {
+                let end=value.end;
+                value.with_kind(Kind::Collation).at(start,end)
+            })* {?
             collations.into_iter().try_fold(value,|value,collation| {
                 let (start,end)=(value.start,collation.end);
                 Node::named_call(Kind::SetCollation,Node::new(Kind::Ident,vec![]).text("set_collation".into()),vec![value,collation]).expression(start,end)
@@ -1840,6 +1853,8 @@ peg::parser! {
                     Node::new(Kind::PartitionOperatorClass,vec![value,Node::name(name)])
                 } else { value }
             }
+        rule bound_expr() -> Node
+            = start:position!() value:expr(0) end:position!() { value.at(start,end) }
         rule range_datum() -> Node
             = start:position!() kw("minvalue") {Node::new(Kind::MinValue,vec![]).at(start,start+8)}
             / start:position!() kw("maxvalue") {Node::new(Kind::MaxValue,vec![]).at(start,start+8)}
@@ -2095,19 +2110,19 @@ peg::parser! {
                     Node::new(Kind::ColumnDefinition, vec![Node::name(name), Node::new(Kind::ColumnAttributes, attrs)])
                 }) ++ ("," _)) ")" _ { values })?
                 bound_start:position!() bound:(kw("default") { Node::new(Kind::Default,vec![]) }
-                    / kw("for") kw("values") kw("in") "(" _ values:(signed_literal() ++ ("," _)) ")" _ {
-                        Node::new(Kind::ListPartitionElement,values)
+                    / kw("for") kw("values") spec:position!() kw("in") "(" _ values:(bound_expr() ** ("," _)) close:position!() ")" _ {
+                        Node::new(Kind::ListPartitionElement,values).at(spec,close)
                     }
-                    / kw("for") kw("values") kw("from") "(" _ lower:(start:position!() kw("minvalue") { Node::missing().at(start,start+8) } / signed_literal()) ")" _
-                        kw("to") "(" _ upper:(kw("maxvalue") { Node::missing() } / signed_literal()) ")" _ {
-                        Node::new(Kind::RangePartitionElement,vec![lower,upper])
+                    / kw("for") kw("values") spec:position!() kw("from") "(" _ lower:(start:position!() kw("minvalue") { Node::missing().at(start,start+8) } / bound_expr()) ")" _
+                        kw("to") "(" _ upper:(kw("maxvalue") { Node::missing() } / bound_expr()) close:position!() ")" _ {
+                        Node::new(Kind::RangePartitionElement,vec![lower,upper]).at(spec,close)
                     }
                     / kw("for") kw("values") kw("from") "(" _ lower:(range_datum() ++ ("," _)) ")" _
                         kw("to") "(" _ upper:(range_datum() ++ ("," _)) ")" _ {
                         Node::new(Kind::RangePartitionElement,vec![
                             Node::new(Kind::ExprList,lower),Node::new(Kind::ExprList,upper)])
                     }) bound_end:position!() partition:partition_option()? {?
-                let bound = bound.at(bound_start,bound_end);
+                let bound = if bound.kind==Kind::Default { bound.at(bound_start,bound_end) } else { bound };
                 let mut children = vec![Node::relation(name)?, Node::relation(parent)?,
                     Node::new(Kind::TableElements, overrides.unwrap_or_default()), bound];
                 children.extend(partition);
