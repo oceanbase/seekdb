@@ -1,15 +1,16 @@
 # Atomic space publication for the Rust storage engines
 
-Design proposal against `506fd79a9`. This document changes no on-disk
-format or runtime behavior. The target is fresh deployments of the main
-and metadata KV engines. Both retain 4 KiB allocation units and the
-64 KiB normal macroblock size.
+Implemented through `8f048672d` for fresh deployments. Main and KV each
+own one block file, a publication mutex and a separate allocation map.
+They use 4 KiB allocation units and a normal macroblock size of 64 KiB.
+The file header occupies page zero permanently. The allocator reserves it
+outside the bitmap. The SSTable formats are STLEAF02 for inline data,
+STROOT07 for small indexes and STTREE02 for paged indexes.
 
 ## One durable decision per replacement
 
 A bit set in the durable allocation map means the page cannot be reused.
-The page belongs to a current object, a retired extent awaiting collection,
-or the file header. A reader can still use retired pages.
+The page belongs to a current object or a retired extent awaiting collection. A reader can still use retired pages.
 The single source of truth is the metadata transaction selecting the
 SSTable manifest and its matching allocation changes.
 
@@ -27,12 +28,14 @@ Metadata-only updates must not change physical reachability.
 | storage-metadata | Atomic read and write contract, including definite failure and uncertain commit |
 | storage-engine | Invoke bounded work from the existing maintenance cycle and enforce startup ordering |
 
-Keep allocation records in a reserved metadata key family. The main database
+[Allocation records](../../../rust/storage/tablet-storage/src/sstable_manifest/allocation.rs)
+use reserved key prefixes 12 for the header, 13 for summaries, 14 for
+bitmaps and 15 for retirement batches. The main database
 uses [KVStore](../../../rust/storage/kv/src/metadata.rs). KV opens its own
 [file-backed metadata store](../../../rust/storage/storage-metadata/src/file.rs)
 whose manifest selects a durable records prefix. Neither backend needs an
 additional allocator WAL or recursively opens the same storage instance.
-Keep metadata I/O out of allocator critical sections. The dependency order
+A cache miss drops the allocator lock before opening a metadata snapshot. The dependency order
 is main publication, KV, then file metadata. A callback from a lower layer
 must never acquire the main publication lock.
 
@@ -50,9 +53,9 @@ must never acquire the main publication lock.
    Read the latest committed bitmap pages in the transaction. Apply only
    this operation's new bits. Update free counts, generation high-water
    mark, physical publication sequence, manifests, coverage and retirement
-   records together. Leave retired bits set. After durable success, install
-   the new views and invalidate or replace affected cached pages before
-   releasing reservations and admitting readers of the new sequence.
+   records together. Leave retired bits set. After durable success, replace
+   cached pages and release reservations under the allocator lock. Then
+   install the new views as a group under the state write lock.
    No other writer's provisional bits can enter this transaction.
 3. **Reclaim.** A maintenance pass selects a bounded retirement batch
    whose old views are no longer readable. Recheck the retirement record
@@ -82,24 +85,29 @@ protects M1. Readers entering at 12 require neither retired block.
 
 ### Read lifetime and ownership rules
 
-Pin the current file sequence while holding the same state read lock
-used to select the view. Register only active readers. A newly opened
-reader of an unchanged tablet takes the current file sequence. Use one
-shared guard per pinned operation across cursors, merge inputs, delayed
-values and outstanding physical I/O. A canceled request releases its
-guard only after the device operation has retired. The existing
-[scan streams](../../../rust/storage/tablet-storage/src/disk_rows.rs)
-can outlive a tablet view through an independent SSTable Arc. Remove
-unguarded escape paths before removing physical block holds.
+A view read clones the selected Arc under the state read lock. Scans
+that outlive that view hold their own Arc to the SSTable. Deferred values
+are decoded before the cursor gives up its table. The publication mutex
+serializes writers, paired metadata snapshots and bitmap cache fills.
+Plain view pins do not take that mutex. A writer swaps the whole group
+under the state write lock after durable commit. It drops displaced views
+outside that lock.
 
-A retirement at sequence E is eligible when every active guard has
-sequence at least E and no recoverable durable root can reach the extent.
-The file-wide minimum conservatively delays unrelated tablets during
-long reads. A persisted backup or restore point selecting old physical
-roots would need a durable pin. Current logical snapshots still use the
-MVCC history floor. Tablet deletion retains its existing checkpoint and
-snapshot gates in [history](../../../rust/storage/tablet-storage/src/history.rs).
-Do not use transaction SCNs to order file publications.
+The implementation registers guards at removal. An SSTable about to be
+removed gets one lifetime token. The publisher queues a weak reference
+with the removal sequence, including for inputs that transfer data to
+their successors. Until the last strong reference goes away the reader
+can still use the table. The oldest live removal at E prevents reclaiming
+batches at E or later. Unchanged tables require no registration. I/O
+regions hold independent leases until their final completion. Reclamation
+checks those leases before clearing any page. Managed files require an
+object owner for I/O. A bare address cannot open an independent region.
+
+This rule can delay unrelated later retirements within the file.
+Transaction SCNs continue to govern logical version retention. Tablet
+deletion retains the checkpoint and snapshot gates in
+[history](../../../rust/storage/tablet-storage/src/history.rs). Adding
+durable backups selecting old physical roots would require a durable pin.
 
 A live extent must have one owner in the selected manifests. A transfer
 moves it from a removed input to exactly one replacement. Enforce this
@@ -120,11 +128,24 @@ separate values within that transaction. The backend owns redo batching
 and recovery. Measure peak memory and publication latency for fragmented
 replacements and FileStore compaction.
 
-Grow and sync the physical file before exposing capacity in metadata.
-To shrink, exclude new reservations from the suffix, verify that it has
-no occupied pages or outstanding I/O, durably lower the usable limit,
-then truncate. An extra physical suffix is unavailable until readmitted.
-A physical file shorter than the committed limit is an error.
+[Allocation](../../../rust/storage/storage-io/src/bitmap.rs) intersects
+durable free runs with temporary reservations. Each extent fits in one
+shard. A chain or SSTable can span arbitrarily many shards within file and
+format limits. Searching resumes at the cache miss and rechecks the map
+version after loading. File growth is synchronized before use. The highest
+occupied page across checked summaries defines the minimum physical length.
+A shorter file fails to open. A longer file supplies unused capacity.
+Truncation under the allocator lock excludes reservations and keeps at
+least the committed high point, rounded up to a block boundary.
+
+Space maintenance checks up to 1,024 tablets and relocates at most one
+SSTable per pass. The per-table end includes root, data, index and
+overflow objects. Only a selected candidate needs a lower index walk.
+The regular maintenance cycle also processes a retirement batch before
+history work to keep a large merge from repeatedly consuming its budget.
+The queue uses monotonically increasing record IDs and at most 240
+ranges per record. One transaction can drain multiple complete records
+until it has collected at least 240 ranges or reaches a blocker.
 
 ## Crash and recovery checks
 
@@ -136,41 +157,92 @@ A physical file shorter than the committed limit is an error.
 | After releasing a batch before updating RAM | Bits clear, batch consumed, later reuse protected from duplicate cleanup |
 | While acknowledging a commit | Fence and reopen, accept only the complete state selected by the backend |
 
-Open KV's metadata first, then KV, then the main metadata snapshot.
-Read each file's capacity, sequence, generation and summaries from its
-selected state. Stream outstanding work in bounded batches. Recover
-upper indexes and defer data and leaf verification to reads, with a
-separate full scrub for latent corruption. Invalid allocation metadata
-must fail closed. Never rebuild an empty map on a missing or corrupt
-record. This changes when latent data corruption is detected and requires
-explicit validation before switching startup.
+Open file metadata, KV and then the main metadata snapshot. Check the
+header, summary digest, bitmap keys and retirement sequence. Validate
+bitmap contents against the summary on a cache miss or an edit. Missing
+keys fail startup. Damaged payloads fail on use. Read the selected roots,
+including inline rows, and defer leaf, overflow and data verification.
+An explicit `TabletStore::scrub()` walks every selected object and compares
+live and retired coverage to the bitmap and summaries. Run it offline.
+It serializes publications and builds temporary verification bitmaps.
 
-## Implementation and verification order
+## Delivery and verification log
 
-1. Generate ownership changes while retaining existing block holds.
-   Check transfers and retirements against full reachability after every
-   publication in tests, including mixed old and new physical generations.
-2. Persist shadow allocation metadata through both backends. Exercise
-   shared bitmap pages, group publication, unknown
-   commits, cleanup retries, file capacity changes and out-of-space errors.
-   Compare each recovered bitmap with a full offline reachability walk.
-3. Propagate guards through every reader and I/O lifetime. Test stalled
-   readers spanning multiple replacements, concurrent compaction, old
-   transaction snapshots and delayed completions after cancellation.
-4. Switch allocation and recovery together, remove the resident per-block
-   owner map and fragment lists, and validate no eager data reads at open.
-   Measure peak RSS, metadata write amplification, KV compaction, long
-   reader backlog and restart time for both engines.
+| Stage | Action and reason | Verification |
+| --- | --- | --- |
+| M10, 6322a1834 | Separate the publication mutex and view lock to keep metadata sync off the plain read path. | Pin a view while a metadata writer is stopped. |
+| M11, b0c996ca1 | Bound the committed bitmap cache and keep only reservations in the slot map. | Compare placement and summaries with a page oracle. |
+| M12, 30d3d4830 and e3d72d808 | Account for roots, leaves, overflow, new extents and exact transfers in the manifest commit. | Concurrent reservations in one shard, two-shard abort and commit, stale group rejection. |
+| M13, e3d72d808 | Queue durable retirement records and guard old SSTables and I/O. | A detached cursor reads 9,000 rows after a merge transfers its macros and the successor is removed. |
+| M14, 30d3d4830 and e3d72d808 | Persist upper bounds and defer lower reads to reduce startup work. | Read a damaged data block after a successful open, detect damage by scrub, reject a missing bitmap key. |
+| M15, e4e160822 | Cache the full physical end and batch cleanup to limit maintenance work. | Relocate inline and overflow rows while a pinned reader delays truncation. |
+| M16, 8f048672d | Pair cache fills with publication, fence borrowed files after an unknown result and avoid reading a single-fragment root twice. | Exercise five process exits and a lost commit acknowledgement, stale cache fill and delayed region release. |
 
-### Design review log
+The five exit points cover copy, durable selection before RAM installation,
+installed publication, committed cleanup before RAM installation and
+truncation. Each case reopens twice, checks the selected value and root
+placement, allocates space and scrubs. The unknown-result test drops a
+successful transaction acknowledgement and checks fencing and recovery.
+An isolated mutation reversing reader eligibility failed the detached
+cursor test at its first premature release.
 
-Inspected manifest selection, failure fencing, independent cursor ownership,
-fork, tablet removal and both metadata backends at `506fd79a9`. A temporary
-state explorer checked 11,183 states and 43,440 transitions with four data
-blocks, up to four replacements and two reader pins. It detected split
-publication, protecting only the immediately previous view, and freeing
-without consuming the retirement record. The model covers ordinary
-publication, crash and retry. It excludes file growth, actual
-I/O, multiple concurrent publishers and backend failures inside a commit.
-This is design evidence only. Production implementation and crash tests
-remain outstanding.
+### Measurements
+
+A Linux release probe with 64 KiB blocks and 512-byte pseudorandom
+values counted live heap requests above an opened-file baseline before
+point lookups. It supplied verified shard summaries directly from
+the writer's physical IDs. These figures cover the new summaries and
+recovered SSTable, excluding the harness, persistent metadata backend,
+allocator rounding and warmed caches. The earlier paged numbers are from
+the [metadata report](rust-row-storage-roadmap.md).
+
+| Rows | Key bytes | Macros | Prior bytes per macro | Reopened heap bytes | New bytes per macro |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 131,072 | 8 | 1,102 | 102 | 2,096 | 1.90 |
+| 524,288 | 8 | 4,406 | 102 | 6,672 | 1.51 |
+| 131,072 | 128 | 1,192 | 98 | 4,065 | 3.41 |
+
+Each case ran four rounds of 4,096 checked point reads followed by scrub.
+Writing the 4,406-macro table still took 450,164 live heap bytes before
+publication. Writers, large transaction deltas, newly written spanning
+objects, active readers and a full scrub all have additional costs.
+A file-wide bitmap cache of 1 MiB does not cap total process memory.
+
+A second probe created one million tablet IDs, wrote one eight-byte
+value at a one-byte key per populated tablet, checkpointed, reopened
+in another process and verified every ID and value. A subsequent open
+with the final code repeated those checks and scrubbed the main store.
+
+| Populated | Checkpoint s | First open s | First verification peak MiB | Repeat open s | Repeat peak MiB | Scrub s | Main SSTable file MiB |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 11.24 | 36.55 | 993.0 | 8.83 | 1,005.3 | 0.13 | 64.13 |
+| 1,000,000 | 677.39 | 46.81 | 1,948.2 | 43.02 | 1,273.5 | 6.39 | 3,936.13 |
+
+These are individual shared-host measurements. The fully populated
+writer used the first integrated implementation before the search and
+maintenance refinements. The first verifiers included the single-root
+read optimization. The repeat verifier used the implementation through
+`8f048672d`, including the cache-fill ordering and fencing changes.
+Peak RSS includes the verification program and expected IDs. File size
+excludes KV and WAL. Background work, OS cache state and simultaneous
+builds varied. A separate 10,000-value run checkpointed in 7.89 seconds
+and opened in 7.71 seconds. The earlier M9 million-value checkpoint
+took 346.19 seconds. Investigate the slower checkpoint with matched
+builds and host load. Measure per-tablet bitmap updates, KV WAL volume,
+sync time and compaction before attributing the difference to one cause.
+
+A separate KV run committed 32,768 distinct keys with 512-byte values
+using 32 writers in 0.698 seconds. Median and p99 commit-loop times were
+575 and 2,456 microseconds. Reopening and scanning checked every pair.
+This short run cannot establish sustained compaction throughput.
+
+### Regression status
+
+The local 13-package Cargo suite passed 641 tests with 16 ignored,
+excluding a repeated child-process invocation. The release server passed
+`tests/recovery/native_server.py` over the PostgreSQL protocol. That
+covered SIGKILL during a transaction, streamed values, DDL, index
+lifecycle, concurrent writes, savepoints, WAL recycling and shutdown.
+The same SQL results and visibility rules apply. Downstream
+`seekdb_test` is pending. Local process exits do not simulate power loss,
+and no full-device or terabyte-scale fragmented publication was measured.

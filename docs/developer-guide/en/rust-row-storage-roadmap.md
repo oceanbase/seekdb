@@ -10,9 +10,12 @@ reference for behavior. All changes, tests and release decisions belong to
 `seekrust`. Fresh deployments allow new formats. There is no branch
 synchronization, binary compatibility or dual-backend requirement.
 
-The [space publication proposal](rust-space-publication.md) describes a
-future replacement for resident per-block ownership and eager startup
-validation. The delivery reports below describe implemented behavior.
+## M10 through M16 delivery report
+
+[Atomic space publication](rust-space-publication.md) records the shipped
+protocol, module responsibilities, tests and measurements through
+`8f048672d`. Both engines use it for new deployments. The reports below
+describe older revisions, including their earlier formats and startup scans.
 
 ## Macroblock metadata and paged SSTable indexes
 
