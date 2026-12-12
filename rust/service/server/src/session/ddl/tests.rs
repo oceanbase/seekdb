@@ -14,7 +14,7 @@
 
 use super::{Catalog, Ddl, QueryError};
 use crate::instance::Instance;
-use crate::rows::RowStore;
+use row_store::RowStore;
 use std::time::{Duration, Instant};
 use transaction::{Isolation, Mutation, TabletId};
 

@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use crate::rows::RowStore;
+use row_store::RowStore;
 use kv::KVStore;
 use storage_engine::{Error, StorageDirectory};
 

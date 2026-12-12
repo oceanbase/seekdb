@@ -12,18 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use tablet_storage::TabletRead;
-use transaction::{Mutation, Snapshot, Statement, TabletId, Transaction, WriteTarget};
+use transaction::{Mutation, Statement, TabletId, Transaction, WriteTarget};
 
-use crate::rows::RowStore;
-use crate::session::QueryError;
+use crate::table::row_key;
+use crate::{Error, RowStore, Table};
+use row_data::Value;
 
-pub(super) struct PinnedRows {
-    pub table: TabletRead,
-    pub indexes: Vec<(TabletId, TabletRead)>,
-}
-
-pub(super) enum RowWrite<'a> {
+enum RowWrite<'a> {
     Insert {
         key: &'a [u8],
         value: &'a [u8],
@@ -39,46 +34,24 @@ pub(super) enum RowWrite<'a> {
     },
 }
 
-pub(super) struct IndexKeys {
-    pub tablet: TabletId,
-    pub unique: bool,
-    pub before: Option<Vec<u8>>,
-    pub after: Option<Vec<u8>>,
+struct IndexKeys {
+    tablet: TabletId,
+    unique: bool,
+    before: Option<Vec<u8>>,
+    after: Option<Vec<u8>>,
 }
 
 impl RowStore {
-    pub(super) fn pin_table(
-        &self,
-        snapshot: &Snapshot,
-        table: TabletId,
-        indexes: impl IntoIterator<Item = TabletId>,
-    ) -> Result<PinnedRows, QueryError> {
-        let table = self
-            .tablets()
-            .pin_read(table, snapshot)
-            .map_err(QueryError::tablet)?;
-        let indexes = indexes
-            .into_iter()
-            .map(|tablet| {
-                self.tablets()
-                    .pin_read(tablet, snapshot)
-                    .map(|read| (tablet, read))
-                    .map_err(QueryError::tablet)
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(PinnedRows { table, indexes })
-    }
-
     /// Stage the base row and its index changes in one statement.
     /// The caller rolls back the statement if a write or index key fails.
-    pub(super) fn write_row(
+    fn write_row(
         &self,
         tx: &Transaction,
         statement: &Statement,
         target: WriteTarget,
         row: RowWrite<'_>,
-        indexes: impl IntoIterator<Item = Result<IndexKeys, QueryError>>,
-    ) -> Result<(), QueryError> {
+        indexes: impl IntoIterator<Item = Result<IndexKeys, Error>>,
+    ) -> Result<(), Error> {
         let (mutation, check_absent) = match row {
             RowWrite::Insert { key, value } => (Mutation::insert(key, value), true),
             RowWrite::Update { key, before, after } => {
@@ -124,7 +97,7 @@ impl RowStore {
         target: WriteTarget,
         mutation: Mutation<'_>,
         check_absent: bool,
-    ) -> Result<(), QueryError> {
+    ) -> Result<(), Error> {
         let result = if check_absent {
             self.tablets()
                 .insert_batch(
@@ -134,23 +107,108 @@ impl RowStore {
                     target,
                     &[mutation],
                 )
-                .map_err(QueryError::tablet)
+                .map_err(Error::from)
         } else {
             self.transaction_engine()
                 .write_statement_batch(tx, statement, target, &[mutation])
-                .map_err(QueryError::Transaction)
+                .map_err(Error::Transaction)
         };
         match result {
-            Err(QueryError::Transaction(transaction::Error::Conflict)) => {
+            Err(Error::Transaction(transaction::Error::Conflict)) => {
                 // The current statement boundary and exact key are both live here.
                 // A missing watch means the holder already released the lock.
                 let release = self
                     .transaction_engine()
                     .watch_statement_write_blocker(tx, statement, target, &[mutation.key()])
-                    .map_err(QueryError::Transaction)?;
-                Err(QueryError::RowConflict(release))
+                    .map_err(Error::Transaction)?;
+                Err(Error::RowConflict(release))
             }
             result => result,
         }
+    }
+}
+
+fn index_keys<'a>(
+    table: &'a Table,
+    primary: &'a [u8],
+    before: Option<&'a [Value]>,
+    after: Option<&'a [Value]>,
+) -> impl Iterator<Item = Result<IndexKeys, Error>> + 'a {
+    table.indexes.iter().map(move |index| {
+        let encode = |row| table.index_key(index.column, index.unique, primary, row);
+        Ok(IndexKeys {
+            tablet: index.tablet,
+            unique: index.unique,
+            before: before.map(encode).transpose()?.flatten(),
+            after: after.map(encode).transpose()?.flatten(),
+        })
+    })
+}
+
+impl RowStore {
+    pub fn insert(
+        &self,
+        tx: &Transaction,
+        statement: &Statement,
+        table: &Table,
+        row: &[Value],
+    ) -> Result<(), Error> {
+        let key = row_key(row)?;
+        let value = table.encode(row)?;
+        self.write_row(
+            tx,
+            statement,
+            table.write_target,
+            RowWrite::Insert {
+                key: &key,
+                value: &value,
+            },
+            index_keys(table, &key, None, Some(row)),
+        )
+    }
+
+    pub fn delete(
+        &self,
+        tx: &Transaction,
+        statement: &Statement,
+        table: &Table,
+        row: &[Value],
+    ) -> Result<(), Error> {
+        let key = row_key(row)?;
+        let old = table.encode(row)?;
+        self.write_row(
+            tx,
+            statement,
+            table.write_target,
+            RowWrite::Delete {
+                key: &key,
+                before: &old,
+            },
+            index_keys(table, &key, Some(row), None),
+        )
+    }
+
+    pub fn update(
+        &self,
+        tx: &Transaction,
+        statement: &Statement,
+        table: &Table,
+        before: &[Value],
+        after: &[Value],
+    ) -> Result<(), Error> {
+        let key = row_key(before)?;
+        let old = table.encode(before)?;
+        let new = table.encode(after)?;
+        self.write_row(
+            tx,
+            statement,
+            table.write_target,
+            RowWrite::Update {
+                key: &key,
+                before: &old,
+                after: &new,
+            },
+            index_keys(table, &key, Some(before), Some(after)),
+        )
     }
 }

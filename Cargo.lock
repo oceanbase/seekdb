@@ -1383,6 +1383,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "row-store"
+version = "0.1.0"
+dependencies = [
+ "catalog-metadata",
+ "native-catalog",
+ "row-data",
+ "sql-types",
+ "storage-engine",
+ "storage-metadata",
+ "tablet-storage",
+ "transaction",
+]
+
+[[package]]
 name = "rustc_version"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1560,6 +1574,7 @@ dependencies = [
  "postgres-types",
  "rand",
  "row-data",
+ "row-store",
  "scalar",
  "sql-engine",
  "sql-types",

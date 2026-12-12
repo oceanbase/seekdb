@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::rows::{Access, RelationDependency, Table};
+use crate::rows::{Access, RelationDependency};
 use variables::instance::{Config, Input};
 use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use row_data::Value;
@@ -22,7 +22,7 @@ use std::time::Instant;
 use std::{io, num::NonZeroUsize, sync::Arc};
 
 use native_catalog::Catalog;
-use crate::rows::RowStore;
+use row_store::{RowStore, Table};
 use sql_engine::{
     DdlStatement, SavepointCommand, SessionCommand, Statement,
     TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,

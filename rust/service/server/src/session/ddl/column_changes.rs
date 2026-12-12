@@ -16,7 +16,8 @@ use catalog_metadata::native_table::{ColumnLifetime, VersionedColumn};
 use native_catalog::Catalog;
 use sql_engine::{ColumnChange, TableReference};
 
-use crate::rows::{table_columns, table_name, Table};
+use crate::rows::{table_columns, table_name};
+use row_store::Table;
 
 use super::{Ddl, QueryError, Session};
 

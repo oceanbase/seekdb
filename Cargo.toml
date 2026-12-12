@@ -42,6 +42,7 @@ pl-runtime = { path = "rust/sql/pl-runtime" }
 codegen = { path = "rust/sql/codegen" }
 regex-engine = { path = "rust/libraries/regex-engine" }
 rewrite = { path = "rust/sql/rewrite" }
+row-store = { path = "rust/sql/row-store" }
 row-data = { path = "rust/shared/row-data" }
 rpc = { path = "rust/runtime/rpc" }
 scalar = { path = "rust/sql/scalar" }

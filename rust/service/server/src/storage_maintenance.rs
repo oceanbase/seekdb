@@ -20,7 +20,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use storage_engine::Error;
-use crate::rows::RowStore;
+use row_store::RowStore;
 use variables::Key;
 
 pub(crate) struct StorageMaintenanceWorker {

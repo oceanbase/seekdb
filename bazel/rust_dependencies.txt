@@ -43,6 +43,7 @@ scalar: row-data sql-decimal sql-types
 pl-runtime: parser row-data scalar sql-decimal sql-types
 
 # Shared types and row data (rust/shared)
+row-store: catalog-metadata native-catalog row-data sql-types storage-engine storage-metadata tablet-storage transaction
 row-data: sql-decimal sql-types
 sql-decimal:
 sql-types: sql-decimal
@@ -80,7 +81,7 @@ local: kv
 path-utils:
 
 # Services (rust/service)
-server: catalog-metadata dev/wal executor fulltext kv native-catalog parser physical-plan row-data scalar sql-engine sql-types storage-engine storage-metadata tablet-storage transaction variables
+server: catalog-metadata dev/wal executor fulltext kv native-catalog parser physical-plan row-data row-store scalar sql-engine sql-types storage-engine storage-metadata tablet-storage transaction variables
 
 # Libraries (rust/libraries)
 uuid-generator:

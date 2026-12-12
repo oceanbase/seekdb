@@ -23,6 +23,7 @@ The following dependencies are direct dependencies within the SQL pipeline. Shar
 - `optimizer` builds the initial logical tree from the rewritten query. Its dependencies are logical types and SQL types.
 - `codegen` lowers that tree to a `PhysicalPlan` containing the operator root and output layout. It selects access paths and join implementations, assigns physical slots and identifies shared expressions within projections.
 - `executor` depends on `physical-plan` and `scalar`. It creates cursors, buffers, and partition workers on a statement snapshot. Consumers pull typed batches with a result layout. Adjacent row operators borrow storage input and produce owned values when a batch crosses the executor boundary.
+- `row-store` opens the main storage engine and uses resolved table descriptors to encode and decode rows, scan primary and secondary keys, and stage row and index mutations in the same statement.
 - `pl-runtime` depends on `parser` and `scalar`. SQL binding and PL share declaration rules in `sql-types`.
 - `sql-engine` composes parsing, binding, planning, and execution. It owns compiled query and write plans and translates errors before they reach the caller.
 
@@ -39,6 +40,7 @@ Each crate manifest declares its direct dependencies. The [workspace manifest](.
 - `server/src/session.rs` owns statement dispatch, session variables, and the
   transaction handle. The session supplies catalog and storage access to
   `sql-engine` and pulls typed batches from `CompiledQuery::execute`.
+- `server/src/rows.rs` looks up table definitions in the statement snapshot and adapts `row-store` reads and writes to the executor interfaces.
 - `server/src/session/ddl.rs` owns DDL execution and its transaction boundary,
   including the lifecycle lock and online index backfill. It stages SQL
   metadata changes and storage effects in the same transaction.

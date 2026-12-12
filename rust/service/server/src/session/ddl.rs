@@ -16,10 +16,10 @@ use std::num::NonZeroU64;
 
 use native_catalog::{Catalog, CatalogEdit, Index, RelationId, TableName};
 use sql_engine::{DdlStatement, TransactionCommand};
-use crate::rows::RowStore;
+use row_store::{RowStore, Table};
 use transaction::{Isolation, TabletId, Transaction};
 
-use crate::rows::{table_name, Access, Table};
+use crate::rows::{table_name, Access};
 
 use super::{QueryError, Session};
 
@@ -73,7 +73,7 @@ impl Session {
                 if !columns.indexes.is_empty() {
                     return Err(QueryError::Unsupported);
                 }
-                Table::layout_for(&columns.columns)?;
+                Table::validate_layout(&columns.columns)?;
                 let definition = catalog_metadata::native_table::encode(&columns.columns)
                     .map_err(|_| QueryError::InvalidRow)?;
                 self.begin_ddl()?;
@@ -122,7 +122,8 @@ impl Session {
                     index.name,
                     column,
                     index.unique,
-                    |primary, row| table.backfill_key(column, index.unique, primary, row),
+                    |primary, row| table.backfill_key(column, index.unique, primary, row)
+                        .map_err(|_| QueryError::catalog(native_catalog::Error::InvalidCatalog)),
                 ) {
                     Ok(()) => Ok(()),
                     Err(QueryError::Catalog(error))

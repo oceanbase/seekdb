@@ -30,7 +30,7 @@ use std::thread::{self, JoinHandle};
 use variables::{instance::{Config, Values}, Key};
 use native_catalog::Catalog;
 use instance::Instance;
-use rows::RowStore;
+use row_store::RowStore;
 
 const MAX_CONNECTIONS: usize = 128;
 
