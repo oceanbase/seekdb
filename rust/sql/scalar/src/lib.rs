@@ -36,7 +36,7 @@ pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
     BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetId, EnumSetKind, EnumSetType, FloatingDeclarationError,
     FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth, SqlCollation,
-    SqlType, TemporalType, TextCollation, LobKind, TextLobType, TextType,
+    PhysicalType, SqlType, TemporalType, TextCollation, LobKind, TextLobType, TextType,
 };
 
 /// The session semantics used by every scalar expression in one execution.
@@ -1385,12 +1385,28 @@ impl PhysicalExpr {
         parameters: &'a [Value],
         context: EvalContext<'_>,
     ) -> Result<Vec<Value>, Error> {
+        let mut values = Vec::with_capacity(expressions.len());
+        Self::evaluate_projection_into(expressions.iter().enumerate().map(|(i, e)| (i, e.as_ref())),
+            slots, input, parameters, context, |_, value| { values.push(value); Ok(()) })?;
+        Ok(values)
+    }
+
+    /// Emit computed output slots in SQL order, sharing the memo only within this row.
+    pub fn evaluate_projection_into<'a>(
+        expressions: impl Iterator<Item = (usize, &'a Self)>,
+        slots: usize,
+        input: impl Fn(InputSlot) -> Result<ValueRef<'a>, Error>,
+        parameters: &'a [Value],
+        context: EvalContext<'_>,
+        mut write: impl FnMut(usize, Value) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let memo = (slots != 0).then(|| std::cell::RefCell::new(vec![None; slots]));
         let input = |slot| input(slot).map(EvalValue::Borrowed);
-        expressions.iter().enumerate().map(|(index, expression)| {
+        for (index, expression) in expressions {
             context.check_iteration(index)?;
-            expression.eval(&input, parameters, context, memo.as_ref())
-        }).collect()
+            write(index, expression.eval(&input, parameters, context, memo.as_ref())?)?;
+        }
+        Ok(())
     }
 
     pub fn evaluate(&self, inputs: &[Value]) -> Result<Value, Error> {

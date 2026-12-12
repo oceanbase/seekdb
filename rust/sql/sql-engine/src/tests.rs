@@ -836,8 +836,7 @@ fn composed_projections_evaluate_the_child_output() {
     }]);
     let project = |input, expression| PhysicalNode::Projection {
         input: Box::new(input),
-        expressions: Projection::Expressions { expressions: vec![expression], memo_slots: 0 },
-        output: layout.clone(),
+        expressions: Projection::bind(vec![expression], &[*layout.column(0).unwrap()], 0).unwrap(),
     };
     let first = project(PhysicalNode::OneRow, PhysicalExpr::constant(Value::Signed(19)));
     let second = project(first, PhysicalExpr::try_new(PhysicalExprKind::Binary(
@@ -853,6 +852,33 @@ fn composed_projections_evaluate_the_child_output() {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, None);
         Ok(())
     }).unwrap();
+}
+
+#[test]
+fn select_exposes_forwarded_columns_and_dense_results_at_both_pull_sizes() {
+    let sql = b"SELECT id AS x, id * 2 AS total, id AS y FROM sample WHERE id BETWEEN 1 AND 5 AND id > 2";
+    let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
+        .unwrap_or_else(|_| panic!("expected SQL"));
+    let Statement::Select { query, .. } = parsed.classify::<StorageError>().unwrap_or_else(|_| panic!("expected query"))
+        else { panic!("expected SELECT") };
+    let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog)).unwrap_or_else(|_| panic!("expected plan"));
+    assert_eq!(plan.columns().iter().map(|c| c.name.as_slice()).collect::<Vec<_>>(), [b"x".as_slice(), b"total", b"y"]);
+    for requested in [1, 8] {
+        let mut results = Vec::new();
+        plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+            while let Some(batch) = batches.next_columns(NonZeroUsize::new(requested).unwrap())? {
+                let col = |slot| batch.column(slot).unwrap();
+                for row in 0..batch.row_count() {
+                    results.push([0, 1, 2].map(|i| col(i).read_i64(row).unwrap().unwrap()));
+                }
+                let row_data::I64View::Dense { values: first, .. } = col(0).i64_view().unwrap() else { panic!() };
+                let row_data::I64View::Dense { values: last, .. } = col(2).i64_view().unwrap() else { panic!() };
+                assert_eq!(first.as_ptr(), last.as_ptr());
+            }
+            Ok(())
+        }).unwrap();
+        assert_eq!(results, [[3, 6, 3], [4, 8, 4], [5, 10, 5]]);
+    }
 }
 
 #[test]
@@ -882,8 +908,7 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
     }).unwrap();
     let plan = PhysicalNode::Projection {
         input: Box::new(PhysicalNode::OneRow),
-        expressions: Projection::Expressions { expressions: vec![cast], memo_slots: 0 },
-        output: layout.clone(),
+        expressions: Projection::bind(vec![cast], &[*layout.column(0).unwrap()], 0).unwrap(),
     };
 
     let plan = physical_plan::PhysicalPlan { root: plan, output: layout };
@@ -900,6 +925,33 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
             Ok(())
         }).unwrap();
     }
+}
+
+#[test]
+fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
+    use physical_plan::{PhysicalNode, PhysicalPlan, Projection};
+    use scalar::{BinaryOp, CollationCoercibility, InputSlot, PhysicalExpr, PhysicalExprKind as Kind, TextCollation, TextType};
+    let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Coercible);
+    let int = ColumnDesc { ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)), nullable: false };
+    let string = ColumnDesc { ty: SqlType::Varchar(sql_types::CharacterType { max_chars: 8, text }), nullable: true };
+    let rows = [0xff, 0xfe].map(|b| vec![PhysicalExpr::constant(Value::Binary(vec![b].into()))]).into();
+    let convert = PhysicalExpr::try_new(Kind::ConvertUtf8 { input: PhysicalExpr::input(InputSlot(0)), target: text }).unwrap();
+    let warn = PhysicalNode::Projection { input: Box::new(PhysicalNode::Values { rows }),
+        expressions: Projection::bind(vec![convert], &[string], 0).unwrap() };
+    let overflow = PhysicalExpr::try_new(Kind::Binary(BinaryOp::MulSigned,
+        PhysicalExpr::constant(Value::Signed(i64::MAX)), PhysicalExpr::constant(Value::Signed(2)))).unwrap();
+    let plan = PhysicalPlan { root: PhysicalNode::Projection { input: Box::new(warn),
+        expressions: Projection::bind(vec![overflow], &[int], 0).unwrap() }, output: RowLayout::new(vec![int]) };
+    let seen = std::cell::RefCell::new(Vec::new());
+    let warning = |w: scalar::Warning<'_>| if let scalar::Warning::InvalidUtf8(b) = w { seen.borrow_mut().push(b.to_vec()); };
+    let eval = scalar::EvalContext { warning: Some(&warning), ..Default::default() };
+    let result = executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), eval, |mut batches| {
+        let error = batches.next_columns(NonZeroUsize::new(8).unwrap()).unwrap_err();
+        assert!(batches.next_columns(NonZeroUsize::MIN)?.is_none());
+        Err(error)
+    });
+    assert!(result.is_err());
+    assert_eq!(*seen.borrow(), [vec![0xff]]);
 }
 
 #[test]
