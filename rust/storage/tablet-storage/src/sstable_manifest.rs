@@ -102,7 +102,7 @@ impl Store {
             }
             references.insert(tablet, decode(Some(&value))?);
         }
-        let mut file = if references.is_empty() && snapshot.get(&[12])?.is_none() {
+        let mut file = if references.is_empty() && snapshot.get(allocation::HEADER)?.is_none() {
             UnmarkedBlockFile::open(path, config, budget, durability, summary)?
         } else {
             UnmarkedBlockFile::open_existing(path, config)?

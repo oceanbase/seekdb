@@ -22,7 +22,7 @@ use storage_io::{
 use storage_metadata::{Snapshot, Transaction, Range};
 use std::{collections::VecDeque, sync::Weak};
 
-const HEADER: &[u8] = &[12];
+pub(super) const HEADER: &[u8] = &[12];
 const SUMMARY: u8 = 13;
 const BITS: u8 = 14;
 const RETIRE: u8 = 15;
@@ -103,6 +103,9 @@ pub(super) struct Space {
     // A table removed at E may still read any extent transferred through
     // subsequent replacements. The oldest such table blocks all later frees.
     readers: VecDeque<(u64, Weak<()>)>,
+    // Bound stale entries behind a long-lived reader without scanning all
+    // readers on each publication.
+    prune_at: usize,
 }
 
 impl Space {
@@ -163,6 +166,7 @@ impl Space {
         Ok(Self {
             head,
             readers: VecDeque::new(),
+            prune_at: 1024,
         })
     }
 
@@ -241,19 +245,27 @@ impl Space {
     pub fn reclaim(&self, file: &BlockFile, txn: &mut Transaction<'_>) -> Result<Option<Install>> {
         self.check_head(txn)?;
         let mut head = self.head;
-        let k = key(RETIRE, head.front);
-        let data = txn.get(&k)?.ok_or(Error::Corrupt)?;
-        let (epoch, ranges) = retirement(head, &data, head.front)?;
-        if self.readers.front().is_some_and(|(e, _)| *e <= epoch)
-            || ranges.iter().any(|&(a, b)| file.pages_in_use(a, b))
-        {
+        let mut spans = Vec::new();
+        while head.front < head.back && spans.len() < BATCH {
+            let k = key(RETIRE, head.front);
+            let data = txn.get(&k)?.ok_or(Error::Corrupt)?;
+            let (epoch, ranges) = retirement(head, &data, head.front)?;
+            if self.readers.front().is_some_and(|(e, _)| *e <= epoch)
+                || ranges.iter().any(|&(a, b)| file.pages_in_use(a, b))
+            {
+                break;
+            }
+            if !txn.delete(&k)? {
+                return Err(Error::Corrupt);
+            }
+            spans.extend(ranges);
+            head.front += 1;
+        }
+        if spans.is_empty() {
             return Ok(None);
         }
-        let changes = edit(txn, &mut head, &ranges, false)?;
-        if !txn.delete(&k)? {
-            return Err(Error::Corrupt);
-        }
-        head.front += 1;
+        spans.sort_unstable();
+        let changes = edit(txn, &mut head, &spans, false)?;
         txn.put(HEADER, &head.encode())?;
         Ok(Some(Install {
             head,
@@ -279,6 +291,11 @@ impl Space {
         self.head = head;
         self.pending();
         self.readers.extend(guards.into_iter().map(|g| (head.epoch, g)));
+        if self.readers.len() >= self.prune_at {
+            self.readers.retain(|(_, g)| g.strong_count() != 0);
+            self.readers.shrink_to_fit();
+            self.prune_at = self.readers.len().saturating_mul(2).max(1024);
+        }
     }
 }
 

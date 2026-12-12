@@ -18,9 +18,7 @@ use std::sync::Arc;
 
 impl Sstable {
     pub fn extends_past(&self, limit: u64) -> bool {
-        self.root.physical_end() > limit
-            || self.macros.high() > limit
-            || self.overflow.iter().any(|o| o.physical_end() > limit)
+        self.high > limit
     }
 
     /// Relocation uses the same root writer and block holds as a normal merge.
@@ -29,13 +27,14 @@ impl Sstable {
         if !self.belongs_to(file) {
             return Err(micro_block::Error::InvalidArgument.into());
         }
-        if !self.extends_past(limit) {
+        if budget == 0 || !self.extends_past(limit) {
             return Ok(None);
         }
         if let Some(span) = &self.inline {
             let root = self.root.relocate_before(file, limit)?;
             let macros = Index::small(Page::single(self.macros.last(), root.clone())?);
             return Ok(Some(Self {
+                high: root.physical_end(),
                 tablet: self.tablet,
                 root,
                 single_through: self.single_through,

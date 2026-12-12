@@ -765,7 +765,7 @@ impl BlockFile {
             return Err(BlockError::GenerationExhausted);
         }
         let pages = bytes.div_ceil(PAGE) as usize;
-        if pages == 0 || pages > state.full {
+        if pages == 0 || pages > state.full || (state.map.is_some() && pages > SHARD_PAGES) {
             return Err(BlockError::InvalidInput("invalid extent size"));
         }
         loop {
@@ -822,6 +822,11 @@ impl BlockFile {
 
     /// Acquires every identity in one operation. Repeated IDs need only one hold.
     pub fn hold(&self, members: &[BlockMember]) -> Result<BlockGroup, BlockError> {
+        if self.inner.lock().map.is_some() {
+            return Err(BlockError::InvalidInput(
+                "managed blocks require an object owner",
+            ));
+        }
         self.inner.hold(HeldBlocks::new(members)?)
     }
 
@@ -868,6 +873,11 @@ impl BlockFile {
     }
 
     pub fn region(&self, id: BlockId, range: Range<u64>) -> Result<BlockRegion, BlockError> {
+        // A raw address has no SSTable lifetime. Managed I/O must enter
+        // through a selected object or the writer holding the reservation.
+        if self.inner.lock().map.is_some() {
+            return Err(BlockError::InvalidBlock(id.index));
+        }
         self.inner.region(id, range)
     }
 

@@ -173,7 +173,7 @@ impl<'a> BlockObjectWriter<'a> {
         bytes[HEADER + self.used..checksum_at].fill(0);
         let checksum = crc32c(0, &bytes[..HEADER + self.used]);
         bytes[checksum_at..].copy_from_slice(&checksum.to_le_bytes());
-        self.file
+        self.holds[position]
             .region(id, 0..bytes.len() as u64)?
             .write_at(bytes, 0)
             .result?;

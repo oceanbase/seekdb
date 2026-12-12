@@ -115,6 +115,7 @@ pub struct Sstable {
     root: BlockObject,
     single_through: u64,
     transactions: BTreeMap<TxId, u64>,
+    high: u64,
     retirement: OnceLock<std::sync::Arc<()>>,
     pins: OnceLock<BTreeMap<TxId, PhysicalTxPin>>,
     macros: Index,
@@ -305,6 +306,7 @@ impl<'a> Writer<'a> {
         };
         debug_assert_eq!(root.reference().length.get(), root_size as u64);
         Ok(Some(Sstable {
+            high: physical_end(&root, &macros, &self.overflow),
             inline,
             tablet: self.tablet,
             layout: self.layout,
@@ -317,6 +319,13 @@ impl<'a> Writer<'a> {
             overflow: self.overflow,
         }))
     }
+}
+
+fn physical_end(root: &BlockObject, macros: &Index, overflow: &[BlockObject]) -> u64 {
+    overflow
+        .iter()
+        .map(BlockObject::physical_end)
+        .fold(root.physical_end().max(macros.high()), u64::max)
 }
 
 impl Sstable {
@@ -440,6 +449,7 @@ impl Sstable {
             let start = HEADER + size;
             let macros = Index::small(Page::single(block.end_key()?, root.clone())?);
             return Ok(Self {
+                high: root.physical_end(),
                 tablet,
                 layout,
                 root,
@@ -472,6 +482,7 @@ impl Sstable {
             overflow.push(file.descriptor(reference, BlockKind::Data, high)?);
         }
         Ok(Self {
+            high: physical_end(&root, &macros, &overflow),
             tablet,
             layout,
             root,

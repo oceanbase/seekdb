@@ -69,6 +69,9 @@ impl Maintenance {
         let tablets = instance.tablets();
         let deadline = Instant::now() + Duration::from_millis(100);
         let mut budget = 16u64 << 20;
+        // A steady stream of oversized history merges must not starve
+        // release of already retired extents.
+        tablets.reclaim_space().map_err(Error::Tablet)?;
         let candidates = tablets
             .history_candidates(self.history_after, 64)
             .map_err(Error::Tablet)?;
