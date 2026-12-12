@@ -1984,7 +1984,11 @@ peg::parser! {
                     body:None,format:format.is_some(),replace:false }.into_node())
             }
         rule ddl() -> Node
-            = view_definition()
+            = kw("comment") kw("on") kw("table") name:relation_name() kw("is")
+                value:(string() / kw("null") { Node::missing() }) {?
+                    Ok(Node::new(Kind::CommentTable,vec![Node::relation(name)?,value]))
+                }
+            / view_definition()
             / outline_definition()
             / kw("fork") kw("table") source:relation_name() kw("to") destination:relation_name() {?
                 Ok(Node::new(Kind::ForkTable,vec![Node::relation(destination)?,Node::relation(source)?]))

@@ -502,6 +502,13 @@ impl Node {
         })
     }
 
+    pub fn table_comment(&self) -> Option<(TableNameSyntax<'_>, Option<&[u8]>)> {
+        if self.kind != Kind::CommentTable { return None; }
+        let value = &self.children[1];
+        Some((TableNameSyntax::from_relation(&self.children[0]),
+            (value.kind != Kind::Missing).then(|| value.as_text())))
+    }
+
     pub fn column_comment(&self) -> Option<&[u8]> {
         (self.kind == Kind::ColumnComment).then(|| column_attribute_text(self))
     }
