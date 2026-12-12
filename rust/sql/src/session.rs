@@ -345,6 +345,20 @@ impl Session {
         Ok(Access { instance: &self.instance, snapshot, database })
     }
 
+    fn execute_ddl(&mut self, command: DdlStatement<'_>, source: &[u8], original: &[u8]) -> Result<Reply, QueryError> {
+        let tag = match &command {
+            DdlStatement::CreateTable(_) => "CREATE TABLE",
+            DdlStatement::ChangeColumn { .. } | DdlStatement::AlterChecks { .. } | DdlStatement::AlterColumnType { .. } | DdlStatement::AlterColumnAttribute { .. } => "ALTER TABLE",
+            DdlStatement::DropTables { .. } => "DROP TABLE",
+            DdlStatement::CreateIndex(_) => "CREATE INDEX",
+            DdlStatement::DropIndex { .. } => "DROP INDEX",
+            DdlStatement::CreateDatabase { .. } => "CREATE DATABASE",
+            DdlStatement::DropDatabase { .. } => "DROP DATABASE",
+        };
+        self.ddl(command, source, original)?;
+        Ok(Reply::Command(tag, None))
+    }
+
     pub(crate) fn query(
         &mut self,
         query: &[u8],
@@ -358,6 +372,26 @@ impl Session {
         let expanded = postgres_ddl::expand_execute(query, &self.prepared_sql)?;
         let query = expanded.as_deref().unwrap_or(query);
         let postgres_source = query;
+        // Bind supported DDL before any dialect-specific transformation can discard attributes.
+        let first = query.trim_ascii_start().split(|byte| byte.is_ascii_whitespace()).next().unwrap_or_default();
+        if prepared.is_none() && [b"create".as_slice(), b"alter", b"drop"].iter().any(|word| first.eq_ignore_ascii_case(word)) {
+            if let Ok(parsed) = parse(query, self.compile_settings()) {
+                if let Ok(Statement::Ddl { command, source }) = parsed.classify::<QueryError>() {
+                    let native = match &command {
+                        DdlStatement::CreateTable(table) => !table.is_partitioned() && table.query.is_none()
+                            && table.bind_elements_for_storage::<()>(true).is_ok(),
+                        DdlStatement::ChangeColumn { .. } | DdlStatement::AlterColumnAttribute { .. }
+                        | DdlStatement::AlterChecks { .. } | DdlStatement::CreateIndex(_)
+                        | DdlStatement::DropIndex { .. } => true,
+                        _ => false,
+                    };
+                    if native {
+                        if failed_transaction { return Err(QueryError::FailedTransaction); }
+                        return self.execute_ddl(command, source, postgres_source);
+                    }
+                }
+            }
+        }
         let domain_normalized = postgres_ddl::normalize_domains(query, &self.domains);
         let query = domain_normalized.as_deref().unwrap_or(query);
         let settings = self.compile_settings();
@@ -637,19 +671,7 @@ impl Session {
                 };
                 self.savepoint(point).map(|()| Reply::Command(tag, None))
             }
-            Statement::Ddl { command, source } => {
-                let tag = match &command {
-                    DdlStatement::CreateTable(_) => "CREATE TABLE",
-                    DdlStatement::ChangeColumn { .. } | DdlStatement::AlterChecks { .. } | DdlStatement::AlterColumnType { .. } | DdlStatement::AlterColumnAttribute { .. } => "ALTER TABLE",
-                    DdlStatement::DropTables { .. } => "DROP TABLE",
-                    DdlStatement::CreateIndex(_) => "CREATE INDEX",
-                    DdlStatement::DropIndex { .. } => "DROP INDEX",
-                    DdlStatement::CreateDatabase { .. } => "CREATE DATABASE",
-                    DdlStatement::DropDatabase { .. } => "DROP DATABASE",
-                };
-                self.ddl(command, source, postgres_source)?;
-                Ok(Reply::Command(tag, None))
-            }
+            Statement::Ddl { command, source } => self.execute_ddl(command, source, postgres_source),
             Statement::Select {
                 query,
                 explain: None,
