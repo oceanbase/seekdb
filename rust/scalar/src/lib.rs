@@ -18,6 +18,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 mod assignment;
+mod domain;
 mod diagnostics;
 pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};
 pub use diagnostics::overflow_details;
@@ -1297,6 +1298,7 @@ impl<T> PhysicalExprKind<T> {
             SqlType::Text(target) => Self::AssignText { input, target, overflow },
             SqlType::Blob(kind) => Self::AssignBinary { input, max_bytes: kind.max_bytes(), overflow },
             SqlType::Json => Self::AssignJson(input),
+            SqlType::Domain(_) => Self::AssignSqlValue { input, target },
             SqlType::Geometry => Self::AssignGeometry(input),
             SqlType::Null | SqlType::EnumSet(_) | SqlType::EnumSetInner(..) => return None,
             SqlType::Varbinary(target) | SqlType::Binary(target) => {

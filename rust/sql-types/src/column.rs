@@ -39,6 +39,7 @@ impl ColumnType {
     /// Translate a declaration when its value type is representable by `SqlType`.
     pub fn sql_type(self, coercibility: CollationCoercibility) -> Option<SqlType> {
         Some(match self.scalar {
+            ScalarType::Domain(kind) => SqlType::Domain(kind),
             ScalarType::Integer(ty) => SqlType::Integer(ty),
             ScalarType::Float32 | ScalarType::Float64 if self.scale <= 0 => {
                 let width = if self.scalar == ScalarType::Float32 {
@@ -116,6 +117,7 @@ impl ColumnType {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ScalarType {
+    Domain(crate::DomainType),
     Untyped,
     Integer(IntegerType),
     Float32,
