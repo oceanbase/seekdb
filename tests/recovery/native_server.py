@@ -671,6 +671,20 @@ def run_ddl_constraints(binary, work):
     password = secrets.token_hex(16)
     with server(binary, directory, password, log) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("BEGIN")
+            cursor.execute("CREATE TABLE staged(id int)")
+            cursor.execute("INSERT INTO staged VALUES (1), (2)")
+            cursor.execute("CREATE TABLE copied AS SELECT * FROM staged")
+            cursor.execute("INSERT INTO copied VALUES (3)")
+            cursor.execute("SELECT id FROM staged ORDER BY id")
+            assert cursor.fetchall() == [(1,), (2,)]
+            with closing(connect(port, password)) as other, other.cursor() as observer:
+                expect_error(observer, "SELECT * FROM copied", "42P01")
+            cursor.execute("COMMIT")
+            cursor.execute("BEGIN")
+            cursor.execute("CREATE TABLE discarded AS SELECT * FROM copied")
+            cursor.execute("ROLLBACK")
+            expect_error(cursor, "SELECT * FROM discarded", "42P01")
             cursor.execute("CREATE TABLE inventory(bucket int DEFAULT 3, qty int) PARTITION BY LIST(bucket)")
             cursor.execute("CREATE TABLE bin3 PARTITION OF inventory FOR VALUES IN (3)")
             cursor.execute("CREATE TABLE overflow PARTITION OF inventory DEFAULT")
@@ -711,6 +725,9 @@ def run_ddl_constraints(binary, work):
 
     with server(binary, directory, password, log, signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("INSERT INTO copied VALUES (4)")
+            cursor.execute("SELECT id FROM copied ORDER BY id")
+            assert cursor.fetchall() == [(1,), (2,), (3,), (4,)]
             cursor.execute("SELECT * FROM inventory ORDER BY bucket")
             assert cursor.fetchall() == [(3, 9), (7, 5)]
             cursor.execute("SELECT * FROM overflow")

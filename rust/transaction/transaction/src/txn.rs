@@ -437,6 +437,15 @@ impl Snapshot {
         self.view.version
     }
 
+    /// Only the creating transaction can read a root before installation.
+    pub fn owns_pending_tablet(&self, tablet: TabletId) -> bool {
+        let Some(own) = self.view.transaction else { return false };
+        let state = self.handles.reader.state.read().unwrap();
+        state.transactions.get(&own.tx).is_some_and(|entry| {
+            entry.outcome() == Outcome::Active && entry.creates_tablet(tablet)
+        })
+    }
+
     pub fn has_transaction_writes(&self) -> bool {
         self.branch.is_some() || self.view.transaction.is_some_and(|own| own.sequence != 0)
     }
@@ -1095,6 +1104,13 @@ impl TxEntry {
             end_scn: None,
             workspace: OnceLock::new(),
         }
+    }
+
+    fn creates_tablet(&self, tablet: TabletId) -> bool {
+        self.workspace().effects.as_ref().is_some_and(|effects| {
+            effects.iter().any(|effect| effect.created_native_tablets()
+                .is_some_and(|mut ids| ids.any(|id| id == tablet)))
+        })
     }
 
     fn workspace(&self) -> &TransactionWorkspace {
@@ -3915,6 +3931,36 @@ impl Engine {
             });
         }
         Ok(())
+    }
+
+    /// A new root has no durable sequence yet. Install its high water mark
+    /// after the root in the same commit, including during WAL replay.
+    pub fn reserve_pending_sequence(
+        &self, tx: &Transaction, tablet: TabletId, count: NonZeroU64,
+    ) -> Result<Option<std::ops::Range<u64>>> {
+        self.reader.check_owner(&tx.owner)?;
+        let _operation = self.lock_active_operation(tx)?;
+        let mut state = self.reader.state.write().unwrap();
+        let entry = &state.transactions[&tx.id];
+        if !entry.creates_tablet(tablet) {
+            return Ok(None);
+        }
+        let id = tablet.0.to_be_bytes();
+        let mut start = 1;
+        for effect in entry.workspace().effects.iter().flat_map(|batch| batch.iter()) {
+            if effect.kind == log::EffectKind::ReserveTabletSequence && effect.payload.starts_with(&id) {
+                let end = effect.payload[8..].try_into().map_err(|_| Error::InvalidBatch)?;
+                start = start.max(u64::from_be_bytes(end));
+            }
+        }
+        let end = start.checked_add(count.get()).ok_or(Error::InvalidBatch)?;
+        let mut payload = [0; 16];
+        payload[..8].copy_from_slice(&id);
+        payload[8..].copy_from_slice(&end.to_be_bytes());
+        Self::stage_effect(&mut state, tx.id, StorageEffect {
+            kind: log::EffectKind::ReserveTabletSequence, payload: &payload,
+        })?;
+        Ok(Some(start..end))
     }
 
     /// Stage a native tablet root group for installation at the commit version.

@@ -886,8 +886,19 @@ impl TabletStore {
         tablet: TabletId,
         snapshot: &transaction::Snapshot,
     ) -> Result<TabletRead, Error> {
-        self.pin_read_with(snapshot, || Ok((self.tables.pin(tablet)?, ())))
-            .map(|(read, ())| read)
+        self.pin_read_with(snapshot, || {
+            let physical = match self.tables.pin(tablet) {
+                Err(Error::UnregisteredTablet(_)) if snapshot.owns_pending_tablet(tablet) => {
+                    // The only rows so far are in the creating transaction's overlay.
+                    Arc::new(TabletView {
+                        tablet, tables: Vec::new(), coverage: None, history_floor: 0,
+                        backfill: None, attempt: None, major_baseline: None,
+                    })
+                }
+                result => result?,
+            };
+            Ok((physical, ()))
+        }).map(|(read, ())| read)
     }
 
     fn pin_read_with<T>(

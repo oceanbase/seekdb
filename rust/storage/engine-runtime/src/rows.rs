@@ -45,6 +45,19 @@ pub struct IndexKeys<'a> {
 }
 
 impl Instance {
+    pub fn reserve_row_ids_in(
+        &self, tx: &Transaction, tablet: TabletId, count: std::num::NonZeroU64,
+        deadline: impl Into<Option<std::time::Instant>>,
+    ) -> Result<std::ops::Range<u64>, Error> {
+        match self.reserve_row_ids(tablet, count, deadline) {
+            Err(error @ Error::Tablet(tablet_storage::Error::UnregisteredTablet(_))) => {
+                self.engine.reserve_pending_sequence(tx, tablet, count)
+                    .map_err(Error::Transaction)?.ok_or(error)
+            }
+            result => result,
+        }
+    }
+
     pub fn reserve_row_ids(
         &self, tablet: TabletId, count: std::num::NonZeroU64, deadline: impl Into<Option<std::time::Instant>>,
     ) -> Result<std::ops::Range<u64>, Error> {
