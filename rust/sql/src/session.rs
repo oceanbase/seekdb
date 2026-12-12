@@ -34,6 +34,7 @@ use crate::postgres_ddl;
 
 mod checks;
 mod change_column;
+mod view;
 mod role;
 mod column_attribute;
 mod inheritance;
@@ -359,6 +360,8 @@ impl Session {
         let tag = match &command {
             DdlStatement::CreateTable(_) => "CREATE TABLE",
             DdlStatement::ChangeColumn { .. } | DdlStatement::AlterChecks { .. } | DdlStatement::AlterColumnType { .. } | DdlStatement::AlterColumnAttribute { .. } => "ALTER TABLE",
+            DdlStatement::CreateView { .. } => "CREATE VIEW",
+            DdlStatement::DropView { .. } => "DROP VIEW",
             DdlStatement::TablePersistence { .. } => "ALTER TABLE",
             DdlStatement::IndexStatistics { .. } => "ALTER INDEX",
             DdlStatement::CommentTable { .. } => "COMMENT",
@@ -405,6 +408,7 @@ impl Session {
                             && table.bind_elements_for_storage::<()>(true).is_ok(),
                         DdlStatement::ChangeColumn { .. } | DdlStatement::AlterColumnAttribute { .. }
                         | DdlStatement::AlterChecks { .. } | DdlStatement::CreateIndex(_)
+                        | DdlStatement::CreateView { .. } | DdlStatement::DropView { .. }
                         | DdlStatement::TablePersistence { .. } | DdlStatement::IndexStatistics { .. }
                         | DdlStatement::DropIndex { .. } => true,
                         _ => false,
@@ -789,6 +793,11 @@ impl Session {
             let rows = settings_view::select(database, query, &self.config.snapshot())?;
             return self.emit_settings(rows, emit);
         }
+        if let Some(target) = query.single_table().filter(|_| parameters.is_none()) {
+            if let Some(rows) = self.read_view(database, target, query)? {
+                return self.emit_settings(rows, emit);
+            }
+        }
         let settings = self.compile_settings();
         self.execute_read(database, emit, |access, cache| {
             if let Some(point) = point {
@@ -892,6 +901,8 @@ impl Session {
 
     fn ddl(&mut self, command: DdlStatement<'_>, source: &[u8], postgres_source: &[u8]) -> Result<(), QueryError> {
         match command {
+            DdlStatement::CreateView { table, projections } => self.create_view(table, &projections, source),
+            DdlStatement::DropView { table, if_exists } => self.drop_view(table, if_exists),
             DdlStatement::TablePersistence { table, unlogged } => self.set_persistence(table, unlogged),
             DdlStatement::IndexStatistics { name, column, position, target } => {
                 self.check_ddl_access()?;
@@ -1113,6 +1124,12 @@ impl Session {
                     expanded.push(name.table.to_owned());
                 }
                 expanded.dedup();
+                for relation in &expanded {
+                    if let Some(view) = view::dependent(&self.instance, &snapshot, &database, relation)? {
+                        return Err(QueryError::semantic("2BP01", format!("cannot drop table {relation} because other objects depend on it"))
+                            .detailed(format!("view {view} depends on type {relation}")));
+                    }
+                }
                 for owner in available.iter().filter(|owner| !expanded.contains(&owner.name)) {
                     for target in &expanded {
                         if let Some((_, column)) = crate::rows::record::dependencies(&owner.table, target)?.first() {

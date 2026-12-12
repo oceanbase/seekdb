@@ -378,7 +378,10 @@ peg::parser! {
                 Node::new(Kind::UserVariable,vec![]).text(name.0).at(start,name.1)
         }} / expected!("user variable")
         rule atom(level: usize) -> Node
-            = temporal_literal() / binary_literal() / number() / string_expression() / bool_null() / parameter()
+            = enabled(mode.fold_identifiers) start:position!() literal:string_expression() "::" _ target:ident() end:position!() {?
+                Node::new(Kind::RelationCast,vec![literal,Node::name(target)]).expression(start,end)
+            }
+            / temporal_literal() / binary_literal() / number() / string_expression() / bool_null() / parameter()
             / depth(level) start:position!() "{" _
                 !(temporal_kind() (space()+ / "--" [b'\n'|b'\r'])? [b'\''|b'"'])
                 action:ident() operand:expr(level+1) "}" end:position!() _ {?

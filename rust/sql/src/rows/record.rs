@@ -42,8 +42,12 @@ pub(crate) fn dependencies(
     relation: &str,
 ) -> Result<Vec<(usize, String)>, QueryError> {
     // Skip unrelated definitions without parsing wide tables on every DROP.
-    if !relation.is_empty() && !relation.contains('"')
-        && !table.definition.windows(relation.len()).any(|s| s.eq_ignore_ascii_case(relation.as_bytes()))
+    if !relation.is_empty()
+        && !relation.contains('"')
+        && !table
+            .definition
+            .windows(relation.len())
+            .any(|s| s.eq_ignore_ascii_case(relation.as_bytes()))
     {
         return Ok(Vec::new());
     }
@@ -68,43 +72,48 @@ impl Access<'_> {
         for (slot, column, target) in create_table.row_types() {
             if target == b"unknown" {
                 let name = String::from_utf8_lossy(column);
-                return Err(QueryError::semantic("42804", format!("column {name:?} has pseudo-type unknown")));
+                return Err(QueryError::semantic(
+                    "42804",
+                    format!("column {name:?} has pseudo-type unknown"),
+                ));
             }
-            let name = table_name(
-                self.database,
-                TableReference {
-                    database: None,
-                    name: target,
-                },
-            )?;
-            let table = self
-                .instance
-                .find_table(&self.snapshot, name)
-                .map_err(QueryError::storage)?
-                .ok_or_else(|| {
-                    QueryError::semantic("42704", format!("type {:?} does not exist", name.table))
-                })?;
-            let parsed = definition(&table)?;
-            let referenced = create(&parsed)?;
-            if referenced.row_types().next().is_some() {
-                return Err(QueryError::Unsupported);
-            }
-            let columns = referenced
-                .bind_elements_for_storage::<QueryError>(true)
-                .map_err(QueryError::plan)?
-                .columns;
-            let layout = Table::layout_for(columns)?.layout;
-            let fields = (0..layout.len())
-                .map(|i| layout.column(i).map(|c| c.ty).ok_or(QueryError::InvalidRow))
-                .collect::<Result<_, _>>()?;
-            records.push(Record { slot, fields });
+            records.push(self.record(slot, target)?);
         }
         Ok(records)
+    }
+
+    pub(crate) fn record(&self, slot: usize, target: &[u8]) -> Result<Record, QueryError> {
+        let name = table_name(
+            self.database,
+            TableReference {
+                database: None,
+                name: target,
+            },
+        )?;
+        let table = self
+            .instance
+            .find_table(&self.snapshot, name)
+            .map_err(QueryError::storage)?
+            .ok_or_else(|| QueryError::semantic("42704", format!("type {:?} does not exist", name.table)))?;
+        let parsed = definition(&table)?;
+        let referenced = create(&parsed)?;
+        if referenced.row_types().next().is_some() {
+            return Err(QueryError::Unsupported);
+        }
+        let columns = referenced
+            .bind_elements_for_storage::<QueryError>(true)
+            .map_err(QueryError::plan)?
+            .columns;
+        let layout = Table::layout_for(columns)?.layout;
+        let fields = (0..layout.len())
+            .map(|i| layout.column(i).map(|c| c.ty).ok_or(QueryError::InvalidRow))
+            .collect::<Result<_, _>>()?;
+        Ok(Record { slot, fields })
     }
 }
 
 // Preserve quoting when a field is removed. Commas inside quoted or escaped text are data.
-fn fields(input: &[u8], arity: usize) -> Result<Vec<&[u8]>, QueryError> {
+fn split_fields(input: &[u8], arity: usize) -> Result<Vec<&[u8]>, QueryError> {
     let malformed = || QueryError::semantic("22P02", "malformed record literal");
     let body = input
         .strip_prefix(b"(")
@@ -136,13 +145,31 @@ fn fields(input: &[u8], arity: usize) -> Result<Vec<&[u8]>, QueryError> {
     if !body.is_empty() || arity > 0 {
         result.push(&body[start..]);
     }
+    Ok(result)
+}
+
+fn fields(input: &[u8], arity: usize) -> Result<Vec<&[u8]>, QueryError> {
+    let result = split_fields(input, arity)?;
     if result.len() != arity {
-        return Err(malformed());
+        return Err(QueryError::semantic("22P02", "malformed record literal"));
     }
     Ok(result)
 }
 
 impl Record {
+    pub(crate) fn literal(&self, input: &[u8], stored: bool) -> Result<Value, QueryError> {
+        let mut value = Value::Text(input.into(), sql_types::DomainType::Record.text_type());
+        // Catalog expressions were checked against the descriptor at CREATE VIEW.
+        if stored {
+            let arity = split_fields(input, self.fields.len())?.len();
+            for current in arity..self.fields.len() {
+                change_field(&mut value, current, None)?;
+            }
+        }
+        self.validate(std::slice::from_ref(&value))?;
+        Ok(value)
+    }
+
     pub(super) fn validate(&self, row: &[Value]) -> Result<(), QueryError> {
         let Some(Value::Text(bytes, _)) = row.get(self.slot) else {
             return Ok(());
