@@ -39,6 +39,8 @@ use transaction::{ScanRange, Snapshot, TabletId, Transaction};
 use crate::session::QueryError;
 use engine_runtime::{IndexKeys, Instance, PinnedRows, RowWrite};
 
+mod partition;
+
 pub(crate) struct TableLayout {
     layout: RowLayout,
     columns: Vec<Column>,
@@ -46,8 +48,22 @@ pub(crate) struct TableLayout {
     primary_key: Option<u64>,
 }
 
+impl TableLayout {
+    pub(crate) fn default(&self, slot: usize) -> Option<&Value> {
+        self.defaults.get(slot)?.as_ref()
+    }
+
+    pub(crate) fn checks(&self, table: &sql_engine::CreateTable<'_>) -> Result<Vec<sql_engine::CheckConstraint>, QueryError> {
+        table.bind_checks(&self.columns).map_err(QueryError::plan)
+    }
+
+}
+
 #[derive(Clone)]
 pub(crate) struct Table {
+    name: String,
+    checks: Vec<sql_engine::CheckConstraint>,
+    routing: Option<partition::Routing>,
     partitions: Vec<Partition>,
     hash_slot: Option<usize>,
     revision: NonZeroU64,
@@ -59,8 +75,26 @@ pub(crate) struct Table {
 
 #[derive(Clone)]
 struct Partition {
+    child: Option<ChildPartition>,
     target: transaction::WriteTarget,
     indexes: Vec<engine_runtime::Index>,
+}
+
+fn row_detail(row: &[Value]) -> String {
+    let fields = row.iter().map(|field| match field {
+        Value::Null => "null".to_owned(),
+        Value::Signed(n) => n.to_string(),
+        Value::Text(bytes, _) | Value::Binary(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        _ => format!("{field:?}"),
+    }).collect::<Vec<_>>().join(", ");
+    format!("Failing row contains ({fields}).")
+}
+
+#[derive(Clone)]
+struct ChildPartition {
+    name: String,
+    required: Vec<bool>,
+    checks: Vec<sql_engine::CheckConstraint>,
 }
 
 impl Table {
@@ -160,6 +194,32 @@ impl Table {
     }
 
     fn partition_for(&self, row: &[Value]) -> Result<usize, QueryError> {
+        let ordinal = if let Some(routing) = &self.routing {
+            self.destination(routing, row)?
+        } else {
+            self.hash_destination(row)?
+        };
+        let child = self.partitions[ordinal].child.as_ref();
+        for (slot, (column, value)) in self.columns.iter().zip(row).enumerate() {
+            if matches!(value, Value::Null) && (column.not_null_for_read || child.is_some_and(|child| child.required[slot])) {
+                let relation = child.map_or(&self.name, |child| &child.name);
+                let name = String::from_utf8_lossy(&column.name);
+                return Err(QueryError::semantic("23502", format!("null value in column {name:?} of relation {relation:?} violates not-null constraint"))
+                    .detailed(row_detail(row)));
+            }
+        }
+        for check in self.checks.iter().chain(child.into_iter().flat_map(|part| &part.checks)) {
+            if !check.accepts(row)? {
+                let relation = child.map_or(&self.name, |child| &child.name);
+                return Err(QueryError::semantic("23514", format!(
+                    "new row for relation {relation:?} violates check constraint {:?}", check.name
+                )).detailed(row_detail(row)));
+            }
+        }
+        Ok(ordinal)
+    }
+
+    fn hash_destination(&self, row: &[Value]) -> Result<usize, QueryError> {
         let Some(slot) = self.hash_slot else { return Ok(0) };
         match row.get(slot) {
             Some(Value::Signed(value)) => Ok(self.hash_partition(*value)),
@@ -237,9 +297,13 @@ impl Table {
     }
 
     fn encode(&self, values: &[Value]) -> Result<Vec<u8>, QueryError> {
+        Self::encode_with_layout(&self.layout, values)
+    }
+
+    pub(crate) fn encode_with_layout(layout: &RowLayout, values: &[Value]) -> Result<Vec<u8>, QueryError> {
         let mut encoded = Vec::new();
         for (slot, value) in values.iter().enumerate() {
-            let column = self.layout.column(slot).ok_or(QueryError::InvalidRow)?;
+            let column = layout.column(slot).ok_or(QueryError::InvalidRow)?;
             if matches!(value, Value::Null) && column.nullable {
                 encoded.push(0);
                 continue;
@@ -286,6 +350,14 @@ impl Table {
             }
         }
         Ok(encoded)
+    }
+
+    pub(crate) fn encode_values(layout: &TableLayout, values: &[Value]) -> Result<Vec<u8>, QueryError> {
+        Self::encode_with_layout(&layout.layout, values)
+    }
+
+    pub(crate) fn decode_values(&self, bytes: &[u8]) -> Result<Vec<Value>, QueryError> {
+        Ok(self.decode(bytes)?.values().to_vec())
     }
 
     fn decode(&self, mut bytes: &[u8]) -> Result<OwnedRow<'_>, QueryError> {
@@ -405,6 +477,7 @@ impl Access<'_> {
         let partitioning = columns.partition;
         let TableLayout { layout, columns, defaults, primary_key } = Table::layout_for(columns.columns)?;
         let partitions = table.data_tablets().enumerate().map(|(ordinal, tablet)| Partition {
+            child: None,
             target: transaction::WriteTarget { tablet, schema_version: Some(table.revision) },
             indexes: table.indexes.iter().map(|index| index.for_partition(ordinal)).collect(),
         }).collect::<Vec<_>>();
@@ -412,7 +485,11 @@ impl Access<'_> {
             || table.revision.get() > i64::MAX as u64 {
             return Err(QueryError::InvalidRow);
         }
-        Ok(Table {
+        let name = table_name(self.database, source)?;
+        let mut result = Table {
+            name: name.table.to_owned(),
+            checks: create.bind_checks(&columns).map_err(QueryError::plan)?,
+            routing: None,
             partitions,
             hash_slot: partitioning.and_then(|partition| partition.hash.then_some(partition.slot)),
             revision: table.revision,
@@ -420,7 +497,11 @@ impl Access<'_> {
             columns,
             defaults,
             primary_key,
-        })
+        };
+        if let Some(partition) = partitioning.filter(|partition| !partition.hash) {
+            result.bind_children(self, name.database, partition.slot)?;
+        }
+        Ok(result)
     }
 
     pub(crate) fn write_table(

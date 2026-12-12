@@ -827,6 +827,8 @@ pub struct CheckConstraintSyntax<'a> {
     pub name: Option<&'a [u8]>,
     pub expression: &'a Node,
     pub enforced: bool,
+    pub not_valid: Option<crate::Span>,
+    pub no_inherit: bool,
 }
 
 impl Node {
@@ -840,6 +842,8 @@ impl Node {
             name: name.map(Node::as_text),
             expression,
             enforced: state.kind == Kind::Enforced,
+            not_valid: (state.end > state.start).then(|| state.span()),
+            no_inherit: state.value != 0,
         })
     }
 }
@@ -1499,6 +1503,14 @@ pub enum AlterColumnDeclarationSyntax<'a> {
 }
 
 impl Node {
+    pub fn conditional_column_change(&self) -> bool {
+        match self.kind {
+            Kind::ColumnAdd => self.value == 1,
+            Kind::ColumnDrop => self.value & 4 != 0,
+            _ => false,
+        }
+    }
+
     pub fn alter_column_declarations(&self) -> Option<AlterColumnDeclarationSyntax<'_>> {
         use AlterColumnDeclarationSyntax::*;
         match (self.kind, self.children.as_slice()) {
@@ -1545,6 +1557,7 @@ pub enum AlterConstraintSyntax<'a> {
     DropChecks(&'a [Node]),
     DropForeignKey(&'a [u8]),
     DropNamed(&'a [u8]),
+    Validate(&'a [u8]),
     SetEnforcement { name: &'a [u8], check_only: bool, enforced: bool },
 }
 
@@ -1557,6 +1570,7 @@ impl Node {
             (Kind::CheckConstraintDrop, names) => Some(DropChecks(names)),
             (Kind::ForeignKeyDrop, [name]) => Some(DropForeignKey(name.as_text())),
             (Kind::DropConstraint, [name]) => Some(DropNamed(name.as_text())),
+            (Kind::ValidateConstraint, [name]) => Some(Validate(name.as_text())),
             (Kind::AlterCheckConstraint, [name, state]) => Some(SetEnforcement {
                 name: name.as_text(),
                 check_only: self.value != 0,

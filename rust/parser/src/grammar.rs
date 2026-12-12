@@ -1645,8 +1645,11 @@ peg::parser! {
             = kw("not") kw("enforced") { Kind::NotEnforced } / kw("enforced") { Kind::Enforced }
         rule check_constraint() -> Node = begin:position!() name:constraint_name()?
             kw("check") "(" _ start:position!() value:expr(0) end:position!() ")" _
-            state:(check_state() / !kw("not") { Kind::Enforced }) finish:position!() {
-                Node::new(Kind::CheckConstraint,vec![Node::optional(name),value.at(start,end),Node::new(state,vec![])]).value(1).at(begin,finish)
+            local:(kw("no") kw("inherit"))? state:check_state()?
+            invalid:(from:position!() kw("not") kw("valid") to:position!() { (from,to) })? finish:position!() {
+                let mut state = Node::new(state.unwrap_or(Kind::Enforced),vec![]).value(u64::from(local.is_some()));
+                if let Some((from,to)) = invalid { state = state.at(from,to); }
+                Node::new(Kind::CheckConstraint,vec![Node::optional(name),value.at(start,end),state]).value(1).at(begin,finish)
             }
         rule column_definition() -> Node
             = name:column() data_type:serial_type() attributes:column_attribute()* position:column_position()? {
@@ -1834,10 +1837,10 @@ peg::parser! {
             Ok(Node::new(Kind::RenameTableAction,vec![Node::relation(from)?,Node::relation(to)?]))
         }
         rule alter_column() -> Node
-            = kw("add") kw("column")? values:("(" _ values:(column_definition() ++ ("," _)) ")" _ storage:json_storage()? {
+            = kw("add") kw("column")? absent:if_not_exists()? values:("(" _ values:(column_definition() ++ ("," _)) ")" _ storage:json_storage()? {
                     let mut values=values;values.extend(storage);values
-                } / value:column_definition() { vec![value] }) { Node::new(Kind::ColumnAdd,values) }
-            / kw("drop") kw("column")? name:column() behavior:(kw("cascade") { 2 } / kw("restrict") { 1 })? { Node::new(Kind::ColumnDrop,vec![name]).value(behavior.unwrap_or(0)) }
+                } / start:position!() value:column_definition() end:position!() { vec![value.at(start,end)] }) { Node::new(Kind::ColumnAdd,values).value(u64::from(absent.is_some())) }
+            / kw("drop") kw("column")? exists:if_exists()? name:column() behavior:(kw("cascade") { 2 } / kw("restrict") { 1 })? { Node::new(Kind::ColumnDrop,vec![name]).value(behavior.unwrap_or(0) | (u64::from(exists.is_some()) << 2)) }
             / kw("modify") kw("column")? value:column_definition() { Node::new(Kind::ColumnModify,vec![value]) }
             / kw("change") kw("column")? name:column() value:column_definition() { Node::new(Kind::ColumnChange,vec![name,value]) }
             / kw("rename") kw("column") from:ident() kw("to") to:ident() {?
@@ -1908,6 +1911,7 @@ peg::parser! {
                 / kw("drop") kw("foreign") kw("key") name:ident() { Node::new(Kind::ForeignKeyDrop,vec![Node::name(name)]) }) {
                 value
             }
+            / kw("validate") kw("constraint") name:ident() { Node::new(Kind::ValidateConstraint,vec![Node::name(name)]) }
             / kw("drop") kw("constraint") name:ident() { Node::new(Kind::DropConstraint,vec![Node::name(name)]) }
             / alter_index()
             / alter_column()
