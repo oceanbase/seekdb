@@ -20,7 +20,7 @@ use storage_io::{BlockGroup, BlockMember};
 
 #[derive(Clone, Copy, Debug)]
 enum Packing {
-    Separate,
+    Native,
     Inline,
     Shared,
 }
@@ -99,7 +99,7 @@ impl<'a> Appender<'a> {
         let slots = match mode {
             Packing::Inline => 1,
             Packing::Shared => file.block_size() as usize / PAGE,
-            Packing::Separate => unreachable!(),
+            Packing::Native => unreachable!(),
         };
         Self {
             file,
@@ -199,7 +199,7 @@ fn measure(mode: Packing, size: usize, count: u64, round: usize) {
     let time;
     let verify;
     match mode {
-        Packing::Separate => {
+        Packing::Native => {
             let mut tables = Vec::new();
             for id in 1..=count {
                 let w = Writer::new_spanning(&file, TabletId(id), GROWTH, SpaceBudget::default())
@@ -215,6 +215,7 @@ fn measure(mode: Packing, size: usize, count: u64, round: usize) {
                 .unwrap();
                 let table = w.finish().unwrap().unwrap();
                 assert_eq!(table.macroblock_count(), 1);
+                assert!(table.macros[0].inline.is_some());
                 tables.push(table);
             }
             let mut out = fs::File::create(dir.0.join("current")).unwrap();
@@ -224,8 +225,11 @@ fn measure(mode: Packing, size: usize, count: u64, round: usize) {
             out.sync_all().unwrap();
             drop(out);
             time = start.elapsed();
-            blocks = 2 * count as usize;
-            written = blocks * size;
+            blocks = tables.len();
+            written = tables
+                .iter()
+                .map(|table| table.reference().first.allocated_bytes(size as u64) as usize)
+                .sum::<usize>();
             drop(tables);
             drop(file);
             let start = Instant::now();
@@ -295,8 +299,7 @@ fn compare_tiny() {
     for size in SIZES {
         for round in 0..5 {
             for step in 0..3 {
-                let mode =
-                    [Packing::Separate, Packing::Inline, Packing::Shared][(step + round) % 3];
+                let mode = [Packing::Native, Packing::Inline, Packing::Shared][(step + round) % 3];
                 measure(mode, size, 256, round);
             }
         }

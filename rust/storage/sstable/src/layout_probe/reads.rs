@@ -126,7 +126,6 @@ fn check(micro: &Micro<'_>, key: &[u8], n: u64) {
 
 fn scan(file: &BlockFile, table: &Sstable, index: &[Child], partial: bool) -> usize {
     let mut count = 0;
-    let block_size = file.block_size() as usize;
     let mut bytes = 0;
     let mut check = |micro: &Micro<'_>| {
         for i in 0..micro.row_count() {
@@ -147,7 +146,11 @@ fn scan(file: &BlockFile, table: &Sstable, index: &[Child], partial: bool) -> us
             for j in 0..block.microblock_count() {
                 check(&block.microblock(j, &mut scratch).unwrap());
             }
-            bytes += block_size;
+            bytes += table.macros[i]
+                .object
+                .reference()
+                .first
+                .allocated_bytes(file.block_size()) as usize;
         }
     }
     assert_eq!(count, COUNT);
@@ -212,13 +215,17 @@ fn compare_reads() {
                             child.visit(&file, |m| check(m, &target, n));
                             bytes += child.span().1;
                         } else {
-                            let buf = table
-                                .read_macroblock(table.lower_bound(&target).unwrap())
-                                .unwrap();
+                            let i = table.lower_bound(&target).unwrap();
+                            let buf = table.read_macroblock(i).unwrap();
                             let block = buf.open().unwrap();
                             let j = block.lower_bound(&target).unwrap().unwrap();
                             check(&block.microblock(j, &mut Vec::new()).unwrap(), &target, n);
-                            bytes += size;
+                            bytes += table.macros[i]
+                                .object
+                                .reference()
+                                .first
+                                .allocated_bytes(file.block_size())
+                                as usize;
                         }
                         latency.push(start.elapsed().as_nanos());
                         if cold {
