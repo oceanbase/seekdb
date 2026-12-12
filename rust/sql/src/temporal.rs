@@ -20,6 +20,14 @@ pub(super) struct NativeTemporalLiterals;
 
 impl TemporalConverter for NativeTemporalLiterals {
     fn convert(&self, kind: TemporalKind, text: &[u8]) -> Result<TemporalValue, TemporalConversionError> {
+        if matches!(kind, TemporalKind::Date) {
+            return Ok(match Temporal::parse_canonical_literal(
+                text, TemporalType::Date, DateRepresentation::Epoch, FractionalSecondsMode::Round,
+            ) {
+                Some(Temporal::Date(Some(days))) => TemporalValue::Valid { value: i64::from(days), scale: 0 },
+                _ => TemporalValue::Invalid,
+            });
+        }
         if !matches!(kind, TemporalKind::DateTime) {
             return Err(TemporalConversionError::Unavailable);
         }

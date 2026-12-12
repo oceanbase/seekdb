@@ -138,6 +138,7 @@ impl Table {
                 ColumnKind::Signed(width) => {
                     (ScalarType::Integer(IntegerType::Signed(width)), 63, false)
                 }
+                ColumnKind::Date if c.key_position == 0 => (ScalarType::Date, 63, false),
                 ColumnKind::MysqlDateTime if c.key_position == 0 => (ScalarType::MysqlDateTime, 63, false),
                 ColumnKind::Domain(kind) if c.key_position == 0 => (ScalarType::Domain(kind), 46, false),
                 ColumnKind::Floating(width) if c.key_position == 0 => {
@@ -357,6 +358,8 @@ impl Table {
                     };
                     append_bytes(&mut encoded, stored.as_bytes())?;
                 }
+                (SqlType::Temporal(sql_types::TemporalType::Date), Value::Temporal(row_data::Temporal::Date(Some(days)))) =>
+                    encoded.extend_from_slice(&days.to_le_bytes()),
                 (SqlType::Temporal(sql_types::TemporalType::DateTime(_)), Value::Temporal(row_data::Temporal::DateTime(Some(micros)))) =>
                     encoded.extend_from_slice(&micros.to_le_bytes()),
                 (SqlType::Domain(_), Value::Text(value, _)) => append_bytes(&mut encoded, value)?,
@@ -412,6 +415,8 @@ impl Table {
                 (1, SqlType::Floating(_)) => Value::Float64(f64::from_le_bytes(take(&mut bytes)?)),
                 (1, SqlType::Integer(_)) => Value::Signed(i64::from_le_bytes(take(&mut bytes)?)),
                 (1, SqlType::Varchar(ty) | SqlType::Char(ty)) => Value::Text(read_bytes(&mut bytes)?.into(), ty.text),
+                (1, SqlType::Temporal(sql_types::TemporalType::Date)) =>
+                    Value::Temporal(row_data::Temporal::Date(Some(i32::from_le_bytes(take(&mut bytes)?)))),
                 (1, SqlType::Temporal(sql_types::TemporalType::DateTime(_))) =>
                     Value::Temporal(row_data::Temporal::DateTime(Some(i64::from_le_bytes(take(&mut bytes)?)))),
                 (1, SqlType::Domain(kind)) => Value::Text(read_bytes(&mut bytes)?.into(), kind.text_type()),

@@ -147,6 +147,17 @@ impl Key {
                 ),
             )
             .positioned(node.span().start + 1)),
+            (Key::Text(text), ScalarType::Date) => {
+                match row_data::Temporal::parse_canonical_literal(
+                    &text,
+                    sql_types::TemporalType::Date,
+                    row_data::DateRepresentation::Epoch,
+                    row_data::FractionalSecondsMode::Round,
+                ) {
+                    Some(row_data::Temporal::Date(Some(days))) => Ok(Self::Integer(i64::from(days))),
+                    _ => Err(QueryError::semantic("22007", "invalid date partition bound")),
+                }
+            }
             (Key::Text(text), ScalarType::MysqlDateTime | ScalarType::DateTime) => {
                 match row_data::Temporal::parse_canonical_literal(
                     &text,
@@ -180,6 +191,7 @@ impl Key {
             }
         }
         match value {
+            Value::Temporal(row_data::Temporal::Date(Some(days))) => Ok(Self::Integer(i64::from(*days))),
             Value::Temporal(row_data::Temporal::DateTime(Some(value))) => Ok(Self::Integer(*value)),
             Value::Signed(value) => Ok(Self::Integer(*value)),
             Value::Text(value, _) => Ok(Self::Text(value.to_vec())),
@@ -206,10 +218,7 @@ impl Bound {
                 format!("{side} must specify exactly one value per partitioning column"),
             )
         };
-        let tuple = |side, nodes: &[Node]| {
-            if nodes.len() != terms.len() {
-                return Err(width_error(side));
-            }
+        let tuple = |nodes: &[Node]| -> Result<Option<Key>, QueryError> {
             let mut keys = Vec::new();
             for (node, term) in nodes.iter().zip(terms) {
                 let key = match node.kind() {
@@ -237,7 +246,15 @@ impl Bound {
             Ok(Some(Key::Tuple(keys)))
         };
         Ok(match bound {
-            PartitionBoundSyntax::TupleRange(a, b) => Self::Range(tuple("FROM", a)?, tuple("TO", b)?),
+            PartitionBoundSyntax::TupleRange(a, b) => {
+                if a.len() != terms.len() {
+                    return Err(width_error("FROM"));
+                }
+                if b.len() != terms.len() {
+                    return Err(width_error("TO"));
+                }
+                Self::Range(tuple(a)?, tuple(b)?)
+            }
             PartitionBoundSyntax::Range(..) if terms.len() != 1 => return Err(width_error("FROM")),
             PartitionBoundSyntax::Hash { modulus, remainder } => {
                 if modulus == 0 || modulus > i32::MAX as u64 {

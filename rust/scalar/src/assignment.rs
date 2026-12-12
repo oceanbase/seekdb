@@ -193,6 +193,7 @@ fn assign_temporal(
         _ => return Err(Error::TypeMismatch),
     };
     let zero = match target {
+        TemporalType::Date => Temporal::Date(None),
         TemporalType::DateTime(_) => Temporal::DateTime(None),
         TemporalType::Timestamp(_) => Temporal::Timestamp(None),
         _ => return Err(Error::TypeMismatch),
