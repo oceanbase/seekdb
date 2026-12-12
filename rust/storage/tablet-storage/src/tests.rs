@@ -1806,11 +1806,15 @@ fn check_pending_images(engine: &Engine, directory: &Path) {
 
 #[test]
 fn evacuation_preserves_pinned_view_and_shrinks_after_release() {
-    let path = std::env::temp_dir().join(format!(
-        "evacuate-{}-{}",
-        std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let path = std::env::var_os("TABLET_EVACUATION_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!(
+                "evacuate-{}-{}",
+                std::process::id(),
+                SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            ))
+        });
     let wal_dir = path.join("wal");
     std::fs::create_dir_all(&wal_dir).unwrap();
     let mut recovery = Recovery::open(Stream::create(wal_dir, BaseInfo::ORIGIN, 0).unwrap(), None).unwrap();
@@ -1821,11 +1825,21 @@ fn evacuation_preserves_pinned_view_and_shrinks_after_release() {
     for (i, value) in [vec![7u8; 8], vec![9u8; 160_000]].into_iter().enumerate() {
         let directory = data.join(i.to_string());
         std::fs::create_dir_all(&directory).unwrap();
-        let store=TabletStore::open(&directory).unwrap();
-        let file=store.tables.data_file().unwrap();
-        let holes=(0..16).map(|_|file.allocate_owned(storage_io::GrowthPolicy{
-            max_bytes:8<<20,next_bytes:0},Default::default()).unwrap()).collect::<Vec<_>>();
-        let id=TabletId(tablet.0+i as u64);
+        let store = TabletStore::open(&directory).unwrap();
+        let file = store.tables.data_file().unwrap();
+        let holes = (0..16)
+            .map(|_| {
+                file.allocate_owned(
+                    storage_io::GrowthPolicy {
+                        max_bytes: 8 << 20,
+                        next_bytes: 0,
+                    },
+                    Default::default(),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let id = TabletId(tablet.0 + i as u64);
         store.register(id).unwrap();
         let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
         let stmt = engine.begin_statement(&tx).unwrap();
@@ -1837,9 +1851,29 @@ fn evacuation_preserves_pinned_view_and_shrinks_after_release() {
         store.flush(&engine, id).unwrap().unwrap();
         let old = store.pin(id).unwrap();
         drop(holes);
-        let run=||store.maintain_space(engine.reader(),&mut None,0,4<<20,
-            std::time::Instant::now()+std::time::Duration::from_secs(5)).unwrap();
+        if i == 1 && std::env::var("TABLET_EVACUATION_CUT").as_deref() == Ok("copy") {
+            let unpublished = old.tables[0]
+                .relocate_before(file, 1 << 19, 4 << 20)
+                .unwrap()
+                .unwrap();
+            assert_ne!(unpublished.reference(), old.tables[0].reference());
+            std::process::exit(72);
+        }
+        let run = || {
+            store
+                .maintain_space(
+                    engine.reader(),
+                    &mut None,
+                    0,
+                    4 << 20,
+                    std::time::Instant::now() + std::time::Duration::from_secs(5),
+                )
+                .unwrap()
+        };
         run();
+        if i == 1 && std::env::var("TABLET_EVACUATION_CUT").as_deref() == Ok("publish") {
+            std::process::exit(72);
+        }
         let pinned = file.snapshot().capacity;
         assert_ne!(old.table_references(), store.pin(id).unwrap().table_references());
         assert_eq!(
@@ -1849,6 +1883,9 @@ fn evacuation_preserves_pinned_view_and_shrinks_after_release() {
         drop(old);
         assert!(run() > 0);
         assert!(file.snapshot().capacity < pinned);
+        if i == 1 && std::env::var("TABLET_EVACUATION_CUT").as_deref() == Ok("trim") {
+            std::process::exit(72);
+        }
         drop(store);
         let reopened = TabletStore::open(&directory).unwrap();
         assert_eq!(
@@ -1865,4 +1902,45 @@ fn evacuation_preserves_pinned_view_and_shrinks_after_release() {
     }
     drop(engine);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn restart_selects_only_published_evacuations() {
+    for cut in ["copy", "publish", "trim"] {
+        let path = std::env::temp_dir().join(format!(
+            "evacuation-{}-{}-{cut}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::evacuation_preserves_pinned_view_and_shrinks_after_release",
+            ])
+            .env("TABLET_EVACUATION_DIR", &path)
+            .env("TABLET_EVACUATION_CUT", cut)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(72), "{cut}");
+        for _ in 0..2 {
+            let store = TabletStore::open_existing(path.join("tables/1")).unwrap();
+            let view = store.pin(TabletId(92)).unwrap();
+            let root = view.table_references()[0].first;
+            assert_eq!(root.offset() >= 1 << 20, cut == "copy");
+            let file = store.tables.data_file().unwrap();
+            let (_id, _hold) = file
+                .allocate_owned(
+                    storage_io::GrowthPolicy {
+                        max_bytes: 8 << 20,
+                        next_bytes: 0,
+                    },
+                    Default::default(),
+                )
+                .unwrap();
+            let mut rows = view.versions().unwrap();
+            assert_eq!(rows.next().unwrap().unwrap().data.payload(), &[9u8; 160_000][..]);
+            assert!(rows.next().is_none());
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
 }
