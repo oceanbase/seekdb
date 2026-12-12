@@ -81,6 +81,29 @@ struct RowPipeline<'a> {
 }
 
 impl RowPipeline<'_> {
+    // Only operators below the first projection address physical table slots.
+    fn input_slots(&self) -> Option<Vec<usize>> {
+        let mut slots = Vec::new();
+        for step in self.steps.iter().rev() {
+            let expressions = match step {
+                RowStep::Filter(predicates) => *predicates,
+                RowStep::Projection(Projection::Expressions { expressions, .. }, _) => expressions.as_ref(),
+                RowStep::Projection(Projection::Prefix, width) => {
+                    slots.extend(0..*width);
+                    break;
+                }
+            };
+            for expr in expressions {
+                expr.visit_inputs(&mut |slot| slots.push(slot.0));
+            }
+            if matches!(step, RowStep::Projection(..)) { break; }
+        }
+        if !self.steps.iter().any(|s| matches!(s, RowStep::Projection(..))) { return None; }
+        slots.sort_unstable();
+        slots.dedup();
+        Some(slots)
+    }
+
     fn evaluate(&self, mut row: RowValues<'_>) -> Result<Option<Vec<Value>>, scalar::Error> {
         for step in self.steps.iter().rev() {
             match step {
@@ -380,7 +403,10 @@ fn scan<R: StatementReader>(
             retrieval_rows(&mut scan, pipeline, run)
         }
         ScanAccess::Table(PrimaryScan::Serial(selection)) => {
-            storage = reader.prepare(table)?;
+            storage = match pipeline.input_slots() {
+                Some(slots) => reader.prepare_selected(table, &slots)?,
+                None => reader.prepare(table)?,
+            };
             let Some(selection) = crate::access::resolve(*selection, pipeline.parameters)? else {
                 return run(&mut Scan(|| Ok(None)));
             };

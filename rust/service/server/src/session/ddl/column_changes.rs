@@ -160,6 +160,25 @@ mod tests {
         query(&mut session, "INSERT INTO events VALUES (3, 30, 13)");
         flush();
 
+        {
+            let snapshot = engine.snapshot(None).unwrap();
+            let layout = instance.physical_layout(tablet, &snapshot).unwrap().unwrap();
+            let score = layout.columns()[2].id;
+            let read = tablets.pin_columns(tablet, &snapshot, &[score]).unwrap();
+            let keys = [1_u64, 3].map(|id| (id ^ (1 << 63)).to_be_bytes());
+            let rows = read.get_many(&[&keys[0], &keys[1]]).unwrap();
+            let mut values = Vec::new();
+            for row in rows {
+                let row = row.unwrap();
+                assert!(layout.visit(&row.value, Default::default(), |_, _| Some(())).is_none());
+                layout.visit_projected(&row.value, &[score], |id, bytes| {
+                    values.push((id, i64::from_le_bytes(bytes?.try_into().ok()?)));
+                    Some(())
+                }).unwrap();
+            }
+            assert_eq!(values, [(score, 7), (score, 13)]);
+        }
+
         query(&mut session, "ALTER TABLE events DROP COLUMN old_value");
         query(&mut session, "UPDATE events SET score = 9 WHERE id = 2");
         flush();

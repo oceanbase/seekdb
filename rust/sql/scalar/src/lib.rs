@@ -1367,6 +1367,11 @@ impl PhysicalExpr {
         Arc::new(Self { kind: PhysicalExprKind::Constant(value), projection_slot: None, depth: 1, size: 1 })
     }
 
+    pub fn visit_inputs(&self, visit: &mut impl FnMut(InputSlot)) {
+        if let Some(slot) = self.input_slot() { visit(slot); }
+        self.kind.visit_children(|child| child.visit_inputs(visit));
+    }
+
     pub fn input_slot(&self) -> Option<InputSlot> {
         match self.kind {
             PhysicalExprKind::Input(slot) => Some(slot),

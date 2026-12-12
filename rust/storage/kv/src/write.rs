@@ -61,6 +61,15 @@ impl<'a> Transaction<'a> {
         read_point(&self.read()?, &key)
     }
 
+    pub fn scan_keys(&self, range: Range) -> Result<impl Iterator<Item = Result<Vec<u8>>> + '_> {
+        self.check()?;
+        Cursor::keys(self.store, self.read()?, encode_range(range)?)
+    }
+
+    pub fn scan_values(&self, range: Range) -> Result<impl Iterator<Item = Result<Vec<u8>>> + '_> {
+        Ok(self.scan(range)?.map(|row| row.map(|(_, value)| value)))
+    }
+
     pub fn scan(&self, range: Range) -> Result<Cursor<'_>> {
         self.check()?;
         let range = encode_range(range)?;

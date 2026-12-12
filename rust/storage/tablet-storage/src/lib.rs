@@ -209,6 +209,7 @@ pub struct TabletView {
 /// A read pins the physical generation and the matching transaction lease together.
 #[derive(Clone)]
 pub struct TabletRead {
+    columns: Option<Arc<[u32]>>,
     physical: Arc<TabletView>,
     overlay: Arc<transaction::PhysicalReadLease>,
     version: u64,
@@ -307,6 +308,8 @@ impl BlockSampleScan {
 }
 
 impl TabletRead {
+    pub fn columns(&self) -> Option<&[u32]> { self.columns.as_deref() }
+
     pub fn overlay(&self) -> &transaction::PhysicalReadLease {
         &self.overlay
     }
@@ -414,9 +417,10 @@ impl TabletRead {
     }
 
     /// Return visible keys without materializing SSTable overflow values.
-    pub fn scan_keys(&self, range: ScanRange<'_>) -> Result<impl Iterator<Item = Result<Vec<u8>, Error>>, Error> {
+    pub fn scan_keys(&self, range: ScanRange<'_>) -> Result<KeyScan, Error> {
         let mut scan = self.scan(range)?;
-        Ok(std::iter::from_fn(move || scan.next_key()))
+        scan.include_values = false;
+        Ok(KeyScan(scan))
     }
 
     pub fn count_rows(&self, row_budget: usize) -> Result<Option<usize>, Error> {
@@ -459,7 +463,7 @@ impl TabletRead {
         }
         let before = (if change.base_version == 0 { u64::MAX } else { change.base_version }, change.base_sequence);
         let bounds = self.physical.key_range(Bound::Included(key), Bound::Included(key));
-        self.physical.project_disk_rows(bounds, false, Some(&self.overlay), Some(before), include_values)
+        self.physical.project_disk_rows(bounds, false, Some(&self.overlay), Some(before), include_values, self.columns.clone())
             .find(|row| row.as_ref().map_or(true, |row| row.version == u64::MAX || row.version <= self.version))
             .transpose()
     }
@@ -572,14 +576,21 @@ impl TabletRead {
         if !self.physical.tables.iter().any(|table| table.has_pending()) {
             let upper = upper.min(self.physical.published_through());
             if upper == 0 { return Ok(None); }
-            return self.physical.project_disk_rows(point_range(self.physical.tablet, key, upper), false, None, None, include_values)
+            return self.physical.project_disk_rows(point_range(self.physical.tablet, key, upper), false, None, None, include_values, self.columns.clone())
                 .next().transpose();
         }
         let range = self.physical.key_range(Bound::Included(key), Bound::Included(key));
-        self.physical.project_disk_rows(range, false, Some(&self.overlay), None, include_values).find(|row| {
+        self.physical.project_disk_rows(range, false, Some(&self.overlay), None, include_values, self.columns.clone()).find(|row| {
             row.as_ref().map_or(true, |row| row.version <= upper || (upper == self.version && row.version == u64::MAX))
         }).transpose()
     }
+}
+
+pub struct KeyScan(TabletScan);
+
+impl Iterator for KeyScan {
+    type Item = Result<Vec<u8>, Error>;
+    fn next(&mut self) -> Option<Self::Item> { self.0.next_key() }
 }
 
 pub struct TabletScan {
@@ -617,7 +628,7 @@ impl TabletScan {
                 self.upper.as_ref().map(Vec::as_slice),
             );
             self.read.physical.project_disk_rows(
-                bounds, self.reverse, Some(&self.read.overlay), None, self.include_values,
+                bounds, self.reverse, Some(&self.read.overlay), None, self.include_values, self.read.columns.clone(),
             ).peekable()
         });
         while let Some(row) = disk.next().transpose()? {
@@ -715,9 +726,6 @@ impl TabletScan {
         if self.done {
             return None;
         }
-        if self.returned == 0 && !self.window.base_only && self.window.after == 0 {
-            self.include_values = false;
-        }
         let result = self.advance_key().transpose();
         self.done = !matches!(result, Some(Ok(_)));
         result
@@ -765,17 +773,7 @@ impl Iterator for TabletScan {
         if self.done {
             return None;
         }
-        // A key-first scan skipped payloads in both input streams. Resolve a
-        // requested value against the same pinned view without moving either stream.
-        let result = if self.include_values {
-            self.next_row().transpose()
-        } else {
-            self.advance_key().transpose().map(|key| {
-                let key = key?;
-                let row = self.read.get_many(&[&key])?.pop().flatten().ok_or(Error::Corrupt)?;
-                Ok((key, row))
-            })
-        };
+        let result = self.next_row().transpose();
         self.done = !matches!(result, Some(Ok(_)));
         result
     }
@@ -846,7 +844,7 @@ impl TabletStore {
     }
 
     pub fn is_empty(&self) -> Result<bool, Error> {
-        Ok(self.store.snapshot()?.scan(Key::storage_range())?.next_key().transpose()?.is_none())
+        Ok(self.store.snapshot()?.scan_keys(Key::storage_range())?.next().transpose()?.is_none())
     }
 
     /// Select this store as the physical owner before admitting operations.
@@ -992,6 +990,19 @@ impl TabletStore {
             .map(|(read, ())| read)
     }
 
+    /// Keep IDs fixed for the lifetime of both input streams. The generation
+    /// travels with the selected values so readers can resolve missing fields.
+    pub fn pin_columns(&self, tablet: TabletId, snapshot: &transaction::Snapshot, ids: &[u32]) -> Result<TabletRead, Error> {
+        let mut read = self.pin_read(tablet, snapshot)?;
+        let mut columns = ids.to_vec();
+        columns.push(storage_row::Layout::GENERATION);
+        columns.sort_unstable();
+        columns.dedup();
+        Arc::get_mut(&mut read.overlay).ok_or(Error::InvalidExport)?.set_projection(&columns);
+        read.columns = Some(columns.into());
+        Ok(read)
+    }
+
     fn pin_read_with<T>(
         &self,
         snapshot: &transaction::Snapshot,
@@ -1002,6 +1013,7 @@ impl TabletStore {
             match physical.pin_overlay(snapshot) {
                 Ok(overlay) => {
                     return Ok((TabletRead {
+                        columns: None,
                         physical,
                         overlay: Arc::new(overlay),
                         version: snapshot.version(),

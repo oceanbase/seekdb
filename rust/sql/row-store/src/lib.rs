@@ -71,7 +71,18 @@ impl RowStore {
     }
 
     pub fn pin(&self, snapshot: &Snapshot, table: &Table) -> Result<PinnedTable, Error> {
-        let primary = self.tablets().pin_read(table.tablet, snapshot)?;
+        self.pin_selected(snapshot, table, None)
+    }
+
+    pub fn pin_selected(&self, snapshot: &Snapshot, table: &Table, slots: Option<&[usize]>) -> Result<PinnedTable, Error> {
+        let primary = if let Some(slots) = slots {
+            let ids = slots.iter().map(|&slot| {
+                u32::try_from(table.columns().get(slot).ok_or(Error::InvalidRow)?.id).map_err(|_| Error::InvalidRow)
+            }).collect::<Result<Vec<_>, _>>()?;
+            self.tablets().pin_columns(table.tablet, snapshot, &ids)?
+        } else {
+            self.tablets().pin_read(table.tablet, snapshot)?
+        };
         let indexes = table
             .indexes
             .iter()
@@ -129,6 +140,7 @@ impl PinnedTable {
             table: &self.table,
             rows,
             index_key: None,
+            columns: self.primary.columns(),
         })
     }
 
@@ -151,6 +163,7 @@ impl PinnedTable {
             table: &self.table,
             rows,
             index_key: Some(value),
+            columns: None,
         })
     }
 }
@@ -169,6 +182,7 @@ pub struct RowCursor<'a> {
     table: &'a Table,
     rows: TabletScan,
     index_key: Option<i64>,
+    columns: Option<&'a [u32]>,
 }
 
 impl<'a> RowCursor<'a> {
@@ -193,6 +207,6 @@ impl<'a> RowCursor<'a> {
             .map(Some)
             .map_err(|_| Error::InvalidRow);
         }
-        self.table.decode(&key, &row.value).map(Some)
+        self.table.decode(&key, &row.value, self.columns).map(Some)
     }
 }

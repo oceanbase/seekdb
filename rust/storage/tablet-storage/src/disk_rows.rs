@@ -31,7 +31,7 @@ impl TabletView {
     }
 
     pub(crate) fn disk_rows(&self, range: storage_metadata::Range, reverse: bool) -> Rows {
-        self.project_disk_rows(range, reverse, None, None, true)
+        self.project_disk_rows(range, reverse, None, None, true, None)
     }
 
     pub(crate) fn project_disk_rows(
@@ -41,6 +41,7 @@ impl TabletView {
         lease: Option<&Arc<PhysicalReadLease>>,
         before: Option<(u64, u64)>,
         include_values: bool,
+        columns: Option<Arc<[u32]>>,
     ) -> Rows {
         if self.tables.iter().any(|table| table.has_pending()) {
             let mut raw = range.clone();
@@ -56,7 +57,7 @@ impl TabletView {
             }
             return Rows::Mixed(MixedRows { streams: self.tables.iter().map(|table| {
                 let rows = sstable::VersionRows::new(Arc::clone(table), raw.clone(), reverse);
-                let rows = if include_values { rows } else { rows.without_values() };
+                let rows = if include_values { rows.select(columns.clone()) } else { rows.without_values() };
                 (Arc::clone(table), rows.peekable())
             }).collect(),
                 range, reverse, lease: lease.cloned(), before, buffered: Vec::new().into_iter() });
@@ -67,7 +68,7 @@ impl TabletView {
                 .iter()
                 .map(|table| {
                     let rows = sstable::Rows::new(Arc::clone(table), range.clone(), reverse);
-                    let rows = if include_values { rows } else { rows.without_values() };
+                    let rows = if include_values { rows.select(columns.clone()) } else { rows.without_values() };
                     rows.peekable()
                 })
                 .collect(),

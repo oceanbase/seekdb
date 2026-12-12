@@ -208,7 +208,7 @@ impl Table {
         primary: &[u8],
         row: &[u8],
     ) -> Result<Option<Vec<u8>>, Error> {
-        let row = self.decode(primary, row)?;
+        let row = self.decode(primary, row, None)?;
         self.index_key(column, unique, primary, row.values())
     }
 
@@ -329,18 +329,24 @@ impl Table {
         }
     }
 
-    pub(super) fn decode(&self, key: &[u8], row: &[u8]) -> Result<OwnedRow<'_>, Error> {
+    pub(super) fn decode(&self, key: &[u8], row: &[u8], selected: Option<&[u32]>) -> Result<OwnedRow<'_>, Error> {
         let primary = u64::from_be_bytes(key.try_into().map_err(|_| Error::InvalidRow)?);
-        let mut values = Vec::with_capacity(self.layout.len());
-        values.push(Value::Signed((primary ^ (1 << 63)) as i64));
-        self.physical
-            .visit(row, Selection::All, |_, bytes| {
-                let column = self.layout.column(values.len())?;
-                values.push(decode_value(bytes, column)?.into_owned());
-                Some(())
-            })
-            .ok_or(Error::InvalidRow)?;
-        OwnedRow::new(&self.layout, values).map_err(|_| Error::InvalidRow)
+        let mut values = OwnedRow::nulls(&self.layout);
+        values.set(0, Value::Signed((primary ^ (1 << 63)) as i64)).map_err(|_| Error::InvalidRow)?;
+        let mut slot = 1;
+        let emit = |id: u32, bytes: Option<&[u8]>| {
+            while self.columns.get(slot)?.id < u64::from(id) { slot += 1; }
+            if self.columns.get(slot)?.id != u64::from(id) { return None; }
+            let column = self.layout.column(slot)?;
+            values.set(slot, decode_value(bytes, column)?.into_owned()).ok()?;
+            slot += 1;
+            Some(())
+        };
+        match selected {
+            Some(ids) => self.physical.visit_projected(row, ids, emit),
+            None => self.physical.visit(row, Selection::All, emit),
+        }.ok_or(Error::InvalidRow)?;
+        Ok(values)
     }
 
     /// Convert the supported native physical representations at the DDL boundary.

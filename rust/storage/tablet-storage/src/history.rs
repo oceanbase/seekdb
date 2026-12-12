@@ -72,13 +72,13 @@ impl TabletStore {
         let root_range = Key::Root.range();
         let key = if let Some(last) = *after {
             let range = storage_metadata::Range { start: Bound::Excluded(Key::Root.for_tablet(last).to_vec()), ..root_range.clone() };
-            snapshot.scan(range)?.next_key().transpose()?
+            snapshot.scan_keys(range)?.next().transpose()?
         } else {
             None
         };
         let key = match key {
             Some(key) => Some(key),
-            None => snapshot.scan(root_range)?.next_key().transpose()?,
+            None => snapshot.scan_keys(root_range)?.next().transpose()?,
         };
         let tablet = key.map(|key| {
             let tablet = Key::Root.tablet(&key).ok_or(Error::Corrupt)?;
@@ -128,13 +128,13 @@ impl TabletStore {
 
         let snapshot = self.store.snapshot()?;
         let range = storage_metadata::Range::prefix(&Key::MajorSum.for_tablet(tablet));
-        let mut records = snapshot.scan(range)?;
+        let mut records = snapshot.scan_keys(range)?;
         let mut keys = Vec::new();
         for _ in 0..budget.get().min(256) {
-            let Some(key) = records.next_key().transpose()? else { break };
+            let Some(key) = records.next().transpose()? else { break };
             keys.push(key);
         }
-        let more = records.next_key().transpose()?.is_some();
+        let more = records.next().transpose()?.is_some();
         let mut write = self.store.begin()?;
         for key in keys {
             write.delete(&key)?;

@@ -162,6 +162,21 @@ impl Layout {
         &'a self,
         row: &'a [u8],
         selection: Selection<'_>,
+        emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
+    ) -> Option<()> {
+        self.visit_image(row, selection, false, emit)
+    }
+
+    /// Visit an image where unselected fields were omitted by the reader.
+    pub fn visit_projected<'a>(
+        &'a self, row: &'a [u8], ids: &[u32],
+        emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
+    ) -> Option<()> {
+        self.visit_image(row, Selection::Only(ids), true, emit)
+    }
+
+    fn visit_image<'a>(
+        &'a self, row: &'a [u8], selection: Selection<'_>, projected: bool,
         mut emit: impl FnMut(u32, Option<&'a [u8]>) -> Option<()>,
     ) -> Option<()> {
         let mut fields = Fields::new(row)?;
@@ -175,6 +190,7 @@ impl Layout {
             return None;
         }
         for c in &self.columns[1..] {
+            if projected && !selection.includes(c.id) { continue; }
             let value = if c.present(generation) {
                 let (id, value) = fields.next_value()??;
                 if id != c.id || !c.accepts(value) {

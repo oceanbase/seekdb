@@ -302,6 +302,14 @@ impl Snapshot {
         read_point(&self.kv.pin(&self.snapshot)?, &key)
     }
 
+    pub fn scan_keys(&self, range: Range) -> Result<impl Iterator<Item = Result<Vec<u8>>> + '_> {
+        Cursor::keys(&self.kv, self.kv.pin(&self.snapshot)?, encode_range(range)?)
+    }
+
+    pub fn scan_values(&self, range: Range) -> Result<impl Iterator<Item = Result<Vec<u8>>> + '_> {
+        Ok(self.scan(range)?.map(|row| row.map(|(_, value)| value)))
+    }
+
     pub fn scan(&self, range: Range) -> Result<Cursor<'_>> {
         Cursor::new(
             &self.kv,

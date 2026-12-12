@@ -270,6 +270,10 @@ impl ScanReader for Access<'_> {
         Ok(self.instance.pin(&self.snapshot, table)?)
     }
 
+    fn prepare_selected(&self, table: &Table, slots: &[usize]) -> Result<PinnedTable, QueryError> {
+        Ok(self.instance.pin_selected(&self.snapshot, table, Some(slots))?)
+    }
+
     fn scan<'a>(
         &'a self,
         table: &'a PinnedTable,

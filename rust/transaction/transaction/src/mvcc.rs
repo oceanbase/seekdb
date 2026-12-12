@@ -1611,7 +1611,10 @@ impl Rows {
             }));
         }
         Ok(Some(PointChange {
-            value: row.data.copy_projected_value(projection), is_delta: false,
+            value: match row.data.flat_value() {
+                Some(bytes) if !projection.is_empty() => Some(crate::project_column_row(bytes, projection)?),
+                _ => row.data.copy_projected_value(projection),
+            }, is_delta: false,
             base_version: 0, base_sequence: 0, version,
         }))
     }

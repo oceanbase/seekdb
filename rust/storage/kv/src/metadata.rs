@@ -52,17 +52,14 @@ impl metadata::Read for crate::Snapshot {
     fn get(&self, key: &[u8]) -> metadata::Result<Option<Vec<u8>>> {
         Ok(self.get(key)?)
     }
-    fn scan(&self, range: metadata::Range) -> metadata::Result<metadata::Cursor<'_>> {
-        let mut cursor = self.scan(range)?;
-        Ok(metadata::Cursor::new(move |with_value| {
-            if with_value {
-                cursor.next().map(|row| row.map_err(Into::into))
-            } else {
-                cursor
-                    .next_key()
-                    .map(|k| k.map(|k| (k, Vec::new())).map_err(Into::into))
-            }
-        }))
+    fn scan(&self, range: metadata::Range, with_values: bool) -> metadata::Result<metadata::Cursor<'_>> {
+        if with_values {
+            let mut cursor = self.scan(range)?;
+            Ok(metadata::Cursor::new(move || cursor.next().map(|row| row.map_err(Into::into))))
+        } else {
+            let mut keys = self.scan_keys(range)?;
+            Ok(metadata::Cursor::new(move || keys.next().map(|k| k.map(|k| (k, Vec::new())).map_err(Into::into))))
+        }
     }
 }
 

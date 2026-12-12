@@ -37,46 +37,44 @@ impl<'a> Cursor<'a> {
         Ok(Self { kv, scan })
     }
 
-    fn advance(&mut self, values: bool) -> Result<Option<Record>> {
-        let Some(scan) = self.scan.as_mut() else {
-            return Ok(None);
-        };
-        self.kv.check_health()?;
-        let (mut key, value) = if values {
-            let Some((key, row)) = scan.next().transpose()? else {
-                return Ok(None);
-            };
-            (key, crate::decode_value(&row.value)?)
+    pub(super) fn keys(kv: &'a KVStore, read: TabletRead, range: Range) -> Result<impl Iterator<Item = Result<Vec<u8>>> + 'a> {
+        let mut scan = if range.is_empty() {
+            None
         } else {
-            let Some(key) = scan.next_key().transpose()? else {
-                return Ok(None);
-            };
-            (key, Vec::new())
+            Some(read.scan_keys(ScanRange {
+                lower: range.start.as_ref().map(Vec::as_slice),
+                upper: range.end.as_ref().map(Vec::as_slice),
+                reverse: false,
+                limit: usize::MAX,
+            })?)
         };
-        if key.first() != Some(&1) {
-            return Err(Error::Corrupt("invalid KV key prefix"));
-        }
-        key.remove(0);
-        Ok(Some((key, value)))
+        Ok(std::iter::from_fn(move || {
+            let row = scan.as_mut()?.next()?;
+            let result = kv.check_health().and_then(|()| decode_key(row?));
+            if result.is_err() { scan = None; }
+            Some(result)
+        }))
     }
 
-    fn next_entry(&mut self, values: bool) -> Option<Result<Record>> {
-        let item = self.advance(values).transpose();
-        if !matches!(item, Some(Ok(_))) {
-            self.scan = None;
-        }
-        item
+    fn advance(&mut self) -> Result<Option<Record>> {
+        let Some(scan) = self.scan.as_mut() else { return Ok(None); };
+        self.kv.check_health()?;
+        let Some((key, row)) = scan.next().transpose()? else { return Ok(None); };
+        Ok(Some((decode_key(key)?, crate::decode_value(&row.value)?)))
     }
+}
 
-    pub fn next_key(&mut self) -> Option<Result<Vec<u8>>> {
-        self.next_entry(false).map(|row| row.map(|(key, _)| key))
-    }
+fn decode_key(mut key: Vec<u8>) -> Result<Vec<u8>> {
+    if key.first() != Some(&1) { return Err(Error::Corrupt("invalid KV key prefix")); }
+    key.remove(0);
+    Ok(key)
 }
 
 impl Iterator for Cursor<'_> {
     type Item = Result<Record>;
-
     fn next(&mut self) -> Option<Self::Item> {
-        self.next_entry(true)
+        let item = self.advance().transpose();
+        if !matches!(item, Some(Ok(_))) { self.scan = None; }
+        item
     }
 }

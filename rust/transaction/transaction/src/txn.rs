@@ -791,16 +791,21 @@ impl PhysicalReadLease {
     /// Presence-only scans preserve version and delta metadata but omit value bytes.
     pub fn project_point_changes(&self, range: ScanRange<'_>, include_values: bool) -> Result<Vec<(Vec<u8>, PointChange)>> {
         let page = self.scan_borrowed_page(range)?;
-        Ok(page.rows.iter().map(|row| {
+        page.rows.iter().map(|row| {
+            let value = row.value().map(|bytes| {
+                if !include_values { Ok(Vec::new()) }
+                else if self.projection.is_empty() { Ok(bytes.to_vec()) }
+                else { crate::project_column_row(bytes, &self.projection) }
+            }).transpose()?;
             let change = PointChange {
-                value: row.value().map(|value| if include_values { value.to_vec() } else { Vec::new() }),
+                value,
                 is_delta: row.delta_base.is_some(),
                 base_version: row.delta_base.map_or(0, |base| base.version),
                 base_sequence: row.delta_base.map_or(0, |base| base.sequence),
                 version: row.version,
             };
-            (row.key().to_vec(), change)
-        }).collect())
+            Ok((row.key().to_vec(), change))
+        }).collect()
     }
 
     pub(crate) fn scan_page(&self, range: ScanRange<'_>) -> Result<ScanPage> {

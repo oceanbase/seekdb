@@ -161,9 +161,9 @@ fn overflow_values_survive_replacement_deletion_and_restart() {
         assert_eq!(store.get(b"large").unwrap().unwrap(), value);
         let previous = store.snapshot().unwrap();
         write(&store, b"large", b"small");
-        let mut cursor = previous.scan(Range::prefix(b"large")).unwrap();
-        assert_eq!(cursor.next_key().unwrap().unwrap(), b"large");
-        assert!(cursor.next_key().is_none());
+        let mut cursor = previous.scan_keys(Range::prefix(b"large")).unwrap();
+        assert_eq!(cursor.next().unwrap().unwrap(), b"large");
+        assert!(cursor.next().is_none());
         drop(cursor);
         assert_eq!(previous.get(b"large").unwrap().unwrap(), value);
         drop(previous);
@@ -221,9 +221,9 @@ fn long_keys_preserve_ranges_and_snapshots() {
     assert_eq!(store.get(&keys[0]).unwrap(), None);
     let expected_keys = keys[51..].to_vec();
     let snapshot = store.snapshot().unwrap();
-    let mut scan = snapshot.scan(Range::all()).unwrap();
+    let mut scan = snapshot.scan_keys(Range::all()).unwrap();
     let mut found = Vec::new();
-    while let Some(key) = scan.next_key() {
+    while let Some(key) = scan.next() {
         found.push(key.unwrap());
     }
     assert_eq!(found, expected_keys);
@@ -808,7 +808,7 @@ fn compacted_blocks_are_reused_after_releasing_a_snapshot() {
 }
 
 #[test]
-fn key_only_and_value_reads_share_one_merged_cursor_position() {
+fn fixed_projections_preserve_merged_order_and_visibility() {
     let directory = Directory::new();
     let store = directory.open();
     let big = vec![0x77; 512 * 1024];
@@ -824,16 +824,11 @@ fn key_only_and_value_reads_share_one_merged_cursor_position() {
     tx.put(b"d", b"new d").unwrap();
     tx.commit().unwrap();
     let snapshot = store.snapshot().unwrap();
-    let mut scan = snapshot.scan(Range::all()).unwrap();
-    assert_eq!(scan.next_key().unwrap().unwrap(), b"a");
-    assert_eq!(
-        scan.next().unwrap().unwrap(),
-        (b"b".to_vec(), b"new b".to_vec())
-    );
-    assert_eq!(scan.next_key().unwrap().unwrap(), b"d");
-    assert_eq!(scan.next().unwrap().unwrap(), (b"e".to_vec(), big));
-    assert!(scan.next_key().is_none());
-    assert!(scan.next().is_none());
+    let keys = snapshot.scan_keys(Range::all()).unwrap().collect::<Result<Vec<_>>>().unwrap();
+    assert_eq!(keys, [b"a", b"b", b"d", b"e"]);
+    let values = snapshot.scan_values(Range::all()).unwrap().collect::<Result<Vec<_>>>().unwrap();
+    assert_eq!(values, [big.clone(), b"new b".to_vec(), b"new d".to_vec(), big]);
+    assert_eq!(rows(&snapshot, Range::all()), keys.into_iter().zip(values).collect::<Vec<_>>());
 }
 
 #[test]
@@ -868,9 +863,9 @@ fn key_only_scan_does_not_open_overflow_values() {
     drop(file);
 
     let snapshot = store.snapshot().unwrap();
-    let mut keys = snapshot.scan(Range::all()).unwrap();
-    assert_eq!(keys.next_key().unwrap().unwrap(), b"large");
-    assert!(keys.next_key().is_none());
+    let mut keys = snapshot.scan_keys(Range::all()).unwrap();
+    assert_eq!(keys.next().unwrap().unwrap(), b"large");
+    assert!(keys.next().is_none());
     assert!(snapshot.get(b"large").is_err());
 }
 

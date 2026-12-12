@@ -95,6 +95,9 @@ pub trait ScanReader: ReadTypes {
         Self: 'a;
 
     fn prepare(&self, table: &Self::Table) -> Result<Self::Storage, Self::Error>;
+    fn prepare_selected(&self, table: &Self::Table, _slots: &[usize]) -> Result<Self::Storage, Self::Error> {
+        self.prepare(table)
+    }
     fn scan<'a>(
         &'a self, table: &'a Self::Storage, bounds: ScanBounds,
     ) -> Result<Self::Cursor<'a>, Self::Error>;

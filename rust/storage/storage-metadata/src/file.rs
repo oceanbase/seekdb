@@ -116,12 +116,12 @@ impl Read for View {
             .transpose()
     }
 
-    fn scan(&self, range: Range) -> Result<Cursor<'_>> {
+    fn scan(&self, range: Range, with_value: bool) -> Result<Cursor<'_>> {
         if range.is_empty() {
-            return Ok(Cursor::new(|_| None));
+            return Ok(Cursor::new(|| None));
         }
         let mut rows = self.index.range((range.start, range.end));
-        Ok(Cursor::new(move |with_value| {
+        Ok(Cursor::new(move || {
             rows.next().map(|(key, &entry)| {
                 let value = if with_value {
                     self.load(entry)?
