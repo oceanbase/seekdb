@@ -1303,6 +1303,21 @@ impl Drop for RegionLease {
 }
 
 impl BlockGroup {
+    pub(crate) fn pin_slice(&self, members: &[BlockMember]) -> Result<Self, BlockError> {
+        if let [one] = members {
+            return self.0.inner.hold(HeldBlocks::Single([*one]));
+        }
+        self.pin_chain(members.to_vec())
+    }
+
+    pub(crate) fn pin_chain(&self, members: Vec<BlockMember>) -> Result<Self, BlockError> {
+        self.0.inner.hold(HeldBlocks::chain(members)?)
+    }
+
+    pub(crate) fn same_file(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0.inner, &other.0.inner)
+    }
+
     pub(crate) fn members(&self) -> &[BlockMember] {
         self.0.blocks.members()
     }

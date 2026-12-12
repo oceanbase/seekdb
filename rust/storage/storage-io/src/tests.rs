@@ -1595,3 +1595,48 @@ fn packed_objects_recover_and_reuse_coalesced_space() {
     c.read_at(0, &mut out).unwrap();
     assert_eq!(out, [42; 16]);
 }
+
+#[test]
+fn a_batch_pins_fragments_in_stream_order_and_readers_release_independently() {
+    let dir = Directory::new();
+    let file = dir.open(12, false).finish_marking().unwrap();
+    let write = |bytes: &[u8]| {
+        let mut writer = BlockObjectWriter::new(
+            &file,
+            GrowthPolicy {
+                max_bytes: BLOCK * 12,
+                next_bytes: 0,
+            },
+            SpaceBudget::default(),
+            BlockKind::Data,
+        )
+        .unwrap();
+        writer.append(bytes).unwrap();
+        writer.finish().unwrap()
+    };
+    let payload: Vec<_> = (0..9000).map(|i| (i % 251) as u8).collect();
+    let long = write(&payload);
+    let short = write(b"second");
+    let references = [short.reference(), long.reference()];
+    assert!(BlockBatch::pin([&short, &short].into_iter()).is_err());
+    let batch = BlockBatch::pin([&short, &long].into_iter()).unwrap();
+    drop((long, short));
+    assert!(batch.objects().take(references[1]).is_err());
+    let mut reader = batch.objects();
+    let one = reader.take(references[0]).unwrap().open().unwrap();
+    let two = reader.take(references[1]).unwrap().open().unwrap();
+    reader.finish().unwrap();
+    drop(batch);
+    let mut data = [0; 6];
+    one.read_at(0, &mut data).unwrap();
+    assert_eq!(&data, b"second");
+    drop(one);
+    let replacement = write(b"reused");
+    assert_eq!(
+        replacement.reference().first.offset(),
+        references[0].first.offset()
+    );
+    let mut data = vec![0; payload.len()];
+    two.read_at(0, &mut data).unwrap();
+    assert_eq!(data, payload);
+}

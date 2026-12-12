@@ -446,3 +446,90 @@ impl BlockObject {
         Ok(result)
     }
 }
+
+/// Keep a page of immutable objects reachable with one ownership group.
+/// The caller can discard the object handles and reload the lengths from
+/// its verified index. An extracted object holds only its own fragments.
+pub struct BlockBatch(BlockGroup);
+
+impl BlockBatch {
+    pub fn pin<'a>(mut objects: impl Iterator<Item = &'a BlockObject>) -> Result<Self, BlockError> {
+        let first = objects.next().ok_or(BlockError::InvalidHeader)?;
+        let mut members = Vec::new();
+        for object in std::iter::once(first).chain(objects) {
+            if !first.hold.same_file(&object.hold) {
+                return Err(BlockError::InvalidInput("foreign object"));
+            }
+            let chain = object.hold.members();
+            members.try_reserve(chain.len())?;
+            members.extend_from_slice(chain);
+        }
+        members.shrink_to_fit();
+        Ok(Self(first.hold.pin_chain(members)?))
+    }
+
+    pub fn objects(&self) -> BatchReader<'_> {
+        BatchReader {
+            batch: self,
+            offset: 0,
+        }
+    }
+}
+
+pub struct BatchReader<'a> {
+    batch: &'a BlockBatch,
+    offset: usize,
+}
+
+/// A checked fragment range. Loading an index page clones one shared hold
+/// per descriptor. Only a selected object needs independent ownership.
+pub struct BatchLocation {
+    group: BlockGroup,
+    offset: usize,
+    length: NonZeroU64,
+}
+
+impl BatchLocation {
+    pub fn open(&self) -> Result<BlockObject, BlockError> {
+        let count = fragments(&self.group, self.length)?;
+        let hold = self
+            .group
+            .pin_slice(&self.group.members()[self.offset..][..count])?;
+        Ok(BlockObject {
+            length: self.length,
+            hold,
+        })
+    }
+}
+
+fn fragments(group: &BlockGroup, length: NonZeroU64) -> Result<usize, BlockError> {
+    let capacity = group.block_size() - HEADER - CHECKSUM;
+    usize::try_from(length.get().div_ceil(capacity as u64)).map_err(|_| BlockError::InvalidHeader)
+}
+
+impl BatchReader<'_> {
+    pub fn take(&mut self, reference: BlockObjectRef) -> Result<BatchLocation, BlockError> {
+        let group = &self.batch.0;
+        let count = fragments(group, reference.length)?;
+        let chain = group.members()[self.offset..]
+            .get(..count)
+            .ok_or(BlockError::InvalidHeader)?;
+        if chain[0].id != reference.first {
+            return Err(BlockError::InvalidHeader);
+        }
+        let offset = self.offset;
+        self.offset += count;
+        Ok(BatchLocation {
+            offset,
+            length: reference.length,
+            group: group.clone(),
+        })
+    }
+
+    pub fn finish(self) -> Result<(), BlockError> {
+        if self.offset != self.batch.0.members().len() {
+            return Err(BlockError::InvalidHeader);
+        }
+        Ok(())
+    }
+}
