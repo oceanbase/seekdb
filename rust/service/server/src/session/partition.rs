@@ -113,10 +113,6 @@ impl Session {
         access
             .table(reference)?
             .validate_partition(&access, slot, &child)?;
-        if let Some(default) = self.catalog.default_partitions.get(name.table) {
-            access.table(TableReference { database: None, name: default.as_bytes() })?
-                .validate_default(&access, default, slot, child.bound)?;
-        }
         // A partition inherits column declarations, including their original
         // type parameters and defaults. Use AST spans so quoted commas survive.
         let mut definition = b"CREATE TABLE \"".to_vec();
@@ -150,5 +146,103 @@ impl Session {
         };
         self.publish_table(schema, &definition, source)?;
         Ok(true)
+    }
+}
+
+impl Session {
+    pub(super) fn attach_default(
+        &mut self,
+        parent: TableReference<'_>,
+        child: TableReference<'_>,
+    ) -> Result<(), QueryError> {
+        self.with_schema_change(|session, tx| {
+            let database = session.database.as_bytes();
+            let parent_name = table_name(database, parent)?;
+            let child_name = table_name(database, child)?;
+            if parent_name.database != child_name.database || parent_name.table == child_name.table {
+                return Err(QueryError::Unsupported);
+            }
+            let instance = &session.instance;
+            let snapshot = instance
+                .engine()
+                .snapshot(Some(tx))
+                .map_err(QueryError::Transaction)?;
+            let lookup = |name| {
+                instance
+                    .find_table(&snapshot, name)
+                    .map_err(QueryError::storage)?
+                    .ok_or(QueryError::UnknownTable)
+            };
+            let base = lookup(parent_name)?;
+            let candidate = lookup(child_name)?;
+            let settings = session.compile_settings();
+            let parsed = parse(&base.definition, settings)?;
+            let Statement::Ddl {
+                command: DdlStatement::CreateTable(schema),
+                ..
+            } = parsed.classify::<QueryError>().map_err(QueryError::plan)?
+            else {
+                return Err(QueryError::InvalidRow);
+            };
+            if !schema
+                .partition_key()
+                .is_some_and(|key| key.declared_column().is_some())
+            {
+                return Err(QueryError::semantic(
+                    "0A000",
+                    format!("{:?} is not partitioned", parent_name.table),
+                ));
+            }
+            let physical = parse(&candidate.definition, settings)?;
+            let Statement::Ddl {
+                command: DdlStatement::CreateTable(target),
+                ..
+            } = physical.classify::<QueryError>().map_err(QueryError::plan)?
+            else {
+                return Err(QueryError::InvalidRow);
+            };
+            if target.is_partitioned()
+                || target.temporary != schema.temporary
+                || target.unlogged != schema.unlogged
+            {
+                return Err(QueryError::Unsupported);
+            }
+            if candidate
+                .postgres_definition
+                .as_deref()
+                .is_some_and(|source| parse(source, settings).is_ok_and(|p| p.create_partition().is_some()))
+            {
+                return Err(QueryError::semantic(
+                    "42809",
+                    format!("{:?} is already a partition", child_name.table),
+                ));
+            }
+            let access = super::Access {
+                instance,
+                snapshot,
+                database,
+            };
+            let parent_table = access.table(parent)?;
+            let child_table = access.table(child)?;
+            parent_table.check_default_candidate(&child_table)?;
+            let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+            let original = format!(
+                "CREATE TABLE {} PARTITION OF {} DEFAULT",
+                quote(child_name.table),
+                quote(parent_name.table)
+            );
+            instance
+                .revise_table_definitions(
+                    Some(tx),
+                    child_name,
+                    candidate.revision,
+                    &candidate.definition,
+                    original.as_bytes(),
+                )
+                .map_err(QueryError::storage)?;
+            session.validate_rows(tx, &candidate, &child_table, |row| {
+                parent_table.check_default_row(row)
+            })
+        })
     }
 }

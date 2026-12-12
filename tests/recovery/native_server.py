@@ -829,6 +829,20 @@ def run_ddl_constraints(binary, work):
             cursor.execute("INSERT INTO spans VALUES (9)")
             cursor.execute("SELECT * FROM adjacent")
             assert cursor.fetchall() == [(9,)]
+            cursor.execute("CREATE TABLE incompatible(code bigint, label text)")
+            cursor.execute("INSERT INTO incompatible VALUES (1, 'in east')")
+            expect_error(cursor, "ALTER TABLE zones ATTACH PARTITION incompatible DEFAULT", "23514")
+            cursor.execute("CREATE TABLE overflow_zone(code bigint, label text)")
+            cursor.execute("BEGIN")
+            cursor.execute("ALTER TABLE zones ATTACH PARTITION overflow_zone DEFAULT")
+            cursor.execute("INSERT INTO zones VALUES (8, 'transient')")
+            cursor.execute("ROLLBACK")
+            expect_error(cursor, "INSERT INTO zones VALUES (8, 'absent')", "23514")
+            cursor.execute("ALTER TABLE zones ATTACH PARTITION overflow_zone DEFAULT")
+            cursor.execute("INSERT INTO zones VALUES (8, 'other')")
+            cursor.execute("SELECT * FROM overflow_zone")
+            assert cursor.fetchall() == [(8, "other")]
+            cursor.execute("DROP TABLE incompatible")
             cursor.execute("DROP TABLE classifications, spans")
             cursor.execute("CREATE TABLE opt_out(a int) WITH ( oids = FALSE )")
             cursor.execute("INSERT INTO opt_out VALUES (9)")
@@ -1006,8 +1020,9 @@ def run_ddl_constraints(binary, work):
             assert cursor.fetchall() == [("opt_out", "r")]
             cursor.execute("SELECT a FROM snapshot_copy")
             assert cursor.fetchall() == [(9,)]
-            cursor.execute("SELECT * FROM zones")
-            assert cursor.fetchall() == [(1, "ok")]
+            cursor.execute("SELECT * FROM zones ORDER BY code")
+            assert cursor.fetchall() == [(1, "ok"), (8, "other")]
+            expect_error(cursor, "CREATE TABLE conflict PARTITION OF zones FOR VALUES IN (8)", "23514")
             cursor.execute("CREATE TABLE more_ratings(n score_domain)")
             cursor.execute("DROP DOMAIN score_domain CASCADE")
             expect_error(cursor, "SELECT * FROM more_ratings", "42P01")

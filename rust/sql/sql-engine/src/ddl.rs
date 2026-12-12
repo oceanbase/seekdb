@@ -33,6 +33,7 @@ pub struct RecordProjection<'a> {
 }
 
 pub enum DdlStatement<'sql> {
+    AttachDefault { parent: TableReference<'sql>, child: TableReference<'sql> },
     Domain { name: &'sql [u8], base: Option<parser::Span>, cascade: bool },
     CreateComposite(CreateTable<'sql>),
     DropComposite(TableReference<'sql>),
@@ -131,6 +132,13 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
             DdlStatement::CommentTable {
                 table: TableReference { database: name.database.map(Node::as_text), name: name.table.as_text() },
                 comment: comment.filter(|text| !text.is_empty()),
+            }
+        }
+        NodeKind::AttachDefault => {
+            let (parent,child)=node.attach_default().ok_or(StatementError::Syntax)?;
+            DdlStatement::AttachDefault {
+                parent:TableReference{ database:parent.database.map(Node::as_text),name:parent.table.as_text() },
+                child:TableReference{ database:child.database.map(Node::as_text),name:child.table.as_text() },
             }
         }
         NodeKind::CreateDomain | NodeKind::DropDomain => {
