@@ -103,8 +103,13 @@ impl Store {
             UnmarkedBlockFile::open_existing(path, config)?
         };
         let mut views = Views::new();
+        // Each family is ordered by the big-endian tablet ID. Merge the
+        // sparse families with roots without a point read per tablet.
+        let mut floors = snapshot.scan(Key::HistoryFloor.range())?.peekable();
+        let mut baselines = snapshot.scan(Key::MajorBaseline.range())?.peekable();
+        let mut attempts = snapshot.scan(Key::BackfillAttempt.range())?.peekable();
         for entry in snapshot.scan(Key::Root.range())? {
-            let (key, _) = entry?;
+            let (key, root) = entry?;
             let tablet = Key::Root.tablet(&key).ok_or(Error::Corrupt)?;
             let tables = references
                 .remove(&tablet)
@@ -116,7 +121,17 @@ impl Store {
                     )?))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let view = load_view(tablet, tables, |key| snapshot.get(key))?.ok_or(Error::Corrupt)?;
+            let mut root = Some(root);
+            let view = load_view(tablet, tables, |family| {
+                let cursor = match family {
+                    Key::Root => return Ok(root.take()),
+                    Key::HistoryFloor => &mut floors,
+                    Key::MajorBaseline => &mut baselines,
+                    Key::BackfillAttempt => &mut attempts,
+                    _ => return snapshot.get(&family.for_tablet(tablet)),
+                };
+                take_metadata(cursor, &family.for_tablet(tablet))
+            })?.ok_or(Error::Corrupt)?;
             views.insert(tablet, view);
         }
         if !references.is_empty() {
@@ -207,7 +222,7 @@ impl Store {
                     .views
                     .get(&tablet)
                     .map_or_else(Vec::new, |view| view.tables.clone());
-                Ok((tablet, load_view(tablet, tables, |key| txn.get(key))?))
+                Ok((tablet, load_view(tablet, tables, |key| txn.get(&key.for_tablet(tablet)))?))
             })
             .collect::<Result<_>>()?;
         state.commit(txn, changes)?;
@@ -277,7 +292,7 @@ impl Store {
             .map(|(tablet, tables)| {
                 Ok((
                     tablet,
-                    load_view(tablet, tables.to_vec(), |key| txn.get(key))?,
+                    load_view(tablet, tables.to_vec(), |key| txn.get(&key.for_tablet(tablet)))?,
                 ))
             })
             .collect::<Result<_>>()?;
@@ -315,10 +330,27 @@ impl State {
     }
 }
 
+fn take_metadata(
+    cursor: &mut std::iter::Peekable<storage_metadata::Cursor<'_>>,
+    key: &[u8],
+) -> storage_metadata::Result<Option<Vec<u8>>> {
+    // A retired root can disappear before its other records are reclaimed.
+    while cursor.peek().is_some_and(|entry| match entry {
+        Ok((next, _)) => next.as_slice() <= key,
+        Err(_) => true,
+    }) {
+        let (next, value) = cursor.next().unwrap()?;
+        if next == key {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
+}
+
 fn load_view(
     tablet: TabletId,
     tables: Vec<Arc<sstable::Sstable>>,
-    get: impl FnMut(&[u8]) -> storage_metadata::Result<Option<Vec<u8>>>,
+    get: impl FnMut(Key) -> storage_metadata::Result<Option<Vec<u8>>>,
 ) -> Result<Option<Arc<TabletView>>> {
     TabletView::load(tablet, tables, get)
         .map(|view| view.map(Arc::new))

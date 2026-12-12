@@ -1004,13 +1004,13 @@ impl TabletView {
     fn load(
         tablet: TabletId,
         tables: Vec<Arc<sstable::Sstable>>,
-        mut get: impl FnMut(&[u8]) -> storage_metadata::Result<Option<Vec<u8>>>,
+        mut get: impl FnMut(Key) -> storage_metadata::Result<Option<Vec<u8>>>,
     ) -> Result<Option<Self>, Error> {
-        let Some(root) = get(&Key::Root.for_tablet(tablet))? else {
+        let Some(root) = get(Key::Root)? else {
             return if tables.is_empty() { Ok(None) } else { Err(Error::Corrupt) };
         };
         let TabletRoot { coverage, backfill } = TabletRoot::decode(tablet, &root)?;
-        let history_floor = history::decode_floor(get(&Key::HistoryFloor.for_tablet(tablet))?)?;
+        let history_floor = history::decode_floor(get(Key::HistoryFloor)?)?;
         if history_floor > coverage.map_or(0, |root| root.through) {
             return Err(Error::Corrupt);
         }
@@ -1018,7 +1018,7 @@ impl TabletView {
             return Err(Error::Corrupt);
         }
         let attempt = if let Some(Backfill::Pending(source)) = backfill {
-            get(&Key::BackfillAttempt.for_tablet(tablet))?.map(|bytes| {
+            get(Key::BackfillAttempt)?.map(|bytes| {
                 let (attempt, rest) = BackfillAttempt::decode(&bytes)?;
                 if !rest.is_empty() || attempt.tablet != tablet || attempt.source != source {
                     return Err(Error::Corrupt);
@@ -1028,7 +1028,7 @@ impl TabletView {
         } else {
             None
         };
-        let major_baseline = get(&Key::MajorBaseline.for_tablet(tablet))?.map(|value| {
+        let major_baseline = get(Key::MajorBaseline)?.map(|value| {
             let bytes = value.as_slice().try_into().map_err(|_| Error::Corrupt)?;
             let version = u64::from_be_bytes(bytes);
             if version == 0 || version > coverage.map_or(0, |root| root.through) {
