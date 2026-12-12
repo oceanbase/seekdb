@@ -241,7 +241,52 @@ impl CreateTable {
     }
 }
 
+pub enum PartitionBoundSyntax<'a> {
+    List(&'a [Node]),
+    Range(Option<&'a Node>, Option<&'a Node>),
+    Default,
+}
+
+pub struct CreatePartitionSyntax<'a> {
+    pub name: TableNameSyntax<'a>,
+    pub parent: TableNameSyntax<'a>,
+    pub bound: PartitionBoundSyntax<'a>,
+    overrides: &'a [Node],
+}
+
+impl CreatePartitionSyntax<'_> {
+    pub fn checks(&self) -> impl Iterator<Item = &Node> {
+        self.overrides.iter().filter(|item| item.kind == Kind::CheckConstraint)
+    }
+
+    pub fn overrides(&self) -> impl Iterator<Item = (&[u8], &[Node])> {
+        self.overrides.iter().filter(|item| item.kind == Kind::ColumnDefinition).map(|item| (item.children[0].as_text(), item.children[1].children.as_slice()))
+    }
+}
+
+impl Node {
+    pub fn create_partition(&self) -> Option<CreatePartitionSyntax<'_>> {
+        if self.kind != Kind::CreatePartition {
+            return None;
+        }
+        let bound = &self.children[3];
+        Some(CreatePartitionSyntax {
+            name: TableNameSyntax::from_relation(&self.children[0]),
+            parent: TableNameSyntax::from_relation(&self.children[1]),
+            overrides: &self.children[2].children,
+            bound: match (bound.kind, bound.children.as_slice()) {
+                (Kind::ListPartitionElement, values) => PartitionBoundSyntax::List(values),
+                (Kind::RangePartitionElement, [lower, upper]) => PartitionBoundSyntax::Range(
+                    (lower.kind != Kind::Missing).then_some(lower), (upper.kind != Kind::Missing).then_some(upper)),
+                (Kind::Default, []) => PartitionBoundSyntax::Default,
+                _ => return None,
+            },
+        })
+    }
+}
+
 pub struct CreateTableSyntax<'a> {
+    pub inheritance: Option<(crate::Span, &'a [Node])>,
     pub name: TableNameSyntax<'a>,
     pub elements: &'a [Node],
     pub options: &'a [Node],
@@ -265,6 +310,7 @@ impl Node {
         }
         let definition = table_definition(self);
         Some(CreateTableSyntax {
+            inheritance: child(self, Kind::Inherits).map(|node| (node.span(), node.children.as_slice())),
             name: TableNameSyntax::from_relation(definition.relation),
             elements: definition.elements,
             options: definition.options,
@@ -1422,6 +1468,7 @@ fn alter_table_relation(node: &Node) -> &Node {
     &node.children[0]
 }
 pub struct AlterTableSyntax<'a> {
+    pub if_exists: bool,
     pub name: TableNameSyntax<'a>,
     pub actions: &'a [Node],
     pub hints: &'a [Node],
@@ -1430,6 +1477,7 @@ pub struct AlterTableSyntax<'a> {
 impl Node {
     pub fn alter_table(&self) -> Option<AlterTableSyntax<'_>> {
         (self.kind == Kind::AlterTable).then(|| AlterTableSyntax {
+            if_exists: self.value != 0,
             name: TableNameSyntax::from_relation(alter_table_relation(self)),
             actions: alter_table_actions(self),
             hints: crate::query::query_hints(self),
@@ -1468,6 +1516,7 @@ impl Node {
 pub enum AlterColumnMutationSyntax<'a> {
     Drop(&'a Node),
     Rename { original: &'a Node, replacement: &'a Node },
+    NotNull { column: &'a Node, required: bool },
     Default { column: &'a Node, value: Option<&'a Node> },
     Force,
 }
@@ -1478,6 +1527,9 @@ impl Node {
         match (self.kind, self.children.as_slice()) {
             (Kind::ColumnDrop, [column]) => Some(Drop(column)),
             (Kind::ColumnRename, [original, replacement]) => Some(Rename { original, replacement }),
+            (Kind::ColumnAlter, [column, value]) if value.kind == Kind::NotNull => {
+                Some(NotNull { column, required: value.value == 0 })
+            }
             (Kind::ColumnAlter, [column, value]) => Some(Default {
                 column,
                 value: (value.kind == Kind::ColumnDefault).then_some(value),

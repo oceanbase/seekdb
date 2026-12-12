@@ -1571,8 +1571,8 @@ peg::parser! {
                 Ok(value)
             }
         rule generated_column_attribute() -> Node
-            = kw("not") kw("null") { Node::new(Kind::NotNull, vec![]) }
-            / kw("null") { Node::new(Kind::Nullable, vec![]) }
+            = start:position!() kw("not") kw("null") end:position!() { Node::new(Kind::NotNull, vec![]).at(start,end) }
+            / start:position!() kw("null") end:position!() { Node::new(Kind::Nullable, vec![]).at(start,end) }
             / kw("visible") { Node::new(Kind::ColumnVisible, vec![]) }
             / kw("invisible") { Node::new(Kind::ColumnInvisible, vec![]) }
             / kw("primary")? kw("key") { Node::new(Kind::ColumnPrimaryKey, vec![]) }
@@ -1596,7 +1596,7 @@ peg::parser! {
             = generated_column_attribute()
             / storage_chunk()
             / kw("auto_increment") { Node::new(Kind::AutoIncrement, vec![]) }
-            / kw("default") value:column_default_value(true) { Node::new(Kind::ColumnDefault, vec![value]) }
+            / start:position!() kw("default") value:column_default_value(true) end:position!() { Node::new(Kind::ColumnDefault, vec![value]).at(start,end) }
             / kw("on") kw("update") value:current_timestamp() { Node::new(Kind::OnUpdate,vec![value]) }
             / kw("collate") value:collation_name() { value.with_kind(Kind::Collation) }
             / kw("column_format") (kw("default") / kw("fixed") / kw("dynamic")) { Node::missing() }
@@ -1643,10 +1643,10 @@ peg::parser! {
             }
         rule check_state() -> Kind
             = kw("not") kw("enforced") { Kind::NotEnforced } / kw("enforced") { Kind::Enforced }
-        rule check_constraint() -> Node = name:constraint_name()?
+        rule check_constraint() -> Node = begin:position!() name:constraint_name()?
             kw("check") "(" _ start:position!() value:expr(0) end:position!() ")" _
-            state:(check_state() / !kw("not") { Kind::Enforced }) {
-                Node::new(Kind::CheckConstraint,vec![Node::optional(name),value.at(start,end),Node::new(state,vec![])]).value(1)
+            state:(check_state() / !kw("not") { Kind::Enforced }) finish:position!() {
+                Node::new(Kind::CheckConstraint,vec![Node::optional(name),value.at(start,end),Node::new(state,vec![])]).value(1).at(begin,finish)
             }
         rule column_definition() -> Node
             = name:column() data_type:serial_type() attributes:column_attribute()* position:column_position()? {
@@ -1844,7 +1844,9 @@ peg::parser! {
                 let (start,end)=(from.start,from.end);
                 Ok(Node::new(Kind::ColumnRename,vec![Node::column(vec![from],false,start,end)?,Node::name(to)]))
             }
-            / kw("alter") kw("column")? name:column() value:(kw("set") kw("default") value:column_default_value(false) { Node::new(Kind::ColumnDefault,vec![value]) }
+            / kw("alter") kw("column")? name:column() value:(kw("set") start:position!() kw("default") value:column_default_value(false) end:position!() { Node::new(Kind::ColumnDefault,vec![value]).at(start,end) }
+                / kw("set") kw("not") kw("null") { Node::new(Kind::NotNull,vec![]) }
+                / kw("drop") kw("not") kw("null") { Node::new(Kind::NotNull,vec![]).value(1) }
                 / kw("drop") kw("default") { Node::new(Kind::Nullable,vec![]) }) { Node::new(Kind::ColumnAlter,vec![name,value]) }
             / kw("alter") kw("column")? name:column() kw("type") data_type:data_type() {
                 let definition = ddl::Column { name, data_type, tail:ddl::ColumnTail::default() }.into_node();
@@ -2002,19 +2004,41 @@ peg::parser! {
                 Ok(ddl::TableLike { relation:Node::relation(name)?, source:Node::relation(source)?,
                     temporary:temporary.is_some(), if_not_exists:absent.is_some() }.into_node())
             }
+            / kw("create") kw("table") name:relation_name() kw("partition") kw("of") parent:relation_name()
+                overrides:("(" _ values:((check_constraint() / name:ident() attrs:column_attribute()+ {
+                    Node::new(Kind::ColumnDefinition, vec![Node::name(name), Node::new(Kind::ColumnAttributes, attrs)])
+                }) ++ ("," _)) ")" _ { values })?
+                bound:(kw("default") { Node::new(Kind::Default,vec![]) }
+                    / kw("for") kw("values") kw("in") "(" _ values:(signed_literal() ++ ("," _)) ")" _ {
+                        Node::new(Kind::ListPartitionElement,values)
+                    }
+                    / kw("for") kw("values") kw("from") "(" _ lower:(kw("minvalue") { Node::missing() } / signed_literal()) ")" _
+                        kw("to") "(" _ upper:(kw("maxvalue") { Node::missing() } / signed_literal()) ")" _ {
+                        Node::new(Kind::RangePartitionElement,vec![lower,upper])
+                    }) {?
+                Ok(Node::new(Kind::CreatePartition, vec![Node::relation(name)?, Node::relation(parent)?,
+                    Node::new(Kind::TableElements, overrides.unwrap_or_default()), bound]))
+            }
             / keyword("create") hints:hint_slot() persistence:(temporary() / unlogged())? kw("table") absent:if_not_exists()? name:relation_name()
-                elements:("(" _ elements:(table_element() ** ("," _)) ")" _ { elements })?
+                elements:("(" _ start:position!() elements:((from:position!() value:table_element() to:position!() { value.at(from,to) }) ** ("," _)) end:position!() ")" _ { (start,end,elements) })?
+                parents:(kw("inherits") "(" _ names:(relation_name() ++ ("," _)) ")" _ { names })?
                 options:((value:table_option() ("," _)? { value })*) partition:partition_option()?
                 query:(modifier:(kw("ignore") { Kind::Ignore } / kw("replace") { Kind::Replace })? kw("as")? query:select(0) { (modifier,query) })? {?
                 if elements.is_none() && query.is_none() { return Err("table columns or SELECT"); }
                 let temporary = persistence.as_ref().is_some_and(|node| node.kind == Kind::Temporary);
                 let unlogged = persistence.as_ref().is_some_and(|node| node.kind == Kind::Unlogged);
-                Ok(ddl::CreateTable {
-                    relation:Node::relation(name)?, elements:elements.unwrap_or_default(),
+                let (start,end,elements) = elements.unwrap_or_default();
+                let mut node = ddl::CreateTable {
+                    relation:Node::relation(name)?, elements,
                     options:options.into_iter().filter(|option| option.kind!=Kind::Missing).collect(), partition,
                     query:query.map(|(modifier,query)| ddl::TableQuery { query, modifier, hints:hints.unwrap_or_default() }),
                     temporary, unlogged, if_not_exists:absent.is_some(),
-                }.into_node())
+                }.into_node();
+                if let Some(parents) = parents {
+                    node.children.push(Node::new(Kind::Inherits,
+                        parents.into_iter().map(Node::relation).collect::<Result<Vec<_>,_>>()?).at(start,end));
+                }
+                Ok(node)
             }
             / keyword("create") hints:hint_slot() kind:index_kind()? kw("index") absent:if_not_exists()? name:name() method:index_method()? kw("on") table:relation_name()
                 "(" _ columns:(index_column(kind==Some(3)) ++ ("," _)) ")" _ options:index_options(kind==Some(3)) partition:partition_option()? {?
@@ -2038,10 +2062,10 @@ peg::parser! {
                 Ok(Node::new(Kind::OptimizeTable,vec![Node::new(Kind::TableList,names.into_iter().map(Node::relation).collect::<Result<Vec<_>,_>>()?)]))
             }
             / kw("rename") kw("table") values:(rename_table() ++ ("," _)) { Node::new(Kind::RenameTables,values) }
-            / keyword("alter") hints:hint_slot() kw("table") name:relation_name() actions:(first:(alter_partition() / alter_action())? rest:("," _ value:alter_action() { value })* {
+            / keyword("alter") hints:hint_slot() kw("table") exists:if_exists()? name:relation_name() actions:(first:(alter_partition() / alter_action())? rest:("," _ value:alter_action() { value })* {
                 let mut actions=vec![];actions.extend(first);actions.extend(rest);actions
             }) {?
-                Ok(Node::new(Kind::AlterTable,vec![Node::relation(name)?,Node::list(Kind::AlterTableActions,actions.into_iter().filter(|value| value.kind!=Kind::Missing).collect()),Node::missing(),Node::list(Kind::Hints,hints.unwrap_or_default())]))
+                Ok(Node::new(Kind::AlterTable,vec![Node::relation(name)?,Node::list(Kind::AlterTableActions,actions.into_iter().filter(|value| value.kind!=Kind::Missing).collect()),Node::missing(),Node::list(Kind::Hints,hints.unwrap_or_default())]).value(u64::from(exists.is_some())))
             }
             / enabled(!pl) kw("use") name:ident() { Node::new(Kind::UseDatabase, vec![Node::name(name)]) }
         rule setting_keyword() -> Node
