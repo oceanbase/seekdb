@@ -1048,11 +1048,13 @@ fn check_history_compaction(directory: &Path) {
     let idle_version = write(adjacent, &[Mutation::put(b"key", b"current")]);
     store.flush(&engine, adjacent).unwrap().unwrap();
     engine.advance_history_floor(idle_version).unwrap();
-    let busy = store.lock_publisher(tablet).unwrap();
-    assert_eq!(store.compact_next_tablet_history(&engine).unwrap(), 0);
-    assert_eq!(store.compact_next_tablet_history(&engine).unwrap(), 1);
-    assert_eq!(store.pin(adjacent).unwrap().versions().unwrap().count(), 1);
+    assert_eq!(store.history_candidates(None, 64).unwrap(), [adjacent]);
+    let busy = store.lock_publisher(adjacent).unwrap();
+    assert_eq!(store.try_compact_history(&engine, adjacent).unwrap(), 0);
     drop(busy);
+    assert_eq!(store.try_compact_history(&engine, adjacent).unwrap(), 1);
+    assert_eq!(store.pin(adjacent).unwrap().versions().unwrap().count(), 1);
+    assert!(store.history_candidates(None, 64).unwrap().is_empty());
     assert!(!store.remove_retired_tablet(tablet, NonZeroUsize::MIN).unwrap());
     assert!(matches!(store.pin(tablet), Err(Error::UnregisteredTablet(id)) if id == tablet));
     assert!(matches!(store.register(tablet), Err(Error::StaleRoot)));

@@ -45,7 +45,16 @@ impl TabletStore {
         minimum: u64,
         deadline: impl Into<Option<Instant>>,
     ) -> FlushOutcome {
-        let deadline = deadline.into();
+        self.flush_pass(engine,tablet,minimum,deadline.into(),true)
+    }
+
+    /// Periodic maintenance publishes the checkpoint before spending its
+    /// separate history budget. Explicit requests keep synchronous cleanup.
+    pub fn flush_for_checkpoint(&self,engine:&Engine,tablet:TabletId,deadline:Option<Instant>)->FlushOutcome{
+        self.flush_pass(engine,tablet,0,deadline,false)
+    }
+
+    fn flush_pass(&self,engine:&Engine,tablet:TabletId,minimum:u64,deadline:Option<Instant>,compact:bool)->FlushOutcome{
         let mut published_through = 0;
         let result = (|| {
             check_deadline(deadline)?;
@@ -74,7 +83,7 @@ impl TabletStore {
                 }
                 None => self.resume_resident_eviction(engine, tablet, deadline)?,
             };
-            if deadline.is_none_or(|end| Instant::now() < end) {
+            if compact && deadline.is_none_or(|end| Instant::now() < end) {
                 self.compact_history(engine.reader(), tablet)?;
             }
             if through < minimum {

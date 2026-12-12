@@ -483,6 +483,12 @@ impl Sstable {
         })
     }
 
+    pub fn encoded_bytes(&self) -> u64 {
+        self.root.reference().length.get()
+            + self.macros.iter().filter(|m|m.inline.is_none()).map(|m|m.object.reference().length.get()).sum::<u64>()
+            + self.overflow.iter().map(|o|o.reference().length.get()).sum::<u64>()
+    }
+
     pub fn macroblock_count(&self) -> usize {
         self.macros.len()
     }

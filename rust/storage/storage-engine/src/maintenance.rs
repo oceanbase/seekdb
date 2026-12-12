@@ -24,6 +24,7 @@ const TABLET_MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(1);
 #[derive(Default)]
 pub(super) struct Maintenance {
     observed_lsn: Option<u64>,
+    history_after: Option<transaction::TabletId>,
     retired_after: Option<transaction::TabletId>,
 }
 
@@ -62,12 +63,19 @@ impl Maintenance {
             ) => Ok(None),
             result => result,
         }?;
-        // A quiet tablet can still hold obsolete physical versions while
-        // commits on other tablets keep the flush path busy.
-        instance
-            .tablets()
-            .compact_next_tablet_history(instance.transaction_engine())
-            .map_err(Error::Tablet)?;
+        // Bound optional work between publications. Admit one oversized
+        // tablet for progress. Never interrupt an atomic manifest replacement.
+        let tablets=instance.tablets();
+        let deadline=Instant::now()+Duration::from_millis(100);
+        let mut budget=16u64<<20;
+        let candidates=tablets.history_candidates(self.history_after,64).map_err(Error::Tablet)?;
+        for (i,tablet) in candidates.into_iter().enumerate(){
+            let bytes=tablets.history_bytes(tablet).map_err(Error::Tablet)?;
+            if i>0 && (bytes>budget || Instant::now()>=deadline) {break;}
+            self.history_after=Some(tablet);
+            tablets.try_compact_history(instance.transaction_engine(),tablet).map_err(Error::Tablet)?;
+            budget=budget.saturating_sub(bytes);
+        }
         Ok(report)
     }
 
@@ -146,7 +154,7 @@ pub(super) fn flush_applied_tablets(
     for tablet in engine.tablets_for_publication().map_err(Error::Transaction)? {
         let flush = || {
             tablets
-                .flush_and_reclaim(engine, tablet, 0, per_tablet_budget.map(|d| Instant::now() + d))
+                .flush_for_checkpoint(engine, tablet, per_tablet_budget.map(|d| Instant::now() + d))
                 .result
         };
         match flush() {

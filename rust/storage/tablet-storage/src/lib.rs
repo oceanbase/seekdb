@@ -162,7 +162,6 @@ pub struct TabletStore {
     layout: TableLayout,
     publishers: [Mutex<()>; 64],
     sequence_reservations: [Mutex<()>; 64],
-    history_next_after: Mutex<Option<TabletId>>,
     backfill_writers: Mutex<BTreeSet<TabletId>>,
     major_sum_build: Mutex<Option<MajorSumBuild>>,
 }
@@ -844,7 +843,6 @@ impl TabletStore {
             tables,
             publishers: std::array::from_fn(|_| Mutex::new(())),
             sequence_reservations: std::array::from_fn(|_| Mutex::new(())),
-            history_next_after: Mutex::new(None),
             backfill_writers: Mutex::new(BTreeSet::new()),
             major_sum_build: Mutex::new(None),
         })

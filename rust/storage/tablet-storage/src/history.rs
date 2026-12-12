@@ -10,7 +10,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{cmp::Reverse, collections::BTreeMap, num::NonZeroUsize, ops::Bound, sync::{Arc, TryLockError}};
+use std::{cmp::Reverse, collections::BTreeMap, num::NonZeroUsize, sync::{Arc, TryLockError}};
 
 use transaction::{FrozenRowVersion, Outcome, Reader, TabletId};
 
@@ -24,12 +24,22 @@ pub(crate) fn decode_floor(value: Option<Vec<u8>>) -> Result<u64, Error> {
 }
 
 impl TabletStore {
-    /// Try one registered tablet per maintenance tick without waiting for its publisher.
-    /// Compaction rewrites the whole tablet before selecting replacement roots.
-    pub fn compact_next_tablet_history(&self, engine: &transaction::Engine) -> Result<usize, Error> {
-        let Some(tablet) = self.next_history_tablet()? else {
-            return Ok(0);
-        };
+    /// Poll only tablets whose physical generation can still need work.
+    /// Pending transactions and old snapshots can become reclaimable without
+    /// another write. Leave their candidates in rotation until publication.
+    pub fn history_candidates(&self,after:Option<TabletId>,limit:usize)->Result<Vec<TabletId>,Error>{
+        Ok(self.tables.history_candidates(after,limit)?)
+    }
+
+    pub fn history_bytes(&self,tablet:TabletId)->Result<u64,Error>{
+        match self.tables.pin(tablet) {
+            Ok(view)=>Ok(view.tables.iter().map(|t|t.encoded_bytes()).sum()),
+            Err(Error::UnregisteredTablet(_))=>Ok(0),
+            Err(error)=>Err(error),
+        }
+    }
+
+    pub fn try_compact_history(&self, engine:&transaction::Engine, tablet:TabletId)->Result<usize,Error>{
         let _guard = match self.publisher(tablet)?.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::WouldBlock) => return Ok(0),
@@ -60,32 +70,6 @@ impl TabletStore {
             Err(Error::UnregisteredTablet(_)) => Ok(0),
             result => result,
         }
-    }
-
-    fn next_history_tablet(&self) -> Result<Option<TabletId>, Error> {
-        let mut after = match self.history_next_after.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::WouldBlock) => return Ok(None),
-            Err(TryLockError::Poisoned(_)) => return Err(storage_metadata::Error::Poisoned.into()),
-        };
-        let snapshot = self.store.snapshot()?;
-        let root_range = Key::Root.range();
-        let key = if let Some(last) = *after {
-            let range = storage_metadata::Range { start: Bound::Excluded(Key::Root.for_tablet(last).to_vec()), ..root_range.clone() };
-            snapshot.scan_keys(range)?.next().transpose()?
-        } else {
-            None
-        };
-        let key = match key {
-            Some(key) => Some(key),
-            None => snapshot.scan_keys(root_range)?.next().transpose()?,
-        };
-        let tablet = key.map(|key| {
-            let tablet = Key::Root.tablet(&key).ok_or(Error::Corrupt)?;
-            if tablet.0 == 0 { Err(Error::Corrupt) } else { Ok(tablet) }
-        }).transpose()?;
-        *after = tablet;
-        Ok(tablet)
     }
 
     /// The caller has verified that the selected transaction checkpoint includes

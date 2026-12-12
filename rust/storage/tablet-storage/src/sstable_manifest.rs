@@ -14,7 +14,7 @@
 
 //! Durable selection and lifetime of the SSTables referenced by tablet metadata.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
@@ -66,7 +66,17 @@ pub struct Store {
     state: RwLock<State>,
 }
 
+fn needs_history(view:&TabletView)->bool{
+    match view.tables.as_slice(){
+        []=>false,
+        [one]=>!one.single_version_at(view.published_through()),
+        _=>true,
+    }
+}
+
 struct State {
+    // Derived under the publication lock, rebuilt during manifest recovery.
+    candidates:BTreeSet<TabletId>,
     views: Views,
     // Keep both generations alive when the result of a metadata commit is unknown.
     uncertain: Option<ViewChanges>,
@@ -142,10 +152,19 @@ impl Store {
             metadata,
             data,
             state: RwLock::new(State {
+                candidates:views.iter().filter_map(|(&id,v)|needs_history(v).then_some(id)).collect(),
                 views,
                 uncertain: None,
             }),
         })
+    }
+
+    pub(crate) fn history_candidates(&self,after:Option<TabletId>,limit:usize)->Result<Vec<TabletId>>{
+        use std::ops::Bound::*;
+        let state=self.read_state()?;
+        let candidates=&state.candidates;
+        let start=after.map_or(Unbounded,Excluded);
+        Ok(candidates.range((start,Unbounded)).chain(candidates.iter()).take(limit.min(candidates.len())).copied().collect())
     }
 
     pub fn data_file(&self) -> Result<&BlockFile> {
@@ -317,6 +336,11 @@ impl State {
             return Err(Error::CommitUnknown(Box::new(error.into())));
         }
         for (tablet, view) in changes {
+            if view.as_deref().is_some_and(needs_history) {
+                self.candidates.insert(tablet);
+            } else {
+                self.candidates.remove(&tablet);
+            }
             match view {
                 Some(view) => {
                     self.views.insert(tablet, view);
