@@ -104,6 +104,9 @@ cargo test --locked --offline -p server -p storage-engine -p tablet-storage -p s
 
 ## M2 and M3 delivery report
 
+The [follow-up layout experiment](rust-sstable-layout-experiment.md) measures
+point reads, small-table allocation, memory use and reclamation costs.
+
 These measurements and checks cover the Rust storage changes through
 `5ec2a47c3`. The older P0 and M1 sections describe their respective revisions.
 Use fresh databases with the new SSTable layout and block geometry.
