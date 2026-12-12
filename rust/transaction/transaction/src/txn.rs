@@ -1313,7 +1313,7 @@ impl State {
             return Err(Error::StaleWrite);
         }
         if self.held_write_reservations.contains_key(&tablet)
-            || self.live.tablet_write_reservations.contains_key(&tablet)
+            || self.live.tablet_write_reservations.get(&tablet).is_some_and(|reservation| reservation.owner != tx.id)
             || self.tablet_object_lock_conflicts(tx.id, tablet, ObjectLockMode::RowExclusive)
         {
             return Err(Error::Conflict);
