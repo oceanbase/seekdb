@@ -623,8 +623,9 @@ impl Instance {
                 .map(TabletId)
                 .ok_or(Error::InvalidCatalog)
         };
-        let mut tablets = vec![tablet_id(tx.id().0)?];
-        for _ in 0..additional {
+        // Multiple CREATE statements can share one transaction.
+        let mut tablets = Vec::with_capacity(additional + 1);
+        for _ in 0..=additional {
             let id = self
                 .engine
                 .allocate_object_id()

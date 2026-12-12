@@ -854,7 +854,7 @@ impl Writer<'_> {
     fn reserve(
         &self, table: &Table, partition: usize, count: NonZeroU64, control: executor::ExecContext<'_>,
     ) -> Result<std::ops::Range<u64>, QueryError> {
-        Ok(self.instance.reserve_row_ids(table.partitions[partition].target.tablet, count, control.deadline())?)
+        Ok(self.instance.reserve_row_ids_in(self.tx, table.partitions[partition].target.tablet, count, control.deadline())?)
     }
 
     fn insert_at(&self, table: &Table, at: RowLocation, row: &[Value]) -> Result<(), QueryError> {
