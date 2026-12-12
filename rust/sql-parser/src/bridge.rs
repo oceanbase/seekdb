@@ -204,7 +204,6 @@ pub(crate) mod ffi {
         LobInrowThreshold,
         StorageChunk,
         JsonStorage,
-        SemistructEncodingType,
         PctFree,
         Index,
         IndexColumns,

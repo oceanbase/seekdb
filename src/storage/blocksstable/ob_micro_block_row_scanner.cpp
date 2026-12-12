@@ -684,9 +684,6 @@ int ObIMicroBlockRowScanner::filter_pushdown_filter(
                 sstable_->is_major_sstable(),
                 bitmap))) {
     }
-  } else if (filter->is_semistruct_filter_node()) {
-    ret = apply_scalar_filter(parent, *static_cast<sql::ObPhysicalFilterExecutor *>(filter),
-                              pd_filter_info, bitmap);
   } else if (filter->is_filter_black_node()) {
     auto &black_filter = *static_cast<sql::ObBlackFilterExecutor *>(filter);
     if (can_use_vectorize && black_filter.can_vectorized()) {
