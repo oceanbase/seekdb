@@ -32,9 +32,8 @@ pub use startup_layout::{StartupLayout, StartupMode, inspect_startup_layout};
 pub mod statistics;
 
 pub use block_file::{
-    IndexCharge, BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion, BlockSnapshot,
-    SpaceBudget,
-    UnmarkedBlockFile,
+    IndexCharge, BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion,
+    BlockSnapshot, SpaceBudget, UnmarkedBlockFile,
 };
 pub use block_object::{VerifiedSpan, BlockObject, BlockObjectRef, BlockObjectWriter};
 #[cfg(test)]

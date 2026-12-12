@@ -43,7 +43,7 @@ pub struct RowWriter<'a> {
 impl<'a> RowWriter<'a> {
     pub fn new(mut table: Writer<'a>, microblock_limit: usize) -> Result<Self> {
         if table.macros.is_empty() && table.pending.end_key().is_empty() {
-            table.single_through=0;
+            table.single_through = 0;
         }
         if microblock_limit > table.limit / 2 {
             return Err(micro_block::Error::InvalidArgument.into());
@@ -104,11 +104,15 @@ impl<'a> RowWriter<'a> {
             return Err(micro_block::Error::InvalidArgument.into());
         }
         match version {
-            FrozenRowVersion::Committed { version } if !self.last_key.as_ref()
-                .is_some_and(|last|last.starts_with(&key[..key.len()-8])) => {
-                    self.table.single_through=self.table.single_through.max(version);
-                }
-            _ => self.table.single_through=u64::MAX,
+            FrozenRowVersion::Committed { version }
+                if !self
+                    .last_key
+                    .as_ref()
+                    .is_some_and(|last| last.starts_with(&key[..key.len() - 8])) =>
+            {
+                self.table.single_through = self.table.single_through.max(version);
+            }
+            _ => self.table.single_through = u64::MAX,
         }
         let (tag, payload) = match data {
             FrozenTabletData::Value(payload) => (0, payload),
@@ -352,7 +356,6 @@ impl RowCursor {
     }
 
     fn load(&self, table: &Sstable, index: usize) -> Result<Vec<StoredRow>> {
-
         let owner = row_namespace(table.tablet);
         let bounds = (
             self.bounds.0.as_ref().map(Vec::as_slice),
@@ -368,20 +371,25 @@ impl RowCursor {
         let item = &table.macros[index];
         let narrow = match bounds {
             (Bound::Included(lo) | Bound::Excluded(lo), Bound::Included(hi) | Bound::Excluded(hi))
-                if lo <= hi && item.inline.is_none() => Some((lo,hi)),
+                if lo <= hi && item.inline.is_none() =>
+            {
+                Some((lo, hi))
+            }
             _ => None,
         };
-        if let (Some((lo,hi)),Some(Some(dir))) = (narrow,item.directory.get()) {
-            if let Some(data) = dir.read(&item.object,lo,hi)? {
+        if let (Some((lo, hi)), Some(Some(dir))) = (narrow, item.directory.get()) {
+            if let Some(data) = dir.read(&item.object, lo, hi)? {
                 let micro = crate::Micro::open(&data, &mut scratch, columns)?;
-                self.collect_rows(table,&micro,columns,&bounds,&owner,&mut rows)?;
+                self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)?;
                 return Ok(rows);
             }
         }
         let data = table.read_macroblock(index)?;
         let block = data.open()?;
         if narrow.is_some() && item.directory.get().is_none() {
-            let _ = item.directory.set(crate::directory::Directory::build(&item.object,&data.0,&block)?);
+            let _ = item
+                .directory
+                .set(crate::directory::Directory::build(&item.object, &data.0, &block)?);
         }
         let count = block.microblock_count();
         let first = match bounds.0 {
@@ -390,64 +398,74 @@ impl RowCursor {
         };
         let end = match bounds.1 {
             Bound::Unbounded => count,
-            Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.map_or(count, |i| i+1),
+            Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.map_or(count, |i| i + 1),
         };
         for position in first..end {
             let micro = block.projected(position, &mut scratch, columns)?;
-            self.collect_rows(table,&micro,columns,&bounds,&owner,&mut rows)?;
+            self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)?;
         }
         Ok(rows)
     }
 
-    fn collect_rows(&self, table:&Sstable, micro:&crate::Micro<'_>, columns:Option<&[u32]>,
-        bounds:&(Bound<&[u8]>,Bound<&[u8]>),owner:&[u8],rows:&mut Vec<StoredRow>)->Result<()> {
-            if micro.column_count() != width(table.layout.as_deref()) {
+    fn collect_rows(
+        &self,
+        table: &Sstable,
+        micro: &crate::Micro<'_>,
+        columns: Option<&[u32]>,
+        bounds: &(Bound<&[u8]>, Bound<&[u8]>),
+        owner: &[u8],
+        rows: &mut Vec<StoredRow>,
+    ) -> Result<()> {
+        if micro.column_count() != width(table.layout.as_deref()) {
+            return Err(micro_block::Error::InvalidData.into());
+        }
+        for position in 0..micro.row_count() {
+            let key = micro.cell(position, 0)?.bytes()?;
+            if !RangeBounds::<[u8]>::contains(bounds, key) {
+                continue;
+            }
+            if !key.starts_with(owner) {
                 return Err(micro_block::Error::InvalidData.into());
             }
-            for position in 0..micro.row_count() {
-                let key = micro.cell(position, 0)?.bytes()?;
-                if !RangeBounds::<[u8]>::contains(bounds, key) {
-                    continue;
+            let (key, version) = decode_key(key).map_err(|_| micro_block::Error::InvalidData)?;
+            let tag = micro.cell(position, 1)?.bytes()?;
+            let deleted = match (tag, table.layout.as_deref()) {
+                ([0], None) | ([0, _, _, _, _], Some(_)) => false,
+                ([1], _) => true,
+                _ => return Err(InvalidData.into()),
+            };
+            let payload = if matches!(self.selection, ReadSelection::Keys) {
+                StoredValue::Inline(Arc::default())
+            } else if let (false, Some(layout)) = (deleted, &table.layout) {
+                let generation = u32::from_le_bytes(tag[1..].try_into().unwrap());
+                if generation > layout.generation() {
+                    return Err(InvalidData.into());
                 }
-                if !key.starts_with(owner) {
-                    return Err(micro_block::Error::InvalidData.into());
-                }
-                let (key, version) =
-                    decode_key(key).map_err(|_| micro_block::Error::InvalidData)?;
-                let tag = micro.cell(position, 1)?.bytes()?;
-                let deleted = match (tag, table.layout.as_deref()) {
-                    ([0], None) | ([0, _, _, _, _], Some(_)) => false,
-                    ([1], _) => true,
-                    _ => return Err(InvalidData.into()),
-                };
-                let payload = if matches!(self.selection, ReadSelection::Keys) {
-                    StoredValue::Inline(Arc::default())
-                } else if let (false, Some(layout)) = (deleted, &table.layout) {
-                    let generation = u32::from_le_bytes(tag[1..].try_into().unwrap());
-                    if generation > layout.generation() { return Err(InvalidData.into()); }
-                    let count = columns.map_or(layout.columns().len() - 1, |ids| ids.len() - 2);
-                    let mut fields = Vec::with_capacity(count);
-                    for index in 2..count + 2 {
-                        let ordinal = columns.map_or(index, |ids| ids[index] as usize);
-                        let col = &layout.columns()[ordinal - 1];
-                        if !col.present(generation) { continue; }
-                        let value = match micro.cell(position, ordinal)? {
-                            Cell::Null if col.nullable => None,
-                            cell => Some(StoredValue::cell(table, cell)?),
-                        };
-                        fields.push((col.id, value));
+                let count = columns.map_or(layout.columns().len() - 1, |ids| ids.len() - 2);
+                let mut fields = Vec::with_capacity(count);
+                for index in 2..count + 2 {
+                    let ordinal = columns.map_or(index, |ids| ids[index] as usize);
+                    let col = &layout.columns()[ordinal - 1];
+                    if !col.present(generation) {
+                        continue;
                     }
-                    StoredValue::Columns(generation, fields)
-                } else {
-                    StoredValue::cell(table, micro.cell(position, 2)?)?
-                };
-                rows.push(StoredRow {
-                    key,
-                    version,
-                    deleted,
-                    payload,
-                });
-            }
+                    let value = match micro.cell(position, ordinal)? {
+                        Cell::Null if col.nullable => None,
+                        cell => Some(StoredValue::cell(table, cell)?),
+                    };
+                    fields.push((col.id, value));
+                }
+                StoredValue::Columns(generation, fields)
+            } else {
+                StoredValue::cell(table, micro.cell(position, 2)?)?
+            };
+            rows.push(StoredRow {
+                key,
+                version,
+                deleted,
+                payload,
+            });
+        }
         Ok(())
     }
 

@@ -260,28 +260,38 @@ fn compare_reads() {
 #[test]
 fn point_read_checks_only_the_selected_child_after_warmup() {
     let dir = Directory::new("checked-point");
-    let (file,table) = make_file(&dir.0.join("data"),SIZES[0]);
-    let index=children(&file,&table);
-    let get=|n:u64| {
-        let key=row_prefix(TABLET,&n.to_be_bytes());
-        let mut end=key.clone();
-        end.extend_from_slice(&[255;8]);
-        table.rows((std::ops::Bound::Included(key),std::ops::Bound::Included(end)),false).next().unwrap()
+    let (file, table) = make_file(&dir.0.join("data"), SIZES[0]);
+    let index = children(&file, &table);
+    let get = |n: u64| {
+        let key = row_prefix(TABLET, &n.to_be_bytes());
+        let mut end = key.clone();
+        end.extend_from_slice(&[255; 8]);
+        table
+            .rows(
+                (std::ops::Bound::Included(key), std::ops::Bound::Included(end)),
+                false,
+            )
+            .next()
+            .unwrap()
     };
-    assert_eq!(get(0).unwrap().key,0u64.to_be_bytes());
-    let second=&index[1];
-    assert_eq!(second.id,index[0].id);
-    let pos=second.start as u64;
-    let byte=read(&file,second.id,second.start,1)[0];
-    file.region(second.id,pos..pos+1).unwrap().write_at(&[byte^1],0).result.unwrap();
+    assert_eq!(get(0).unwrap().key, 0u64.to_be_bytes());
+    let second = &index[1];
+    assert_eq!(second.id, index[0].id);
+    let pos = second.start as u64;
+    let byte = read(&file, second.id, second.start, 1)[0];
+    file.region(second.id, pos..pos + 1)
+        .unwrap()
+        .write_at(&[byte ^ 1], 0)
+        .result
+        .unwrap();
     assert!(table.read_macroblock(0).is_err());
-    assert_eq!(get(0).unwrap().key,0u64.to_be_bytes());
-    let next=decode_key(&index[0].end).unwrap().0;
-    assert!(get(u64::from_be_bytes(next.try_into().unwrap())+1).is_err());
+    assert_eq!(get(0).unwrap().key, 0u64.to_be_bytes());
+    let next = decode_key(&index[0].end).unwrap().0;
+    assert!(get(u64::from_be_bytes(next.try_into().unwrap()) + 1).is_err());
 }
 
 #[test]
-fn local_merge_reopens_with_shared_macros_and_retains_old_reader(){
+fn local_merge_reopens_with_shared_macros_and_retains_old_reader() {
     use std::sync::Arc;
     use std::ops::{Bound,RangeBounds};
     let dir=Directory::new("reuse");
@@ -320,9 +330,9 @@ fn local_merge_reopens_with_shared_macros_and_retains_old_reader(){
     let file=recovery.finish_marking().unwrap();
     drop(old);
     file.trim_tail(0).unwrap();
-    let values=new.rows(all,false).collect::<Result<Vec<_>>>().unwrap();
-    assert_eq!(values.len(),1024);
-    for (n,record) in values.iter().enumerate(){
-        assert_eq!(*record,row(n as u64,if n==512{2}else{1}));
+    let values = new.rows(all, false).collect::<Result<Vec<_>>>().unwrap();
+    assert_eq!(values.len(), 1024);
+    for (n, record) in values.iter().enumerate() {
+        assert_eq!(*record, row(n as u64, if n == 512 { 2 } else { 1 }));
     }
 }

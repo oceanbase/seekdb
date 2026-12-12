@@ -63,10 +63,10 @@ impl Writer {
             }
             key = following;
         }
-        self.append_encoded(key,bytes)
+        self.append_encoded(key, bytes)
     }
 
-    pub(crate) fn append_encoded(&mut self,key:&[u8],bytes:&[u8])->Result<bool> {
+    pub(crate) fn append_encoded(&mut self, key: &[u8], bytes: &[u8]) -> Result<bool> {
         let available = self.limit - FOOTER_SIZE - self.data.len();
         let Some(index_limit) = available
             .checked_sub(bytes.len())
@@ -211,7 +211,9 @@ impl<'a> Block<'a> {
         })
     }
 
-    pub(crate) fn child_end(&self, index:usize)->Result<&[u8]>{key_cell(&self.index,index)}
+    pub(crate) fn child_end(&self, index: usize) -> Result<&[u8]> {
+        key_cell(&self.index, index)
+    }
 
     pub(crate) fn child_range(&self, index: usize) -> Result<(usize, usize)> {
         range(&self.index, index)

@@ -209,11 +209,8 @@ impl KVStore {
         let worker = thread::Builder::new()
             .name("kv-maintenance".into())
             .spawn(move || {
-                while receiver.wait(Duration::from_secs(10))
-                {
-                    match catch_unwind(AssertUnwindSafe(|| {
-                        maintain(&worker_engine, &worker_fenced)
-                    })) {
+                while receiver.wait(Duration::from_secs(10)) {
+                    match catch_unwind(AssertUnwindSafe(|| maintain(&worker_engine, &worker_fenced))) {
                         Ok(Ok(())) => continue,
                         Ok(Err(error)) => eprintln!("KV maintenance failed: {error}"),
                         Err(_) => {}

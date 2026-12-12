@@ -147,7 +147,7 @@ impl<'a> Writer<'a> {
             macros: Vec::new(),
             overflow: Vec::new(),
             layout: None,
-            single_through:u64::MAX,
+            single_through: u64::MAX,
             transactions: BTreeMap::new(),
             failed: false,
         })
@@ -223,10 +223,10 @@ impl<'a> Writer<'a> {
             BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Data)?;
         writer.append(data)?;
         let object = writer.finish()?;
-        self.link_macro(end_key,object)
+        self.link_macro(end_key, object)
     }
 
-    fn link_macro(&mut self,end_key:Vec<u8>,object:BlockObject)->Result<()>{
+    fn link_macro(&mut self, end_key: Vec<u8>, object: BlockObject) -> Result<()> {
         let reference = object.reference();
         let accepted = append_index(
             &mut self.index,
@@ -241,7 +241,12 @@ impl<'a> Writer<'a> {
         if !accepted {
             return Err(micro_block::Error::SizeOverflow.into());
         }
-        self.macros.push(Macro { directory:OnceLock::new(), end_key, object, inline: None });
+        self.macros.push(Macro {
+            directory: OnceLock::new(),
+            end_key,
+            object,
+            inline: None,
+        });
         Ok(())
     }
 
@@ -258,18 +263,22 @@ impl<'a> Writer<'a> {
         // when the complete object fits one allocation page.
         let mut leaf = None;
         if let Some(data) = pending.finish()? {
-            if self.macros.is_empty() && self.overflow.is_empty()
-                && HEADER + layout.len() + data.len() + self.transactions.len()*16
-                    <= self.file.page_payload_capacity() {
+            if self.macros.is_empty()
+                && self.overflow.is_empty()
+                && HEADER + layout.len() + data.len() + self.transactions.len() * 16
+                    <= self.file.page_payload_capacity()
+            {
                 leaf = Some((end_key, data));
             } else {
                 self.store_macro(end_key, &data)?;
             }
         }
-        if leaf.is_none() && self.macros.is_empty() { return Ok(None); }
+        if leaf.is_none() && self.macros.is_empty() {
+            return Ok(None);
+        }
         let (magic, key, index) = match leaf {
-            Some((key,data)) => (INLINE,Some(key),data),
-            None => (MAGIC,None,finish_index(&mut self.index)?),
+            Some((key, data)) => (INLINE, Some(key), data),
+            None => (MAGIC, None, finish_index(&mut self.index)?),
         };
         let root_size = (HEADER + index.len() + layout.len())
             .checked_add(self.transactions.len().saturating_mul(16)).ok_or(micro_block::Error::SizeOverflow)?
@@ -296,14 +305,19 @@ impl<'a> Writer<'a> {
         let root = root.finish()?;
         if let Some(end_key) = key {
             let start = HEADER + layout.len();
-            self.macros.push(Macro {directory:OnceLock::new(),end_key, object:root.clone(), inline:Some(start..start+index.len())});
+            self.macros.push(Macro {
+                directory: OnceLock::new(),
+                end_key,
+                object: root.clone(),
+                inline: Some(start..start + index.len()),
+            });
         }
         debug_assert_eq!(root.reference().length.get(), root_size as u64);
         Ok(Some(Sstable {
             tablet: self.tablet,
             layout: self.layout,
             root,
-            single_through:self.single_through,
+            single_through: self.single_through,
             transactions: self.transactions,
             pins: OnceLock::new(),
             macros: self.macros,
@@ -386,7 +400,7 @@ impl Sstable {
         }
         let index_size = usize::try_from(u64::from_le_bytes(header[16..24].try_into().unwrap()))
             .map_err(|_| micro_block::Error::InvalidData)?;
-        let single_through=u64::from_le_bytes(header[36..44].try_into().unwrap());
+        let single_through = u64::from_le_bytes(header[36..44].try_into().unwrap());
         let size = u32::from_le_bytes(header[32..36].try_into().unwrap()) as usize;
         let (layout, rest) = bytes[HEADER..].split_at_checked(size).ok_or(micro_block::Error::InvalidData)?;
         let layout = if layout.is_empty() { None } else {
@@ -416,9 +430,21 @@ impl Sstable {
             block.projected(0, &mut scratch, Some(&[0]))?;
             let start = HEADER + size;
             let macros = vec![Macro {
-                directory:OnceLock::new(),end_key:block.end_key()?.to_vec(), object:root.clone(), inline:Some(start..start+index.len()),
+                directory: OnceLock::new(),
+                end_key: block.end_key()?.to_vec(),
+                object: root.clone(),
+                inline: Some(start..start + index.len()),
             }];
-            return Ok(Self {tablet,layout,root,single_through,transactions,pins:OnceLock::new(),macros,overflow:Vec::new()});
+            return Ok(Self {
+                tablet,
+                layout,
+                root,
+                single_through,
+                transactions,
+                pins: OnceLock::new(),
+                macros,
+                overflow: Vec::new(),
+            });
         }
         let index = FlatBlock::new(index)?;
         if !refs.len().is_multiple_of(REFERENCE_BYTES) {
@@ -456,8 +482,10 @@ impl Sstable {
                 return Err(micro_block::Error::InvalidData.into());
             }
             macros.push(Macro {
-                directory:OnceLock::new(),end_key: end.to_vec(),
-                object, inline: None,
+                directory: OnceLock::new(),
+                end_key: end.to_vec(),
+                object,
+                inline: None,
             });
         }
         let mut overflow = Vec::new();
@@ -477,7 +505,8 @@ impl Sstable {
             tablet,
             layout,
             root,
-            single_through, transactions,
+            single_through,
+            transactions,
             pins: OnceLock::new(),
             macros,
             overflow,
@@ -486,8 +515,17 @@ impl Sstable {
 
     pub fn encoded_bytes(&self) -> u64 {
         self.root.reference().length.get()
-            + self.macros.iter().filter(|m|m.inline.is_none()).map(|m|m.object.reference().length.get()).sum::<u64>()
-            + self.overflow.iter().map(|o|o.reference().length.get()).sum::<u64>()
+            + self
+                .macros
+                .iter()
+                .filter(|m| m.inline.is_none())
+                .map(|m| m.object.reference().length.get())
+                .sum::<u64>()
+            + self
+                .overflow
+                .iter()
+                .map(|o| o.reference().length.get())
+                .sum::<u64>()
     }
 
     pub fn macroblock_count(&self) -> usize {
@@ -508,7 +546,7 @@ impl Sstable {
             .get(position)
             .ok_or(micro_block::Error::InvalidArgument)?;
         if let Some(span) = &block.inline {
-            let mut bytes = vec![0;span.len()];
+            let mut bytes = vec![0; span.len()];
             block.object.read_at(span.start as u64, &mut bytes)?;
             Ok(Macroblock(bytes))
         } else {

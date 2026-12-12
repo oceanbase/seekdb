@@ -1543,39 +1543,55 @@ fn suffix_trim_respects_io_leases_and_reopens() {
     let file = directory.open(8, false).finish_marking().unwrap();
     let ids = file.allocate_many(7).unwrap();
     let read = file.region(ids[5], 0..BLOCK).unwrap();
-    for &id in &ids[1..] { file.release(id).unwrap(); }
+    for &id in &ids[1..] {
+        file.release(id).unwrap();
+    }
     assert_eq!(file.trim_tail(0).unwrap(), BLOCK);
     drop(read);
-    assert_eq!(file.trim_tail(0).unwrap(), 5*BLOCK);
+    assert_eq!(file.trim_tail(0).unwrap(), 5 * BLOCK);
     drop(file);
-    assert_eq!(directory.open(8,false).snapshot().capacity, 2*BLOCK);
+    assert_eq!(directory.open(8, false).snapshot().capacity, 2 * BLOCK);
 }
 
 #[test]
 fn packed_objects_recover_and_reuse_coalesced_space() {
     let dir = Directory::new();
-    let config = BlockConfig {block_size:16*BLOCK, initial_size:FileSize::Bytes(32*BLOCK), direct_io:false,punch_holes:false};
-    let file = UnmarkedBlockFile::open(&dir.path(),config,SpaceBudget::default(),
-        file_io::DirectoryDurability::Required,&mut Default::default()).unwrap().finish_marking().unwrap();
-    let write = |file:&BlockFile, len| {
-        let mut writer = BlockObjectWriter::new(file,growth_policy(32),SpaceBudget::default(),BlockKind::Data).unwrap();
-        writer.append(&vec![42;len]).unwrap();
+    let config = BlockConfig {
+        block_size: 16 * BLOCK,
+        initial_size: FileSize::Bytes(32 * BLOCK),
+        direct_io: false,
+        punch_holes: false,
+    };
+    let file = UnmarkedBlockFile::open(
+        &dir.path(),
+        config,
+        SpaceBudget::default(),
+        file_io::DirectoryDurability::Required,
+        &mut Default::default(),
+    )
+    .unwrap()
+    .finish_marking()
+    .unwrap();
+    let write = |file: &BlockFile, len| {
+        let mut writer =
+            BlockObjectWriter::new(file, growth_policy(32), SpaceBudget::default(), BlockKind::Data).unwrap();
+        writer.append(&vec![42; len]).unwrap();
         writer.finish().unwrap()
     };
-    let a=write(&file,32);
-    let b=write(&file,4100);
-    let c=write(&file,16);
-    assert_eq!(file.snapshot().free_blocks,27);
-    let refs=[a.reference(),b.reference(),c.reference()];
-    drop((a,b,c,file));
-    let mut recovery=UnmarkedBlockFile::open_existing(&dir.path(),config).unwrap();
-    let [a,b,c]=refs.map(|r| recovery.recover_object(r,BlockKind::Data).unwrap());
-    let file=recovery.finish_marking().unwrap();
-    drop((a,b));
-    let d=write(&file,11000);
-    assert_eq!(d.reference().first.offset(),refs[0].first.offset());
-    assert_ne!(d.reference().first.generation(),refs[0].first.generation());
-    let mut out=[0;16];
-    c.read_at(0,&mut out).unwrap();
-    assert_eq!(out,[42;16]);
+    let a = write(&file, 32);
+    let b = write(&file, 4100);
+    let c = write(&file, 16);
+    assert_eq!(file.snapshot().free_blocks, 27);
+    let refs = [a.reference(), b.reference(), c.reference()];
+    drop((a, b, c, file));
+    let mut recovery = UnmarkedBlockFile::open_existing(&dir.path(), config).unwrap();
+    let [a, b, c] = refs.map(|r| recovery.recover_object(r, BlockKind::Data).unwrap());
+    let file = recovery.finish_marking().unwrap();
+    drop((a, b));
+    let d = write(&file, 11000);
+    assert_eq!(d.reference().first.offset(), refs[0].first.offset());
+    assert_ne!(d.reference().first.generation(), refs[0].first.generation());
+    let mut out = [0; 16];
+    c.read_at(0, &mut out).unwrap();
+    assert_eq!(out, [42; 16]);
 }

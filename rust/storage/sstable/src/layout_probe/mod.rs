@@ -96,20 +96,28 @@ fn single_row_root_reopens_in_one_page() {
     let path = dir.0.join("data");
     let tablet = TabletId(23);
     let reference = {
-        let file = create(&path,SIZES[0]);
+        let file = create(&path, SIZES[0]);
         let before = file.snapshot().free_blocks;
-        let writer = Writer::new_spanning(&file,tablet,GROWTH,SpaceBudget::default()).unwrap();
-        let mut rows = RowWriter::new(writer,PAGE).unwrap();
-        rows.append(&PhysicalRow {key:b"k".to_vec(),version:12,
-            data:transaction::FrozenTabletData::Value(b"abc".as_slice().into())}).unwrap();
+        let writer = Writer::new_spanning(&file, tablet, GROWTH, SpaceBudget::default()).unwrap();
+        let mut rows = RowWriter::new(writer, PAGE).unwrap();
+        rows.append(&PhysicalRow {
+            key: b"k".to_vec(),
+            version: 12,
+            data: transaction::FrozenTabletData::Value(b"abc".as_slice().into()),
+        })
+        .unwrap();
         let table = rows.finish().unwrap().unwrap();
-        assert_eq!(before-file.snapshot().free_blocks,1);
+        assert_eq!(before - file.snapshot().free_blocks, 1);
         table.reference()
     };
-    let mut file = UnmarkedBlockFile::open_existing(&path,config(SIZES[0])).unwrap();
-    let table = Sstable::recover(&mut file,tablet,reference).unwrap();
+    let mut file = UnmarkedBlockFile::open_existing(&path, config(SIZES[0])).unwrap();
+    let table = Sstable::recover(&mut file, tablet, reference).unwrap();
     let _file = file.finish_marking().unwrap();
-    let row = table.rows((std::ops::Bound::Unbounded,std::ops::Bound::Unbounded),false).next().unwrap().unwrap();
-    assert_eq!(row.key,b"k");
-    assert_eq!(row.version,12);
+    let row = table
+        .rows((std::ops::Bound::Unbounded, std::ops::Bound::Unbounded), false)
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.key, b"k");
+    assert_eq!(row.version, 12);
 }

@@ -38,12 +38,8 @@ impl StorageMaintenanceWorker {
             .spawn(move || {
                 let mut last_recycled = 0;
                 while receiver.wait(Duration::from_millis(
-                    config
-                        .snapshot()
-                        .effective
-                        .integer(Key::MAINTENANCE_INTERVAL_MS),
-                ))
-                {
+                    config.snapshot().effective.integer(Key::MAINTENANCE_INTERVAL_MS),
+                )) {
                     match tick(&instance) {
                         Ok(Some(report)) if report.recycled_through > last_recycled => {
                             last_recycled = report.recycled_through;

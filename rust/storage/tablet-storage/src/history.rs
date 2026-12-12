@@ -10,7 +10,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{cmp::Reverse, collections::BTreeMap, num::NonZeroUsize, sync::{Arc, TryLockError}};
+use std::{
+    cmp::Reverse,
+    collections::BTreeMap,
+    num::NonZeroUsize,
+    sync::{Arc, TryLockError},
+};
 
 use transaction::{FrozenRowVersion, Outcome, Reader, TabletId};
 
@@ -27,19 +32,23 @@ impl TabletStore {
     /// Poll only tablets whose physical generation can still need work.
     /// Pending transactions and old snapshots can become reclaimable without
     /// another write. Leave their candidates in rotation until publication.
-    pub fn history_candidates(&self,after:Option<TabletId>,limit:usize)->Result<Vec<TabletId>,Error>{
-        Ok(self.tables.history_candidates(after,limit)?)
+    pub fn history_candidates(&self, after: Option<TabletId>, limit: usize) -> Result<Vec<TabletId>, Error> {
+        Ok(self.tables.history_candidates(after, limit)?)
     }
 
-    pub fn history_bytes(&self,tablet:TabletId)->Result<u64,Error>{
+    pub fn history_bytes(&self, tablet: TabletId) -> Result<u64, Error> {
         match self.tables.pin(tablet) {
-            Ok(view)=>Ok(view.tables.iter().map(|t|t.encoded_bytes()).sum()),
-            Err(Error::UnregisteredTablet(_))=>Ok(0),
-            Err(error)=>Err(error),
+            Ok(view) => Ok(view.tables.iter().map(|t| t.encoded_bytes()).sum()),
+            Err(Error::UnregisteredTablet(_)) => Ok(0),
+            Err(error) => Err(error),
         }
     }
 
-    pub fn try_compact_history(&self, engine:&transaction::Engine, tablet:TabletId)->Result<usize,Error>{
+    pub fn try_compact_history(
+        &self,
+        engine: &transaction::Engine,
+        tablet: TabletId,
+    ) -> Result<usize, Error> {
         let _guard = match self.publisher(tablet)?.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::WouldBlock) => return Ok(0),
@@ -188,30 +197,34 @@ impl TabletStore {
             .max_by_key(|schema| schema.generation()).cloned();
         let mut writer = self.row_writer(tablet)?.with_layout(layout.clone())?;
         let mut removed = 0;
-        writer.merge_ranges::<Error>(&physical.tables,physical.published_through(),|writer,lower,upper| {
-            let mut previous = None;
-            let mut anchor_kept = false;
-            let mut major_anchor_kept = false;
-            for row in physical.versions_in(lower,upper)? {
-                let row = row?;
-                if previous.as_ref() != Some(&row.key) {
-                    anchor_kept = false;
-                    major_anchor_kept = false;
-                    previous = Some(row.key.clone());
-                }
-                let keep_major = !major_anchor_kept && row.version <= major_baseline;
-                major_anchor_kept |= keep_major;
-                if row.version <= floor {
-                    if anchor_kept && !keep_major {
-                        removed += 1;
-                        continue;
+        writer.merge_ranges::<Error>(
+            &physical.tables,
+            physical.published_through(),
+            |writer, lower, upper| {
+                let mut previous = None;
+                let mut anchor_kept = false;
+                let mut major_anchor_kept = false;
+                for row in physical.versions_in(lower, upper)? {
+                    let row = row?;
+                    if previous.as_ref() != Some(&row.key) {
+                        anchor_kept = false;
+                        major_anchor_kept = false;
+                        previous = Some(row.key.clone());
                     }
-                    anchor_kept = true;
+                    let keep_major = !major_anchor_kept && row.version <= major_baseline;
+                    major_anchor_kept |= keep_major;
+                    if row.version <= floor {
+                        if anchor_kept && !keep_major {
+                            removed += 1;
+                            continue;
+                        }
+                        anchor_kept = true;
+                    }
+                    writer.append(&row)?;
                 }
-                writer.append(&row)?;
-            }
-            Ok(())
-        })?;
+                Ok(())
+            },
+        )?;
         let expected = physical.table_references();
         let mut replacement = writer.finish()?.map(Arc::new).into_iter().collect::<Vec<_>>();
         if outcomes.values().any(|&keep_pending| keep_pending) {

@@ -66,20 +66,33 @@ impl Maintenance {
         }?;
         // Bound optional work between publications. Admit one oversized
         // tablet for progress. Never interrupt an atomic manifest replacement.
-        let tablets=instance.tablets();
-        let deadline=Instant::now()+Duration::from_millis(100);
-        let mut budget=16u64<<20;
-        let candidates=tablets.history_candidates(self.history_after,64).map_err(Error::Tablet)?;
-        for (i,tablet) in candidates.into_iter().enumerate(){
-            let bytes=tablets.history_bytes(tablet).map_err(Error::Tablet)?;
-            if i>0 && (bytes>budget || Instant::now()>=deadline) {break;}
-            self.history_after=Some(tablet);
-            tablets.try_compact_history(instance.transaction_engine(),tablet).map_err(Error::Tablet)?;
-            budget=budget.saturating_sub(bytes);
+        let tablets = instance.tablets();
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let mut budget = 16u64 << 20;
+        let candidates = tablets
+            .history_candidates(self.history_after, 64)
+            .map_err(Error::Tablet)?;
+        for (i, tablet) in candidates.into_iter().enumerate() {
+            let bytes = tablets.history_bytes(tablet).map_err(Error::Tablet)?;
+            if i > 0 && (bytes > budget || Instant::now() >= deadline) {
+                break;
+            }
+            self.history_after = Some(tablet);
+            tablets
+                .try_compact_history(instance.transaction_engine(), tablet)
+                .map_err(Error::Tablet)?;
+            budget = budget.saturating_sub(bytes);
         }
-        if Instant::now()<deadline && budget!=0 {
-            tablets.maintain_space(instance.transaction_engine().reader(),&mut self.space_after,
-                4<<20,budget.min(4<<20),deadline).map_err(Error::Tablet)?;
+        if Instant::now() < deadline && budget != 0 {
+            tablets
+                .maintain_space(
+                    instance.transaction_engine().reader(),
+                    &mut self.space_after,
+                    4 << 20,
+                    budget.min(4 << 20),
+                    deadline,
+                )
+                .map_err(Error::Tablet)?;
         }
         Ok(report)
     }
