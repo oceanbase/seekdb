@@ -502,6 +502,14 @@ impl Node {
         })
     }
 
+    pub fn index_statistics(&self) -> Option<(&[u8], u64, usize, i128)> {
+        if self.kind != Kind::IndexStatistics { return None; }
+        let column = &self.children[1];
+        let target = i128::from(self.children[2].value);
+        Some((self.children[0].as_text(), column.value, column.span().start + 1,
+            if self.value == 0 { target } else { -target }))
+    }
+
     pub fn table_comment(&self) -> Option<(TableNameSyntax<'_>, Option<&[u8]>)> {
         if self.kind != Kind::CommentTable { return None; }
         let value = &self.children[1];
@@ -1258,7 +1266,7 @@ impl<'a> CreateIndexSyntax<'a> {
         self.options.iter().any(|option| option.kind == Kind::BlockSize)
     }
 
-    pub fn columns(&self) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'_>> {
+    pub fn columns(&self) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'a>> {
         index_key_parts(self.columns)
     }
 }

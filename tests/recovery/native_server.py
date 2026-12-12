@@ -665,6 +665,23 @@ def run_unique_index(binary, work):
             cursor.execute("INSERT INTO events VALUES (9, 30)")
 
 
+def index_columns(cursor, index):
+    # Follow psql's catalog lookup so OID allocation can change across restarts.
+    cursor.execute(f"""SELECT c.oid, n.nspname, c.relname FROM pg_catalog.pg_class c
+                       LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                       WHERE c.relname OPERATOR(pg_catalog.~) '^({index})$' COLLATE pg_catalog.default
+                       AND pg_catalog.pg_table_is_visible(c.oid) ORDER BY 2, 3""")
+    oid = int(cursor.fetchone()[0])
+    cursor.execute(f"""SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod),
+                       CASE WHEN a.attnum <= (SELECT i.indnkeyatts FROM pg_catalog.pg_index i
+                       WHERE i.indexrelid = '{oid}') THEN 'yes' ELSE 'no' END AS is_key,
+                       pg_catalog.pg_get_indexdef(a.attrelid, a.attnum, TRUE) AS indexdef, a.attstorage,
+                       CASE WHEN a.attstattarget=-1 THEN NULL ELSE a.attstattarget END AS attstattarget
+                       FROM pg_catalog.pg_attribute a
+                       WHERE a.attrelid = '{oid}' AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum""")
+    return cursor.fetchall()
+
+
 def run_ddl_constraints(binary, work):
     directory = work / "ddl-constraints"
     log = work / "ddl-constraints.log"
@@ -685,6 +702,23 @@ def run_ddl_constraints(binary, work):
             cursor.execute("CREATE TABLE discarded AS SELECT * FROM copied")
             cursor.execute("ROLLBACK")
             expect_error(cursor, "SELECT * FROM discarded", "42P01")
+            cursor.execute("CREATE TABLE prices(id int, base float8, extra float4, label name)")
+            cursor.execute("INSERT INTO prices VALUES (1, 1.5, 2.5, 'a')")
+            cursor.execute("CREATE UNIQUE INDEX by_price ON prices(id, (base + extra), label)")
+            duplicate = "INSERT INTO prices VALUES (1, 2, 2, 'a')"
+            expect_error(cursor, duplicate, "23505")
+            cursor.execute("INSERT INTO prices VALUES (1, 2, 2, 'b')")
+            expect_error(cursor, "UPDATE prices SET label='a' WHERE base=2", "23505")
+            cursor.execute("INSERT INTO prices VALUES (1, NULL, 2, 'b'), (1, NULL, 2, 'b')")
+            for number, code in [(0, "22023"), (1, "0A000"), (3, "0A000"), (4, "42703")]:
+                expect_error(cursor, f"ALTER INDEX by_price ALTER COLUMN {number} SET STATISTICS 50", code)
+            alter = "ALTER INDEX by_price ALTER COLUMN 2 SET STATISTICS "
+            cursor.execute(alter + "87")
+            cursor.execute("BEGIN")
+            cursor.execute(alter + "-1")
+            assert index_columns(cursor, "by_price")[1][-1] is None
+            cursor.execute("ROLLBACK")
+            assert index_columns(cursor, "by_price")[1][-1] == "87"
             cursor.execute("CREATE TABLE readings(id int)")
             cursor.execute("INSERT INTO readings VALUES (1)")
             cursor.execute("ALTER TABLE readings ADD lo float4")
@@ -789,6 +823,13 @@ def run_ddl_constraints(binary, work):
 
     with server(binary, directory, password, log, signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            assert index_columns(cursor, "by_price")[1] == (
+                "expr", "double precision", "yes", "(base + extra)", "p", "87")
+            expect_error(cursor, duplicate, "23505")
+            cursor.execute("DELETE FROM prices WHERE base=1.5")
+            cursor.execute(duplicate)
+            cursor.execute(alter + "-1")
+            assert index_columns(cursor, "by_price")[1][-1] is None
             cursor.execute("SELECT lo,hi,lo+hi,unit FROM readings ORDER BY id")
             assert cursor.fetchall() == [(None, None, None, None), (1.25, 2.75, 4.0, "m")]
             cursor.execute("SELECT active,coords,bins,weights FROM samples")

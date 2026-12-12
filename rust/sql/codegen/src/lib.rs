@@ -25,7 +25,7 @@ pub use logical_plan::Unsupported;
 use bound_statement::BoundWrite;
 use physical_plan::PrimaryKeySelection;
 
-pub fn lower_check(
+pub fn lower_stored_expression(
     expression: &bound_statement::BoundExpr,
     columns: &[u64],
 ) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {

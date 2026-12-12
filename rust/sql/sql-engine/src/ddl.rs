@@ -26,6 +26,7 @@ pub enum ColumnAttribute<'a> {
 }
 
 pub enum DdlStatement<'sql> {
+    IndexStatistics { name: &'sql [u8], column: u64, position: usize, target: i128 },
     CommentTable { table: TableReference<'sql>, comment: Option<&'sql [u8]> },
     CreateTable(CreateTable<'sql>),
     ChangeColumn {
@@ -61,6 +62,10 @@ pub enum DdlStatement<'sql> {
 /// Resolve the native DDL shape before invoking the catalog publisher.
 pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, StatementError<E>> {
     let ddl = match node.kind() {
+        NodeKind::IndexStatistics => {
+            let (name, column, position, target) = node.index_statistics().ok_or(StatementError::Syntax)?;
+            DdlStatement::IndexStatistics { name, column, position, target }
+        }
         NodeKind::CommentTable => {
             let (name, comment) = node.table_comment().ok_or(StatementError::Syntax)?;
             DdlStatement::CommentTable {
@@ -199,6 +204,19 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
     Ok(Some(ddl))
 }
 
+pub fn compile_index_expression(
+    node: &Node, columns: &[catalog_metadata::Column],
+) -> Option<(sql_types::SqlType, std::sync::Arc<scalar::PhysicalExpr>)> {
+    let catalog = crate::catalog::Snapshot::new(|_: &catalog_metadata::TableName<'_>| {
+        Ok::<_, ()>(catalog_metadata::RelationLookup::Missing)
+    }, false);
+    let context = crate::CompileSettings::postgres().binding(b"", false);
+    let bound = binding::ddl::bind_index_expression(node, columns, context, &catalog)?;
+    let bound_statement::BoundExprType::Resolved { ty, .. } = bound.result_type() else { return None };
+    let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
+    Some((ty, codegen::lower_stored_expression(&bound, &ids).ok()?))
+}
+
 pub struct CreateTable<'sql> {
     pub target: TableReference<'sql>,
     pub if_not_exists: bool,
@@ -289,7 +307,7 @@ impl<'sql> CreateTable<'sql> {
             for check in nodes.iter().filter_map(Node::check_constraint) {
                 let bound = binding::ddl::bind_check(check.expression, columns, context, &catalog)
                     .ok_or(StatementError::Unsupported)?;
-                let expression = codegen::lower_check(&bound, &ids).map_err(|_| StatementError::Unsupported)?;
+                let expression = codegen::lower_stored_expression(&bound, &ids).map_err(|_| StatementError::Unsupported)?;
                 let name = if let Some(name) = check.name {
                     String::from_utf8_lossy(name).into_owned()
                 } else {

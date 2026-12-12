@@ -40,6 +40,8 @@ use crate::session::QueryError;
 use engine_runtime::{IndexKeys, Instance, PinnedRows, RowWrite};
 
 mod partition;
+mod index;
+pub(crate) use index::{find_index, index_attributes, IndexPlan};
 
 pub(crate) struct TableLayout {
     layout: RowLayout,
@@ -78,6 +80,7 @@ struct Partition {
     child: Option<ChildPartition>,
     target: transaction::WriteTarget,
     indexes: Vec<engine_runtime::Index>,
+    plans: Vec<IndexPlan>,
 }
 
 fn row_detail(row: &[Value]) -> String {
@@ -267,7 +270,7 @@ impl Table {
 
     pub(crate) fn backfill_key(
         &self,
-        column: u64,
+        plan: &IndexPlan,
         unique: bool,
         primary: &[u8],
         row: &[u8],
@@ -275,7 +278,7 @@ impl Table {
         let row = self
             .decode(row)
             .map_err(|_| engine_runtime::Error::InvalidCatalog)?;
-        self.index_key(column, unique, primary, row.values())
+        plan.encode(self, unique, primary, row.values())
             .map_err(|_| engine_runtime::Error::InvalidCatalog)
     }
 
@@ -507,7 +510,9 @@ impl Access<'_> {
             .map_err(|_| QueryError::InvalidRow)?;
         let partitioning = columns.partition;
         let TableLayout { layout, columns, defaults, primary_key } = Table::layout_for(columns.columns)?;
+        let plans = IndexPlan::load(&table.indexes, &columns)?;
         let partitions = table.data_tablets().enumerate().map(|(ordinal, tablet)| Partition {
+            plans: plans.clone(),
             child: None,
             target: transaction::WriteTarget { tablet, schema_version: Some(table.revision) },
             indexes: table.indexes.iter().map(|index| index.for_partition(ordinal)).collect(),
@@ -609,6 +614,7 @@ impl ReadCatalog for Access<'_> {
             .indexes
             .iter()
             .filter(|index| allowed(&index.name))
+            .filter(|index| index.column != 0)
             .find_map(|index| match_column(index.column).map(|value| (index.tablet, value))))
     }
 }
@@ -871,8 +877,9 @@ fn index_keys<'a>(
     before: Option<&'a [Value]>,
     after: Option<&'a [Value]>,
 ) -> impl Iterator<Item = Result<IndexKeys<'a>, QueryError>> + 'a {
-    table.partitions[partition].indexes.iter().map(move |index| {
-        let encode = |row| table.index_key(index.column, index.unique, primary, row);
+    let part = &table.partitions[partition];
+    part.indexes.iter().zip(&part.plans).map(move |(index, plan)| {
+        let encode = |row| plan.encode(table, index.unique, primary, row);
         Ok(IndexKeys {
             index,
             before: before.map(encode).transpose()?.flatten(),

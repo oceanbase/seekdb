@@ -1987,7 +1987,12 @@ peg::parser! {
                     body:None,format:format.is_some(),replace:false }.into_node())
             }
         rule ddl() -> Node
-            = kw("comment") kw("on") kw("table") name:relation_name() kw("is")
+            = kw("alter") kw("index") name:ident() kw("alter") kw("column")? column:type_size()
+              kw("set") kw("statistics") minus:("-" _)? target:type_size() {
+                Node::new(Kind::IndexStatistics, vec![Node::name(name), column, target])
+                    .value(u64::from(minus.is_some()))
+            }
+            / kw("comment") kw("on") kw("table") name:relation_name() kw("is")
                 value:(string() / kw("null") { Node::missing() }) {?
                     Ok(Node::new(Kind::CommentTable,vec![Node::relation(name)?,value]))
                 }

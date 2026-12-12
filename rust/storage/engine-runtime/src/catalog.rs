@@ -106,7 +106,10 @@ pub struct CatalogTable {
 pub struct Index {
     pub tablet: TabletId,
     additional_tablets: Vec<TabletId>,
+    /// A single searchable integer column, or zero for a computed key.
     pub column: u64,
+    pub definition: Vec<u8>,
+    pub statistics: Vec<(u16, u16)>,
     pub name: Vec<u8>,
     pub unique: bool,
 }
@@ -122,6 +125,7 @@ enum Change<'a> {
         name: &'a [u8],
         column: u64,
         unique: bool,
+        definition: &'a [u8],
         key: &'a mut IndexKey<'a>,
     },
     DropIndex(&'a [u8]),
@@ -148,6 +152,8 @@ impl Index {
             additional_tablets: Vec::new(),
             name: self.name.clone(),
             column: self.column,
+            definition: self.definition.clone(),
+            statistics: self.statistics.clone(),
             unique: self.unique,
         }
     }
@@ -198,7 +204,17 @@ impl Table {
                 value.extend_from_slice(&tablet.0.to_le_bytes());
             }
             value.extend_from_slice(&index.column.to_le_bytes());
-            value.push(u8::from(index.unique));
+            let extended = !index.definition.is_empty();
+            value.push(u8::from(index.unique) | (u8::from(extended) << 1));
+            if extended {
+                value.extend_from_slice(&(index.definition.len() as u32).to_le_bytes());
+                value.extend_from_slice(&index.definition);
+                value.extend_from_slice(&(index.statistics.len() as u16).to_le_bytes());
+                for (position, target) in &index.statistics {
+                    value.extend_from_slice(&position.to_le_bytes());
+                    value.extend_from_slice(&target.to_le_bytes());
+                }
+            }
             value.extend_from_slice(&(index.name.len() as u32).to_le_bytes());
             value.extend_from_slice(&index.name);
         }
@@ -247,11 +263,26 @@ impl Table {
             let (tablet, tail) = rest.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
             let (local_tablets, tail) = decode_tablets(tail, additional_tablets.len())?;
             let (column, tail) = tail.split_first_chunk().ok_or(Error::InvalidCatalog)?;
-            let (unique, tail) = match tail.split_first() {
-                Some((0, tail)) => (false, tail),
-                Some((1, tail)) => (true, tail),
-                _ => return Err(Error::InvalidCatalog),
-            };
+            let (&flags, mut tail) = tail.split_first().ok_or(Error::InvalidCatalog)?;
+            if flags > 3 { return Err(Error::InvalidCatalog); }
+            let unique = flags & 1 != 0;
+            let mut definition = Vec::new();
+            let mut statistics = Vec::new();
+            if flags & 2 != 0 {
+                let (size, rest) = tail.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+                let (sql, rest) = rest.split_at_checked(u32::from_le_bytes(*size) as usize)
+                    .ok_or(Error::InvalidCatalog)?;
+                if sql.is_empty() { return Err(Error::InvalidCatalog); }
+                definition.extend_from_slice(sql);
+                let (count, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+                tail = rest;
+                for _ in 0..u16::from_le_bytes(*count) {
+                    let (position, rest) = tail.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+                    let (target, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+                    statistics.push((u16::from_le_bytes(*position), u16::from_le_bytes(*target)));
+                    tail = rest;
+                }
+            }
             let (len, tail) = tail.split_first_chunk().ok_or(Error::InvalidCatalog)?;
             let (name, tail) = tail
                 .split_at_checked(u32::from_le_bytes(*len) as usize)
@@ -260,6 +291,8 @@ impl Table {
                 tablet: decode_tablet(tablet)?,
                 additional_tablets: local_tablets,
                 column: u64::from_le_bytes(*column),
+                definition,
+                statistics,
                 name: name.to_vec(),
                 unique,
             });
@@ -432,12 +465,37 @@ impl Instance {
     pub fn comment_table(
         &self, active: Option<&Transaction>, name: TableName<'_>, comment: Option<&str>,
     ) -> Result<(), Error> {
+        self.edit_metadata(active, name, |table| {
+            table.comment = comment.map(str::to_owned);
+            Ok(())
+        })
+    }
+
+    pub fn set_index_statistics(
+        &self, active: Option<&Transaction>, name: TableName<'_>, tablet: TabletId,
+        column: u16, target: Option<u16>,
+    ) -> Result<(), Error> {
+        self.edit_metadata(active, name, |table| {
+            let index = table.indexes.iter_mut().find(|index| index.tablet == tablet)
+                .ok_or(Error::IndexNotFound)?;
+            index.statistics.retain(|(number, _)| *number != column);
+            if let Some(target) = target {
+                index.statistics.push((column, target));
+            }
+            Ok(())
+        })
+    }
+
+    fn edit_metadata(
+        &self, active: Option<&Transaction>, name: TableName<'_>,
+        edit: impl FnOnce(&mut Table) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
         let snapshot = self.engine.snapshot(active).map_err(Error::Transaction)?;
         let mut table = self.find_table(&snapshot, name)?.ok_or(Error::TableNotFound)?;
         let key = name.key()?;
         let before = table.encode();
-        table.comment = comment.map(str::to_owned);
+        edit(&mut table)?;
         let after = table.encode();
         let stage = |tx: &Transaction| self.change_catalog_record(tx, &key, Some(&before), Some(&after));
         if let Some(tx) = active {
@@ -670,9 +728,22 @@ impl Instance {
         name: &[u8],
         column: u64,
         unique: bool,
+        key: impl FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error>,
+    ) -> Result<(), Error> {
+        self.create_index_with_definition(table, expected, name, column, unique, &[], key)
+    }
+
+    pub fn create_index_with_definition<'a>(
+        &self,
+        table: impl Into<TableName<'a>>,
+        expected: NonZeroU64,
+        name: &[u8],
+        column: u64,
+        unique: bool,
+        definition: &[u8],
         mut key: impl FnMut(&[u8], &[u8]) -> Result<Option<Vec<u8>>, Error>,
     ) -> Result<(), Error> {
-        if name.is_empty() || name.len() > u32::MAX as usize {
+        if name.is_empty() || name.len() > u32::MAX as usize || definition.len() > u32::MAX as usize {
             return Err(Error::InvalidCatalog);
         }
         self.change_table(
@@ -682,6 +753,7 @@ impl Instance {
                 name,
                 column,
                 unique,
+                definition,
                 key: &mut key,
             },
         )
@@ -1030,6 +1102,7 @@ impl Instance {
                         name,
                         column,
                         unique,
+                        definition,
                         key,
                     },
                     Some(table),
@@ -1052,6 +1125,8 @@ impl Instance {
                         column,
                         name: name.to_vec(),
                         unique,
+                        definition: definition.to_vec(),
+                        statistics: Vec::new(),
                     };
                     for (ordinal, tablet) in table.data_tablets().enumerate() {
                         self.backfill_index(&tx, tablet, revision, &index.for_partition(ordinal), key)?;
@@ -1336,6 +1411,8 @@ mod tests {
                             additional_tablets: vec![roots[3]],
                             column: 2,
                             name: b"by_value".to_vec(),
+                            definition: Vec::new(),
+                            statistics: Vec::new(),
                             unique: false,
                         }],
                     }
