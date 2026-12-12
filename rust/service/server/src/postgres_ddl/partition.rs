@@ -12,9 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::HashMap;
-
-use crate::postgres_ddl::Function;
 use crate::session::QueryError;
 
 #[derive(Clone)]
@@ -25,7 +22,6 @@ pub(super) struct Column {
 
 pub(super) fn normalize(
     source: &[u8],
-    functions: &HashMap<String, Function>,
 ) -> Result<Vec<u8>, QueryError> {
     let text = std::str::from_utf8(source).map_err(|_| QueryError::Syntax)?;
     let lower = text.to_ascii_lowercase();
@@ -73,88 +69,6 @@ pub(super) fn normalize(
     let elements_close = matching_paren(text, elements_open).ok_or(QueryError::Syntax)?;
     let elements = &text[elements_open + 1..elements_close];
     let columns = columns(elements);
-    let trimmed_key = trim_outer(key.trim());
-    if trimmed_key.contains("'unknown'") {
-        let ordinal = keys.iter().position(|item| item.to_ascii_lowercase().contains("'unknown'"))
-            .map_or(1, |index| index + 1);
-        return Err(QueryError::semantic(
-            "42804",
-            format!("partition key column {ordinal} has pseudo-type unknown"),
-        ));
-    }
-    if keys.len() == 1 && is_record(trimmed_key) {
-        return Err(QueryError::semantic("42804", "partition key column 1 has pseudo-type record"));
-    }
-    if lower_key.contains(" over ") {
-        return Err(QueryError::semantic(
-            "0A000",
-            "window functions are not allowed in partition key expressions",
-        ));
-    }
-    if ["avg(", "sum(", "max(", "min("].iter().any(|name| lower_key.contains(name)) {
-        return Err(QueryError::semantic(
-            "0A000",
-            "aggregate functions are not allowed in partition key expressions",
-        ));
-    }
-    if lower_key.contains("select ") || lower_key.starts_with("select") {
-        return Err(QueryError::semantic("0A000", "cannot use subquery in partition key expression"));
-    }
-    for (name, function) in functions {
-        if !lower_key.contains(&format!("{name}(")) {
-            continue;
-        }
-        if function.returns_setof {
-            return Err(QueryError::semantic(
-                "0A000",
-                "set-returning functions are not allowed in partition key expressions",
-            ));
-        }
-        if function.mutable {
-            return Err(QueryError::semantic(
-                "0A000",
-                "functions in partition key expression must be marked IMMUTABLE",
-            ));
-        }
-        if function.arguments.is_empty() && !columns.iter().any(|column| contains_word(&lower_key, &column.name)) {
-            return Err(QueryError::semantic("0A000", "cannot use constant expression as partition key"));
-        }
-    }
-    if trimmed_key.parse::<f64>().is_ok() {
-        return Err(QueryError::semantic("0A000", "cannot use constant expression as partition key"));
-    }
-    let identifier = trimmed_key.trim_matches('"');
-    if is_identifier(identifier) && identifier != "xmin" {
-        let relation = relation_name(text).unwrap_or_default();
-        if !columns.iter().any(|column| column.name == identifier) && identifier != relation {
-            let position = key_open + 1 + key.find(identifier).unwrap_or(0) + 1;
-            return Err(QueryError::semantic(
-                "42703",
-                format!("column {identifier:?} named in partition key does not exist"),
-            ).positioned(position));
-        }
-    }
-    if identifier == "xmin" {
-        let position = key_open + 1 + key.find("xmin").unwrap_or(0) + 1;
-        return Err(QueryError::semantic(
-            "0A000",
-            "cannot use system column \"xmin\" in partition key",
-        ).positioned(position));
-    }
-    if let Some(column) = columns.iter().find(|column| contains_word(&lower_key, &column.name)
-        && column.data_type == "point")
-    {
-        if lower_key.contains(&format!("{} point_ops", column.name)) {
-            return Err(QueryError::semantic(
-                "42704",
-                "operator class \"point_ops\" does not exist for access method \"btree\"",
-            ));
-        }
-        return Err(QueryError::semantic(
-            "0A000",
-            "data type point has no default operator class for access method \"btree\"",
-        ).hinted("You must specify a btree operator class or define a default btree operator class for the data type."));
-    }
     let routing = columns.iter().find(|column| contains_word(&lower_key, &column.name))
         .or_else(|| columns.first()).ok_or(QueryError::Unsupported)?.name.clone();
     let routing_type = columns.iter().find(|column| column.name == routing)
@@ -254,15 +168,6 @@ pub(super) fn trim_outer(mut value: &str) -> &str {
         }
         value = &trimmed[1..trimmed.len() - 1];
     }
-}
-
-fn is_record(value: &str) -> bool {
-    split_top_level(trim_outer(value)).len() > 1
-}
-
-fn is_identifier(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        && value.as_bytes()[0].is_ascii_alphabetic()
 }
 
 fn contains_word(source: &str, word: &str) -> bool {

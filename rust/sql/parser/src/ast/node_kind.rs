@@ -879,6 +879,8 @@ pub enum NodeKind {
     IndexTable,
     ForeignKeyParent,
     PartitionExpression,
+    UnknownPartitionStrategy,
+    PartitionOperatorClass,
     PartitionCount,
     ViewCheckOption,
     Definer,

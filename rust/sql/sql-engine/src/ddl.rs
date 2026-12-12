@@ -435,6 +435,16 @@ impl<'sql> CreateTable<'sql> {
         Ok(checks)
     }
 
+    pub fn unknown_partition_strategy(&self) -> Option<&Node> {
+        self.partition.and_then(Node::unknown_partition_strategy)
+    }
+
+    pub fn column_type_node(&self, name: &[u8]) -> Option<&Node> {
+        self.elements.iter().filter_map(Node::as_column_definition)
+            .find(|column| matches!(parser::name_parts(column.name), [field] if field.as_text() == name))
+            .map(|column|column.data_type)
+    }
+
     pub fn partition_key(&self) -> Option<parser::PartitionSyntax<'_>> {
         self.partition.and_then(Node::partition)
     }

@@ -1824,6 +1824,7 @@ peg::parser! {
                 / kw("list") columns:kw("columns")? { if columns.is_some() { Kind::ListColumnsPartition } else { Kind::ListPartition } })
             "(" _ start:position!() expressions:(enabled(kind==Kind::KeyPartition) names:(ident() ** ("," _)) { names.into_iter().map(Node::name).collect() }
                 / enabled(matches!(kind,Kind::RangeColumnsPartition|Kind::ListColumnsPartition)) names:(ident() ++ ("," _)) { names.into_iter().map(Node::name).collect() }
+                / enabled(mode.fold_identifiers && !sub && matches!(kind,Kind::RangePartition|Kind::ListPartition)) values:(partition_term() ++ ("," _)) { values }
                 / enabled(matches!(kind,Kind::HashPartition|Kind::RangePartition|Kind::ListPartition)) value:expr(0) { vec![value] }) enabled(!(sub && kind==Kind::KeyPartition && expressions.is_empty())) ")" _ {?
                 let end=expressions.last().map_or(start,|expression| expression.end);
                 let hash=matches!(kind,Kind::KeyPartition|Kind::HashPartition);
@@ -1832,6 +1833,12 @@ peg::parser! {
                         Node::new(Kind::Ident,vec![]).text(if kind==Kind::KeyPartition { "partition_key" } else { "partition_hash" }.into()),expressions)
                 } else { Node::new(Kind::ExprList,expressions) };
                 Ok(ddl::Partition { kind, expression, start, end, count:None, elements:None, subpartition:None, template:false })
+            }
+        rule partition_term() -> Node
+            = value:expr(0) opclass:ident()? {
+                if let Some(name) = opclass {
+                    Node::new(Kind::PartitionOperatorClass,vec![value,Node::name(name)])
+                } else { value }
             }
         rule range_datum() -> Node
             = start:position!() kw("minvalue") {Node::new(Kind::MinValue,vec![]).at(start,start+8)}
@@ -1846,6 +1853,15 @@ peg::parser! {
             elements:partition_elements(header.kind,options.1.as_ref().map(|sub| sub.kind))? {?
                 let partition=ddl::Partition { count:options.0, subpartition:options.1, elements, ..header };
                 Ok(Node::new(Kind::PartitionOption,vec![partition.into_node()]))
+            }
+            / enabled(mode.fold_identifiers) kw("partition") kw("by") name:ident() "(" _ values:(expr(0) ++ ("," _)) ")" _ {?
+                let strategy=Node::name(name);
+                if ["list","range","hash","key"].iter().any(|word|strategy.as_text().eq_ignore_ascii_case(word.as_bytes())) {
+                    return Err("invalid partition specification");
+                }
+                let mut children=vec![strategy];
+                children.extend(values);
+                Ok(Node::new(Kind::PartitionOption,vec![Node::new(Kind::UnknownPartitionStrategy,children)]))
             }
         rule subpartition_option() -> Node = kw("subpartition") kw("by") header:partition_header(true)
             template:(kw("subpartition") kw("template") elements:subpartition_elements(header.kind) { elements })?

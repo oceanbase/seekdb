@@ -183,6 +183,7 @@ fn validate_table_declaration(table: &sql_engine::CreateTable<'_>) -> Result<(),
             NodeKind::Column => ("42703", "cannot use column reference in DEFAULT expression"),
             NodeKind::Select => ("0A000", "cannot use subquery in DEFAULT expression"),
             NodeKind::Function => ("0A000", "set-returning functions are not allowed in DEFAULT expressions"),
+            NodeKind::WindowFunction => ("42P20", "window functions are not allowed in DEFAULT expressions"),
             _ => ("0A000", "aggregate functions are not allowed in DEFAULT expressions"),
         };
         return Err(QueryError::semantic(code, message).positioned(expr.span().start + 1));
@@ -345,7 +346,7 @@ impl Session {
     }
 
     pub(crate) fn describe_prepared(&self, source: &[u8]) -> Result<PreparedMetadata, QueryError> {
-        let normalized = postgres_ddl::normalize(source, &self.functions)?;
+        let normalized = postgres_ddl::normalize(source)?;
         let source = normalized.as_deref().unwrap_or(source);
         let parsed = parse(source, self.compile_settings())?;
         let count = usize::from(parsed.parameter_count().map_err(|error| match error {
@@ -459,6 +460,12 @@ impl Session {
                     } else { &parsed }
                 } else { &parsed };
                 if let Ok(Statement::Ddl { command, source }) = parsed.classify::<QueryError>() {
+                    if let DdlStatement::CreateTable(table) = &command {
+                        if table.is_partitioned() {
+                            if failed_transaction { return Err(QueryError::FailedTransaction); }
+                            self.validate_partition_key(table)?;
+                        }
+                    }
                     let native = match &command {
                         DdlStatement::CreateTable(table) => table.invalid_default().is_some() || table.query.is_some() || table.execute.is_some()
                             || table.has_hash_partition_count()
@@ -529,10 +536,9 @@ impl Session {
                 &parent.definition,
                 parent.postgres_definition.as_deref().unwrap_or(&parent.definition),
                 &siblings,
-                &self.functions,
             )?, query, &parent.definition, &mut self.notices)?)
         } else {
-            postgres_ddl::normalize(query, &self.functions)?
+            postgres_ddl::normalize(query)?
         };
         let query = normalized.as_deref().unwrap_or(query);
         if let Some(utility) = postgres_ddl::utility(query) {
