@@ -270,24 +270,39 @@ pub struct VersionRows<T> {
     cursor: RowCursor,
 }
 
+/// A scan cannot change projection once it has buffered rows.
+#[derive(Clone)]
+pub enum Projection {
+    All,
+    Keys,
+    Columns(Arc<[u32]>),
+}
+
+/// Resolve physical IDs once for each SSTable, including older generations.
+enum ReadSelection {
+    All,
+    Keys,
+    Ordinals(Vec<u32>),
+    Framed(Arc<[u32]>),
+}
+
 struct RowCursor {
     bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
     blocks: std::ops::Range<usize>,
     rows: std::vec::IntoIter<StoredRow>,
     reverse: bool,
-    include_values: bool,
-    columns: Option<Arc<[u32]>>,
+    selection: ReadSelection,
     failed: bool,
 }
 
 impl Sstable {
     /// Scan physical versions over encoded composite keys (key ascending, version descending).
     pub fn rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> Rows<&Self> {
-        Rows::new(self, bounds, reverse)
+        Rows::new(self, bounds, reverse, Projection::All)
     }
 
     pub fn version_rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> VersionRows<&Self> {
-        VersionRows::new(self, bounds, reverse)
+        VersionRows::new(self, bounds, reverse, Projection::All)
     }
 
     fn block_range(&self, start: &Bound<Vec<u8>>, end: &Bound<Vec<u8>>) -> std::ops::Range<usize> {
@@ -321,9 +336,9 @@ impl Sstable {
 }
 
 impl RowCursor {
-    fn new(table: &Sstable, bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>), reverse: bool) -> Self {
+    fn new(table: &Sstable, bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>), reverse: bool, selection: ReadSelection) -> Self {
         let blocks = table.block_range(&bounds.0, &bounds.1);
-        Self { bounds, blocks, rows: Vec::new().into_iter(), reverse, include_values: true, columns: None, failed: false }
+        Self { bounds, blocks, rows: Vec::new().into_iter(), reverse, selection, failed: false }
     }
 
     fn load(&self, table: &Sstable, index: usize) -> Result<Vec<StoredRow>> {
@@ -335,18 +350,10 @@ impl RowCursor {
             self.bounds.1.as_ref().map(Vec::as_slice),
         );
         let mut rows = Vec::new();
-        let columns = if !self.include_values {
-            Some(vec![0, 1])
-        } else if let (Some(layout), Some(ids)) = (&table.layout, &self.columns) {
-            let mut selected = vec![0, 1];
-            for (index, column) in layout.columns()[1..].iter().enumerate() {
-                if ids.binary_search(&column.id).is_ok() {
-                    selected.push(index as u32 + 2);
-                }
-            }
-            Some(selected)
-        } else {
-            None
+        let columns = match &self.selection {
+            ReadSelection::Keys => Some(&[0, 1][..]),
+            ReadSelection::Ordinals(positions) => Some(positions.as_slice()),
+            _ => None,
         };
         let count = block.microblock_count();
         let first = match bounds.0 {
@@ -359,7 +366,7 @@ impl RowCursor {
         };
         let mut scratch = Vec::new();
         for position in first..end {
-            let micro = block.projected(position, &mut scratch, columns.as_deref())?;
+            let micro = block.projected(position, &mut scratch, columns)?;
             if micro.column_count() != width(table.layout.as_deref()) {
                 return Err(micro_block::Error::InvalidData.into());
             }
@@ -379,15 +386,18 @@ impl RowCursor {
                     ([1], _) => true,
                     _ => return Err(InvalidData.into()),
                 };
-                let payload = if !self.include_values {
+                let payload = if matches!(self.selection, ReadSelection::Keys) {
                     StoredValue::Inline(Arc::default())
                 } else if let (false, Some(layout)) = (deleted, &table.layout) {
                     let generation = u32::from_le_bytes(tag[1..].try_into().unwrap());
                     if generation > layout.generation() { return Err(InvalidData.into()); }
-                    let mut fields = Vec::new();
-                    for (i, col) in layout.columns()[1..].iter().enumerate() {
-                        if !col.present(generation) || self.columns.as_ref().is_some_and(|ids| ids.binary_search(&col.id).is_err()) { continue; }
-                        let value = match micro.cell(position, 2+i)? {
+                    let count = columns.map_or(layout.columns().len() - 1, |ids| ids.len() - 2);
+                    let mut fields = Vec::with_capacity(count);
+                    for index in 2..count + 2 {
+                        let ordinal = columns.map_or(index, |ids| ids[index] as usize);
+                        let col = &layout.columns()[ordinal - 1];
+                        if !col.present(generation) { continue; }
+                        let value = match micro.cell(position, ordinal)? {
                             Cell::Null if col.nullable => None,
                             cell => Some(StoredValue::cell(table, cell)?),
                         };
@@ -432,20 +442,24 @@ impl RowCursor {
 }
 
 impl<T: Deref<Target = Sstable>> VersionRows<T> {
-    pub fn new(table: T, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> Self {
-        let cursor = RowCursor::new(&table, bounds.into(), reverse);
+    pub fn new(
+        table: T, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>,
+        reverse: bool, projection: Projection,
+    ) -> Self {
+        let selection = match (projection, &table.layout) {
+            (Projection::All, _) => ReadSelection::All,
+            (Projection::Keys, _) => ReadSelection::Keys,
+            (Projection::Columns(ids), None) => ReadSelection::Framed(ids),
+            (Projection::Columns(ids), Some(layout)) => {
+                let mut positions = vec![0, 1];
+                for (index, column) in layout.columns()[1..].iter().enumerate() {
+                    if ids.contains(&column.id) { positions.push(index as u32 + 2); }
+                }
+                ReadSelection::Ordinals(positions)
+            }
+        };
+        let cursor = RowCursor::new(&table, bounds.into(), reverse, selection);
         Self { table, cursor }
-    }
-
-    pub fn select(mut self, ids: Option<Arc<[u32]>>) -> Self {
-        self.cursor.columns = ids;
-        self
-    }
-
-    /// Project only keys, versions and tombstone flags. The payload is empty.
-    pub fn without_values(mut self) -> Self {
-        self.cursor.include_values = false;
-        self
     }
 }
 
@@ -457,10 +471,9 @@ impl<T: Deref<Target = Sstable>> Iterator for VersionRows<T> {
             return None;
         }
         let next = self.cursor.advance(&self.table).and_then(|row| {
-            let ids = if self.table.layout.is_none() && self.cursor.include_values {
-                self.cursor.columns.as_deref()
-            } else {
-                None
+            let ids = match &self.cursor.selection {
+                ReadSelection::Framed(ids) => Some(ids.as_ref()),
+                _ => None,
             };
             row.map(|row| row.decode(ids)).transpose()
         });
@@ -472,17 +485,11 @@ impl<T: Deref<Target = Sstable>> Iterator for VersionRows<T> {
 pub struct Rows<T>(VersionRows<T>);
 
 impl<T: Deref<Target = Sstable>> Rows<T> {
-    pub fn new(table: T, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> Self {
-        Self(VersionRows::new(table, bounds, reverse))
-    }
-
-    /// Project only keys, versions and tombstone flags. The payload is empty.
-    pub fn without_values(self) -> Self {
-        Self(self.0.without_values())
-    }
-
-    pub fn select(self, ids: Option<Arc<[u32]>>) -> Self {
-        Self(self.0.select(ids))
+    pub fn new(
+        table: T, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>,
+        reverse: bool, projection: Projection,
+    ) -> Self {
+        Self(VersionRows::new(table, bounds, reverse, projection))
     }
 }
 

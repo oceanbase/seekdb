@@ -108,9 +108,6 @@ impl<'a> Cursor<'a> {
     pub fn new(next: impl FnMut() -> Option<Result<Record>> + 'a) -> Self {
         Self(Box::new(next))
     }
-    pub fn next_key(&mut self) -> Option<Result<Vec<u8>>> {
-        (self.0)().map(|r| r.map(|(key, _)| key))
-    }
 }
 impl Iterator for Cursor<'_> {
     type Item = Result<Record>;

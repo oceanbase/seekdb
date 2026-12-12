@@ -390,6 +390,10 @@ fn scan<R: StatementReader>(
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
     control.check()?;
+    let prepare = || match pipeline.input_slots() {
+        Some(slots) => reader.prepare_selected(table, &slots),
+        None => reader.prepare(table),
+    };
     let storage;
     match access {
         ScanAccess::Fulltext(search) => {
@@ -403,10 +407,7 @@ fn scan<R: StatementReader>(
             retrieval_rows(&mut scan, pipeline, run)
         }
         ScanAccess::Table(PrimaryScan::Serial(selection)) => {
-            storage = match pipeline.input_slots() {
-                Some(slots) => reader.prepare_selected(table, &slots)?,
-                None => reader.prepare(table)?,
-            };
+            storage = prepare()?;
             let Some(selection) = crate::access::resolve(*selection, pipeline.parameters)? else {
                 return run(&mut Scan(|| Ok(None)));
             };
@@ -428,7 +429,7 @@ fn scan<R: StatementReader>(
             }))
         }
         ScanAccess::Secondary { index, key } => {
-            storage = reader.prepare(table)?;
+            storage = prepare()?;
             let mut source = index_rows(reader, &storage, index, key, control, |row| {
                 pipeline.borrowed(row).map_err(R::Error::from)
             })?;

@@ -438,6 +438,55 @@ fn check_sstable_rows(path: &Path) {
         sstable_manifest::Store::open(metadata, path, config, budget, file_io::DirectoryDurability::Required, &mut Default::default()).unwrap()
     };
     let store = open();
+    let image = |n: i64, full: bool| {
+        let mut image = storage_row::Encoder::with_capacity(128);
+        image.push(2, Some(&(n - 50).to_le_bytes())).unwrap();
+        if full { image.push(3, (n % 3 != 0).then_some(&[0x5b; 64][..])).unwrap(); }
+        image.finish_image(0).unwrap()
+    };
+    let schema = Arc::new(storage_row::Layout::new(0, (1..=3).map(|id| storage_row::Column {
+        id,
+        kind: if id == 2 { storage_row::Kind::Signed64 } else { storage_row::Kind::Bytes },
+        nullable: id == 3, added: 0, dropped: None, missing: None,
+    }).collect()).unwrap());
+    let mut formats = Vec::new();
+    for encoding in [None, Some(RowStoreType::Encoding), Some(RowStoreType::Selective)] {
+        for compression in [Compression::Off, Compression::Zstd, Compression::Zlib] {
+            let id = TabletId(900 + formats.len() as u64);
+            let writer = sstable::Writer::new(store.data_file().unwrap(), id, 60 * 1024, growth, budget).unwrap();
+            let mut writer = sstable::RowWriter::new(writer, 4096).unwrap()
+                .with_policy(BlockPolicy { encoding, compression })
+                .with_layout(Some(schema.clone())).unwrap();
+            for n in 0..100i64 {
+                writer.append(&PhysicalRow {
+                    key: n.to_be_bytes().to_vec(), version: 1,
+                    data: FrozenTabletData::Value(image(n, true).into()),
+                }).unwrap();
+            }
+            let table = Arc::new(writer.finish().unwrap().unwrap());
+            store.publish(id, &[], &[table], |tx| {
+                tx.put(&Key::Root.for_tablet(id), &TabletRoot { coverage: None, backfill: None }.encode())
+            }).unwrap();
+            formats.push(id);
+        }
+    }
+    drop(store);
+    let store = open();
+    for id in formats {
+        let pinned = store.pin(id).unwrap();
+        let table = &pinned.tables[0];
+        let rows = table.rows(storage_metadata::Range::all(), true);
+        let mut projected = sstable::Rows::new(table.clone(), storage_metadata::Range::all(), true, sstable::Projection::Columns(Arc::from([2])));
+        let mut count = 0;
+        for row in rows {
+            let n = 99 - count;
+            assert_eq!(row.unwrap().data.payload(), image(n, true));
+            assert_eq!(projected.next().unwrap().unwrap().data.payload(), image(n, false));
+            count += 1;
+        }
+        assert_eq!(count, 100);
+        assert!(projected.next().is_none());
+    }
     let table = sstable::Writer::new(store.data_file().unwrap(), tablet, 60 * 1024, growth, budget).unwrap();
     {
         use std::io::{Seek, SeekFrom, Write};
@@ -464,7 +513,7 @@ fn check_sstable_rows(path: &Path) {
         file.seek(SeekFrom::Start(offset as u64)).unwrap();
         file.write_all(&[0]).unwrap();
         file.sync_all().unwrap();
-        let selected = scan().select(Some(Arc::from([2]))).next().unwrap().unwrap();
+        let selected = sstable::Rows::new(&table, storage_metadata::Range::all(), false, sstable::Projection::Columns(Arc::from([2]))).next().unwrap().unwrap();
         assert_eq!(selected.data.payload(), image(false));
         assert!(scan().next().unwrap().is_err());
     }
@@ -919,7 +968,7 @@ fn check_interrupted_restore(directory: &Path) {
 
     let store = TabletStore::open(directory).unwrap();
     assert!(store.store.snapshot().unwrap()
-        .scan(storage_metadata::Range::prefix(&row_namespace(tablet))).unwrap().next_key().is_none());
+        .scan(storage_metadata::Range::prefix(&row_namespace(tablet))).unwrap().next().is_none());
     let physical = store.pin(tablet).unwrap();
     assert_eq!(physical.restore_point(), point);
     assert_eq!(physical.versions().unwrap().count(), 3);
@@ -1016,7 +1065,7 @@ fn check_history_compaction(directory: &Path) {
     assert!(store.remove_retired_tablet(tablet, NonZeroUsize::MIN).unwrap());
     for kind in 0..=5 {
         assert!(store.store.snapshot().unwrap()
-            .scan(storage_metadata::Range::prefix(&metadata::tablet_prefix(kind, tablet))).unwrap().next_key().is_none());
+            .scan(storage_metadata::Range::prefix(&metadata::tablet_prefix(kind, tablet))).unwrap().next().is_none());
     }
     assert_eq!(store.pin(adjacent).unwrap().get(b"key", idle_version)
         .unwrap().unwrap().data.payload(), b"current");
@@ -1130,7 +1179,7 @@ fn check_backfill_wal(directory: &Path) {
     let pinned = primary.pin(tablet).unwrap();
     assert_eq!(pinned.tables.len(), 1, "replay must reuse the staged SSTable");
     assert!(pinned.snapshot.scan(storage_metadata::Range::prefix(&row_namespace(tablet)))
-        .unwrap().next_key().is_none());
+        .unwrap().next().is_none());
     drop(pinned);
     let stale = initial.rows_effect([(b"abandoned".as_slice(), b"old".as_slice())]).unwrap();
     primary.apply_backfill_record(&stale.payload, version).unwrap();
@@ -1406,7 +1455,7 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
     ));
     assert!(store.store.get(&metadata::tablet_prefix(2, tablet)).unwrap().is_none());
     assert!(store.store.snapshot().unwrap().scan(storage_metadata::Range::prefix(&row_namespace(tablet)))
-        .unwrap().next_key().is_none());
+        .unwrap().next().is_none());
     drop(store);
 
     // Incomplete SSTables never become reachable from the reopened root.
@@ -1438,7 +1487,7 @@ fn check_batched_publication(engine: &transaction::Engine, directory: &Path) {
     assert!(published.snapshot
         .scan(storage_metadata::Range::prefix(&row_namespace(tablet)))
         .unwrap()
-        .next_key()
+        .next()
         .is_none());
     drop(published);
     assert!(store.store.get(&metadata::tablet_prefix(2, tablet)).unwrap().is_none());
@@ -1583,20 +1632,24 @@ fn check_scan_pages(store: &TabletStore, engine: &transaction::Engine) {
     }
 
     // A scan owns the selected generation even after its creating handle drops.
-    let mut scan = latest.scan(ScanRange {
+    let range = || ScanRange {
         lower: Bound::Unbounded,
         upper: Bound::Unbounded,
         reverse: false,
         limit: usize::MAX,
-    }).unwrap();
+    };
+    let mut scan = latest.scan(range()).unwrap();
+    let mut key_scan = latest.scan_keys(range()).unwrap();
     drop(latest);
-    assert_eq!(scan.next_key().unwrap().unwrap(), keys[1]);
-    assert_eq!(scan.next().unwrap().unwrap().1.value.as_ref(), b"changed");
-    for key in &keys[3..] {
-        assert_eq!(scan.next_key().unwrap().unwrap(), *key);
+    for key in &keys[1..] {
+        assert_eq!(key_scan.next().unwrap().unwrap(), *key);
+        let (actual, row) = scan.next().unwrap().unwrap();
+        assert_eq!(actual, *key);
+        if key == &keys[2] { assert_eq!(row.value.as_ref(), b"changed"); }
     }
     assert!(scan.next().is_none());
-    drop(scan);
+    assert!(key_scan.next().is_none());
+    drop((scan, key_scan));
 
     let old = store.pin_read(tablet, &old).unwrap();
     assert_eq!(old.count_rows(200).unwrap(), Some(200));

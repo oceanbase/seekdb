@@ -729,8 +729,7 @@ impl TabletScan {
         }
     }
 
-    /// Share the same merge position when callers alternate keys and rows.
-    pub fn next_key(&mut self) -> Option<Result<Vec<u8>, Error>> {
+    fn next_key(&mut self) -> Option<Result<Vec<u8>, Error>> {
         if self.done {
             return None;
         }

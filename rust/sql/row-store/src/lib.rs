@@ -75,7 +75,7 @@ impl RowStore {
     }
 
     pub fn pin_selected(&self, snapshot: &Snapshot, table: &Table, slots: Option<&[usize]>) -> Result<PinnedTable, Error> {
-        let primary = if let Some(slots) = slots {
+        let primary = if let Some(slots) = slots.filter(|slots| !table.reads_all_values(slots)) {
             let ids = slots.iter().map(|&slot| {
                 u32::try_from(table.columns().get(slot).ok_or(Error::InvalidRow)?.id).map_err(|_| Error::InvalidRow)
             }).collect::<Result<Vec<_>, _>>()?;

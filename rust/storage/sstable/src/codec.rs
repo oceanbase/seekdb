@@ -117,6 +117,9 @@ impl BlockPolicy {
             .map(|mode| encode(flat, layout, mode))
             .transpose()?
             .flatten();
+        if encoded.is_none() && matches!(self.compression, Compression::Off) {
+            return Ok(Cow::Borrowed(flat));
+        }
         let raw = encoded.as_deref().unwrap_or(flat);
         let mut out = vec![0; HEADER + raw.len()];
         let dst = &mut out[HEADER..];

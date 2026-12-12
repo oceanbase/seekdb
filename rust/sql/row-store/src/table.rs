@@ -73,6 +73,14 @@ impl Table {
         &self.columns
     }
 
+    pub(super) fn reads_all_values(&self, slots: &[usize]) -> bool {
+        // The key travels separately. A dropped column may still own an LOB
+        // in older images, so keep pruning when physical and live widths differ.
+        let width = self.columns.len();
+        self.physical.columns().len() == width
+            && slots.strip_prefix(&[0]).unwrap_or(slots).iter().copied().eq(1..width)
+    }
+
     pub fn default_value(&self, slot: usize) -> Option<&Value> {
         self.defaults.get(slot)?.as_ref()
     }

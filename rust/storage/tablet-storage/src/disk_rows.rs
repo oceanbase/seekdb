@@ -43,6 +43,11 @@ impl TabletView {
         include_values: bool,
         columns: Option<Arc<[u32]>>,
     ) -> Rows {
+        let projection = if include_values {
+            columns.map_or(sstable::Projection::All, sstable::Projection::Columns)
+        } else {
+            sstable::Projection::Keys
+        };
         if self.tables.iter().any(|table| table.has_pending()) {
             let mut raw = range.clone();
             if let Bound::Included(start) | Bound::Excluded(start) = &range.start {
@@ -56,8 +61,7 @@ impl TabletView {
                 }
             }
             return Rows::Mixed(MixedRows { streams: self.tables.iter().map(|table| {
-                let rows = sstable::VersionRows::new(Arc::clone(table), raw.clone(), reverse);
-                let rows = if include_values { rows.select(columns.clone()) } else { rows.without_values() };
+                let rows = sstable::VersionRows::new(Arc::clone(table), raw.clone(), reverse, projection.clone());
                 (Arc::clone(table), rows.peekable())
             }).collect(),
                 range, reverse, lease: lease.cloned(), before, buffered: Vec::new().into_iter() });
@@ -67,8 +71,7 @@ impl TabletView {
                 .tables
                 .iter()
                 .map(|table| {
-                    let rows = sstable::Rows::new(Arc::clone(table), range.clone(), reverse);
-                    let rows = if include_values { rows.select(columns.clone()) } else { rows.without_values() };
+                    let rows = sstable::Rows::new(Arc::clone(table), range.clone(), reverse, projection.clone());
                     rows.peekable()
                 })
                 .collect(),
