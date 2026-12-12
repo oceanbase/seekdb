@@ -231,6 +231,11 @@ pub enum SavepointCommand<'sql> {
 }
 
 pub enum SessionCommand<'sql> {
+    CreateRole { name: &'sql [u8], login: bool, conditional: bool },
+    DropRole { name: &'sql [u8], conditional: bool },
+    AssumeRole(&'sql [u8]),
+    ResetSetting(&'sql [u8]),
+    ShowSetting(&'sql [u8]),
     UseDatabase(&'sql [u8]),
     SetTransaction(parser::TransactionSetting),
     Savepoint(SavepointCommand<'sql>),
@@ -270,6 +275,28 @@ pub enum SessionValue<'sql> {
 }
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
+    match root.kind() {
+        NodeKind::ResetSetting => return Some(SessionCommand::ResetSetting(root.as_text())),
+        NodeKind::ShowSetting => return Some(SessionCommand::ShowSetting(root.as_text())),
+        _ => {}
+    }
+    if let Some(name) = root.simple_role_name() {
+        return Some(match root.kind() {
+            NodeKind::CreateUser => SessionCommand::CreateRole {
+                name, login: true, conditional: root.create_user()?.if_not_exists,
+            },
+            NodeKind::CreateRole => SessionCommand::CreateRole {
+                name, login: false, conditional: matches!(root.account_mutation()?.kind,
+                    parser::AccountMutationKind::CreateRole { if_not_exists: true }),
+            },
+            NodeKind::DropRole | NodeKind::DropUser => SessionCommand::DropRole {
+                name, conditional: matches!(root.account_mutation()?.kind,
+                    parser::AccountMutationKind::Drop { if_exists: true, .. }),
+            },
+            NodeKind::SetRole => SessionCommand::AssumeRole(name),
+            _ => return None,
+        });
+    }
     if let Some(database) = root.use_database() {
         return Some(SessionCommand::UseDatabase(database));
     }
