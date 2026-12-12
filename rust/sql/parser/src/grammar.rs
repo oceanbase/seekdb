@@ -1665,7 +1665,7 @@ peg::parser! {
                 attributes.extend([Node::new(Kind::NotNull,vec![]),Node::new(Kind::AutoIncrement,vec![]),Node::new(Kind::UniqueKey,vec![])]);
                 ddl::Column { name, data_type, tail:ddl::ColumnTail { attributes, position, ..Default::default() } }.into_node()
             }
-            / name:column() data_type:data_type() tail:(
+            / name:column() data_type:(data_type() / enabled(mode.fold_identifiers) row:ident() { Node::name(row).with_kind(Kind::RelationType) }) tail:(
                 collation:(kw("collate") value:collation_name() { value.with_kind(Kind::Collation) })?
                 generated:(kw("generated") kw("always"))?
                 kw("as") "(" _ start:position!() value:expr(0) end:position!() ")" _

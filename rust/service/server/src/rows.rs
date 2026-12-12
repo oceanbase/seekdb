@@ -41,6 +41,7 @@ use engine_runtime::{IndexKeys, Instance, PinnedRows, RowWrite};
 
 mod partition;
 mod index;
+pub(crate) mod record;
 pub(crate) use index::{find_index, index_attributes, IndexPlan};
 
 pub(crate) struct TableLayout {
@@ -63,6 +64,7 @@ impl TableLayout {
 
 #[derive(Clone)]
 pub(crate) struct Table {
+    records: Vec<record::Record>,
     name: String,
     checks: Vec<sql_engine::CheckConstraint>,
     routing: Option<partition::Routing>,
@@ -317,7 +319,10 @@ impl Table {
         }
     }
 
-    fn encode(&self, values: &[Value]) -> Result<Vec<u8>, QueryError> {
+    pub(crate) fn encode(&self, values: &[Value]) -> Result<Vec<u8>, QueryError> {
+        for record in &self.records {
+            record.validate(values)?;
+        }
         Self::encode_with_layout(&self.layout, values)
     }
 
@@ -523,6 +528,7 @@ impl Access<'_> {
         }
         let name = table_name(self.database, source)?;
         let mut result = Table {
+            records: self.records(&create)?,
             name: name.table.to_owned(),
             checks: create.bind_checks(&columns).map_err(QueryError::plan)?,
             routing: None,

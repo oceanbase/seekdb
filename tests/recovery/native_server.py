@@ -702,6 +702,20 @@ def run_ddl_constraints(binary, work):
             cursor.execute("CREATE TABLE discarded AS SELECT * FROM copied")
             cursor.execute("ROLLBACK")
             expect_error(cursor, "SELECT * FROM discarded", "42P01")
+            cursor.execute("CREATE TABLE pair(x int, y text)")
+            cursor.execute("CREATE TABLE pairs(p pair, q pair)")
+            cursor.execute("""INSERT INTO pairs VALUES ('(1,"a,b")', '(2,c)')""")
+            expect_error(cursor, "INSERT INTO pairs VALUES ('(bad,a)', NULL)", "22P02")
+            expect_error(cursor, "INSERT INTO pairs VALUES ('(1)', NULL)", "22P02")
+            expect_error(cursor, "ALTER TABLE pair ADD z int DEFAULT 7", "0A000")
+            expect_error(cursor, "DROP TABLE pair", "2BP01")
+            cursor.execute("BEGIN")
+            cursor.execute("ALTER TABLE pair DROP COLUMN x")
+            cursor.execute("SELECT p,q FROM pairs")
+            assert cursor.fetchall() == [('("a,b")', "(c)")]
+            cursor.execute("ROLLBACK")
+            cursor.execute("ALTER TABLE pair ADD z int")
+            cursor.execute("INSERT INTO pairs VALUES (NULL, '(3,d,5)')")
             cursor.execute("CREATE TABLE prices(id int, base float8, extra float4, label name)")
             cursor.execute("INSERT INTO prices VALUES (1, 1.5, 2.5, 'a')")
             cursor.execute("CREATE UNIQUE INDEX by_price ON prices(id, (base + extra), label)")
@@ -823,6 +837,12 @@ def run_ddl_constraints(binary, work):
 
     with server(binary, directory, password, log, signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("SELECT p,q FROM pairs ORDER BY q")
+            assert cursor.fetchall() == [('(1,"a,b",)', "(2,c,)"), (None, "(3,d,5)")]
+            cursor.execute("ALTER TABLE pair DROP COLUMN y")
+            cursor.execute("SELECT p,q FROM pairs ORDER BY q")
+            assert cursor.fetchall() == [("(1,)", "(2,)"), (None, "(3,5)")]
+            cursor.execute("DROP TABLE pairs, pair")
             assert index_columns(cursor, "by_price")[1] == (
                 "expr", "double precision", "yes", "(base + extra)", "p", "87")
             expect_error(cursor, duplicate, "23505")

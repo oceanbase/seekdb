@@ -876,6 +876,10 @@ impl Session {
             }
         }
         Table::layout_for(columns.columns)?.checks(&table)?;
+        if table.row_types().next().is_some() {
+            let snapshot = self.instance.engine().snapshot(self.active.as_ref()).map_err(QueryError::Transaction)?;
+            Access { instance: &self.instance, snapshot, database: self.database.as_bytes() }.records(&table)?;
+        }
         self.check_ddl_access()?;
         let name = table_name(self.database.as_bytes(), table.target)?;
         let result = if let Some(tx) = self.active.as_ref() {
@@ -1122,6 +1126,15 @@ impl Session {
                     expanded.push(name.table.to_owned());
                 }
                 expanded.dedup();
+                for owner in available.iter().filter(|owner| !expanded.contains(&owner.name)) {
+                    for target in &expanded {
+                        if let Some((_, column)) = crate::rows::record::dependencies(&owner.table, target)?.first() {
+                            return Err(QueryError::semantic("2BP01", format!(
+                                "cannot drop table {target} because other objects depend on it"))
+                                .detailed(format!("column {column} of table {} depends on type {target}", owner.name)));
+                        }
+                    }
+                }
                 for table in expanded {
                     let name = engine_runtime::TableName { database: &database, table: &table };
                     let result = if let Some(tx) = self.active.as_ref() {

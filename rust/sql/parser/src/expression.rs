@@ -899,6 +899,7 @@ pub(crate) fn type_zerofill(target: &Node) -> bool {
 }
 pub fn type_syntax(target: &Node) -> TypeSyntax<'_> {
     let name = match target.kind {
+        Kind::RelationType => TypeName::Row,
         Kind::EnumType => TypeName::Enum,
         Kind::SetType => TypeName::Set,
         Kind::CollectionType => match target.value {

@@ -297,6 +297,7 @@ fn domain_kind(node: &Node, ty: &parser::TypeSyntax<'_>) -> Option<sql_types::Do
         return None;
     }
     Some(match ty.name {
+        TypeName::Row => D::Record,
         TypeName::Name => D::Name,
         TypeName::Tid => D::Tid,
         TypeName::Xid => D::Xid,

@@ -287,6 +287,15 @@ pub struct InlineIndex {
 }
 
 impl<'sql> CreateTable<'sql> {
+    pub fn row_types(&self) -> impl Iterator<Item = (usize, &'sql [u8], &'sql [u8])> + '_ {
+        self.elements.iter().filter_map(Node::as_column_definition).enumerate().filter_map(|(slot, column)| {
+            let [name] = parser::name_parts(column.name) else { return None };
+            (column.data_type.kind() == NodeKind::RelationType)
+                .then(|| (slot, name.as_text(), column.data_type.as_text()))
+        })
+    }
+
+
     pub fn query_source(&self, source: &'sql [u8], settings: crate::CompileSettings) -> Option<crate::QuerySource<'sql>> {
         self.query.as_ref().map(|query| crate::QuerySource {
             node: query.statement,
