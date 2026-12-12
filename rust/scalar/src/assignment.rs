@@ -74,7 +74,21 @@ pub(super) fn apply(
                         | Error::FloatOutOfRange
                 )
             },
-            |overflow| cast_integer(target, &value, overflow),
+            |overflow| match &value {
+                Value::Text(bytes, _) => {
+                    let text = std::str::from_utf8(bytes).map_err(|_| Error::DataTruncated)?.trim_ascii();
+                    let integer = match text.parse::<i128>() {
+                        Ok(value) => value,
+                        Err(error) => match error.kind() {
+                            std::num::IntErrorKind::PosOverflow => i128::MAX,
+                            std::num::IntErrorKind::NegOverflow => i128::MIN,
+                            _ => return Err(Error::DataTruncated),
+                        },
+                    };
+                    super::exact_to_integer(target, integer, overflow)
+                }
+                _ => cast_integer(target, &value, overflow),
+            },
         ),
         (Value::Text(bytes, source), SqlType::Varchar(target) | SqlType::Char(target))
             if matches!(
