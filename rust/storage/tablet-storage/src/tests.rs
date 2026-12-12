@@ -1541,6 +1541,22 @@ fn check_scan_pages(store: &TabletStore, engine: &transaction::Engine) {
         }
     }
 
+    // A scan owns the selected generation even after its creating handle drops.
+    let mut scan = latest.scan(ScanRange {
+        lower: Bound::Unbounded,
+        upper: Bound::Unbounded,
+        reverse: false,
+        limit: usize::MAX,
+    }).unwrap();
+    drop(latest);
+    assert_eq!(scan.next_key().unwrap().unwrap(), keys[1]);
+    assert_eq!(scan.next().unwrap().unwrap().1.value.as_ref(), b"changed");
+    for key in &keys[3..] {
+        assert_eq!(scan.next_key().unwrap().unwrap(), *key);
+    }
+    assert!(scan.next().is_none());
+    drop(scan);
+
     let old = store.pin_read(tablet, &old).unwrap();
     assert_eq!(old.count_rows(200).unwrap(), Some(200));
     let keys_read: Vec<_> = old

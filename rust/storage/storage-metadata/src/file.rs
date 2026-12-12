@@ -20,7 +20,6 @@ use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, BufWriter, Read as IoRead, Seek, SeekFrom, Write as IoWrite},
-    ops::Bound,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
@@ -109,16 +108,6 @@ impl View {
     }
 }
 
-fn empty(range: &Range) -> bool {
-    match (&range.start, &range.end) {
-        (Bound::Unbounded, _) | (_, Bound::Unbounded) => false,
-        (Bound::Included(a), Bound::Included(b)) => a > b,
-        (Bound::Included(a) | Bound::Excluded(a), Bound::Included(b) | Bound::Excluded(b)) => {
-            a >= b
-        }
-    }
-}
-
 impl Read for View {
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         self.index
@@ -128,7 +117,7 @@ impl Read for View {
     }
 
     fn scan(&self, range: Range) -> Result<Cursor<'_>> {
-        if empty(&range) {
+        if range.is_empty() {
             return Ok(Cursor::new(|_| None));
         }
         let mut rows = self.index.range((range.start, range.end));

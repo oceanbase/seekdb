@@ -68,6 +68,16 @@ impl Default for Range {
     }
 }
 impl Range {
+    pub fn is_empty(&self) -> bool {
+        match (&self.start, &self.end) {
+            (Bound::Unbounded, _) | (_, Bound::Unbounded) => false,
+            (Bound::Included(a), Bound::Included(b)) => a > b,
+            (Bound::Included(a) | Bound::Excluded(a), Bound::Included(b) | Bound::Excluded(b)) => {
+                a >= b
+            }
+        }
+    }
+
     pub fn all() -> Self {
         Self {
             start: Bound::Unbounded,

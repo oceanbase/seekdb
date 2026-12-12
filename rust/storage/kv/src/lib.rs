@@ -303,11 +303,11 @@ impl Snapshot {
     }
 
     pub fn scan(&self, range: Range) -> Result<Cursor<'_>> {
-        Ok(Cursor::new(
+        Cursor::new(
             &self.kv,
             self.kv.pin(&self.snapshot)?,
             encode_range(range)?,
-        ))
+        )
     }
 }
 

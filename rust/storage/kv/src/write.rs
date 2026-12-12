@@ -64,7 +64,7 @@ impl<'a> Transaction<'a> {
     pub fn scan(&self, range: Range) -> Result<Cursor<'_>> {
         self.check()?;
         let range = encode_range(range)?;
-        Ok(Cursor::new(self.store, self.read()?, range))
+        Cursor::new(self.store, self.read()?, range)
     }
 
     fn stage(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<()> {

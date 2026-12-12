@@ -14,13 +14,14 @@
 
 use std::{collections::BTreeMap, iter::Peekable, ops::{Bound, RangeBounds}};
 
+use std::sync::Arc;
 use transaction::{FrozenRowVersion, Outcome, PhysicalReadLease, VisibleVersion};
 
 
 use crate::{Error, PhysicalRow, TabletView, sstable};
 
-pub(crate) struct CommittedRows<'a> {
-    streams: Vec<Peekable<sstable::Rows<'a>>>,
+pub(crate) struct CommittedRows {
+    streams: Vec<Peekable<sstable::Rows<Arc<sstable::Sstable>>>>,
     reverse: bool,
 }
 
@@ -29,15 +30,18 @@ impl TabletView {
         self.tables.iter().map(|table| table.reference()).collect()
     }
 
-    pub(crate) fn disk_rows(&self, range: storage_metadata::Range, reverse: bool) -> Rows<'_> {
-        self.disk_rows_with_snapshot(range, reverse, None)
+    pub(crate) fn disk_rows(&self, range: storage_metadata::Range, reverse: bool) -> Rows {
+        self.project_disk_rows(range, reverse, None, None, true)
     }
 
-    pub(crate) fn disk_rows_with_snapshot<'a>(&'a self, range: storage_metadata::Range, reverse: bool, lease: Option<&'a PhysicalReadLease>) -> Rows<'a> {
-        self.project_disk_rows(range, reverse, lease, None, true)
-    }
-
-    pub(crate) fn project_disk_rows<'a>(&'a self, range: storage_metadata::Range, reverse: bool, lease: Option<&'a PhysicalReadLease>, before: Option<(u64, u64)>, include_values: bool) -> Rows<'a> {
+    pub(crate) fn project_disk_rows(
+        &self,
+        range: storage_metadata::Range,
+        reverse: bool,
+        lease: Option<&Arc<PhysicalReadLease>>,
+        before: Option<(u64, u64)>,
+        include_values: bool,
+    ) -> Rows {
         if self.tables.iter().any(|table| table.has_pending()) {
             let mut raw = range.clone();
             if let Bound::Included(start) | Bound::Excluded(start) = &range.start {
@@ -51,18 +55,18 @@ impl TabletView {
                 }
             }
             return Rows::Mixed(MixedRows { streams: self.tables.iter().map(|table| {
-                let rows = table.version_rows(raw.clone(), reverse);
+                let rows = sstable::VersionRows::new(Arc::clone(table), raw.clone(), reverse);
                 let rows = if include_values { rows } else { rows.without_values() };
-                (table.as_ref(), rows.peekable())
+                (Arc::clone(table), rows.peekable())
             }).collect(),
-                range, reverse, lease, before, buffered: Vec::new().into_iter() });
+                range, reverse, lease: lease.cloned(), before, buffered: Vec::new().into_iter() });
         }
         Rows::Committed(CommittedRows {
             streams: self
                 .tables
                 .iter()
                 .map(|table| {
-                    let rows = table.rows(range.clone(), reverse);
+                    let rows = sstable::Rows::new(Arc::clone(table), range.clone(), reverse);
                     let rows = if include_values { rows } else { rows.without_values() };
                     rows.peekable()
                 })
@@ -72,7 +76,7 @@ impl TabletView {
     }
 }
 
-impl Iterator for CommittedRows<'_> {
+impl Iterator for CommittedRows {
     type Item = Result<PhysicalRow, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -108,12 +112,12 @@ impl Iterator for CommittedRows<'_> {
     }
 }
 
-pub(crate) enum Rows<'a> {
-    Committed(CommittedRows<'a>),
-    Mixed(MixedRows<'a>),
+pub(crate) enum Rows {
+    Committed(CommittedRows),
+    Mixed(MixedRows),
 }
 
-impl Iterator for Rows<'_> {
+impl Iterator for Rows {
     type Item = Result<PhysicalRow, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -124,16 +128,16 @@ impl Iterator for Rows<'_> {
     }
 }
 
-pub(crate) struct MixedRows<'a> {
-    streams: Vec<(&'a sstable::Sstable, Peekable<sstable::VersionRows<'a>>)>,
+pub(crate) struct MixedRows {
+    streams: Vec<(Arc<sstable::Sstable>, Peekable<sstable::VersionRows<Arc<sstable::Sstable>>>)>,
     reverse: bool,
     range: storage_metadata::Range,
-    lease: Option<&'a PhysicalReadLease>,
+    lease: Option<Arc<PhysicalReadLease>>,
     before: Option<(u64, u64)>,
     buffered: std::vec::IntoIter<PhysicalRow>,
 }
 
-impl Iterator for MixedRows<'_> {
+impl Iterator for MixedRows {
     type Item = Result<PhysicalRow, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -141,7 +145,7 @@ impl Iterator for MixedRows<'_> {
     }
 }
 
-impl MixedRows<'_> {
+impl MixedRows {
     fn advance(&mut self) -> Result<Option<PhysicalRow>, Error> {
         loop {
             if let Some(row) = self.buffered.next() {
@@ -165,7 +169,7 @@ impl MixedRows<'_> {
                     let (version, sequence) = match row.version {
                         FrozenRowVersion::Committed { version } => (version, u64::MAX),
                         FrozenRowVersion::Pending { transaction, sequence } => {
-                            let version = if let Some(lease) = self.lease {
+                            let version = if let Some(lease) = &self.lease {
                                 match lease.resolve_pending_row(transaction, sequence).map_err(Error::Transaction)? {
                                     None => continue,
                                     Some(VisibleVersion::OwnWrite) => u64::MAX,

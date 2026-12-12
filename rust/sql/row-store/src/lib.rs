@@ -167,7 +167,7 @@ static INDEX_LAYOUT: std::sync::LazyLock<RowLayout> = std::sync::LazyLock::new(|
 
 pub struct RowCursor<'a> {
     table: &'a Table,
-    rows: TabletScan<'a>,
+    rows: TabletScan,
     index_key: Option<i64>,
 }
 

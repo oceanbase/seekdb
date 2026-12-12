@@ -12,117 +12,60 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{ops::Bound, sync::Arc};
-
-use crate::{Error, KVStore, Range, Record, Result};
-use tablet_storage::TabletRead;
+use tablet_storage::{TabletRead, TabletScan};
 use transaction::ScanRange;
 
-/// Retain a single tablet read and resume each bounded page after its last key.
+use crate::{Error, KVStore, Range, Record, Result};
+
 pub struct Cursor<'a> {
     kv: &'a KVStore,
-    read: TabletRead,
-    range: Range,
-    page: std::vec::IntoIter<(Vec<u8>, Option<Arc<[u8]>>)>,
-    exhausted: bool,
+    scan: Option<TabletScan>,
 }
 
 impl<'a> Cursor<'a> {
-    pub(super) fn new(kv: &'a KVStore, read: TabletRead, range: Range) -> Self {
-        let exhausted = match (&range.start, &range.end) {
-            (Bound::Unbounded, _) | (_, Bound::Unbounded) => false,
-            (Bound::Included(a), Bound::Included(b)) => a > b,
-            (Bound::Included(a) | Bound::Excluded(a), Bound::Included(b) | Bound::Excluded(b)) => {
-                a >= b
-            }
-        };
-        Self {
-            kv,
-            read,
-            range,
-            page: Vec::new().into_iter(),
-            exhausted,
-        }
-    }
-
-    fn fill(&mut self, values: bool) -> Result<()> {
-        const PAGE_ROWS: usize = 64;
-        const PAGE_BYTES: usize = 128 * 1024;
-        let range = ScanRange {
-            lower: self.range.start.as_ref().map(Vec::as_slice),
-            upper: self.range.end.as_ref().map(Vec::as_slice),
-            reverse: false,
-            limit: PAGE_ROWS,
-        };
-        let mut page = Vec::new();
-        let mut bytes = 0;
-        let mut last = None;
-        let mut append = |key: Vec<u8>, value: Option<Arc<[u8]>>| -> Result<bool> {
-            if key.first() != Some(&1) {
-                return Err(Error::Corrupt("invalid KV key prefix"));
-            }
-            bytes += key.len() + value.as_deref().map_or(0, <[u8]>::len);
-            if page.len() + 1 == PAGE_ROWS || bytes >= PAGE_BYTES {
-                last = Some(key.clone());
-            }
-            page.push((key, value));
-            Ok(last.is_some())
-        };
-        if values {
-            for row in self.read.scan(range)? {
-                let (key, row) = row?;
-                if append(key, Some(row.value))? {
-                    break;
-                }
-            }
+    pub(super) fn new(kv: &'a KVStore, read: TabletRead, range: Range) -> Result<Self> {
+        let scan = if range.is_empty() {
+            None
         } else {
-            for key in self.read.scan_keys(range)? {
-                if append(key?, None)? {
-                    break;
-                }
-            }
-        }
-        if let Some(last) = last {
-            self.range.start = Bound::Excluded(last);
-        } else {
-            self.exhausted = true;
-        }
-        self.page = page.into_iter();
-        Ok(())
+            Some(read.scan(ScanRange {
+                lower: range.start.as_ref().map(Vec::as_slice),
+                upper: range.end.as_ref().map(Vec::as_slice),
+                reverse: false,
+                limit: usize::MAX,
+            })?)
+        };
+        Ok(Self { kv, scan })
     }
 
     fn advance(&mut self, values: bool) -> Result<Option<Record>> {
-        if self.exhausted && self.page.len() == 0 {
+        let Some(scan) = self.scan.as_mut() else {
             return Ok(None);
-        }
+        };
         self.kv.check_health()?;
-        if self.page.len() == 0 {
-            self.fill(values)?;
-        }
-        let Some((mut key, buffered)) = self.page.next() else {
-            return Ok(None);
-        };
-        let value = if values {
-            match buffered {
-                Some(bytes) => bytes.to_vec(),
-                // A preceding next_key may have populated this page without values.
-                None => crate::read_point(&self.read, &key)?
-                    .ok_or(Error::Corrupt("pinned KV cursor key disappeared"))?,
-            }
+        let (mut key, value) = if values {
+            let Some((key, row)) = scan.next().transpose()? else {
+                return Ok(None);
+            };
+            (key, row.value.to_vec())
         } else {
-            Vec::new()
+            let Some(key) = scan.next_key().transpose()? else {
+                return Ok(None);
+            };
+            (key, Vec::new())
         };
+        if key.first() != Some(&1) {
+            return Err(Error::Corrupt("invalid KV key prefix"));
+        }
         key.remove(0);
         Ok(Some((key, value)))
     }
 
     fn next_entry(&mut self, values: bool) -> Option<Result<Record>> {
-        let item = self.advance(values);
-        if item.is_err() {
-            self.page = Vec::new().into_iter();
-            self.exhausted = true;
+        let item = self.advance(values).transpose();
+        if !matches!(item, Some(Ok(_))) {
+            self.scan = None;
         }
-        item.transpose()
+        item
     }
 
     pub fn next_key(&mut self) -> Option<Result<Vec<u8>>> {
@@ -132,6 +75,7 @@ impl<'a> Cursor<'a> {
 
 impl Iterator for Cursor<'_> {
     type Item = Result<Record>;
+
     fn next(&mut self) -> Option<Self::Item> {
         self.next_entry(true)
     }

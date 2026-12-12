@@ -184,9 +184,10 @@ pub struct TabletView {
 }
 
 /// A read pins the physical generation and the matching transaction lease together.
+#[derive(Clone)]
 pub struct TabletRead {
     physical: Arc<TabletView>,
-    overlay: transaction::PhysicalReadLease,
+    overlay: Arc<transaction::PhysicalReadLease>,
     version: u64,
 }
 
@@ -220,7 +221,7 @@ pub struct BlockSampleScan {
     read: Arc<TabletRead>,
     window: ScanWindow,
     ranges: Vec<BlockSampleRange>,
-    current: Option<BlockSampleRange>,
+    current: Option<TabletScan>,
     reverse: bool,
 }
 
@@ -259,30 +260,23 @@ impl BlockSampleScan {
         mut row: impl FnMut(&[u8], VisibleRow),
     ) -> Result<(), Error> {
         while limit != 0 {
-            let Some(mut range) = self.current.take().or_else(|| self.ranges.pop()) else {
-                break;
-            };
-            let mut resume = None;
-            for entry in self.read.scan_in_window(ScanRange {
-                lower: range.lower.as_ref().map(Vec::as_slice),
-                upper: range.upper.as_ref().map(Vec::as_slice),
-                reverse: self.reverse,
-                limit,
-            }, self.window)? {
+            if self.current.is_none() {
+                let Some(range) = self.ranges.pop() else { break };
+                self.current = Some(self.read.scan_in_window(ScanRange {
+                    lower: range.lower.as_ref().map(Vec::as_slice),
+                    upper: range.upper.as_ref().map(Vec::as_slice),
+                    reverse: self.reverse,
+                    limit: usize::MAX,
+                }, self.window)?);
+            }
+            let scan = self.current.as_mut().unwrap();
+            for entry in scan.take(limit) {
                 let (key, value) = entry?;
                 row(&key, value);
                 limit -= 1;
-                if limit == 0 {
-                    resume = Some(key);
-                }
             }
-            if let Some(key) = resume {
-                if self.reverse {
-                    range.upper = Bound::Excluded(key);
-                } else {
-                    range.lower = Bound::Excluded(key);
-                }
-                self.current = Some(range);
+            if limit != 0 {
+                self.current = None;
             }
         }
         Ok(())
@@ -346,11 +340,11 @@ impl TabletRead {
 
     /// Merge the pinned tablet's committed keys and paged MVCC changes.
     /// The limit counts visible rows, excluding tombstones.
-    pub fn scan<'a>(&'a self, range: ScanRange<'_>) -> Result<TabletScan<'a>, Error> {
+    pub fn scan(&self, range: ScanRange<'_>) -> Result<TabletScan, Error> {
         self.scan_in_scope(range, ScanScope::All)
     }
 
-    pub fn scan_in_scope<'a>(&'a self, range: ScanRange<'_>, scope: ScanScope) -> Result<TabletScan<'a>, Error> {
+    pub fn scan_in_scope(&self, range: ScanRange<'_>, scope: ScanScope) -> Result<TabletScan, Error> {
         self.scan_in_window(range, self.scan_window(scope)?)
     }
 
@@ -371,23 +365,17 @@ impl TabletRead {
         Ok(window)
     }
 
-    fn scan_in_window<'a>(&'a self, range: ScanRange<'_>, window: ScanWindow) -> Result<TabletScan<'a>, Error> {
-        self.scan_projection(range, window, true)
-    }
-
-    fn scan_projection<'a>(&'a self, range: ScanRange<'_>, window: ScanWindow, include_values: bool) -> Result<TabletScan<'a>, Error> {
+    fn scan_in_window(&self, range: ScanRange<'_>, window: ScanWindow) -> Result<TabletScan, Error> {
         let live = self
             .overlay
             .read_live_changes(&[])
             .map_err(Error::Transaction)?
             .is_some();
-        let bounds = self.physical.key_range(range.lower, range.upper);
-        let disk = self.physical.project_disk_rows(bounds, range.reverse, Some(&self.overlay), None, include_values);
         Ok(TabletScan {
-            include_values,
-            read: self,
+            read: self.clone(),
+            include_values: true,
             window,
-            disk: disk.peekable(),
+            disk: None,
             lower: range.lower.map(<[u8]>::to_vec),
             upper: range.upper.map(<[u8]>::to_vec),
             reverse: range.reverse,
@@ -403,9 +391,9 @@ impl TabletRead {
     }
 
     /// Return visible keys without materializing SSTable overflow values.
-    pub fn scan_keys(&self, range: ScanRange<'_>) -> Result<impl Iterator<Item = Result<Vec<u8>, Error>> + '_, Error> {
-        let mut scan = self.scan_projection(range, self.scan_window(ScanScope::All)?, false)?;
-        Ok(std::iter::from_fn(move || scan.next_key().transpose()))
+    pub fn scan_keys(&self, range: ScanRange<'_>) -> Result<impl Iterator<Item = Result<Vec<u8>, Error>>, Error> {
+        let mut scan = self.scan(range)?;
+        Ok(std::iter::from_fn(move || scan.next_key()))
     }
 
     pub fn count_rows(&self, row_budget: usize) -> Result<Option<usize>, Error> {
@@ -571,11 +559,11 @@ impl TabletRead {
     }
 }
 
-pub struct TabletScan<'a> {
+pub struct TabletScan {
     include_values: bool,
-    read: &'a TabletRead,
+    read: TabletRead,
     window: ScanWindow,
-    disk: std::iter::Peekable<disk_rows::Rows<'a>>,
+    disk: Option<std::iter::Peekable<disk_rows::Rows>>,
     lower: Bound<Vec<u8>>,
     upper: Bound<Vec<u8>>,
     reverse: bool,
@@ -595,22 +583,31 @@ struct ScanCandidate {
     change: Option<PointChange>,
 }
 
-impl TabletScan<'_> {
+impl TabletScan {
     fn advance_disk(&mut self) -> Result<(), Error> {
         if self.disk_done || self.disk_row.is_some() {
             return Ok(());
         }
-        while let Some(row) = self.disk.next().transpose()? {
+        let disk = self.disk.get_or_insert_with(|| {
+            let bounds = self.read.physical.key_range(
+                self.lower.as_ref().map(Vec::as_slice),
+                self.upper.as_ref().map(Vec::as_slice),
+            );
+            self.read.physical.project_disk_rows(
+                bounds, self.reverse, Some(&self.read.overlay), None, self.include_values,
+            ).peekable()
+        });
+        while let Some(row) = disk.next().transpose()? {
             if !self.window.contains(row.version) {
                 continue;
             }
             // Select the latest eligible version of this key in either
             // traversal direction before merging it with the memtable.
             let mut latest = row;
-            while self.disk.peek().is_some_and(|next| {
+            while disk.peek().is_some_and(|next| {
                 next.as_ref().is_ok_and(|next| next.key == latest.key)
             }) {
-                let row = self.disk.next().unwrap()?;
+                let row = disk.next().unwrap()?;
                 if row.version > latest.version && self.window.contains(row.version) {
                     latest = row;
                 }
@@ -690,7 +687,20 @@ impl TabletScan<'_> {
         }
     }
 
-    fn next_key(&mut self) -> Result<Option<Vec<u8>>, Error> {
+    /// Share the same merge position when callers alternate keys and rows.
+    pub fn next_key(&mut self) -> Option<Result<Vec<u8>, Error>> {
+        if self.done {
+            return None;
+        }
+        if self.returned == 0 && !self.window.base_only && self.window.after == 0 {
+            self.include_values = false;
+        }
+        let result = self.advance_key().transpose();
+        self.done = !matches!(result, Some(Ok(_)));
+        result
+    }
+
+    fn advance_key(&mut self) -> Result<Option<Vec<u8>>, Error> {
         while self.returned < self.limit {
             let Some(ScanCandidate { key, disk, change }) = self.next_change()? else {
                 return Ok(None);
@@ -725,14 +735,24 @@ impl TabletScan<'_> {
     }
 }
 
-impl Iterator for TabletScan<'_> {
+impl Iterator for TabletScan {
     type Item = Result<(Vec<u8>, VisibleRow), Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.done {
             return None;
         }
-        let result = self.next_row().transpose();
+        // A key-first scan skipped payloads in both input streams. Resolve a
+        // requested value against the same pinned view without moving either stream.
+        let result = if self.include_values {
+            self.next_row().transpose()
+        } else {
+            self.advance_key().transpose().map(|key| {
+                let key = key?;
+                let row = self.read.get_many(&[&key])?.pop().flatten().ok_or(Error::Corrupt)?;
+                Ok((key, row))
+            })
+        };
         self.done = !matches!(result, Some(Ok(_)));
         result
     }
@@ -960,7 +980,7 @@ impl TabletStore {
                 Ok(overlay) => {
                     return Ok((TabletRead {
                         physical,
-                        overlay,
+                        overlay: Arc::new(overlay),
                         version: snapshot.version(),
                     }, metadata));
                 }

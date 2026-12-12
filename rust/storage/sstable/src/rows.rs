@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::ops::{Bound, RangeBounds};
+use std::ops::{Bound, Deref, RangeBounds};
 use std::sync::Arc;
 
 use micro_block::{Cell, FlatDatum, FlatFinishOptions, FlatWriter};
@@ -187,8 +187,8 @@ impl StoredRow {
 }
 
 /// Visits each macroblock once, retaining only that block's inline rows and LOB references.
-pub struct VersionRows<'a> {
-    table: &'a Sstable,
+pub struct VersionRows<T> {
+    table: T,
     cursor: RowCursor,
 }
 
@@ -203,12 +203,12 @@ struct RowCursor {
 
 impl Sstable {
     /// Scan physical versions over encoded composite keys (key ascending, version descending).
-    pub fn rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> Rows<'_> {
-        Rows(self.version_rows(bounds, reverse))
+    pub fn rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> Rows<&Self> {
+        Rows::new(self, bounds, reverse)
     }
 
-    pub fn version_rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> VersionRows<'_> {
-        VersionRows { table: self, cursor: RowCursor::new(self, bounds.into(), reverse) }
+    pub fn version_rows(&self, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> VersionRows<&Self> {
+        VersionRows::new(self, bounds, reverse)
     }
 
     fn block_range(&self, start: &Bound<Vec<u8>>, end: &Bound<Vec<u8>>) -> std::ops::Range<usize> {
@@ -320,7 +320,12 @@ impl RowCursor {
     }
 }
 
-impl VersionRows<'_> {
+impl<T: Deref<Target = Sstable>> VersionRows<T> {
+    pub fn new(table: T, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> Self {
+        let cursor = RowCursor::new(&table, bounds.into(), reverse);
+        Self { table, cursor }
+    }
+
     /// Project only keys, versions and tombstone flags. The payload is empty.
     pub fn without_values(mut self) -> Self {
         self.cursor.include_values = false;
@@ -328,29 +333,33 @@ impl VersionRows<'_> {
     }
 }
 
-impl Iterator for VersionRows<'_> {
+impl<T: Deref<Target = Sstable>> Iterator for VersionRows<T> {
     type Item = Result<PhysicalRow<FrozenRowVersion>>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.cursor.failed {
             return None;
         }
-        let next = self.cursor.advance(self.table).and_then(|row| row.map(StoredRow::decode).transpose());
+        let next = self.cursor.advance(&self.table).and_then(|row| row.map(StoredRow::decode).transpose());
         self.cursor.failed = next.is_err();
         next.transpose()
     }
 }
 
-pub struct Rows<'a>(VersionRows<'a>);
+pub struct Rows<T>(VersionRows<T>);
 
-impl Rows<'_> {
+impl<T: Deref<Target = Sstable>> Rows<T> {
+    pub fn new(table: T, bounds: impl Into<(Bound<Vec<u8>>, Bound<Vec<u8>>)>, reverse: bool) -> Self {
+        Self(VersionRows::new(table, bounds, reverse))
+    }
+
     /// Project only keys, versions and tombstone flags. The payload is empty.
     pub fn without_values(self) -> Self {
         Self(self.0.without_values())
     }
 }
 
-impl Iterator for Rows<'_> {
+impl<T: Deref<Target = Sstable>> Iterator for Rows<T> {
     type Item = Result<PhysicalRow>;
 
     fn next(&mut self) -> Option<Self::Item> {
