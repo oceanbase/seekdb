@@ -15,11 +15,16 @@
 //! Applied flush coordination and resident-row eviction.
 
 use std::num::NonZeroUsize;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use transaction::{Engine, TabletId};
 
-use crate::{Error, TabletStore};
+use crate::{publication::StagedFlush, Error, TabletStore};
+
+// Bound the number of pinned views separately from newly encoded data.
+// A single oversized tablet still makes progress in a publication of its own.
+const MAX_FLUSH_TABLETS: usize = 64;
+const MAX_FLUSH_BYTES: u64 = 4 << 20;
 
 const EVICTION_BATCH: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
@@ -46,6 +51,81 @@ impl TabletStore {
         deadline: impl Into<Option<Instant>>,
     ) -> FlushOutcome {
         self.flush_pass(engine, tablet, minimum, deadline.into(), true)
+    }
+
+    /// Prepare in tablet order. Only the metadata commit takes multiple
+    /// publisher locks. Each tablet keeps its own WAL and eviction boundary.
+    /// The maintenance budget gates admission and each post-commit eviction
+    /// separately so time spent preparing siblings cannot starve eviction.
+    pub fn flush_checkpoint_tablets(
+        &self,
+        engine: &Engine,
+        tablets: &[TabletId],
+        budget: Option<Duration>,
+    ) -> Result<(), Error> {
+        let mut batch = Vec::new();
+        let mut bytes = 0u64;
+        for &tablet in tablets {
+            let deadline = budget.map(|d| Instant::now() + d);
+            check_deadline(deadline)?;
+            let prepared = {
+                let _guard = self.lock_publisher(tablet)?;
+                self.stage_flush_locked(engine, tablet)
+            };
+            let staged = match prepared {
+                Ok(Some(staged)) => staged,
+                Ok(None) => {
+                    self.resume_resident_eviction(engine, tablet, deadline)?;
+                    continue;
+                }
+                Err(Error::UnregisteredTablet(id)) if id == tablet => {
+                    // Private backfill rows can precede the create effect.
+                    // Retry if a committed export would require coverage.
+                    let (_, mut rows) = engine
+                        .freeze_committed_tablet(tablet, 0)
+                        .map_err(Error::Transaction)?
+                        .into_rows();
+                    if rows.next().transpose().map_err(Error::Transaction)?.is_some() {
+                        self.flush_for_checkpoint(engine, tablet, deadline).result?;
+                    }
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let size = staged.new_bytes();
+            if !batch.is_empty() && size > MAX_FLUSH_BYTES - bytes {
+                self.publish_checkpoint_batch(engine, &mut batch, budget)?;
+                bytes = 0;
+            }
+            bytes += size;
+            batch.push(staged);
+            if batch.len() >= MAX_FLUSH_TABLETS || bytes >= MAX_FLUSH_BYTES {
+                self.publish_checkpoint_batch(engine, &mut batch, budget)?;
+                bytes = 0;
+            }
+        }
+        if !batch.is_empty() {
+            self.publish_checkpoint_batch(engine, &mut batch, budget)?;
+        }
+        Ok(())
+    }
+
+    fn publish_checkpoint_batch(
+        &self,
+        engine: &Engine,
+        batch: &mut Vec<StagedFlush>,
+        budget: Option<Duration>,
+    ) -> Result<(), Error> {
+        let (installed, retry) = self.install_batch(batch)?;
+        for receipt in installed {
+            let deadline = budget.map(|d| Instant::now() + d);
+            evict_until(deadline, || receipt.evict(engine, EVICTION_BATCH))?;
+        }
+        for tablet in retry {
+            self.flush_for_checkpoint(engine, tablet, budget.map(|d| Instant::now() + d))
+                .result?;
+        }
+        Ok(())
     }
 
     /// Periodic maintenance publishes the checkpoint before spending its

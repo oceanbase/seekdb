@@ -1,6 +1,6 @@
 # Atomic space publication for the Rust storage engines
 
-Implemented through `8f048672d` for fresh deployments. Main and KV each
+These formats target fresh deployments. Main and KV each
 own one block file, a publication mutex and a separate allocation map.
 They use 4 KiB allocation units and a normal macroblock size of 64 KiB.
 The file header occupies page zero permanently. The allocator reserves it
@@ -69,6 +69,31 @@ A known abort leaves the old view intact. Release temporary ranges only
 after unfinished writes retire. For an uncertain commit, fence allocation,
 publication, reclamation and trimming, retain both possible views and
 reopen from durable metadata. Never infer failure from a lost acknowledgment.
+
+### Bounded checkpoint publication
+
+[Checkpoint maintenance](../../../rust/storage/storage-engine/src/maintenance.rs)
+walks the transaction engine's candidate tablets in ID order.
+[Tablet storage](../../../rust/storage/tablet-storage/src/flush.rs) freezes
+each tablet at its own applied WAL position and writes its immutable
+blocks under its own publisher lock. The worker releases that lock before
+preparing the next tablet. Each group covers up to 64 prepared tablets
+and 4 MiB of newly encoded SSTables. The size is known after the write,
+so one more prepared tablet can be live while the previous group commits.
+An oversized tablet is published alone. The final group never waits for
+more work.
+
+[Publication](../../../rust/storage/tablet-storage/src/publication.rs)
+acquires each affected lock shard once in shard order. It compares the
+pinned input view with the current generation because a coverage-only
+update can leave all SSTable addresses unchanged. A stale tablet is
+retried separately after releasing the locks. One metadata transaction
+selects the remaining manifests, individual coverage records and combined
+allocation changes. Each touched bitmap shard is written once per group.
+Cached root installation precedes resident eviction, which has its own
+per-tablet maintenance budget. The engine publishes the transaction
+checkpoint after this pass. An earlier group remains durable if a later
+group fails.
 
 ### Example with two generations of old readers
 
@@ -252,9 +277,39 @@ Peak RSS includes the verification program and expected IDs. File size
 excludes KV and WAL. Background work, OS cache state and simultaneous
 builds varied. A separate 10,000-value run checkpointed in 7.89 seconds
 and opened in 7.71 seconds. The earlier M9 million-value checkpoint
-took 346.19 seconds. Investigate the slower checkpoint with matched
-builds and host load. Measure per-tablet bitmap updates, KV WAL volume,
-sync time and compaction before attributing the difference to one cause.
+took 346.19 seconds.
+
+A follow-up release probe compared the per-tablet publisher at
+`7a73e440d` with bounded publication. It populated 12,000 tablets
+with the same one-key workload, timed the explicit checkpoint and
+verified every value in a new process. The table gives medians of
+three rounds in rotated order. WAL bytes count aligned segment writes
+during the checkpoint, including KV maintenance. Peak RSS covers the
+writer process from startup through checkpoint.
+
+| Tablets per group | Checkpoint s | Bitmap writes | Aligned WAL MiB | Peak RSS MiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 (original) | 4.690 | 12,000 | 104.45 | 39.16 |
+| 16 | 1.776 | 750 | 11.16 | 40.10 |
+| 32 | 1.308 | 375 | 8.03 | 37.19 |
+| 64 | 1.181 | 188 | 6.50 | 44.35 |
+| 128 | 1.208 | 94 | 6.10 | 44.41 |
+| 256 | 1.198 | 47 | 5.71 | 44.56 |
+
+The selected limit of 64 was the smallest group on the observed timing
+plateau. The 4 MiB limit bounds large groups independently. These figures
+measure metadata batching with individual SSTable durability barriers
+still in place. Different workload sizes can trigger different KV
+maintenance schedules.
+
+With a limit of 64, a separate instrumented run checkpointed 1,000,000
+nonempty tablets in 280.09 seconds. The 15,625 groups updated 15,655
+bitmap shards in total, counting repeated updates across groups. The
+writer peaked at 2.35 GiB RSS. A new process opened the database in
+47.35 seconds, then verified all 1,000,000 values. This run had no
+matched million-tablet baseline. The final uninstrumented build repeated
+the 12,000-tablet test three times with a median of 1.212 seconds and
+passed all three reopen checks.
 
 A separate KV run committed 32,768 distinct keys with 512-byte values
 using 32 writers in 0.698 seconds. Median and p99 commit-loop times were

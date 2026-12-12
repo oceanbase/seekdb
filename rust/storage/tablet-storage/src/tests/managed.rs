@@ -312,3 +312,117 @@ fn losing_the_commit_ack_fences_even_an_already_borrowed_file() {
     assert_eq!(store.pin(TABLE).unwrap().table_references(), [r]);
     store.scrub().unwrap();
 }
+
+fn checkpoint_engine(path: &Path) -> Engine {
+    let wal_dir = path.join("wal");
+    std::fs::create_dir(&wal_dir).unwrap();
+    let mut recovery = Recovery::open(Stream::create(wal_dir, BaseInfo::ORIGIN, 0).unwrap(), None).unwrap();
+    recovery.seal(0).unwrap();
+    recovery.promote().unwrap()
+}
+
+fn write_tablets(engine: &Engine, tablets: &[(TabletId, &[u8])]) -> u64 {
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    for &(tablet, value) in tablets {
+        let stmt = engine.begin_statement(&tx).unwrap();
+        engine
+            .write_statement_batch(&tx, &stmt, tablet, &[Mutation::put(b"k", value)])
+            .unwrap();
+        engine.end_statement(&tx, &stmt, false).unwrap();
+    }
+    engine.commit(&tx).unwrap()
+}
+
+#[test]
+fn checkpoint_batch_preserves_a_newer_empty_root_with_the_same_manifest() {
+    let dir = TestDir::new();
+    let engine = checkpoint_engine(&dir.0);
+    let data = dir.0.join("tables");
+    let store = TabletStore::open(&data).unwrap();
+    let empty = TabletId(1);
+    let changed = TabletId(65);
+    store.register_batch(&[empty, changed]).unwrap();
+    let first = write_tablets(&engine, &[(changed, b"first")]);
+    let mut staged = Vec::new();
+    for tablet in [empty, changed] {
+        let _guard = store.lock_publisher(tablet).unwrap();
+        staged.push(store.stage_flush_locked(&engine, tablet).unwrap().unwrap());
+    }
+    // Another publisher advances only the coverage of the empty tablet
+    // after the batch has prepared both roots.
+    let second = write_tablets(&engine, &[(changed, b"second")]);
+    let newer = store.flush(&engine, empty).unwrap().unwrap().coverage();
+    assert!(newer.through >= second);
+    store.install_batch(&mut staged).unwrap();
+    drop(store);
+
+    let store = TabletStore::open_existing(&data).unwrap();
+    assert_eq!(store.pin(empty).unwrap().coverage(), Some(newer));
+    let view = store.pin(changed).unwrap();
+    assert!(view.published_through() < second);
+    assert_eq!(view.get(b"k", first).unwrap().unwrap().data.payload(), b"first");
+    store.flush_checkpoint_tablets(&engine, &[changed], None).unwrap();
+    assert_eq!(
+        store
+            .pin(changed)
+            .unwrap()
+            .get(b"k", second)
+            .unwrap()
+            .unwrap()
+            .data
+            .payload(),
+        b"second"
+    );
+    store.scrub().unwrap();
+}
+
+#[test]
+fn restart_after_checkpoint_batch_selects_all_small_roots_before_a_large_one() {
+    const ROOT: &str = "CHECKPOINT_BATCH_CRASH_DIR";
+    let tablets = [TabletId(1), TabletId(65), TabletId(66)];
+    if let Some(path) = std::env::var_os(ROOT) {
+        let path = std::path::PathBuf::from(path);
+        let engine = checkpoint_engine(&path);
+        let store = TabletStore::open(path.join("tables")).unwrap();
+        store.register_batch(&tablets).unwrap();
+        write_tablets(
+            &engine,
+            &[
+                (tablets[0], b"first"),
+                (tablets[1], b"second"),
+                (tablets[2], &vec![7; 5 << 20]),
+            ],
+        );
+        // Terminate after durable selection but before in-memory installation.
+        sstable_manifest::INTERRUPT_AFTER_COMMIT.set(true);
+        store.flush_checkpoint_tablets(&engine, &tablets, None).unwrap();
+        panic!("the first publication was never reached");
+    }
+    let dir = TestDir::new();
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::managed::restart_after_checkpoint_batch_selects_all_small_roots_before_a_large_one",
+        ])
+        .env(ROOT, &dir.0)
+        .status()
+        .unwrap();
+    assert_eq!(result.code(), Some(72));
+    let store = TabletStore::open_existing(dir.0.join("tables")).unwrap();
+    for (id, value) in [
+        (tablets[0], b"first".as_slice()),
+        (tablets[1], b"second".as_slice()),
+    ] {
+        let view = store.pin(id).unwrap();
+        assert_eq!(
+            view.get(b"k", view.published_through())
+                .unwrap()
+                .unwrap()
+                .data
+                .payload(),
+            value
+        );
+    }
+    assert_eq!(store.pin(tablets[2]).unwrap().coverage(), None);
+    store.scrub().unwrap();
+}

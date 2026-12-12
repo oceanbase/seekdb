@@ -27,6 +27,37 @@ use crate::{
     backfill_log, metadata::Key, sstable, table_set,
 };
 
+/// Owns the new blocks until the metadata transaction selects them. Pin the
+/// exact input generation without retaining a KV snapshot across other writes.
+pub(super) struct StagedFlush {
+    prior: Arc<crate::TabletView>,
+    expected: Vec<storage_io::BlockObjectRef>,
+    tables: Vec<Arc<sstable::Sstable>>,
+    coverage: TabletPublication,
+    boundary: TabletFreezeBoundary,
+}
+
+impl StagedFlush {
+    fn tablet(&self) -> TabletId {
+        self.coverage.tablet
+    }
+
+    pub(super) fn new_bytes(&self) -> u64 {
+        // A flush appends at most one table. A coverage-only publication
+        // keeps exactly the prior manifest, regardless of its total size.
+        self.tables
+            .get(self.expected.len())
+            .map_or(0, |t| t.encoded_bytes())
+    }
+
+    fn installed(self) -> InstalledFlush {
+        InstalledFlush {
+            coverage: self.coverage,
+            boundary: self.boundary,
+        }
+    }
+}
+
 struct StagedBackfill {
     expected: Vec<storage_io::BlockObjectRef>,
     tables: Vec<Arc<sstable::Sstable>>,
@@ -171,6 +202,16 @@ impl TabletStore {
     }
 
     pub(crate) fn flush_locked(&self, engine: &transaction::Engine, tablet: TabletId) -> Result<Option<InstalledFlush>, Error> {
+        self.stage_flush_locked(engine, tablet)?
+            .map(|staged| self.install_one_locked(staged))
+            .transpose()
+    }
+
+    pub(super) fn stage_flush_locked(
+        &self,
+        engine: &transaction::Engine,
+        tablet: TabletId,
+    ) -> Result<Option<StagedFlush>, Error> {
         let physical = self.pin(tablet)?;
         if physical.backfill.is_some_and(Backfill::is_pending) {
             return Ok(None);
@@ -190,7 +231,8 @@ impl TabletStore {
             }
             None => None,
         };
-        self.publish_locked(boundary, rows, physical, Some(engine.reader()), layout).map(Some)
+        self.stage_rows(boundary, rows, physical, Some(engine.reader()), layout)
+            .map(Some)
     }
 
     pub fn publish(&self, frozen: FrozenTablet) -> Result<InstalledFlush, Error> {
@@ -203,7 +245,8 @@ impl TabletStore {
         if physical.backfill.is_some_and(Backfill::is_pending) {
             return Err(Error::StaleRoot);
         }
-        self.publish_locked(frozen.boundary, frozen.rows.map(Ok), physical, None, None)
+        let staged = self.stage_rows(frozen.boundary, frozen.rows.map(Ok), physical, None, None)?;
+        self.install_one_locked(staged)
     }
 
     /// Reserve an unavailable index before its DDL task holds a snapshot.
@@ -498,14 +541,14 @@ impl TabletStore {
         Ok(tablet.0 as usize % self.publishers.len())
     }
 
-    fn publish_locked(
+    fn stage_rows(
         &self,
         boundary: TabletFreezeBoundary,
         rows: impl Iterator<Item = transaction::Result<FrozenTabletRow>>,
         old: PhysicalTablet,
         reader: Option<&transaction::Reader>,
         layout: Option<Arc<storage_row::Layout>>,
-    ) -> Result<InstalledFlush, Error> {
+    ) -> Result<StagedFlush, Error> {
         let tablet = boundary.tablet_id();
         let lower = boundary.lower_exclusive();
         let position = boundary.applied_position();
@@ -541,7 +584,6 @@ impl TabletStore {
             }
         }
         let expected = old.table_references();
-        let root = TabletRoot { coverage: Some(coverage), backfill: old.backfill }.encode();
         let mut tables = old.tables.clone();
         if let Some(table) = writer.finish()? {
             if table.has_pending() {
@@ -549,12 +591,61 @@ impl TabletStore {
             }
             tables.push(Arc::new(table));
         }
-        self.tables.publish(tablet, &expected, &tables, |write| {
-            write.put(&Key::Root.for_tablet(tablet), &root)
-        })?;
-        Ok(InstalledFlush { coverage, boundary })
+        Ok(StagedFlush {
+            prior: old.view,
+            expected,
+            tables,
+            coverage,
+            boundary,
+        })
     }
 
+    fn install_one_locked(&self, staged: StagedFlush) -> Result<InstalledFlush, Error> {
+        self.install_locked(std::slice::from_ref(&staged))?;
+        Ok(staged.installed())
+    }
+
+    fn install_locked(&self, staged: &[StagedFlush]) -> Result<(), Error> {
+        self.tables.publish_group(
+            staged
+                .iter()
+                .map(|s| (s.tablet(), s.expected.as_slice(), s.tables.as_slice())),
+            |write| {
+                for s in staged {
+                    let root = TabletRoot {
+                        coverage: Some(s.coverage),
+                        backfill: s.prior.backfill,
+                    };
+                    write.put(&Key::Root.for_tablet(s.tablet()), &root.encode())?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Recheck under the publisher locks. Another flush may have advanced
+    /// coverage without changing the manifest, so comparing SSTables alone
+    /// would allow a stale batch to overwrite the new root.
+    pub(super) fn install_batch(
+        &self,
+        staged: &mut Vec<StagedFlush>,
+    ) -> Result<(Vec<InstalledFlush>, Vec<TabletId>), Error> {
+        let guards = self.lock_publishers(staged.iter().map(StagedFlush::tablet))?;
+        let mut retry = Vec::new();
+        for i in (0..staged.len()).rev() {
+            let tablet = staged[i].tablet();
+            if !Arc::ptr_eq(&staged[i].prior, &self.tables.pin(tablet)?) {
+                retry.push(tablet);
+                staged.swap_remove(i);
+            }
+        }
+        if !staged.is_empty() {
+            self.install_locked(staged)?;
+        }
+        drop(guards);
+        Ok((staged.drain(..).map(StagedFlush::installed).collect(), retry))
+    }
 }
 
 fn prepare_row(
