@@ -93,6 +93,7 @@ pub struct Table {
     pub revision: NonZeroU64,
     pub definition: Vec<u8>,
     pub postgres_definition: Option<Vec<u8>>,
+    pub comment: Option<String>,
     pub indexes: Vec<Index>,
 }
 
@@ -167,6 +168,11 @@ impl Table {
 
     fn encode(&self) -> Vec<u8> {
         let mut value = Vec::with_capacity(TABLE_FORMAT.len() + 16 + self.definition.len());
+        if let Some(comment) = &self.comment {
+            value.extend_from_slice(b"SCM1");
+            value.extend_from_slice(&(comment.len() as u32).to_le_bytes());
+            value.extend_from_slice(comment.as_bytes());
+        }
         if let Some(postgres) = &self.postgres_definition {
             value.extend_from_slice(POSTGRES_TABLE_FORMAT);
             value.extend_from_slice(&(self.additional_tablets.len() as u32).to_le_bytes());
@@ -204,6 +210,15 @@ impl Table {
     }
 
     fn decode(value: &[u8]) -> Result<Self, Error> {
+        let (comment, value) = if let Some(rest) = value.strip_prefix(b"SCM1") {
+            let (size, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
+            let (bytes, rest) = rest.split_at_checked(u32::from_le_bytes(*size) as usize)
+                .ok_or(Error::InvalidCatalog)?;
+            let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?;
+            (Some(text.to_owned()), rest)
+        } else {
+            (None, value)
+        };
         let (additional_tablets, value, postgres_lengths) = if let Some(rest) = value.strip_prefix(POSTGRES_TABLE_FORMAT) {
             let (count, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
             let count = u32::from_le_bytes(*count) as usize;
@@ -266,6 +281,7 @@ impl Table {
             revision: NonZeroU64::new(u64::from_le_bytes(*revision))
                 .ok_or(Error::InvalidCatalog)?,
             definition,
+            comment,
             postgres_definition,
             indexes,
         })
@@ -411,6 +427,25 @@ impl Instance {
             .pin_read(TABLET, snapshot)
             .map_err(Error::Tablet)?;
         has_database(&read, database)
+    }
+
+    pub fn comment_table(
+        &self, active: Option<&Transaction>, name: TableName<'_>, comment: Option<&str>,
+    ) -> Result<(), Error> {
+        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
+        let snapshot = self.engine.snapshot(active).map_err(Error::Transaction)?;
+        let mut table = self.find_table(&snapshot, name)?.ok_or(Error::TableNotFound)?;
+        let key = name.key()?;
+        let before = table.encode();
+        table.comment = comment.map(str::to_owned);
+        let after = table.encode();
+        let stage = |tx: &Transaction| self.change_catalog_record(tx, &key, Some(&before), Some(&after));
+        if let Some(tx) = active {
+            stage(tx)
+        } else {
+            let tx = self.engine.begin(Isolation::ReadCommitted, false).map_err(Error::Transaction)?;
+            self.finish_catalog(&tx, stage(&tx))
+        }
     }
 
     pub fn create_database(&self, database: &str) -> Result<(), Error> {
@@ -889,6 +924,7 @@ impl Instance {
                             revision: NonZeroU64::MIN,
                             definition: definition.to_vec(),
                             postgres_definition: postgres_definition.map(<[u8]>::to_vec),
+                            comment: None,
                             indexes: Vec::new(),
                         }),
                         tablet,
@@ -924,6 +960,7 @@ impl Instance {
                             revision,
                             definition: table.definition.clone(),
                             postgres_definition: table.postgres_definition.clone(),
+                            comment: table.comment.clone(),
                             indexes,
                         }),
                         tablet,
@@ -950,6 +987,7 @@ impl Instance {
                             revision,
                             definition: table.definition.clone(),
                             postgres_definition: table.postgres_definition.clone(),
+                            comment: table.comment.clone(),
                             indexes,
                         }),
                         table.tablet,
@@ -976,6 +1014,7 @@ impl Instance {
                             additional_tablets: table.additional_tablets.clone(),
                             revision,
                             definition: definition.to_vec(),
+                            comment: table.comment.clone(),
                             postgres_definition: postgres_definition.map_or_else(
                                 || table.postgres_definition.clone(),
                                 |definition| Some(definition.to_vec()),
@@ -1026,6 +1065,7 @@ impl Instance {
                             revision,
                             definition: table.definition.clone(),
                             postgres_definition: table.postgres_definition.clone(),
+                            comment: table.comment.clone(),
                             indexes,
                         }),
                         table.tablet,
@@ -1290,6 +1330,7 @@ mod tests {
                         revision: NonZeroU64::MIN,
                         definition: vec![],
                         postgres_definition: None,
+                        comment: None,
                         indexes: vec![Index {
                             tablet: roots[2],
                             additional_tablets: vec![roots[3]],

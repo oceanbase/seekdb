@@ -30,7 +30,6 @@ struct Relation {
 #[derive(Default)]
 pub(crate) struct State {
     pub dropped_columns: HashMap<String, BTreeSet<String>>,
-    pub comments: HashMap<String, String>,
     pub column_comments: HashMap<(String, String), String>,
     pub indexes: HashMap<String, Vec<String>>,
     pub attached_parent: HashMap<String, String>,
@@ -80,7 +79,11 @@ pub(crate) fn select(
     }
     if lower.starts_with("select obj_description(") {
         let name = query.split('\'').nth(1)?.to_owned();
-        let value = state.comments.get(&name).map_or(Value::Null, |comment| settings_view::text(comment));
+        let table = match instance.find_table(snapshot, engine_runtime::TableName { database, table: &name }) {
+            Ok(table) => table,
+            Err(error) => return Some(Err(QueryError::storage(error))),
+        };
+        let value = table.and_then(|table| table.comment).map_or(Value::Null, settings_view::text);
         return Some(Ok((vec![settings_view::column(b"obj_description", &settings_view::text(""))], vec![vec![value]])));
     }
     if lower.starts_with("select attname, attislocal, attinhcount from pg_attribute") {

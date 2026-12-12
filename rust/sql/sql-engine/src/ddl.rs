@@ -26,6 +26,7 @@ pub enum ColumnAttribute<'a> {
 }
 
 pub enum DdlStatement<'sql> {
+    CommentTable { table: TableReference<'sql>, comment: Option<&'sql [u8]> },
     CreateTable(CreateTable<'sql>),
     ChangeColumn {
         table: TableReference<'sql>,
@@ -60,6 +61,13 @@ pub enum DdlStatement<'sql> {
 /// Resolve the native DDL shape before invoking the catalog publisher.
 pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, StatementError<E>> {
     let ddl = match node.kind() {
+        NodeKind::CommentTable => {
+            let (name, comment) = node.table_comment().ok_or(StatementError::Syntax)?;
+            DdlStatement::CommentTable {
+                table: TableReference { database: name.database.map(Node::as_text), name: name.table.as_text() },
+                comment: comment.filter(|text| !text.is_empty()),
+            }
+        }
         NodeKind::CreateTable => {
             let ddl = binding::ddl::create_table(node).map_err(|error| match error {
                 binding::ddl::CreateTableError::Unsupported => StatementError::Unsupported,

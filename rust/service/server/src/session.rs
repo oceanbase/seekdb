@@ -359,6 +359,7 @@ impl Session {
         let tag = match &command {
             DdlStatement::CreateTable(_) => "CREATE TABLE",
             DdlStatement::ChangeColumn { .. } | DdlStatement::AlterChecks { .. } | DdlStatement::AlterColumnType { .. } | DdlStatement::AlterColumnAttribute { .. } => "ALTER TABLE",
+            DdlStatement::CommentTable { .. } => "COMMENT",
             DdlStatement::DropTables { .. } => "DROP TABLE",
             DdlStatement::CreateIndex(_) => "CREATE INDEX",
             DdlStatement::DropIndex { .. } => "DROP INDEX",
@@ -480,11 +481,7 @@ impl Session {
                     return Ok(Reply::Command(tag, None));
                 }
                 postgres_ddl::Utility::Comment { relation, column, value } => {
-                    if let Some(column) = column {
-                        self.catalog.column_comments.insert((relation, column), value);
-                    } else {
-                        self.catalog.comments.insert(relation, value);
-                    }
+                    self.catalog.column_comments.insert((relation, column), value);
                     return Ok(Reply::Command("COMMENT", None));
                 }
                 postgres_ddl::Utility::CreateIndex { relation, definition } => {
@@ -904,6 +901,16 @@ impl Session {
 
     fn ddl(&mut self, command: DdlStatement<'_>, source: &[u8], postgres_source: &[u8]) -> Result<(), QueryError> {
         match command {
+            DdlStatement::CommentTable { table, comment } => {
+                self.check_ddl_access()?;
+                let name = table_name(self.database.as_bytes(), table)?;
+                let text = comment.map(std::str::from_utf8).transpose().map_err(|_| QueryError::Syntax)?;
+                self.instance.comment_table(self.active.as_ref(), name, text).map_err(|error| match error {
+                    engine_runtime::Error::TableNotFound => QueryError::semantic(
+                        "42P01", format!("relation {:?} does not exist", name.table)),
+                    error => QueryError::storage(error),
+                })
+            }
             DdlStatement::CreateDatabase {
                 name,
                 if_not_exists,

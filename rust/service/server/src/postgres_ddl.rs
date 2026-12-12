@@ -110,7 +110,7 @@ pub(crate) struct Function {
 
 pub(crate) enum Utility {
     Noop(&'static str),
-    Comment { relation: String, column: Option<String>, value: String },
+    Comment { relation: String, column: String, value: String },
     CreateIndex { relation: String, definition: String },
     AttachPartition { parent: String, child: String },
     CreateTrigger { relation: String, function: String },
@@ -149,23 +149,11 @@ pub(crate) fn utility(source: &[u8]) -> Option<Utility> {
     if lower.starts_with("drop operator class ") {
         return Some(Utility::Noop("DROP OPERATOR CLASS"));
     }
-    for (prefix, column) in [("comment on table ", false), ("comment on column ", true)] {
-        if let Some(rest) = lower.strip_prefix(prefix) {
-            let (name, _) = rest.split_once(" is ")?;
-            let value_offset = lower.find(" is ")? + 4;
-            let value = source[value_offset..].trim().trim_matches('\'').to_owned();
-            let name = name.trim();
-            let (relation, column_name) = if column {
-                name.rsplit_once('.').map_or((name, ""), |parts| (parts.0, parts.1))
-            } else {
-                (name, "")
-            };
-            return Some(Utility::Comment {
-                relation: relation.to_owned(),
-                column: column.then(|| column_name.to_owned()),
-                value,
-            });
-        }
+    if let Some(rest) = lower.strip_prefix("comment on column ") {
+        let (name, _) = rest.split_once(" is ")?;
+        let (relation, column) = name.trim().rsplit_once('.')?;
+        let value = source[lower.find(" is ")? + 4..].trim().trim_matches('\'').to_owned();
+        return Some(Utility::Comment { relation: relation.to_owned(), column: column.to_owned(), value });
     }
     if let Some(rest) = lower.strip_prefix("alter table ") {
         if let Some((parent, child)) = rest.split_once(" attach partition ") {
