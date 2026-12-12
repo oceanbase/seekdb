@@ -267,6 +267,7 @@ pub enum PartitionBoundSyntax<'a> {
 }
 
 pub struct CreatePartitionSyntax<'a> {
+    pub temporary: bool,
     pub name: TableNameSyntax<'a>,
     pub parent: TableNameSyntax<'a>,
     pub bound: PartitionBoundSyntax<'a>,
@@ -277,6 +278,10 @@ pub struct CreatePartitionSyntax<'a> {
 }
 
 impl CreatePartitionSyntax<'_> {
+    pub fn partition_key(&self) -> Option<PartitionSyntax<'_>> {
+        self.subpartition?.children.first()?.partition()
+    }
+
     pub fn checks(&self) -> impl Iterator<Item = &Node> {
         self.overrides.iter().filter(|item| item.kind == Kind::CheckConstraint)
     }
@@ -298,6 +303,7 @@ impl Node {
         }
         let bound = &self.children[3];
         Some(CreatePartitionSyntax {
+            temporary: self.value != 0,
             name: TableNameSyntax::from_relation(&self.children[0]),
             parent: TableNameSyntax::from_relation(&self.children[1]),
             overrides: &self.children[2].children,

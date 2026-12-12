@@ -113,9 +113,6 @@ impl Session {
             }
             PartitionBoundSyntax::Hash { .. } | PartitionBoundSyntax::Default => {}
         }
-        if child.subpartition.is_some() || child.overrides().next().is_some() {
-            return Ok(false);
-        }
         let reference = TableReference {
             database: child.parent.database.map(parser::Node::as_text),
             name: child.parent.table.as_text(),
@@ -138,11 +135,10 @@ impl Session {
         else {
             return Err(QueryError::InvalidRow);
         };
-        if parent
-            .postgres_definition
-            .as_ref()
-            .is_some_and(|sql| sql.trim_ascii() != parent.definition.trim_ascii())
-        {
+        if parent.postgres_definition.as_ref().is_some_and(|sql| {
+            sql.trim_ascii() != parent.definition.trim_ascii()
+                && !parse(sql, self.compile_settings()).is_ok_and(|p| p.create_partition().is_some())
+        }) {
             return Ok(false);
         }
         let Some(key) = schema.partition_key() else {
@@ -151,14 +147,46 @@ impl Session {
                 format!("{:?} is not partitioned", name.table),
             ));
         };
-        if schema.temporary {
+        if schema.temporary != child.temporary {
+            let reason = if schema.temporary {
+                "cannot create a permanent relation as partition of temporary relation"
+            } else {
+                "cannot create a temporary relation as partition of permanent relation"
+            };
             return Err(QueryError::semantic(
                 "0A000",
-                format!(
-                    "cannot create a permanent relation as partition of temporary relation {:?}",
-                    name.table
-                ),
+                format!("{reason} {:?}", name.table),
             ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (column, _) in child.overrides() {
+            let label = String::from_utf8_lossy(column);
+            if !seen.insert(column) {
+                return Err(QueryError::semantic(
+                    "42701",
+                    format!("column {label:?} specified more than once"),
+                ));
+            }
+            if schema.column_type_node(column).is_none() {
+                return Err(QueryError::semantic(
+                    "42703",
+                    format!("column {label:?} does not exist"),
+                ));
+            }
+        }
+        if let Some(key) = child.partition_key() {
+            for term in key.key_expressions() {
+                if let Some([column]) = term.partition_term().0.column_path() {
+                    if schema.column_type_node(column.as_text()).is_none() {
+                        let label = String::from_utf8_lossy(column.as_text());
+                        return Err(QueryError::semantic(
+                            "42703",
+                            format!("column {label:?} named in partition key does not exist"),
+                        )
+                        .positioned(column.span().start + 1));
+                    }
+                }
+            }
         }
         match (key.kind, child.bound) {
             (PartitionKind::Hash, PartitionBoundSyntax::Default) => {
@@ -235,7 +263,11 @@ impl Session {
         access.table(reference)?.validate_partition(&access, &child)?;
         // A partition inherits column declarations, including their original
         // type parameters and defaults. Use AST spans so quoted commas survive.
-        let mut definition = b"CREATE TABLE \"".to_vec();
+        let mut definition = if child.temporary {
+            b"CREATE TEMP TABLE \"".to_vec()
+        } else {
+            b"CREATE TABLE \"".to_vec()
+        };
         for &byte in child.name.table.as_text() {
             if byte == b'"' {
                 definition.push(byte);
@@ -255,7 +287,26 @@ impl Session {
             );
         }
         definition.push(b')');
-        let definition = checks::partition_checks(definition, source, &parent.definition, &mut self.notices)?;
+        for (name, attributes) in child.overrides() {
+            use parser::NodeKind;
+            use sql_engine::ColumnAttribute;
+            for node in attributes {
+                let change = match node.kind() {
+                    NodeKind::NotNull => ColumnAttribute::NotNull(true),
+                    NodeKind::ColumnDefault => ColumnAttribute::Default(Some(node)),
+                    NodeKind::Collation if matches!(node.as_text(), b"POSIX" | b"C" | b"default") => continue,
+                    _ => return Err(QueryError::Unsupported),
+                };
+                definition = super::column_attribute::revise_definition(&definition, name, change, source)?;
+            }
+        }
+        let mut definition =
+            checks::partition_checks(definition, source, &parent.definition, &mut self.notices)?;
+        if let Some(key) = child.subpartition {
+            let span = key.span();
+            definition.push(b' ');
+            definition.extend_from_slice(source.get(span.start..span.end).ok_or(QueryError::Syntax)?);
+        }
         let parsed = parse(&definition, self.compile_settings())?;
         let Statement::Ddl {
             command: DdlStatement::CreateTable(schema),
@@ -264,6 +315,9 @@ impl Session {
         else {
             return Err(QueryError::InvalidRow);
         };
+        if schema.is_partitioned() {
+            self.validate_partition_key(&schema)?;
+        }
         self.publish_table(schema, &definition, source)?;
         Ok(true)
     }

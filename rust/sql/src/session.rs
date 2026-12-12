@@ -193,6 +193,10 @@ fn validate_table_declaration(table: &sql_engine::CreateTable<'_>) -> Result<(),
             return Err(QueryError::semantic("42601", "syntax error at or near \"OIDS\"")
                 .positioned(option.span().start + 1));
         }
+        if table.is_partitioned() && option.kind() == NodeKind::StorageParameters {
+            return Err(QueryError::semantic("0A000", "cannot specify storage parameters for a partitioned table")
+                .hinted("Specify storage parameters for its leaf partitions instead."));
+        }
         for (name, value) in option.storage_parameters() {
             if name.as_text() != b"oids" {
                 return Err(QueryError::semantic("42704", format!("unrecognized parameter {:?}", String::from_utf8_lossy(name.as_text()))));
@@ -446,7 +450,7 @@ impl Session {
             if let Ok(parsed) = parse(query, self.compile_settings()) {
                 if let Some(child) = parsed.create_partition() {
                     if failed_transaction { return Err(QueryError::FailedTransaction); }
-                    if self.create_partition(child, query)? {
+                    if self.create_partition(child, query.trim_ascii())? {
                         self.next.read_only = None;
                         return Ok(Reply::Command("CREATE TABLE", None));
                     }
