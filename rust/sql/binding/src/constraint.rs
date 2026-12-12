@@ -142,7 +142,7 @@ fn supported_operand(expression: &BoundExpr) -> bool {
         BoundExpr::Null | BoundExpr::Boolean(_)
         | BoundExpr::SignedInteger { .. } | BoundExpr::UnsignedInteger { .. } => true,
         BoundExpr::Column(_) => expression.scalar_type()
-            .is_some_and(|column| matches!(column.scalar, ScalarType::Integer(_))) || is_text(expression),
+            .is_some_and(|column| matches!(column.scalar, ScalarType::Integer(_) | ScalarType::Float32 | ScalarType::Float64)) || is_text(expression),
         BoundExpr::Literal(_) => is_text(expression),
         BoundExpr::StringLength { operands, .. } => operands.iter()
             .all(|operand| matches!(operand, BoundExpr::Null) || is_text(operand)),

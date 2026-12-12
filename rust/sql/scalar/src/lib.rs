@@ -570,6 +570,9 @@ impl BinaryOp {
         let order = match self {
             Self::CompareText(_, collation) => compare_with_collation(left, right, Some(collation))?,
             Self::CompareFixedDouble(_, scale) => compare_fixed_double(left, right, scale)?,
+            _ if matches!(left, ValueRef::Float32(_) | ValueRef::Float64(_))
+                || matches!(right, ValueRef::Float32(_) | ValueRef::Float64(_)) =>
+                ValueRef::Float64(left.to_double()?).compare(ValueRef::Float64(right.to_double()?))?,
             _ => left.compare(right)?,
         };
         Ok(Truth::from(operator.test(order)).into())

@@ -166,6 +166,17 @@ pub fn bind_columns_with_lobs<'a>(
                 19 + u32::from(precision.digits()) + u32::from(precision.digits() > 0),
             ),
             (None, None, Some(lob)) => lob,
+            (None, None, None) if syntax.argument_count == 0 && !syntax.is_unsigned
+                && !syntax.zerofill && matches!(syntax.name, TypeName::Float | TypeName::Double) => {
+                if syntax.name == TypeName::Float {
+                    (ColumnKind::Floating(sql_types::FloatingWidth::Single), 4)
+                } else {
+                    (ColumnKind::Floating(sql_types::FloatingWidth::Double), 8)
+                }
+            }
+            (None, None, None) if syntax.name == TypeName::Char && syntax.argument_count == 0
+                && !syntax.binary && !syntax.has_charset && !syntax.has_collation =>
+                (ColumnKind::Utf8mb4Char, 1),
             (None, None, None) => {
                 if !syntax.has_length || syntax.argument_count != 1 || syntax.length == 0
                     || syntax.length > u64::from(BinaryStringType::MAX_VARBINARY_BYTES)

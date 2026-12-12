@@ -685,6 +685,14 @@ def run_ddl_constraints(binary, work):
             cursor.execute("CREATE TABLE discarded AS SELECT * FROM copied")
             cursor.execute("ROLLBACK")
             expect_error(cursor, "SELECT * FROM discarded", "42P01")
+            cursor.execute("CREATE TABLE readings(id int)")
+            cursor.execute("INSERT INTO readings VALUES (1)")
+            cursor.execute("ALTER TABLE readings ADD lo float4")
+            cursor.execute("ALTER TABLE readings ADD hi float8")
+            cursor.execute("ALTER TABLE readings ADD unit char")
+            cursor.execute("ALTER TABLE readings ADD CONSTRAINT positive CHECK (lo > 0)")
+            cursor.execute("INSERT INTO readings VALUES (2, 1.25, 2.75, 'm')")
+            expect_error(cursor, "UPDATE readings SET lo=-1 WHERE id=2", "23514")
             cursor.execute("CREATE TABLE inventory(bucket int DEFAULT 3, qty int) PARTITION BY LIST(bucket)")
             cursor.execute("CREATE TABLE bin3 PARTITION OF inventory FOR VALUES IN (3)")
             cursor.execute("CREATE TABLE overflow PARTITION OF inventory DEFAULT")
@@ -725,6 +733,8 @@ def run_ddl_constraints(binary, work):
 
     with server(binary, directory, password, log, signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("SELECT lo,hi,lo+hi,unit FROM readings ORDER BY id")
+            assert cursor.fetchall() == [(None, None, None, None), (1.25, 2.75, 4.0, "m")]
             cursor.execute("INSERT INTO copied VALUES (4)")
             cursor.execute("SELECT id FROM copied ORDER BY id")
             assert cursor.fetchall() == [(1,), (2,), (3,), (4,)]
