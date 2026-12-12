@@ -30,13 +30,13 @@ pub use control::{ExecControl, ExecutionInterruption};
 pub use row_data::{
     CalendarDate, CalendarDateTime, ColumnDesc, DateRepresentation, EnumSetInner, FractionalSecondsMode,
     NullOrder, OverflowPolicy, OwnedRow, Row, RowLayout, Temporal, TimestampTimeZone,
-    Truth, Value, ValueRef,
+    Truth, TypedValue, Value, ValueRef,
 };
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
     BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetId, EnumSetKind, EnumSetType, FloatingDeclarationError,
     FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth, SqlCollation,
-    PhysicalType, SqlType, TemporalType, TextCollation, LobKind, TextLobType, TextType,
+    PhysicalType, SqlType, SqlTypeId, TypeTable, TemporalType, TextCollation, LobKind, TextLobType, TextType,
 };
 
 /// The session semantics used by every scalar expression in one execution.

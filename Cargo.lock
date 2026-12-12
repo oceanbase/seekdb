@@ -1205,9 +1205,7 @@ dependencies = [
 name = "physical-plan"
 version = "0.1.0"
 dependencies = [
- "row-data",
  "scalar",
- "sql-types",
 ]
 
 [[package]]

@@ -5,6 +5,4 @@ edition = "2021"
 publish = false
 
 [dependencies]
-row-data = { workspace = true }
-sql-types = { workspace = true }
 scalar = { workspace = true }
