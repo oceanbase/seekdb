@@ -359,6 +359,7 @@ impl Session {
         let tag = match &command {
             DdlStatement::CreateTable(_) => "CREATE TABLE",
             DdlStatement::ChangeColumn { .. } | DdlStatement::AlterChecks { .. } | DdlStatement::AlterColumnType { .. } | DdlStatement::AlterColumnAttribute { .. } => "ALTER TABLE",
+            DdlStatement::TablePersistence { .. } => "ALTER TABLE",
             DdlStatement::IndexStatistics { .. } => "ALTER INDEX",
             DdlStatement::CommentTable { .. } => "COMMENT",
             DdlStatement::DropTables { .. } => "DROP TABLE",
@@ -404,7 +405,8 @@ impl Session {
                             && table.bind_elements_for_storage::<()>(true).is_ok(),
                         DdlStatement::ChangeColumn { .. } | DdlStatement::AlterColumnAttribute { .. }
                         | DdlStatement::AlterChecks { .. } | DdlStatement::CreateIndex(_)
-                        | DdlStatement::IndexStatistics { .. } | DdlStatement::DropIndex { .. } => true,
+                        | DdlStatement::TablePersistence { .. } | DdlStatement::IndexStatistics { .. }
+                        | DdlStatement::DropIndex { .. } => true,
                         _ => false,
                     };
                     if native {
@@ -545,22 +547,6 @@ impl Session {
                         return Err(QueryError::semantic("42704", format!("relation {name:?} does not exist")));
                     }
                     return Ok(Reply::Command("REINDEX", None));
-                }
-                postgres_ddl::Utility::SetPersistence { relation, action } => {
-                    let table = self.instance.find_table(&snapshot, relation.as_str())
-                        .map_err(QueryError::storage)?;
-                    let Some(table) = table else {
-                        return Err(QueryError::semantic("42P01", format!("relation {relation:?} does not exist")));
-                    };
-                    let parsed = parser::parse(&table.definition, parser::SqlMode::postgres(), parser::ParseMode::Sql,
-                        parser::StackBounds { low: 0, high: usize::MAX }).map_err(|_| QueryError::InvalidRow)?;
-                    if parsed.root().create_table().and_then(|create| create.partition).is_some() {
-                        return Err(QueryError::semantic(
-                            "0A000",
-                            format!("ALTER action SET {} cannot be performed on relation {relation:?}", action.to_ascii_uppercase()),
-                        ).detailed("This operation is not supported for partitioned tables."));
-                    }
-                    return Err(QueryError::Unsupported);
                 }
                 postgres_ddl::Utility::Prepare { name, query } => {
                     self.prepared_sql.insert(name, query);
@@ -906,6 +892,7 @@ impl Session {
 
     fn ddl(&mut self, command: DdlStatement<'_>, source: &[u8], postgres_source: &[u8]) -> Result<(), QueryError> {
         match command {
+            DdlStatement::TablePersistence { table, unlogged } => self.set_persistence(table, unlogged),
             DdlStatement::IndexStatistics { name, column, position, target } => {
                 self.check_ddl_access()?;
                 let name = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;

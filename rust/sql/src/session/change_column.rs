@@ -82,6 +82,78 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn set_persistence(
+        &mut self,
+        target: TableReference<'_>,
+        unlogged: bool,
+    ) -> Result<(), QueryError> {
+        self.with_schema_change(|session, tx| {
+            let name = table_name(session.database.as_bytes(), target)?;
+            let snapshot = session
+                .instance
+                .engine()
+                .snapshot(Some(tx))
+                .map_err(QueryError::Transaction)?;
+            let table = session
+                .instance
+                .find_table(&snapshot, name)
+                .map_err(QueryError::storage)?
+                .ok_or_else(|| {
+                    QueryError::semantic("42P01", format!("relation {:?} does not exist", name.table))
+                })?;
+            let revise = |source: &[u8]| -> Result<Vec<u8>, QueryError> {
+                let sql = parser::parse(
+                    source,
+                    parser::SqlMode::postgres(),
+                    parser::ParseMode::Sql,
+                    parser::StackBounds {
+                        low: 0,
+                        high: usize::MAX,
+                    },
+                )
+                .map_err(|_| QueryError::InvalidRow)?;
+                let create = sql.root().create_table().ok_or(QueryError::Unsupported)?;
+                if create.partition.is_some() {
+                    let action = if unlogged { "UNLOGGED" } else { "LOGGED" };
+                    return Err(QueryError::semantic(
+                        "0A000",
+                        format!(
+                            "ALTER action SET {action} cannot be performed on relation {:?}",
+                            name.table
+                        ),
+                    )
+                    .detailed("This operation is not supported for partitioned tables."));
+                }
+                if create.temporary {
+                    return Err(QueryError::semantic(
+                        "42809",
+                        "cannot change logging status of a temporary table",
+                    ));
+                }
+                if create.unlogged == unlogged {
+                    return Ok(source.to_vec());
+                }
+                let span = sql.root().persistence_clause().ok_or(QueryError::InvalidRow)?;
+                let mut definition = source.to_vec();
+                let clause: &[u8] = if unlogged { b"UNLOGGED " } else { b"" };
+                definition.splice(span.start..span.end, clause.iter().copied());
+                Ok(definition)
+            };
+            let definition = revise(&table.definition)?;
+            if definition == table.definition {
+                return Ok(());
+            }
+            let original = match table.postgres_definition.as_deref() {
+                Some(source) if source != table.definition => revise(source)?,
+                _ => definition.clone(),
+            };
+            session
+                .instance
+                .revise_table_definitions(Some(tx), name, table.revision, &definition, &original)
+                .map_err(QueryError::storage)
+        })
+    }
+
     pub(super) fn change_column(
         &mut self,
         target: TableReference<'_>,

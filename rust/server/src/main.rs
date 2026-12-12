@@ -21,6 +21,7 @@ mod rows;
 mod session;
 mod settings_view;
 mod shutdown;
+mod unlogged;
 
 use std::env;
 use std::io;
@@ -62,13 +63,12 @@ fn main() -> io::Result<()> {
         ));
     }
     shutdown::install()?;
-    let instance = Instance::open(Path::new("."))
-        .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?;
-    let database = &instance.main;
-    Catalog::new(database.engine())
-        .validate_storage_references()
-        .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
-    let authentication = postgres::authentication(password.as_deref(), database.clone());
+    let instance = Arc::new(
+        Instance::open(Path::new("."))
+            .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?,
+    );
+    unlogged::start(&instance)?;
+    let authentication = postgres::authentication(password.as_deref(), Arc::clone(&instance));
     drop(password);
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
@@ -94,7 +94,7 @@ fn main() -> io::Result<()> {
     if !drained {
         return Err(io::Error::other("transaction engine did not drain"));
     }
-    Ok(())
+    unlogged::clean_shutdown()
 }
 
 fn parse_options(args: &[std::ffi::OsString]) -> io::Result<Values> {
