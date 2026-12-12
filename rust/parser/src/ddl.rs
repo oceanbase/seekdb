@@ -284,7 +284,7 @@ impl Node {
             overrides: &self.children[2].children,
             bound: match (bound.kind, bound.children.as_slice()) {
                 (Kind::ListPartitionElement, values) => PartitionBoundSyntax::List(values),
-                (Kind::RangePartitionElement, [lower, upper]) => PartitionBoundSyntax::Range(
+                (Kind::RangePartitionElement, [lower, upper]) if lower.kind != Kind::ExprList => PartitionBoundSyntax::Range(
                     (lower.kind != Kind::Missing).then_some(lower), (upper.kind != Kind::Missing).then_some(upper)),
                 (Kind::Default, []) => PartitionBoundSyntax::Default,
                 _ => return None,
@@ -312,6 +312,10 @@ pub struct CreateTableQuery<'a> {
 }
 
 impl Node {
+    pub fn table_execute(&self) -> Option<&[u8]> {
+        child(self, Kind::Execute).map(Node::as_text)
+    }
+
     pub fn create_table(&self) -> Option<CreateTableSyntax<'_>> {
         if self.kind != Kind::CreateTable {
             return None;

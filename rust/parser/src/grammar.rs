@@ -1832,6 +1832,10 @@ peg::parser! {
                 } else { Node::new(Kind::ExprList,expressions) };
                 Ok(ddl::Partition { kind, expression, start, end, count:None, elements:None, subpartition:None, template:false })
             }
+        rule range_datum() -> Node
+            = start:position!() kw("minvalue") {Node::new(Kind::MinValue,vec![]).at(start,start+8)}
+            / start:position!() kw("maxvalue") {Node::new(Kind::MaxValue,vec![]).at(start,start+8)}
+            / signed_literal()
         rule partition_count() -> Node = kw("partitions") value:type_size() { value }
         rule partition_options() -> (Option<Node>,Option<Node>)
             = count:partition_count() sub:subpartition_option()? { (Some(count),sub) }
@@ -2066,7 +2070,7 @@ peg::parser! {
                     temporary:temporary.is_some(), if_not_exists:absent.is_some() }.into_node())
             }
             / kw("create") kw("table") name:relation_name() kw("partition") kw("of") parent:relation_name()
-                overrides:("(" _ values:((check_constraint() / name:ident() attrs:column_attribute()+ {
+                overrides:("(" _ values:((check_constraint() / name:ident() (kw("with") kw("options"))? attrs:column_attribute()+ {
                     Node::new(Kind::ColumnDefinition, vec![Node::name(name), Node::new(Kind::ColumnAttributes, attrs)])
                 }) ++ ("," _)) ")" _ { values })?
                 bound:(kw("default") { Node::new(Kind::Default,vec![]) }
@@ -2076,9 +2080,16 @@ peg::parser! {
                     / kw("for") kw("values") kw("from") "(" _ lower:(kw("minvalue") { Node::missing() } / signed_literal()) ")" _
                         kw("to") "(" _ upper:(kw("maxvalue") { Node::missing() } / signed_literal()) ")" _ {
                         Node::new(Kind::RangePartitionElement,vec![lower,upper])
-                    }) {?
-                Ok(Node::new(Kind::CreatePartition, vec![Node::relation(name)?, Node::relation(parent)?,
-                    Node::new(Kind::TableElements, overrides.unwrap_or_default()), bound]))
+                    }
+                    / kw("for") kw("values") kw("from") "(" _ lower:(range_datum() ++ ("," _)) ")" _
+                        kw("to") "(" _ upper:(range_datum() ++ ("," _)) ")" _ {
+                        Node::new(Kind::RangePartitionElement,vec![
+                            Node::new(Kind::ExprList,lower),Node::new(Kind::ExprList,upper)])
+                    }) partition:partition_option()? {?
+                let mut children = vec![Node::relation(name)?, Node::relation(parent)?,
+                    Node::new(Kind::TableElements, overrides.unwrap_or_default()), bound];
+                children.extend(partition);
+                Ok(Node::new(Kind::CreatePartition,children))
             }
             / enabled(mode.fold_identifiers) kw("create") kw("type") name:relation_name() kw("as")
                 "(" _ elements:((name:column() ty:(data_type() / row:ident() { Node::name(row).with_kind(Kind::RelationType) }) {
@@ -2097,8 +2108,9 @@ peg::parser! {
                 elements:("(" _ start:position!() elements:((from:position!() value:table_element() to:position!() { value.at(from,to) }) ** ("," _)) end:position!() ")" _ { (start,end,elements) })?
                 parents:(kw("inherits") "(" _ names:(relation_name() ++ ("," _)) ")" _ { names })?
                 options:((value:table_option() ("," _)? { value })*) partition:partition_option()?
-                query:(modifier:(kw("ignore") { Kind::Ignore } / kw("replace") { Kind::Replace })? kw("as")? query:select(0) { (modifier,query) })? {?
-                if elements.is_none() && query.is_none() { return Err("table columns or SELECT"); }
+                execute:(enabled(mode.fold_identifiers) kw("as") kw("execute") name:ident() { Node::name(name).with_kind(Kind::Execute) })?
+                query:(enabled(execute.is_none()) modifier:(kw("ignore") { Kind::Ignore } / kw("replace") { Kind::Replace })? kw("as")? query:select(0) { (modifier,query) })? {?
+                if elements.is_none() && query.is_none() && execute.is_none() { return Err("table columns or SELECT"); }
                 let temporary = persistence.as_ref().is_some_and(|node| node.kind == Kind::Temporary);
                 let unlogged = persistence.as_ref().is_some_and(|node| node.kind == Kind::Unlogged);
                 let (start,end,elements) = elements.unwrap_or_default();
@@ -2108,6 +2120,7 @@ peg::parser! {
                     query:query.map(|(modifier,query)| ddl::TableQuery { query, modifier, hints:hints.unwrap_or_default() }),
                     temporary, unlogged, if_not_exists:absent.is_some(),
                 }.into_node();
+                node.children.extend(execute);
                 node.children.push(Node::new(Kind::TablePersistence,vec![]).at(from,to));
                 if let Some(parents) = parents {
                     node.children.push(Node::new(Kind::Inherits,
@@ -2788,7 +2801,13 @@ peg::parser! {
         pub rule routine_body() -> Node = _ value:(anonymous_statement() / package_block() / kw("create") value:routine_definition(true,0) { value }
             / value:routine_definition(true,0) { value.into_children().into_iter().last().unwrap() } / pl_statement(0)) (";" _)* { value }
         rule prepared_statement() -> Node
-            = kw("prepare") name:ident() kw("from") source:(string() / quiet!{binary_literal()} / user_variable()) {
+            = enabled(mode.fold_identifiers) kw("prepare") name:ident() kw("as") start:position!() query:select(0) end:position!() {
+                Node::new(Kind::Prepare,vec![query.at(start,end)]).text(name.text)
+            }
+            / enabled(mode.fold_identifiers) kw("deallocate") kw("prepare")? name:ident() {
+                Node::new(Kind::Deallocate,vec![]).text(name.text)
+            }
+            / kw("prepare") name:ident() kw("from") source:(string() / quiet!{binary_literal()} / user_variable()) {
                 Node::new(Kind::Prepare,vec![source]).text(name.text)
             }
             / kw("execute") name:ident() args:(kw("using") args:(user_variable() ++ ("," _)) { args })? {

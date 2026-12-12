@@ -38,7 +38,7 @@ const FIELDS: [&[u8]; 5] = [
     b"pending_restart",
 ];
 
-fn text_type(nullable: bool) -> ColumnType {
+pub(crate) fn text_type(nullable: bool) -> ColumnType {
     ColumnType {
         scalar: ScalarType::Varchar,
         nullable,

@@ -267,6 +267,8 @@ pub enum SavepointCommand<'sql> {
 }
 
 pub enum SessionCommand<'sql> {
+    Prepare { name: &'sql [u8], sql: &'sql [u8] },
+    Deallocate(&'sql [u8]),
     CreateRole { name: &'sql [u8], login: bool, conditional: bool },
     DropRole { name: &'sql [u8], conditional: bool },
     AssumeRole(&'sql [u8]),
@@ -312,6 +314,11 @@ pub enum SessionValue<'sql> {
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
     match root.kind() {
+        NodeKind::Prepare => {
+            let span = root.prepared_query()?.span();
+            return Some(SessionCommand::Prepare { name: root.as_text(), sql: sql.get(span.start..span.end)? });
+        }
+        NodeKind::Deallocate => return Some(SessionCommand::Deallocate(root.as_text())),
         NodeKind::ResetSetting => return Some(SessionCommand::ResetSetting(root.as_text())),
         NodeKind::ShowSetting => return Some(SessionCommand::ShowSetting(root.as_text())),
         _ => {}

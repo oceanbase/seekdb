@@ -334,6 +334,11 @@ impl Node {
             ))
     }
 
+    pub fn prepared_query(&self) -> Option<&Self> {
+        if self.kind != Kind::Prepare { return None; }
+        self.children.first().filter(|node| node.kind == Kind::Select)
+    }
+
     pub fn scalar_query(&self) -> Option<&Self> {
         let node = self.unparenthesized();
         (node.kind == Kind::Select).then_some(node)
