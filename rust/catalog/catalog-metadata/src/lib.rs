@@ -66,6 +66,8 @@ pub struct View {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColumnVisibility {
+    /// A computed field addressable only through its composite column ID.
+    RecordField(u64),
     Visible,
     Invisible,
     Hidden,

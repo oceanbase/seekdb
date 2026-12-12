@@ -708,6 +708,22 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 };
                 (value, name)
             }
+            ProjectionInput::Star([parent]) if parent.record_parent().is_some() => {
+                let (table, column) = namespace::unique(
+                    scope.iter().flat_map(|table| table.columns.iter()
+                        .filter(|column| column.visibility == ColumnVisibility::Visible
+                            && catalog.identifier_names_equal(&column.name, parent.as_text()))
+                        .map(move |column| (table, column))),
+                    || parent.as_text().to_vec(), ColumnScope::FieldList,
+                )?;
+                if !matches!(column.ty.scalar, sql_types::column::ScalarType::Domain(sql_types::DomainType::Record)) {
+                    return Ok(None);
+                }
+                for field in table.columns.iter().filter(|field| field.visibility == ColumnVisibility::RecordField(column.id)) {
+                    projection.push(star_column(&field.name, BoundColumnRef::Column(table.column_ref(field))));
+                }
+                continue;
+            }
             ProjectionInput::Star(qualifiers) => {
                 if qualifiers.is_empty() && std::mem::replace(&mut has_bare_star, true) {
                     return Err(BindError::DuplicateStar);

@@ -338,6 +338,7 @@ fn bind_column_matching<E>(
             }));
         }
     }
+    let record = name.record_parent();
     let name = name.as_text();
     let diagnostic = || {
         qualified_name(
@@ -350,7 +351,7 @@ fn bind_column_matching<E>(
             context,
         )
     };
-    if qualifier.is_empty() {
+    if qualifier.is_empty() && record.is_none() {
         if let Some(rows) = scope.rows {
             return unique(
                 rows.into_iter()
@@ -375,6 +376,12 @@ fn bind_column_matching<E>(
                     1
                 };
                 table.columns.iter()
+                    .filter(move |column| match (column.visibility, record) {
+                        (catalog_metadata::ColumnVisibility::RecordField(id), Some(parent)) =>
+                            table.columns.iter().any(|c| c.id == id && names_equal(&c.name, parent)),
+                        (catalog_metadata::ColumnVisibility::RecordField(_), None) => false,
+                        (_, parent) => parent.is_none(),
+                    })
                     .filter(move |column| names_equal(&column.name, name))
                     .take(limit)
                     .filter_map(move |column| {

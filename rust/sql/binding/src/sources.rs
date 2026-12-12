@@ -241,6 +241,7 @@ impl JoinRow {
             columns: table
                 .columns
                 .iter()
+                .filter(|column| !matches!(column.visibility, ColumnVisibility::RecordField(_)))
                 .map(|column| RowColumn {
                     name: column.name.clone(),
                     value: BoundColumnRef::Column(table.column_ref(column)),

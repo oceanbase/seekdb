@@ -753,7 +753,12 @@ def run_ddl_constraints(binary, work):
             assert cursor.fetchall() == [('("a,b")', "(c)")]
             cursor.execute("ROLLBACK")
             cursor.execute("ALTER TABLE pair ADD z int")
-            cursor.execute("INSERT INTO pairs VALUES (NULL, '(3,d,5)')")
+            cursor.execute("INSERT INTO pairs VALUES (NULL, ROW(3, 'd', 5))")
+            cursor.execute("SELECT (p).y, (q).x, (q).z FROM pairs ORDER BY q")
+            assert cursor.fetchall() == [("a,b", 2, None), (None, 3, 5)]
+            cursor.execute("SELECT * FROM pairs ORDER BY q")
+            assert [field.name for field in cursor.description] == ["p", "q"]
+            assert cursor.fetchall() == [('(1,"a,b",)', "(2,c,)"), (None, "(3,d,5)")]
             cursor.execute("CREATE TABLE prices(id int, base float8, extra float4, label name)")
             cursor.execute("INSERT INTO prices VALUES (1, 1.5, 2.5, 'a')")
             cursor.execute("CREATE UNIQUE INDEX by_price ON prices(id, (base + extra), label)")
@@ -891,6 +896,11 @@ def run_ddl_constraints(binary, work):
             cursor.execute("ALTER TABLE pair DROP COLUMN y")
             cursor.execute("SELECT p,q FROM pairs ORDER BY q")
             assert cursor.fetchall() == [("(1,)", "(2,)"), (None, "(3,5)")]
+            cursor.execute("SELECT (p).*, (q).* FROM pairs ORDER BY q")
+            assert [field.name for field in cursor.description] == ["x", "z", "x", "z"]
+            assert cursor.fetchall() == [(1, None, 2, None), (None, None, 3, 5)]
+            cursor.execute("SELECT (q).x FROM pairs WHERE (q).z = 5")
+            assert cursor.fetchall() == [(3,)]
             cursor.execute("DROP TABLE pairs, pair")
             assert index_columns(cursor, "by_price")[1] == (
                 "expr", "double precision", "yes", "(base + extra)", "p", "87")

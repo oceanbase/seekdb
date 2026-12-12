@@ -63,7 +63,7 @@ pub(crate) fn dependencies(
 #[derive(Clone)]
 pub(crate) struct Record {
     slot: usize,
-    fields: Vec<SqlType>,
+    fields: Vec<catalog_metadata::Column>,
 }
 
 impl Access<'_> {
@@ -104,10 +104,7 @@ impl Access<'_> {
             .bind_elements_for_storage::<QueryError>(true)
             .map_err(QueryError::plan)?
             .columns;
-        let layout = Table::layout_for(columns)?.layout;
-        let fields = (0..layout.len())
-            .map(|i| layout.column(i).map(|c| c.ty).ok_or(QueryError::InvalidRow))
-            .collect::<Result<_, _>>()?;
+        let fields = Table::layout_for(columns)?.columns;
         Ok(Record { slot, fields })
     }
 }
@@ -171,39 +168,98 @@ impl Record {
     }
 
     pub(super) fn validate(&self, row: &[Value]) -> Result<(), QueryError> {
-        let Some(Value::Text(bytes, _)) = row.get(self.slot) else {
-            return Ok(());
-        };
-        for (raw, ty) in fields(bytes, self.fields.len())?.into_iter().zip(&self.fields) {
+        if let Some(Value::Text(bytes, _)) = row.get(self.slot) {
+            self.visit_fields(bytes, |_| {})?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn expand(&self, values: &mut Vec<Value>) -> Result<(), QueryError> {
+        match values.get(self.slot).cloned() {
+            Some(Value::Null) => values.resize(values.len() + self.fields.len(), Value::Null),
+            Some(Value::Text(bytes, _)) => self.visit_fields(&bytes, |value| values.push(value))?,
+            _ => return Err(QueryError::InvalidRow),
+        }
+        Ok(())
+    }
+
+    fn visit_fields(&self, bytes: &[u8], mut emit: impl FnMut(Value)) -> Result<(), QueryError> {
+        for (raw, field) in fields(bytes, self.fields.len())?.into_iter().zip(&self.fields) {
             if raw.is_empty() {
+                emit(Value::Null);
                 continue;
             }
-            let s = std::str::from_utf8(raw)
+            let ty = field
+                .ty
+                .sql_type(sql_types::CollationCoercibility::Implicit)
+                .ok_or(QueryError::Unsupported)?;
+            let mut text = Vec::new();
+            let mut chars = raw.iter().copied().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    b'\\' => text.push(chars.next().ok_or(QueryError::InvalidRow)?),
+                    b'"' if chars.next_if_eq(&b'"').is_some() => text.push(b'"'),
+                    b'"' => {}
+                    byte => text.push(byte),
+                }
+            }
+            let s = std::str::from_utf8(&text)
                 .map_err(|_| QueryError::InvalidRow)?
-                .trim_matches('"')
                 .trim();
-            let valid = match ty {
+            let invalid =
+                || QueryError::semantic("22P02", format!("invalid input syntax for record field: {s:?}"));
+            emit(match ty {
                 SqlType::Integer(IntegerType::Signed(width)) => {
-                    let n = s.parse::<i64>().map_err(|_| {
-                        QueryError::semantic("22P02", format!("invalid input syntax for type integer: {s:?}"))
-                    })?;
-                    let shift = 64 - *width as u32;
+                    let n = s.parse::<i64>().map_err(|_| invalid())?;
+                    let shift = 64 - width as u32;
                     if n << shift >> shift != n {
                         return Err(QueryError::semantic("22003", "integer out of range"));
                     }
-                    true
+                    Value::Signed(n)
                 }
-                SqlType::Floating(_) => s.parse::<f64>().is_ok(),
-                SqlType::Text(_) | SqlType::Varchar(_) | SqlType::Char(_) => true,
+                SqlType::Floating(t) if t.width == sql_types::FloatingWidth::Single => {
+                    Value::Float32(s.parse().map_err(|_| invalid())?)
+                }
+                SqlType::Floating(_) => Value::Float64(s.parse().map_err(|_| invalid())?),
+                SqlType::Text(ty) => Value::Text(text.into(), ty.text),
+                SqlType::Varchar(ty) | SqlType::Char(ty) => Value::Text(text.into(), ty.text),
                 _ => return Err(QueryError::Unsupported),
-            };
-            if !valid {
-                return Err(QueryError::semantic(
-                    "22P02",
-                    "invalid input syntax for record field",
-                ));
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Table {
+    // Add typed fields only to read plans. The heap and all write paths keep
+    // the original physical layout and a single value for each record.
+    pub(super) fn expose_record_fields(&mut self) -> Result<(), QueryError> {
+        if self.records.is_empty() {
+            return Ok(());
+        }
+        let mut id = self.columns.iter().map(|c| c.id).max().unwrap_or(0);
+        let mut descriptors = (0..self.layout.len())
+            .map(|i| self.layout.column(i).copied().ok_or(QueryError::InvalidRow))
+            .collect::<Result<Vec<_>, _>>()?;
+        for record in &self.records {
+            let parent = self.columns[record.slot].id;
+            for mut field in record.fields.iter().cloned() {
+                id = id.checked_add(1).ok_or(QueryError::InvalidRow)?;
+                field.id = id;
+                field.ty.nullable = true;
+                field.not_null_for_read = false;
+                field.visibility = catalog_metadata::ColumnVisibility::RecordField(parent);
+                descriptors.push(row_data::ColumnDesc {
+                    ty: field
+                        .ty
+                        .sql_type(sql_types::CollationCoercibility::Implicit)
+                        .ok_or(QueryError::Unsupported)?,
+                    nullable: true,
+                });
+                self.columns.push(field);
             }
         }
+        self.layout = row_data::RowLayout::new(descriptors);
         Ok(())
     }
 }
