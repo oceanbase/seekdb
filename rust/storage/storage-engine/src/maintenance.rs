@@ -107,7 +107,7 @@ impl Maintenance {
                 .advance_history_floor(history_floor)
                 .map_err(Error::Transaction)?;
         }
-        flush_applied_tablets(instance)?;
+        flush_applied_tablets(instance, Some(TABLET_MAINTENANCE_TIMEOUT))?;
 
         // Keep the position from the start of the pass. Writes admitted while
         // individual roots were published may still need a follow-up flush.
@@ -137,13 +137,16 @@ impl Maintenance {
     }
 }
 
-pub(super) fn flush_applied_tablets(instance: &StorageEngine) -> Result<(), Error> {
+pub(super) fn flush_applied_tablets(
+    instance: &StorageEngine,
+    per_tablet_budget: Option<Duration>,
+) -> Result<(), Error> {
     let engine = instance.transaction_engine();
     let tablets = instance.tablets();
     for tablet in engine.tablets_for_publication().map_err(Error::Transaction)? {
         let flush = || {
             tablets
-                .flush_and_reclaim(engine, tablet, 0, Instant::now() + TABLET_MAINTENANCE_TIMEOUT)
+                .flush_and_reclaim(engine, tablet, 0, per_tablet_budget.map(|d| Instant::now() + d))
                 .result
         };
         match flush() {
@@ -176,6 +179,31 @@ mod tests {
     use super::*;
     use std::io::Write;
     use transaction::{Isolation, Mutation};
+
+    #[test]
+    fn explicit_checkpoint_finishes_after_maintenance_runs_out_of_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let instance = StorageEngine::open(directory.path()).unwrap();
+        let tablet = instance.allocate_test_tablet();
+        let engine = instance.transaction_engine();
+        let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let statement = engine.begin_statement(&writer).unwrap();
+        engine.write_statement_batch(&writer, &statement, tablet, &[Mutation::put(b"k", b"v")]).unwrap();
+        engine.end_statement(&writer, &statement, false).unwrap();
+        engine.commit(&writer).unwrap();
+        assert!(matches!(
+            flush_applied_tablets(&instance, Some(Duration::ZERO)),
+            Err(Error::Tablet(tablet_storage::Error::DeadlineExpired))
+        ));
+        assert!(instance.tablets().pin(tablet).unwrap().coverage().is_none());
+        instance.checkpoint().unwrap();
+        assert!(instance.tablets().pin(tablet).unwrap().coverage().is_some());
+        drop(instance);
+        let reopened = StorageEngine::open_existing(directory.path()).unwrap();
+        let snapshot = reopened.transaction_engine().snapshot(None).unwrap();
+        let read = reopened.tablets().pin_read(tablet, &snapshot).unwrap();
+        assert_eq!(read.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value.as_ref(), b"v");
+    }
 
     #[test]
     fn checkpoint_reopens_with_published_tablet_rows() {

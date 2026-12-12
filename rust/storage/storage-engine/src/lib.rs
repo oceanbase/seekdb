@@ -98,7 +98,7 @@ impl StorageEngine {
 
     /// Select a durable transaction checkpoint before advancing WAL retention.
     pub fn checkpoint(&self) -> Result<u64, Error> {
-        maintenance::flush_applied_tablets(self)?;
+        maintenance::flush_applied_tablets(self, None)?;
         self.publish_checkpoint()
     }
 

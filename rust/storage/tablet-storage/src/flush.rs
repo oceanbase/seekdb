@@ -36,14 +36,16 @@ impl TabletStore {
     /// A nonzero minimum is the required published SCN.
     /// The deadline gates admission and resident eviction batches. A whole-tablet
     /// history rewrite may finish after the deadline. Resident eviction can resume
-    /// from installed coverage after an interruption.
+    /// from installed coverage after an interruption. Explicit checkpoints
+    /// pass None so a large publication can finish its eviction batches.
     pub fn flush_and_reclaim(
         &self,
         engine: &Engine,
         tablet: TabletId,
         minimum: u64,
-        deadline: Instant,
+        deadline: impl Into<Option<Instant>>,
     ) -> FlushOutcome {
+        let deadline = deadline.into();
         let mut published_through = 0;
         let result = (|| {
             check_deadline(deadline)?;
@@ -72,7 +74,7 @@ impl TabletStore {
                 }
                 None => self.resume_resident_eviction(engine, tablet, deadline)?,
             };
-            if Instant::now() < deadline {
+            if deadline.is_none_or(|end| Instant::now() < end) {
                 self.compact_history(engine.reader(), tablet)?;
             }
             if through < minimum {
@@ -92,12 +94,12 @@ impl TabletStore {
         &self,
         engine: &Engine,
         tablet: TabletId,
-        deadline: Instant,
+        deadline: impl Into<Option<Instant>>,
     ) -> Result<u64, Error> {
         let Some(coverage) = self.pin(tablet)?.coverage() else {
             return Ok(0);
         };
-        evict_until(deadline, || {
+        evict_until(deadline.into(), || {
             match engine.evict_installed_tablet_rows(coverage, EVICTION_BATCH) {
                 // Another publisher may advance the root during reclamation.
                 Err(transaction::Error::PhysicalMergeRequired) => Ok((0, false)),
@@ -108,15 +110,15 @@ impl TabletStore {
     }
 }
 
-fn check_deadline(deadline: Instant) -> Result<(), Error> {
-    if Instant::now() >= deadline {
+fn check_deadline(deadline: Option<Instant>) -> Result<(), Error> {
+    if deadline.is_some_and(|end| Instant::now() >= end) {
         return Err(Error::DeadlineExpired);
     }
     Ok(())
 }
 
 fn evict_until(
-    deadline: Instant,
+    deadline: Option<Instant>,
     mut evict: impl FnMut() -> Result<(usize, bool), Error>,
 ) -> Result<(), Error> {
     loop {
