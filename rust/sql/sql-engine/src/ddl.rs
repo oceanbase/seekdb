@@ -33,6 +33,7 @@ pub struct RecordProjection<'a> {
 }
 
 pub enum DdlStatement<'sql> {
+    Domain { name: &'sql [u8], base: Option<parser::Span>, cascade: bool },
     CreateComposite(CreateTable<'sql>),
     DropComposite(TableReference<'sql>),
     CreateView { table: TableReference<'sql>, replace: bool, projections: Vec<RecordProjection<'sql>> },
@@ -131,6 +132,10 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 table: TableReference { database: name.database.map(Node::as_text), name: name.table.as_text() },
                 comment: comment.filter(|text| !text.is_empty()),
             }
+        }
+        NodeKind::CreateDomain | NodeKind::DropDomain => {
+            let (base, cascade) = node.domain_definition().ok_or(StatementError::Syntax)?;
+            DdlStatement::Domain { name: node.as_text(), base, cascade }
         }
         NodeKind::DropComposite => {
             let name = TableNameSyntax::from_relation(node.composite_operand().ok_or(StatementError::Syntax)?);
@@ -420,6 +425,23 @@ impl<'sql> CreateTable<'sql> {
             }
         }
         Ok(checks)
+    }
+
+    pub fn partition_key(&self) -> Option<parser::PartitionSyntax<'_>> {
+        self.partition.and_then(Node::partition)
+    }
+
+    pub fn named_types(&self) -> impl Iterator<Item=&Node> + '_ {
+        self.elements.iter().filter_map(Node::as_column_definition)
+            .map(|column| column.data_type).filter(|ty|ty.kind()==NodeKind::RelationType)
+    }
+
+    pub fn column_spans(&self) -> impl Iterator<Item=parser::Span> + '_ {
+        self.elements.iter().filter(|n| n.as_column_definition().is_some()).map(Node::span)
+    }
+
+    pub fn has_non_inherited_check(&self) -> bool {
+        self.elements.iter().filter_map(Node::check_constraint).any(|check| check.no_inherit)
     }
 
     pub fn has_hash_partition_count(&self) -> bool {

@@ -308,6 +308,7 @@ fn domain_kind(node: &Node, ty: &parser::TypeSyntax<'_>) -> Option<sql_types::Do
         TypeName::Lseg => D::Lseg,
         TypeName::Path => D::Path,
         TypeName::Box => D::Box,
+        TypeName::Money => D::Money,
         TypeName::Interval => D::Interval,
         TypeName::Geometry => match ty.geometry {
             parser::GeometryType::Point => D::Point,

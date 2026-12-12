@@ -61,6 +61,14 @@ pub(crate) fn view_definition(node: &Node) -> ViewDefinition<'_> {
 }
 
 impl Node {
+    pub fn domain_definition(&self) -> Option<(Option<crate::Span>, bool)> {
+        match self.kind {
+            Kind::CreateDomain => Some((Some(self.children.first()?.span()), false)),
+            Kind::DropDomain => Some((None, self.value != 0)),
+            _ => None,
+        }
+    }
+
     pub fn composite_operand(&self) -> Option<&Node> {
         if matches!(self.kind, Kind::CreateComposite | Kind::DropComposite) {
             self.children.first()
@@ -249,6 +257,7 @@ impl CreateTable {
     }
 }
 
+#[derive(Clone,Copy)]
 pub enum PartitionBoundSyntax<'a> {
     List(&'a [Node]),
     Range(Option<&'a Node>, Option<&'a Node>),
@@ -259,6 +268,9 @@ pub struct CreatePartitionSyntax<'a> {
     pub name: TableNameSyntax<'a>,
     pub parent: TableNameSyntax<'a>,
     pub bound: PartitionBoundSyntax<'a>,
+    pub bound_span: crate::Span,
+    pub first_value: usize,
+    pub subpartition: Option<&'a Node>,
     overrides: &'a [Node],
 }
 
@@ -282,6 +294,9 @@ impl Node {
             name: TableNameSyntax::from_relation(&self.children[0]),
             parent: TableNameSyntax::from_relation(&self.children[1]),
             overrides: &self.children[2].children,
+            bound_span: bound.span(),
+            first_value: bound.children.first().map_or(bound.start, |node|node.start),
+            subpartition: self.children.get(4),
             bound: match (bound.kind, bound.children.as_slice()) {
                 (Kind::ListPartitionElement, values) => PartitionBoundSyntax::List(values),
                 (Kind::RangePartitionElement, [lower, upper]) if lower.kind != Kind::ExprList => PartitionBoundSyntax::Range(

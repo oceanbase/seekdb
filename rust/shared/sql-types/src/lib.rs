@@ -63,9 +63,50 @@ pub enum DomainType {
     Path,
     Box,
     Polygon,
+    Money,
     Interval,
     IntegerArray(IntegerWidth),
     FloatArray(FloatingWidth),
+}
+
+/// Fixed two-decimal monetary values in the default monetary locale.
+pub fn money_cents(input: &str) -> Option<i64> {
+    let input = input.trim();
+    let negative = input.starts_with('-');
+    let amount = input.strip_prefix(['-', '+']).unwrap_or(input);
+    let amount = amount.strip_prefix('$').unwrap_or(amount);
+    let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
+    if whole.is_empty() && fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut value = 0i128;
+    for (i, digits) in whole.split(',').enumerate() {
+        if (i != 0 && digits.len() != 3) || (whole.contains(',') && (digits.is_empty() || digits.len() > 3)) {
+            return None;
+        }
+        for digit in digits.bytes() {
+            if !digit.is_ascii_digit() { return None; }
+            value = value.checked_mul(10)?.checked_add(i128::from(digit - b'0'))?;
+        }
+    }
+    let mut digits = fraction.bytes().map(|b| i128::from(b - b'0'));
+    for _ in 0..2 {
+        value = value.checked_mul(10)?.checked_add(digits.next().unwrap_or(0))?;
+    }
+    if digits.next().is_some_and(|n| n >= 5) { value = value.checked_add(1)?; }
+    i64::try_from(if negative { -value } else { value }).ok()
+}
+
+pub fn format_money(value: i64) -> String {
+    let amount = value.unsigned_abs();
+    let whole = (amount / 100).to_string();
+    let mut output = String::from(if value < 0 { "-$" } else { "$" });
+    for (i, digit) in whole.chars().enumerate() {
+        if i != 0 && (whole.len() - i).is_multiple_of(3) { output.push(','); }
+        output.push(digit);
+    }
+    output.push_str(&format!(".{:02}", amount % 100));
+    output
 }
 
 /// Append one non-null field to a PostgreSQL composite literal.

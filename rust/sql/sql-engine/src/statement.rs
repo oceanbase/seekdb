@@ -170,6 +170,13 @@ fn map_transaction(command: parser::TransactionCommand) -> Option<TransactionCom
 }
 
 impl ParsedStatement<'_> {
+    pub fn create_partition(&self) -> Option<parser::CreatePartitionSyntax<'_>> {
+        match &self.syntax {
+            ParsedSyntax::Sql(parsed) => parsed.root().create_partition(),
+            ParsedSyntax::Transaction(_) => None,
+        }
+    }
+
     pub fn parameter_count(&self) -> Result<u16, PrepareError> {
         let ParsedSyntax::Sql(parsed) = &self.syntax else {
             return Ok(0);

@@ -115,8 +115,6 @@ pub(crate) enum Utility {
     AttachPartition { parent: String, child: String },
     CreateTrigger { relation: String, function: String },
     VolatileInsert(String),
-    CreateDomain { name: String, data_type: String },
-    DropDomain { name: String, cascade: bool },
     Table(String),
     Reindex(String),
     CreateFunction { name: String, function: Function },
@@ -164,20 +162,6 @@ pub(crate) fn utility(source: &[u8]) -> Option<Utility> {
             return Some(Utility::VolatileInsert(relation));
         }
     }
-    if let Some(rest) = lower.strip_prefix("create domain ") {
-        let (name, definition) = rest.split_once(" as ")?;
-        return Some(Utility::CreateDomain {
-            name: name.trim().to_owned(),
-            data_type: definition.trim().to_owned(),
-        });
-    }
-    if let Some(rest) = lower.strip_prefix("drop domain ") {
-        let cascade = rest.ends_with(" cascade");
-        return Some(Utility::DropDomain {
-            name: rest.trim_end_matches(" cascade").trim().to_owned(),
-            cascade,
-        });
-    }
     if let Some(name) = lower.strip_prefix("table ") {
         return Some(Utility::Table(name.trim().to_owned()));
     }
@@ -207,44 +191,6 @@ pub(crate) fn utility(source: &[u8]) -> Option<Utility> {
         });
     }
     None
-}
-
-pub(crate) fn normalize_domains(source: &[u8], domains: &HashMap<String, String>) -> Option<Vec<u8>> {
-    let text = std::str::from_utf8(source).ok()?;
-    if !text.trim_start().to_ascii_lowercase().starts_with("create ") || !text.to_ascii_lowercase().contains("table") {
-        return None;
-    }
-    let mut text = text.to_owned();
-    let mut changed = false;
-    for (domain, data_type) in domains {
-        let replaced = replace_identifier(&text, domain, data_type);
-        changed |= replaced != text;
-        text = replaced;
-    }
-    changed.then(|| text.into_bytes())
-}
-
-fn replace_identifier(source: &str, from: &str, to: &str) -> String {
-    let mut output = String::with_capacity(source.len());
-    let mut rest = source;
-    loop {
-        let lower = rest.to_ascii_lowercase();
-        let Some(offset) = lower.find(from) else {
-            output.push_str(rest);
-            return output;
-        };
-        let before = rest.as_bytes().get(offset.wrapping_sub(1)).copied();
-        let after = rest.as_bytes().get(offset + from.len()).copied();
-        let identifier = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-        if before.is_some_and(identifier) || after.is_some_and(identifier) {
-            output.push_str(&rest[..offset + from.len()]);
-            rest = &rest[offset + from.len()..];
-            continue;
-        }
-        output.push_str(&rest[..offset]);
-        output.push_str(to);
-        rest = &rest[offset + from.len()..];
-    }
 }
 
 fn normalize_function_arguments(source: &str) -> String {
