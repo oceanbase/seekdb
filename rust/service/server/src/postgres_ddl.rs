@@ -15,8 +15,6 @@
 #[derive(Clone)]
 pub(crate) struct Function {
     pub arguments: String,
-    pub returns_setof: bool,
-    pub mutable: bool,
 }
 
 pub(crate) enum Utility {
@@ -71,8 +69,6 @@ pub(crate) fn utility(source: &[u8]) -> Option<Utility> {
             let arguments = normalize_function_arguments(rest[open + 1..close].trim());
             let function = Function {
                 arguments: arguments.clone(),
-                returns_setof: lower[close..].contains("returns setof"),
-                mutable: lower[close..].contains("random("),
             };
             return Some(Utility::CreateFunction { name, function });
         }

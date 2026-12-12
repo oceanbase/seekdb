@@ -822,6 +822,15 @@ def run_ddl_constraints(binary, work):
             cursor.execute("INSERT INTO zones VALUES (1, 'ok')")
             cursor.execute("SELECT * FROM east")
             assert cursor.fetchall() == [(1, "ok")]
+            cursor.execute("BEGIN")
+            cursor.execute("CREATE FUNCTION bump(i int) RETURNS int AS $$ SELECT i + 1; $$ LANGUAGE sql")
+            cursor.execute("ROLLBACK")
+            cursor.execute("CREATE FUNCTION bump(i int) RETURNS int AS $$ SELECT i + 4; $$ LANGUAGE sql IMMUTABLE")
+            cursor.execute("CREATE TABLE shifted(value int, k int) PARTITION BY RANGE(bump(k))")
+            cursor.execute("CREATE TABLE shifted_leaf PARTITION OF shifted FOR VALUES FROM (4) TO (10)")
+            cursor.execute("INSERT INTO shifted VALUES (11,2)")
+            expect_error(cursor, "INSERT INTO shifted VALUES (3,6)", "23514")
+            expect_error(cursor, "DROP FUNCTION bump(int)", "2BP01")
             cursor.execute("CREATE TABLE busy(k int) PARTITION BY LIST(k)")
             cursor.execute("""CREATE FUNCTION try_attach() RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN
@@ -1132,6 +1141,12 @@ def run_ddl_constraints(binary, work):
             cursor.execute("SELECT * FROM origin_point")
             assert cursor.fetchall() == [(0, 0)]
             cursor.execute("DROP TABLE pair_partition, coordinate_partition, money_partition")
+            cursor.execute("INSERT INTO shifted VALUES (12, 5)")
+            cursor.execute("SELECT * FROM shifted_leaf ORDER BY k")
+            assert cursor.fetchall() == [(11, 2), (12, 5)]
+            expect_error(cursor, "DROP FUNCTION bump(integer)", "2BP01")
+            cursor.execute("DROP TABLE shifted")
+            cursor.execute("DROP FUNCTION bump(int)")
             cursor.execute("SELECT * FROM catalog_copy")
             assert cursor.fetchall() == [("opt_out", "r")]
             cursor.execute("SELECT a FROM snapshot_copy")

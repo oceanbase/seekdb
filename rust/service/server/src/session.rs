@@ -42,6 +42,7 @@ mod inheritance;
 mod point_reads;
 mod ctas;
 mod domain;
+mod sql_function;
 pub(crate) mod partition;
 mod write;
 
@@ -448,6 +449,14 @@ impl Session {
         let mut resolved = None;
         if prepared.is_none() && [b"create".as_slice(), b"alter", b"drop"].iter().any(|word| first.eq_ignore_ascii_case(word)) {
             if let Ok(parsed) = parse(query, self.compile_settings()) {
+                if let Some(function) = parsed.integer_function() {
+                    if failed_transaction { return Err(QueryError::FailedTransaction); }
+                    let tag = if function.body.is_some() { "CREATE FUNCTION" } else { "DROP FUNCTION" };
+                    if self.integer_function(function, query)? {
+                        self.next.read_only = None;
+                        return Ok(Reply::Command(tag, None));
+                    }
+                }
                 if let Some(child) = parsed.create_partition() {
                     if failed_transaction { return Err(QueryError::FailedTransaction); }
                     self.create_partition(child, query.trim_ascii(), postgres_source)?;

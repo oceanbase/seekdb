@@ -14,6 +14,47 @@
 
 use crate::node::{Kind, Node};
 
+pub struct IntegerFunction<'a> {
+    pub name: &'a [u8],
+    pub parameter: Option<&'a [u8]>,
+    pub body: Option<&'a Node>,
+    pub returns_set: bool,
+}
+
+impl IntegerFunction<'_> {
+    pub fn instantiate(&self, arguments: &[Node]) -> Option<Node> {
+        let mut result = self.body?.copy_subtree();
+        if arguments.len() != usize::from(self.parameter.is_some()) { return None; }
+        let mut stack = vec![&mut result];
+        while let Some(term) = stack.pop() {
+            if term.kind == Kind::Column {
+                let [column] = term.column_path()? else { return None };
+                if self.parameter? != column.as_text() { return None; }
+                *term = arguments.first()?.copy_subtree();
+            } else {
+                stack.extend(term.children.iter_mut());
+            }
+        }
+        Some(result)
+    }
+}
+
+pub fn integer_function(node: &Node) -> Option<IntegerFunction<'_>> {
+    match node.kind {
+        Kind::SqlIntegerFunction => Some(IntegerFunction {
+            name: node.children[0].as_text(),
+            parameter: (node.children[1].kind != Kind::Missing).then(||node.children[1].as_text()),
+            body: Some(&node.children[2]),
+            returns_set: node.value != 0,
+        }),
+        Kind::DropIntegerFunction => Some(IntegerFunction {
+            name: node.children[0].as_text(), parameter: (node.value != 0).then_some(b""),
+            body: None, returns_set: false,
+        }),
+        _ => None,
+    }
+}
+
 pub fn trigger_execute(node: &Node) -> Option<&[u8]> {
     if node.kind != Kind::TriggerExecute { return None; }
     Some(node.children.get(1)?.as_text())

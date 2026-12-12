@@ -749,6 +749,8 @@ pub enum NodeKind {
     DropTrigger,
     TriggerSource,
     TriggerExecute,
+    SqlIntegerFunction,
+    DropIntegerFunction,
     TriggerDefinition,
     TriggerOrder,
     CreateFunction,
