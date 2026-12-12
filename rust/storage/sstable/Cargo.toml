@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+compression = { workspace = true }
 micro-block = { workspace = true }
 storage-io = { workspace = true }
 storage-row = { workspace = true }

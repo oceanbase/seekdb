@@ -28,6 +28,8 @@ use transaction::{PhysicalTxPin, Reader, TabletId, TxId};
 use crate::macro_block::{append_index, finish_index, index_writer};
 
 pub mod macro_block;
+mod codec;
+pub use codec::{BlockPolicy, Compression, Micro, RowStoreType};
 mod key;
 pub use key::{append_pending_identity, decode_key, row_namespace, row_prefix};
 
@@ -172,23 +174,23 @@ impl<'a> Writer<'a> {
         if self.failed {
             return Err(micro_block::Error::InvalidData.into());
         }
-        let result = self.append(data);
+        let result = self.append(data, data);
         self.failed = result.is_err();
         result
     }
 
-    fn append(&mut self, data: &[u8]) -> Result<()> {
-        if self.pending.append(data)? {
+    fn append(&mut self, flat: &[u8], data: &[u8]) -> Result<()> {
+        if self.pending.append_stored(flat, data)? {
             return Ok(());
         }
         let next = macro_block::Writer::new(self.normal_limit)?;
         self.seal_macroblock(next)?;
-        if self.pending.append(data)? {
+        if self.pending.append_stored(flat, data)? {
             return Ok(());
         }
         if self.normal_limit < self.limit {
             let mut wide = macro_block::Writer::new(self.limit)?;
-            if wide.append(data)? {
+            if wide.append_stored(flat, data)? {
                 let normal = std::mem::replace(&mut self.pending, wide);
                 return self.seal_macroblock(normal);
             }
@@ -390,7 +392,9 @@ impl Sstable {
                 file.recover_object(BlockObjectRef { first: id, length }, BlockKind::Data)?;
             let bytes = read_object(&object)?;
             let block = macro_block::Block::open(&bytes)?;
-            let first = block.microblock(0)?.cell(0, 0)?.bytes()?;
+            let mut scratch = Vec::new();
+            let child = block.projected(0, &mut scratch, Some(&[0]))?;
+            let first = child.cell(0, 0)?.bytes()?;
             if block.end_key()? != end
                 || macros
                     .last()

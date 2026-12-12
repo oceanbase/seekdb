@@ -35,6 +35,7 @@ pub struct RowWriter<'a> {
     microblock: FlatWriter,
     microblock_limit: usize,
     last_key: Option<Vec<u8>>,
+    policy: crate::BlockPolicy,
     has_overflow: bool,
     has_pending: bool,
 }
@@ -49,9 +50,15 @@ impl<'a> RowWriter<'a> {
             microblock: index_writer(COLUMNS, microblock_limit)?,
             microblock_limit,
             last_key: None,
+            policy: Default::default(),
             has_overflow: false,
             has_pending: false,
         })
+    }
+
+    pub fn with_policy(mut self, policy: crate::BlockPolicy) -> Self {
+        self.policy = policy;
+        self
     }
 
     pub fn with_layout(mut self, layout: Option<Arc<Layout>>) -> Result<Self> {
@@ -172,7 +179,8 @@ impl<'a> RowWriter<'a> {
                 },
                 &[],
             )?;
-            self.table.append_microblock(&bytes)?;
+            let stored = self.policy.seal(&bytes, self.table.layout.as_deref())?;
+            self.table.append(&bytes, &stored)?;
             self.microblock = index_writer(width(self.table.layout.as_deref()), self.microblock_limit)?;
             self.has_overflow = false;
             self.has_pending = false;
@@ -323,8 +331,31 @@ impl RowCursor {
             self.bounds.1.as_ref().map(Vec::as_slice),
         );
         let mut rows = Vec::new();
-        for position in 0..block.microblock_count() {
-            let micro = block.microblock(position)?;
+        let columns = if !self.include_values {
+            Some(vec![0, 1])
+        } else if let (Some(layout), Some(ids)) = (&table.layout, &self.columns) {
+            let mut selected = vec![0, 1];
+            for (index, column) in layout.columns()[1..].iter().enumerate() {
+                if ids.binary_search(&column.id).is_ok() {
+                    selected.push(index as u32 + 2);
+                }
+            }
+            Some(selected)
+        } else {
+            None
+        };
+        let count = block.microblock_count();
+        let first = match bounds.0 {
+            Bound::Unbounded => 0,
+            Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.unwrap_or(count),
+        };
+        let end = match bounds.1 {
+            Bound::Unbounded => count,
+            Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.map_or(count, |i| i+1),
+        };
+        let mut scratch = Vec::new();
+        for position in first..end {
+            let micro = block.projected(position, &mut scratch, columns.as_deref())?;
             if micro.column_count() != width(table.layout.as_deref()) {
                 return Err(micro_block::Error::InvalidData.into());
             }

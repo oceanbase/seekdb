@@ -57,7 +57,7 @@ storage-engine: file-io storage-metadata storage-row tablet-storage transaction 
 storage-row:
 file-io:
 kv: dev/wal file-io storage-engine storage-metadata storage-row tablet-storage transaction
-sstable: dev/file-io dev/wal micro-block storage-io storage-row transaction
+sstable: compression dev/file-io dev/wal micro-block storage-io storage-row transaction
 storage-metadata: checksum file-io
 micro-block: checksum
 storage-io: checksum file-io

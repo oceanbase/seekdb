@@ -6,6 +6,7 @@ package(default_visibility = ["//rust:__subpackages__"])
 native_rust_library(
     crate_name = "sstable",
     deps = [
+        "//rust/libraries/compression:compression",
         "//rust/storage/micro-block:micro_block",
         "//rust/storage/storage-io:storage_io",
         "//rust/storage/storage-row:storage_row",

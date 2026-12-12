@@ -108,25 +108,33 @@ const TABLE_BLOCK_BYTES: u64 = 64 * 1024;
 /// Physical file geometry for one instance. It applies equally to flush and merge.
 #[derive(Clone, Copy)]
 pub struct TableLayout {
+    policy: BlockPolicy,
     block_bytes: u64,
     growth_bytes: u64,
     root: Option<(TabletId, Option<&'static storage_row::Layout>)>,
 }
 
+pub use sstable::{BlockPolicy, Compression, RowStoreType};
+
 impl TableLayout {
+    pub fn with_policy(mut self, policy: BlockPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
     pub fn with_root(mut self, id: TabletId, layout: Option<&'static storage_row::Layout>) -> Self {
         self.root = Some((id, layout));
         self
     }
 
     pub fn compact() -> Self {
-        Self { block_bytes: TABLE_BLOCK_BYTES, growth_bytes: 0, root: None }
+        Self { policy: BlockPolicy::default(), block_bytes: TABLE_BLOCK_BYTES, growth_bytes: 0, root: None }
     }
 }
 
 impl Default for TableLayout {
     fn default() -> Self {
-        Self { block_bytes: TABLE_BLOCK_BYTES, growth_bytes: 4 * 1024 * 1024, root: None }
+        Self { policy: BlockPolicy::default(), block_bytes: TABLE_BLOCK_BYTES, growth_bytes: 4 * 1024 * 1024, root: None }
     }
 }
 

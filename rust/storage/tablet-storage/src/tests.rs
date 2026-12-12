@@ -454,6 +454,11 @@ fn check_sstable_rows(path: &Path) {
             data: FrozenTabletData::Value(Arc::from(lob)),
         },
         PhysicalRow {
+            key: b"s".repeat(24_000),
+            version: 4,
+            data: FrozenTabletData::Value(Arc::from(b"wide boundary".as_slice())),
+        },
+        PhysicalRow {
             key: b"t".repeat(20_000),
             version: 3,
             data: FrozenTabletData::Value(Arc::from(b"wide key".as_slice())),
@@ -654,8 +659,9 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
     for (position, (key, version, value)) in expected.iter().enumerate() {
         let bytes = table.read_macroblock(position).unwrap();
         let block = bytes.open().unwrap();
+        let mut scratch = Vec::new();
         let child = block
-            .microblock(block.lower_bound(key).unwrap().unwrap())
+            .microblock(block.lower_bound(key).unwrap().unwrap(), &mut scratch)
             .unwrap();
         assert_eq!(child.cell(0, 0).unwrap(), Cell::Bytes(key));
         assert_eq!(child.cell(0, 1).unwrap().as_u64().unwrap(), *version);

@@ -218,7 +218,7 @@ impl crate::TabletStore {
             storage_io::GrowthPolicy { max_bytes: i64::MAX as u64, next_bytes: self.layout.growth_bytes },
             storage_io::SpaceBudget::default(),
         )?;
-        Ok(sstable::RowWriter::new(writer, 4096)?)
+        Ok(sstable::RowWriter::new(writer, 4096)?.with_policy(self.layout.policy))
     }
 }
 
@@ -239,7 +239,9 @@ impl TabletView {
             table.visit_blocks(&range.start, &range.end, |block, len| {
                 bytes = bytes.saturating_add(len);
                 for position in 0..block.microblock_count() {
-                    let key = block.microblock(position)?.cell(0, 0)?.bytes()?;
+                    let mut scratch = Vec::new();
+                    let child = block.projected(position, &mut scratch, Some(&[0]))?;
+                    let key = child.cell(0, 0)?.bytes()?;
                     if keep(key) {
                         split_keys.push(key.to_vec());
                     }

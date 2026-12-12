@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Pack sealed Flat microblocks and their end-key index into one macroblock.
+//! Pack sealed microblocks and their end-key index into one macroblock.
 
 use micro_block::{
     Cell, Error, FlatAppendOptions, FlatBlock, FlatDatum, FlatFinishOptions, FlatRowInfo,
@@ -46,7 +46,11 @@ impl Writer {
 
     /// A full macroblock leaves the incoming microblock untouched for a new writer.
     pub fn append(&mut self, bytes: &[u8]) -> Result<bool> {
-        let block = FlatBlock::new(bytes)?;
+        self.append_stored(bytes, bytes)
+    }
+
+    pub(crate) fn append_stored(&mut self, flat: &[u8], bytes: &[u8]) -> Result<bool> {
+        let block = FlatBlock::new(flat)?;
         let first = key_cell(&block, 0)?;
         if self.index.row_count() > 0 && first < self.last_key.as_slice() {
             return Err(Error::InvalidArgument);
@@ -223,13 +227,17 @@ impl<'a> Block<'a> {
         Ok((position < count).then_some(position))
     }
 
-    pub fn microblock(&self, position: usize) -> Result<FlatBlock<'a>> {
+    pub fn microblock<'b>(&'b self, position: usize, scratch: &'b mut Vec<u8>) -> Result<crate::Micro<'b>> {
+        self.projected(position, scratch, None)
+    }
+
+    pub fn projected<'b>(&'b self, position: usize, scratch: &'b mut Vec<u8>, columns: Option<&[u32]>) -> Result<crate::Micro<'b>> {
         let (start, end) = range(&self.index, position)?;
-        let block = FlatBlock::new(self.data.get(start..end).ok_or(Error::InvalidData)?)?;
+        let block = crate::Micro::open(self.data.get(start..end).ok_or(Error::InvalidData)?, scratch, columns)?;
         let last = block.row_count().checked_sub(1).ok_or(Error::InvalidData)?;
-        let first = key_cell(&block, 0)?;
+        let first = block.cell(0, 0)?.bytes()?;
         let end = key_cell(&self.index, position)?;
-        if key_cell(&block, last)? != end
+        if first.is_empty() || block.cell(last, 0)?.bytes()? != end
             || first > end
             || (position > 0 && first < key_cell(&self.index, position - 1)?)
         {
@@ -330,7 +338,8 @@ mod tests {
         assert_eq!(block.lower_bound(b"d\0").unwrap(), Some(1));
         assert_eq!(block.lower_bound(b"d\x01").unwrap(), Some(2));
         assert_eq!(block.lower_bound(b"zz").unwrap(), None);
-        let child = block.microblock(1).unwrap();
+        let mut scratch = Vec::new();
+        let child = block.microblock(1, &mut scratch).unwrap();
         assert_eq!(child.cell(1, 0).unwrap(), Cell::Bytes(b"d\0"));
         assert_eq!(child.cell(1, 1).unwrap(), Cell::Bytes(b"value"));
     }
@@ -375,6 +384,6 @@ mod tests {
         let mut bytes = writer.finish().unwrap().unwrap();
         bytes[one.len() - 1] ^= 1;
         let block = Block::open(&bytes).unwrap();
-        assert!(matches!(block.microblock(0), Err(Error::ChecksumMismatch)));
+        assert!(matches!(block.microblock(0, &mut Vec::new()), Err(Error::ChecksumMismatch)));
     }
 }
