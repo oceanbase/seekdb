@@ -145,3 +145,38 @@ fn arrow_varchar_checks_the_bound_character_limit_and_collation() {
     let batch = RecordBatch::try_new(schema, vec![Arc::new(long)]).unwrap();
     assert!(Batch::from_arrow(&batch).is_err());
 }
+
+#[test]
+fn unsigned_and_floating_kernels_share_native_buffers_and_write_validity() {
+    let mut out = BatchWriter::new(3, 2);
+    let mut first = out.column(0).unwrap().u64_output().unwrap();
+    first.values.copy_from_slice(&[u64::MAX, 9, 3]);
+    first.set_valid(1, false).unwrap();
+    assert!(first.set_valid(3, false).is_err());
+    let second = out.column(1).unwrap().f64_output().unwrap();
+    second.values.copy_from_slice(&[1.5, -0.0, 4.0]);
+    let result = out.finish().unwrap();
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("u", DataType::UInt64, true),
+        Field::new("f", DataType::Float64, false),
+    ]));
+    let batch = result.to_arrow(schema).unwrap();
+    let read = Batch::from_arrow(&batch).unwrap();
+    let NumericView::Dense { values, validity } = read.column(0).unwrap().u64_view().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(values[0], u64::MAX);
+    assert!(!validity.unwrap().is_valid(1));
+    let NumericView::Dense { values: f, .. } = read.column(1).unwrap().f64_view().unwrap() else {
+        panic!()
+    };
+    let NumericView::Dense {
+        values: original, ..
+    } = result.column(1).unwrap().f64_view().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(f.as_ptr(), original.as_ptr());
+    assert!(f[1].is_sign_negative());
+}

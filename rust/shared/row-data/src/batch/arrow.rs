@@ -15,7 +15,7 @@
 //! Positional exchange with Arrow. The caller owns the result names and SQL
 //! metadata and can reuse one Arrow schema for all batches of a query.
 
-use super::{Batch, BatchWriter, ColumnData, ColumnReader};
+use super::{Batch, BatchWriter, ColumnData, ColumnReader, NumberArray};
 use crate::{RowLayout, Value, ValueRef};
 use arrow_array::{
     Array, ArrayRef, BinaryArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
@@ -211,10 +211,25 @@ impl Batch {
 impl ColumnReader {
     fn to_arrow(&self, field: &Field) -> Result<ArrayRef, ArrowError> {
         let ty = field.data_type();
-        if let (DataType::Int64, ColumnData::I64(array), None) =
-            (ty, self.data.as_ref(), &self.indices)
-        {
-            return Ok(Arc::new(array.slice(self.start, self.len)));
+        if self.indices.is_none() {
+            let direct: Option<ArrayRef> = match (ty, self.data.as_ref()) {
+                (DataType::Int64, ColumnData::Numeric(NumberArray::Signed(a))) => {
+                    Some(Arc::new(a.slice(self.start, self.len)))
+                }
+                (DataType::UInt64, ColumnData::Numeric(NumberArray::Unsigned(a))) => {
+                    Some(Arc::new(a.slice(self.start, self.len)))
+                }
+                (DataType::Float32, ColumnData::Numeric(NumberArray::Float32(a))) => {
+                    Some(Arc::new(a.slice(self.start, self.len)))
+                }
+                (DataType::Float64, ColumnData::Numeric(NumberArray::Float64(a))) => {
+                    Some(Arc::new(a.slice(self.start, self.len)))
+                }
+                _ => None,
+            };
+            if let Some(array) = direct {
+                return Ok(array);
+            }
         }
         if let (DataType::Binary, ColumnData::Binary(array), None) =
             (ty, self.data.as_ref(), &self.indices)
@@ -311,28 +326,36 @@ impl ColumnReader {
                     .ok_or_else(|| invalid("unexpected Arrow array implementation"))?
             };
         }
-        macro_rules! values {
-            ($array:ty, $variant:ident) => {
-                ColumnData::Values(
+        macro_rules! widen {
+            ($array:ty, $wide:ty, $variant:ident) => {
+                ColumnData::Numeric(NumberArray::$variant(
                     downcast!($array)
                         .iter()
-                        .map(|x| x.map_or(Value::Null, |x| Value::$variant(x.into())))
-                        .collect(),
-                )
+                        .map(|v| v.map(Into::into))
+                        .collect::<$wide>(),
+                ))
             };
         }
         let data = match array.data_type() {
-            DataType::Int64 => ColumnData::I64(downcast!(Int64Array).clone()),
+            DataType::Int64 => {
+                ColumnData::Numeric(NumberArray::Signed(downcast!(Int64Array).clone()))
+            }
             DataType::Null => ColumnData::Constant(Value::Null),
-            DataType::Int8 => values!(Int8Array, Signed),
-            DataType::Int16 => values!(Int16Array, Signed),
-            DataType::Int32 => values!(Int32Array, Signed),
-            DataType::UInt8 => values!(UInt8Array, Unsigned),
-            DataType::UInt16 => values!(UInt16Array, Unsigned),
-            DataType::UInt32 => values!(UInt32Array, Unsigned),
-            DataType::UInt64 => values!(UInt64Array, Unsigned),
-            DataType::Float32 => values!(Float32Array, Float32),
-            DataType::Float64 => values!(Float64Array, Float64),
+            DataType::Int8 => widen!(Int8Array, Int64Array, Signed),
+            DataType::Int16 => widen!(Int16Array, Int64Array, Signed),
+            DataType::Int32 => widen!(Int32Array, Int64Array, Signed),
+            DataType::UInt8 => widen!(UInt8Array, UInt64Array, Unsigned),
+            DataType::UInt16 => widen!(UInt16Array, UInt64Array, Unsigned),
+            DataType::UInt32 => widen!(UInt32Array, UInt64Array, Unsigned),
+            DataType::UInt64 => {
+                ColumnData::Numeric(NumberArray::Unsigned(downcast!(UInt64Array).clone()))
+            }
+            DataType::Float32 => {
+                ColumnData::Numeric(NumberArray::Float32(downcast!(Float32Array).clone()))
+            }
+            DataType::Float64 => {
+                ColumnData::Numeric(NumberArray::Float64(downcast!(Float64Array).clone()))
+            }
             DataType::Binary => ColumnData::Binary(downcast!(BinaryArray).clone()),
             DataType::Utf8 => {
                 let c = character(field)?;

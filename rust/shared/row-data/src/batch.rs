@@ -14,13 +14,15 @@
 
 use std::sync::Arc;
 
-use arrow_array::{Array, BinaryArray, Int64Array, StringArray};
+use arrow_array::{types::ArrowPrimitiveType, Array, BinaryArray, PrimitiveArray, StringArray};
 use arrow_buffer::NullBuffer;
 
 use crate::{Error, Value, ValueRef};
 
+mod numeric;
+use numeric::NumberArray;
 mod writer;
-pub use writer::{BatchWriter, ColumnWriter, I64Output};
+pub use writer::{BatchWriter, ColumnWriter, I64Output, NumericOutput};
 pub mod arrow;
 #[cfg(test)]
 mod tests;
@@ -44,24 +46,40 @@ pub struct ColumnReader {
 
 #[derive(Debug)]
 enum ColumnData {
-    I64(Int64Array),
+    Numeric(NumberArray),
     Binary(BinaryArray),
     Utf8(StringArray, sql_types::CharacterType),
     Constant(Value),
     Values(Box<[Value]>),
 }
 
-pub enum I64View<'a> {
+pub type I64View<'a> = NumericView<'a, i64>;
+
+pub enum NumericView<'a, T> {
     Dense {
-        values: &'a [i64],
+        values: &'a [T],
         validity: Option<NullBuffer>,
     },
     Indexed {
-        values: &'a [i64],
+        values: &'a [T],
         validity: Option<&'a NullBuffer>,
         indices: &'a [usize],
     },
-    Constant(Option<i64>),
+    Constant(Option<T>),
+}
+
+macro_rules! numeric_reader {
+    ($method:ident, $native:ty, $kind:ident) => {
+        /// Borrow the existing buffers or a broadcast constant without gathering.
+        pub fn $method(&self) -> Option<NumericView<'_, $native>> {
+            match self.data.as_ref() {
+                ColumnData::Numeric(NumberArray::$kind(a)) => Some(self.numeric_view(a)),
+                ColumnData::Constant(Value::$kind(x)) => Some(NumericView::Constant(Some(*x))),
+                ColumnData::Constant(Value::Null) => Some(NumericView::Constant(None)),
+                _ => None,
+            }
+        }
+    };
 }
 
 impl ColumnReader {
@@ -96,8 +114,7 @@ impl ColumnReader {
     pub fn get(&self, row: usize) -> Result<ValueRef<'_>, Error> {
         let i = self.index(row)?;
         Ok(match self.data.as_ref() {
-            ColumnData::I64(array) if array.is_valid(i) => ValueRef::Signed(array.value(i)),
-            ColumnData::I64(_) => ValueRef::Null,
+            ColumnData::Numeric(array) => array.get(i),
             ColumnData::Binary(a) if a.is_valid(i) => ValueRef::Binary(a.value(i)),
             ColumnData::Utf8(a, c) if a.is_valid(i) => {
                 ValueRef::Text(a.value(i).as_bytes(), c.text)
@@ -116,28 +133,28 @@ impl ColumnReader {
         }
     }
 
-    /// A borrow of the existing representation; never gathers a selection.
-    pub fn i64_view(&self) -> Option<I64View<'_>> {
-        match self.data.as_ref() {
-            ColumnData::I64(array) => {
-                let range = self.start..self.start + self.len;
-                Some(match &self.indices {
-                    None => I64View::Dense {
-                        values: &array.values()[range],
-                        validity: array.nulls().map(|n| n.slice(self.start, self.len)),
-                    },
-                    Some(index) => I64View::Indexed {
-                        values: array.values(),
-                        validity: array.nulls(),
-                        indices: &index[range],
-                    },
-                })
-            }
-            ColumnData::Constant(Value::Signed(x)) => Some(I64View::Constant(Some(*x))),
-            ColumnData::Constant(Value::Null) => Some(I64View::Constant(None)),
-            _ => None,
+    fn numeric_view<'a, T: ArrowPrimitiveType>(
+        &'a self,
+        array: &'a PrimitiveArray<T>,
+    ) -> NumericView<'a, T::Native> {
+        let range = self.start..self.start + self.len;
+        match &self.indices {
+            None => NumericView::Dense {
+                values: &array.values()[range],
+                validity: array.nulls().map(|n| n.slice(self.start, self.len)),
+            },
+            Some(index) => NumericView::Indexed {
+                values: array.values(),
+                validity: array.nulls(),
+                indices: &index[range],
+            },
         }
     }
+
+    numeric_reader!(i64_view, i64, Signed);
+    numeric_reader!(u64_view, u64, Unsigned);
+    numeric_reader!(f32_view, f32, Float32);
+    numeric_reader!(f64_view, f64, Float64);
 
     pub fn get_owned(&self, row: usize) -> Result<Value, Error> {
         match self.data.as_ref() {

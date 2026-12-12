@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::numeric::Numbers;
 use super::{Batch, ColumnData, ColumnReader};
 use crate::{Error, Value};
-use arrow_array::Int64Array;
 use arrow_buffer::NullBufferBuilder;
 
 /// A column is private until every logical row has a value and the batch is sealed.
@@ -35,16 +35,18 @@ pub struct ColumnWriter {
 
 enum Values {
     Nulls(usize),
-    I64(Vec<i64>, NullBufferBuilder),
+    Numeric(Numbers, NullBufferBuilder),
     Other(Vec<Value>),
 }
 
-pub struct I64Output<'a> {
-    pub values: &'a mut [i64],
+pub type I64Output<'a> = NumericOutput<'a, i64>;
+
+pub struct NumericOutput<'a, T> {
+    pub values: &'a mut [T],
     validity: &'a mut NullBufferBuilder,
 }
 
-impl I64Output<'_> {
+impl<T> NumericOutput<'_, T> {
     pub fn set_valid(&mut self, row: usize, valid: bool) -> Result<(), Error> {
         if row >= self.values.len() {
             return Err(Error::InvalidRow);
@@ -112,11 +114,30 @@ impl BatchWriter {
     }
 }
 
+macro_rules! numeric_output {
+    ($method:ident, $ty:ty, $kind:ident) => {
+        /// Borrow an exclusive initialized output. The kernel marks SQL NULLs with set_valid.
+        pub fn $method(&mut self) -> Option<NumericOutput<'_, $ty>> {
+            if !matches!(self.values, Values::Nulls(0)) {
+                return None;
+            }
+            self.values = Values::Numeric(
+                Numbers::$kind(vec![<$ty>::default(); self.rows]),
+                NullBufferBuilder::new_with_len(self.rows),
+            );
+            let Values::Numeric(Numbers::$kind(values), validity) = &mut self.values else {
+                unreachable!()
+            };
+            Some(NumericOutput { values, validity })
+        }
+    };
+}
+
 impl ColumnWriter {
     fn written(&self) -> usize {
         match &self.values {
             Values::Nulls(n) => *n,
-            Values::I64(v, _) => v.len(),
+            Values::Numeric(_, validity) => validity.len(),
             Values::Other(v) => v.len(),
         }
     }
@@ -129,44 +150,37 @@ impl ColumnWriter {
         }
         match (&mut self.values, value) {
             (Values::Nulls(n), Value::Null) => *n += 1,
-            (Values::Nulls(n), Value::Signed(x)) => {
-                let mut values = Vec::with_capacity(self.rows.min(64).max(*n + 1));
-                values.resize(*n, 0);
-                values.push(x);
-                let mut validity = NullBufferBuilder::new(values.capacity());
-                validity.append_n_nulls(*n);
-                validity.append_non_null();
-                self.values = Values::I64(values, validity);
-            }
             (Values::Nulls(n), value) => {
-                let mut values = Vec::with_capacity(self.rows.min(64).max(*n + 1));
-                values.resize(*n, Value::Null);
-                values.push(value);
-                self.values = Values::Other(values);
+                let capacity = self.rows.min(64).max(*n + 1);
+                if let Some(data) = Numbers::start(&value, *n, capacity) {
+                    let mut validity = NullBufferBuilder::new(capacity);
+                    validity.append_n_nulls(*n);
+                    validity.append_non_null();
+                    self.values = Values::Numeric(data, validity);
+                } else {
+                    let mut values = Vec::with_capacity(capacity);
+                    values.resize(*n, Value::Null);
+                    values.push(value);
+                    self.values = Values::Other(values);
+                }
             }
-            (Values::I64(values, validity), Value::Signed(x)) => {
-                values.push(x);
-                validity.append_non_null();
-            }
-            (Values::I64(values, validity), Value::Null) => {
-                values.push(0);
-                validity.append_null();
-            }
-            (Values::I64(values, validity), value) => {
-                // A dynamically typed SQL result can vary across rows.
-                let mut scalars: Vec<_> = values
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &x)| {
-                        if validity.is_valid(i) {
-                            Value::Signed(x)
-                        } else {
-                            Value::Null
-                        }
-                    })
-                    .collect();
-                scalars.push(value);
-                self.values = Values::Other(scalars);
+            (Values::Numeric(values, validity), value) => {
+                if values.push(&value) {
+                    validity.append(!value.is_null());
+                } else {
+                    // Untyped SQL expressions can change their payload kind between rows.
+                    let mut mixed: Vec<_> = (0..row)
+                        .map(|i| {
+                            if validity.is_valid(i) {
+                                values.value(i)
+                            } else {
+                                Value::Null
+                            }
+                        })
+                        .collect();
+                    mixed.push(value);
+                    self.values = Values::Other(mixed);
+                }
             }
             (Values::Other(values), value) => values.push(value),
         }
@@ -183,21 +197,10 @@ impl ColumnWriter {
         self.set(row, Value::Binary(value.into()))
     }
 
-    /// Reserve the entire output for a typed kernel. Values start at zero and
-    /// are all valid. The caller sets the validity of SQL NULL rows explicitly.
-    pub fn i64_output(&mut self) -> Option<I64Output<'_>> {
-        if !matches!(self.values, Values::Nulls(0)) {
-            return None;
-        }
-        self.values = Values::I64(
-            vec![0; self.rows],
-            NullBufferBuilder::new_with_len(self.rows),
-        );
-        let Values::I64(values, validity) = &mut self.values else {
-            unreachable!()
-        };
-        Some(I64Output { values, validity })
-    }
+    numeric_output!(i64_output, i64, Signed);
+    numeric_output!(u64_output, u64, Unsigned);
+    numeric_output!(f32_output, f32, Float32);
+    numeric_output!(f64_output, f64, Float64);
 
     fn finish(self) -> Result<ColumnReader, Error> {
         if self.written() != self.rows {
@@ -205,8 +208,8 @@ impl ColumnWriter {
         }
         let data = match self.values {
             Values::Nulls(_) => ColumnData::Constant(Value::Null),
-            Values::I64(values, validity) => {
-                ColumnData::I64(Int64Array::new(values.into(), validity.build()))
+            Values::Numeric(numbers, validity) => {
+                ColumnData::Numeric(numbers.finish(validity.build()))
             }
             Values::Other(values) => ColumnData::Values(values.into_boxed_slice()),
         };
