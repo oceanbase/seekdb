@@ -17,7 +17,7 @@ use std::os::fd::AsRawFd;
 
 const TABLET: TabletId = TabletId(42);
 const COUNT: u64 = 32768;
-// Physical prefix of one BLKOBJ01 fragment. Verify it against the real
+// Physical prefix of one BLKOBJ02 fragment. Verify it against the real
 // BlockObject during index construction before trusting any slices.
 const PREFIX: usize = 48;
 
@@ -255,4 +255,27 @@ fn compare_reads() {
         index[1].fetch(&file).unwrap();
         assert!(table.read_macroblock(0).is_err());
     }
+}
+
+#[test]
+fn point_read_checks_only_the_selected_child_after_warmup() {
+    let dir = Directory::new("checked-point");
+    let (file,table) = make_file(&dir.0.join("data"),SIZES[0]);
+    let index=children(&file,&table);
+    let get=|n:u64| {
+        let key=row_prefix(TABLET,&n.to_be_bytes());
+        let mut end=key.clone();
+        end.extend_from_slice(&[255;8]);
+        table.rows((std::ops::Bound::Included(key),std::ops::Bound::Included(end)),false).next().unwrap()
+    };
+    assert_eq!(get(0).unwrap().key,0u64.to_be_bytes());
+    let second=&index[1];
+    assert_eq!(second.id,index[0].id);
+    let pos=second.start as u64;
+    let byte=read(&file,second.id,second.start,1)[0];
+    file.region(second.id,pos..pos+1).unwrap().write_at(&[byte^1],0).result.unwrap();
+    assert!(table.read_macroblock(0).is_err());
+    assert_eq!(get(0).unwrap().key,0u64.to_be_bytes());
+    let next=decode_key(&index[0].end).unwrap().0;
+    assert!(get(u64::from_be_bytes(next.try_into().unwrap())+1).is_err());
 }

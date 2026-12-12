@@ -22,7 +22,7 @@ use file_io::AlignedBuffer;
 
 use crate::{
     BlockError, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion, GrowthPolicy,
-    HEADER_PAGE_SIZE, SpaceBudget, UnmarkedBlockFile,
+    SpaceBudget, UnmarkedBlockFile, HEADER_PAGE_SIZE,
 };
 use checksum::crc32c;
 
@@ -377,4 +377,45 @@ fn number(bytes: &[u8]) -> u64 {
             .try_into()
             .expect("eight bytes in block object header"),
     )
+}
+
+/// A subrange checksum derived from an already verified immutable object.
+pub struct VerifiedSpan {
+    offset: usize,
+    length: usize,
+    checksum: u64,
+}
+
+impl BlockObject {
+    pub fn charge_index(&self, bytes: usize, limit: usize) -> Option<crate::IndexCharge> {
+        self.0.hold.charge(bytes, limit)
+    }
+    pub fn span(&self, offset: usize, data: &[u8]) -> Option<VerifiedSpan> {
+        if self.0.members.len() != 1
+            || offset.checked_add(data.len())? as u64 > self.reference().length.get()
+        {
+            return None;
+        }
+        Some(VerifiedSpan {
+            offset,
+            length: data.len(),
+            checksum: crc32c(0, data),
+        })
+    }
+    pub fn read_span(&self, span: &VerifiedSpan) -> Result<Vec<u8>, BlockError> {
+        let start = HEADER + span.offset;
+        let end = start + span.length;
+        let aligned = start / HEADER_PAGE_SIZE * HEADER_PAGE_SIZE;
+        let limit = end.next_multiple_of(HEADER_PAGE_SIZE);
+        let id = self.reference().first;
+        let region = self.0.hold.region(id, aligned as u64..limit as u64)?;
+        let mut buf = block_buffer((limit - aligned) as u64)?;
+        let transfer = region.read_at(buf.as_mut_slice(), 0);
+        transfer.result?;
+        let data = &buf.as_slice()[start - aligned..end - aligned];
+        if transfer.bytes != limit - aligned || crc32c(0, data) != span.checksum {
+            return Err(BlockError::ChecksumMismatch);
+        }
+        Ok(data.to_vec())
+    }
 }

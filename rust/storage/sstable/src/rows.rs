@@ -342,8 +342,7 @@ impl RowCursor {
     }
 
     fn load(&self, table: &Sstable, index: usize) -> Result<Vec<StoredRow>> {
-        let block = table.read_macroblock(index)?;
-        let block = block.open()?;
+
         let owner = row_namespace(table.tablet);
         let bounds = (
             self.bounds.0.as_ref().map(Vec::as_slice),
@@ -355,6 +354,25 @@ impl RowCursor {
             ReadSelection::Ordinals(positions) => Some(positions.as_slice()),
             _ => None,
         };
+        let mut scratch = Vec::new();
+        let item = &table.macros[index];
+        let narrow = match bounds {
+            (Bound::Included(lo) | Bound::Excluded(lo), Bound::Included(hi) | Bound::Excluded(hi))
+                if lo <= hi && item.inline.is_none() => Some((lo,hi)),
+            _ => None,
+        };
+        if let (Some((lo,hi)),Some(Some(dir))) = (narrow,item.directory.get()) {
+            if let Some(data) = dir.read(&item.object,lo,hi)? {
+                let micro = crate::Micro::open(&data, &mut scratch, columns)?;
+                self.collect_rows(table,&micro,columns,&bounds,&owner,&mut rows)?;
+                return Ok(rows);
+            }
+        }
+        let data = table.read_macroblock(index)?;
+        let block = data.open()?;
+        if narrow.is_some() && item.directory.get().is_none() {
+            let _ = item.directory.set(crate::directory::Directory::build(&item.object,&data.0,&block)?);
+        }
         let count = block.microblock_count();
         let first = match bounds.0 {
             Bound::Unbounded => 0,
@@ -364,18 +382,24 @@ impl RowCursor {
             Bound::Unbounded => count,
             Bound::Included(key) | Bound::Excluded(key) => block.lower_bound(key)?.map_or(count, |i| i+1),
         };
-        let mut scratch = Vec::new();
         for position in first..end {
             let micro = block.projected(position, &mut scratch, columns)?;
+            self.collect_rows(table,&micro,columns,&bounds,&owner,&mut rows)?;
+        }
+        Ok(rows)
+    }
+
+    fn collect_rows(&self, table:&Sstable, micro:&crate::Micro<'_>, columns:Option<&[u32]>,
+        bounds:&(Bound<&[u8]>,Bound<&[u8]>),owner:&[u8],rows:&mut Vec<StoredRow>)->Result<()> {
             if micro.column_count() != width(table.layout.as_deref()) {
                 return Err(micro_block::Error::InvalidData.into());
             }
             for position in 0..micro.row_count() {
                 let key = micro.cell(position, 0)?.bytes()?;
-                if !RangeBounds::<[u8]>::contains(&bounds, key) {
+                if !RangeBounds::<[u8]>::contains(bounds, key) {
                     continue;
                 }
-                if !key.starts_with(&owner) {
+                if !key.starts_with(owner) {
                     return Err(micro_block::Error::InvalidData.into());
                 }
                 let (key, version) =
@@ -414,8 +438,7 @@ impl RowCursor {
                     payload,
                 });
             }
-        }
-        Ok(rows)
+        Ok(())
     }
 
     fn advance(&mut self, table: &Sstable) -> Result<Option<StoredRow>> {

@@ -14,10 +14,10 @@
 
 use crate::extents::FreeSpace;
 use crate::{
-    BlockError, FileSize, GrowthPolicy, HEADER_PAGE_SIZE, capacity, encode_block_header,
-    validate_block_header,
+    capacity, encode_block_header, validate_block_header, BlockError, FileSize, GrowthPolicy,
+    HEADER_PAGE_SIZE,
 };
-use file_io::{AlignedBuffer, Allocation, ExclusiveFile, Transfer, allocate};
+use file_io::{allocate, AlignedBuffer, Allocation, ExclusiveFile, Transfer};
 use std::collections::{BTreeMap, VecDeque};
 const PAGE: u64 = HEADER_PAGE_SIZE as u64;
 // A signed file offset has 51 page bits. Zero in the length field means a full configured block.
@@ -150,6 +150,7 @@ struct State {
 }
 
 struct Inner {
+    index_bytes: std::sync::atomic::AtomicUsize,
     file: Arc<ExclusiveFile>,
     path: PathBuf,
     block_size: u64,
@@ -447,6 +448,7 @@ impl UnmarkedBlockFile {
         match initialized {
             Ok(state) => Ok(Self {
                 inner: Arc::new(Inner {
+                    index_bytes: Default::default(),
                     file: Arc::new(file),
                     path: path.to_owned(),
                     block_size: config.block_size,
@@ -1367,4 +1369,25 @@ fn creation_fault(stage: CreationStage) -> Result<(), BlockError> {
             _ => BlockError::Io(io::Error::from_raw_os_error(28)),
         })
     })
+}
+
+/// File-local accounting for optional read indexes. Dropping a view returns
+/// its charge even if the owning store has already closed.
+pub struct IndexCharge(Arc<Inner>, usize);
+impl Drop for IndexCharge {
+    fn drop(&mut self) {
+        self.0.index_bytes.fetch_sub(self.1, Ordering::Relaxed);
+    }
+}
+impl BlockGroup {
+    pub(crate) fn charge(&self, bytes: usize, limit: usize) -> Option<IndexCharge> {
+        let inner = &self.0.inner;
+        inner
+            .index_bytes
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                n.checked_add(bytes).filter(|&n| n <= limit)
+            })
+            .ok()?;
+        Some(IndexCharge(inner.clone(), bytes))
+    }
 }

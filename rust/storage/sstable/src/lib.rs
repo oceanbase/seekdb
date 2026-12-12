@@ -31,6 +31,7 @@ pub mod macro_block;
 mod codec;
 pub use codec::{BlockPolicy, Compression, Micro, RowStoreType};
 mod key;
+mod directory;
 pub use key::{append_pending_identity, decode_key, row_namespace, row_prefix};
 
 /// Largest logical row that leaves room for its physical record tag.
@@ -100,6 +101,7 @@ pub struct Writer<'a> {
 }
 
 struct Macro {
+    directory: OnceLock<Option<Box<directory::Directory>>>,
     end_key: Vec<u8>,
     object: BlockObject,
     inline: Option<std::ops::Range<usize>>,
@@ -229,7 +231,7 @@ impl<'a> Writer<'a> {
         if !accepted {
             return Err(micro_block::Error::SizeOverflow.into());
         }
-        self.macros.push(Macro { end_key, object, inline: None });
+        self.macros.push(Macro { directory:OnceLock::new(), end_key, object, inline: None });
         Ok(())
     }
 
@@ -283,7 +285,7 @@ impl<'a> Writer<'a> {
         let root = root.finish()?;
         if let Some(end_key) = key {
             let start = HEADER + layout.len();
-            self.macros.push(Macro {end_key, object:root.clone(), inline:Some(start..start+index.len())});
+            self.macros.push(Macro {directory:OnceLock::new(),end_key, object:root.clone(), inline:Some(start..start+index.len())});
         }
         debug_assert_eq!(root.reference().length.get(), root_size as u64);
         Ok(Some(Sstable {
@@ -401,7 +403,7 @@ impl Sstable {
             block.projected(0, &mut scratch, Some(&[0]))?;
             let start = HEADER + size;
             let macros = vec![Macro {
-                end_key:block.end_key()?.to_vec(), object:root.clone(), inline:Some(start..start+index.len()),
+                directory:OnceLock::new(),end_key:block.end_key()?.to_vec(), object:root.clone(), inline:Some(start..start+index.len()),
             }];
             return Ok(Self {tablet,layout,root,transactions,pins:OnceLock::new(),macros,overflow:Vec::new()});
         }
@@ -441,7 +443,7 @@ impl Sstable {
                 return Err(micro_block::Error::InvalidData.into());
             }
             macros.push(Macro {
-                end_key: end.to_vec(),
+                directory:OnceLock::new(),end_key: end.to_vec(),
                 object, inline: None,
             });
         }

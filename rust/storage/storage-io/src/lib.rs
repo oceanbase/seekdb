@@ -32,11 +32,11 @@ pub use startup_layout::{StartupLayout, StartupMode, inspect_startup_layout};
 pub mod statistics;
 
 pub use block_file::{
-    BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion, BlockSnapshot,
+    IndexCharge, BlockConfig, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion, BlockSnapshot,
     SpaceBudget,
     UnmarkedBlockFile,
 };
-pub use block_object::{BlockObject, BlockObjectRef, BlockObjectWriter};
+pub use block_object::{VerifiedSpan, BlockObject, BlockObjectRef, BlockObjectWriter};
 #[cfg(test)]
 pub(crate) use block_file::ReleaseOutcome;
 pub use header::{encode_block_header, validate_block_header, HEADER_PAGE_SIZE};

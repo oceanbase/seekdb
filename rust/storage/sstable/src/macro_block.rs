@@ -207,7 +207,8 @@ impl<'a> Block<'a> {
         })
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn child_end(&self, index:usize)->Result<&[u8]>{key_cell(&self.index,index)}
+
     pub(crate) fn child_range(&self, index: usize) -> Result<(usize, usize)> {
         range(&self.index, index)
     }
