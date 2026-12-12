@@ -315,6 +315,8 @@ impl Bound {
 
 #[derive(Clone)]
 pub(super) struct Routing {
+    relation: String,
+    nested: std::collections::BTreeMap<usize, Routing>,
     terms: Vec<Term>,
     destinations: Vec<(Bound, usize)>,
     default: Option<usize>,
@@ -430,6 +432,7 @@ impl Table {
         source: &[u8],
     ) -> Result<(), QueryError> {
         let terms = Term::compile(create, source, &self.columns, slot)?;
+        let mut nested = std::collections::BTreeMap::new();
         let mut destinations = Vec::new();
         let mut default = None;
         let children = access
@@ -486,8 +489,7 @@ impl Table {
                 .bind_elements_for_storage::<()>(true)
                 .map_err(|_| QueryError::InvalidRow)?;
             let layout = Self::layout_for(elements.columns)?;
-            if elements.partition.is_some()
-                || layout.columns.len() != self.columns.len()
+            if layout.columns.len() != self.columns.len()
                 || layout
                     .columns
                     .iter()
@@ -496,6 +498,17 @@ impl Table {
             {
                 return Err(QueryError::Unsupported);
             }
+            let subtree = if let Some(partition) = elements.partition {
+                if partition.hash {
+                    return Err(QueryError::Unsupported);
+                }
+                Some(access.table(sql_engine::TableReference {
+                    database: Some(database.as_bytes()),
+                    name: child.name.as_bytes(),
+                })?)
+            } else {
+                None
+            };
             self.partitions.push(Partition {
                 target: transaction::WriteTarget {
                     tablet: child.table.tablet,
@@ -513,8 +526,16 @@ impl Table {
                         .collect(),
                 }),
             });
+            if let Some(subtree) = subtree {
+                // The child's own tablet occupies ordinal. Descendant ordinals
+                // remain relative to it, in the same order as its scan targets.
+                nested.insert(ordinal, subtree.routing.ok_or(QueryError::InvalidRow)?);
+                self.partitions.extend(subtree.partitions.into_iter().skip(1));
+            }
         }
         self.routing = Some(Routing {
+            relation: self.name.clone(),
+            nested,
             terms,
             destinations,
             default,
@@ -524,7 +545,7 @@ impl Table {
 
     pub(super) fn destination(&self, routing: &Routing, row: &[Value]) -> Result<usize, QueryError> {
         let key = Term::evaluate(&routing.terms, row)?;
-        routing
+        let ordinal = routing
             .destinations
             .iter()
             .find_map(|(bound, ordinal)| bound.contains(&key).then_some(*ordinal))
@@ -539,12 +560,16 @@ impl Table {
                 let value = key.display();
                 QueryError::semantic(
                     "23514",
-                    format!("no partition of relation {:?} found for row", self.name),
+                    format!("no partition of relation {:?} found for row", routing.relation),
                 )
                 .detailed(format!(
                     "Partition key of the failing row contains ({column}) = ({value})."
                 ))
-            })
+            })?;
+        if let Some(child) = routing.nested.get(&ordinal) {
+            return Ok(ordinal + self.destination(child, row)?);
+        }
+        Ok(ordinal)
     }
 
     pub(crate) fn check_default_candidate(&self, child: &Table) -> Result<(), QueryError> {

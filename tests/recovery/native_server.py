@@ -822,6 +822,24 @@ def run_ddl_constraints(binary, work):
             cursor.execute("INSERT INTO zones VALUES (1, 'ok')")
             cursor.execute("SELECT * FROM east")
             assert cursor.fetchall() == [(1, "ok")]
+            cursor.execute("CREATE TABLE tree(a text, b int DEFAULT 1) PARTITION BY LIST(a)")
+            expect_error(cursor, "CREATE TABLE repeated PARTITION OF tree (b NOT NULL, b DEFAULT 5) DEFAULT", "42701")
+            cursor.execute("CREATE TABLE branch PARTITION OF tree (b NOT NULL DEFAULT 2) FOR VALUES IN ('x') PARTITION BY RANGE(b)")
+            cursor.execute("CREATE TABLE leaf PARTITION OF branch FOR VALUES FROM (0) TO (3)")
+            cursor.execute("INSERT INTO tree(a) VALUES ('x')")
+            cursor.execute("INSERT INTO branch(a) VALUES ('x')")
+            expect_error(cursor, "INSERT INTO tree VALUES ('x', 8)", "23514")
+            cursor.execute("CREATE TABLE spare PARTITION OF branch DEFAULT")
+            cursor.execute("INSERT INTO tree VALUES ('x', 8)")
+            cursor.execute("SELECT * FROM leaf ORDER BY b")
+            assert cursor.fetchall() == [('x', 1), ('x', 2)]
+            expect_error(cursor, "CREATE TEMP TABLE mixed PARTITION OF tree DEFAULT", "0A000")
+            cursor.execute("CREATE TEMP TABLE transient(k int) PARTITION BY LIST(k)")
+            cursor.execute("CREATE TEMP TABLE transient_default PARTITION OF transient DEFAULT")
+            cursor.execute("INSERT INTO transient VALUES (19)")
+            cursor.execute("SELECT * FROM transient_default")
+            assert cursor.fetchall() == [(19,)]
+            cursor.execute("DROP TABLE transient")
             cursor.execute("CREATE TABLE dates(d date) PARTITION BY RANGE(d)")
             cursor.execute("CREATE TABLE feb PARTITION OF dates FOR VALUES FROM ('2024-02-01') TO ('2024-03-01')")
             cursor.execute("INSERT INTO dates VALUES ('2024-02-29'), (DATE '2024-02-12')")
@@ -1075,6 +1093,9 @@ def run_ddl_constraints(binary, work):
             cursor.execute("SELECT * FROM dates", binary=True)
             assert sorted(str(row[0]) for row in cursor.fetchall()) == ["2024-02-12", "2024-02-29"]
             cursor.execute("DROP TABLE dates")
+            cursor.execute("SELECT b, tableoid::regclass FROM tree ORDER BY b")
+            assert cursor.fetchall() == [(1, "leaf"), (2, "leaf"), (8, "spare")]
+            cursor.execute("DROP TABLE tree")
             cursor.execute("SELECT * FROM catalog_copy")
             assert cursor.fetchall() == [("opt_out", "r")]
             cursor.execute("SELECT a FROM snapshot_copy")

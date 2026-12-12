@@ -126,7 +126,7 @@ impl Session {
 }
 
 // The catalog stores CREATE TABLE text. Only edit spans identified by the parser.
-fn revise_definition(
+pub(super) fn revise_definition(
     definition: &[u8],
     column: &[u8],
     attribute: ColumnAttribute<'_>,

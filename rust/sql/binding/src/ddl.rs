@@ -247,7 +247,8 @@ pub fn bind_columns_with_lobs<'a>(
                     default = Some(column_default(kind, size, attribute)?);
                 }
                 NodeKind::Collation if matches!(kind, ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char | ColumnKind::Text(_))
-                    && native_collation(attribute.as_text()) => (),
+                    && (native_collation(attribute.as_text()) || native_storage &&
+                        matches!(attribute.as_text(), b"C" | b"POSIX" | b"default")) => (),
                 _ => return Err(ColumnError::Unsupported),
             }
         }

@@ -1859,7 +1859,9 @@ peg::parser! {
                 } else { value }
             }
         rule bound_expr() -> Node
-            = start:position!() value:expr(0) end:position!() { value.at(start,end) }
+            = enabled(mode.fold_identifiers) start:position!() kw("name") value:string_expression()
+                (kw("collate") collation_name())? end:position!() { value.at(start,end) }
+            / start:position!() value:expr(0) end:position!() { value.at(start,end) }
         rule range_datum() -> Node
             = start:position!() kw("minvalue") {Node::new(Kind::MinValue,vec![]).at(start,start+8)}
             / start:position!() kw("maxvalue") {Node::new(Kind::MaxValue,vec![]).at(start,start+8)}
@@ -2110,7 +2112,7 @@ peg::parser! {
                 kw("attach") kw("partition") child:relation_name() kw("default") {?
                 Ok(Node::new(Kind::AttachDefault,vec![Node::relation(parent)?,Node::relation(child)?]))
             }
-            / kw("create") kw("table") name:relation_name() kw("partition") kw("of") parent:relation_name()
+            / kw("create") temp:temporary()? kw("table") name:relation_name() kw("partition") kw("of") parent:relation_name()
                 overrides:("(" _ values:((check_constraint() / name:ident() (kw("with") kw("options"))? attrs:column_attribute()+ {
                     Node::new(Kind::ColumnDefinition, vec![Node::name(name), Node::new(Kind::ColumnAttributes, attrs)])
                 }) ++ ("," _)) ")" _ { values })?
@@ -2130,12 +2132,12 @@ peg::parser! {
                         kw("to") "(" _ upper:(range_datum() ++ ("," _)) ")" _ {
                         Node::new(Kind::RangePartitionElement,vec![
                             Node::new(Kind::ExprList,lower).at(start,start),Node::new(Kind::ExprList,upper)]).at(spec,start)
-                    }) bound_end:position!() partition:partition_option()? {?
+                    }) bound_end:position!() partition:(start:position!() value:partition_option() end:position!() { value.at(start,end) })? {?
                 let bound = if bound.kind==Kind::Default { bound.at(bound_start,bound_end) } else { bound };
                 let mut children = vec![Node::relation(name)?, Node::relation(parent)?,
                     Node::new(Kind::TableElements, overrides.unwrap_or_default()), bound];
                 children.extend(partition);
-                Ok(Node::new(Kind::CreatePartition,children))
+                Ok(Node::new(Kind::CreatePartition,children).value(u64::from(temp.is_some())))
             }
             / enabled(mode.fold_identifiers) kw("create") kw("domain") name:ident() kw("as")? start:position!() ty:data_type() end:position!() {
                 Node::new(Kind::CreateDomain,vec![ty.at(start,end)]).text(name.text)
@@ -2160,6 +2162,7 @@ peg::parser! {
                 elements:("(" _ start:position!() elements:((from:position!() value:table_element() to:position!() { value.at(from,to) }) ** ("," _)) end:position!() ")" _ { (start,end,elements) })?
                 parents:(kw("inherits") "(" _ names:(relation_name() ++ ("," _)) ")" _ { names })?
                 options:((value:table_option() ("," _)? { value })*) partition:partition_option()?
+                storage:(enabled(mode.fold_identifiers && partition.is_some()) &kw("with") value:table_option() { value })?
                 execute:(enabled(mode.fold_identifiers) kw("as") kw("execute") name:ident() { Node::name(name).with_kind(Kind::Execute) })?
                 query:(enabled(execute.is_none()) modifier:(kw("ignore") { Kind::Ignore } / kw("replace") { Kind::Replace })? kw("as")? query:select(0) { (modifier,query) })? {?
                 if elements.is_none() && query.is_none() && execute.is_none() { return Err("table columns or SELECT"); }
@@ -2168,7 +2171,7 @@ peg::parser! {
                 let (start,end,elements) = elements.unwrap_or_default();
                 let mut node = ddl::CreateTable {
                     relation:Node::relation(name)?, elements,
-                    options:options.into_iter().filter(|option| option.kind!=Kind::Missing).collect(), partition,
+                    options:options.into_iter().chain(storage).filter(|option| option.kind!=Kind::Missing).collect(), partition,
                     query:query.map(|(modifier,query)| ddl::TableQuery { query, modifier, hints:hints.unwrap_or_default() }),
                     temporary, unlogged, if_not_exists:absent.is_some(),
                 }.into_node();
