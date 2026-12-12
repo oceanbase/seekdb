@@ -1391,3 +1391,16 @@ impl BlockGroup {
         Some(IndexCharge(inner.clone(), bytes))
     }
 }
+
+impl BlockFile {
+    /// A sparse file is worth evacuating only if holes below the live end
+    /// could absorb the suffix. Keep spare space to avoid resize oscillation.
+    pub fn evacuation_boundary(&self, reserve: u64) -> Option<u64> {
+        let state = self.inner.lock();
+        let used = (state.pages - state.free.pages) as u64 * PAGE;
+        let high = state.free.tail(state.pages) as u64 * PAGE;
+        let holes = high - used;
+        (holes >= reserve && holes >= high / 3 && holes >= 2 * self.block_size())
+            .then_some(used + holes / 2)
+    }
+}

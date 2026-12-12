@@ -22,6 +22,7 @@ pub use flush::FlushOutcome;
 mod fork;
 pub use backfill_log::{BackfillAttempt, BackfillBuild, BackfillSource};
 mod history;
+mod space;
 mod metadata;
 mod image;
 pub use sstable::macro_block;

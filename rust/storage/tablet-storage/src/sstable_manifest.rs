@@ -407,3 +407,13 @@ fn decode(bytes: Option<&[u8]>) -> Result<Vec<BlockObjectRef>> {
 fn identity(reference: BlockObjectRef) -> (u64, u64) {
     (reference.first.index(), reference.first.generation())
 }
+
+impl Store {
+    // Copy IDs under the read lock. Allocation and IO must run outside it.
+    pub(crate) fn view_batch(&self,after:Option<TabletId>,limit:usize)->Result<Vec<TabletId>>{
+        use std::ops::Bound::*;
+        let state=self.read_state()?;
+        Ok(state.views.range((after.map_or(Unbounded,Excluded),Unbounded))
+            .take(limit).map(|(&id,_)|id).collect())
+    }
+}

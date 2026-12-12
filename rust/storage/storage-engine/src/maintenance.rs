@@ -25,6 +25,7 @@ const TABLET_MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(1);
 pub(super) struct Maintenance {
     observed_lsn: Option<u64>,
     history_after: Option<transaction::TabletId>,
+    space_after: Option<transaction::TabletId>,
     retired_after: Option<transaction::TabletId>,
 }
 
@@ -75,6 +76,10 @@ impl Maintenance {
             self.history_after=Some(tablet);
             tablets.try_compact_history(instance.transaction_engine(),tablet).map_err(Error::Tablet)?;
             budget=budget.saturating_sub(bytes);
+        }
+        if Instant::now()<deadline && budget!=0 {
+            tablets.maintain_space(instance.transaction_engine().reader(),&mut self.space_after,
+                4<<20,budget.min(4<<20),deadline).map_err(Error::Tablet)?;
         }
         Ok(report)
     }

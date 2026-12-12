@@ -32,6 +32,7 @@ mod codec;
 pub use codec::{BlockPolicy, Compression, Micro, RowStoreType};
 mod key;
 mod directory;
+mod relocation;
 pub use key::{append_pending_identity, decode_key, row_namespace, row_prefix};
 
 /// Largest logical row that leaves room for its physical record tag.

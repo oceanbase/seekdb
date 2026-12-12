@@ -1803,3 +1803,48 @@ fn check_pending_images(engine: &Engine, directory: &Path) {
     engine.checkpoint().unwrap();
     assert_eq!(engine.outcome(id).unwrap(), None);
 }
+
+#[test]
+fn evacuation_preserves_pinned_view_and_shrinks_after_release() {
+    let path = std::env::temp_dir().join(format!("evacuate-{}-{}",std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+    let wal_dir = path.join("wal");
+    std::fs::create_dir_all(&wal_dir).unwrap();
+    let mut recovery = Recovery::open(Stream::create(wal_dir,BaseInfo::ORIGIN,0).unwrap(),None).unwrap();
+    recovery.seal(0).unwrap();
+    let engine = recovery.promote().unwrap();
+    let data = path.join("tables");
+    let tablet = TabletId(91);
+    for (i,value) in [vec![7u8;8],vec![9u8;160_000]].into_iter().enumerate() {
+        let directory=data.join(i.to_string());
+        std::fs::create_dir_all(&directory).unwrap();
+        let store=TabletStore::open(&directory).unwrap();
+        let file=store.tables.data_file().unwrap();
+        let holes=(0..16).map(|_|file.allocate_owned(storage_io::GrowthPolicy{
+            max_bytes:8<<20,next_bytes:0},Default::default()).unwrap()).collect::<Vec<_>>();
+        let id=TabletId(tablet.0+i as u64);
+        store.register(id).unwrap();
+        let tx=engine.begin(Isolation::ReadCommitted,false).unwrap();
+        let stmt=engine.begin_statement(&tx).unwrap();
+        engine.write_statement_batch(&tx,&stmt,id,&[Mutation::put(b"k",&value)]).unwrap();
+        engine.end_statement(&tx,&stmt,false).unwrap();
+        let version=engine.commit(&tx).unwrap();
+        store.flush(&engine,id).unwrap().unwrap();
+        let old=store.pin(id).unwrap();
+        drop(holes);
+        let run=||store.maintain_space(engine.reader(),&mut None,0,4<<20,
+            std::time::Instant::now()+std::time::Duration::from_secs(5)).unwrap();
+        run();
+        let pinned=file.snapshot().capacity;
+        assert_ne!(old.table_references(),store.pin(id).unwrap().table_references());
+        assert_eq!(old.get(b"k",version).unwrap().unwrap().data.payload(),value.as_slice());
+        drop(old);
+        assert!(run()>0);
+        assert!(file.snapshot().capacity<pinned);
+        drop(store);
+        let reopened=TabletStore::open(&directory).unwrap();
+        assert_eq!(reopened.pin(id).unwrap().get(b"k",version).unwrap().unwrap().data.payload(),value.as_slice());
+    }
+    drop(engine);
+    std::fs::remove_dir_all(path).unwrap();
+}

@@ -419,3 +419,44 @@ impl BlockObject {
         Ok(data.to_vec())
     }
 }
+
+impl BlockObject {
+    pub fn physical_end(&self) -> u64 {
+        self.0
+            .members
+            .iter()
+            .map(|m| m.id.offset() + m.id.allocated_bytes(self.0.block_size as u64))
+            .max()
+            .unwrap()
+    }
+
+    /// Copy the verified payload without changing the source. Allocation
+    /// cannot grow the file during evacuation, even after a concurrent trim.
+    pub fn relocate_before(&self, file: &BlockFile, limit: u64) -> Result<Self, BlockError> {
+        if !self.belongs_to(file) {
+            return Err(BlockError::InvalidInput("foreign object"));
+        }
+        let mut writer = BlockObjectWriter::new(
+            file,
+            GrowthPolicy {
+                max_bytes: 0,
+                next_bytes: 0,
+            },
+            SpaceBudget::default(),
+            self.0.members[0].kind,
+        )?;
+        let mut bytes = vec![0; self.0.block_size - HEADER - CHECKSUM];
+        let mut offset = 0;
+        while offset < self.reference().length.get() {
+            let count = (self.reference().length.get() - offset).min(bytes.len() as u64) as usize;
+            self.read_at(offset, &mut bytes[..count])?;
+            writer.append(&bytes[..count])?;
+            offset += count as u64;
+        }
+        let result = writer.finish()?;
+        if result.physical_end() > limit {
+            return Err(BlockError::Exhausted);
+        }
+        Ok(result)
+    }
+}
