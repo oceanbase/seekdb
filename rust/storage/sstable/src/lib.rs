@@ -20,18 +20,18 @@ use std::num::NonZeroU64;
 
 use micro_block::{FlatBlock, FlatDatum};
 use storage_io::{
-    BlockError, BlockFile, BlockId, BlockKind, BlockObject, BlockObjectRef, BlockObjectWriter,
-    GrowthPolicy, SpaceBudget, UnmarkedBlockFile,
+    BlockError, BlockFile, BlockId, BlockKind, BlockObject, BlockObjectRef, BlockObjectWriter, GrowthPolicy,
+    SpaceBudget, UnmarkedBlockFile,
 };
 use transaction::{PhysicalTxPin, Reader, TabletId, TxId};
 
 use crate::macro_block::{append_index, finish_index, index_writer};
 
-pub mod macro_block;
 mod codec;
+pub mod macro_block;
 pub use codec::{BlockPolicy, Compression, Micro, RowStoreType};
-mod key;
 mod directory;
+mod key;
 mod relocation;
 pub use key::{append_pending_identity, decode_key, row_namespace, row_prefix};
 
@@ -54,18 +54,18 @@ pub use rows::{Projection, RowWriter, Rows, VersionRows};
 pub const MAX_SPANNING_KEY_BYTES: usize = 4 * 1024 * 1024 + 4096;
 const MAX_SPANNING_MACRO_BYTES: usize = 2 * MAX_SPANNING_KEY_BYTES;
 // Reserve framing for a maximum-size single field plus its generation.
-pub const MAX_STORED_VALUE_BYTES: usize = 16 * 1024 * 1024
-    + storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(None);
+pub const MAX_STORED_VALUE_BYTES: usize =
+    16 * 1024 * 1024 + storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(None);
 
 const INLINE: [u8; 8] = *b"STLEAF02";
-const MAGIC: [u8; 8] = *b"STROOT06";
-const PAGED: [u8; 8] = *b"STTREE01";
+const MAGIC: [u8; 8] = *b"STROOT07";
+const PAGED: [u8; 8] = *b"STTREE02";
 // The final word bounds all commit versions when each logical key occurs
 // once. MAX means the merge must inspect the version chains.
 const HEADER: usize = 44;
-const INDEX_COLUMNS: usize = 4;
+const INDEX_COLUMNS: usize = 5;
 const MAX_INDEX_BYTES: usize = u32::MAX as usize - HEADER;
-const REFERENCE_BYTES: usize = 24;
+const REFERENCE_BYTES: usize = 32;
 
 #[derive(Debug)]
 pub enum Error {
@@ -115,6 +115,7 @@ pub struct Sstable {
     root: BlockObject,
     single_through: u64,
     transactions: BTreeMap<TxId, u64>,
+    retirement: OnceLock<std::sync::Arc<()>>,
     pins: OnceLock<BTreeMap<TxId, PhysicalTxPin>>,
     macros: Index,
     overflow: Vec<BlockObject>,
@@ -159,7 +160,9 @@ impl<'a> Writer<'a> {
         growth: GrowthPolicy,
         budget: SpaceBudget,
     ) -> Result<Self> {
-        let normal = file.object_payload_capacity().min(MAX_SPANNING_MACRO_BYTES as u64) as usize;
+        let normal = file
+            .object_payload_capacity()
+            .min(MAX_SPANNING_MACRO_BYTES as u64) as usize;
         let mut writer = Self::new(file, tablet, normal, growth, budget)?;
         writer.limit = MAX_SPANNING_MACRO_BYTES;
         writer.value_limit = MAX_STORED_VALUE_BYTES;
@@ -170,8 +173,7 @@ impl<'a> Writer<'a> {
     pub(crate) fn write_overflow(&mut self, value: &[u8]) -> Result<u64> {
         self.overflow.try_reserve(1).map_err(BlockError::Memory)?;
         let ordinal = self.overflow.len() as u64;
-        let mut writer =
-            BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Data)?;
+        let mut writer = BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Data)?;
         writer.append(value)?;
         self.overflow.push(writer.finish()?);
         Ok(ordinal)
@@ -216,8 +218,7 @@ impl<'a> Writer<'a> {
     }
 
     fn store_macro(&mut self, end_key: Vec<u8>, data: &[u8]) -> Result<()> {
-        let mut writer =
-            BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Data)?;
+        let mut writer = BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Data)?;
         writer.append(data)?;
         let object = writer.finish()?;
         self.link_macro(end_key, object)
@@ -273,12 +274,12 @@ impl<'a> Writer<'a> {
             }
         };
         let root_size = (HEADER + index.len() + layout.len())
-            .checked_add(self.transactions.len().saturating_mul(16)).ok_or(micro_block::Error::SizeOverflow)?
+            .checked_add(self.transactions.len().saturating_mul(16))
+            .ok_or(micro_block::Error::SizeOverflow)?
             .checked_add(self.overflow.len().saturating_mul(REFERENCE_BYTES))
             .filter(|&size| size <= u32::MAX as usize)
             .ok_or(micro_block::Error::SizeOverflow)?;
-        let mut root =
-            BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Metadata)?;
+        let mut root = BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Metadata)?;
         root.append(&magic)?;
         root.append(&self.tablet.0.to_le_bytes())?;
         root.append(&(index.len() as u64).to_le_bytes())?;
@@ -293,6 +294,7 @@ impl<'a> Writer<'a> {
         }
         for value in &self.overflow {
             root.append(&value.reference().encode())?;
+            root.append(&value.physical_end().to_le_bytes())?;
         }
         let root = root.finish()?;
         let start = HEADER + layout.len();
@@ -309,6 +311,7 @@ impl<'a> Writer<'a> {
             root,
             single_through: self.single_through,
             transactions: self.transactions,
+            retirement: OnceLock::new(),
             pins: OnceLock::new(),
             macros,
             overflow: self.overflow,
@@ -323,17 +326,22 @@ impl Sstable {
 
     pub fn bind_transactions(&self, reader: &Reader) -> transaction::Result<()> {
         if !self.transactions.is_empty() && self.pins.get().is_none() {
-            let pins = self.transactions.iter().map(|(&id, &sequence)| {
-                Ok((id, reader.pin_pending_transaction(id, sequence)?))
-            }).collect::<transaction::Result<_>>()?;
+            let pins = self
+                .transactions
+                .iter()
+                .map(|(&id, &sequence)| Ok((id, reader.pin_pending_transaction(id, sequence)?)))
+                .collect::<transaction::Result<_>>()?;
             let _ = self.pins.set(pins);
         }
         Ok(())
     }
 
     pub fn pending_outcome(&self, id: TxId, sequence: u64) -> transaction::Result<transaction::Outcome> {
-        self.pins.get().and_then(|pins| pins.get(&id))
-            .map(|pin| pin.outcome(sequence)).ok_or(transaction::Error::ReplayIncomplete)
+        self.pins
+            .get()
+            .and_then(|pins| pins.get(&id))
+            .map(|pin| pin.outcome(sequence))
+            .ok_or(transaction::Error::ReplayIncomplete)
     }
 
     pub fn pending_transactions(&self) -> impl Iterator<Item = TxId> + '_ {
@@ -341,8 +349,11 @@ impl Sstable {
     }
 
     pub fn transaction_outcome(&self, id: TxId) -> transaction::Result<transaction::Outcome> {
-        self.pins.get().and_then(|pins| pins.get(&id))
-            .map(PhysicalTxPin::transaction_outcome).ok_or(transaction::Error::ReplayIncomplete)
+        self.pins
+            .get()
+            .and_then(|pins| pins.get(&id))
+            .map(PhysicalTxPin::transaction_outcome)
+            .ok_or(transaction::Error::ReplayIncomplete)
     }
 
     pub fn has_pending(&self) -> bool {
@@ -393,16 +404,23 @@ impl Sstable {
             .map_err(|_| micro_block::Error::InvalidData)?;
         let single_through = u64::from_le_bytes(header[36..44].try_into().unwrap());
         let size = u32::from_le_bytes(header[32..36].try_into().unwrap()) as usize;
-        let (layout, rest) = bytes[HEADER..].split_at_checked(size).ok_or(micro_block::Error::InvalidData)?;
-        let layout = if layout.is_empty() { None } else {
-            Some(std::sync::Arc::new(storage_row::Layout::decode(layout).ok_or(micro_block::Error::InvalidData)?))
+        let (layout, rest) = bytes[HEADER..]
+            .split_at_checked(size)
+            .ok_or(micro_block::Error::InvalidData)?;
+        let layout = if layout.is_empty() {
+            None
+        } else {
+            Some(std::sync::Arc::new(
+                storage_row::Layout::decode(layout).ok_or(micro_block::Error::InvalidData)?,
+            ))
         };
         let (index, refs) = rest
             .split_at_checked(index_size)
             .ok_or(micro_block::Error::InvalidData)?;
         let count = usize::try_from(u64::from_le_bytes(header[24..32].try_into().unwrap()))
             .map_err(|_| micro_block::Error::InvalidData)?;
-        let (ids, refs) = refs.split_at_checked(count.checked_mul(16).ok_or(micro_block::Error::InvalidData)?)
+        let (ids, refs) = refs
+            .split_at_checked(count.checked_mul(16).ok_or(micro_block::Error::InvalidData)?)
             .ok_or(micro_block::Error::InvalidData)?;
         let mut transactions = BTreeMap::new();
         for pair in ids.chunks_exact(16) {
@@ -427,6 +445,7 @@ impl Sstable {
                 root,
                 single_through,
                 transactions,
+                retirement: OnceLock::new(),
                 pins: OnceLock::new(),
                 inline: Some(start..start + index.len()),
                 macros,
@@ -443,13 +462,14 @@ impl Sstable {
             .try_reserve_exact(refs.len() / REFERENCE_BYTES)
             .map_err(BlockError::Memory)?;
         for reference in refs.chunks_exact(REFERENCE_BYTES) {
-            let reference = BlockObjectRef::decode(reference)?;
+            let high = u64::from_le_bytes(reference[24..].try_into().unwrap());
+            let reference = BlockObjectRef::decode(&reference[..24])?;
             if !block_indices.insert(reference.first.index())
                 || reference.length.get() > MAX_STORED_VALUE_BYTES as u64
             {
                 return Err(micro_block::Error::InvalidData.into());
             }
-            overflow.push(file.recover_object(reference, BlockKind::Data)?);
+            overflow.push(file.descriptor(reference, BlockKind::Data, high)?);
         }
         Ok(Self {
             tablet,
@@ -457,6 +477,7 @@ impl Sstable {
             root,
             single_through,
             transactions,
+            retirement: OnceLock::new(),
             pins: OnceLock::new(),
             inline: None,
             macros,
@@ -511,8 +532,8 @@ impl Macroblock {
 }
 
 fn read_object(object: &BlockObject) -> Result<Vec<u8>> {
-    let size = usize::try_from(object.reference().length.get())
-        .map_err(|_| micro_block::Error::SizeOverflow)?;
+    let size =
+        usize::try_from(object.reference().length.get()).map_err(|_| micro_block::Error::SizeOverflow)?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(size).map_err(BlockError::Memory)?;
     bytes.resize(size, 0);

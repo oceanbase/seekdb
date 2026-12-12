@@ -75,6 +75,7 @@ impl BlockObjectRef {
 /// An immutable stream whose blocks remain allocated while any handle is held.
 #[derive(Clone)]
 pub struct BlockObject {
+    deferred_end: u64,
     length: NonZeroU64,
     hold: BlockGroup,
 }
@@ -156,18 +157,14 @@ impl<'a> BlockObjectWriter<'a> {
         let (id, hold) = self
             .file
             .allocate_owned_as(self.growth, self.budget, self.kind, bytes)?;
-        self.members.push(BlockMember {
-            id,
-            kind: self.kind,
-        });
+        self.members.push(BlockMember { id, kind: self.kind });
         self.holds.push(hold);
         Ok(id)
     }
 
     fn write_fragment(&mut self, position: usize, next: Option<BlockId>) -> Result<(), BlockError> {
         let id = self.members[position].id;
-        let bytes =
-            &mut self.buffer.as_mut_slice()[..id.allocated_bytes(self.file.block_size()) as usize];
+        let bytes = &mut self.buffer.as_mut_slice()[..id.allocated_bytes(self.file.block_size()) as usize];
         bytes[..8].copy_from_slice(&MAGIC);
         encode_id(&mut bytes[8..24], Some(id));
         encode_id(&mut bytes[24..40], next);
@@ -188,8 +185,7 @@ impl<'a> BlockObjectWriter<'a> {
         if self.failed {
             return Err(BlockError::InvalidInput("object writer has failed"));
         }
-        let length =
-            NonZeroU64::new(self.length).ok_or(BlockError::InvalidInput("empty block object"))?;
+        let length = NonZeroU64::new(self.length).ok_or(BlockError::InvalidInput("empty block object"))?;
         if self.members.is_empty() {
             let bytes = (HEADER + self.used + CHECKSUM) as u64;
             self.allocate(if bytes.div_ceil(4096) >= 4096 {
@@ -205,11 +201,54 @@ impl<'a> BlockObjectWriter<'a> {
         } else {
             self.file.hold_chain(self.members)?
         };
-        Ok(BlockObject { length, hold })
+        Ok(BlockObject {
+            deferred_end: 0,
+            length,
+            hold,
+        })
     }
 }
 
 impl UnmarkedBlockFile {
+    /// The root already authenticates the address. Verify the chain on use.
+    pub fn descriptor(
+        &mut self,
+        reference: BlockObjectRef,
+        kind: BlockKind,
+        high: u64,
+    ) -> Result<BlockObject, BlockError> {
+        if !self.uses_bitmap() {
+            let object = self.recover_object(reference, kind)?;
+            return if object.physical_end() == high {
+                Ok(object)
+            } else {
+                Err(BlockError::InvalidHeader)
+            };
+        }
+        self.checked_descriptor(reference, kind, high)
+    }
+    fn checked_descriptor(
+        &mut self,
+        reference: BlockObjectRef,
+        kind: BlockKind,
+        high: u64,
+    ) -> Result<BlockObject, BlockError> {
+        let id = reference.first;
+        let single = reference.length.get() <= self.object_payload_capacity();
+        let bytes = id.allocated_bytes(self.block_size());
+        let end = id.offset() + bytes;
+        if high < end
+            || !high.is_multiple_of(HEADER_PAGE_SIZE as u64)
+            || (single && (high != end || reference.length.get() + (HEADER + CHECKSUM) as u64 > bytes))
+        {
+            return Err(BlockError::InvalidHeader);
+        }
+        Ok(BlockObject {
+            length: reference.length,
+            hold: self.recover(&[BlockMember { id, kind }])?,
+            deferred_end: if single { 0 } else { high },
+        })
+    }
     /// Check and mark a published object's complete chain before permitting reuse.
     pub fn recover_object(
         &mut self,
@@ -248,6 +287,7 @@ impl UnmarkedBlockFile {
             return Err(BlockError::InvalidHeader);
         }
         Ok(BlockObject {
+            deferred_end: 0,
             length: reference.length,
             hold: self.recover_chain(members)?,
         })
@@ -255,12 +295,40 @@ impl UnmarkedBlockFile {
 }
 
 impl BlockObject {
+    pub fn payload_capacity(&self) -> usize {
+        self.hold.block_size() - HEADER - CHECKSUM
+    }
+    pub fn related(&self, r: BlockObjectRef, high: u64) -> Result<Self, BlockError> {
+        self.hold.source().checked_descriptor(r, BlockKind::Data, high)
+    }
+    fn resolve(&self) -> Result<Self, BlockError> {
+        let full = self
+            .hold
+            .source()
+            .recover_object(self.reference(), self.hold.members()[0].kind)?;
+        if full.physical_end() != self.deferred_end {
+            return Err(BlockError::InvalidHeader);
+        }
+        Ok(full)
+    }
+    pub fn append_ids(&self, out: &mut Vec<BlockId>) -> Result<(), BlockError> {
+        if self.deferred_end != 0 {
+            return self.resolve()?.append_ids(out);
+        }
+        out.try_reserve(self.hold.members().len())?;
+        out.extend(self.hold.members().iter().map(|m| m.id));
+        Ok(())
+    }
+
     pub fn belongs_to(&self, file: &BlockFile) -> bool {
         file.owns_group(&self.hold)
     }
 
     pub fn reference(&self) -> BlockObjectRef {
-        BlockObjectRef { first: self.hold.members()[0].id, length: self.length }
+        BlockObjectRef {
+            first: self.hold.members()[0].id,
+            length: self.length,
+        }
     }
 
     pub fn set_published(&self, published: bool) {
@@ -269,6 +337,9 @@ impl BlockObject {
 
     /// Read an exact logical range, verifying each physical block it touches.
     pub fn read_at(&self, mut offset: u64, mut bytes: &mut [u8]) -> Result<(), BlockError> {
+        if self.deferred_end != 0 {
+            return self.resolve()?.read_at(offset, bytes);
+        }
         let length = self.length.get();
         if offset
             .checked_add(bytes.len() as u64)
@@ -358,11 +429,7 @@ fn decode_id(bytes: &[u8]) -> Result<Option<BlockId>, BlockError> {
 }
 
 fn number(bytes: &[u8]) -> u64 {
-    u64::from_le_bytes(
-        bytes
-            .try_into()
-            .expect("eight bytes in block object header"),
-    )
+    u64::from_le_bytes(bytes.try_into().expect("eight bytes in block object header"))
 }
 
 /// A subrange checksum derived from an already verified immutable object.
@@ -377,7 +444,8 @@ impl BlockObject {
         self.hold.charge(bytes, limit)
     }
     pub fn span(&self, offset: usize, data: &[u8]) -> Option<VerifiedSpan> {
-        if self.hold.members().len() != 1
+        if self.deferred_end != 0
+            || self.hold.members().len() != 1
             || offset.checked_add(data.len())? as u64 > self.reference().length.get()
         {
             return None;
@@ -408,6 +476,9 @@ impl BlockObject {
 
 impl BlockObject {
     pub fn physical_end(&self) -> u64 {
+        if self.deferred_end != 0 {
+            return self.deferred_end;
+        }
         self.hold
             .members()
             .iter()
@@ -419,6 +490,9 @@ impl BlockObject {
     /// Copy the verified payload without changing the source. Allocation
     /// cannot grow the file during evacuation, even after a concurrent trim.
     pub fn relocate_before(&self, file: &BlockFile, limit: u64) -> Result<Self, BlockError> {
+        if self.deferred_end != 0 {
+            return self.resolve()?.relocate_before(file, limit);
+        }
         if !self.belongs_to(file) {
             return Err(BlockError::InvalidInput("foreign object"));
         }
@@ -457,6 +531,13 @@ impl BlockBatch {
         let first = objects.next().ok_or(BlockError::InvalidHeader)?;
         let mut members = Vec::new();
         for object in std::iter::once(first).chain(objects) {
+            let full;
+            let object = if object.deferred_end != 0 {
+                full = object.resolve()?;
+                &full
+            } else {
+                object
+            };
             if !first.hold.same_file(&object.hold) {
                 return Err(BlockError::InvalidInput("foreign object"));
             }
@@ -466,6 +547,12 @@ impl BlockBatch {
         }
         members.shrink_to_fit();
         Ok(Self(first.hold.pin_chain(members)?))
+    }
+
+    pub fn append_ids(&self, out: &mut Vec<BlockId>) -> Result<(), BlockError> {
+        out.try_reserve(self.0.members().len())?;
+        out.extend(self.0.members().iter().map(|m| m.id));
+        Ok(())
     }
 
     pub fn objects(&self) -> BatchReader<'_> {
@@ -496,6 +583,7 @@ impl BatchLocation {
             .group
             .pin_slice(&self.group.members()[self.offset..][..count])?;
         Ok(BlockObject {
+            deferred_end: 0,
             length: self.length,
             hold,
         })

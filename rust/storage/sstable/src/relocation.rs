@@ -25,12 +25,7 @@ impl Sstable {
 
     /// Relocation uses the same root writer and block holds as a normal merge.
     /// The immutable old view stays readable until its last reader drops it.
-    pub fn relocate_before(
-        &self,
-        file: &BlockFile,
-        limit: u64,
-        budget: u64,
-    ) -> Result<Option<Self>> {
+    pub fn relocate_before(&self, file: &BlockFile, limit: u64, budget: u64) -> Result<Option<Self>> {
         if !self.belongs_to(file) {
             return Err(micro_block::Error::InvalidArgument.into());
         }
@@ -45,6 +40,7 @@ impl Sstable {
                 root,
                 single_through: self.single_through,
                 transactions: self.transactions.clone(),
+                retirement: OnceLock::new(),
                 pins: OnceLock::new(),
                 inline: Some(span.clone()),
                 macros,

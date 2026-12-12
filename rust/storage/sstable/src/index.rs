@@ -15,7 +15,7 @@
 //! One packed key buffer per page. Offsets are bounded by the on-disk index limit.
 use super::*;
 use std::sync::{Arc, Mutex};
-use storage_io::{BatchLocation, BlockBatch, IndexCharge};
+use storage_io::{BlockBatch, IndexCharge};
 use std::ops::Range;
 use std::mem::size_of_val;
 
@@ -126,9 +126,9 @@ impl PageBuilder {
     }
 }
 
-fn encode<'a>(entries: impl Iterator<Item = (&'a [u8], BlockObjectRef)>) -> Result<Vec<u8>> {
+fn encode<'a>(entries: impl Iterator<Item = (&'a [u8], BlockObjectRef, u64)>) -> Result<Vec<u8>> {
     let mut out = index_writer(INDEX_COLUMNS, MAX_INDEX_BYTES)?;
-    for (key, reference) in entries {
+    for (key, reference, high) in entries {
         if !append_index(
             &mut out,
             &[
@@ -136,6 +136,7 @@ fn encode<'a>(entries: impl Iterator<Item = (&'a [u8], BlockObjectRef)>) -> Resu
                 FlatDatum::Bytes(&reference.first.index().to_le_bytes()),
                 FlatDatum::Bytes(&reference.first.generation().to_le_bytes()),
                 FlatDatum::Bytes(&reference.length.get().to_le_bytes()),
+                FlatDatum::Bytes(&high.to_le_bytes()),
             ],
             MAX_INDEX_BYTES,
         )? {
@@ -145,7 +146,7 @@ fn encode<'a>(entries: impl Iterator<Item = (&'a [u8], BlockObjectRef)>) -> Resu
     Ok(finish_index(&mut out)?)
 }
 
-fn decode(data: &[u8], mut visit: impl FnMut(&[u8], BlockObjectRef) -> Result<()>) -> Result<()> {
+fn decode(data: &[u8], mut visit: impl FnMut(&[u8], BlockObjectRef, u64) -> Result<()>) -> Result<()> {
     let index = FlatBlock::new(data)?;
     if index.row_count() == 0 || index.column_count() != INDEX_COLUMNS {
         return Err(INVALID.into());
@@ -157,14 +158,17 @@ fn decode(data: &[u8], mut visit: impl FnMut(&[u8], BlockObjectRef) -> Result<()
         }
         let first = BlockId::new(index.cell(i, 1)?.as_u64()?, index.cell(i, 2)?.as_u64()?)?;
         let length = NonZeroU64::new(index.cell(i, 3)?.as_u64()?).ok_or(INVALID)?;
-        visit(key, BlockObjectRef { first, length })?;
+        visit(key, BlockObjectRef { first, length }, index.cell(i, 4)?.as_u64()?)?;
     }
     Ok(())
 }
 
 impl Page {
     pub fn encode(&self) -> Result<Vec<u8>> {
-        encode(self.iter().map(|m| (self.end(m), m.object.reference())))
+        encode(
+            self.iter()
+                .map(|m| (self.end(m), m.object.reference(), m.object.physical_end())),
+        )
     }
     fn bytes(&self) -> u64 {
         self.iter().map(|m| m.object.reference().length.get()).sum()
@@ -178,7 +182,7 @@ pub(super) struct Leaf {
     last: Box<[u8]>,
     through: usize,
     disk: BlockObject,
-    data: BlockBatch,
+    reservations: Mutex<Option<BlockBatch>>,
     bytes: u64,
     high: u64,
 }
@@ -191,22 +195,52 @@ impl Leaf {
             through: start.checked_add(page.len()).ok_or(INVALID)?,
             bytes: page.bytes() + disk.reference().length.get(),
             high: page.high().max(disk.physical_end()),
-            data: BlockBatch::pin(page.iter().map(|m| &m.object))?,
+            reservations: Mutex::new(Some(BlockBatch::pin(page.iter().map(|m| &m.object))?)),
             disk,
         })
     }
 
     pub fn encode(leaves: &[Self]) -> Result<Vec<u8>> {
-        encode(leaves.iter().map(|l| (l.last.as_ref(), l.disk.reference())))
+        let mut out = index_writer(8, MAX_INDEX_BYTES)?;
+        for leaf in leaves {
+            let r = leaf.disk.reference();
+            if !append_index(
+                &mut out,
+                &[
+                    FlatDatum::RawBytes(&leaf.last),
+                    FlatDatum::Bytes(&r.first.index().to_le_bytes()),
+                    FlatDatum::Bytes(&r.first.generation().to_le_bytes()),
+                    FlatDatum::Bytes(&r.length.get().to_le_bytes()),
+                    FlatDatum::Bytes(&leaf.disk.physical_end().to_le_bytes()),
+                    FlatDatum::Bytes(&(leaf.through as u64).to_le_bytes()),
+                    FlatDatum::Bytes(&leaf.bytes.to_le_bytes()),
+                    FlatDatum::Bytes(&leaf.high.to_le_bytes()),
+                ],
+                MAX_INDEX_BYTES,
+            )? {
+                return Err(micro_block::Error::SizeOverflow.into());
+            }
+        }
+        Ok(finish_index(&mut out)?)
     }
 
-    fn load(&self, first: usize) -> Result<Page<BatchLocation>> {
+    fn load(&self, first: usize) -> Result<Page<(BlockObjectRef, u64)>> {
         let mut builder = PageBuilder::default();
-        let mut batch = self.data.objects();
-        decode(&read_object(&self.disk)?, |key, r| {
-            builder.push(key, batch.take(r)?)
+        let mut bytes = self.disk.reference().length.get();
+        let mut high = self.disk.physical_end();
+        decode(&read_object(&self.disk)?, |key, r, end| {
+            if builder.last_key().is_some_and(|last| last > key)
+                || r.length.get() > MAX_SPANNING_MACRO_BYTES.max(self.disk.payload_capacity()) as u64
+            {
+                return Err(INVALID.into());
+            }
+            high = high.max(end);
+            bytes = bytes.checked_add(r.length.get()).ok_or(INVALID)?;
+            builder.push(key, (r, end))
         })?;
-        batch.finish()?;
+        if bytes != self.bytes || high != self.high {
+            return Err(INVALID.into());
+        }
         let page = builder.finish();
         if page.len() != self.through - first || page.key(page.len() - 1) != self.last.as_ref() {
             return Err(INVALID.into());
@@ -218,7 +252,8 @@ impl Leaf {
 #[derive(Clone)]
 pub(super) struct Window {
     pub first: usize,
-    page: Arc<Page<BatchLocation>>,
+    page: Arc<Page<(BlockObjectRef, u64)>>,
+    leaf: usize,
 }
 impl Window {
     pub fn covers(&self, i: usize) -> bool {
@@ -227,6 +262,7 @@ impl Window {
 }
 
 pub(super) struct Tree {
+    high: u64,
     leaves: Box<[Leaf]>,
     cache: Mutex<std::collections::VecDeque<(Window, IndexCharge)>>,
 }
@@ -255,6 +291,7 @@ impl Tree {
         let window = Window {
             first,
             page: Arc::new(page),
+            leaf: i,
         };
         let mut cache = self.cache.lock().unwrap();
         if let Some(existing) = hit(&mut cache) {
@@ -285,6 +322,7 @@ impl Index {
     }
     pub fn paged(leaves: Vec<Leaf>) -> Self {
         Self::Paged(Box::new(Tree {
+            high: leaves.iter().map(|l| l.high).max().unwrap(),
             leaves: leaves.into_boxed_slice(),
             cache: Mutex::default(),
         }))
@@ -307,7 +345,7 @@ impl Index {
     pub fn high(&self) -> u64 {
         match self {
             Self::Small(p) => p.high(),
-            Self::Paged(t) => t.leaves.iter().map(|l| l.high).max().unwrap(),
+            Self::Paged(t) => t.high,
         }
     }
     pub fn last(&self) -> &[u8] {
@@ -341,7 +379,7 @@ impl Index {
                     window.page.key(local),
                     Entry {
                         directory: &m.directory,
-                        object: m.object.open()?,
+                        object: tree.leaves[window.leaf].disk.related(m.object.0, m.object.1)?,
                     },
                 )
             }
@@ -375,7 +413,7 @@ fn recover_page(
     seen: &mut BTreeSet<u64>,
 ) -> Result<Page> {
     let mut page = PageBuilder::default();
-    decode(bytes, |end, r| {
+    decode(bytes, |end, r, high| {
         if r.length.get()
             > file
                 .object_payload_capacity()
@@ -385,7 +423,13 @@ fn recover_page(
         {
             return Err(INVALID.into());
         }
-        let object = file.recover_object(r, BlockKind::Data)?;
+        let object = file.descriptor(r, BlockKind::Data, high)?;
+        if file.uses_bitmap() {
+            if page.last_key().or(previous).is_some_and(|prior| prior > end) {
+                return Err(INVALID.into());
+            }
+            return page.push(end, object);
+        }
         let bytes = read_object(&object)?;
         let block = macro_block::Block::open(&bytes)?;
         let mut scratch = Vec::new();
@@ -410,11 +454,44 @@ impl Index {
             return Ok(Self::small(recover_page(file, root, None, seen)?));
         }
         let mut leaves: Vec<Leaf> = Vec::new();
-        decode(root, |key, r| {
-            if r.length.get() > MAX_INDEX_BYTES as u64 || !seen.insert(r.first.index()) {
+        let root = FlatBlock::new(root)?;
+        if root.row_count() == 0 || root.column_count() != 8 {
+            return Err(INVALID.into());
+        }
+        for i in 0..root.row_count() {
+            let key = root.cell(i, 0)?.bytes()?;
+            let num = |c| root.cell(i, c)?.as_u64();
+            let first = BlockId::new(num(1)?, num(2)?)?;
+            let length = NonZeroU64::new(num(3)?).ok_or(INVALID)?;
+            let r = BlockObjectRef { first, length };
+            if key.is_empty() || length.get() > MAX_INDEX_BYTES as u64 || !seen.insert(first.index()) {
                 return Err(INVALID.into());
             }
-            let disk = file.recover_object(r, BlockKind::Metadata)?;
+            let disk_high = num(4)?;
+            let disk = file.descriptor(r, BlockKind::Metadata, disk_high)?;
+            let through = usize::try_from(num(5)?).map_err(|_| INVALID)?;
+            let bytes = num(6)?;
+            let high = num(7)?;
+            let prior = leaves.last().map_or(0, |l| l.through);
+            if through <= prior
+                || through - prior > ENTRIES
+                || high < disk_high
+                || bytes <= r.length.get()
+                || leaves.last().is_some_and(|l| l.last.as_ref() > key)
+            {
+                return Err(INVALID.into());
+            }
+            if file.uses_bitmap() {
+                leaves.push(Leaf {
+                    disk,
+                    bytes,
+                    high,
+                    through,
+                    last: key.into(),
+                    reservations: Mutex::new(None),
+                });
+                continue;
+            }
             let page = recover_page(
                 file,
                 &read_object(&disk)?,
@@ -424,9 +501,12 @@ impl Index {
             if key != page.key(page.len() - 1) {
                 return Err(INVALID.into());
             }
-            leaves.push(Leaf::new(&leaves, disk, page)?);
-            Ok(())
-        })?;
+            let leaf = Leaf::new(&leaves, disk, page)?;
+            if leaf.high != high || leaf.bytes != bytes || leaf.through != through {
+                return Err(INVALID.into());
+            }
+            leaves.push(leaf);
+        }
         Ok(Self::paged(leaves))
     }
 }
@@ -438,6 +518,88 @@ impl Writer<'_> {
         writer.append(&page.encode()?)?;
         let disk = writer.finish()?;
         self.leaves.push(Leaf::new(&self.leaves, disk, page)?);
+        Ok(())
+    }
+}
+
+impl Sstable {
+    /// Register only replaced tables. Every cursor owns or borrows its
+    /// SSTable, including while it decodes deferred overflow values.
+    pub fn retirement_guard(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(self.retirement.get_or_init(|| Arc::new(())))
+    }
+
+    pub fn installed(&self) {
+        if let Index::Paged(tree) = &self.macros {
+            for leaf in &tree.leaves {
+                leaf.reservations.lock().unwrap().take();
+            }
+        }
+    }
+
+    pub fn physical_ids(&self) -> Result<Vec<BlockId>> {
+        let mut ids = Vec::new();
+        self.root.append_ids(&mut ids)?;
+        if self.inline.is_some() {
+            return Ok(ids);
+        }
+        for o in &self.overflow {
+            o.append_ids(&mut ids)?
+        }
+        match &self.macros {
+            Index::Small(page) => {
+                for entry in page.iter() {
+                    entry.object.append_ids(&mut ids)?
+                }
+            }
+            Index::Paged(tree) => {
+                for (i, leaf) in tree.leaves.iter().enumerate() {
+                    leaf.disk.append_ids(&mut ids)?;
+                    if let Some(batch) = leaf.reservations.lock().unwrap().as_ref() {
+                        batch.append_ids(&mut ids)?;
+                    } else {
+                        let w = tree.load(i)?;
+                        for m in w.page.iter() {
+                            leaf.disk.related(m.object.0, m.object.1)?.append_ids(&mut ids)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Full integrity walk, independent of the projection and directory caches.
+    pub fn scrub(&self) -> Result<()> {
+        read_object(&self.root)?;
+        for o in &self.overflow {
+            read_object(o)?;
+        }
+        if let Index::Paged(tree) = &self.macros {
+            let mut first = 0;
+            for leaf in &tree.leaves {
+                leaf.load(first)?;
+                first = leaf.through;
+            }
+        }
+        let mut pin = None;
+        let mut previous = Vec::new();
+        for i in 0..self.macros.len() {
+            let (end, entry) = self.macros.entry(i, &mut pin)?;
+            let bytes = self.read_entry(&entry)?;
+            let block = bytes.open()?;
+            if block.end_key()? != end {
+                return Err(INVALID.into());
+            }
+            let mut scratch = Vec::new();
+            for child in 0..block.microblock_count() {
+                let micro = block.projected(child, &mut scratch, None)?;
+                if micro.cell(0, 0)?.bytes()? < previous.as_slice() {
+                    return Err(INVALID.into());
+                }
+                previous = micro.cell(micro.row_count() - 1, 0)?.bytes()?.to_vec();
+            }
+        }
         Ok(())
     }
 }
