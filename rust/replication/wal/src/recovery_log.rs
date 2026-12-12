@@ -14,6 +14,8 @@
 
 //! WAL positions used to verify durable publications and replay a local checkpoint.
 
+use std::collections::BTreeMap;
+
 use crate::{BaseInfo, Error, LogEntry, Next, ReadRetention, RecoveryBounds, Stream};
 
 /// The retained base and durable tail of one WAL during startup. The pin keeps
@@ -33,16 +35,28 @@ impl<'a> RecoveryLog<'a> {
         Ok(Self { stream, base, bounds, _retention: retention })
     }
 
-    /// Retained positions must match an exact WAL boundary and SCN. For an
-    /// older publication only the preceding SCN at the retained base is known.
-    pub fn matches_publication(&self, lsn: u64, scn: u64) -> Result<bool, Error> {
-        if lsn < self.base.curr_lsn {
-            return Ok(scn <= self.base.prev_scn);
+    /// Check (replay LSN, preceding SCN, owner) against this recovery snapshot.
+    /// Return an offending owner so the caller can identify the bad publication.
+    pub fn mismatched_publication<T>(
+        &self,
+        publications: impl IntoIterator<Item = (u64, u64, T)>,
+    ) -> Result<Option<T>, Error> {
+        // Many owners share a flush point. Keep only one representative per
+        // pair, never masking conflicting SCNs at the same LSN.
+        let mut retained = BTreeMap::new();
+        for (lsn, scn, owner) in publications {
+            if lsn < self.base.curr_lsn {
+                // Only the preceding SCN at the retained base is still known.
+                if scn > self.base.prev_scn {
+                    return Ok(Some(owner));
+                }
+            } else if lsn > self.bounds.durable_end_lsn || scn > self.bounds.durable_end_scn {
+                return Ok(Some(owner));
+            } else {
+                retained.entry((lsn, scn)).or_insert(owner);
+            }
         }
-        if lsn > self.bounds.durable_end_lsn || scn > self.bounds.durable_end_scn {
-            return Ok(false);
-        }
-        Ok(self.stream.replay_boundary(lsn)?.is_some_and(|at| at.prev_scn == scn))
+        self.stream.mismatched_boundary(retained)
     }
 
     /// Apply entries from the verified checkpoint through the captured tail.

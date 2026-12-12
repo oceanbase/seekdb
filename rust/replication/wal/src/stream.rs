@@ -1192,6 +1192,24 @@ impl Stream {
         Ok((previous.curr_lsn == lsn).then_some(previous))
     }
 
+    /// The recovery log pins the retained range. Walk the requested boundaries
+    /// in LSN order, keeping at most one segment open between lookups.
+    pub(super) fn mismatched_boundary<T>(
+        &self,
+        positions: BTreeMap<(u64, u64), T>,
+    ) -> Result<Option<T>> {
+        let mut scanner = None;
+        for ((lsn, scn), owner) in positions {
+            let state = self.lock_for_write()?;
+            state.check_open()?;
+            let previous = state.previous_info_with_scanner(lsn, &mut scanner)?;
+            if previous.curr_lsn != lsn || previous.prev_scn != scn {
+                return Ok(Some(owner));
+            }
+        }
+        Ok(None)
+    }
+
     /// Retain the segment containing `lsn` and all later segments until the handle is dropped.
     pub fn retain_for_read(&self, lsn: u64) -> Result<ReadRetention> {
         self.retain_read_position(Some(lsn))
@@ -2111,6 +2129,14 @@ impl State {
     }
 
     fn previous_info(&self, lsn: u64) -> Result<BaseInfo> {
+        self.previous_info_with_scanner(lsn, &mut None)
+    }
+
+    fn previous_info_with_scanner(
+        &self,
+        lsn: u64,
+        scan: &mut Option<BoundaryScan>,
+    ) -> Result<BaseInfo> {
         if lsn == self.manifest.base_lsn {
             return Ok(self.manifest.previous);
         }
@@ -2125,21 +2151,44 @@ impl State {
         if self.manifest.segment_size.block_offset(lsn) == 0 {
             return Ok(base);
         }
-        let mut previous = base;
-        let mut scanner = SegmentScanner::new(
-            self.manifest.segment_size,
-            &self.directory,
-            id,
-            segment,
-            self.end_lsn.min(self.manifest.segment_size.block_end(id)),
-        )?;
-        while let Some((record, _)) = scanner.next()? {
-            if record.lsn >= lsn {
+        let scan = match scan {
+            Some(active) if active.previous.curr_lsn <= lsn && lsn < active.scanner.limit => active,
+            _ => scan.insert(BoundaryScan {
+                previous: base,
+                scanner: SegmentScanner::new(
+                    self.manifest.segment_size,
+                    &self.directory,
+                    id,
+                    segment,
+                    self.end_lsn.min(self.manifest.segment_size.block_end(id)),
+                )?,
+            }),
+        };
+        scan.previous_info(lsn)
+    }
+}
+
+struct BoundaryScan {
+    previous: BaseInfo,
+    scanner: SegmentScanner,
+}
+
+impl BoundaryScan {
+    fn previous_info(&mut self, lsn: u64) -> Result<BaseInfo> {
+        // A lookup validates the first group at or past the requested LSN too.
+        // Keep that lookahead for the next lookup without advancing past it.
+        loop {
+            if let Some(record) = &self.scanner.last_record {
+                if record.lsn >= lsn {
+                    break;
+                }
+                self.previous = base_after_record(record.end_lsn(), record);
+            }
+            if self.scanner.next()?.is_none() {
                 break;
             }
-            previous = base_after_record(record.end_lsn(), &record);
         }
-        Ok(previous)
+        Ok(self.previous)
     }
 }
 

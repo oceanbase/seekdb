@@ -145,11 +145,11 @@ fn replay(
     image: Option<&[u8]>,
 ) -> Result<Recovery, Error> {
     let log = RecoveryLog::open(stream)?;
-    for tablet in tablets.pin_all().map_err(Error::Tablet)? {
-        let Some(root) = tablet.coverage() else { continue };
-        if !log.matches_publication(root.replay_lsn, root.through)? {
-            return Err(Error::TabletWalMismatch(root));
-        }
+    let publications = tablets.pin_all().map_err(Error::Tablet)?.into_iter()
+        .filter_map(|tablet| tablet.coverage())
+        .map(|root| (root.replay_lsn, root.through, root));
+    if let Some(root) = log.mismatched_publication(publications)? {
+        return Err(Error::TabletWalMismatch(root));
     }
     let mut recovery = Recovery::open(stream.clone(), image).map_err(Error::Transaction)?;
     let coverage = tablets

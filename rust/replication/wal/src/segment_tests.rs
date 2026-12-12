@@ -215,14 +215,27 @@ fn recovery_checks_publications_and_replays_only_the_captured_tail() {
         let log = RecoveryLog::open(&stream).unwrap();
         let third = stream.append(b"later", 40).unwrap();
 
-        assert!(log.matches_publication(base.curr_lsn - 1, 9).unwrap());
-        assert!(!log.matches_publication(base.curr_lsn - 1, 11).unwrap());
-        assert!(log.matches_publication(base.curr_lsn, 10).unwrap());
-        assert!(!log.matches_publication(base.curr_lsn, 9).unwrap());
-        assert!(log.matches_publication(first.end_lsn, 20).unwrap());
-        assert!(!log.matches_publication(first.end_lsn - 1, 20).unwrap());
-        assert!(!log.matches_publication(second.end_lsn, 31).unwrap());
-        assert!(!log.matches_publication(third.end_lsn, 40).unwrap());
+        let valid = [
+            (second.end_lsn, 30, "captured tail"),
+            (first.end_lsn, 20, "first"),
+            (base.curr_lsn - 1, 9, "recycled"),
+            (base.curr_lsn, 10, "base"),
+            (first.end_lsn, 20, "duplicate"),
+        ];
+        assert_eq!(log.mismatched_publication(valid), Ok(None));
+        for (lsn, scn) in [
+            (base.curr_lsn - 1, 11),
+            (base.curr_lsn, 9),
+            (first.end_lsn - 1, 20),
+            (first.end_lsn, 19),
+            (first.end_lsn, 21),
+            (second.end_lsn, 31),
+            (third.end_lsn, 30),
+            (third.end_lsn, 40),
+        ] {
+            let batch = valid.into_iter().chain([(lsn, scn, "bad")]);
+            assert_eq!(log.mismatched_publication(batch), Ok(Some("bad")));
+        }
 
         let mut records = Vec::new();
         let end = log.replay_from(first.end_lsn, |entry| {
@@ -237,6 +250,36 @@ fn recovery_checks_publications_and_replays_only_the_captured_tail() {
 }
 
 #[test]
+fn recovery_checks_out_of_order_publications_across_segments_and_padding() {
+    let directory = Directory::new();
+    let stream = directory.small();
+    let first = stream.append(b"first", 10).unwrap();
+    let fill = vec![7; stream.max_log_body_size() - first.end_lsn as usize - 32];
+    let second = stream.append(&fill, 20).unwrap();
+    assert_eq!(second.end_lsn, SMALL_CAPACITY - 32);
+    let third = stream.append(b"next segment", 30).unwrap();
+    let fourth = stream.append(b"fourth", 40).unwrap();
+    stream.append(b"tail", 50).unwrap();
+    let log = crate::RecoveryLog::open(&stream).unwrap();
+    let valid = [
+        (fourth.end_lsn, 40, 4),
+        (second.end_lsn, 20, 2),
+        (first.end_lsn, 10, 1),
+        (SMALL_CAPACITY, 20, 0),
+        (third.end_lsn, 30, 3),
+    ];
+    assert_eq!(log.mismatched_publication(valid), Ok(None));
+    for (lsn, scn) in [
+        (second.end_lsn + 1, 20),
+        (third.end_lsn - 1, 30),
+        (fourth.end_lsn, 30),
+    ] {
+        let batch = valid.into_iter().chain([(lsn, scn, 5)]);
+        assert_eq!(log.mismatched_publication(batch), Ok(Some(5)));
+    }
+}
+
+#[test]
 fn recovery_propagates_bad_wal_bytes_and_short_reads_before_the_tail() {
     use std::io::{Seek, SeekFrom, Write};
     use crate::RecoveryLog;
@@ -244,15 +287,22 @@ fn recovery_propagates_bad_wal_bytes_and_short_reads_before_the_tail() {
     for size in [SegmentSize::Standard, SegmentSize::Small] {
         let directory = Directory::new();
         let stream = Stream::create_with_segment_size(&directory.0, BaseInfo::ORIGIN, 0, size).unwrap();
-        stream.append(b"first", 10).unwrap();
+        let first = stream.append(b"first", 10).unwrap();
         stream.append(b"second", 20).unwrap();
         let log = RecoveryLog::open(&stream).unwrap();
         let mut file = fs::OpenOptions::new().write(true).open(segment_path(&directory.0, 0)).unwrap();
         let offset = SEGMENT_HEADER_SIZE + (GROUP_HEADER_SIZE + ENTRY_HEADER_SIZE) as u64;
+        let batch = [(first.end_lsn, 10, ())];
+        // As in a single replay-boundary lookup, validate the group at the boundary.
+        file.seek(SeekFrom::Start(first.end_lsn + offset)).unwrap();
+        file.write_all(b"X").unwrap();
+        assert_eq!(log.mismatched_publication(batch), Err(Error::Corrupt));
         file.seek(SeekFrom::Start(offset)).unwrap();
         file.write_all(b"X").unwrap();
+        assert_eq!(log.mismatched_publication(batch), Err(Error::Corrupt));
         assert_eq!(log.replay_from(0, |_| Ok(())), Err(Error::Corrupt));
         file.set_len(offset).unwrap();
+        assert!(log.mismatched_publication(batch).is_err());
         assert!(log.replay_from(0, |_| Ok::<(), Error>(())).is_err());
     }
 }
