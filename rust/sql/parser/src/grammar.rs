@@ -2126,10 +2126,10 @@ peg::parser! {
                         kw("to") "(" _ upper:(kw("maxvalue") { Node::missing() } / bound_expr()) close:position!() ")" _ {
                         Node::new(Kind::RangePartitionElement,vec![lower,upper]).at(spec,close)
                     }
-                    / kw("for") kw("values") kw("from") "(" _ lower:(range_datum() ++ ("," _)) ")" _
+                    / kw("for") kw("values") spec:position!() kw("from") "(" _ start:position!() lower:(range_datum() ++ ("," _)) ")" _
                         kw("to") "(" _ upper:(range_datum() ++ ("," _)) ")" _ {
                         Node::new(Kind::RangePartitionElement,vec![
-                            Node::new(Kind::ExprList,lower),Node::new(Kind::ExprList,upper)])
+                            Node::new(Kind::ExprList,lower).at(start,start),Node::new(Kind::ExprList,upper)]).at(spec,start)
                     }) bound_end:position!() partition:partition_option()? {?
                 let bound = if bound.kind==Kind::Default { bound.at(bound_start,bound_end) } else { bound };
                 let mut children = vec![Node::relation(name)?, Node::relation(parent)?,

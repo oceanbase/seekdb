@@ -96,6 +96,11 @@ impl Session {
                 return Err(QueryError::semantic("42601", "syntax error at or near \")\"")
                     .positioned(child.bound_span.end + 1))
             }
+            PartitionBoundSyntax::TupleRange(lower, upper) => {
+                for node in lower.iter().chain(upper) {
+                    validate_bound_expression(node)?;
+                }
+            }
             PartitionBoundSyntax::List(values) => {
                 for node in values {
                     validate_bound_expression(node)?;
@@ -163,7 +168,12 @@ impl Session {
                 ))
             }
             (PartitionKind::Hash, PartitionBoundSyntax::Hash { .. })
-            | (PartitionKind::Range, PartitionBoundSyntax::Range(..) | PartitionBoundSyntax::Default)
+            | (
+                PartitionKind::Range,
+                PartitionBoundSyntax::Range(..)
+                | PartitionBoundSyntax::TupleRange(..)
+                | PartitionBoundSyntax::Default,
+            )
             | (PartitionKind::List, PartitionBoundSyntax::List(_) | PartitionBoundSyntax::Default) => {}
             (kind @ (PartitionKind::Range | PartitionKind::List | PartitionKind::Hash), _) => {
                 let strategy = if kind == PartitionKind::Range {
@@ -181,15 +191,10 @@ impl Session {
             }
             _ => return Ok(false),
         }
-        let slot = schema
-            .bind_elements_for_storage::<QueryError>(true)
-            .map_err(QueryError::plan)?
-            .partition
-            .ok_or(QueryError::InvalidRow)?
-            .slot;
         // Freeze statement-time bounds in the catalog so loading a partition
         // after restart uses the same interval as the original validation.
         let nodes: Vec<_> = match child.bound {
+            PartitionBoundSyntax::TupleRange(lower, upper) => lower.iter().chain(upper).collect(),
             PartitionBoundSyntax::List(values) => values.iter().collect(),
             PartitionBoundSyntax::Range(a, b) => a.into_iter().chain(b).collect(),
             PartitionBoundSyntax::Hash { .. } | PartitionBoundSyntax::Default => vec![],
@@ -227,9 +232,7 @@ impl Session {
         } else {
             child
         };
-        access
-            .table(reference)?
-            .validate_partition(&access, slot, &child)?;
+        access.table(reference)?.validate_partition(&access, &child)?;
         // A partition inherits column declarations, including their original
         // type parameters and defaults. Use AST spans so quoted commas survive.
         let mut definition = b"CREATE TABLE \"".to_vec();

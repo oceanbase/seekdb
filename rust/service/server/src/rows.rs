@@ -550,7 +550,7 @@ impl Access<'_> {
             primary_key,
         };
         if let Some(partition) = partitioning.filter(|partition| !partition.hash) {
-            result.bind_children(self, name.database, partition.slot)?;
+            result.bind_children(self, name.database, partition.slot, &create, &table.definition)?;
         }
         Ok(result)
     }

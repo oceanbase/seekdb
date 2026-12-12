@@ -822,6 +822,19 @@ def run_ddl_constraints(binary, work):
             cursor.execute("INSERT INTO zones VALUES (1, 'ok')")
             cursor.execute("SELECT * FROM east")
             assert cursor.fetchall() == [(1, "ok")]
+            cursor.execute("CREATE TABLE buckets(a int, b int) PARTITION BY RANGE(abs(a), (b+2))")
+            expect_error(cursor, "INSERT INTO buckets VALUES (1, 0)", "23514")
+            cursor.execute("CREATE TABLE low PARTITION OF buckets FOR VALUES FROM (1, MINVALUE) TO (1, 5)")
+            cursor.execute("CREATE TABLE high PARTITION OF buckets FOR VALUES FROM (1, 5) TO (1, MAXVALUE)")
+            expect_error(cursor, "CREATE TABLE straddle PARTITION OF buckets FOR VALUES FROM (1, 4) TO (1, 7)", "42P17")
+            cursor.execute("CREATE TABLE outside PARTITION OF buckets DEFAULT")
+            cursor.execute("INSERT INTO buckets VALUES (-1, 2), (1, 3), (-2, 4)")
+            expect_error(cursor, "CREATE TABLE covered PARTITION OF buckets FOR VALUES FROM (2, 5) TO (2, 8)", "23514")
+            cursor.execute("CREATE TABLE prefixes(a int, b text) PARTITION BY RANGE((a+2), substr(b, 2, 3))")
+            cursor.execute("CREATE TABLE letters PARTITION OF prefixes FOR VALUES FROM (5, 'abc') TO (5, 'abd')")
+            cursor.execute("INSERT INTO prefixes VALUES (3, 'zabcde')")
+            cursor.execute("SELECT * FROM letters")
+            assert cursor.fetchall() == [(3, 'zabcde')]
             cursor.execute("CREATE TABLE shards(k int) PARTITION BY HASH(k)")
             cursor.execute("CREATE TABLE odd PARTITION OF shards FOR VALUES WITH (MODULUS 2, REMAINDER 1)")
             cursor.execute("CREATE TABLE even PARTITION OF shards FOR VALUES WITH (MODULUS 2, REMAINDER 0)")
@@ -1050,6 +1063,9 @@ def run_ddl_constraints(binary, work):
             cursor.execute("SELECT k, tableoid::regclass FROM shards ORDER BY k")
             assert cursor.fetchall() == [(-1, "odd"), (2, "even"), (3, "odd")]
             cursor.execute("DROP TABLE shards")
+            cursor.execute("SELECT b, tableoid::regclass FROM buckets ORDER BY b")
+            assert cursor.fetchall() == [(2, "low"), (3, "high"), (4, "outside")]
+            cursor.execute("DROP TABLE buckets, prefixes")
             cursor.execute("SELECT * FROM catalog_copy")
             assert cursor.fetchall() == [("opt_out", "r")]
             cursor.execute("SELECT a FROM snapshot_copy")

@@ -2879,7 +2879,9 @@ fn substring_type(operands: &[BoundExpr], output: ColumnType, context: BindingCo
             }.try_into().ok()?;
         }
     }
-    Some(ColumnType { scalar: Varchar, length, ..output })
+    // A bounded substring of a text LOB becomes VARCHAR. Its width is
+    // measured in characters even when the source LOB stores a byte limit.
+    Some(ColumnType { scalar: Varchar, length, length_in_characters: output.collation != BINARY_COLLATION, ..output })
 }
 
 pub(crate) fn substring_declared_width(width: i64, start: i64, count: i64) -> i64 {

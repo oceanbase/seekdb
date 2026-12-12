@@ -364,10 +364,16 @@ impl HashPartition {
         // Counted hash partitions are physical tablets. A declarative hash
         // parent routes through the modulus and remainder of its children.
         let hash = partition.kind == parser::PartitionKind::Hash && partition.count.is_some();
-        let name = partition.hash_column().or_else(|| partition.declared_column())
-            .ok_or(StatementError::Unsupported)?;
-        let slot = columns.iter().position(|column| catalog_metadata::name_matches(false, &column.name, name))
-            .ok_or(StatementError::UnknownColumn)?;
+        let slot = if let Some(name) = partition.hash_column().or_else(|| partition.declared_column()) {
+            columns.iter().position(|column| catalog_metadata::name_matches(false, &column.name, name))
+                .ok_or(StatementError::UnknownColumn)?
+        } else if partition.kind == parser::PartitionKind::Range {
+            let first = partition.key_expressions().first().ok_or(StatementError::Unsupported)?;
+            columns.iter().position(|column| first.references_unqualified_column(&|name|
+                catalog_metadata::name_matches(false, &column.name, name))).ok_or(StatementError::Unsupported)?
+        } else {
+            return Err(StatementError::Unsupported);
+        };
         if (hash && !matches!(columns[slot].data_type, ColumnKind::Signed(_)))
             || columns.iter().enumerate().any(|(i, column)| column.key_position != 0 && i != slot)
         {
