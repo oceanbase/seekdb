@@ -123,6 +123,8 @@ impl QuerySource<'_> {
 }
 
 impl WriteSource<'_> {
+    pub fn is_insert(&self) -> bool { self.node.kind() == NodeKind::Insert }
+
     pub fn single_table(&self) -> Option<TableReference<'_>> {
         let target = binding::write_target(self.node)?;
         Some((&target.source).into())

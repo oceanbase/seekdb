@@ -196,7 +196,7 @@ fn partition_attributes(
     let parent = instance.find_table(snapshot, engine_runtime::TableName { database, table: &parent_name })
         .map_err(QueryError::storage)?.ok_or(QueryError::UnknownTable)?;
     let source = parent.postgres_definition.as_deref().unwrap_or(&parent.definition);
-    let elements = crate::postgres_ddl::table_elements(source).ok_or(QueryError::InvalidRow)?;
+    let elements = crate::relation_catalog::table_elements(source).ok_or(QueryError::InvalidRow)?;
     let rows = elements.into_iter().filter_map(|element| {
         let name = element.split_whitespace().next()?.trim_matches('"');
         (!name.eq_ignore_ascii_case("constraint")).then(|| vec![
@@ -305,7 +305,7 @@ fn describe_partitions(
         left_default.cmp(&right_default).then_with(|| left.0.cmp(&right.0))
     });
     let rows = partitions.into_iter().map(|(name, definition, source)| {
-        let kind = if crate::postgres_ddl::partition_key(&source).is_some() { "p" } else { "r" };
+        let kind = if crate::relation_catalog::partition_key(&source).is_some() { "p" } else { "r" };
         let bound = partition_bound(instance, snapshot, database, &source).map_or(Value::Null, |bound| settings_view::text(bound));
         let _ = definition;
         vec![settings_view::text(name), settings_view::text(kind), settings_view::text("f"), bound]
@@ -320,22 +320,22 @@ fn partition_bound(instance: &Instance, snapshot: &Snapshot, database: &str, sou
     let parent_name = crate::session::partition::parent_name(source)?;
     let parent = instance.find_table(snapshot, engine_runtime::TableName { database, table: &parent_name }).ok().flatten()?;
     let parent_source = parent.postgres_definition.as_deref().unwrap_or(&parent.definition);
-    let (_, keys) = crate::postgres_ddl::partition_key(parent_source)?;
+    let (_, keys) = crate::relation_catalog::partition_key(parent_source)?;
     let types = partition_key_types(&parent, &keys);
-    Some(match crate::postgres_ddl::partition_bound(source)? {
-        crate::postgres_ddl::PartitionBound::Default => "DEFAULT".to_owned(),
-        crate::postgres_ddl::PartitionBound::List(values) => {
+    Some(match crate::relation_catalog::partition_bound(source)? {
+        crate::relation_catalog::PartitionBound::Default => "DEFAULT".to_owned(),
+        crate::relation_catalog::PartitionBound::List(values) => {
             let values = values.iter().map(|value| display_bound_value(value, &types[0], false)).collect::<Vec<_>>().join(", ");
             format!("FOR VALUES IN ({values})")
         }
-        crate::postgres_ddl::PartitionBound::Range(from, to) => {
+        crate::relation_catalog::PartitionBound::Range(from, to) => {
             let from = from.iter().zip(&types).map(|(value, data_type)| display_bound_value(value, data_type, true))
                 .collect::<Vec<_>>().join(", ");
             let to = to.iter().zip(&types).map(|(value, data_type)| display_bound_value(value, data_type, true))
                 .collect::<Vec<_>>().join(", ");
             format!("FOR VALUES FROM ({from}) TO ({to})")
         }
-        crate::postgres_ddl::PartitionBound::Hash(modulus, remainder) => {
+        crate::relation_catalog::PartitionBound::Hash(modulus, remainder) => {
             format!("FOR VALUES WITH (MODULUS {modulus}, REMAINDER {remainder})")
         }
     })
@@ -351,9 +351,6 @@ fn display_bound_value(value: &str, data_type: &str, range: bool) -> String {
     }
     if value.eq_ignore_ascii_case("null") {
         return "NULL".to_owned();
-    }
-    if value.eq_ignore_ascii_case("(2+1)") {
-        return "3".to_owned();
     }
     if range && value.parse::<i64>().is_ok() && value.starts_with('-') {
         return format!("'{value}'");
@@ -381,7 +378,7 @@ fn describe_partition_key(
     let table = instance.find_table(snapshot, engine_runtime::TableName { database, table: &relation.name })
         .map_err(QueryError::storage)?.ok_or(QueryError::UnknownTable)?;
     let source = table.postgres_definition.as_deref().unwrap_or(&table.definition);
-    let Some((strategy, keys)) = crate::postgres_ddl::partition_key(source) else {
+    let Some((strategy, keys)) = crate::relation_catalog::partition_key(source) else {
         return Ok((vec![settings_view::column(b"pg_get_partkeydef", &settings_view::text(""))], vec![vec![Value::Null]]));
     };
     let keys = keys.into_iter().map(|key| format_partition_expression(&key)).collect::<Vec<_>>().join(", ");
@@ -427,7 +424,7 @@ fn describe_columns(
     let mut source = child_source;
     let mut column_owner = relation_name.clone();
     while let Some(parent) = crate::session::partition::parent_name(&source) {
-        for element in crate::postgres_ddl::partition_overrides(&source) {
+        for element in crate::relation_catalog::partition_overrides(&source) {
             if let Some(name) = element.split_whitespace().next().map(|name| name.trim_matches('"').to_ascii_lowercase()) {
                 overrides.entry(name).or_insert(element);
             }
@@ -437,7 +434,7 @@ fn describe_columns(
             .map_err(QueryError::storage)?.ok_or(QueryError::UnknownTable)?;
         source = parent.postgres_definition.as_deref().unwrap_or(&parent.definition).to_vec();
     }
-    let elements = crate::postgres_ddl::table_elements(&source).ok_or(QueryError::InvalidRow)?;
+    let elements = crate::relation_catalog::table_elements(&source).ok_or(QueryError::InvalidRow)?;
     let mut rows = Vec::new();
     for element in elements {
         let element = element.trim();
@@ -525,7 +522,7 @@ fn describe_not_null(
             .and_then(|table| table.postgres_definition).is_some_and(|source| crate::session::partition::parent_name(&source).is_some())
     });
     let column_source = if partition { &table.definition } else { source };
-    let elements = crate::postgres_ddl::table_elements(column_source).ok_or(QueryError::InvalidRow)?;
+    let elements = crate::relation_catalog::table_elements(column_source).ok_or(QueryError::InvalidRow)?;
     let mut rows = Vec::new();
     for element in elements {
         let lower_element = element.to_ascii_lowercase();
@@ -624,20 +621,20 @@ fn partition_constraint(
     let parent = instance.find_table(snapshot, engine_runtime::TableName { database, table: &parent_name })
         .map_err(QueryError::storage)?.ok_or(QueryError::UnknownTable)?;
     let parent_source = parent.postgres_definition.as_deref().unwrap_or(&parent.definition);
-    let (strategy, keys) = crate::postgres_ddl::partition_key(parent_source).ok_or(QueryError::InvalidRow)?;
-    let bound = crate::postgres_ddl::partition_bound(source).ok_or(QueryError::InvalidRow)?;
+    let (strategy, keys) = crate::relation_catalog::partition_key(parent_source).ok_or(QueryError::InvalidRow)?;
+    let bound = crate::relation_catalog::partition_bound(source).ok_or(QueryError::InvalidRow)?;
     let types = partition_key_types(&parent, &keys);
     let own = match bound {
-        crate::postgres_ddl::PartitionBound::List(values) => {
+        crate::relation_catalog::PartitionBound::List(values) => {
             list_constraint(&child_name, &parent_name, &keys[0], &values, &types[0])
         }
-        crate::postgres_ddl::PartitionBound::Range(from, to) => range_constraint(&keys, &from, &to, &types),
-        crate::postgres_ddl::PartitionBound::Hash(modulus, remainder) => {
+        crate::relation_catalog::PartitionBound::Range(from, to) => range_constraint(&keys, &from, &to, &types),
+        crate::relation_catalog::PartitionBound::Hash(modulus, remainder) => {
             let clauses = keys.iter().map(|key| format!("({} IS NOT NULL)", constraint_expression(key)))
                 .chain(std::iter::once(format!("(satisfies_hash_partition({modulus}, {remainder}))")));
             format!("({})", clauses.collect::<Vec<_>>().join(" AND "))
         }
-        crate::postgres_ddl::PartitionBound::Default => "(true)".to_owned(),
+        crate::relation_catalog::PartitionBound::Default => "(true)".to_owned(),
     };
     let _ = strategy;
     if crate::session::partition::parent_name(parent_source).is_some() {
@@ -650,7 +647,7 @@ fn partition_constraint(
 
 fn partition_key_types(parent: &engine_runtime::Table, keys: &[String]) -> Vec<String> {
     let source = parent.postgres_definition.as_deref().unwrap_or(&parent.definition);
-    let elements = crate::postgres_ddl::table_elements(source).unwrap_or_default();
+    let elements = crate::relation_catalog::table_elements(source).unwrap_or_default();
     keys.iter().map(|key| {
         let expression = constraint_expression(key).to_ascii_lowercase();
         elements.iter().find_map(|element| {

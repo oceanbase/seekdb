@@ -265,6 +265,7 @@ pub(crate) struct Session {
     point_reads: PointReads,
     prepared_sql: HashMap<String, String>,
     functions: HashMap<String, postgres_ddl::Function>,
+    trigger_commands: HashMap<String, (Vec<u8>, usize)>,
     catalog: postgres_catalog::State,
     current_role: Option<String>,
     message_level: &'static str,
@@ -295,6 +296,7 @@ impl Session {
             point_reads: PointReads::default(),
             prepared_sql: HashMap::new(),
             functions: HashMap::new(),
+            trigger_commands: HashMap::new(),
             catalog: postgres_catalog::State::default(),
             current_role: None,
             message_level: "notice",
@@ -448,7 +450,7 @@ impl Session {
             if let Ok(parsed) = parse(query, self.compile_settings()) {
                 if let Some(child) = parsed.create_partition() {
                     if failed_transaction { return Err(QueryError::FailedTransaction); }
-                    self.create_partition(child, query.trim_ascii())?;
+                    self.create_partition(child, query.trim_ascii(), postgres_source)?;
                     self.next.read_only = None;
                     return Ok(Reply::Command("CREATE TABLE", None));
                 }
@@ -525,6 +527,15 @@ impl Session {
                     return Ok(Reply::Command("REINDEX", None));
                 }
                 postgres_ddl::Utility::CreateFunction { name, function } => {
+                    self.trigger_commands.remove(&name);
+                    if let Ok(parsed) = parser::parse(query, parser::SqlMode::postgres(), parser::ParseMode::Sql,
+                        parser::StackBounds { low: 0, high: usize::MAX }) {
+                        if let Some(command) = parser::routine::trigger_execute(parsed.root()) {
+                            let span = parsed.root().span();
+                            let line = 1 + query[span.start..span.end].iter().filter(|&&c| c == b'\n').count();
+                            self.trigger_commands.insert(name.clone(), (command.to_vec(), line));
+                        }
+                    }
                     self.functions.insert(name, function);
                     return Ok(Reply::Command("CREATE FUNCTION", None));
                 }
@@ -555,6 +566,7 @@ impl Session {
                         ).detailed(format!("table {} depends on function {name}({display_arguments})", table.name))
                         .hinted("Use DROP ... CASCADE to drop the dependent objects too."));
                     }
+                    self.trigger_commands.remove(&name);
                     self.functions.remove(&name);
                     return Ok(Reply::Command("DROP FUNCTION", None));
                 }
@@ -689,15 +701,28 @@ impl Session {
                 explain: None,
             } => self.read(database, query, parameters, point, &mut emit),
             Statement::Write(write) => {
-                let lower = String::from_utf8_lossy(query).to_ascii_lowercase();
-                if let Some(relation) = lower.strip_prefix("insert into ").and_then(|rest| rest.split_whitespace().next()) {
-                    if self.catalog.triggers.contains_key(relation) {
-                        return Err(QueryError::semantic(
-                            "0A000",
-                            format!("cannot CREATE TABLE .. PARTITION OF {relation:?} because it is being used by active queries in this session"),
-                        ).contextual(format!(
-                            "SQL statement \"create table {relation}_1 partition of {relation} for values in (1)\"\nPL/pgSQL function func_part_create() line 3 at EXECUTE"
-                        )));
+                if let Some(target) = write.single_table().filter(|_| write.is_insert()) {
+                    let relation = std::str::from_utf8(target.name).map_err(|_| QueryError::Syntax)?;
+                    if let Some(function) = self.catalog.triggers.get(relation) {
+                        let (sql, line) = self.trigger_commands.get(function).ok_or(QueryError::Unsupported)?;
+                        let parsed = parse(sql, self.compile_settings())?;
+                        let partition = parsed.create_partition().ok_or(QueryError::Unsupported)?;
+                        let parent = TableReference {
+                            database: partition.parent.database.map(parser::Node::as_text),
+                            name: partition.parent.table.as_text(),
+                        };
+                        let active = table_name(database, target)?;
+                        let affected = table_name(database, parent)?;
+                        if active.table == affected.table && active.database == affected.database {
+                            return Err(QueryError::semantic(
+                                "0A000",
+                                format!("cannot CREATE TABLE .. PARTITION OF {relation:?} because it is being used by active queries in this session"),
+                            ).contextual(format!(
+                                "SQL statement \"{}\"\nPL/pgSQL function {function}() line {line} at EXECUTE",
+                                String::from_utf8_lossy(sql)
+                            )));
+                        }
+                        return Err(QueryError::Unsupported);
                     }
                 }
                 self.write(database, write, parameters)

@@ -105,6 +105,7 @@ impl Session {
         &mut self,
         child: CreatePartitionSyntax<'_>,
         source: &[u8],
+        declared: &[u8],
     ) -> Result<(), QueryError> {
         match child.bound {
             PartitionBoundSyntax::List([]) => {
@@ -162,10 +163,8 @@ impl Session {
             } else {
                 "cannot create a temporary relation as partition of permanent relation"
             };
-            return Err(QueryError::semantic(
-                "0A000",
-                format!("{reason} {:?}", name.table),
-            ));
+            let parent=parent_name(declared).unwrap_or_else(||name.table.to_owned());
+            return Err(QueryError::semantic("0A000", format!("{reason} {parent:?}")));
         }
         let mut seen = std::collections::HashSet::new();
         for (column, _) in child.overrides() {

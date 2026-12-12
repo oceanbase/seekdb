@@ -14,6 +14,11 @@
 
 use crate::node::{Kind, Node};
 
+pub fn trigger_execute(node: &Node) -> Option<&[u8]> {
+    if node.kind != Kind::TriggerExecute { return None; }
+    Some(node.children.get(1)?.as_text())
+}
+
 pub fn record_steps(node:&Node) -> Option<impl Iterator<Item=(crate::NodeKind, &[Node], &Node)>> {
     (node.kind == Kind::RecordBlock).then(||node.children.iter().map(|step|
         (step.kind,step.children.as_slice(),step)))
