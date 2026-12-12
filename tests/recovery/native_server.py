@@ -741,7 +741,9 @@ def run_ddl_constraints(binary, work):
             cursor.execute("ALTER TABLE ONLY parent_qty RENAME CONSTRAINT upper_b TO local_upper")
             cursor.execute("INSERT INTO child_qty VALUES (3,10,4)")
             expect_error(cursor, "INSERT INTO parent_qty VALUES (3,10)", "23514")
-            cursor.execute("CREATE TABLE scale_values(v float8)")
+            cursor.execute('CREATE TABLE "Scale_Values"(v int)')
+            cursor.execute('INSERT INTO "Scale_Values" VALUES (31)')
+            cursor.execute("CREATE TABLE SCALE_VALUES(v float8)")
             cursor.execute("INSERT INTO scale_values VALUES ('1.25e+200'), (' -1.25e-200 ')")
             cursor.execute("ALTER TABLE scale_values ADD correction float4 DEFAULT -2.5")
             expect_error(cursor, "INSERT INTO scale_values(v) VALUES ('bad')", "22P02")
@@ -810,7 +812,9 @@ def run_ddl_constraints(binary, work):
             cursor.execute("INSERT INTO child_qty VALUES (-1,2,3)")
             cursor.execute("SELECT a FROM child_qty ORDER BY a")
             assert cursor.fetchall() == [(-1,), (1,), (3,)]
-            cursor.execute("SELECT v,correction FROM scale_values ORDER BY v")
+            cursor.execute('SELECT v FROM "Scale_Values"')
+            assert cursor.fetchall() == [(31,)]
+            cursor.execute("SELECT v,correction FROM Scale_Values ORDER BY v")
             assert cursor.fetchall() == [(-1.25e-200, -2.5), (1.25e200, -2.5)]
             cursor.execute("INSERT INTO copied VALUES (4)")
             cursor.execute("SELECT id FROM copied ORDER BY id")

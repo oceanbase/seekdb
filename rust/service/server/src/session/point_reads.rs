@@ -71,7 +71,7 @@ impl<'a> PointRead<'a> {
         let scan = parser::scan_sql(
             self.sql,
             parser::ScanOptions {
-                mode: parser::SqlMode::default(),
+                mode: parser::SqlMode::postgres(),
                 parameterize: true,
                 filter_hints: false,
                 format: false,

@@ -243,21 +243,21 @@ peg::parser! {
             / enabled(mode.ansi_quotes) start:position!() text:syntax_text(<$("\"" ("\"\"" / !"\"" [_])* "\"")>) end:position!() _
                 { Name { text: text[1..text.len()-1].replace("\"\"", "\""), quoted: true, start, end } }
             / !reserved_word() start:position!() text:syntax_text(<$(word())>) end:position!() _
-                { Name { text: text.to_owned(), quoted: false, start, end } }
+                { Name { text: if mode.fold_identifiers { text.to_ascii_lowercase() } else { text.to_owned() }, quoted: false, start, end } }
             / !(number() / binary_literal() / ("0X" hex_digit()+ / "0B" [b'0'|b'1']+) !cont())
                 start:position!() text:syntax_text(<$([b'0'..=b'9']+ word())>) end:position!() _
-                { Name { text: text.to_owned(), quoted: false, start, end } }
+                { Name { text: if mode.fold_identifiers { text.to_ascii_lowercase() } else { text.to_owned() }, quoted: false, start, end } }
             } / expected!("identifier")
         rule name_keyword() -> Name
             = &reserved_word() !(kw("all") / kw("distinct") / kw("from") / kw("select")
                 / kw("straight_join") / kw("unique") / kw("when") / kw("both") / kw("leading") / kw("trailing")
                 / kw("high_priority") / kw("sql_big_result") / kw("sql_small_result") / kw("sql_calc_found_rows"))
                 start:position!() text:syntax_text(<$(word())>) end:position!() _
-                { Name { text: text.to_owned(), quoted: false, start, end } }
+                { Name { text: if mode.fold_identifiers { text.to_ascii_lowercase() } else { text.to_owned() }, quoted: false, start, end } }
         rule dotted_ident() -> Name = ident() / name_keyword()
         rule qualified_ident() -> Name = ident()
             / start:position!() text:syntax_text(<$(cont()+)>) end:position!() _
-            { Name { text: text.to_owned(), quoted: false, start, end } }
+            { Name { text: if mode.fold_identifiers { text.to_ascii_lowercase() } else { text.to_owned() }, quoted: false, start, end } }
         rule qualified_name() -> Vec<Name>
             = &quiet!{(cont()+ / ident()) _ "."} !([b'0'..=b'9']+ _ ".")
                 first:qualified_ident() "." _ rest:(qualified_ident() ++ ("." _)) {
@@ -2514,7 +2514,7 @@ peg::parser! {
         rule pl_ident() -> Name
             = !routine_reserved_word() value:(ident()
             / &reserved_word() start:position!() text:syntax_text(<$(word())>) end:position!() _
-                { Name { text: text.to_owned(), quoted: false, start, end } }) { value }
+                { Name { text: if mode.fold_identifiers { text.to_ascii_lowercase() } else { text.to_owned() }, quoted: false, start, end } }) { value }
         rule package_routine() -> Node = start:position!() function:(kw("procedure") { false } / kw("function") { true }) name:pl_ident() params:routine_parameters(false,true)
             result:(enabled(function) kw("return") value:routine_data_type() { value })? end:position!() {?
                 if function && result.is_none() { return Err("function return type"); }

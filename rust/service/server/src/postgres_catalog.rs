@@ -222,7 +222,7 @@ fn partition_constraints(instance: &Instance, snapshot: &Snapshot, database: &st
     let lookup = |table: &str| instance.find_table(snapshot, engine_runtime::TableName { database, table })
         .map_err(QueryError::storage)?.ok_or(QueryError::UnknownTable);
     let catalog = lookup(table)?;
-    let parse = |source: &[u8]| parser::parse(source, parser::SqlMode::default(), parser::ParseMode::Sql,
+    let parse = |source: &[u8]| parser::parse(source, parser::SqlMode::postgres(), parser::ParseMode::Sql,
         parser::StackBounds { low: 0, high: usize::MAX }).map_err(|_| QueryError::InvalidRow);
     let parsed = parse(&catalog.definition)?;
     let create = parsed.root().create_table().ok_or(QueryError::InvalidRow)?;
@@ -976,7 +976,7 @@ fn relations(instance: &Instance, snapshot: &Snapshot, database: &str) -> Result
     for catalog in tables {
             let parsed = parser::parse(
                 &catalog.table.definition,
-                parser::SqlMode::default(),
+                parser::SqlMode::postgres(),
                 parser::ParseMode::Sql,
                 parser::StackBounds { low: 0, high: usize::MAX },
             ).map_err(|_| QueryError::InvalidRow)?;
@@ -997,7 +997,7 @@ fn relations(instance: &Instance, snapshot: &Snapshot, database: &str) -> Result
             let statement = sql_engine::parse_statement(
                 &catalog.table.definition,
                 sql_engine::StackBounds { low: 0, high: usize::MAX },
-                Default::default(),
+                sql_engine::CompileSettings::postgres(),
             ).map_err(|_| QueryError::InvalidRow)?;
             let sql_engine::Statement::Ddl {
                 command: sql_engine::DdlStatement::CreateTable(create), ..

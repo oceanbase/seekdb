@@ -116,7 +116,7 @@ impl Table {
             };
             let Ok(parsed) = parser::parse(
                 source,
-                parser::SqlMode::default(),
+                parser::SqlMode::postgres(),
                 parser::ParseMode::Sql,
                 parser::StackBounds {
                     low: 0,
@@ -146,7 +146,7 @@ impl Table {
                     low: 0,
                     high: usize::MAX,
                 },
-                Default::default(),
+                sql_engine::CompileSettings::postgres(),
             )
             .map_err(|_| QueryError::InvalidRow)?;
             let sql_engine::Statement::Ddl {

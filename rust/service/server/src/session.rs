@@ -295,7 +295,7 @@ impl Session {
     }
 
     fn compile_settings(&self) -> sql_engine::CompileSettings {
-        sql_engine::CompileSettings::default()
+        sql_engine::CompileSettings::postgres()
     }
 
     pub(crate) fn rolls_back_to_savepoint(&self, sql: &[u8]) -> bool {
@@ -435,13 +435,13 @@ impl Session {
                 .into_iter()
                 .filter_map(|table| table.table.postgres_definition)
                 .collect::<Vec<_>>();
-            let partition = parser::parse(query, parser::SqlMode::default(), parser::ParseMode::Sql,
+            let partition = parser::parse(query, parser::SqlMode::postgres(), parser::ParseMode::Sql,
                 parser::StackBounds { low: 0, high: usize::MAX });
             if let Some(child) = partition.as_ref().ok().and_then(|parsed| parsed.root().create_partition())
             {
                 let default = self.catalog.default_partitions.get(&parent_name).cloned().or_else(|| {
                     self.instance.list_tables(&snapshot, database_name).ok()?.into_iter().find_map(|entry| {
-                        let parsed = parser::parse(entry.table.postgres_definition.as_deref()?, parser::SqlMode::default(),
+                        let parsed = parser::parse(entry.table.postgres_definition.as_deref()?, parser::SqlMode::postgres(),
                             parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok()?;
                         let partition = parsed.root().create_partition()?;
                         (partition.parent.table.as_text() == parent_name.as_bytes()
@@ -551,7 +551,7 @@ impl Session {
                     let Some(table) = table else {
                         return Err(QueryError::semantic("42P01", format!("relation {relation:?} does not exist")));
                     };
-                    let parsed = parser::parse(&table.definition, parser::SqlMode::default(), parser::ParseMode::Sql,
+                    let parsed = parser::parse(&table.definition, parser::SqlMode::postgres(), parser::ParseMode::Sql,
                         parser::StackBounds { low: 0, high: usize::MAX }).map_err(|_| QueryError::InvalidRow)?;
                     if parsed.root().create_table().and_then(|create| create.partition).is_some() {
                         return Err(QueryError::semantic(
@@ -990,7 +990,7 @@ impl Session {
                 let old_source = &catalog.definition;
                 let parsed = parser::parse(
                     old_source,
-                    parser::SqlMode::default(),
+                    parser::SqlMode::postgres(),
                     parser::ParseMode::Sql,
                     parser::StackBounds { low: 0, high: usize::MAX },
                 ).map_err(|_| QueryError::InvalidRow)?;

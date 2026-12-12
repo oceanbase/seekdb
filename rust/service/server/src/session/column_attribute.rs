@@ -134,7 +134,7 @@ fn revise_definition(
 ) -> Result<Vec<u8>, QueryError> {
     let parsed = parser::parse(
         definition,
-        parser::SqlMode::default(),
+        parser::SqlMode::postgres(),
         parser::ParseMode::Sql,
         parser::StackBounds {
             low: 0,

@@ -45,7 +45,7 @@ impl Session {
                 })?;
             let parsed = parser::parse(
                 &table.definition,
-                parser::SqlMode::default(),
+                parser::SqlMode::postgres(),
                 parser::ParseMode::Sql,
                 parser::StackBounds {
                     low: 0,
@@ -95,7 +95,7 @@ impl Session {
         if elements.end > elements.start {
             let parsed = parser::parse(
                 source,
-                parser::SqlMode::default(),
+                parser::SqlMode::postgres(),
                 parser::ParseMode::Sql,
                 parser::StackBounds {
                     low: 0,

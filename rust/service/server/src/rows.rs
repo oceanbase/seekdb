@@ -491,7 +491,7 @@ impl Access<'_> {
         let parsed = sql_engine::parse_statement(
             &table.definition,
             sql_engine::StackBounds { low: 0, high: usize::MAX },
-            Default::default(),
+            sql_engine::CompileSettings::postgres(),
         ).map_err(|_| QueryError::Unsupported)?;
         let sql_engine::Statement::Ddl {
             command: sql_engine::DdlStatement::CreateTable(create),
