@@ -10,6 +10,93 @@ reference for behavior. All changes, tests and release decisions belong to
 `seekrust`. Fresh deployments allow new formats. There is no branch
 synchronization, binary compatibility or dual-backend requirement.
 
+## Macroblock metadata and paged SSTable indexes
+
+This work follows M9. It applies to both storage instances. Production code
+through `404ce19ae` targets fresh files. A reader checks `STLEAF02` for
+inline data, `STROOT06` for one resident index page or `STTREE01` for the
+two-level index. There is no upgrade reader for `STROOT05`.
+
+### Implementation log
+
+1. **Ownership, 0f5d8baa9.** [storage-io](../../../rust/storage/storage-io/src/block_object.rs)
+   retains one ordered fragment chain per object. A single fragment reuses
+   its allocation hold. Multi-fragment streams preserve logical order even
+   when physical offsets decrease. Inline bounds moved to the SSTable.
+2. **Packing, 5ae795274.** Each index page packs fence keys into one buffer
+   with checked 32-bit offsets. The allocation table uses hashed identity
+   lookups and shrinks after large reductions. Free runs still need address
+   order for coalescing. Neither step changed the disk encoding.
+3. **Paging, c0def9ba7 and 404ce19ae.** The [index writer](../../../rust/storage/sstable/src/index.rs)
+   seals a leaf before exceeding 128 entries or 16 KiB of fence keys.
+   An exceptionally wide key can occupy its own leaf. A single page stays
+   in the root. Larger tables write checked leaf objects before publishing
+   the root with upper fence keys and leaf references. Each leaf owns a
+   batch of fragments. Opening one selected object gives it an independent
+   hold, so reusing it in a merge does not retain unrelated siblings.
+   Relocation reconstructs the index under the usual manifest protocol.
+
+Recovery walks the leaves and validates data before enabling allocation.
+It discards each decoded leaf after registering its fragments. The upper
+index, physical membership, allocator slots, overflow references and
+transaction metadata remain resident. Startup still reads all data
+macroblocks and temporarily checks for duplicate identities. This reduces
+steady-state metadata without guaranteeing constant memory or startup time.
+
+Point lookups and forward and reverse scans propagate leaf I/O errors.
+A cursor pins its current leaf even when the cache is full. The per-table
+LRU competes for the existing per-file 4 MiB budget with microblock
+directories. Eviction is local to a table. Another table can exhaust the
+budget and force uncached reads. Active pins, temporary decoding and
+allocator overhead fall outside this cache accounting. Fixed page counts
+of 8 and 64 caused churn on larger random workloads and were removed.
+
+### Measurements
+
+Linux x86-64 release probes used 64 KiB blocks, 4 KiB microblocks, buffered
+I/O, one committed version and 512-byte pseudorandom values. A counting
+allocator summed live Rust heap requests against an opened-file baseline.
+The table reports bytes per macroblock after recovery before lookups.
+The single-row case measures per SSTable including its Arc, excluding the
+preallocated vector of handles. These figures exclude SQL, tablet maps,
+allocator rounding and temporary allocations. They are not process RSS.
+
+| Rows | Key bytes | Macros | b0d9c1b20 | Ownership | Packing | Paging |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 131,072 | 8 | 1,102 | 423 | 231 | 213 | 102 |
+| 524,288 | 8 | 4,406 | 436 | 244 | 212 | 102 |
+| 131,072 | 128 | 1,192 | 543 | 351 | 327 | 98 |
+| 8,192 single-row tables | 8 | 8,192 | 575 | 415 | 411 | 411 |
+
+At 4,406 macros, root payload fell from 296,251 to 2,670 bytes.
+Total encoded bytes including the new leaves rose from 287,847,467
+to 287,852,416 before allocation rounding. Touching every macro with
+a point read added 4,094,805 live bytes in the final build. Hash table
+capacity, key distribution, fragmentation and the number of independent
+tables affect these numbers.
+
+Each point-read round repeated 4,096 deterministic random keys and checked
+the values. The median of three warm round means at 4,406 macros was
+16.96 µs on the baseline and 13.29 µs with paging. At 8,812 macros, two
+paired trials in alternating build order produced baseline medians of
+16.99 and 16.20 µs and paged medians of 16.28 and 22.80 µs. A separate
+unpaired paged trial reached 28.04 µs. These short runs on a shared host
+show a possible latency regression. They do not establish a throughput
+gain. Keep cache miss costs and allocator state in future scale tests.
+
+### Verification
+
+Local Cargo runs covered 13 packages with 632 active tests passing and
+16 ignored. Eight release layout tests and the native PostgreSQL recovery
+suite passed, including startup, interrupted transactions, DDL, savepoints,
+concurrent writes, WAL recycling and shutdown. Tests cover shared merges, cross-page range scans in both
+directions, damaged evicted pages, recovery failure, object reuse and
+relocation with a pinned reader. A focused mutation changed the leaf
+partition predicate from `through <= i` to `through < i`. The cross-page test caught the
+first incorrect lookup. The downstream seekdb_test pipeline is pending.
+The expected SQL results for recovery, DDL, transaction visibility and
+index reads are unchanged.
+
 ## M4 through M9 delivery report
 
 The main database and metadata KV use the same implementation with separate
