@@ -255,7 +255,7 @@ fn indices(blocks: &[BlockId]) -> Vec<u64> {
 }
 
 #[test]
-fn allocation_is_fifo_and_returns_short_batches() {
+fn allocation_prefers_lower_offsets_and_returns_short_batches() {
     let directory = Directory::new();
     let owner = directory.open(4, false).finish_marking().unwrap();
     assert_eq!(owner.allocate_many(0).unwrap(), []);
@@ -267,7 +267,7 @@ fn allocation_is_fifo_and_returns_short_batches() {
         owner.release(allocated[0]),
         Err(BlockError::NotAllocated(1))
     ));
-    assert_eq!(indices(&owner.allocate_many(20).unwrap()), [2, 1]);
+    assert_eq!(indices(&owner.allocate_many(20).unwrap()), [1, 2]);
     assert!(matches!(
         owner.release(id(u32::MAX as u64 + 2)),
         Err(BlockError::InvalidBlock(_))
@@ -586,10 +586,10 @@ fn growth_preserves_free_order_and_data() {
     owner.release(first).unwrap();
     owner.grow(BLOCK * 6, SpaceBudget::default()).unwrap();
     let allocated = owner.allocate_many(9).unwrap();
-    assert_eq!(indices(&allocated), [2, 3, 1, 4, 5]);
+    assert_eq!(indices(&allocated), [1, 2, 3, 4, 5]);
     let mut bytes = [0; 4];
     owner
-        .region(allocated[2], 0..BLOCK)
+        .region(allocated[0], 0..BLOCK)
         .unwrap()
         .read_at(&mut bytes, 0)
         .result
@@ -1245,7 +1245,7 @@ fn failed_group_hold_does_not_keep_earlier_blocks() {
     let later = BlockId::new(2, first.generation()).unwrap();
     assert!(matches!(owner.hold(&[data_member(first), data_member(later)]), Err(BlockError::NotAllocated(2))));
     drop(writer);
-    assert_eq!(indices(&owner.allocate_many(2).unwrap()), [2, 1]);
+    assert_eq!(indices(&owner.allocate_many(2).unwrap()), [1, 2]);
 }
 
 #[test]
@@ -1535,4 +1535,47 @@ fn reopening_ignores_creation_percentage_and_reservation() {
     )
     .unwrap();
     assert_eq!(reopened.snapshot().capacity, BLOCK * 4);
+}
+
+#[test]
+fn suffix_trim_respects_io_leases_and_reopens() {
+    let directory = Directory::new();
+    let file = directory.open(8, false).finish_marking().unwrap();
+    let ids = file.allocate_many(7).unwrap();
+    let read = file.region(ids[5], 0..BLOCK).unwrap();
+    for &id in &ids[1..] { file.release(id).unwrap(); }
+    assert_eq!(file.trim_tail(0).unwrap(), BLOCK);
+    drop(read);
+    assert_eq!(file.trim_tail(0).unwrap(), 5*BLOCK);
+    drop(file);
+    assert_eq!(directory.open(8,false).snapshot().capacity, 2*BLOCK);
+}
+
+#[test]
+fn packed_objects_recover_and_reuse_coalesced_space() {
+    let dir = Directory::new();
+    let config = BlockConfig {block_size:16*BLOCK, initial_size:FileSize::Bytes(32*BLOCK), direct_io:false,punch_holes:false};
+    let file = UnmarkedBlockFile::open(&dir.path(),config,SpaceBudget::default(),
+        file_io::DirectoryDurability::Required,&mut Default::default()).unwrap().finish_marking().unwrap();
+    let write = |file:&BlockFile, len| {
+        let mut writer = BlockObjectWriter::new(file,growth_policy(32),SpaceBudget::default(),BlockKind::Data).unwrap();
+        writer.append(&vec![42;len]).unwrap();
+        writer.finish().unwrap()
+    };
+    let a=write(&file,32);
+    let b=write(&file,4100);
+    let c=write(&file,16);
+    assert_eq!(file.snapshot().free_blocks,27);
+    let refs=[a.reference(),b.reference(),c.reference()];
+    drop((a,b,c,file));
+    let mut recovery=UnmarkedBlockFile::open_existing(&dir.path(),config).unwrap();
+    let [a,b,c]=refs.map(|r| recovery.recover_object(r,BlockKind::Data).unwrap());
+    let file=recovery.finish_marking().unwrap();
+    drop((a,b));
+    let d=write(&file,11000);
+    assert_eq!(d.reference().first.offset(),refs[0].first.offset());
+    assert_ne!(d.reference().first.generation(),refs[0].first.generation());
+    let mut out=[0;16];
+    c.read_at(0,&mut out).unwrap();
+    assert_eq!(out,[42;16]);
 }

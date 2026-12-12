@@ -22,11 +22,11 @@ use file_io::AlignedBuffer;
 
 use crate::{
     BlockError, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion, GrowthPolicy,
-    SpaceBudget, UnmarkedBlockFile, HEADER_PAGE_SIZE,
+    HEADER_PAGE_SIZE, SpaceBudget, UnmarkedBlockFile,
 };
 use checksum::crc32c;
 
-const MAGIC: [u8; 8] = *b"BLKOBJ01";
+const MAGIC: [u8; 8] = *b"BLKOBJ02";
 const HEADER: usize = 48;
 const CHECKSUM: usize = 8;
 
@@ -128,11 +128,12 @@ impl<'a> BlockObjectWriter<'a> {
             .ok_or(BlockError::InvalidInput("object length overflow"))?;
         let payload_size = self.buffer.len() - HEADER - CHECKSUM;
         while !bytes.is_empty() {
-            if self.members.is_empty() {
-                self.allocate()?;
-            } else if self.used == payload_size {
+            if self.used == payload_size {
+                if self.members.is_empty() {
+                    self.allocate(self.file.block_size())?;
+                }
                 let position = self.members.len() - 1;
-                let next = self.allocate()?;
+                let next = self.allocate(self.file.block_size())?;
                 self.write_fragment(position, Some(next))?;
                 self.used = 0;
             }
@@ -146,12 +147,12 @@ impl<'a> BlockObjectWriter<'a> {
         Ok(())
     }
 
-    fn allocate(&mut self) -> Result<BlockId, BlockError> {
+    fn allocate(&mut self, bytes: u64) -> Result<BlockId, BlockError> {
         self.members.try_reserve(1)?;
         self.holds.try_reserve(1)?;
         let (id, hold) = self
             .file
-            .allocate_owned_as(self.growth, self.budget, self.kind)?;
+            .allocate_owned_as(self.growth, self.budget, self.kind, bytes)?;
         self.members.push(BlockMember {
             id,
             kind: self.kind,
@@ -162,7 +163,8 @@ impl<'a> BlockObjectWriter<'a> {
 
     fn write_fragment(&mut self, position: usize, next: Option<BlockId>) -> Result<(), BlockError> {
         let id = self.members[position].id;
-        let bytes = self.buffer.as_mut_slice();
+        let bytes =
+            &mut self.buffer.as_mut_slice()[..id.allocated_bytes(self.file.block_size()) as usize];
         bytes[..8].copy_from_slice(&MAGIC);
         encode_id(&mut bytes[8..24], Some(id));
         encode_id(&mut bytes[24..40], next);
@@ -185,6 +187,14 @@ impl<'a> BlockObjectWriter<'a> {
         }
         let length =
             NonZeroU64::new(self.length).ok_or(BlockError::InvalidInput("empty block object"))?;
+        if self.members.is_empty() {
+            let bytes = (HEADER + self.used + CHECKSUM) as u64;
+            self.allocate(if bytes.div_ceil(4096) >= 4096 {
+                self.file.block_size()
+            } else {
+                bytes
+            })?;
+        }
         self.write_fragment(self.members.len() - 1, None)?;
         self.file.sync()?;
         let hold = self.file.hold(&self.members)?;
@@ -230,7 +240,7 @@ impl UnmarkedBlockFile {
         while remaining != 0 {
             let id = next.ok_or(BlockError::InvalidHeader)?;
             let count = remaining.min(payload_size as u64) as usize;
-            let region = self.region(id, 0..block_size as u64)?;
+            let region = self.region(id, 0..id.allocated_bytes(block_size as u64))?;
             next = read_fragment(&region, &mut buffer, id, members.len(), count)?;
             members.try_reserve(1)?;
             members.push(BlockMember { id, kind });
@@ -283,7 +293,9 @@ impl BlockObject {
             let block_offset = offset - start as u64;
             let valid = (length - block_offset).min(payload_size as u64) as usize;
             let id = object.members[position].id;
-            let region = object.hold.region(id, 0..object.block_size as u64)?;
+            let region = object
+                .hold
+                .region(id, 0..id.allocated_bytes(object.block_size as u64))?;
             let next = read_fragment(&region, &mut buffer, id, position, valid)?;
             if next != object.members.get(position + 1).map(|member| member.id) {
                 return Err(BlockError::InvalidHeader);
@@ -311,7 +323,13 @@ fn read_fragment(
     position: usize,
     payload_size: usize,
 ) -> Result<Option<BlockId>, BlockError> {
-    let bytes = buffer.as_mut_slice();
+    let bytes = buffer
+        .as_mut_slice()
+        .get_mut(..region.len() as usize)
+        .ok_or(BlockError::InvalidHeader)?;
+    if bytes.len() < HEADER + payload_size + CHECKSUM {
+        return Err(BlockError::InvalidHeader);
+    }
     let transfer = region.read_at(bytes, 0);
     transfer.result?;
     if transfer.bytes != bytes.len() {

@@ -12,12 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::extents::FreeSpace;
 use crate::{
-    capacity, encode_block_header, validate_block_header, BlockError, FileSize, GrowthPolicy,
-    HEADER_PAGE_SIZE,
+    BlockError, FileSize, GrowthPolicy, HEADER_PAGE_SIZE, capacity, encode_block_header,
+    validate_block_header,
 };
-use file_io::{allocate, AlignedBuffer, Allocation, ExclusiveFile, Transfer};
-use std::collections::VecDeque;
+use file_io::{AlignedBuffer, Allocation, ExclusiveFile, Transfer, allocate};
+use std::collections::{BTreeMap, VecDeque};
+const PAGE: u64 = HEADER_PAGE_SIZE as u64;
+// A signed file offset has 51 page bits. Zero in the length field means a full configured block.
+const PAGE_BITS: u32 = 51;
+const PAGE_MASK: u64 = (1 << PAGE_BITS) - 1;
 use std::fs::File;
 use std::io;
 use std::ops::Range;
@@ -37,7 +42,7 @@ pub struct BlockId {
 
 impl BlockId {
     pub fn new(index: u64, generation: u64) -> Result<Self, BlockError> {
-        if index == 0 || index > i64::MAX as u64 {
+        if index & PAGE_MASK == 0 || index > i64::MAX as u64 {
             return Err(BlockError::InvalidBlock(index));
         }
         if generation > MAX_GENERATION {
@@ -54,8 +59,18 @@ impl BlockId {
         self.generation
     }
 
-    fn position(self) -> Result<usize, BlockError> {
-        usize::try_from(self.index).map_err(|_| BlockError::InvalidBlock(self.index))
+    pub fn offset(self) -> u64 {
+        (self.index & PAGE_MASK) * PAGE
+    }
+
+    pub fn allocated_bytes(self, full: u64) -> u64 {
+        match self.index >> PAGE_BITS {
+            0 => full,
+            n => n * PAGE,
+        }
+    }
+    fn start(self) -> usize {
+        (self.index & PAGE_MASK) as usize
     }
 }
 
@@ -106,8 +121,9 @@ pub(crate) enum ReleaseOutcome {
 }
 
 enum Slot {
-    Header,
-    Unknown { leases: u32 },
+    Unknown {
+        leases: u32,
+    },
     Live {
         generation: u64,
         raw_owner: bool,
@@ -116,16 +132,19 @@ enum Slot {
         published_data: u32,
         published_metadata: u32,
     },
-    Pending { leases: u32 },
-    Free,
+    Pending {
+        leases: u32,
+    },
 }
 
 struct State {
-    slots: Vec<Slot>,
+    slots: BTreeMap<u64, Slot>,
+    pages: usize,
+    full: usize,
     last_generation: u64,
     recovering: bool,
-    free: VecDeque<usize>,
-    retired: VecDeque<usize>,
+    free: FreeSpace,
+    retired: VecDeque<u64>,
     punch_holes: bool,
     reclamation_failures: u64,
 }
@@ -171,7 +190,11 @@ impl HeldBlocks {
         blocks.extend_from_slice(members);
         // Prefer the data classification if an identity is used in both roles.
         blocks.sort_unstable_by_key(|block| {
-            (block.id.index, block.id.generation, std::cmp::Reverse(block.kind))
+            (
+                block.id.index,
+                block.id.generation,
+                std::cmp::Reverse(block.kind),
+            )
         });
         blocks.dedup_by_key(|block| block.id);
         for pair in blocks.windows(2) {
@@ -188,12 +211,11 @@ impl HeldBlocks {
             Self::Many(members) => members,
         }
     }
-
 }
 
 struct RegionLease {
     inner: Arc<Inner>,
-    index: usize,
+    index: u64,
     #[cfg(any(test, feature = "ownership-test-support"))]
     drop_witness: crate::drop_witness::DropRegistration,
 }
@@ -247,7 +269,7 @@ impl InitialFile {
 }
 
 impl UnmarkedBlockFile {
-    pub(crate) fn block_size(&self) -> u64 {
+    pub fn block_size(&self) -> u64 {
         self.inner.block_size
     }
 
@@ -307,37 +329,38 @@ impl UnmarkedBlockFile {
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let (file, mut created, initial_size) = match file_io::open_read_write(path, config.direct_io) {
-            Ok(file) => (file, None, 0),
-            Err(error) if allow_create && error.kind() == io::ErrorKind::NotFound => {
-                let initial_size = config.initial_size.resolve(
-                    config.block_size,
-                    0,
-                    file_io::space(parent_path)?,
-                    budget,
-                )?;
-                block_count(initial_size, config.block_size)?;
-                let parent = file_io::Directory::open_with(
-                    parent_path,
-                    file_io::BindingRequirement::ResolvedPathAllowed,
-                )?;
-                let name = path
-                    .file_name()
-                    .ok_or(BlockError::InvalidInput("missing creation leaf"))?
-                    .to_owned();
-                let file = file_io::create_new_read_write(path, 0o644, config.direct_io)?;
-                (
-                    file,
-                    Some(CreatedEntry {
-                        parent,
-                        name,
-                        identity: None,
-                    }),
-                    initial_size,
-                )
-            }
-            Err(error) => return Err(error.into()),
-        };
+        let (file, mut created, initial_size) =
+            match file_io::open_read_write(path, config.direct_io) {
+                Ok(file) => (file, None, 0),
+                Err(error) if allow_create && error.kind() == io::ErrorKind::NotFound => {
+                    let initial_size = config.initial_size.resolve(
+                        config.block_size,
+                        0,
+                        file_io::space(parent_path)?,
+                        budget,
+                    )?;
+                    block_count(initial_size, config.block_size)?;
+                    let parent = file_io::Directory::open_with(
+                        parent_path,
+                        file_io::BindingRequirement::ResolvedPathAllowed,
+                    )?;
+                    let name = path
+                        .file_name()
+                        .ok_or(BlockError::InvalidInput("missing creation leaf"))?
+                        .to_owned();
+                    let file = file_io::create_new_read_write(path, 0o644, config.direct_io)?;
+                    (
+                        file,
+                        Some(CreatedEntry {
+                            parent,
+                            name,
+                            identity: None,
+                        }),
+                        initial_size,
+                    )
+                }
+                Err(error) => return Err(error.into()),
+            };
         let identified = (|| {
             if let Some(created) = &mut created {
                 created.identity = Some(file_io::FileIdentity::of(&file)?);
@@ -404,21 +427,19 @@ impl UnmarkedBlockFile {
             }
             #[cfg(test)]
             creation_fault(CreationStage::StateAllocation)?;
-            let count = block_count(file.as_file().metadata()?.len(), config.block_size)?;
-            let mut slots = Vec::new();
-            let mut free = VecDeque::new();
-            let mut retired = VecDeque::new();
-            slots.try_reserve_exact(count)?;
-            free.try_reserve_exact(count)?;
-            retired.try_reserve_exact(count)?;
-            slots.push(Slot::Header);
-            slots.resize_with(count, || Slot::Unknown { leases: 0 });
+            let bytes = file.as_file().metadata()?.len();
+            block_count(bytes, config.block_size)?;
+            let pages = usize::try_from(bytes / PAGE).map_err(|_| BlockError::InvalidHeader)?;
+            let mut free = FreeSpace::default();
+            free.release(1, pages);
             Ok(State {
-                slots,
+                slots: BTreeMap::new(),
+                pages,
+                full: (config.block_size / PAGE) as usize,
                 last_generation: 0,
                 recovering: true,
                 free,
-                retired,
+                retired: VecDeque::new(),
                 punch_holes: config.punch_holes,
                 reclamation_failures: 0,
             })
@@ -473,7 +494,7 @@ impl UnmarkedBlockFile {
     #[cfg(test)]
     pub(crate) fn restart_marking(&mut self) {
         let mut state = self.inner.lock();
-        for slot in &mut state.slots {
+        for slot in state.slots.values_mut() {
             if let Slot::Live { raw_owner, .. } = slot {
                 *raw_owner = false;
                 slot.retire_if_unowned(true);
@@ -495,14 +516,16 @@ impl UnmarkedBlockFile {
         {
             let mut state = self.inner.lock();
             state.recovering = false;
-            for index in 1..state.slots.len() {
-                if let Slot::Unknown { leases } = state.slots[index] {
-                    state.slots[index] = Slot::Pending { leases };
+            let State { slots, retired, .. } = &mut *state;
+            for (&index, slot) in slots.iter_mut() {
+                if let Slot::Unknown { leases } = *slot {
+                    *slot = Slot::Pending { leases };
                     if leases == 0 {
-                        self.inner.reclaim(&mut state, index);
+                        retired.push_back(index);
                     }
                 }
             }
+            self.inner.reclaim_retired(&mut state);
         }
         Ok(BlockFile { inner: self.inner })
     }
@@ -608,7 +631,7 @@ impl BlockFile {
         Arc::ptr_eq(&self.inner, &group.0.inner)
     }
 
-    pub(crate) fn block_size(&self) -> u64 {
+    pub fn block_size(&self) -> u64 {
         self.inner.block_size
     }
 
@@ -616,7 +639,7 @@ impl BlockFile {
     pub(crate) fn allocate(&self) -> Result<BlockId, BlockError> {
         let mut state = self.inner.lock();
         self.inner.reclaim_retired(&mut state);
-        state.allocate(true)
+        state.allocate(true, 1)
     }
 
     /// Allocates one block, growing the file when reusable blocks are exhausted.
@@ -627,7 +650,7 @@ impl BlockFile {
         policy: GrowthPolicy,
         budget: SpaceBudget,
     ) -> Result<BlockId, BlockError> {
-        self.allocate_with_policy(policy, budget, true)
+        self.allocate_with_policy(policy, budget, true, self.block_size())
     }
 
     fn allocate_with_policy(
@@ -635,6 +658,7 @@ impl BlockFile {
         policy: GrowthPolicy,
         budget: SpaceBudget,
         raw_owner: bool,
+        bytes: u64,
     ) -> Result<BlockId, BlockError> {
         policy.validate()?;
         let mut state = self.inner.lock();
@@ -642,10 +666,14 @@ impl BlockFile {
         if state.last_generation == MAX_GENERATION {
             return Err(BlockError::GenerationExhausted);
         }
-        if state.free.is_empty() {
+        let pages = bytes.div_ceil(PAGE) as usize;
+        if pages == 0 || pages > state.full {
+            return Err(BlockError::InvalidInput("invalid extent size"));
+        }
+        if state.free.first(pages).is_none() {
             self.inner.extend(&mut state, policy, budget)?;
         }
-        state.allocate(raw_owner)
+        state.allocate(raw_owner, pages)
     }
 
     /// Allocates a block and returns a hold that will return it when dropped.
@@ -654,7 +682,7 @@ impl BlockFile {
         policy: GrowthPolicy,
         budget: SpaceBudget,
     ) -> Result<(BlockId, BlockGroup), BlockError> {
-        self.allocate_owned_as(policy, budget, BlockKind::Metadata)
+        self.allocate_owned_as(policy, budget, BlockKind::Metadata, self.block_size())
     }
 
     pub(crate) fn allocate_owned_as(
@@ -662,8 +690,9 @@ impl BlockFile {
         policy: GrowthPolicy,
         budget: SpaceBudget,
         kind: BlockKind,
+        bytes: u64,
     ) -> Result<(BlockId, BlockGroup), BlockError> {
-        let id = self.allocate_with_policy(policy, budget, false)?;
+        let id = self.allocate_with_policy(policy, budget, false, bytes)?;
         let member = BlockMember { id, kind };
         Ok((id, self.inner.group(HeldBlocks::Single([member]))))
     }
@@ -673,19 +702,18 @@ impl BlockFile {
         self.inner.hold(HeldBlocks::new(members)?)
     }
 
-
     #[cfg(test)]
     pub(crate) fn allocate_many(&self, count: usize) -> Result<Vec<BlockId>, BlockError> {
         let mut state = self.inner.lock();
         self.inner.reclaim_retired(&mut state);
-        let count = count.min(state.free.len());
+        let count = count.min(state.free.pages);
         if count as u64 > MAX_GENERATION - state.last_generation {
             return Err(BlockError::GenerationExhausted);
         }
         let mut result = Vec::new();
         result.try_reserve_exact(count)?;
         for _ in 0..count {
-            result.push(state.allocate(true)?);
+            result.push(state.allocate(true, 1)?);
         }
         Ok(result)
     }
@@ -702,7 +730,7 @@ impl BlockFile {
         }
         *raw_owner = false;
         if slot.retire_if_unowned(false) {
-            let position = id.index as usize;
+            let position = id.index;
             let reclamation_error = self.inner.reclaim(&mut state, position);
             Ok(ReleaseOutcome::Reusable { reclamation_error })
         } else {
@@ -717,6 +745,32 @@ impl BlockFile {
 
     pub fn region(&self, id: BlockId, range: Range<u64>) -> Result<BlockRegion, BlockError> {
         self.inner.region(id, range)
+    }
+
+    /// Truncate only a contiguous free suffix. Active owners and IO leases
+    /// stay out of the free map until the last reference has gone away.
+    pub fn trim_tail(&self, reserve: u64) -> Result<u64, BlockError> {
+        let mut state = self.inner.lock();
+        self.inner.reclaim_retired(&mut state);
+        let end = state.pages;
+        let live = state.free.tail(end) as u64 * PAGE;
+        let Some(target) = live
+            .saturating_add(reserve)
+            .max(2 * self.block_size())
+            .checked_next_multiple_of(self.block_size())
+        else {
+            return Ok(0);
+        };
+        if target >= end as u64 * PAGE {
+            return Ok(0);
+        }
+        let file = self.inner.file.as_file();
+        file.set_len(target)?;
+        state.pages = (target / PAGE) as usize;
+        let start = state.pages;
+        assert!(state.free.take(start, end - start));
+        file_io::order_file_writes(file)?;
+        Ok((end - start) as u64 * PAGE)
     }
 
     pub fn sync(&self) -> Result<(), BlockError> {
@@ -741,10 +795,15 @@ impl BlockFile {
     ) -> Result<i64, BlockError> {
         let state = self.inner.lock();
         capacity::used_percentage(
-            self.inner.block_size,
-            state.slots.len() as u64,
+            PAGE,
+            state.pages as u64,
             // Allocation drains this queue before looking at free slots.
-            (state.free.len() + state.retired.len()) as u64,
+            state.free.pages as u64
+                + state
+                    .retired
+                    .iter()
+                    .map(|&index| state.units(index) as u64)
+                    .sum::<u64>(),
             self.inner.maximum_capacity(&state, max_bytes, budget),
             required_bytes,
         )
@@ -804,29 +863,67 @@ fn extend_and_sync(file: &File, range: Range<u64>) -> io::Result<()> {
 }
 
 impl State {
-    fn allocate(&mut self, raw_owner: bool) -> Result<BlockId, BlockError> {
+    fn units(&self, index: u64) -> usize {
+        match index >> PAGE_BITS {
+            0 => self.full,
+            n => n as usize,
+        }
+    }
+
+    fn prepare(&mut self, id: BlockId) -> Result<(), BlockError> {
+        let pages = self.units(id.index);
+        if pages > self.full || id.offset() / PAGE > (self.pages - pages) as u64 {
+            return Err(BlockError::InvalidBlock(id.index));
+        }
+        if !self.slots.contains_key(&id.index) {
+            if !self.recovering {
+                return Err(BlockError::NotAllocated(id.index));
+            }
+            if !self.free.take(id.start(), pages) {
+                return Err(BlockError::InvalidBlock(id.index));
+            }
+            self.slots.insert(id.index, Slot::Unknown { leases: 0 });
+        }
+        Ok(())
+    }
+    fn allocate(&mut self, raw_owner: bool, pages: usize) -> Result<BlockId, BlockError> {
         if self.last_generation == MAX_GENERATION {
             return Err(BlockError::GenerationExhausted);
         }
-        let index = self.free.pop_front().ok_or(BlockError::Exhausted)?;
+        let start = self.free.first(pages).ok_or(BlockError::Exhausted)?;
+        let index = if pages == self.full {
+            start as u64
+        } else {
+            if pages >= 4096 {
+                return Err(BlockError::InvalidInput("extent too large"));
+            }
+            start as u64 | ((pages as u64) << PAGE_BITS)
+        };
+        assert!(self.free.take(start, pages));
         self.last_generation += 1;
         let generation = self.last_generation;
-        self.slots[index] = Slot::Live {
-            generation,
-            raw_owner,
-            owners: u32::from(!raw_owner),
-            leases: 0,
-            published_data: 0,
-            published_metadata: 0,
-        };
+        self.slots.insert(
+            index,
+            Slot::Live {
+                generation,
+                raw_owner,
+                owners: u32::from(!raw_owner),
+                leases: 0,
+                published_data: 0,
+                published_metadata: 0,
+            },
+        );
         Ok(BlockId {
             index: index as u64,
             generation,
         })
     }
 
-    fn check_hold(&self, id: BlockId) -> Result<(), BlockError> {
-        let slot = self.slots.get(id.position()?)
+    fn check_hold(&mut self, id: BlockId) -> Result<(), BlockError> {
+        self.prepare(id)?;
+        let slot = self
+            .slots
+            .get(&id.index)
             .ok_or(BlockError::InvalidBlock(id.index))?;
         match slot {
             Slot::Live { generation, .. } if *generation != id.generation => {
@@ -842,20 +939,22 @@ impl State {
 
     fn register(&mut self, id: BlockId, raw: bool) -> Result<(), BlockError> {
         self.check_hold(id)?;
-        let slot = &mut self.slots[id.index as usize];
+        let slot = self.slots.get_mut(&id.index).unwrap();
         match slot {
             Slot::Unknown { leases } => {
                 *slot = Slot::Live {
                     generation: id.generation,
                     raw_owner: raw,
                     owners: u32::from(!raw),
-                            leases: *leases,
+                    leases: *leases,
                     published_data: 0,
                     published_metadata: 0,
                 };
                 self.last_generation = self.last_generation.max(id.generation);
             }
-            Slot::Live { raw_owner, owners, .. } => {
+            Slot::Live {
+                raw_owner, owners, ..
+            } => {
                 *raw_owner |= raw;
                 *owners += u32::from(!raw);
             }
@@ -866,7 +965,10 @@ impl State {
 
     #[cfg(test)]
     fn allocated_mut(&mut self, id: BlockId) -> Result<&mut Slot, BlockError> {
-        let slot = self.slots.get_mut(id.position()?)
+        self.prepare(id)?;
+        let slot = self
+            .slots
+            .get_mut(&id.index)
             .ok_or(BlockError::InvalidBlock(id.index))?;
         match slot {
             Slot::Live { generation, .. } if *generation == id.generation => Ok(slot),
@@ -874,14 +976,23 @@ impl State {
             _ => Err(BlockError::NotAllocated(id.index)),
         }
     }
-
 }
 
 impl Slot {
     // The caller either reclaims a newly idle slot or queues it for maintenance.
     fn retire_if_unowned(&mut self, recovering: bool) -> bool {
-        if let Self::Live { raw_owner: false, owners: 0, leases, .. } = *self {
-            *self = if recovering { Self::Unknown { leases } } else { Self::Pending { leases } };
+        if let Self::Live {
+            raw_owner: false,
+            owners: 0,
+            leases,
+            ..
+        } = *self
+        {
+            *self = if recovering {
+                Self::Unknown { leases }
+            } else {
+                Self::Pending { leases }
+            };
             !recovering && leases == 0
         } else {
             false
@@ -897,7 +1008,9 @@ impl Inner {
                 state.check_hold(block.id)?;
             }
             for block in blocks.members() {
-                state.register(block.id, false).expect("validated block identities");
+                state
+                    .register(block.id, false)
+                    .expect("validated block identities");
             }
         }
         Ok(self.group(blocks))
@@ -912,7 +1025,7 @@ impl Inner {
     }
 
     fn capacity(&self, state: &State) -> u64 {
-        state.slots.len() as u64 * self.block_size
+        state.pages as u64 * PAGE
     }
 
     fn maximum_capacity(&self, state: &State, max_bytes: u64, budget: SpaceBudget) -> u64 {
@@ -949,8 +1062,9 @@ impl Inner {
         budget: SpaceBudget,
         extend_and_sync: impl FnOnce(&File, Range<u64>) -> io::Result<()>,
     ) -> Result<(), BlockError> {
-        let count = block_count(target_bytes, self.block_size)?;
-        let old_count = state.slots.len();
+        block_count(target_bytes, self.block_size)?;
+        let count = usize::try_from(target_bytes / PAGE).map_err(|_| BlockError::Exhausted)?;
+        let old_count = state.pages;
         if count < old_count {
             return Err(BlockError::InvalidInput(
                 "physical block file cannot shrink",
@@ -961,17 +1075,12 @@ impl Inner {
         }
         let actual_size = self.file.as_file().metadata()?.len();
         check_space(&self.path, target_bytes.saturating_sub(actual_size), budget)?;
-        state.slots.try_reserve_exact(count - old_count)?;
-        let free_capacity = count - state.free.len();
-        state.free.try_reserve(free_capacity)?;
-        let retired_capacity = count - state.retired.len();
-        state.retired.try_reserve(retired_capacity)?;
         extend_and_sync(
             self.file.as_file(),
             actual_size.min(target_bytes)..target_bytes,
         )?;
-        state.slots.resize_with(count, || Slot::Free);
-        state.free.extend(old_count..count);
+        state.free.release(old_count, count);
+        state.pages = count;
         Ok(())
     }
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -979,17 +1088,20 @@ impl Inner {
     }
 
     fn region(self: &Arc<Self>, id: BlockId, range: Range<u64>) -> Result<BlockRegion, BlockError> {
-        if range.start > range.end || range.end > self.block_size {
+        if range.start > range.end || range.end > id.allocated_bytes(self.block_size) {
             return Err(BlockError::InvalidInput("range exceeds physical block"));
         }
         let mut state = self.lock();
-        let position = id.position()?;
+        state.prepare(id)?;
+        let position = id.index;
         let slot = state
             .slots
-            .get_mut(position)
+            .get_mut(&position)
             .ok_or(BlockError::InvalidBlock(id.index))?;
         let leases = match slot {
-            Slot::Live { generation, leases, .. } => {
+            Slot::Live {
+                generation, leases, ..
+            } => {
                 if *generation != id.generation {
                     return Err(BlockError::StaleBlock(id.index));
                 }
@@ -998,7 +1110,8 @@ impl Inner {
             Slot::Unknown { leases } => leases,
             _ => return Err(BlockError::NotAllocated(id.index)),
         };
-        *leases = leases.checked_add(1)
+        *leases = leases
+            .checked_add(1)
             .ok_or(BlockError::InvalidInput("too many region leases"))?;
         Ok(BlockRegion {
             lease: Arc::new(RegionLease {
@@ -1007,19 +1120,21 @@ impl Inner {
                 #[cfg(any(test, feature = "ownership-test-support"))]
                 drop_witness: crate::drop_witness::DropRegistration::default(),
             }),
-            start: id.index * self.block_size + range.start,
+            start: id.offset() + range.start,
             length: range.end - range.start,
         })
     }
 
-    fn reclaim(&self, state: &mut State, index: usize) -> Option<io::Error> {
-        assert!(matches!(state.slots[index], Slot::Pending { leases: 0 }));
+    fn reclaim(&self, state: &mut State, index: u64) -> Option<io::Error> {
+        assert!(matches!(state.slots[&index], Slot::Pending { leases: 0 }));
+        let page = (index & PAGE_MASK) as usize;
+        let end = page + state.units(index);
         let mut failure = None;
         if state.punch_holes {
-            let start = index as u64 * self.block_size;
+            let start = page as u64 * PAGE;
             match allocate(
                 self.file.as_file(),
-                start..start + self.block_size,
+                start..end as u64 * PAGE,
                 Allocation::PunchHole,
             ) {
                 Ok(()) => (),
@@ -1032,8 +1147,8 @@ impl Inner {
                 }
             }
         }
-        state.slots[index] = Slot::Free;
-        state.free.push_back(index);
+        state.slots.remove(&index);
+        state.free.release(page, end);
         failure
     }
 
@@ -1048,19 +1163,24 @@ impl Inner {
         let mut pending_release_blocks = 0;
         let mut published_data_blocks = 0;
         let mut published_metadata_blocks = 0;
-        for slot in &state.slots {
+        for (&index, slot) in &state.slots {
+            let n = state.units(index) as u64;
             match slot {
-                Slot::Pending { .. } => pending_release_blocks += 1,
-                Slot::Live { published_data, .. } if *published_data != 0 => published_data_blocks += 1,
-                Slot::Live { published_metadata, .. } if *published_metadata != 0 => published_metadata_blocks += 1,
+                Slot::Pending { .. } => pending_release_blocks += n,
+                Slot::Live { published_data, .. } if *published_data != 0 => {
+                    published_data_blocks += n
+                }
+                Slot::Live {
+                    published_metadata, ..
+                } if *published_metadata != 0 => published_metadata_blocks += n,
                 _ => {}
             }
         }
         BlockSnapshot {
-            block_size: self.block_size,
+            block_size: PAGE,
             capacity: self.capacity(&state),
-            total_blocks: state.slots.len() as u64,
-            free_blocks: state.free.len() as u64,
+            total_blocks: state.pages as u64,
+            free_blocks: state.free.pages as u64,
             reclamation_failures: state.reclamation_failures,
             pending_release_blocks,
             published_data_blocks,
@@ -1142,7 +1262,7 @@ impl Drop for RegionLease {
         #[cfg(any(test, feature = "ownership-test-support"))]
         let _witness = self.drop_witness.enter();
         let mut state = self.inner.lock();
-        match &mut state.slots[self.index] {
+        match state.slots.get_mut(&self.index).unwrap() {
             Slot::Live { leases, .. } | Slot::Unknown { leases } => *leases -= 1,
             Slot::Pending { leases } => {
                 *leases -= 1;
@@ -1150,7 +1270,6 @@ impl Drop for RegionLease {
                     state.retired.push_back(self.index);
                 }
             }
-            _ => unreachable!("leased region cannot be free"),
         }
     }
 }
@@ -1174,8 +1293,11 @@ impl GroupHold {
             return;
         }
         for block in self.blocks.members() {
-            let Slot::Live { published_data, published_metadata, .. } =
-                &mut state.slots[block.id.index as usize]
+            let Slot::Live {
+                published_data,
+                published_metadata,
+                ..
+            } = state.slots.get_mut(&block.id.index).unwrap()
             else {
                 unreachable!("published group owns its blocks");
             };
@@ -1198,8 +1320,8 @@ impl Drop for GroupHold {
         self.set_published(&mut state, false);
         let recovering = state.recovering;
         for block in self.blocks.members() {
-            let position = block.id.index as usize;
-            let slot = &mut state.slots[position];
+            let position = block.id.index;
+            let slot = state.slots.get_mut(&position).unwrap();
             let Slot::Live { owners, .. } = slot else {
                 unreachable!("group owns its blocks");
             };

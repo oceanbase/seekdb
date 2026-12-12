@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod block_file;
+mod extents;
 mod block_object;
 mod capacity;
 pub use capacity::{FileSize, GrowthPolicy};

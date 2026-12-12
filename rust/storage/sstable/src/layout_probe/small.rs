@@ -98,7 +98,7 @@ impl<'a> Appender<'a> {
     fn new(file: &'a BlockFile, mode: Packing) -> Self {
         let slots = match mode {
             Packing::Inline => 1,
-            Packing::Shared => file.snapshot().block_size as usize / PAGE,
+            Packing::Shared => file.block_size() as usize / PAGE,
             Packing::Separate => unreachable!(),
         };
         Self {
