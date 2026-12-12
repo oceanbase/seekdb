@@ -39,19 +39,31 @@ pub enum DefinitionKind {
     View,
     Composite,
     Domain,
+    Function,
 }
 
 impl DefinitionKind {
+    const FUNCTION_SUFFIX: &'static str = "\0fn";
+
     fn prefix(self) -> &'static [u8] {
         match self {
             Self::View => b"SVW1",
             Self::Composite => b"SCT1",
             Self::Domain => b"SDM1",
+            Self::Function => b"SFN1",
         }
     }
 
+    fn key(self, name: TableName<'_>) -> Result<Vec<u8>, Error> {
+        let mut key = name.key()?;
+        // Names cannot contain a zero byte. Keep routine signatures separate
+        // from relation names while preserving the database scan prefix.
+        if self == Self::Function { key.extend_from_slice(Self::FUNCTION_SUFFIX.as_bytes()); }
+        Ok(key)
+    }
+
     fn matches(value: &[u8]) -> bool {
-        [Self::View, Self::Composite, Self::Domain].iter().any(|kind| value.starts_with(kind.prefix()))
+        [Self::View, Self::Composite, Self::Domain, Self::Function].iter().any(|kind| value.starts_with(kind.prefix()))
     }
 }
 
@@ -384,7 +396,11 @@ pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Res
             .position(|&byte| byte == 0)
             .ok_or(Error::InvalidCatalog)?;
         let (database, rest) = name.split_at(delimiter);
-        let relation = &rest[1..];
+        let relation = if row.value.starts_with(DefinitionKind::Function.prefix()) {
+            rest[1..].strip_suffix(DefinitionKind::FUNCTION_SUFFIX.as_bytes()).ok_or(Error::InvalidCatalog)?
+        } else {
+            &rest[1..]
+        };
         let database = std::str::from_utf8(database).map_err(|_| Error::InvalidCatalog)?;
         check_name(std::str::from_utf8(relation).map_err(|_| Error::InvalidCatalog)?)?;
         if !has_database(&catalog, database)? {
@@ -620,7 +636,7 @@ impl Instance {
 
     pub fn find_definition(&self, kind: DefinitionKind, snapshot: &Snapshot, name: TableName<'_>) -> Result<Option<Vec<u8>>, Error> {
         let catalog = self.tablets.pin_read(TABLET, snapshot).map_err(Error::Tablet)?;
-        let row = catalog.get_many(&[&name.key()?]).map_err(Error::Tablet)?.pop().flatten();
+        let row = catalog.get_many(&[&kind.key(name)?]).map_err(Error::Tablet)?.pop().flatten();
         Ok(row.and_then(|row| row.value.strip_prefix(kind.prefix()).map(<[u8]>::to_vec)))
     }
 
@@ -637,6 +653,9 @@ impl Instance {
             let (key, row) = row.map_err(Error::Tablet)?;
             if let Some(source) = row.value.strip_prefix(kind.prefix()) {
                 let name = std::str::from_utf8(&key[prefix.len()..]).map_err(|_| Error::InvalidCatalog)?;
+                let name = if kind == DefinitionKind::Function {
+                    name.strip_suffix(DefinitionKind::FUNCTION_SUFFIX).ok_or(Error::InvalidCatalog)?
+                } else { name };
                 views.push((name.to_owned(), source.to_vec()));
             }
         }
@@ -655,7 +674,7 @@ impl Instance {
         let snapshot = self.engine.snapshot(Some(tx)).map_err(Error::Transaction)?;
         let catalog = self.tablets.pin_read(TABLET, &snapshot).map_err(Error::Tablet)?;
         if !has_database(&catalog, name.database)? { return Err(Error::DatabaseNotFound); }
-        let key = name.key()?;
+        let key = kind.key(name)?;
         let current = catalog.get_many(&[&key]).map_err(Error::Tablet)?.pop().flatten();
         match (current, definition) {
             (None, Some(source)) => {

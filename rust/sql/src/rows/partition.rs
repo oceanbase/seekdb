@@ -414,6 +414,7 @@ impl Term {
     }
 
     fn compile(
+        access: &Access<'_>,
         create: &sql_engine::CreateTable<'_>,
         source: &[u8],
         columns: &[Column],
@@ -435,8 +436,9 @@ impl Term {
                         .ok_or(QueryError::Unsupported)?;
                     return Ok(Self::direct(&columns[i], i));
                 }
-                let (ty, expression) =
-                    sql_engine::compile_index_expression(expr, columns).ok_or(QueryError::Unsupported)?;
+                let inlined = access.bind_partition_function(expr)?;
+                let (ty, expression) = sql_engine::compile_index_expression(inlined.as_ref().unwrap_or(expr), columns)
+                    .ok_or(QueryError::Unsupported)?;
                 let mut column = columns[slot].clone();
                 column.ty.scalar = match ty {
                     sql_types::SqlType::Integer(integer) => ScalarType::Integer(integer),
@@ -497,7 +499,7 @@ impl Table {
         create: &sql_engine::CreateTable<'_>,
         source: &[u8],
     ) -> Result<(), QueryError> {
-        let mut terms = Term::compile(create, source, &self.columns, partition.slot)?;
+        let mut terms = Term::compile(access, create, source, &self.columns, partition.slot)?;
         if partition.whole_row {
             terms[0].record = Some(access.record(0, create.target.name)?);
             terms[0].label = self.name.clone();

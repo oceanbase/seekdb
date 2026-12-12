@@ -700,10 +700,16 @@ peg::parser! {
                 let mut arguments=vec![first];arguments.extend(rest);
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("interval".into()),arguments).expression(start,end)
             }
-        rule collated(level: usize) -> Node = value:atom(level) collations:(start:position!() kw("collate") value:collation_name() {
+        rule collated(level: usize) -> Node = value:atom(level)
+            cast:(enabled(mode.fold_identifiers) "::" _ int_type() end:position!() {end})? collations:(start:position!() kw("collate") value:collation_name() {
                 let end=value.end;
                 value.with_kind(Kind::Collation).at(start,end)
             })* {?
+            let value=if let Some(end)=cast {
+                let start=value.start;
+                Node::named_call(Kind::Cast,Node::new(Kind::Ident,vec![]).text("cast".into()),
+                    vec![value,Node::new(Kind::CastType,vec![]).text("int".into())]).expression(start,end)?
+            } else {value};
             collations.into_iter().try_fold(value,|value,collation| {
                 let (start,end)=(value.start,collation.end);
                 Node::named_call(Kind::SetCollation,Node::new(Kind::Ident,vec![]).text("set_collation".into()),vec![value,collation]).expression(start,end)
@@ -1866,12 +1872,7 @@ peg::parser! {
         rule bound_expr() -> Node
             = enabled(mode.fold_identifiers) start:position!() kw("name") value:string_expression()
                 (kw("collate") collation_name())? end:position!() { value.at(start,end) }
-            / start:position!() value:expr(0) cast:("::" _ (kw("int") / kw("integer") / kw("int4")))? end:position!() {
-                if cast.is_some() {
-                    Node::named_call(Kind::Cast,Node::new(Kind::Ident,vec![]).text("cast".into()),
-                        vec![value,Node::new(Kind::CastType,vec![]).text("int".into())]).at(start,end)
-                } else { value.at(start,end) }
-            }
+            / start:position!() value:expr(0) end:position!() {value.at(start,end)}
         rule range_datum() -> Node
             = start:position!() kw("minvalue") {Node::new(Kind::MinValue,vec![]).at(start,start+8)}
             / start:position!() kw("maxvalue") {Node::new(Kind::MaxValue,vec![]).at(start,start+8)}
@@ -3017,6 +3018,17 @@ peg::parser! {
             }
             / &kw("alter") value:ddl() {value}
 
+        rule int_type() = kw("int") / kw("integer") / kw("int4")
+        rule sql_integer_function() -> Node
+            = enabled(mode.fold_identifiers) kw("create") kw("function") name:ident()
+                "(" _ argument:(param:ident() int_type() {Node::name(param)})? ")" _
+                kw("returns") many:kw("setof")? int_type() kw("as") "$$" _ kw("select") body:expr(0) ";"? _ "$$" _
+                kw("language") kw("sql") kw("immutable")? {
+                    Node::new(Kind::SqlIntegerFunction,vec![Node::name(name),Node::optional(argument),body]).value(u64::from(many.is_some()))
+                }
+            / enabled(mode.fold_identifiers) kw("drop") kw("function") name:ident() "(" _ arg:(int_type() {true})? ")" _ {
+                Node::new(Kind::DropIntegerFunction,vec![Node::name(name)]).value(u64::from(arg.is_some()))
+            }
         rule trigger_execute() -> Node = enabled(mode.fold_identifiers) kw("create") (kw("or") kw("replace"))?
             kw("function") name:ident() "(" _ ")" _ kw("returns") kw("trigger")
             kw("language") kw("plpgsql") kw("as") "$$" body:position!() _ kw("begin")
@@ -3024,7 +3036,7 @@ peg::parser! {
             kw("end") ";"? _ "$$" _ {
                 Node::new(Kind::TriggerExecute,vec![Node::name(name),command]).at(body,start)
             }
-        rule statement() -> Node = _ value:(trigger_execute() / record_block() / package_statement() / routine_statement(0) / pl_call() / anonymous_statement() / sql_statement()) { value }
+        rule statement() -> Node = _ value:(sql_integer_function() / trigger_execute() / record_block() / package_statement() / routine_statement(0) / pl_call() / anonymous_statement() / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]
         pub rule statement_end() -> usize = (statement() / _) (";" / ![_]) end:position!() { end }

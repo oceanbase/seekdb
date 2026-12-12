@@ -252,6 +252,17 @@ impl Node {
         (node.kind == Kind::Column && !node.is_wildcard()).then(|| crate::query::name_parts(node))
     }
 
+    pub fn calls_function(&self, name: &[u8]) -> bool {
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            if node.kind == Kind::Function && node.call_name().as_bytes().eq_ignore_ascii_case(name) {
+                return true;
+            }
+            pending.extend(&node.children);
+        }
+        false
+    }
+
     pub fn references_unqualified_column(&self, matches: &impl Fn(&[u8]) -> bool) -> bool {
         let mut pending = vec![self];
         while let Some(node) = pending.pop() {

@@ -178,6 +178,11 @@ fn map_transaction(command: parser::TransactionCommand) -> Option<TransactionCom
 }
 
 impl ParsedStatement<'_> {
+    pub fn integer_function(&self) -> Option<parser::routine::IntegerFunction<'_>> {
+        let ParsedSyntax::Sql(parsed) = &self.syntax else { return None };
+        parser::routine::integer_function(parsed.root())
+    }
+
     pub fn create_partition(&self) -> Option<parser::CreatePartitionSyntax<'_>> {
         match &self.syntax {
             ParsedSyntax::Sql(parsed) => parsed.root().create_partition(),

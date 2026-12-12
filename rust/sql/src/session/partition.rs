@@ -528,21 +528,8 @@ impl Session {
                     return Err(error.positioned(column.span().start + 1));
                 }
             }
-            if let Some((name, _)) = expr.unqualified_function() {
-                if let Some(function) = self.functions.get(name) {
-                    if function.returns_setof {
-                        return Err(QueryError::semantic(
-                            "0A000",
-                            "set-returning functions are not allowed in partition key expressions",
-                        ));
-                    }
-                    if function.mutable {
-                        return Err(QueryError::semantic(
-                            "42P17",
-                            "functions in partition key expression must be marked IMMUTABLE",
-                        ));
-                    }
-                }
+            if expr.unqualified_function().is_some() {
+                self.read_access(self.database.as_bytes())?.bind_partition_function(expr)?;
             }
             if !expr.references_unqualified_column(&|_| true)
                 && (expr.literal().is_some() || expr.unqualified_function().is_some())
