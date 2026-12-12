@@ -460,7 +460,7 @@ pub(crate) fn column_definition(node: &Node) -> ColumnDefinition<'_> {
             .find(|child| {
                 matches!(
                     child.kind,
-                    Kind::DataType | Kind::CollectionType | Kind::EnumType | Kind::SetType
+                    Kind::RelationType | Kind::DataType | Kind::CollectionType | Kind::EnumType | Kind::SetType
                 )
             })
             .unwrap(),

@@ -31,6 +31,7 @@ fn canonical(kind: DomainType, input: &str) -> Option<String> {
             "false" | "f" | "no" | "off" | "0" => "f".into(),
             _ => return None,
         },
+        Record => s.strip_prefix('(')?.strip_suffix(')').map(|_| s.to_owned())?,
         Name => input[..input.floor_char_boundary(63)].to_owned(),
         Xid => s.parse::<u32>().ok()?.to_string(),
         Tid => {

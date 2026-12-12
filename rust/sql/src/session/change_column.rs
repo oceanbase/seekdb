@@ -211,50 +211,155 @@ impl Session {
         let required = columns.last().is_some_and(|field| !field.nullable);
         let layout = Table::layout_for(columns)?;
         let checks = layout.checks(&revised)?;
-        let old = Access {
+        let access = Access {
             instance: &self.instance,
             snapshot,
             database: database.as_bytes(),
+        };
+        let old = access.table(target)?;
+        access.records(&revised)?;
+        let mut dependents = Vec::new();
+        for owner in self
+            .instance
+            .list_tables(&access.snapshot, name.database)
+            .map_err(QueryError::storage)?
+        {
+            let fields = crate::rows::record::dependencies(&owner.table, relation)?;
+            if let Some((_, field)) = fields.first() {
+                if addition.is_some()
+                    && layout
+                        .default(elements.columns.len())
+                        .is_some_and(|v| *v != Value::Null)
+                {
+                    return Err(QueryError::semantic(
+                        "0A000",
+                        format!(
+                            "cannot alter table {relation:?} because column \"{}.{field}\" uses its row type",
+                            owner.name
+                        ),
+                    ));
+                }
+                let target = TableReference {
+                    database: None,
+                    name: owner.name.as_bytes(),
+                };
+                dependents.push((access.table(target)?, owner, fields));
+            }
         }
-        .table(target)?;
         self.with_schema_change(|session, tx| {
-            let engine = session.instance.engine();
-            session.instance.revise_table_definitions(Some(tx), name, table.revision, &definition, &original).map_err(QueryError::storage)?;
-            let snapshot = engine.snapshot(Some(tx)).map_err(QueryError::Transaction)?;
-            let schema_version = Some(table.revision.checked_add(1).ok_or(QueryError::InvalidRow)?);
-            for tablet in table.data_tablets() {
-                let pinned = session.instance.pin_table(&snapshot, tablet, &[]).map_err(QueryError::storage)?;
-                let scan = pinned.table.scan(ScanRange { lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX }).map_err(QueryError::tablet)?;
-                let statement = engine.begin_statement(tx).map_err(QueryError::Transaction)?;
-                let result = (|| {
-                    for row in scan {
-                        let (key, row) = row.map_err(QueryError::tablet)?;
-                        let mut values = old.decode_values(&row.value)?;
-                        if let Some(slot) = slot {
-                            values.remove(slot);
-                        } else {
-                            let value = layout.default(values.len()).cloned().unwrap_or(Value::Null);
-                            if required && value == Value::Null {
-                                return Err(QueryError::semantic("23502", format!("column {label:?} of relation {relation:?} contains null values")));
-                            }
-                            values.push(value);
-                        }
-                        for check in &checks {
-                            if check.validated && !check.accepts(&values)? {
-                                return Err(QueryError::semantic("23514", format!("check constraint {:?} of relation {relation:?} is violated by some row", check.name)));
-                            }
-                        }
-                        let after = Table::encode_values(&layout, &values)?;
-                        engine.write_statement_batch(tx, &statement, WriteTarget { tablet, schema_version },
-                            &[Mutation::update(&key, &after, &row.value)]).map_err(QueryError::Transaction)?;
+            session
+                .instance
+                .revise_table_definitions(Some(tx), name, table.revision, &definition, &original)
+                .map_err(QueryError::storage)?;
+            session.rewrite_columns(tx, &table, &old, |mut values| {
+                if let Some(slot) = slot {
+                    values.remove(slot);
+                } else {
+                    let value = layout.default(values.len()).cloned().unwrap_or(Value::Null);
+                    if required && value == Value::Null {
+                        return Err(QueryError::semantic(
+                            "23502",
+                            format!("column {label:?} of relation {relation:?} contains null values"),
+                        ));
                     }
-                    Ok(())
-                })();
-                engine.end_statement(tx, &statement, result.is_err()).map_err(QueryError::Transaction)?;
-                result?;
+                    values.push(value);
+                }
+                for check in &checks {
+                    if check.validated && !check.accepts(&values)? {
+                        return Err(QueryError::semantic(
+                            "23514",
+                            format!(
+                                "check constraint {:?} of relation {relation:?} is violated by some row",
+                                check.name
+                            ),
+                        ));
+                    }
+                }
+                Table::encode_values(&layout, &values)
+            })?;
+            // Change the dependent schema revision too, so writers with the old row type cannot commit.
+            for (prior, owner, fields) in &dependents {
+                let target = engine_runtime::TableName {
+                    database: name.database,
+                    table: &owner.name,
+                };
+                session
+                    .instance
+                    .revise_table_in(tx, target, owner.table.revision, &owner.table.definition)
+                    .map_err(QueryError::storage)?;
+                let snapshot = session
+                    .instance
+                    .engine()
+                    .snapshot(Some(tx))
+                    .map_err(QueryError::Transaction)?;
+                let revised = Access {
+                    instance: &session.instance,
+                    snapshot,
+                    database: database.as_bytes(),
+                }
+                .table(TableReference {
+                    database: None,
+                    name: owner.name.as_bytes(),
+                })?;
+                session.rewrite_columns(tx, &owner.table, prior, |mut values| {
+                    for (field, _) in fields {
+                        crate::rows::record::change_field(&mut values[*field], elements.columns.len(), slot)?;
+                    }
+                    revised.encode(&values)
+                })?;
             }
             Ok(())
-        })?;
+        })
+    }
+
+    fn rewrite_columns(
+        &self,
+        tx: &Transaction,
+        table: &engine_runtime::Table,
+        old: &Table,
+        mut encode: impl FnMut(Vec<Value>) -> Result<Vec<u8>, QueryError>,
+    ) -> Result<(), QueryError> {
+        let engine = self.instance.engine();
+        let snapshot = engine.snapshot(Some(tx)).map_err(QueryError::Transaction)?;
+        let schema_version = Some(table.revision.checked_add(1).ok_or(QueryError::InvalidRow)?);
+        for tablet in table.data_tablets() {
+            let pinned = self
+                .instance
+                .pin_table(&snapshot, tablet, &[])
+                .map_err(QueryError::storage)?;
+            let scan = pinned
+                .table
+                .scan(ScanRange {
+                    lower: Unbounded,
+                    upper: Unbounded,
+                    reverse: false,
+                    limit: usize::MAX,
+                })
+                .map_err(QueryError::tablet)?;
+            let statement = engine.begin_statement(tx).map_err(QueryError::Transaction)?;
+            let result: Result<(), QueryError> = (|| {
+                for row in scan {
+                    let (key, row) = row.map_err(QueryError::tablet)?;
+                    let after = encode(old.decode_values(&row.value)?)?;
+                    engine
+                        .write_statement_batch(
+                            tx,
+                            &statement,
+                            WriteTarget {
+                                tablet,
+                                schema_version,
+                            },
+                            &[Mutation::update(&key, &after, &row.value)],
+                        )
+                        .map_err(QueryError::Transaction)?;
+                }
+                Ok(())
+            })();
+            engine
+                .end_statement(tx, &statement, result.is_err())
+                .map_err(QueryError::Transaction)?;
+            result?;
+        }
         Ok(())
     }
 }

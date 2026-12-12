@@ -52,6 +52,7 @@ pub enum SqlType {
 /// Built-in domains with a validated, canonical UTF-8 representation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DomainType {
+    Record,
     Boolean,
     Name,
     Tid,
