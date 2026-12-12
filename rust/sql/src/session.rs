@@ -408,8 +408,8 @@ impl Session {
             if let Ok(parsed) = parse(query, self.compile_settings()) {
                 if let Ok(Statement::Ddl { command, source }) = parsed.classify::<QueryError>() {
                     let native = match &command {
-                        DdlStatement::CreateTable(table) => !table.is_partitioned() && table.query.is_none()
-                            && table.bind_elements_for_storage::<()>(true).is_ok(),
+                        DdlStatement::CreateTable(table) => table.query.is_none() && (table.has_hash_partition_count()
+                            || !table.is_partitioned() && table.bind_elements_for_storage::<()>(true).is_ok()),
                         DdlStatement::ChangeColumn { .. } | DdlStatement::AlterColumnAttribute { .. }
                         | DdlStatement::AlterChecks { .. } | DdlStatement::CreateIndex(_)
                         | DdlStatement::CreateView { .. } | DdlStatement::DropView { .. }
@@ -747,6 +747,13 @@ impl Session {
         let Some(table) = self.instance.find_table(&snapshot, name).map_err(QueryError::storage)? else { return Ok(()) };
         let postgres = table.postgres_definition.as_deref().unwrap_or(&table.definition);
         let Some((_, keys)) = postgres_ddl::partition_key(postgres) else { return Ok(()) };
+        // Counted HASH partitions are physical tablets, not child relations.
+        let parsed = parse(&table.definition, self.compile_settings())?;
+        if matches!(parsed.classify::<QueryError>(), Ok(Statement::Ddl {
+            command: DdlStatement::CreateTable(create), ..
+        }) if create.has_hash_partition_count()) {
+            return Ok(());
+        }
         let has_partition = self.instance.list_tables(&snapshot, name.database).map_err(QueryError::storage)?
             .into_iter().any(|catalog| catalog.table.postgres_definition.as_ref()
                 .is_some_and(|source| postgres_ddl::partition_parent(source).as_deref() == Some(name.table)));
