@@ -1,5 +1,7 @@
 # Migrating tablet storage to Rust
 
+For the native Rust engine and planned changes, see the [row storage roadmap](rust-row-storage-roadmap.md). The migration notes below describe an earlier backend transition.
+
 Rust is the target storage owner for new deployments. The migration starts with ordinary row-store tablets and extends to auxiliary tablets, compaction, backup and restore, and standby replay.
 
 ## Cutover criteria
