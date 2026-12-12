@@ -561,10 +561,20 @@ fn bind_rows<'sql, C: BindingCatalog>(
 // Fold literal ROW constructors into the same external form as record input.
 // The target descriptor checks field count and field types at assignment.
 fn record_literal(items: &[Node], context: BindingContext<'_>) -> Option<BoundExpr> {
+    crate::scalar::text_literal(std::borrow::Cow::Owned(record_bytes(items,0)?), context.connection_collation,
+        context.utf8_connection, crate::LiteralForm::Text)
+}
+
+fn record_bytes(items:&[Node],depth:usize)->Option<Vec<u8>> {
+    if depth>=16 {return None;}
     use parser::LiteralKind;
     let mut bytes = vec![b'('];
     for (slot, item) in items.iter().enumerate() {
         if slot != 0 { bytes.push(b','); }
+        if let Some(children) = item.row_expression() {
+            sql_types::append_record_field(&mut bytes,&record_bytes(children,depth+1)?);
+            continue;
+        }
         let literal = item.as_literal()?;
         match literal.kind {
             LiteralKind::Null => {}
@@ -575,8 +585,7 @@ fn record_literal(items: &[Node], context: BindingContext<'_>) -> Option<BoundEx
         }
     }
     bytes.push(b')');
-    crate::scalar::text_literal(std::borrow::Cow::Owned(bytes), context.connection_collation,
-        context.utf8_connection, crate::LiteralForm::Text)
+    Some(bytes)
 }
 
 fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {

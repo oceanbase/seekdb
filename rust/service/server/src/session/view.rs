@@ -16,9 +16,10 @@ use super::{
     parse, table_name, Access, DdlStatement, QueryError, Session, SettingsResult, Statement, TableReference,
 };
 use catalog_metadata::{Column, ColumnType, ColumnVisibility};
+use engine_runtime::{DefinitionKind, TableName};
 use row_data::Value;
 use sql_engine::{QuerySource, RecordProjection};
-use sql_types::{column::ScalarType, DomainType};
+use sql_types::{column::ScalarType, DomainType, IntegerType, IntegerWidth};
 
 fn projections<'a>(
     parsed: &'a sql_engine::ParsedStatement<'_>,
@@ -39,13 +40,13 @@ pub(super) fn dependent(
     relation: &str,
 ) -> Result<Option<String>, QueryError> {
     for (name, source) in instance
-        .list_views(snapshot, database)
+        .list_definitions(DefinitionKind::View, snapshot, database)
         .map_err(QueryError::storage)?
     {
         let parsed = parse(&source, sql_engine::CompileSettings::postgres())?;
         if projections(&parsed)?
             .iter()
-            .any(|column| column.relation == relation.as_bytes())
+            .any(|column| column.relation == Some(relation.as_bytes()))
         {
             return Ok(Some(name));
         }
@@ -70,8 +71,33 @@ fn evaluate(
                 ),
             ));
         }
-        let record = access.record(0, item.relation)?;
-        row.push(record.literal(item.literal, stored)?);
+        let (scalar, value) = if let Some(target) = item.relation {
+            let record = access.record(0, target)?;
+            (
+                ScalarType::Domain(DomainType::Record),
+                record.literal(item.literal, stored)?,
+            )
+        } else if item.integer {
+            let number = std::str::from_utf8(item.literal)
+                .ok()
+                .and_then(|s| s.parse::<i64>().ok())
+                .ok_or_else(|| QueryError::semantic("22003", "integer out of range"))?;
+            let width = if i32::try_from(number).is_ok() {
+                IntegerWidth::Bits32
+            } else {
+                IntegerWidth::Bits64
+            };
+            (
+                ScalarType::Integer(IntegerType::Signed(width)),
+                Value::Signed(number),
+            )
+        } else {
+            (
+                ScalarType::Text,
+                Value::Text(item.literal.into(), DomainType::Record.text_type()),
+            )
+        };
+        row.push(value);
         columns.push(Column {
             id: slot as u64,
             name: item.name.to_vec(),
@@ -80,25 +106,140 @@ fn evaluate(
             auto_increment: false,
             generated: false,
             ty: ColumnType {
-                scalar: ScalarType::Domain(DomainType::Record),
+                scalar,
                 nullable: false,
                 precision: 0,
                 scale: 0,
                 length: 0,
                 length_in_characters: false,
-                collation: 46,
+                collation: if item.integer { 63 } else { 46 },
             },
         });
     }
     Ok((columns, row))
 }
 
+pub(crate) fn scalar_fields(access: &Access<'_>, source: &[u8]) -> Result<Vec<Column>, QueryError> {
+    let parsed = parse(source, sql_engine::CompileSettings::postgres())?;
+    let items = projections(&parsed)?;
+    if items.iter().any(|item| item.relation.is_some()) {
+        return Err(QueryError::Unsupported);
+    }
+    Ok(evaluate(access, &items, true)?.0)
+}
+
+pub(super) fn dependent_type(
+    instance: &engine_runtime::Instance,
+    snapshot: &transaction::Snapshot,
+    name: TableName<'_>,
+) -> Result<Option<String>, QueryError> {
+    for (owner, source) in instance
+        .list_definitions(DefinitionKind::Composite, snapshot, name.database)
+        .map_err(QueryError::storage)?
+    {
+        let parsed = parse(&source, sql_engine::CompileSettings::postgres())?;
+        if let Statement::Ddl {
+            command: DdlStatement::CreateComposite(def),
+            ..
+        } = parsed.classify::<QueryError>().map_err(QueryError::plan)?
+        {
+            if def
+                .row_types()
+                .any(|(_, _, target)| target == name.table.as_bytes())
+            {
+                return Ok(Some(owner));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn check_dependents(
+    instance: &engine_runtime::Instance,
+    snapshot: &transaction::Snapshot,
+    name: TableName<'_>,
+) -> Result<(), QueryError> {
+    let blocked = || {
+        QueryError::semantic(
+            "2BP01",
+            format!("cannot drop {} because other objects depend on it", name.table),
+        )
+    };
+    if dependent_type(instance, snapshot, name)?.is_some()
+        || dependent(instance, snapshot, name.database, name.table)?.is_some()
+    {
+        return Err(blocked());
+    }
+    for owner in instance
+        .list_tables(snapshot, name.database)
+        .map_err(QueryError::storage)?
+    {
+        if !crate::rows::record::dependencies(&owner.table, name.table)?.is_empty() {
+            return Err(blocked());
+        }
+    }
+    Ok(())
+}
+
 impl Session {
+    pub(super) fn create_composite(
+        &mut self,
+        def: sql_engine::CreateTable<'_>,
+        source: &[u8],
+    ) -> Result<(), QueryError> {
+        self.with_schema_change(|session, tx| {
+            let name = table_name(session.database.as_bytes(), def.target)?;
+            let access = Access {
+                instance: &session.instance,
+                database: name.database.as_bytes(),
+                snapshot: session
+                    .instance
+                    .engine()
+                    .snapshot(Some(tx))
+                    .map_err(QueryError::Transaction)?,
+            };
+            def.bind_elements_for_storage::<QueryError>(true)
+                .map_err(QueryError::plan)?;
+            access.records(&def)?;
+            session
+                .instance
+                .change_definition(DefinitionKind::Composite, tx, name, Some(source), false)
+                .map_err(|e| match e {
+                    engine_runtime::Error::TableExists => {
+                        QueryError::semantic("42710", format!("type {:?} already exists", name.table))
+                    }
+                    other => QueryError::storage(other),
+                })
+        })
+    }
+
+    pub(super) fn drop_composite(&mut self, target: TableReference<'_>) -> Result<(), QueryError> {
+        self.with_schema_change(|session, tx| {
+            let name = table_name(session.database.as_bytes(), target)?;
+            let snapshot = session
+                .instance
+                .engine()
+                .snapshot(Some(tx))
+                .map_err(QueryError::Transaction)?;
+            check_dependents(&session.instance, &snapshot, name)?;
+            session
+                .instance
+                .change_definition(DefinitionKind::Composite, tx, name, None, false)
+                .map_err(|e| match e {
+                    engine_runtime::Error::TableNotFound => {
+                        QueryError::semantic("42704", format!("type {:?} does not exist", name.table))
+                    }
+                    other => QueryError::storage(other),
+                })
+        })
+    }
+
     pub(super) fn create_view(
         &mut self,
         target: TableReference<'_>,
         projections: &[RecordProjection<'_>],
         source: &[u8],
+        replace: bool,
     ) -> Result<(), QueryError> {
         self.with_schema_change(|session, tx| {
             let database = session.database.as_bytes();
@@ -113,10 +254,38 @@ impl Session {
                 snapshot,
                 database: name.database.as_bytes(),
             };
-            evaluate(&access, projections, false)?;
+            let columns = evaluate(&access, projections, false)?.0;
+            if replace {
+                if let Some(old) = access
+                    .instance
+                    .find_definition(DefinitionKind::View, &access.snapshot, name)
+                    .map_err(QueryError::storage)?
+                {
+                    let parsed = parse(&old, sql_engine::CompileSettings::postgres())?;
+                    let previous = self::projections(&parsed)?;
+                    let original = evaluate(&access, &previous, true)?.0;
+                    if original.len() > columns.len() {
+                        return Err(QueryError::semantic("42P16", "cannot drop columns from view"));
+                    }
+                    for (i, column) in original.iter().enumerate() {
+                        if column.name != columns[i].name
+                            || column.ty.scalar != columns[i].ty.scalar
+                            || previous[i].relation != projections[i].relation
+                        {
+                            return Err(QueryError::semantic(
+                                "42P16",
+                                format!(
+                                    "cannot change view column {:?}",
+                                    String::from_utf8_lossy(&column.name)
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
             session
                 .instance
-                .change_view(tx, name, Some(source))
+                .change_definition(DefinitionKind::View, tx, name, Some(source), replace)
                 .map_err(|error| match error {
                     engine_runtime::Error::TableExists => {
                         QueryError::semantic("42P07", format!("relation {:?} already exists", name.table))
@@ -133,7 +302,16 @@ impl Session {
     ) -> Result<(), QueryError> {
         self.with_schema_change(|session, tx| {
             let name = table_name(session.database.as_bytes(), target)?;
-            match session.instance.change_view(tx, name, None) {
+            let snapshot = session
+                .instance
+                .engine()
+                .snapshot(Some(tx))
+                .map_err(QueryError::Transaction)?;
+            check_dependents(&session.instance, &snapshot, name)?;
+            match session
+                .instance
+                .change_definition(DefinitionKind::View, tx, name, None, false)
+            {
                 Ok(()) => Ok(()),
                 Err(engine_runtime::Error::TableNotFound) if if_exists => Ok(()),
                 Err(engine_runtime::Error::TableNotFound) => Err(QueryError::semantic(
@@ -155,7 +333,7 @@ impl Session {
         let access = self.read_access(name.database.as_bytes())?;
         let Some(source) = self
             .instance
-            .find_view(&access.snapshot, name)
+            .find_definition(DefinitionKind::View, &access.snapshot, name)
             .map_err(QueryError::storage)?
         else {
             return Ok(None);

@@ -325,6 +325,8 @@ pub enum NodeKind {
     CreateTable,
     CreatePartition,
     Inherits,
+    CreateComposite,
+    DropComposite,
     CreateView,
     CreateOutline,
     AlterOutline,

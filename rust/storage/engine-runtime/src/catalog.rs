@@ -34,7 +34,24 @@ const POSTGRES_TABLE_FORMAT: &[u8; 4] = b"STB5";
 const DATABASE_MARKER: &[u8] = b"SDB1";
 const ROLE_PREFIX: u8 = 2;
 // Views share the relation namespace but own no storage tablets.
-const VIEW_FORMAT: &[u8; 4] = b"SVW1";
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DefinitionKind {
+    View,
+    Composite,
+}
+
+impl DefinitionKind {
+    fn prefix(self) -> &'static [u8] {
+        match self {
+            Self::View => b"SVW1",
+            Self::Composite => b"SCT1",
+        }
+    }
+
+    fn matches(value: &[u8]) -> bool {
+        [Self::View, Self::Composite].iter().any(|kind| value.starts_with(kind.prefix()))
+    }
+}
 
 fn role_key(name: &str) -> Result<Vec<u8>, Error> {
     check_name(name)?;
@@ -371,7 +388,7 @@ pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Res
         if !has_database(&catalog, database)? {
             return Err(Error::InvalidCatalog);
         }
-        if row.value.starts_with(VIEW_FORMAT) { continue; }
+        if DefinitionKind::matches(&row.value) { continue; }
         let table = Table::decode(&row.value)?;
         for tablet in table.tablets() {
             tablets.pin(tablet).map_err(Error::Tablet)?;
@@ -439,7 +456,7 @@ impl Instance {
             let (key, row) = row.map_err(Error::Tablet)?;
             let name = key.strip_prefix(prefix.as_slice()).ok_or(Error::InvalidCatalog)?;
             let name = std::str::from_utf8(name).map_err(|_| Error::InvalidCatalog)?.to_owned();
-            if !row.value.starts_with(VIEW_FORMAT) {
+            if !DefinitionKind::matches(&row.value) {
                 tables.push(CatalogTable { name, table: Table::decode(&row.value)? });
             }
         }
@@ -581,7 +598,7 @@ impl Instance {
             let mut tablets = Vec::new();
             for row in rows {
                 let (key, row) = row.map_err(Error::Tablet)?;
-                if !row.value.starts_with(VIEW_FORMAT) {
+                if !DefinitionKind::matches(&row.value) {
                     tablets.extend(Table::decode(&row.value)?.tablets());
                 }
                 tables.push((key, row.value));
@@ -599,13 +616,13 @@ impl Instance {
         self.finish_catalog(&tx, staged)
     }
 
-    pub fn find_view(&self, snapshot: &Snapshot, name: TableName<'_>) -> Result<Option<Vec<u8>>, Error> {
+    pub fn find_definition(&self, kind: DefinitionKind, snapshot: &Snapshot, name: TableName<'_>) -> Result<Option<Vec<u8>>, Error> {
         let catalog = self.tablets.pin_read(TABLET, snapshot).map_err(Error::Tablet)?;
         let row = catalog.get_many(&[&name.key()?]).map_err(Error::Tablet)?.pop().flatten();
-        Ok(row.and_then(|row| row.value.strip_prefix(VIEW_FORMAT).map(<[u8]>::to_vec)))
+        Ok(row.and_then(|row| row.value.strip_prefix(kind.prefix()).map(<[u8]>::to_vec)))
     }
 
-    pub fn list_views(&self, snapshot: &Snapshot, database: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    pub fn list_definitions(&self, kind: DefinitionKind, snapshot: &Snapshot, database: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
         let catalog = self.tablets.pin_read(TABLET, snapshot).map_err(Error::Tablet)?;
         let prefix = table_prefix(database)?;
         let mut upper = prefix.clone();
@@ -616,7 +633,7 @@ impl Instance {
         let mut views = Vec::new();
         for row in rows {
             let (key, row) = row.map_err(Error::Tablet)?;
-            if let Some(source) = row.value.strip_prefix(VIEW_FORMAT) {
+            if let Some(source) = row.value.strip_prefix(kind.prefix()) {
                 let name = std::str::from_utf8(&key[prefix.len()..]).map_err(|_| Error::InvalidCatalog)?;
                 views.push((name.to_owned(), source.to_vec()));
             }
@@ -624,7 +641,14 @@ impl Instance {
         Ok(views)
     }
 
-    pub fn change_view(&self, tx: &Transaction, name: TableName<'_>, definition: Option<&[u8]>) -> Result<(), Error> {
+    pub fn change_definition(
+        &self,
+        kind: DefinitionKind,
+        tx: &Transaction,
+        name: TableName<'_>,
+        definition: Option<&[u8]>,
+        replace: bool,
+    ) -> Result<(), Error> {
         let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
         let snapshot = self.engine.snapshot(Some(tx)).map_err(Error::Transaction)?;
         let catalog = self.tablets.pin_read(TABLET, &snapshot).map_err(Error::Tablet)?;
@@ -633,11 +657,15 @@ impl Instance {
         let current = catalog.get_many(&[&key]).map_err(Error::Tablet)?.pop().flatten();
         match (current, definition) {
             (None, Some(source)) => {
-                let value = [VIEW_FORMAT.as_slice(), source].concat();
+                let value = [kind.prefix(), source].concat();
                 self.change_catalog_record(tx, &key, None, Some(&value))
             }
+            (Some(row), Some(source)) if replace && row.value.starts_with(kind.prefix()) => {
+                let value = [kind.prefix(), source].concat();
+                self.change_catalog_record(tx, &key, Some(&row.value), Some(&value))
+            }
             (Some(_), Some(_)) => Err(Error::TableExists),
-            (Some(row), None) if row.value.starts_with(VIEW_FORMAT) =>
+            (Some(row), None) if row.value.starts_with(kind.prefix()) =>
                 self.change_catalog_record(tx, &key, Some(&row.value), None),
             _ => Err(Error::TableNotFound),
         }
@@ -661,7 +689,7 @@ impl Instance {
             .map_err(Error::Tablet)?
             .try_into()
             .map_err(|_| Error::InvalidCatalog)?;
-        row.filter(|row| !row.value.starts_with(VIEW_FORMAT)).map(|row| Table::decode(&row.value)).transpose()
+        row.filter(|row| !DefinitionKind::matches(&row.value)).map(|row| Table::decode(&row.value)).transpose()
     }
 
     /// Publish the table definition and its tablet at the same commit version.
@@ -1046,7 +1074,8 @@ impl Instance {
         let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
         let snapshot = self.engine.snapshot(Some(tx)).map_err(Error::Transaction)?;
         let table = self.find_table(&snapshot, name)?;
-        if matches!(change, Change::Create { .. }) && table.is_none() && self.find_view(&snapshot, name)?.is_some() {
+        if matches!(change, Change::Create { .. }) && table.is_none() && (self.find_definition(DefinitionKind::View, &snapshot, name)?.is_some()
+            || self.find_definition(DefinitionKind::Composite, &snapshot, name)?.is_some()) {
             return Err(Error::TableExists);
         }
         (|| {

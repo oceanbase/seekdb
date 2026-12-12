@@ -35,7 +35,7 @@ use crate::postgres_ddl;
 mod checks;
 mod change_column;
 mod record_block;
-mod view;
+pub(crate) mod view;
 mod role;
 mod column_attribute;
 mod inheritance;
@@ -363,6 +363,8 @@ impl Session {
         let tag = match &command {
             DdlStatement::CreateTable(_) => "CREATE TABLE",
             DdlStatement::ChangeColumn { .. } | DdlStatement::AlterChecks { .. } | DdlStatement::AlterColumnType { .. } | DdlStatement::AlterColumnAttribute { .. } => "ALTER TABLE",
+            DdlStatement::CreateComposite(_) => "CREATE TYPE",
+            DdlStatement::DropComposite(_) => "DROP TYPE",
             DdlStatement::CreateView { .. } => "CREATE VIEW",
             DdlStatement::DropView { .. } => "DROP VIEW",
             DdlStatement::TablePersistence { .. } => "ALTER TABLE",
@@ -421,6 +423,7 @@ impl Session {
                             || !table.is_partitioned() && table.bind_elements_for_storage::<()>(true).is_ok()),
                         DdlStatement::ChangeColumn { .. } | DdlStatement::AlterColumnAttribute { .. }
                         | DdlStatement::AlterChecks { .. } | DdlStatement::CreateIndex(_)
+                        | DdlStatement::CreateComposite(_) | DdlStatement::DropComposite(_)
                         | DdlStatement::CreateView { .. } | DdlStatement::DropView { .. }
                         | DdlStatement::TablePersistence { .. } | DdlStatement::IndexStatistics { .. }
                         | DdlStatement::DropIndex { .. } => true,
@@ -924,7 +927,9 @@ impl Session {
 
     fn ddl(&mut self, command: DdlStatement<'_>, source: &[u8], postgres_source: &[u8]) -> Result<(), QueryError> {
         match command {
-            DdlStatement::CreateView { table, projections } => self.create_view(table, &projections, source),
+            DdlStatement::CreateComposite(def) => self.create_composite(def, source),
+            DdlStatement::DropComposite(target) => self.drop_composite(target),
+            DdlStatement::CreateView { table, projections, replace } => self.create_view(table, &projections, source, replace),
             DdlStatement::DropView { table, if_exists } => self.drop_view(table, if_exists),
             DdlStatement::TablePersistence { table, unlogged } => self.set_persistence(table, unlogged),
             DdlStatement::IndexStatistics { name, column, position, target } => {
@@ -1148,6 +1153,9 @@ impl Session {
                 }
                 expanded.dedup();
                 for relation in &expanded {
+                    if let Some(owner) = view::dependent_type(&self.instance, &snapshot, engine_runtime::TableName{database:&database,table:relation})? {
+                        return Err(QueryError::semantic("2BP01", format!("cannot drop table {relation} because type {owner} depends on it")));
+                    }
                     if let Some(view) = view::dependent(&self.instance, &snapshot, &database, relation)? {
                         return Err(QueryError::semantic("2BP01", format!("cannot drop table {relation} because other objects depend on it"))
                             .detailed(format!("view {view} depends on type {relation}")));

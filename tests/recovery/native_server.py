@@ -773,6 +773,24 @@ def run_ddl_constraints(binary, work):
             expect_error(cursor, "ALTER TABLE source_row ADD z int DEFAULT 4", "0A000")
             expect_error(cursor, "ALTER TABLE source_row ADD z int GENERATED ALWAYS AS (n) STORED", "0A000")
             expect_error(cursor, "DROP TABLE source_row", "2BP01")
+            cursor.execute("CREATE VIEW origin AS SELECT 'a' AS tag")
+            cursor.execute("CREATE TYPE wrapper AS (item origin, n int)")
+            cursor.execute("CREATE TABLE captures(payload wrapper, direct origin)")
+            cursor.execute("INSERT INTO captures VALUES (ROW(ROW('old'), 1), ROW('plain'))")
+            expect_error(cursor, "DROP VIEW origin", "2BP01")
+            expect_error(cursor, "DROP TYPE wrapper", "2BP01")
+            replace = "CREATE OR REPLACE VIEW origin AS SELECT 'b' AS tag, 2 AS seq"
+            cursor.execute("BEGIN")
+            cursor.execute(replace)
+            cursor.execute("SELECT direct, payload FROM captures")
+            assert cursor.fetchall() == [('(plain,)', '("(old,)",1)')]
+            cursor.execute("ROLLBACK")
+            cursor.execute("SELECT direct, payload FROM captures")
+            assert cursor.fetchall() == [('(plain)', '("(old)",1)')]
+            cursor.execute(replace)
+            expect_error(cursor, "INSERT INTO captures VALUES (ROW(ROW('bad'), 2), NULL)", "22P02")
+            expect_error(cursor, "CREATE OR REPLACE VIEW origin AS SELECT 'c' AS tag", "42P16")
+            cursor.execute("INSERT INTO captures VALUES (ROW(ROW('new', 5), 2), ROW('later', 6))")
             cursor.execute("CREATE TABLE pair(x int, y text)")
             cursor.execute("CREATE TABLE pairs(p pair, q pair)")
             cursor.execute("""INSERT INTO pairs VALUES ('(1,"a,b")', '(2,c)')""")
@@ -922,6 +940,13 @@ def run_ddl_constraints(binary, work):
             assert cursor.fetchall() == [("next", "(5)", "()"), ("point", "(4)", "()")]
             cursor.execute("SELECT * FROM source_view")
             assert cursor.fetchall() == [("(31,)",)]
+            cursor.execute("SELECT (payload).*, (direct).* FROM captures ORDER BY direct")
+            assert cursor.fetchall() == [('(new,5)', 2, 'later', 6), ('(old,)', 1, 'plain', None)]
+            cursor.execute("SELECT * FROM origin")
+            assert cursor.fetchall() == [('b', 2)]
+            cursor.execute("DROP TABLE captures")
+            cursor.execute("DROP TYPE wrapper")
+            cursor.execute("DROP VIEW origin")
             cursor.execute("DROP VIEW source_view")
             cursor.execute("ALTER TABLE source_row ADD z int DEFAULT 4")
             cursor.execute("DROP TABLE source_row")
