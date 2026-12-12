@@ -53,6 +53,7 @@ impl ColumnType {
                 u8::try_from(self.precision).ok()?,
                 u8::try_from(self.scale).ok()?,
             ).ok()?),
+            ScalarType::Date => SqlType::Temporal(TemporalType::Date),
             ScalarType::DateTime | ScalarType::MysqlDateTime => SqlType::Temporal(TemporalType::DateTime(
                 FractionalSecondsPrecision::new(u64::try_from(self.scale).ok()?)?,
             )),

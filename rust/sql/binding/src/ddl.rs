@@ -192,6 +192,8 @@ pub fn bind_columns_with_lobs<'a>(
                 kind,
                 19 + u32::from(precision.digits()) + u32::from(precision.digits() > 0),
             ),
+            (None, None, None) if native_storage && syntax.name == TypeName::Date && syntax.argument_count == 0 =>
+                (ColumnKind::Date, 10),
             (None, None, Some(lob)) => lob,
             (None, None, None) if syntax.argument_count == 0 && !syntax.is_unsigned
                 && !syntax.zerofill && matches!(syntax.name, TypeName::Float | TypeName::Double) => {

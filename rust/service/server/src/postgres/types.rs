@@ -52,6 +52,7 @@ fn data_type(ty: SqlType) -> Option<Type> {
         }
         SqlType::Floating(ty) if ty.width == FloatingWidth::Single => Type::FLOAT4,
         SqlType::Floating(_) => Type::FLOAT8,
+        SqlType::Temporal(sql_types::TemporalType::Date) => Type::DATE,
         SqlType::Temporal(sql_types::TemporalType::DateTime(_)) => Type::TIMESTAMP,
         SqlType::Domain(sql_types::DomainType::Boolean) => Type::BOOL,
         SqlType::Domain(_) | SqlType::Null | SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Text(_) => Type::TEXT,
@@ -106,6 +107,7 @@ pub(super) fn encode(
             Value::Float32(value) => encoder.encode_field(&Float(value)),
             Value::Float64(value) => encoder.encode_field(&Float(value)),
             Value::Decimal(value) => encoder.encode_field(&Numeric(value.to_sql_text())),
+            Value::Temporal(row_data::Temporal::Date(Some(days))) => encoder.encode_field(&Date(days)),
             Value::Temporal(row_data::Temporal::DateTime(Some(micros))) =>
                 encoder.encode_field(&Timestamp(micros)),
             Value::Text(bytes, _) if column.descriptor.ty == SqlType::Domain(sql_types::DomainType::Boolean) =>
@@ -264,6 +266,35 @@ impl<T: pgwire::types::ToSqlText> pgwire::types::ToSqlText for Float<T> {
             output.truncate(output.len() - 2);
         }
         Ok(result)
+    }
+}
+
+#[derive(Debug)]
+struct Date(i32);
+
+impl postgres_types::ToSql for Date {
+    fn to_sql(&self, _: &Type, output: &mut bytes::BytesMut)
+        -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>>
+    {
+        // Wire dates are counted from 2000-01-01, storage dates from 1970-01-01.
+        let days = self.0.checked_sub(10_957).ok_or("date out of range")?;
+        output.extend_from_slice(&days.to_be_bytes());
+        Ok(postgres_types::IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool { *ty == Type::DATE }
+
+    postgres_types::to_sql_checked!();
+}
+
+impl pgwire::types::ToSqlText for Date {
+    fn to_sql_text(&self, _: &Type, output: &mut bytes::BytesMut, _: &pgwire::types::format::FormatOptions)
+        -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>>
+    {
+        let micros = i64::from(self.0).checked_mul(86_400_000_000).ok_or("date out of range")?;
+        let date = row_data::CalendarDateTime::from_epoch(Some(micros)).ok_or("date out of range")?.date;
+        output.extend_from_slice(format!("{:04}-{:02}-{:02}", date.year, date.month, date.day).as_bytes());
+        Ok(postgres_types::IsNull::No)
     }
 }
 

@@ -822,6 +822,12 @@ def run_ddl_constraints(binary, work):
             cursor.execute("INSERT INTO zones VALUES (1, 'ok')")
             cursor.execute("SELECT * FROM east")
             assert cursor.fetchall() == [(1, "ok")]
+            cursor.execute("CREATE TABLE dates(d date) PARTITION BY RANGE(d)")
+            cursor.execute("CREATE TABLE feb PARTITION OF dates FOR VALUES FROM ('2024-02-01') TO ('2024-03-01')")
+            cursor.execute("INSERT INTO dates VALUES ('2024-02-29'), (DATE '2024-02-12')")
+            expect_error(cursor, "INSERT INTO dates VALUES ('2024-03-01')", "23514")
+            cursor.execute("SELECT * FROM feb")
+            assert sorted(str(row[0]) for row in cursor.fetchall()) == ["2024-02-12", "2024-02-29"]
             cursor.execute("CREATE TABLE buckets(a int, b int) PARTITION BY RANGE(abs(a), (b+2))")
             expect_error(cursor, "INSERT INTO buckets VALUES (1, 0)", "23514")
             cursor.execute("CREATE TABLE low PARTITION OF buckets FOR VALUES FROM (1, MINVALUE) TO (1, 5)")
@@ -1066,6 +1072,9 @@ def run_ddl_constraints(binary, work):
             cursor.execute("SELECT b, tableoid::regclass FROM buckets ORDER BY b")
             assert cursor.fetchall() == [(2, "low"), (3, "high"), (4, "outside")]
             cursor.execute("DROP TABLE buckets, prefixes")
+            cursor.execute("SELECT * FROM dates", binary=True)
+            assert sorted(str(row[0]) for row in cursor.fetchall()) == ["2024-02-12", "2024-02-29"]
+            cursor.execute("DROP TABLE dates")
             cursor.execute("SELECT * FROM catalog_copy")
             assert cursor.fetchall() == [("opt_out", "r")]
             cursor.execute("SELECT a FROM snapshot_copy")

@@ -62,6 +62,7 @@ fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
         ColumnKind::Utf8mb4 => (VARCHAR, UTF8MB4_GENERAL_CI),
         ColumnKind::Utf8mb4Char => (CHAR, UTF8MB4_GENERAL_CI),
         ColumnKind::Timestamp => (18, BINARY),
+        ColumnKind::Date => (19, BINARY),
         ColumnKind::MysqlDateTime => (42, BINARY),
         ColumnKind::Other | ColumnKind::Domain(_) => return Err(Error::InvalidArgument),
     })
@@ -189,7 +190,7 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
     for (slot, column) in relation.definition.columns.iter().enumerate() {
         let (data_type, collation) = catalog_type(column.data_type)?;
         let length = match column.data_type {
-            ColumnKind::Signed(_) | ColumnKind::Floating(_) | ColumnKind::Timestamp | ColumnKind::MysqlDateTime => 0,
+            ColumnKind::Signed(_) | ColumnKind::Floating(_) | ColumnKind::Timestamp | ColumnKind::Date | ColumnKind::MysqlDateTime => 0,
             ColumnKind::Varbinary | ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char => i64::from(column.size),
             ColumnKind::Domain(_) | ColumnKind::Other | ColumnKind::Text(_) | ColumnKind::Blob(_) => return Err(Error::InvalidArgument),
         };

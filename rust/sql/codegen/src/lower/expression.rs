@@ -90,6 +90,13 @@ impl<'a> Lowering<'a> {
                 local: local.as_deref().map(|value| self.expression(value)).transpose()?,
                 decimal: *decimal,
             },
+            BoundExpr::TemporalLiteral(literal) if matches!(literal.kind, bound_statement::TemporalKind::Date) => {
+                let bound_statement::TemporalLiteralValue::Encoded(days) = literal.value else {
+                    return Err(LoweringError::Unsupported);
+                };
+                let days = i32::try_from(days).map_err(|_| LoweringError::Unsupported)?;
+                PhysicalExprKind::Constant(Value::Temporal(scalar::Temporal::Date(Some(days))))
+            }
             BoundExpr::TemporalLiteral(literal) if matches!(literal.kind, bound_statement::TemporalKind::DateTime) => {
                 let bound_statement::TemporalLiteralValue::Encoded(value) = literal.value else {
                     return Err(LoweringError::Unsupported);
@@ -360,7 +367,7 @@ impl<'a> Lowering<'a> {
             input = PhysicalExpr::try_new(PhysicalExprKind::ToBinary(input))?;
         }
         if matches!(target, SqlType::Integer(_) | SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Varbinary(_)
-            | SqlType::Temporal(sql_types::TemporalType::Timestamp(_) | sql_types::TemporalType::DateTime(_)))
+            | SqlType::Temporal(sql_types::TemporalType::Date | sql_types::TemporalType::Timestamp(_) | sql_types::TemporalType::DateTime(_)))
         {
             return self.build(PhysicalExprKind::AssignSqlValue { input, target });
         }
