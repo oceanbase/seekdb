@@ -473,6 +473,20 @@ def run_transaction_modes(binary, work):
             read.execute("SET SESSION TRANSACTION READ WRITE")
             expect_error(read, "CREATE TABLE blocked(id BIGINT PRIMARY KEY)", '25006')
             read.execute("CREATE TABLE allowed(id BIGINT PRIMARY KEY)")
+            read.execute("SET TRANSACTION READ ONLY")
+            read.execute("BEGIN")
+            read.execute("SAVEPOINT ddl_guard")
+            expect_error(read, "CREATE TABLE forbidden(id int)", "25006")
+            read.execute("ROLLBACK TO SAVEPOINT ddl_guard")
+            expect_error(read, "INSERT INTO allowed VALUES (1)", "25006")
+            read.execute("ROLLBACK")
+            read.execute("SET TRANSACTION READ ONLY")
+            expect_error(read, "CREATE TABLE forbidden(id int)", "25006")
+            read.execute("CREATE TABLE once_only(id int)")
+            read.execute("SET SESSION TRANSACTION READ ONLY")
+            read.execute("SET TRANSACTION READ WRITE")
+            read.execute("DROP TABLE once_only")
+            expect_error(read, "DROP TABLE allowed", "25006")
 
 
 def run_row_lock_waits(binary, work):

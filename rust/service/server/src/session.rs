@@ -223,6 +223,7 @@ pub(crate) struct Session {
     started: bool,
     config: Arc<Config>,
     active: Option<Transaction>,
+    explicit_block: bool,
     settings: SessionSettings,
     next: TransactionOverrides,
     point_reads: PointReads,
@@ -253,6 +254,7 @@ impl Session {
             started: false,
             config,
             active: None,
+            explicit_block: false,
             settings: SessionSettings::inherit(Arc::clone(&snapshot.effective)),
             next: TransactionOverrides::default(),
             point_reads: PointReads::default(),
@@ -371,7 +373,9 @@ impl Session {
             DdlStatement::CreateDatabase { .. } => "CREATE DATABASE",
             DdlStatement::DropDatabase { .. } => "DROP DATABASE",
         };
-        self.ddl(command, source, original)?;
+        let result = self.ddl(command, source, original);
+        self.next.read_only = None;
+        result?;
         Ok(Reply::Command(tag, None))
     }
 
@@ -638,7 +642,9 @@ impl Session {
                     TransactionCommand::Commit if !failed_transaction => (command, "COMMIT"),
                     _ => (TransactionCommand::Rollback, "ROLLBACK"),
                 };
-                self.transaction(command).map(|()| Reply::Command(tag, None))
+                self.transaction(command)?;
+                self.explicit_block = matches!(command, TransactionCommand::Begin);
+                Ok(Reply::Command(tag, None))
             },
             Statement::Session(SessionCommand::UseDatabase(database)) => {
                 self.select_database(database).map(|()| Reply::Command("USE", None))
@@ -1167,10 +1173,15 @@ impl Session {
     }
 
     fn check_ddl_access(&mut self) -> Result<(), QueryError> {
-        let active_read_only = self.active.as_ref().is_some_and(Transaction::is_read_only);
-        // Catalog DDL commits separately and uses the session access mode.
-        self.next.read_only = None;
-        if active_read_only || self.read_only() {
+        // A read-only transaction opened by autocommit=0 ends at the DDL boundary.
+        // Explicit blocks retain their savepoints and transaction access mode.
+        let read_only = self.active.as_ref().map_or_else(
+            || self.next.read_only.unwrap_or(self.read_only()), Transaction::is_read_only);
+        if read_only {
+            if self.active.is_some() && !self.explicit_block && !self.autocommit() {
+                self.transaction(TransactionCommand::Rollback)?;
+            }
+            self.next = TransactionOverrides::default();
             return Err(QueryError::Transaction(transaction::Error::ReadOnly));
         }
         Ok(())
@@ -1365,6 +1376,7 @@ impl Session {
     }
 
     fn transaction(&mut self, command: TransactionCommand) -> Result<(), QueryError> {
+        self.explicit_block = false;
         let engine = self.instance.engine();
         if let Some(tx) = self.active.take() {
             let result = if matches!(command, TransactionCommand::Rollback) {
