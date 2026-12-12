@@ -14,6 +14,8 @@
 
 //! Borrowed access and transformations for rows ordered by physical column ID.
 mod encode;
+mod layout;
+pub use layout::{Column, Kind, Layout};
 pub use encode::{Encoder, Selection};
 
 const FORMAT: [u8; 4] = (-1_i32).to_be_bytes();

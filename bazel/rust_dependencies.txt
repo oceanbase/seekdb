@@ -43,7 +43,7 @@ scalar: row-data sql-decimal sql-types
 pl-runtime: parser row-data scalar sql-decimal sql-types
 
 # Shared types and row data (rust/shared)
-row-store: catalog-metadata native-catalog row-data sql-types storage-engine storage-metadata tablet-storage transaction
+row-store: catalog-metadata native-catalog row-data sql-types storage-engine storage-metadata storage-row tablet-storage transaction
 row-data: sql-decimal sql-types
 sql-decimal:
 sql-types: sql-decimal
@@ -53,10 +53,10 @@ catalog-metadata: sql-types
 native-catalog: storage-engine tablet-storage transaction
 
 # Storage (rust/storage)
-storage-engine: file-io storage-metadata tablet-storage transaction wal
+storage-engine: file-io storage-metadata storage-row tablet-storage transaction wal
 storage-row:
 file-io:
-kv: dev/wal file-io storage-engine storage-metadata tablet-storage transaction
+kv: dev/wal file-io storage-engine storage-metadata storage-row tablet-storage transaction
 sstable: dev/file-io dev/wal micro-block storage-io transaction
 storage-metadata: checksum file-io
 micro-block: checksum

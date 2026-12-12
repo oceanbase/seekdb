@@ -16,8 +16,8 @@ use sql_types::{IntegerWidth, LobKind};
 
 use crate::column_history::{ColumnDefinition, ColumnKind};
 
-const FORMAT: &[u8] = b"NTB1";
-const VERSIONED_FORMAT: &[u8] = b"NTB2";
+const FORMAT: &[u8] = b"NTB3";
+const VERSIONED_FORMAT: &[u8] = b"NTB4";
 
 #[derive(Clone, Copy)]
 pub struct ColumnLifetime {
@@ -135,6 +135,10 @@ fn encode_columns<'a>(
         output.push(u8::try_from(column.key_position).map_err(|_| InvalidDefinition)?);
         output.push(u8::from(column.nullable));
         put_bytes(output, &column.name)?;
+        output.push(u8::from(column.storage.has_original_default));
+        if column.storage.has_original_default {
+            put_bytes(output, &column.storage.original_default)?;
+        }
         if column.storage.has_current_default {
             output.push(1);
             put_bytes(output, &column.storage.current_default)?;
@@ -167,6 +171,11 @@ pub fn decode(bytes: &[u8]) -> Result<Option<Vec<ColumnDefinition>>, InvalidDefi
         );
         column.storage.precision = precision;
         column.storage.scale = scale;
+        let [original] = take(&mut input)?;
+        if flag(original)? {
+            column.storage.has_original_default = true;
+            column.storage.original_default = bytes_field(&mut input)?.to_vec();
+        }
         let [has_default] = take(&mut input)?;
         if flag(has_default)? {
             column.storage.has_current_default = true;

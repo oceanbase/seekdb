@@ -208,6 +208,24 @@ impl<'a> Ddl<'a> {
         }
     }
 
+    fn stage_layout(&self, tx: &Transaction, tablet: TabletId, definition: &[u8]) -> Result<(), QueryError> {
+        if let Some(schema) = catalog_metadata::native_table::VersionedColumns::decode(definition)
+            .map_err(|_| QueryError::InvalidRow)?
+        {
+            let layout = Table::physical_layout(&schema)?;
+            self.storage.stage_layout(tx, tablet, Some(&layout)).map_err(QueryError::storage)?;
+        }
+        Ok(())
+    }
+
+    fn retire(&self, tx: &Transaction, tablets: &[TabletId]) -> Result<(), QueryError> {
+        self.storage.stage_retire_tablets(tx, tablets).map_err(QueryError::storage)?;
+        for &tablet in tablets {
+            self.storage.stage_layout(tx, tablet, None).map_err(QueryError::storage)?;
+        }
+        Ok(())
+    }
+
     fn create_database(&self, name: &str) -> Result<(), QueryError> {
         self.execute(|catalog, _| {
             catalog
@@ -221,9 +239,7 @@ impl<'a> Ddl<'a> {
             let drop = catalog
                 .prepare_drop_database(name)
                 .map_err(QueryError::catalog)?;
-            self.storage
-                .stage_retire_tablets(tx, drop.tablets())
-                .map_err(QueryError::storage)?;
+            self.retire(tx, drop.tablets())?;
             catalog
                 .stage_drop_database(drop)
                 .map_err(QueryError::catalog)
@@ -244,6 +260,7 @@ impl<'a> Ddl<'a> {
                 .storage
                 .stage_create_tablet(tx)
                 .map_err(QueryError::storage)?;
+            self.stage_layout(tx, tablet, definition)?;
             catalog
                 .stage_create_table(name, definition, tablet)
                 .map_err(QueryError::catalog)?;
@@ -260,9 +277,7 @@ impl<'a> Ddl<'a> {
             let table = edit.table();
             let base = table.tablet;
             let tablets = table.tablets().collect::<Vec<_>>();
-            self.storage
-                .stage_retire_tablets(tx, &tablets)
-                .map_err(QueryError::storage)?;
+            self.retire(tx, &tablets)?;
             catalog
                 .stage_drop_table(edit)
                 .map_err(QueryError::catalog)?;
@@ -287,13 +302,12 @@ impl<'a> Ddl<'a> {
             let mut edit = catalog.table(name.into()).map_err(QueryError::catalog)?;
             let table = edit.table();
             let old = table.tablets().collect::<Vec<_>>();
-            self.storage
-                .stage_retire_tablets(tx, &old)
-                .map_err(QueryError::storage)?;
+            self.retire(tx, &old)?;
             let new = self
                 .storage
                 .stage_create_tablets(tx, table.indexes.len())
                 .map_err(QueryError::storage)?;
+            self.stage_layout(tx, new[0], &table.definition)?;
             edit.replace_tablets(&new).map_err(QueryError::catalog)?;
             catalog.stage_table(edit).map_err(QueryError::catalog)?;
             Ok(new[0])
@@ -318,9 +332,8 @@ impl<'a> Ddl<'a> {
             self.storage
                 .stage_tablet_write_revision(tx, table.tablet, table.revision)
                 .map_err(QueryError::storage)?;
-            self.storage
-                .stage_retire_tablets(tx, &retired)
-                .map_err(QueryError::storage)?;
+            self.stage_layout(tx, table.tablet, definition)?;
+            self.retire(tx, &retired)?;
             catalog.stage_table(edit).map_err(QueryError::catalog)
         })
     }
@@ -366,9 +379,7 @@ impl<'a> Ddl<'a> {
             self.storage
                 .stage_tablet_write_revision(tx, table.tablet, table.revision)
                 .map_err(QueryError::storage)?;
-            self.storage
-                .stage_retire_tablets(tx, &[retired])
-                .map_err(QueryError::storage)?;
+            self.retire(tx, &[retired])?;
             catalog.stage_table(edit).map_err(QueryError::catalog)
         })
     }

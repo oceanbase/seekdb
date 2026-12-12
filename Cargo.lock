@@ -701,6 +701,7 @@ dependencies = [
  "file-io",
  "storage-engine",
  "storage-metadata",
+ "storage-row",
  "tablet-storage",
  "transaction",
  "wal",
@@ -1392,6 +1393,7 @@ dependencies = [
  "sql-types",
  "storage-engine",
  "storage-metadata",
+ "storage-row",
  "tablet-storage",
  "transaction",
 ]
@@ -1722,6 +1724,7 @@ version = "0.1.0"
 dependencies = [
  "file-io",
  "storage-metadata",
+ "storage-row",
  "tablet-storage",
  "tempfile",
  "transaction",

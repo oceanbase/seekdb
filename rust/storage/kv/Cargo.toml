@@ -12,6 +12,7 @@ crate-type = ["rlib"]
 file-io = { workspace = true }
 storage-engine = { workspace = true }
 storage-metadata = { workspace = true }
+storage-row = { workspace = true }
 tablet-storage = { workspace = true }
 transaction = { workspace = true }
 

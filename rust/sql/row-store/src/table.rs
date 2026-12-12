@@ -358,6 +358,50 @@ impl Table {
         OwnedRow::new(&self.layout, values).map_err(|_| Error::InvalidRow)
     }
 
+    /// Convert the supported native physical representations at the DDL boundary.
+    pub fn physical_layout(schema: &VersionedColumns) -> Result<storage_row::Layout, Error> {
+        let full = Self::layout_for(schema.columns.iter().map(|c| &c.definition))?;
+        Self::storage_layout(schema, &full)
+    }
+
+    fn storage_layout(schema: &VersionedColumns, full: &TableLayout) -> Result<storage_row::Layout, Error> {
+        use storage_row::{Column, Kind, Layout};
+        let mut columns = Vec::with_capacity(schema.columns.len());
+        for (slot, column) in schema.columns.iter().enumerate() {
+            let descriptor = full.layout.column(slot).ok_or(Error::InvalidRow)?;
+            let kind = match descriptor.ty {
+                SqlType::Integer(_) => Kind::Signed64,
+                SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Text(_) => Kind::Utf8,
+                SqlType::Blob(_) | SqlType::Varbinary(_) => Kind::Bytes,
+                _ => return Err(Error::Unsupported),
+            };
+            let storage = &column.definition.storage;
+            let missing = if column.lifetime.added == 0 || !storage.has_original_default {
+                None
+            } else {
+                let raw = &storage.original_default;
+                Some(match descriptor.ty {
+                    SqlType::Integer(kind) => match decode_integer(kind, raw) {
+                        Ok(IntegerDefault::Signed(v)) => v.to_le_bytes().to_vec(),
+                        _ => return Err(Error::Unsupported),
+                    },
+                    SqlType::Char(_) => std::str::from_utf8(raw).map_err(|_| Error::InvalidRow)?
+                        .trim_end_matches(' ').as_bytes().to_vec(),
+                    _ => raw.clone(),
+                })
+            };
+            columns.push(Column {
+                id: u32::try_from(column.definition.storage.id).map_err(|_| Error::Unsupported)?,
+                kind,
+                nullable: descriptor.nullable,
+                added: column.lifetime.added,
+                dropped: column.lifetime.dropped,
+                missing,
+            });
+        }
+        Layout::new(schema.generation, columns).ok_or(Error::Unsupported)
+    }
+
     pub fn validate_columns(schema: &VersionedColumns) -> Result<(), Error> {
         Self::layout_for(schema.columns.iter().map(|column| &column.definition)).map(|_| ())
     }

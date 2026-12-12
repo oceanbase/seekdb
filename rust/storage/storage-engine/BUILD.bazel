@@ -9,6 +9,7 @@ native_rust_library(
         "//rust/replication/wal:wal",
         "//rust/storage/file-io:file_io",
         "//rust/storage/storage-metadata:storage_metadata",
+        "//rust/storage/storage-row:storage_row",
         "//rust/storage/tablet-storage:tablet_storage",
         "//rust/transaction/transaction:transaction",
     ],

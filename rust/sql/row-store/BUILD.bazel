@@ -11,6 +11,7 @@ native_rust_library(
         "//rust/shared/sql-types:sql_types",
         "//rust/storage/storage-engine:storage_engine",
         "//rust/storage/storage-metadata:storage_metadata",
+        "//rust/storage/storage-row:storage_row",
         "//rust/storage/tablet-storage:tablet_storage",
         "//rust/transaction/transaction:transaction",
     ],

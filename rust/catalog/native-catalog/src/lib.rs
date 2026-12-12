@@ -223,7 +223,7 @@ fn validate_storage_references(engine: &Engine, tablets: &TabletStore) -> Result
     let rows = catalog
         .scan(ScanRange {
             lower: Unbounded,
-            upper: Unbounded,
+            upper: Excluded(&[storage_engine::LAYOUT_PREFIX]),
             reverse: false,
             limit: usize::MAX,
         })

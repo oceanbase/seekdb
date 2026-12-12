@@ -11,5 +11,6 @@ row-data = { workspace = true }
 sql-types = { workspace = true }
 storage-engine = { workspace = true }
 storage-metadata = { workspace = true }
+storage-row = { workspace = true }
 tablet-storage = { workspace = true }
 transaction = { workspace = true }

@@ -13,6 +13,8 @@
 // limitations under the License.
 
 mod tablet_lifecycle;
+mod layout;
+pub use layout::LAYOUT_PREFIX;
 mod checkpoint;
 mod maintenance;
 mod startup;
