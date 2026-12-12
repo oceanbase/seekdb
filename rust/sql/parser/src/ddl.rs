@@ -489,6 +489,38 @@ pub(crate) fn column_definition(node: &Node) -> ColumnDefinition<'_> {
     }
 }
 impl Node {
+    pub fn storage_parameters(&self) -> impl Iterator<Item = (&Node, Option<&Node>)> {
+        self.children.iter().filter(|item| item.kind == Kind::Assignment)
+            .map(|item| (&item.children[0], item.children.get(1)))
+    }
+
+    pub fn is_false_literal(&self) -> bool {
+        self.kind == Kind::Bool && self.value == 0
+    }
+
+    // Visit arguments before the enclosing aggregate so a column reference
+    // in an argument gets its own source location. SELECT introduces a scope.
+    pub fn invalid_default_operand(&self) -> Option<&Node> {
+        if self.kind != Kind::ColumnDefault { return None; }
+        let mut pending = vec![(self, false)];
+        while let Some((node, visited)) = pending.pop() {
+            if matches!(node.kind, Kind::Select | Kind::Column) {
+                return Some(node);
+            }
+            if !visited {
+                pending.push((node, true));
+                pending.extend(node.children.iter().rev().map(|child| (child, false)));
+            } else if matches!(node.kind, Kind::Count | Kind::Sum | Kind::Min | Kind::Max | Kind::Avg
+                | Kind::JsonArrayAgg | Kind::JsonObjectAgg | Kind::Stddev | Kind::StddevPop | Kind::StddevSamp
+                | Kind::Variance | Kind::VarPop | Kind::VarSamp | Kind::BitAnd | Kind::BitOr | Kind::BitXor)
+                || node.kind == Kind::Function && node.call_name().eq_ignore_ascii_case("generate_series")
+            {
+                return Some(node);
+            }
+        }
+        None
+    }
+
     pub fn generated_expression(&self) -> Option<&Node> {
         child(self, Kind::GeneratedColumn).map(|generated| &generated.children[0])
     }

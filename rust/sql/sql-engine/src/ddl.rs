@@ -156,6 +156,7 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 unlogged: syntax.unlogged,
                 inheritance: syntax.inheritance,
                 ignored_engines: ddl.ignored_engines,
+                options: syntax.options,
                 elements: syntax.elements,
                 partition: syntax.partition,
                 query: syntax.query,
@@ -292,6 +293,7 @@ pub struct CreateTable<'sql> {
     pub temporary: bool,
     pub unlogged: bool,
     pub ignored_engines: Vec<&'sql [u8]>,
+    pub options: &'sql [Node],
     pub inheritance: Option<(parser::Span, &'sql [Node])>,
     elements: &'sql [Node],
     partition: Option<&'sql Node>,
@@ -356,6 +358,11 @@ pub struct InlineIndex {
 }
 
 impl<'sql> CreateTable<'sql> {
+    pub fn invalid_default(&self) -> Option<&Node> {
+        self.elements.iter().filter_map(Node::as_column_definition)
+            .flat_map(|column| column.attributes).find_map(Node::invalid_default_operand)
+    }
+
     pub fn row_types(&self) -> impl Iterator<Item = (usize, &'sql [u8], &'sql [u8])> + '_ {
         self.elements.iter().filter_map(Node::as_column_definition).enumerate().filter_map(|(slot, column)| {
             let [name] = parser::name_parts(column.name) else { return None };

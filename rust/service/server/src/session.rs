@@ -174,6 +174,34 @@ pub(crate) struct PreparedMetadata {
     pub columns: Vec<sql_engine::SelectColumn>,
 }
 
+fn validate_table_declaration(table: &sql_engine::CreateTable<'_>) -> Result<(), QueryError> {
+    use parser::NodeKind;
+    if let Some(expr) = table.invalid_default() {
+        let (code, message) = match expr.kind() {
+            NodeKind::Column => ("42703", "cannot use column reference in DEFAULT expression"),
+            NodeKind::Select => ("0A000", "cannot use subquery in DEFAULT expression"),
+            NodeKind::Function => ("0A000", "set-returning functions are not allowed in DEFAULT expressions"),
+            _ => ("0A000", "aggregate functions are not allowed in DEFAULT expressions"),
+        };
+        return Err(QueryError::semantic(code, message).positioned(expr.span().start + 1));
+    }
+    for option in table.options {
+        if option.kind() == NodeKind::LegacyOids {
+            return Err(QueryError::semantic("42601", "syntax error at or near \"OIDS\"")
+                .positioned(option.span().start + 1));
+        }
+        for (name, value) in option.storage_parameters() {
+            if name.as_text() != b"oids" {
+                return Err(QueryError::semantic("42704", format!("unrecognized parameter {:?}", String::from_utf8_lossy(name.as_text()))));
+            }
+            if !value.is_some_and(parser::Node::is_false_literal) {
+                return Err(QueryError::semantic("0A000", "tables declared WITH OIDS are not supported"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn parse(source: &[u8], settings: sql_engine::CompileSettings) -> Result<sql_engine::ParsedStatement<'_>, QueryError> {
     sql_engine::parse_statement(
         source,
@@ -419,8 +447,9 @@ impl Session {
             if let Ok(parsed) = parse(query, self.compile_settings()) {
                 if let Ok(Statement::Ddl { command, source }) = parsed.classify::<QueryError>() {
                     let native = match &command {
-                        DdlStatement::CreateTable(table) => table.query.is_none() && (table.has_hash_partition_count()
-                            || !table.is_partitioned() && table.bind_elements_for_storage::<()>(true).is_ok()),
+                        DdlStatement::CreateTable(table) => table.invalid_default().is_some() || table.query.is_some()
+                            || table.has_hash_partition_count()
+                            || !table.is_partitioned() && table.bind_elements_for_storage::<()>(true).is_ok(),
                         DdlStatement::ChangeColumn { .. } | DdlStatement::AlterColumnAttribute { .. }
                         | DdlStatement::AlterChecks { .. } | DdlStatement::CreateIndex(_)
                         | DdlStatement::CreateComposite(_) | DdlStatement::DropComposite(_)
@@ -992,6 +1021,7 @@ impl Session {
                 }
             }
             DdlStatement::CreateTable(table) => {
+                validate_table_declaration(&table)?;
                 if table.query.is_some() {
                     return self.create_ctas(&table, source);
                 }
