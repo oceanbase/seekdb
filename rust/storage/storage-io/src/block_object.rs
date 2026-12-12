@@ -32,12 +32,20 @@ const CHECKSUM: usize = 8;
 
 impl BlockFile {
     /// Maximum payload in an object backed by a single physical block.
+    pub fn page_payload_capacity(&self) -> usize {
+        HEADER_PAGE_SIZE - HEADER - CHECKSUM
+    }
+
     pub fn object_payload_capacity(&self) -> u64 {
         self.block_size() - (HEADER + CHECKSUM) as u64
     }
 }
 
 impl UnmarkedBlockFile {
+    pub fn page_payload_capacity(&self) -> usize {
+        HEADER_PAGE_SIZE - HEADER - CHECKSUM
+    }
+
     pub fn object_payload_capacity(&self) -> u64 {
         self.block_size() - (HEADER + CHECKSUM) as u64
     }

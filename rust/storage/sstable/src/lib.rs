@@ -55,6 +55,7 @@ const MAX_SPANNING_MACRO_BYTES: usize = 2 * MAX_SPANNING_KEY_BYTES;
 pub const MAX_STORED_VALUE_BYTES: usize = 16 * 1024 * 1024
     + storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(None);
 
+const INLINE: [u8; 8] = *b"STLEAF01";
 const MAGIC: [u8; 8] = *b"STROOT04";
 const HEADER: usize = 36;
 const INDEX_COLUMNS: usize = 4;
@@ -101,6 +102,7 @@ pub struct Writer<'a> {
 struct Macro {
     end_key: Vec<u8>,
     object: BlockObject,
+    inline: Option<std::ops::Range<usize>>,
 }
 
 /// Holds the root and all macroblocks for the lifetime of a pinned table.
@@ -204,10 +206,14 @@ impl<'a> Writer<'a> {
         let Some(data) = previous.finish()? else {
             return Ok(());
         };
+        self.store_macro(end_key, &data)
+    }
+
+    fn store_macro(&mut self, end_key: Vec<u8>, data: &[u8]) -> Result<()> {
         self.macros.try_reserve(1).map_err(BlockError::Memory)?;
         let mut writer =
             BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Data)?;
-        writer.append(&data)?;
+        writer.append(data)?;
         let object = writer.finish()?;
         let reference = object.reference();
         let accepted = append_index(
@@ -223,7 +229,7 @@ impl<'a> Writer<'a> {
         if !accepted {
             return Err(micro_block::Error::SizeOverflow.into());
         }
-        self.macros.push(Macro { end_key, object });
+        self.macros.push(Macro { end_key, object, inline: None });
         Ok(())
     }
 
@@ -232,13 +238,27 @@ impl<'a> Writer<'a> {
         if self.failed {
             return Err(micro_block::Error::InvalidData.into());
         }
-        let parked = macro_block::Writer::new(self.normal_limit)?;
-        self.seal_macroblock(parked)?;
-        if self.macros.is_empty() {
-            return Ok(None);
-        }
-        let index = finish_index(&mut self.index)?;
         let layout = self.layout.as_ref().map(|l| l.encode()).unwrap_or_default();
+        let parked = macro_block::Writer::new(self.normal_limit)?;
+        let pending = std::mem::replace(&mut self.pending, parked);
+        let end_key = pending.end_key().to_vec();
+        // A single leaf already carries a child index. Embed it in the root
+        // when the complete object fits one allocation page.
+        let mut leaf = None;
+        if let Some(data) = pending.finish()? {
+            if self.macros.is_empty() && self.overflow.is_empty()
+                && HEADER + layout.len() + data.len() + self.transactions.len()*16
+                    <= self.file.page_payload_capacity() {
+                leaf = Some((end_key, data));
+            } else {
+                self.store_macro(end_key, &data)?;
+            }
+        }
+        if leaf.is_none() && self.macros.is_empty() { return Ok(None); }
+        let (magic, key, index) = match leaf {
+            Some((key,data)) => (INLINE,Some(key),data),
+            None => (MAGIC,None,finish_index(&mut self.index)?),
+        };
         let root_size = (HEADER + index.len() + layout.len())
             .checked_add(self.transactions.len().saturating_mul(16)).ok_or(micro_block::Error::SizeOverflow)?
             .checked_add(self.overflow.len().saturating_mul(REFERENCE_BYTES))
@@ -246,7 +266,7 @@ impl<'a> Writer<'a> {
             .ok_or(micro_block::Error::SizeOverflow)?;
         let mut root =
             BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Metadata)?;
-        root.append(&MAGIC)?;
+        root.append(&magic)?;
         root.append(&self.tablet.0.to_le_bytes())?;
         root.append(&(index.len() as u64).to_le_bytes())?;
         root.append(&(self.transactions.len() as u64).to_le_bytes())?;
@@ -261,6 +281,10 @@ impl<'a> Writer<'a> {
             root.append(&value.reference().encode())?;
         }
         let root = root.finish()?;
+        if let Some(end_key) = key {
+            let start = HEADER + layout.len();
+            self.macros.push(Macro {end_key, object:root.clone(), inline:Some(start..start+index.len())});
+        }
         debug_assert_eq!(root.reference().length.get(), root_size as u64);
         Ok(Some(Sstable {
             tablet: self.tablet,
@@ -342,7 +366,8 @@ impl Sstable {
         let root = file.recover_object(reference, BlockKind::Metadata)?;
         let bytes = read_object(&root)?;
         let header = bytes.get(..HEADER).ok_or(micro_block::Error::InvalidData)?;
-        if header[..8] != MAGIC || header[8..16] != tablet.0.to_le_bytes() {
+        let inline = header[..8] == INLINE;
+        if (!inline && header[..8] != MAGIC) || header[8..16] != tablet.0.to_le_bytes() {
             return Err(micro_block::Error::InvalidData.into());
         }
         let index_size = usize::try_from(u64::from_le_bytes(header[16..24].try_into().unwrap()))
@@ -366,6 +391,19 @@ impl Sstable {
             if id.0 == 0 || sequence == 0 || transactions.insert(id, sequence).is_some() {
                 return Err(micro_block::Error::InvalidData.into());
             }
+        }
+        if inline {
+            if !refs.is_empty() || reference.length.get() > file.page_payload_capacity() as u64 {
+                return Err(micro_block::Error::InvalidData.into());
+            }
+            let block = macro_block::Block::open(index)?;
+            let mut scratch = Vec::new();
+            block.projected(0, &mut scratch, Some(&[0]))?;
+            let start = HEADER + size;
+            let macros = vec![Macro {
+                end_key:block.end_key()?.to_vec(), object:root.clone(), inline:Some(start..start+index.len()),
+            }];
+            return Ok(Self {tablet,layout,root,transactions,pins:OnceLock::new(),macros,overflow:Vec::new()});
         }
         let index = FlatBlock::new(index)?;
         if !refs.len().is_multiple_of(REFERENCE_BYTES) {
@@ -404,7 +442,7 @@ impl Sstable {
             }
             macros.push(Macro {
                 end_key: end.to_vec(),
-                object,
+                object, inline: None,
             });
         }
         let mut overflow = Vec::new();
@@ -448,7 +486,13 @@ impl Sstable {
             .macros
             .get(position)
             .ok_or(micro_block::Error::InvalidArgument)?;
-        Ok(Macroblock(read_object(&block.object)?))
+        if let Some(span) = &block.inline {
+            let mut bytes = vec![0;span.len()];
+            block.object.read_at(span.start as u64, &mut bytes)?;
+            Ok(Macroblock(bytes))
+        } else {
+            Ok(Macroblock(read_object(&block.object)?))
+        }
     }
 }
 
