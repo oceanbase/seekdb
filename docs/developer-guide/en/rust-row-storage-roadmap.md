@@ -1,7 +1,7 @@
 # Native Rust row storage roadmap
 
 `seekrust` is the intended product mainline. P0 records the production paths at
-`7a7d281dc675d5a707b42f160cb9c02027119d97`. The M1 report records subsequent changes.
+`7a7d281dc675d5a707b42f160cb9c02027119d97`. The delivery reports record subsequent changes.
 The scope covers the row store, its indexes, and the independent metadata KV
 instance. Both instances use the same engine code and own separate state.
 
@@ -13,7 +13,7 @@ synchronization, binary compatibility or dual-backend requirement.
 ## M1 delivery report
 
 The implementation through `a924fd087` covers P1 through P3. The P0 matrix
-below remains a historical baseline. P4 through P7 are pending.
+below remains a historical baseline. The M2 and M3 report covers P4 through P7.
 
 ### Contracts and changes
 
@@ -53,7 +53,7 @@ below remains a historical baseline. P4 through P7 are pending.
   The SQL binding path derives the same layout from the catalog definition.
   A storage job can load it directly with `physical_layout(tablet, snapshot)`.
   Jobs that must resume at an old snapshot still need a durable snapshot hold.
-  The current byte-preserving flush and compaction paths need no layout lookup.
+  The M1 byte-preserving flush and compaction paths required no layout lookup.
 * **Checkpoint correction, 7a56741e2.** The first million-layout run published
   the metadata tablet but exhausted the one-second maintenance budget before
   eviction completed. Explicit checkpoint now permits eviction to finish.
@@ -64,8 +64,8 @@ Fresh databases are required for the changed catalog, SQL row and KV formats.
 M1 supports current native SQL types and ADD/DROP operations. It adds no
 ALTER DEFAULT or type-conversion syntax. Physical history retains closed
 column descriptions for the life of a layout so old images stay readable.
-SSTables still hold one framed value cell. Independent column IO, cursor
-projection pushdown, block encoding and compression belong to later milestones.
+M1 SSTables held one framed value cell. M2 and M3 replaced that format for
+SQL and KV tables with a registered physical layout.
 
 ### M1 measurements and verification
 
@@ -102,6 +102,148 @@ cargo test --locked --offline -p server -p storage-engine -p tablet-storage -p s
   -p catalog-metadata -p native-catalog
 ```
 
+## M2 and M3 delivery report
+
+These measurements and checks cover the Rust storage changes through
+`5ec2a47c3`. The older P0 and M1 sections describe their respective revisions.
+Use fresh databases with the new SSTable layout and block geometry.
+
+### Implementation log
+
+* **P4, 292c9f210.** A single framed cell forced readers to open unrelated
+  overflow objects. The [row writer](../../../rust/storage/sstable/src/rows.rs)
+  now stores the key with its version, a row tag with the generation, and a
+  cell per non-key physical column. NOP, NULL and delete have separate meanings.
+  Oversized values have separate references. The root owns the physical layout
+  and overflow references. SQL flush reads the durable physical layout after
+  freeze. KV supplies its fixed layout. Compaction uses the newest input layout.
+  Opaque records and restored single-cell images remain readable. Ordinary
+  blocks use 64 KiB and oversized objects can span blocks.
+* **P5, 3f4420c1a and 5ec2a47c3.** A cursor used to switch between keys and
+  values mid-scan. KV now offers separate key, value and pair iterators on
+  one pinned view. The SQL executor collects input slots from filters and
+  projections for serial primary scans and secondary lookups. Each SSTable
+  resolves the IDs to ordinals once. Reads that need every live value can
+  skip projection when the layout has no dropped columns. A partitioned
+  executor scan still requests a full row. Index records retain their own
+  key representation.
+* **P6, 772375d66.** [BlockPolicy](../../../rust/storage/sstable/src/codec.rs)
+  applies at flush and merge. It allows Flat, Encoding or Selective with
+  compression off, Zstd or zlib. The default tries Encoding and Zstd.
+  Encoded data must beat Flat including the envelope. Compression must
+  further reduce size. A child records its actual format. Children outside
+  256 B to 64 KiB stay Flat. Tombstones and out-of-row references skip
+  column encoding. Encoded children have at most 128 columns and 4,096
+  cells. Decompression uses one reusable buffer of at most 64 KiB per
+  macroblock scan. String reconstruction is capped at 128 KiB per projection.
+  Projected PAX reads still decompress a whole selected child.
+* **P7, 567a948e7 and 5ec2a47c3.** Installing a major cutoff now rewrites
+  the tablet and publishes its roots, history floor and cutoff together.
+  The same rewrite retains the visible anchor per key at both the floor and
+  the major cutoff, along with pending writers that still require resolution.
+  This is an explicit operation. Regular history maintenance can consolidate
+  four or more tables independently of a floor change. The rewrite still
+  covers the entire tablet. Recovery opens the selected physical roots before
+  the server validates live SQL catalog references.
+
+### Matched release measurements
+
+The same shared Linux host ran M1 at `882f5abc6` and the candidate, each with
+a fresh directory, default durability, eight libpq clients and 1,024 keys
+holding 512-byte values. Every lookup checked the payload. Each of three
+resident rounds issued 65,536 reads. Each of three rounds after verified
+flush and process restart issued 1,024 reads. Medians below use process
+CPU and RSS. The range is the minimum and maximum throughput. Device
+read bytes remained zero in these runs. An earlier restart without a
+confirmed flush was excluded because WAL replay populated memory.
+
+| Build and phase | Reads/s (range) | p50 / p99 µs | CPU µs/read | RSS MiB | Threads | Process bytes/read |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| M1 resident | 121,486 (116,191–122,051) | 54.74 / 222.97 | 33.9 | 8.9 | 10 | 0 |
+| M2/M3 resident | 125,661 (118,202–128,751) | 52.95 / 221.82 | 31.9 | 9.3 | 10 | 0 |
+| M1 reopened | 456 (371–539) | 16,295 / 33,502 | 10,361 | 14.1 | 7 | 8,404,992 |
+| M2/M3 reopened | 38,006 (35,935–42,768) | 165 / 430 | 146 | 10.0 | 7 | 131,072 |
+
+The resident ranges overlap. The reopened difference includes the smaller
+allocation unit and the changed row format. A separate serial test advised
+the OS to evict only the test database's main SSTable file before each read.
+All 40 reads per build registered device reads. Median latency fell from
+15.93 ms to 0.55 ms and median device bytes from 8.5 MiB to 128 KiB.
+The next 40 reads without eviction incurred zero device reads. Device
+firmware caches and host contention were uncontrolled.
+
+A direct probe populated 1,000 tablets with one byte of key and eight bytes
+of value each. M1 allocated 8038.7 MiB and the candidate allocated 142.2 MiB,
+including 125.1 MiB for the main SSTable file, 16 MiB of main WAL and
+1 MiB of KV WAL.
+A separate million-tablet run populated the first 1,000, checkpointed in
+4.14 s and reopened in 7.73 s with 924.4 MiB RSS including expected IDs.
+The probe compared all IDs and all 1,000 values. A second database was
+killed 0.8 s into checkpoint after those commits. Recovery checkpointed
+without rewriting the user rows through the client, then two separate
+processes verified every ID and value. The candidate direct probes used the P6
+build and no per-tablet SQL schema registration. Only allocation is compared
+for the tiny-table probes because their release optimization profiles differed.
+
+### Codec costs
+
+The [36 policy and data combinations](rust-row-storage-codecs.csv) use 64
+rows per child and 200 iterations per operation. Seal starts with an existing
+Flat child. Open requests the key and signed value and checks a negative
+integer. Wall time is in ns per block. Combined throughput divides 64 by
+the sum of seal and open times in seconds. A temporary counting allocator
+measured peak additional live Rust heap and allocation calls for one seal
+and one cold open. The CPU column uses Linux thread scheduling time.
+The allocator adds overhead and excludes native codec allocations. The
+decompression column reports reusable capacity. Separate correctness tests
+compare every cell, including NULL, then reopen all nine policies and compare
+100 rows in reverse order.
+
+For repeated payloads, Encoding with Zstd stored 280 B from 7,300 B.
+Flat with Zstd stored 526 B and used much less CPU. The encoding candidate
+made 1,373 Rust allocations while sealing this sample. Reducing that cost
+is a follow-up for write-heavy workloads. The policy is a size heuristic,
+with no claim to select the cheapest codec for every workload.
+
+### Verification log
+
+* The projected history test split a base image and city and age patches
+  across memory and disk. It checked an older snapshot, a delete and an
+  insert with NULL while maintenance ran, then exercised concurrent SQL and
+  KV writes. A damaged second overflow value failed a full read while the
+  first column remained readable. An isolated mutation selecting every
+  column failed the projection test. Instrumentation on the mixed KV scan
+  observed zero extra point lookups across the three fixed iterators.
+* A separate instrumented storage-engine build terminated a subprocess on
+  either side of WAL persistence, block sync, root commit, checkpoint
+  selection and physical retirement. All ten cases reopened twice with a
+  checkpoint between opens and verified 100 keys and retirement where
+  applicable. These simulate process loss. Power loss and torn sectors
+  require separate testing. The in-tree cross-tablet test also reopens
+  twice. The server startup suite separately rejects missing live table and
+  index roots.
+* Bazel built row-store, executor, KV and storage-row and validated crate
+  dependencies. Native PostgreSQL recovery passed with the release server,
+  including DDL, LOBs, savepoints, concurrent writes and WAL recycling.
+  Cargo passed 624 tests. Nine external block fixture tests lacked captures.
+  The ignored codec measurement ran separately in release mode. An earlier
+  parallel run observed zero requests awaiting retirement in
+  `publish_submits_without_a_progress_thread` where the test expected one.
+  It passed 20 isolated runs and the complete four-thread rerun. The
+  intermittent failure remains unexplained.
+* Downstream regression coverage remains pending. The native cases exercise
+  projection, DDL, restart, pending transactions and reclamation. Their SQL
+  result and visibility expectations remain unchanged. No external
+  `seekdb_test` pipeline was submitted from this local-only branch.
+
+```sh
+cargo test --locked --offline -p server -p storage-engine -p tablet-storage -p sstable \
+  -p row-store -p storage-row -p transaction -p kv -p storage-metadata \
+  -p catalog-metadata -p native-catalog -p executor -p scalar -p micro-block \
+  -p compression -p wal -p storage-io -- --test-threads=4
+cargo test --locked --offline --release -p sstable measure_child_formats -- --ignored --nocapture
+```
+
 ## P0 findings
 
 The first integration gap occurs before the codecs. SQL writes a positional
@@ -110,7 +252,7 @@ The native SSTable writer packs the entire value into one Flat cell. A codec
 can only choose a dictionary for a SQL column once it sees that column.
 
 The following table tracks reachable behavior. **Active** means the native
-path uses the capability today. **Partial** identifies a specific limitation.
+path used the capability at P0. **Partial** identifies a specific limitation.
 **Library** means the primitive exists outside the native SSTable path.
 **Missing** identifies work required for the target behavior. A status covers
 only the behavior named in its row.
@@ -245,8 +387,8 @@ runs before accepting each performance change.
 
 The historical probes used shared hosts and retained OS page cache. These
 figures establish neither current throughput nor a device bandwidth limit.
-Cold-cache results, steady-state compaction, per-codec costs and an all-populated
-million-tablet run remain unmeasured.
+The M2 and M3 report adds cold-read results and per-codec costs. Sustained
+compaction under load and a fully populated million-tablet run remain unmeasured.
 
 P0 verification at the native revision above used the following command.
 
