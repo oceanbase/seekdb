@@ -79,6 +79,10 @@ pub(super) fn query_error(query: QueryError) -> PgWireError {
             ("57014", "statement timeout")
         }
         QueryError::Evaluation(Eval::Interrupted(_)) => ("57014", "query canceled"),
+        QueryError::Evaluation(Eval::Assignment(scalar::AssignmentDiagnostic {
+            issue: scalar::AssignmentIssue::OutOfRange, ..
+        })) => ("22003", "numeric value out of range"),
+        QueryError::Evaluation(Eval::DataTruncated) => ("22P02", "invalid input syntax"),
         QueryError::Evaluation(Eval::DivisionByZero) => ("22012", "division by zero"),
         QueryError::Evaluation(
             Eval::Overflow { .. }
