@@ -200,10 +200,8 @@ fn relation_name(source: &str) -> Option<String> {
 pub(super) fn normalize_element(element: &str) -> String {
     let mut result = element.trim().to_owned();
     for (from, to) in [
-        ("money", "bigint"),
         ("timestamp", "bigint"),
         ("date", "bigint"),
-        ("intdom1", "int"),
         ("int4", "int"),
     ] {
         result = replace_word(&result, from, to);

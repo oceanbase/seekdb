@@ -64,6 +64,8 @@ pub(super) fn apply(
         (Value::Null, _) => Ok(Value::Null),
         (Value::Signed(value @ (0 | 1)), SqlType::Domain(kind @ sql_types::DomainType::Boolean)) =>
             crate::domain::assign(kind, if value == 1 { b"t" } else { b"f" }),
+        (Value::Signed(value), SqlType::Domain(kind @ sql_types::DomainType::Money)) =>
+            crate::domain::assign(kind, value.to_string().as_bytes()),
         (Value::Text(bytes, _), SqlType::Domain(kind)) => crate::domain::assign(kind, &bytes),
         (value, SqlType::Integer(target)) => apply_policy(
             context,

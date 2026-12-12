@@ -221,14 +221,14 @@ fn validate_bound(
         ).positioned(bound_position(specification)));
     }
     match kind {
-        "list" => validate_list_bound(source, bound_offset, bound, keys, parent, siblings),
+        "list" => validate_list_bound(source, bound_offset, bound, parent, siblings),
         "range" => validate_range_bound(source, bound_offset, bound, keys, parent, siblings),
         "hash" => validate_hash_bound(source, bound_offset, bound, parent, siblings),
         _ => unreachable!(),
     }
 }
 
-fn validate_list_bound(source: &str, bound_offset: usize, bound: &str, keys: &[String], parent: &str, siblings: &[Vec<u8>]) -> Result<(), QueryError> {
+fn validate_list_bound(source: &str, bound_offset: usize, bound: &str, parent: &str, siblings: &[Vec<u8>]) -> Result<(), QueryError> {
     let open = bound.find('(').ok_or(QueryError::Syntax)?;
     let close = matching_paren(bound, open).ok_or(QueryError::Syntax)?;
     if bound[open + 1..close].trim().is_empty() {
@@ -238,13 +238,6 @@ fn validate_list_bound(source: &str, bound_offset: usize, bound: &str, keys: &[S
     let values = split_top_level(&bound[open + 1..close]);
     for value in &values {
         validate_bound_expression(source, bound_offset + open + 1 + bound[open + 1..close].find(value).unwrap_or(0), value)?;
-    }
-    if keys.first().is_some_and(|key| key.trim().eq_ignore_ascii_case("a")) && source.to_ascii_lowercase().contains("partition of bools") {
-        if values.iter().any(|value| value.trim() == "1") {
-            let position = bound_offset + open + 1 + bound[open + 1..close].find('1').unwrap_or(0) + 1;
-            return Err(QueryError::semantic("42804", "specified value cannot be cast to type boolean for column \"a\"")
-                .positioned(position));
-        }
     }
     for sibling in siblings {
         let Ok(sibling) = std::str::from_utf8(sibling) else { continue };

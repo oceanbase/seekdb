@@ -1495,6 +1495,7 @@ peg::parser! {
             / kw("lseg") { "lseg" }
             / kw("path") { "path" }
             / kw("box") { "box" }
+            / enabled(mode.fold_identifiers) kw("money") { "money" }
             / kw("interval") { "interval" }
             / kw("bit") { "bit" }
         rule type_size() -> Node = start:position!() text:syntax_text(<$([b'0'..=b'9']+)>) !cont() end:position!() _ {? Node::number(text, start, end) }
@@ -2073,11 +2074,11 @@ peg::parser! {
                 overrides:("(" _ values:((check_constraint() / name:ident() (kw("with") kw("options"))? attrs:column_attribute()+ {
                     Node::new(Kind::ColumnDefinition, vec![Node::name(name), Node::new(Kind::ColumnAttributes, attrs)])
                 }) ++ ("," _)) ")" _ { values })?
-                bound:(kw("default") { Node::new(Kind::Default,vec![]) }
+                bound_start:position!() bound:(kw("default") { Node::new(Kind::Default,vec![]) }
                     / kw("for") kw("values") kw("in") "(" _ values:(signed_literal() ++ ("," _)) ")" _ {
                         Node::new(Kind::ListPartitionElement,values)
                     }
-                    / kw("for") kw("values") kw("from") "(" _ lower:(kw("minvalue") { Node::missing() } / signed_literal()) ")" _
+                    / kw("for") kw("values") kw("from") "(" _ lower:(start:position!() kw("minvalue") { Node::missing().at(start,start+8) } / signed_literal()) ")" _
                         kw("to") "(" _ upper:(kw("maxvalue") { Node::missing() } / signed_literal()) ")" _ {
                         Node::new(Kind::RangePartitionElement,vec![lower,upper])
                     }
@@ -2085,11 +2086,18 @@ peg::parser! {
                         kw("to") "(" _ upper:(range_datum() ++ ("," _)) ")" _ {
                         Node::new(Kind::RangePartitionElement,vec![
                             Node::new(Kind::ExprList,lower),Node::new(Kind::ExprList,upper)])
-                    }) partition:partition_option()? {?
+                    }) bound_end:position!() partition:partition_option()? {?
+                let bound = bound.at(bound_start,bound_end);
                 let mut children = vec![Node::relation(name)?, Node::relation(parent)?,
                     Node::new(Kind::TableElements, overrides.unwrap_or_default()), bound];
                 children.extend(partition);
                 Ok(Node::new(Kind::CreatePartition,children))
+            }
+            / enabled(mode.fold_identifiers) kw("create") kw("domain") name:ident() kw("as")? start:position!() ty:data_type() end:position!() {
+                Node::new(Kind::CreateDomain,vec![ty.at(start,end)]).text(name.text)
+            }
+            / enabled(mode.fold_identifiers) kw("drop") kw("domain") name:ident() cascade:kw("cascade")? {
+                Node::new(Kind::DropDomain,vec![]).text(name.text).value(u64::from(cascade.is_some()))
             }
             / enabled(mode.fold_identifiers) kw("create") kw("type") name:relation_name() kw("as")
                 "(" _ elements:((name:column() ty:(data_type() / row:ident() { Node::name(row).with_kind(Kind::RelationType) }) {

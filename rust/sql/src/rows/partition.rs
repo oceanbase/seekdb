@@ -13,7 +13,9 @@
 // limitations under the License.
 
 use super::{Access, Partition, QueryError, Table, Value};
+use catalog_metadata::Column;
 use parser::{LiteralKind, Node, PartitionBoundSyntax};
+use sql_types::column::ScalarType;
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
@@ -46,7 +48,50 @@ impl Key {
         }
     }
 
-    fn from_value(value: &Value) -> Result<Self, QueryError> {
+    fn typed(node: &Node, column: &Column) -> Result<Self, QueryError> {
+        let boolean = column.ty.scalar == ScalarType::Domain(sql_types::DomainType::Boolean);
+        if boolean && node.literal().is_some_and(|v| v.kind == LiteralKind::Boolean) {
+            return Ok(Self::Text(
+                if node.is_false_literal() { b"f" } else { b"t" }.to_vec(),
+            ));
+        }
+        let key = Self::literal(node)?;
+        match (key, column.ty.scalar) {
+            (Key::Null, _) => Ok(Key::Null),
+            (key, ScalarType::Domain(sql_types::DomainType::Money)) => {
+                let cents = match key {
+                    Key::Integer(n) => n.checked_mul(100),
+                    Key::Text(s) => std::str::from_utf8(&s).ok().and_then(sql_types::money_cents),
+                    Key::Null => None,
+                };
+                cents.map(Key::Integer).ok_or_else(|| QueryError::semantic("22P02", "invalid monetary amount"))
+            }
+            (Key::Integer(_), _) if boolean => Err(QueryError::semantic(
+                "42804",
+                format!(
+                    "specified value cannot be cast to type boolean for column {:?}",
+                    String::from_utf8_lossy(&column.name)
+                ),
+            )
+            .positioned(node.span().start + 1)),
+            (Key::Text(text), ScalarType::Integer(_)) => {
+                let s = std::str::from_utf8(&text).map_err(|_| QueryError::InvalidRow)?;
+                s.trim().parse::<i64>().map(Self::Integer).map_err(|_| {
+                    QueryError::semantic("22P02", format!("invalid input syntax for type integer: {s:?}"))
+                        .positioned(node.span().start + 1)
+                })
+            }
+            (key, _) => Ok(key),
+        }
+    }
+
+    fn from_value(value: &Value, column: &Column) -> Result<Self, QueryError> {
+        if let Value::Text(bytes, _) = value {
+            if column.ty.scalar == ScalarType::Domain(sql_types::DomainType::Money) {
+                return std::str::from_utf8(bytes).ok().and_then(sql_types::money_cents)
+                    .map(Self::Integer).ok_or(QueryError::InvalidRow);
+            }
+        }
         match value {
             Value::Signed(value) => Ok(Self::Integer(*value)),
             Value::Text(value, _) => Ok(Self::Text(value.to_vec())),
@@ -64,15 +109,18 @@ enum Bound {
 }
 
 impl Bound {
-    fn bind(bound: PartitionBoundSyntax<'_>) -> Result<Self, QueryError> {
+    fn bind(bound: PartitionBoundSyntax<'_>, column: &Column) -> Result<Self, QueryError> {
         Ok(match bound {
             PartitionBoundSyntax::Default => Self::Default,
-            PartitionBoundSyntax::List(values) => {
-                Self::List(values.iter().map(Key::literal).collect::<Result<_, _>>()?)
-            }
+            PartitionBoundSyntax::List(values) => Self::List(
+                values
+                    .iter()
+                    .map(|node| Key::typed(node, column))
+                    .collect::<Result<_, _>>()?,
+            ),
             PartitionBoundSyntax::Range(lower, upper) => Self::Range(
-                lower.map(Key::literal).transpose()?,
-                upper.map(Key::literal).transpose()?,
+                lower.map(|node| Key::typed(node, column)).transpose()?,
+                upper.map(|node| Key::typed(node, column)).transpose()?,
             ),
         })
     }
@@ -132,7 +180,7 @@ impl Table {
                 continue;
             }
             let ordinal = self.partitions.len();
-            let bound = Bound::bind(partition.bound)?;
+            let bound = Bound::bind(partition.bound, &self.columns[slot])?;
             if matches!(bound, Bound::Default) {
                 if default.replace(ordinal).is_some() {
                     return Err(QueryError::InvalidRow);
@@ -199,7 +247,7 @@ impl Table {
     }
 
     pub(super) fn destination(&self, routing: &Routing, row: &[Value]) -> Result<usize, QueryError> {
-        let key = Key::from_value(row.get(routing.slot).ok_or(QueryError::InvalidRow)?)?;
+        let key = Key::from_value(row.get(routing.slot).ok_or(QueryError::InvalidRow)?, &self.columns[routing.slot])?;
         routing
             .destinations
             .iter()
@@ -222,6 +270,96 @@ impl Table {
             })
     }
 
+    pub(crate) fn validate_partition(
+        &self,
+        access: &Access<'_>,
+        slot: usize,
+        child: &parser::CreatePartitionSyntax<'_>,
+    ) -> Result<(), QueryError> {
+        let name = String::from_utf8_lossy(child.name.table.as_text());
+        let bound = Bound::bind(child.bound, &self.columns[slot])?;
+        if let Bound::Range(lower, upper) = &bound {
+            if lower.as_ref() == Some(&Key::Null) || upper.as_ref() == Some(&Key::Null) {
+                return Err(QueryError::semantic(
+                    "0A000",
+                    "cannot specify NULL in range bound",
+                ));
+            }
+            if let (Some(a), Some(b)) = (lower, upper) {
+                if a >= b {
+                    let show = |v: &Key| match v {
+                        Key::Integer(n) => n.to_string(),
+                        Key::Text(t) => String::from_utf8_lossy(t).into_owned(),
+                        Key::Null => "NULL".into(),
+                    };
+                    return Err(QueryError::semantic(
+                        "42P17",
+                        format!("empty range bound specified for partition {name:?}"),
+                    )
+                    .detailed(format!(
+                        "Specified lower bound ({}) is greater than or equal to upper bound ({}).",
+                        show(a),
+                        show(b)
+                    ))
+                    .positioned(child.first_value + 1));
+                }
+            }
+        }
+        let Some(routing) = &self.routing else {
+            return Ok(());
+        };
+        let child_name = |i: usize| {
+            self.partitions[i]
+                .child
+                .as_ref()
+                .map(|c| c.name.as_str())
+                .ok_or(QueryError::InvalidRow)
+        };
+        if let Some(i) = routing.default {
+            let default = child_name(i)?;
+            if matches!(bound, Bound::Default) {
+                return Err(QueryError::semantic(
+                    "42P17",
+                    format!("partition {name:?} conflicts with existing default partition {default:?}"),
+                )
+                .positioned(child.bound_span.start + 1));
+            }
+            access
+                .table(sql_engine::TableReference {
+                    database: None,
+                    name: default.as_bytes(),
+                })?
+                .validate_default(access, default, slot, child.bound)?;
+        }
+        for (existing, i) in &routing.destinations {
+            let mut pos = child.first_value;
+            let overlaps = match (&bound, existing) {
+                (Bound::List(keys), _) => keys.iter().any(|key| existing.contains(key)),
+                (Bound::Range(a, b), Bound::Range(c, d)) => {
+                    if let (Some(lo), Some(hi), Some(x), Some(y)) = (a, b, c, d) {
+                        if lo <= x && hi >= y {
+                            if let PartitionBoundSyntax::Range(_, Some(to)) = child.bound {
+                                pos = to.span().start;
+                            }
+                        }
+                    }
+                    a.as_ref().zip(d.as_ref()).is_none_or(|(lo, hi)| lo < hi)
+                        && c.as_ref().zip(b.as_ref()).is_none_or(|(lo, hi)| lo < hi)
+                }
+                _ => false,
+            };
+            if overlaps {
+                let other = child_name(*i)?;
+                return Err(QueryError::semantic(
+                    "42P17",
+                    format!("partition {name:?} would overlap partition {other:?}"),
+                )
+                .positioned(pos + 1));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_default(
         &self,
         access: &Access<'_>,
@@ -230,11 +368,11 @@ impl Table {
         bound: PartitionBoundSyntax<'_>,
     ) -> Result<(), QueryError> {
         use executor::ScanReader;
-        let bound = Bound::bind(bound)?;
+        let bound = Bound::bind(bound, &self.columns[slot])?;
         let storage = access.prepare(self)?;
         let mut cursor = storage.cursor(super::Lookup::Base(executor::ScanBounds::Full));
         while let Some((_, row)) = cursor.next_row()? {
-            let key = Key::from_value(row.values().get(slot).ok_or(QueryError::InvalidRow)?)?;
+            let key = Key::from_value(row.values().get(slot).ok_or(QueryError::InvalidRow)?, &self.columns[slot])?;
             if bound.contains(&key) {
                 return Err(QueryError::semantic("23514",
                     format!("updated partition constraint for default partition {default:?} would be violated by some row")));

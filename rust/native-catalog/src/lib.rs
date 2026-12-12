@@ -38,6 +38,7 @@ const ROLE_PREFIX: u8 = 2;
 pub enum DefinitionKind {
     View,
     Composite,
+    Domain,
 }
 
 impl DefinitionKind {
@@ -45,11 +46,12 @@ impl DefinitionKind {
         match self {
             Self::View => b"SVW1",
             Self::Composite => b"SCT1",
+            Self::Domain => b"SDM1",
         }
     }
 
     fn matches(value: &[u8]) -> bool {
-        [Self::View, Self::Composite].iter().any(|kind| value.starts_with(kind.prefix()))
+        [Self::View, Self::Composite, Self::Domain].iter().any(|kind| value.starts_with(kind.prefix()))
     }
 }
 
@@ -1075,7 +1077,8 @@ impl Instance {
         let snapshot = self.engine.snapshot(Some(tx)).map_err(Error::Transaction)?;
         let table = self.find_table(&snapshot, name)?;
         if matches!(change, Change::Create { .. }) && table.is_none() && (self.find_definition(DefinitionKind::View, &snapshot, name)?.is_some()
-            || self.find_definition(DefinitionKind::Composite, &snapshot, name)?.is_some()) {
+            || self.find_definition(DefinitionKind::Composite, &snapshot, name)?.is_some()
+            || self.find_definition(DefinitionKind::Domain, &snapshot, name)?.is_some()) {
             return Err(Error::TableExists);
         }
         (|| {

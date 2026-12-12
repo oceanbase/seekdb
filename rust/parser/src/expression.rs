@@ -923,6 +923,7 @@ pub fn type_syntax(target: &Node) -> TypeSyntax<'_> {
             "lseg" => TypeName::Lseg,
             "path" => TypeName::Path,
             "box" => TypeName::Box,
+            "money" => TypeName::Money,
             "interval" => TypeName::Interval,
             "tinyint" => TypeName::TinyInteger,
             "smallint" => TypeName::SmallInteger,

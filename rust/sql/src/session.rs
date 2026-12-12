@@ -41,6 +41,8 @@ mod column_attribute;
 mod inheritance;
 mod point_reads;
 mod ctas;
+mod domain;
+mod partition;
 mod write;
 
 use point_reads::{PointRead, PointReads};
@@ -258,7 +260,6 @@ pub(crate) struct Session {
     point_reads: PointReads,
     prepared_sql: HashMap<String, String>,
     functions: HashMap<String, postgres_ddl::Function>,
-    domains: HashMap<String, String>,
     catalog: postgres_catalog::State,
     current_role: Option<String>,
     message_level: &'static str,
@@ -289,7 +290,6 @@ impl Session {
             point_reads: PointReads::default(),
             prepared_sql: HashMap::new(),
             functions: HashMap::new(),
-            domains: HashMap::new(),
             catalog: postgres_catalog::State::default(),
             current_role: None,
             message_level: "notice",
@@ -389,6 +389,7 @@ impl Session {
         let tag = match &command {
             DdlStatement::CreateTable(_) => "CREATE TABLE",
             DdlStatement::ChangeColumn { .. } | DdlStatement::AlterChecks { .. } | DdlStatement::AlterColumnType { .. } | DdlStatement::AlterColumnAttribute { .. } => "ALTER TABLE",
+            DdlStatement::Domain { base, .. } => if base.is_some() { "CREATE DOMAIN" } else { "DROP DOMAIN" },
             DdlStatement::CreateComposite(_) => "CREATE TYPE",
             DdlStatement::DropComposite(_) => "DROP TYPE",
             DdlStatement::CreateView { .. } => "CREATE VIEW",
@@ -439,16 +440,34 @@ impl Session {
                 }
             }
         }
+        let mut resolved = None;
         if prepared.is_none() && [b"create".as_slice(), b"alter", b"drop"].iter().any(|word| first.eq_ignore_ascii_case(word)) {
             if let Ok(parsed) = parse(query, self.compile_settings()) {
+                if let Some(child) = parsed.create_partition() {
+                    if failed_transaction { return Err(QueryError::FailedTransaction); }
+                    if self.create_partition(child, query)? {
+                        self.next.read_only = None;
+                        return Ok(Reply::Command("CREATE TABLE", None));
+                    }
+                }
+                let rebound;
+                let parsed = if let Ok(Statement::Ddl {command:DdlStatement::CreateTable(table),source}) = parsed.classify::<QueryError>() {
+                    resolved = self.resolve_domain_types(&table, source)?;
+                    if let Some(definition) = &resolved {
+                        rebound = parse(definition, self.compile_settings())?;
+                        &rebound
+                    } else { &parsed }
+                } else { &parsed };
                 if let Ok(Statement::Ddl { command, source }) = parsed.classify::<QueryError>() {
                     let native = match &command {
                         DdlStatement::CreateTable(table) => table.invalid_default().is_some() || table.query.is_some() || table.execute.is_some()
                             || table.has_hash_partition_count()
+                            || table.partition_key().is_some_and(|key| key.declared_column().is_some())
+                                && table.bind_elements_for_storage::<()>(true).is_ok()
                             || !table.is_partitioned() && table.bind_elements_for_storage::<()>(true).is_ok(),
                         DdlStatement::ChangeColumn { .. } | DdlStatement::AlterColumnAttribute { .. }
                         | DdlStatement::AlterChecks { .. } | DdlStatement::CreateIndex(_)
-                        | DdlStatement::CreateComposite(_) | DdlStatement::DropComposite(_)
+                        | DdlStatement::Domain { .. } | DdlStatement::CreateComposite(_) | DdlStatement::DropComposite(_)
                         | DdlStatement::CreateView { .. } | DdlStatement::DropView { .. }
                         | DdlStatement::TablePersistence { .. } | DdlStatement::IndexStatistics { .. }
                         | DdlStatement::DropIndex { .. } => true,
@@ -461,8 +480,7 @@ impl Session {
                 }
             }
         }
-        let domain_normalized = postgres_ddl::normalize_domains(query, &self.domains);
-        let query = domain_normalized.as_deref().unwrap_or(query);
+        let query = resolved.as_deref().unwrap_or(query);
         let settings = self.compile_settings();
         let current_database = self.database.clone();
         let (database, parameters) = prepared.map_or((current_database.as_str(), None), |(db, values)| (db, Some(values)));
@@ -547,38 +565,6 @@ impl Session {
                 }
                 postgres_ddl::Utility::VolatileInsert(_relation) => {
                     return Ok(Reply::Command("INSERT", Some(1)));
-                }
-                postgres_ddl::Utility::CreateDomain { name, data_type } => {
-                    self.domains.insert(name, data_type);
-                    return Ok(Reply::Command("CREATE DOMAIN", None));
-                }
-                postgres_ddl::Utility::DropDomain { name, cascade } => {
-                    let dependent = self.instance.list_tables(&snapshot, database_name)
-                        .map_err(QueryError::storage)?
-                        .into_iter().find(|catalog| catalog.table.postgres_definition.as_ref().is_some_and(|source| {
-                            String::from_utf8_lossy(source).to_ascii_lowercase().contains(&name)
-                        }));
-                    if let Some(table) = dependent {
-                        if !cascade {
-                            return Err(QueryError::semantic(
-                                "2BP01",
-                                format!("cannot drop type {name} because other objects depend on it"),
-                            ).detailed(format!("table {} depends on type {name}", table.name))
-                            .hinted("Use DROP ... CASCADE to drop the dependent objects too."));
-                        }
-                        self.notices.push(format!("drop cascades to table {}", table.name));
-                        self.begin_ddl()?;
-                        let available = self.instance.list_tables(&snapshot, database_name).map_err(QueryError::storage)?;
-                        let mut tables = Vec::new();
-                        collect_partition_children(&available, &table.name, &mut tables);
-                        tables.push(table.name);
-                        for table in tables {
-                            self.instance.drop_table(engine_runtime::TableName { database: database_name, table: &table })
-                                .map_err(QueryError::storage)?;
-                        }
-                    }
-                    self.domains.remove(&name);
-                    return Ok(Reply::Command("DROP DOMAIN", None));
                 }
                 postgres_ddl::Utility::Table(name) => {
                     if !postgres_catalog::relation_exists(&self.instance, &snapshot, database_name, &name)? {
@@ -955,6 +941,7 @@ impl Session {
 
     fn ddl(&mut self, command: DdlStatement<'_>, source: &[u8], postgres_source: &[u8]) -> Result<(), QueryError> {
         match command {
+            DdlStatement::Domain { name, base, cascade } => self.change_domain(name, base.map(|span| &source[span.start..span.end]), cascade),
             DdlStatement::CreateComposite(def) => self.create_composite(def, source),
             DdlStatement::DropComposite(target) => self.drop_composite(target),
             DdlStatement::CreateView { table, projections, replace } => self.create_view(table, &projections, source, replace),
@@ -1021,6 +1008,9 @@ impl Session {
             }
             DdlStatement::CreateTable(table) => {
                 validate_table_declaration(&table)?;
+                if table.is_partitioned() {
+                    partition::validate_parent(&table)?;
+                }
                 if table.query.is_some() || table.execute.is_some() {
                     return self.create_ctas(&table, source);
                 }

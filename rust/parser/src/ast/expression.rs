@@ -111,6 +111,7 @@ pub enum TypeName {
     Lseg,
     Path,
     Box,
+    Money,
     Interval,
     TinyInteger,
     SmallInteger,

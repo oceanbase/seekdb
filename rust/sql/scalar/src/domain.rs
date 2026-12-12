@@ -26,6 +26,7 @@ fn canonical(kind: DomainType, input: &str) -> Option<String> {
     use DomainType::*;
     let s = input.trim();
     Some(match kind {
+        Money => sql_types::format_money(sql_types::money_cents(s)?),
         Boolean => match s.to_ascii_lowercase().as_str() {
             "true" | "t" | "yes" | "on" | "1" => "t".into(),
             "false" | "f" | "no" | "off" | "0" => "f".into(),
