@@ -16,12 +16,18 @@ use std::ops::{Bound, Deref, RangeBounds};
 use std::sync::Arc;
 
 use micro_block::{Cell, FlatDatum, FlatFinishOptions, FlatWriter};
+use storage_row::{Encoder, Fields, Layout};
+use micro_block::Error::InvalidData;
 use transaction::{FrozenRowVersion, FrozenTabletData};
 
 use super::{Result, Sstable, Writer, append_index, index_writer};
 use crate::{PhysicalRow, decode_key, row_namespace, row_prefix};
 
 const COLUMNS: usize = 3;
+
+fn width(layout: Option<&Layout>) -> usize {
+    layout.map_or(COLUMNS, |l| (l.columns().len() + 1).max(COLUMNS))
+}
 const MAX_INLINE_PAYLOAD: usize = 256 * 1024;
 
 pub struct RowWriter<'a> {
@@ -46,6 +52,15 @@ impl<'a> RowWriter<'a> {
             has_overflow: false,
             has_pending: false,
         })
+    }
+
+    pub fn with_layout(mut self, layout: Option<Arc<Layout>>) -> Result<Self> {
+        if self.last_key.is_some() { return Err(InvalidData.into()); }
+        if let Some(schema) = &layout {
+            self.microblock = index_writer(width(Some(schema)), self.microblock_limit)?;
+        }
+        self.table.layout = layout;
+        Ok(self)
     }
 
     /// Rows arrive in ascending key order and descending commit version order.
@@ -87,21 +102,47 @@ impl<'a> RowWriter<'a> {
             return Err(micro_block::Error::SizeOverflow.into());
         }
         let upper_bound = self.table.limit / 2;
-        let threshold = MAX_INLINE_PAYLOAD.min((self.table.normal_limit / 2).saturating_sub(key.len() + 256));
-        let ordinal;
-        let spill = payload.len() > threshold;
-        let payload = if spill {
-            ordinal = self.table.write_overflow(payload)?.to_le_bytes();
-            FlatDatum::Outrow(&ordinal)
+        let layout = self.table.layout.clone();
+        let count = width(layout.as_deref());
+        let mut header = [tag; 5];
+        let mut values = Vec::with_capacity(count - 2);
+        if let (0, Some(layout)) = (tag, layout.as_ref()) {
+            let generation = u32::from_le_bytes(*payload.last_chunk().ok_or(InvalidData)?);
+            if generation > layout.generation() { return Err(InvalidData.into()); }
+            header[1..].copy_from_slice(&generation.to_le_bytes());
+            let mut fields = Fields::new(payload).ok_or(InvalidData)?;
+            for col in &layout.columns()[1..] {
+                values.push(if col.present(generation) {
+                    let (id, value) = fields.next_value().flatten().ok_or(InvalidData)?;
+                    if id != col.id { return Err(InvalidData.into()); }
+                    value.map_or(FlatDatum::Null, FlatDatum::RawBytes)
+                } else { FlatDatum::Nop });
+            }
+            if fields.next_value().flatten() != Some((Layout::GENERATION, Some(&header[1..])))
+                || fields.next_value() != Some(None) { return Err(InvalidData.into()); }
         } else {
-            FlatDatum::RawBytes(payload)
-        };
-        let tag = [tag];
-        let cells = [
-            FlatDatum::RawBytes(&key),
-            FlatDatum::RawBytes(&tag),
-            payload,
-        ];
+            values.push(FlatDatum::RawBytes(payload));
+        }
+        values.resize(count - 2, FlatDatum::Nop);
+        let mut inline = (self.table.normal_limit / 2).saturating_sub(key.len() + 256 + count * 12);
+        let mut ordinals = Vec::with_capacity(values.len());
+        for value in &values {
+            ordinals.push(match value {
+                FlatDatum::RawBytes(bytes) if !bytes.is_empty() && bytes.len() > inline.min(MAX_INLINE_PAYLOAD) => {
+                    Some(self.table.write_overflow(bytes)?.to_le_bytes())
+                }
+                FlatDatum::RawBytes(bytes) => { inline -= bytes.len(); None }
+                _ => None,
+            });
+        }
+        let spill = ordinals.iter().any(Option::is_some);
+        let mut cells = Vec::with_capacity(count);
+        cells.push(FlatDatum::RawBytes(&key));
+        cells.push(FlatDatum::RawBytes(if tag == 0 && layout.is_some() { &header[..] } else { &header[..1] }));
+        cells.extend(values.into_iter().zip(&ordinals).map(|(value, ordinal)| match ordinal {
+            Some(bytes) => FlatDatum::Outrow(bytes),
+            None => value,
+        }));
         // One wide key can occupy a larger microblock. Leave room to repeat
         // its end key in the macroblock index.
         if !append_index(&mut self.microblock, &cells, upper_bound)? {
@@ -132,7 +173,7 @@ impl<'a> RowWriter<'a> {
                 &[],
             )?;
             self.table.append_microblock(&bytes)?;
-            self.microblock = index_writer(COLUMNS, self.microblock_limit)?;
+            self.microblock = index_writer(width(self.table.layout.as_deref()), self.microblock_limit)?;
             self.has_overflow = false;
             self.has_pending = false;
         }
@@ -159,11 +200,36 @@ struct StoredRow {
 enum StoredValue {
     Inline(Arc<[u8]>),
     Overflow(storage_io::BlockObject),
+    Columns(u32, Vec<(u32, Option<StoredValue>)>),
 }
 
 impl StoredValue {
+    fn cell(table: &Sstable, cell: Cell<'_>) -> Result<Self> {
+        Ok(match cell {
+            Cell::Bytes(bytes) => Self::Inline(Arc::from(bytes)),
+            Cell::UInt(value) => Self::Inline(Arc::from(value.to_le_bytes())),
+            Cell::Outrow(bytes) => {
+                let raw = bytes.try_into().map_err(|_| InvalidData)?;
+                let ordinal = usize::try_from(u64::from_le_bytes(raw)).map_err(|_| InvalidData)?;
+                Self::Overflow(table.overflow.get(ordinal).ok_or(InvalidData)?.clone())
+            }
+            _ => return Err(InvalidData.into()),
+        })
+    }
+
     fn read(self) -> Result<Arc<[u8]>> {
         match self {
+            StoredValue::Columns(generation, fields) => {
+                let mut row = Encoder::with_capacity(20 + fields.len() * 16);
+                let mut size = storage_row::IMAGE_HEADER_BYTES;
+                for (id, value) in fields {
+                    let bytes = value.map(Self::read).transpose()?;
+                    size += storage_row::field_size(bytes.as_deref());
+                    if size > crate::MAX_STORED_VALUE_BYTES { return Err(InvalidData.into()); }
+                    row.push(id, bytes.as_deref()).ok_or(InvalidData)?;
+                }
+                Ok(Arc::from(row.finish_image(generation).ok_or(InvalidData)?))
+            }
             StoredValue::Inline(bytes) => Ok(bytes),
             StoredValue::Overflow(object) => Ok(Arc::from(super::read_object(&object)?)),
         }
@@ -198,6 +264,7 @@ struct RowCursor {
     rows: std::vec::IntoIter<StoredRow>,
     reverse: bool,
     include_values: bool,
+    columns: Option<Arc<[u32]>>,
     failed: bool,
 }
 
@@ -244,7 +311,7 @@ impl Sstable {
 impl RowCursor {
     fn new(table: &Sstable, bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>), reverse: bool) -> Self {
         let blocks = table.block_range(&bounds.0, &bounds.1);
-        Self { bounds, blocks, rows: Vec::new().into_iter(), reverse, include_values: true, failed: false }
+        Self { bounds, blocks, rows: Vec::new().into_iter(), reverse, include_values: true, columns: None, failed: false }
     }
 
     fn load(&self, table: &Sstable, index: usize) -> Result<Vec<StoredRow>> {
@@ -258,7 +325,7 @@ impl RowCursor {
         let mut rows = Vec::new();
         for position in 0..block.microblock_count() {
             let micro = block.microblock(position)?;
-            if micro.column_count() != COLUMNS {
+            if micro.column_count() != width(table.layout.as_deref()) {
                 return Err(micro_block::Error::InvalidData.into());
             }
             for position in 0..micro.row_count() {
@@ -271,20 +338,29 @@ impl RowCursor {
                 }
                 let (key, version) =
                     decode_key(key).map_err(|_| micro_block::Error::InvalidData)?;
-                let deleted = match micro.cell(position, 1)?.bytes()? {
-                    [0] => false,
-                    [1] => true,
-                    _ => return Err(micro_block::Error::InvalidData.into()),
+                let tag = micro.cell(position, 1)?.bytes()?;
+                let deleted = match (tag, table.layout.as_deref()) {
+                    ([0], None) | ([0, _, _, _, _], Some(_)) => false,
+                    ([1], _) => true,
+                    _ => return Err(InvalidData.into()),
                 };
-                let payload = match (self.include_values, micro.cell(position, 2)?) {
-                    (false, _) => StoredValue::Inline(Arc::default()),
-                    (true, Cell::Bytes(bytes)) => StoredValue::Inline(Arc::from(bytes)),
-                    (true, Cell::Outrow(bytes)) => {
-                        let raw = bytes.try_into().map_err(|_| micro_block::Error::InvalidData)?;
-                        let ordinal = usize::try_from(u64::from_le_bytes(raw)).map_err(|_| micro_block::Error::InvalidData)?;
-                        StoredValue::Overflow(table.overflow.get(ordinal).ok_or(micro_block::Error::InvalidData)?.clone())
+                let payload = if !self.include_values {
+                    StoredValue::Inline(Arc::default())
+                } else if let (false, Some(layout)) = (deleted, &table.layout) {
+                    let generation = u32::from_le_bytes(tag[1..].try_into().unwrap());
+                    if generation > layout.generation() { return Err(InvalidData.into()); }
+                    let mut fields = Vec::new();
+                    for (i, col) in layout.columns()[1..].iter().enumerate() {
+                        if !col.present(generation) || self.columns.as_ref().is_some_and(|ids| ids.binary_search(&col.id).is_err()) { continue; }
+                        let value = match micro.cell(position, 2+i)? {
+                            Cell::Null if col.nullable => None,
+                            cell => Some(StoredValue::cell(table, cell)?),
+                        };
+                        fields.push((col.id, value));
                     }
-                    _ => return Err(micro_block::Error::InvalidData.into()),
+                    StoredValue::Columns(generation, fields)
+                } else {
+                    StoredValue::cell(table, micro.cell(position, 2)?)?
                 };
                 rows.push(StoredRow {
                     key,
@@ -326,6 +402,11 @@ impl<T: Deref<Target = Sstable>> VersionRows<T> {
         Self { table, cursor }
     }
 
+    pub fn select(mut self, ids: Option<Arc<[u32]>>) -> Self {
+        self.cursor.columns = ids;
+        self
+    }
+
     /// Project only keys, versions and tombstone flags. The payload is empty.
     pub fn without_values(mut self) -> Self {
         self.cursor.include_values = false;
@@ -356,6 +437,10 @@ impl<T: Deref<Target = Sstable>> Rows<T> {
     /// Project only keys, versions and tombstone flags. The payload is empty.
     pub fn without_values(self) -> Self {
         Self(self.0.without_values())
+    }
+
+    pub fn select(self, ids: Option<Arc<[u32]>>) -> Self {
+        Self(self.0.select(ids))
     }
 }
 

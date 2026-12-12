@@ -53,8 +53,8 @@ const MAX_SPANNING_MACRO_BYTES: usize = 2 * MAX_SPANNING_KEY_BYTES;
 pub const MAX_STORED_VALUE_BYTES: usize = 16 * 1024 * 1024
     + storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(None);
 
-const MAGIC: [u8; 8] = *b"STROOT03";
-const HEADER: usize = 32;
+const MAGIC: [u8; 8] = *b"STROOT04";
+const HEADER: usize = 36;
 const INDEX_COLUMNS: usize = 4;
 const MAX_INDEX_BYTES: usize = u32::MAX as usize - HEADER;
 const REFERENCE_BYTES: usize = 24;
@@ -91,6 +91,7 @@ pub struct Writer<'a> {
     index: FlatWriter,
     macros: Vec<Macro>,
     overflow: Vec<BlockObject>,
+    layout: Option<std::sync::Arc<storage_row::Layout>>,
     transactions: BTreeMap<TxId, u64>,
     failed: bool,
 }
@@ -108,6 +109,7 @@ pub struct Sstable {
     pins: OnceLock<BTreeMap<TxId, PhysicalTxPin>>,
     macros: Vec<Macro>,
     overflow: Vec<BlockObject>,
+    layout: Option<std::sync::Arc<storage_row::Layout>>,
 }
 
 impl<'a> Writer<'a> {
@@ -133,6 +135,7 @@ impl<'a> Writer<'a> {
             index: index_writer(INDEX_COLUMNS, MAX_INDEX_BYTES)?,
             macros: Vec::new(),
             overflow: Vec::new(),
+            layout: None,
             transactions: BTreeMap::new(),
             failed: false,
         })
@@ -233,7 +236,8 @@ impl<'a> Writer<'a> {
             return Ok(None);
         }
         let index = finish_index(&mut self.index)?;
-        let root_size = (HEADER + index.len())
+        let layout = self.layout.as_ref().map(|l| l.encode()).unwrap_or_default();
+        let root_size = (HEADER + index.len() + layout.len())
             .checked_add(self.transactions.len().saturating_mul(16)).ok_or(micro_block::Error::SizeOverflow)?
             .checked_add(self.overflow.len().saturating_mul(REFERENCE_BYTES))
             .filter(|&size| size <= u32::MAX as usize)
@@ -244,6 +248,8 @@ impl<'a> Writer<'a> {
         root.append(&self.tablet.0.to_le_bytes())?;
         root.append(&(index.len() as u64).to_le_bytes())?;
         root.append(&(self.transactions.len() as u64).to_le_bytes())?;
+        root.append(&(layout.len() as u32).to_le_bytes())?;
+        root.append(&layout)?;
         root.append(&index)?;
         for (id, sequence) in &self.transactions {
             root.append(&id.0.to_le_bytes())?;
@@ -256,6 +262,7 @@ impl<'a> Writer<'a> {
         debug_assert_eq!(root.reference().length.get(), root_size as u64);
         Ok(Some(Sstable {
             tablet: self.tablet,
+            layout: self.layout,
             root,
             transactions: self.transactions,
             pins: OnceLock::new(),
@@ -266,6 +273,10 @@ impl<'a> Writer<'a> {
 }
 
 impl Sstable {
+    pub fn layout(&self) -> Option<&std::sync::Arc<storage_row::Layout>> {
+        self.layout.as_ref()
+    }
+
     pub fn bind_transactions(&self, reader: &Reader) -> transaction::Result<()> {
         if !self.transactions.is_empty() && self.pins.get().is_none() {
             let pins = self.transactions.iter().map(|(&id, &sequence)| {
@@ -334,7 +345,11 @@ impl Sstable {
         }
         let index_size = usize::try_from(u64::from_le_bytes(header[16..24].try_into().unwrap()))
             .map_err(|_| micro_block::Error::InvalidData)?;
-        let rest = &bytes[HEADER..];
+        let size = u32::from_le_bytes(header[32..36].try_into().unwrap()) as usize;
+        let (layout, rest) = bytes[HEADER..].split_at_checked(size).ok_or(micro_block::Error::InvalidData)?;
+        let layout = if layout.is_empty() { None } else {
+            Some(std::sync::Arc::new(storage_row::Layout::decode(layout).ok_or(micro_block::Error::InvalidData)?))
+        };
         let (index, refs) = rest
             .split_at_checked(index_size)
             .ok_or(micro_block::Error::InvalidData)?;
@@ -403,6 +418,7 @@ impl Sstable {
         }
         Ok(Self {
             tablet,
+            layout,
             root,
             transactions,
             pins: OnceLock::new(),

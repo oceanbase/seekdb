@@ -62,7 +62,7 @@ impl RowStore {
     ) -> Result<Self, storage_engine::Error> {
         let options = StorageOptions {
             wal_segment_size: SegmentSize::Standard,
-            table_layout: tablet_storage::TableLayout::default(),
+            table_layout: tablet_storage::TableLayout::default().with_root(storage_engine::METADATA_TABLET, None),
             directory_durability: DirectoryDurability::Required,
         };
         let engine =

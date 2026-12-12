@@ -20,13 +20,7 @@ use transaction::{Mutation, Snapshot, TabletId, Transaction};
 
 use crate::{Error, StorageEngine, METADATA_TABLET};
 
-pub const LAYOUT_PREFIX: u8 = 3;
-
-fn key(tablet: TabletId) -> [u8; 9] {
-    let mut key = [LAYOUT_PREFIX; 9];
-    key[1..].copy_from_slice(&tablet.0.to_be_bytes());
-    key
-}
+pub use tablet_storage::LAYOUT_PREFIX;
 
 impl StorageEngine {
     /// Stage alongside catalog publication or retirement in the same DDL transaction.
@@ -39,7 +33,7 @@ impl StorageEngine {
         if tablet.0 <= METADATA_TABLET.0 {
             return Err(Error::InvalidTabletEffect);
         }
-        let key = key(tablet);
+        let key = tablet_storage::layout_key(tablet);
         let value = layout.map(Layout::encode);
         let mutation = match value.as_deref() {
             Some(bytes) if bytes.len() <= tablet_storage::MAX_ROW_BYTES => {
@@ -66,16 +60,7 @@ impl StorageEngine {
         tablet: TabletId,
         snapshot: &Snapshot,
     ) -> Result<Option<Layout>, Error> {
-        let read = self
-            .tablets
-            .pin_read(METADATA_TABLET, snapshot)
-            .map_err(Error::Tablet)?;
-        read.get_many(&[&key(tablet)])
-            .map_err(Error::Tablet)?
-            .pop()
-            .flatten()
-            .map(|row| Layout::decode(&row.value).ok_or(Error::InvalidTabletEffect))
-            .transpose()
+        self.tablets.read_layout(METADATA_TABLET, tablet, snapshot).map_err(Error::Tablet)
     }
 }
 

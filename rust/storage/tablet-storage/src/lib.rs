@@ -102,25 +102,48 @@ impl From<sstable_manifest::Error> for Error {
 
 const MAX_ENCODED_KEY_BYTES: usize = 2 * 1024 * 1024;
 
-// A wide encoded key can appear in both the row and its macroblock index.
-const TABLE_BLOCK_BYTES: u64 = (2 * MAX_ENCODED_KEY_BYTES + 2 * storage_io::HEADER_PAGE_SIZE) as u64;
+// Wide keys use chained objects. Common point reads verify just a small block.
+const TABLE_BLOCK_BYTES: u64 = 64 * 1024;
 
 /// Physical file geometry for one instance. It applies equally to flush and merge.
 #[derive(Clone, Copy)]
 pub struct TableLayout {
     block_bytes: u64,
     growth_bytes: u64,
+    root: Option<(TabletId, Option<&'static storage_row::Layout>)>,
 }
 
 impl TableLayout {
+    pub fn with_root(mut self, id: TabletId, layout: Option<&'static storage_row::Layout>) -> Self {
+        self.root = Some((id, layout));
+        self
+    }
+
     pub fn compact() -> Self {
-        Self { block_bytes: 64 * 1024, growth_bytes: 0 }
+        Self { block_bytes: TABLE_BLOCK_BYTES, growth_bytes: 0, root: None }
     }
 }
 
 impl Default for TableLayout {
     fn default() -> Self {
-        Self { block_bytes: TABLE_BLOCK_BYTES, growth_bytes: 32 * 1024 * 1024 }
+        Self { block_bytes: TABLE_BLOCK_BYTES, growth_bytes: 4 * 1024 * 1024, root: None }
+    }
+}
+
+pub const LAYOUT_PREFIX: u8 = 3;
+
+pub fn layout_key(tablet: TabletId) -> [u8; 9] {
+    let mut key = [LAYOUT_PREFIX; 9];
+    key[1..].copy_from_slice(&tablet.0.to_be_bytes());
+    key
+}
+
+impl TabletStore {
+    pub fn read_layout(&self, root: TabletId, tablet: TabletId, snapshot: &transaction::Snapshot)
+        -> Result<Option<storage_row::Layout>, Error>
+    {
+        self.pin_read(root, snapshot)?.get_many(&[&layout_key(tablet)])?
+            .pop().flatten().map(|row| storage_row::Layout::decode(&row.value).ok_or(Error::Corrupt)).transpose()
     }
 }
 

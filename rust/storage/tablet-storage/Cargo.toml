@@ -10,6 +10,7 @@ file-io = { workspace = true }
 storage-metadata = { workspace = true }
 micro-block = { workspace = true }
 storage-io = { workspace = true }
+storage-row = { workspace = true }
 transaction = { workspace = true }
 
 [dev-dependencies]

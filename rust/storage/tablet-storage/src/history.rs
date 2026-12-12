@@ -186,7 +186,9 @@ impl TabletStore {
 
         let tablet = physical.tablet;
         let major_baseline = physical.major_baseline()?.unwrap_or(0);
-        let mut writer = self.row_writer(tablet)?;
+        let layout = physical.tables.iter().filter_map(|t| t.layout())
+            .max_by_key(|schema| schema.generation()).cloned();
+        let mut writer = self.row_writer(tablet)?.with_layout(layout.clone())?;
         let mut removed = 0;
         let mut previous = None;
         let mut anchor_kept = false;
@@ -212,7 +214,7 @@ impl TabletStore {
         let expected = physical.table_references();
         let mut replacement = writer.finish()?.map(Arc::new).into_iter().collect::<Vec<_>>();
         if outcomes.values().any(|&keep_pending| keep_pending) {
-            let mut pending_writer = self.row_writer(tablet)?;
+            let mut pending_writer = self.row_writer(tablet)?.with_layout(layout)?;
             let mut streams: Vec<_> = physical.tables.iter().filter(|table| table.has_pending()).map(|table|
                 table.version_rows(storage_metadata::Range::all(), false).filter_map(|row| match row {
                     Ok(row) => match row.version {

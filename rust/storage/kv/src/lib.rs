@@ -188,7 +188,7 @@ impl KVStore {
         summary.clear();
         let options = StorageOptions {
             wal_segment_size: SegmentSize::Small,
-            table_layout: tablet_storage::TableLayout::compact(),
+            table_layout: tablet_storage::TableLayout::compact().with_root(DATASET, Some(&LAYOUT)),
             directory_durability: durability,
         };
         let directory = StorageDirectory::open(directory, create)?;

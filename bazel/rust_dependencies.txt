@@ -62,7 +62,7 @@ storage-metadata: checksum file-io
 micro-block: checksum
 storage-io: checksum file-io
 tmp-file: file-io
-tablet-storage: dev/wal file-io micro-block sstable storage-io storage-metadata transaction
+tablet-storage: dev/wal file-io micro-block sstable storage-io storage-metadata storage-row transaction
 
 # Transactions (rust/transaction)
 transaction: storage-row wal

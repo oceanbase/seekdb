@@ -1802,6 +1802,7 @@ dependencies = [
  "sstable",
  "storage-io",
  "storage-metadata",
+ "storage-row",
  "transaction",
  "wal",
 ]

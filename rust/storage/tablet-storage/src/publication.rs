@@ -200,7 +200,17 @@ impl TabletStore {
         if boundary.applied_position().prev_scn == lower {
             return Ok(None);
         }
-        self.publish_locked(boundary, rows, physical, Some(engine.reader())).map(Some)
+        // The snapshot is taken after freeze. Newer layouts retain all older
+        // column lifetimes, including the generations in this export.
+        let layout = match self.layout.root {
+            Some((root, fixed)) if tablet == root => fixed.cloned().map(Arc::new),
+            Some((root, _)) => {
+                let snapshot = engine.snapshot(None).map_err(Error::Transaction)?;
+                self.read_layout(root, tablet, &snapshot)?.map(Arc::new)
+            }
+            None => None,
+        };
+        self.publish_locked(boundary, rows, physical, Some(engine.reader()), layout).map(Some)
     }
 
     pub fn publish(&self, frozen: FrozenTablet) -> Result<InstalledFlush, Error> {
@@ -213,7 +223,7 @@ impl TabletStore {
         if physical.backfill.is_some_and(Backfill::is_pending) {
             return Err(Error::StaleRoot);
         }
-        self.publish_locked(frozen.boundary, frozen.rows.map(Ok), physical, None)
+        self.publish_locked(frozen.boundary, frozen.rows.map(Ok), physical, None, None)
     }
 
     /// Reserve an unavailable index before its DDL task holds a snapshot.
@@ -514,6 +524,7 @@ impl TabletStore {
         rows: impl Iterator<Item = transaction::Result<FrozenTabletRow>>,
         old: PhysicalTablet,
         reader: Option<&transaction::Reader>,
+        layout: Option<Arc<storage_row::Layout>>,
     ) -> Result<InstalledFlush, Error> {
         let tablet = boundary.tablet_id();
         let lower = boundary.lower_exclusive();
@@ -532,7 +543,7 @@ impl TabletStore {
             return Err(Error::StaleRoot);
         }
 
-        let mut writer = self.row_writer(tablet)?;
+        let mut writer = self.row_writer(tablet)?.with_layout(layout)?;
         for row in rows {
             let row = row.map_err(Error::Transaction)?;
             if matches!(row.version, FrozenRowVersion::Pending { .. }) {
