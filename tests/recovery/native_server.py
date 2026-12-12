@@ -404,6 +404,32 @@ def run_char_defaults(binary, work):
             connection.execute("DROP TABLE fixed_defaults")
 
 
+def run_utf8_collations(binary, work):
+    password = secrets.token_hex(16)
+    directory = work / "collations"
+    log = work / "collations.log"
+    with server(binary, directory, password, log) as (_, port):
+        with closing(connect(port, password)) as first, closing(connect(port, password)) as second:
+            first.execute("SET NAMES utf8mb4 COLLATE utf8mb4_bin")
+            assert first.execute("SELECT 'a' = 'A'").fetchone() == (0,)
+            assert second.execute("SELECT 'a' = 'A'").fetchone() == (1,)
+            first.execute("SET NAMES utf8 COLLATE utf8_unicode_ci")
+            expect_error(first, "SET NAMES utf8 COLLATE binary", "0A000")
+            assert first.execute("SELECT COLLATION('a'), 'straße' = 'STRASSE'").fetchone() == (
+                "utf8mb4_unicode_ci", 1,
+            )
+            first.execute("CREATE DATABASE words CHARACTER SET utf8 COLLATE utf8_unicode_ci")
+            first.execute("CREATE TABLE words.items(id BIGINT PRIMARY KEY, "
+                          "name VARCHAR(12), code VARCHAR(4) COLLATE utf8_bin)")
+            first.execute("INSERT INTO words.items VALUES (1, 'straße', 'A'), (2, 'STRASSE', 'a')")
+
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+        with closing(connect(port, password, "words")) as client:
+            rows = client.execute("SELECT id FROM items WHERE name = 'strasse' ORDER BY id")
+            assert rows.fetchall() == [(1,), (2,)]
+            assert client.execute("SELECT id FROM items WHERE code = 'a'").fetchall() == [(2,)]
+
+
 def run_transaction_modes(binary, work):
     password = secrets.token_hex(16)
     directory = work / "transaction-modes"
@@ -787,6 +813,7 @@ def main():
         run_row_lock_waits(binary, Path(directory))
         run_prepared_statements(binary, Path(directory))
         run_char_defaults(binary, Path(directory))
+        run_utf8_collations(binary, Path(directory))
         run_index_lifecycle(binary, Path(directory))
         run_unique_index(binary, Path(directory))
         run(binary, Path(directory), options.single_node)
