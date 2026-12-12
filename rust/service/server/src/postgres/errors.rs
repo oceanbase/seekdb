@@ -92,6 +92,7 @@ pub(super) fn query_error(query: QueryError) -> PgWireError {
             | Eval::UnsignedOverflow { .. }
             | Eval::NegationOverflow
             | Eval::NumericFunctionOverflow
+            | Eval::FloatOutOfRange
             | Eval::FloatingOverflow { .. }
             | Eval::SignedSubtractOverflow { .. }
             | Eval::MixedIntegerOverflow { .. },

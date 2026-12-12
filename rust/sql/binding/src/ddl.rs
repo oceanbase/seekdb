@@ -358,10 +358,16 @@ fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u
     if kind == ColumnKind::Domain(sql_types::DomainType::Boolean) && literal.kind == LiteralKind::Boolean {
         return Ok(if literal.integer == 0 { b"f" } else { b"t" }.to_vec());
     }
-    let ColumnKind::Signed(width) = kind else {
-        return Err(ColumnError::Unsupported);
-    };
     let text = match (syntax.form, literal.kind) {
+        (DefaultForm::Literal | DefaultForm::Positive | DefaultForm::NegateDecimal | DefaultForm::NegateValue,
+            LiteralKind::Decimal | LiteralKind::Float) if matches!(kind, ColumnKind::Floating(_)) => {
+            let digits = std::str::from_utf8(literal.text).map_err(|_| ColumnError::Unsupported)?;
+            if matches!(syntax.form, DefaultForm::NegateDecimal | DefaultForm::NegateValue) {
+                format!("-{digits}")
+            } else {
+                digits.to_owned()
+            }
+        }
         (DefaultForm::Literal, LiteralKind::String)
             if literal.charset.is_empty() && !literal.concatenated =>
         {
@@ -384,6 +390,14 @@ fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u
         }
         _ => return Err(ColumnError::Unsupported),
     };
+    if let ColumnKind::Floating(width) = kind {
+        let value = text.parse::<f64>().map_err(|_| ColumnError::Unsupported)?;
+        if !value.is_finite() || (width == sql_types::FloatingWidth::Single && !(value as f32).is_finite()) {
+            return Err(ColumnError::Unsupported);
+        }
+        return Ok(text.into_bytes());
+    }
+    let ColumnKind::Signed(width) = kind else { return Err(ColumnError::Unsupported) };
     let IntegerDefault::Signed(value) = decode_integer(IntegerType::Signed(width), text.as_bytes())
         .map_err(|_| ColumnError::Unsupported)? else {
             return Err(ColumnError::Unsupported);
