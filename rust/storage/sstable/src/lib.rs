@@ -96,7 +96,7 @@ pub struct Writer<'a> {
     budget: SpaceBudget,
     pending: macro_block::Writer,
     index: FlatWriter,
-    macros: Vec<Macro>,
+    macros: PageBuilder,
     overflow: Vec<BlockObject>,
     layout: Option<std::sync::Arc<storage_row::Layout>>,
     single_through: u64,
@@ -104,11 +104,8 @@ pub struct Writer<'a> {
     failed: bool,
 }
 
-struct Macro {
-    directory: OnceLock<Option<Box<directory::Directory>>>,
-    end_key: Vec<u8>,
-    object: BlockObject,
-}
+mod index;
+use index::{Page, PageBuilder};
 
 /// Holds the root and all macroblocks for the lifetime of a pinned table.
 pub struct Sstable {
@@ -118,7 +115,7 @@ pub struct Sstable {
     single_through: u64,
     transactions: BTreeMap<TxId, u64>,
     pins: OnceLock<BTreeMap<TxId, PhysicalTxPin>>,
-    macros: Vec<Macro>,
+    macros: Page,
     overflow: Vec<BlockObject>,
     layout: Option<std::sync::Arc<storage_row::Layout>>,
 }
@@ -144,7 +141,7 @@ impl<'a> Writer<'a> {
             budget,
             pending: macro_block::Writer::new(macroblock_limit)?,
             index: index_writer(INDEX_COLUMNS, MAX_INDEX_BYTES)?,
-            macros: Vec::new(),
+            macros: PageBuilder::default(),
             overflow: Vec::new(),
             layout: None,
             single_through: u64::MAX,
@@ -218,7 +215,6 @@ impl<'a> Writer<'a> {
     }
 
     fn store_macro(&mut self, end_key: Vec<u8>, data: &[u8]) -> Result<()> {
-        self.macros.try_reserve(1).map_err(BlockError::Memory)?;
         let mut writer =
             BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Data)?;
         writer.append(data)?;
@@ -241,12 +237,7 @@ impl<'a> Writer<'a> {
         if !accepted {
             return Err(micro_block::Error::SizeOverflow.into());
         }
-        self.macros.push(Macro {
-            directory: OnceLock::new(),
-            end_key,
-            object,
-        });
-        Ok(())
+        self.macros.push(&end_key, object)
     }
 
     /// Return a root reference only after its macroblocks and index are durable.
@@ -305,11 +296,7 @@ impl<'a> Writer<'a> {
         let start = HEADER + layout.len();
         let inline = key.as_ref().map(|_| start..start + index.len());
         if let Some(end_key) = key {
-            self.macros.push(Macro {
-                directory: OnceLock::new(),
-                end_key,
-                object: root.clone(),
-            });
+            self.macros.push(&end_key, root.clone())?;
         }
         debug_assert_eq!(root.reference().length.get(), root_size as u64);
         Ok(Some(Sstable {
@@ -320,7 +307,7 @@ impl<'a> Writer<'a> {
             single_through: self.single_through,
             transactions: self.transactions,
             pins: OnceLock::new(),
-            macros: self.macros,
+            macros: self.macros.finish(),
             overflow: self.overflow,
         }))
     }
@@ -429,11 +416,7 @@ impl Sstable {
             let mut scratch = Vec::new();
             block.projected(0, &mut scratch, Some(&[0]))?;
             let start = HEADER + size;
-            let macros = vec![Macro {
-                directory: OnceLock::new(),
-                end_key: block.end_key()?.to_vec(),
-                object: root.clone(),
-            }];
+            let macros = Page::single(block.end_key()?, root.clone())?;
             return Ok(Self {
                 tablet,
                 layout,
@@ -453,10 +436,7 @@ impl Sstable {
         if index.row_count() == 0 || index.column_count() != INDEX_COLUMNS {
             return Err(micro_block::Error::InvalidData.into());
         }
-        let mut macros: Vec<Macro> = Vec::new();
-        macros
-            .try_reserve_exact(index.row_count())
-            .map_err(BlockError::Memory)?;
+        let mut macros = PageBuilder::default();
         let mut block_indices = BTreeSet::new();
         for row in 0..index.row_count() {
             let end = index.cell(row, 0)?.bytes()?;
@@ -475,17 +455,11 @@ impl Sstable {
             let child = block.projected(0, &mut scratch, Some(&[0]))?;
             let first = child.cell(0, 0)?.bytes()?;
             if block.end_key()? != end
-                || macros
-                    .last()
-                    .is_some_and(|prior| prior.end_key.as_slice() > first)
+                || macros.last_key().is_some_and(|prior| prior > first)
             {
                 return Err(micro_block::Error::InvalidData.into());
             }
-            macros.push(Macro {
-                directory: OnceLock::new(),
-                end_key: end.to_vec(),
-                object,
-            });
+            macros.push(end, object)?;
         }
         let mut overflow = Vec::new();
         overflow
@@ -508,7 +482,7 @@ impl Sstable {
             transactions,
             pins: OnceLock::new(),
             inline: None,
-            macros,
+            macros: macros.finish(),
             overflow,
         })
     }
@@ -534,10 +508,7 @@ impl Sstable {
 
     /// The first macroblock whose end key can cover the search key.
     pub fn lower_bound(&self, key: &[u8]) -> Option<usize> {
-        let position = self
-            .macros
-            .partition_point(|block| block.end_key.as_slice() < key);
-        (position < self.macros.len()).then_some(position)
+        self.macros.lower_bound(key)
     }
 
     pub fn read_macroblock(&self, position: usize) -> Result<Macroblock> {

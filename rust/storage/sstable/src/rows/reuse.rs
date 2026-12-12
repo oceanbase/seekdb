@@ -28,7 +28,7 @@ impl Sstable {
         let micro = block.projected(0, &mut scratch, Some(&[0]))?;
         Ok((
             decode_key(micro.cell(0, 0)?.bytes()?)?.0,
-            decode_key(&self.macros.last().ok_or(InvalidData)?.end_key)?.0,
+            decode_key(self.macros.key(self.macros.len() - 1))?.0,
         ))
     }
 }
@@ -112,18 +112,18 @@ impl RowWriter<'_> {
                     writer.boundary()?;
                     writer
                         .table
-                        .link_macro(source.end_key.clone(), source.object.clone())?;
-                    writer.last_key = Some(source.end_key.clone());
+                        .link_macro(base.macros.key(index).to_vec(), source.object.clone())?;
+                    writer.last_key = Some(base.macros.key(index).to_vec());
                 }
             }
             cursor = Some(end.to_vec());
             Ok(())
         };
         for (i, source) in base.macros.iter().enumerate() {
-            let end = logical(&source.end_key)?;
+            let end = logical(base.macros.key(i))?;
             let prior = i
                 .checked_sub(1)
-                .map(|j| logical(&base.macros[j].end_key))
+                .map(|j| logical(base.macros.key(j)))
                 .transpose()?;
             if !overlaps(prior.as_deref(), &end)
                 || source.object.reference().length.get() > self.table.normal_limit as u64

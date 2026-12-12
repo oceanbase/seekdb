@@ -39,11 +39,7 @@ impl Sstable {
         }
         if let Some(span) = &self.inline {
             let root = self.root.relocate_before(file, limit)?;
-            let leaf = Macro {
-                end_key: self.macros[0].end_key.clone(),
-                object: root.clone(),
-                directory: OnceLock::new(),
-            };
+            let macros = Page::single(self.macros.key(0), root.clone())?;
             return Ok(Some(Self {
                 tablet: self.tablet,
                 root,
@@ -51,7 +47,7 @@ impl Sstable {
                 transactions: self.transactions.clone(),
                 pins: OnceLock::new(),
                 inline: Some(span.clone()),
-                macros: vec![leaf],
+                macros,
                 overflow: Vec::new(),
                 layout: self.layout.as_ref().map(Arc::clone),
             }));
@@ -76,8 +72,8 @@ impl Sstable {
             remaining = remaining.saturating_sub(o.reference().length.get());
             Ok(o.relocate_before(file, limit)?)
         };
-        for b in &self.macros {
-            writer.link_macro(b.end_key.clone(), relocate(&b.object)?)?;
+        for (i, b) in self.macros.iter().enumerate() {
+            writer.link_macro(self.macros.key(i).to_vec(), relocate(&b.object)?)?;
         }
         for value in &self.overflow {
             writer.overflow.push(relocate(value)?);

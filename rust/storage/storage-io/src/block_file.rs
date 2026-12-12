@@ -18,7 +18,7 @@ use crate::{
     HEADER_PAGE_SIZE,
 };
 use file_io::{allocate, AlignedBuffer, Allocation, ExclusiveFile, Transfer};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 const PAGE: u64 = HEADER_PAGE_SIZE as u64;
 // A signed file offset has 51 page bits. Zero in the length field means a full configured block.
 const PAGE_BITS: u32 = 51;
@@ -138,7 +138,7 @@ enum Slot {
 }
 
 struct State {
-    slots: BTreeMap<u64, Slot>,
+    slots: HashMap<u64, Slot>,
     pages: usize,
     full: usize,
     last_generation: u64,
@@ -446,7 +446,7 @@ impl UnmarkedBlockFile {
             let mut free = FreeSpace::default();
             free.release(1, pages);
             Ok(State {
-                slots: BTreeMap::new(),
+                slots: HashMap::new(),
                 pages,
                 full: (config.block_size / PAGE) as usize,
                 last_generation: 0,
@@ -1171,6 +1171,11 @@ impl Inner {
             }
         }
         state.slots.remove(&index);
+        // Long-lived files may shrink by orders of magnitude. Keep headroom
+        // for new allocations without retaining the peak table indefinitely.
+        if state.slots.capacity() > 4096 && state.slots.len() < state.slots.capacity() / 4 {
+            state.slots.shrink_to(state.slots.len().saturating_mul(2));
+        }
         state.free.release(page, end);
         failure
     }
