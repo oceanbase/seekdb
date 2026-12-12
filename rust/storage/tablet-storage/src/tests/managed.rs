@@ -334,6 +334,84 @@ fn write_tablets(engine: &Engine, tablets: &[(TabletId, &[u8])]) -> u64 {
 }
 
 #[test]
+fn scans_merge_pending_sstable_rows_with_later_memory_changes() {
+    // Linux reports read calls per thread, including reads served by the page
+    // cache. Other platforms still check the full result for every snapshot.
+    fn read_calls() -> Option<u64> {
+        std::fs::read_to_string("/proc/thread-self/io").ok()?
+            .lines()
+            .find_map(|line| line.strip_prefix("syscr: "))?
+            .parse().ok()
+    }
+
+    let dir = TestDir::new();
+    let engine = checkpoint_engine(&dir.0);
+    let store = TabletStore::open(&dir.0.join("tables")).unwrap();
+    store.register(TABLE).unwrap();
+    // Make the open transaction's rows eligible for a pending flush.
+    engine.set_memory_budget(0);
+    let keys: Vec<_> = (0u32..400).map(u32::to_be_bytes).collect();
+    let stage = |mutations: &[Mutation<'_>]| {
+        let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+        let stmt = engine.begin_statement(&tx).unwrap();
+        engine.write_statement_batch(&tx, &stmt, TABLE, mutations).unwrap();
+        engine.end_statement(&tx, &stmt, false).unwrap();
+        tx
+    };
+    let even: Vec<_> = keys.iter().step_by(2)
+        .map(|key| Mutation::put(key, b"disk"))
+        .collect();
+    let writer = stage(&even);
+    let installed = store.flush(&engine, TABLE).unwrap().unwrap();
+    assert_eq!(installed.evict(&engine, NonZeroUsize::MAX).unwrap().0, even.len());
+    let before = engine.snapshot(None).unwrap();
+    engine.commit(&writer).unwrap();
+    let first = engine.snapshot(None).unwrap();
+
+    let mut changes: Vec<_> = keys.iter().skip(1).step_by(2)
+        .map(|key| Mutation::put(key, b"memory"))
+        .collect();
+    changes.push(Mutation::delete(&keys[0]));
+    changes.push(Mutation::put(&keys[2], b"updated"));
+    let writer = stage(&changes);
+    let check = |snapshot: &transaction::Snapshot, count| {
+        let read = store.pin_read(TABLE, snapshot).unwrap();
+        let requested: Vec<_> = keys.iter().map(|key| key.as_slice()).collect();
+        let points = read.get_many(&requested).unwrap();
+        let mut expected: Vec<_> = requested.into_iter().zip(points)
+            .filter_map(|(key, row)| row.map(|row| (key.to_vec(), row)))
+            .collect();
+        assert_eq!(expected.len(), count);
+        for reverse in [false, true] {
+            let range = || ScanRange {
+                lower: Bound::Unbounded,
+                upper: Bound::Unbounded,
+                reverse,
+                limit: usize::MAX,
+            };
+            if reverse {
+                expected.reverse();
+            }
+            let start = read_calls();
+            let rows = read.scan(range()).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+            assert_eq!(rows, expected);
+            let keys = read.scan_keys(range()).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+            assert!(keys.iter().eq(expected.iter().map(|(key, _)| key)));
+            if let (Some(start), Some(end)) = (start, read_calls()) {
+                // Both scans of this small SSTable should need fewer reads
+                // together than one point lookup per interleaved memory key.
+                assert!(end - start < even.len() as u64, "{} reads for two scans", end - start);
+            }
+        }
+    };
+    check(&engine.snapshot(Some(&writer)).unwrap(), 399);
+    engine.commit(&writer).unwrap();
+    check(&before, 0);
+    check(&first, 200);
+    check(&engine.snapshot(None).unwrap(), 399);
+}
+
+#[test]
 fn checkpoint_batch_preserves_a_newer_empty_root_with_the_same_manifest() {
     let dir = TestDir::new();
     let engine = checkpoint_engine(&dir.0);

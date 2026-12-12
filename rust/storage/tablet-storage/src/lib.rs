@@ -347,9 +347,13 @@ impl TabletRead {
                 .physical_row(key, self.version)?
                 .and_then(visible_row));
         };
-        if let Some(row) = self.newer_physical_row(key, change.version, true)? {
+        if let Some(row) = self.newer_physical_row(key, change.version)? {
             return Ok(visible_row(row));
         }
+        self.materialize_change(key, change)
+    }
+
+    fn materialize_change(&self, key: &[u8], change: PointChange) -> Result<Option<VisibleRow>, Error> {
         let value = if change.is_delta {
             let base = self.physical_delta_base(key, &change, true)?
                 .and_then(visible_row)
@@ -457,12 +461,12 @@ impl TabletRead {
         Ok((rows, true))
     }
 
-    fn newer_physical_row(&self, key: &[u8], overlay: VisibleVersion, include_values: bool) -> Result<Option<PhysicalRow>, Error> {
+    fn newer_physical_row(&self, key: &[u8], overlay: VisibleVersion) -> Result<Option<PhysicalRow>, Error> {
         let VisibleVersion::Committed { version } = overlay else { return Ok(None) };
         if self.physical.tables.iter().all(|table| !table.has_pending()) {
             return Ok(None);
         }
-        Ok(self.physical_row_projection(key, self.version, include_values)?.filter(|row| row.version > version))
+        Ok(self.physical_row(key, self.version)?.filter(|row| row.version > version))
     }
 
     fn physical_delta_base(&self, key: &[u8], change: &PointChange, include_values: bool) -> Result<Option<PhysicalRow>, Error> {
@@ -477,9 +481,6 @@ impl TabletRead {
     }
 
     fn resolve_presence(&self, key: &[u8], change: &PointChange) -> Result<bool, Error> {
-        if let Some(row) = self.newer_physical_row(key, change.version, false)? {
-            return Ok(matches!(row.data, FrozenTabletData::Value(_)));
-        }
         if change.is_delta {
             if !self.physical_delta_base(key, change, false)?.is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))) {
                 return Err(Error::Transaction(transaction::Error::PhysicalMergeRequired));
@@ -619,10 +620,9 @@ pub struct TabletScan {
     returned: usize,
 }
 
-struct ScanCandidate {
-    key: Vec<u8>,
-    disk: Option<PhysicalRow>,
-    change: Option<PointChange>,
+enum ScanCandidate {
+    Disk(PhysicalRow),
+    Memory(Vec<u8>, PointChange),
 }
 
 impl TabletScan {
@@ -713,19 +713,22 @@ impl TabletScan {
                     return Ok(None);
                 }
             };
-            let disk = if order != Ordering::Greater { self.disk_row.take() } else { None };
-            let (key, change) = if order == Ordering::Less {
-                (disk.as_ref().unwrap().key.clone(), None)
-            } else {
-                let (key, change) = self.overlay.next().unwrap();
-                (key, Some(change))
-            };
-            if matches!(change.as_ref().map(|change| change.version),
-                Some(VisibleVersion::Committed { version }) if version <= self.window.after)
-            {
+            if order == Ordering::Less {
+                return Ok(self.disk_row.take().map(ScanCandidate::Disk));
+            }
+            let (key, change) = self.overlay.next().unwrap();
+            if order == Ordering::Equal {
+                // advance_disk resolved pending writes against this snapshot.
+                // Keep the overlay for ties and the reader's own writes.
+                let disk = self.disk_row.take().unwrap();
+                if matches!(change.version, VisibleVersion::Committed { version } if disk.version > version) {
+                    return Ok(Some(ScanCandidate::Disk(disk)));
+                }
+            }
+            if matches!(change.version, VisibleVersion::Committed { version } if version <= self.window.after) {
                 continue;
             }
-            return Ok(Some(ScanCandidate { key, disk, change }));
+            return Ok(Some(ScanCandidate::Memory(key, change)));
         }
     }
 
@@ -740,33 +743,30 @@ impl TabletScan {
 
     fn advance_key(&mut self) -> Result<Option<Vec<u8>>, Error> {
         while self.returned < self.limit {
-            let Some(ScanCandidate { key, disk, change }) = self.next_change()? else {
-                return Ok(None);
+            let key = match self.next_change()? {
+                Some(ScanCandidate::Disk(row)) if matches!(row.data, FrozenTabletData::Value(_)) => row.key,
+                Some(ScanCandidate::Memory(key, change)) if self.read.resolve_presence(&key, &change)? => key,
+                Some(_) => continue,
+                None => return Ok(None),
             };
-            let present = match change {
-                Some(change) => self.read.resolve_presence(&key, &change)?,
-                None => disk.is_some_and(|row| matches!(row.data, FrozenTabletData::Value(_))),
-            };
-            if present {
-                self.returned += 1;
-                return Ok(Some(key));
-            }
+            self.returned += 1;
+            return Ok(Some(key));
         }
         Ok(None)
     }
 
     fn next_row(&mut self) -> Result<Option<(Vec<u8>, VisibleRow)>, Error> {
         while self.returned < self.limit {
-            let Some(ScanCandidate { key, disk, change }) = self.next_change()? else {
-                return Ok(None);
+            let row = match self.next_change()? {
+                Some(ScanCandidate::Disk(row)) => visible_entry(row),
+                Some(ScanCandidate::Memory(key, change)) => {
+                    self.read.materialize_change(&key, change)?.map(|row| (key, row))
+                }
+                None => return Ok(None),
             };
-            let row = match change {
-                Some(change) => self.read.resolve(&key, Some(change))?,
-                None => disk.and_then(visible_row),
-            };
-            if let Some(row) = row {
+            if row.is_some() {
                 self.returned += 1;
-                return Ok(Some((key, row)));
+                return Ok(row);
             }
         }
         Ok(None)
@@ -787,13 +787,17 @@ impl Iterator for TabletScan {
 }
 
 fn visible_row(row: PhysicalRow) -> Option<VisibleRow> {
-    match row.data {
-        FrozenTabletData::Value(value) => Some(VisibleRow {
-            version: if row.version == u64::MAX { VisibleVersion::OwnWrite } else { VisibleVersion::Committed { version: row.version } },
-            value,
-        }),
-        _ => None,
-    }
+    visible_entry(row).map(|(_, row)| row)
+}
+
+fn visible_entry(row: PhysicalRow) -> Option<(Vec<u8>, VisibleRow)> {
+    let FrozenTabletData::Value(value) = row.data else { return None };
+    let version = if row.version == u64::MAX {
+        VisibleVersion::OwnWrite
+    } else {
+        VisibleVersion::Committed { version: row.version }
+    };
+    Some((row.key, VisibleRow { version, value }))
 }
 
 #[derive(Debug, PartialEq, Eq)]
