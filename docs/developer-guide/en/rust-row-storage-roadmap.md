@@ -10,6 +10,96 @@ reference for behavior. All changes, tests and release decisions belong to
 `seekrust`. Fresh deployments allow new formats. There is no branch
 synchronization, binary compatibility or dual-backend requirement.
 
+## M4 through M9 delivery report
+
+The main database and metadata KV use the same implementation with separate
+files and workers. These changes target fresh deployments. The old allocation
+[experiment](rust-sstable-layout-experiment.md) and M1 through M3 measurements
+below describe earlier revisions.
+
+### Implementation log
+
+1. **M4, a413be8d7.** [storage-io](../../../rust/storage/storage-io/src/extents.rs)
+   allocates variable extents in 4 KiB units within one file. The normal
+   macroblock target stays at 64 KiB. Single-fragment objects round up to a
+   page. Streaming multi-fragment objects still allocate full blocks. First
+   fit favors low addresses and coalesces adjacent holes. Memory scales with
+   live allocations, outstanding holds and free runs. Finding a fit can scan
+   many runs in a fragmented file. Recovery marks reachable extents before
+   enabling reuse, avoiding a separate allocator log.
+2. **M5, e627c54c3.** A single encoded leaf, its index, layout and transaction
+   metadata can share the root page when they fit. Larger tables keep
+   separate objects. This removes the two-block minimum for tiny tablets.
+3. **M6, 3c8b6a91a.** A full verified macroblock read can register checksums
+   and ranges for subsequent narrow lookups. A hit reads the aligned pages
+   containing the selected child and verifies it. Scans, misses and ranges
+   spanning children retain the full read path. Each file budgets 4 MiB for
+   derived indexes excluding allocator overhead. Entries live with their
+   owners. Exhausting the budget preserves correctness through full reads.
+4. **M7, c42b597f5.** [SSTable merge](../../../rust/storage/sstable/src/rows/reuse.rs)
+   can share unchanged macroblocks of an eligible single-version base and
+   copy unaffected encoded children inside a changed macroblock. Overlaps
+   go through the existing MVCC row merge. Pending transactions, overflow
+   data or a missing eligible base can require a full rewrite. A 1,024-row
+   test changes one key, checks sharing outside one macroblock, sends fewer
+   than 16 rows through row processing and reopens both generations.
+5. **M8, c7808a45f and fd5057c43.** Publication and recovery maintain history
+   candidates. [Maintenance](../../../rust/storage/storage-engine/src/maintenance.rs)
+   attempts checkpoint work first, then visits up to 64 candidates with
+   soft limits of 100 ms and 16 MiB. It admits one oversized tablet for
+   progress. Busy publishers can be skipped. Existing timed workers accept
+   coalesced WAL and memory pressure notifications. Only the applied WAL
+   position can advance a checkpoint.
+6. **M9, c94025264.** [Space maintenance](../../../rust/storage/tablet-storage/src/space.rs)
+   trims free suffixes with 4 MiB headroom. When holes occupy at least a
+   third of the used span and reach 4 MiB, a pass considers up to 1,024
+   tablets and relocates at most one SSTable into existing holes. The copy
+   budget is at most 4 MiB before allowing for indivisible objects and the
+   new root. Normal durable manifest replacement selects the new view.
+   Readers holding the old view delay release. Shrinking can take multiple
+   passes and can stall under sustained merge load or without suitable holes.
+   File truncation works independently of hole punching.
+
+### Validation and limits
+
+* After scoped formatting in `b14a41998`, `6308bae6c` added process exits
+  after copying, publishing and trimming. Recovery validated the selected
+  data, subsequent allocation and another reopen. A held reader delayed
+  shrink until release. The allocator test in `88031da82` compared 5,000
+  operations against a page oracle and caught both deliberately broken
+  exact-fit and neighbor-coalescing variants. Commit `4e77d801b` corrected
+  benchmark accounting for page allocations and inline roots. Six release
+  layout tests passed, including the tiny-table and range-read comparisons.
+* Local Cargo tests across 13 packages passed 629 tests with 16 ignored.
+  Bazel passed the SSTable, tablet-storage and KV suites and built the Rust
+  dependency check. The release native PostgreSQL recovery suite exercised
+  startup, interrupted transactions, LOBs, DDL, savepoints, concurrent
+  writes, WAL recycling and shutdown. External seekdb_test regression
+  remains pending. Physical changes preserve the expected SQL results for
+  these scenarios. Local process exits do not simulate device power loss.
+* A release probe created one million tablet IDs on Linux, wrote a
+  one-byte key and eight-byte value per populated tablet, checkpointed,
+  then reopened in a new process and verified IDs and values. These single
+  observations used `c94025264` before pressure wakeups. Open time excludes
+  subsequent verification. Peak verification RSS includes the harness and
+  expected IDs. Disk figures use allocated file blocks for the main SSTable
+  file only, excluding KV, WAL and metadata.
+
+| Populated tablets | Checkpoint s | Open s | Verification peak MiB | Main SSTable MiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 3.27 | 5.78 | 911.4 | 0.125 |
+| 10,000 | 5.30 | 5.59 | 936.0 | 64.13 |
+| 1,000,000 | 346.19 | 40.27 | 2,275.8 | 3,936.13 |
+
+A second verification built with pressure wakeups at `6308bae6c` opened
+the populated million-tablet directory in 48.56 s and checked all values
+again. Peak RSS was 2,027.2 MiB. This run reused the existing files.
+
+With 100,000 populated tablets, the earlier 12,500.07 MiB control fell to
+416.13 MiB at M5. Checkpoint and open took 43.36 s and 10.34 s respectively.
+The million-row checkpoint and process memory remain significant costs.
+The file-size reduction alone does not establish a throughput improvement.
+
 ## M1 delivery report
 
 The implementation through `a924fd087` covers P1 through P3. The P0 matrix

@@ -1,7 +1,9 @@
 # SSTable allocation and range read experiment
 
 The Linux probes through `dd5779621` live in the [sstable test module](../../../rust/storage/sstable/src/layout_probe/mod.rs).
-These are experiments. The production allocation, manifest and read paths remain unchanged.
+The measurements below predate the [M4 through M9 production changes](rust-row-storage-roadmap.md).
+Use the original revision to reproduce the two-block baseline. The current
+native probe counts allocated extents including inline roots.
 
 ## A. Independently verified reads
 
