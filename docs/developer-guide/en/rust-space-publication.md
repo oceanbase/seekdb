@@ -117,6 +117,31 @@ view. The [fork path](../../../rust/storage/tablet-storage/src/fork.rs)
 continues to copy rows. Arbitrary sharing among multiple current owners
 would require a different accounting scheme.
 
+### Point reads before the directory is cached
+
+The fresh `BLKOBJ03` fragment has a 48-byte header and a 12-byte trailer.
+The trailer stores three little-endian 32-bit fields for the whole-fragment
+CRC32C, the suffix length and the suffix CRC32C. The suffix checksum covers
+the expected block ID (including generation), logical fragment length and
+suffix bytes. Relocation verifies the source and recalculates this checksum
+for the destination. Reusing a block in place preserves its identity.
+
+For a single-fragment macroblock, the suffix is the `STMACRO2` child index
+and footer. Each index entry gives the end key, byte offset, length and
+CRC32C of the stored child, before decompression. On a directory miss,
+[storage-io](../../../rust/storage/storage-io/src/block_object.rs) reads
+the final page, bounds the length and fetches any missing prefix. Only a
+verified suffix enters the [directory](../../../rust/storage/sstable/src/directory.rs).
+The shared parser checks key order, contiguous child ranges and the exact
+end of the data area. A lookup confined to one child verifies its stored
+bytes before decoding. An exhausted cache still allows a one-off lookup.
+
+The reader keeps the same object hold throughout. A checksum error aborts
+the read. A successful narrow read says nothing about unvisited children.
+Scrub, full scans, inline tables, chained macroblocks, single-page objects
+and ranges spanning children retain whole reads. A directory miss can
+increase the number of sequential read requests even as it reduces bytes.
+
 ### Large operations and capacity
 
 Each 4 KiB bitmap covers 128 MiB. A 1 MiB cache holds 256 such

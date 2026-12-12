@@ -221,7 +221,7 @@ impl<'a> Writer<'a> {
     fn store_macro(&mut self, end_key: Vec<u8>, data: &[u8]) -> Result<()> {
         let mut writer = BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Data)?;
         writer.append(data)?;
-        let object = writer.finish()?;
+        let object = writer.finish_with_suffix(macro_block::suffix_len(data)?)?;
         self.link_macro(end_key, object)
     }
 

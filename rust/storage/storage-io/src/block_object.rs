@@ -25,28 +25,42 @@ use crate::{
 };
 use checksum::crc32c;
 
-const MAGIC: [u8; 8] = *b"BLKOBJ02";
+const MAGIC: [u8; 8] = *b"BLKOBJ03";
 const HEADER: usize = 48;
-const CHECKSUM: usize = 8;
+// Full CRC32C, independently readable suffix length, suffix CRC32C.
+const TRAILER: usize = 12;
+
+fn word(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes.try_into().unwrap())
+}
+
+// Bind the suffix to the expected address, generation and logical bounds.
+// A sparse reader never needs to fetch the physical header separately.
+fn suffix_crc(id: BlockId, length: usize, suffix: &[u8]) -> u32 {
+    let mut identity = [0; 24];
+    encode_id(&mut identity[..16], Some(id));
+    identity[16..].copy_from_slice(&(length as u64).to_le_bytes());
+    crc32c(crc32c(0, &identity), suffix) as u32
+}
 
 impl BlockFile {
     /// Maximum payload in an object backed by a single physical block.
     pub fn page_payload_capacity(&self) -> usize {
-        HEADER_PAGE_SIZE - HEADER - CHECKSUM
+        HEADER_PAGE_SIZE - HEADER - TRAILER
     }
 
     pub fn object_payload_capacity(&self) -> u64 {
-        self.block_size() - (HEADER + CHECKSUM) as u64
+        self.block_size() - (HEADER + TRAILER) as u64
     }
 }
 
 impl UnmarkedBlockFile {
     pub fn page_payload_capacity(&self) -> usize {
-        HEADER_PAGE_SIZE - HEADER - CHECKSUM
+        HEADER_PAGE_SIZE - HEADER - TRAILER
     }
 
     pub fn object_payload_capacity(&self) -> u64 {
-        self.block_size() - (HEADER + CHECKSUM) as u64
+        self.block_size() - (HEADER + TRAILER) as u64
     }
 }
 
@@ -130,7 +144,7 @@ impl<'a> BlockObjectWriter<'a> {
             .length
             .checked_add(bytes.len() as u64)
             .ok_or(BlockError::InvalidInput("object length overflow"))?;
-        let payload_size = self.buffer.len() - HEADER - CHECKSUM;
+        let payload_size = self.buffer.len() - HEADER - TRAILER;
         while !bytes.is_empty() {
             if self.used == payload_size {
                 if self.members.is_empty() {
@@ -138,7 +152,7 @@ impl<'a> BlockObjectWriter<'a> {
                 }
                 let position = self.members.len() - 1;
                 let next = self.allocate(self.file.block_size())?;
-                self.write_fragment(position, Some(next))?;
+                self.write_fragment(position, Some(next), 0)?;
                 self.used = 0;
             }
             let count = bytes.len().min(payload_size - self.used);
@@ -162,17 +176,27 @@ impl<'a> BlockObjectWriter<'a> {
         Ok(id)
     }
 
-    fn write_fragment(&mut self, position: usize, next: Option<BlockId>) -> Result<(), BlockError> {
+    fn write_fragment(
+        &mut self,
+        position: usize,
+        next: Option<BlockId>,
+        suffix: u32,
+    ) -> Result<(), BlockError> {
         let id = self.members[position].id;
         let bytes = &mut self.buffer.as_mut_slice()[..id.allocated_bytes(self.file.block_size()) as usize];
         bytes[..8].copy_from_slice(&MAGIC);
         encode_id(&mut bytes[8..24], Some(id));
         encode_id(&mut bytes[24..40], next);
         bytes[40..HEADER].copy_from_slice(&(position as u64).to_le_bytes());
-        let checksum_at = bytes.len() - CHECKSUM;
+        let checksum_at = bytes.len() - TRAILER;
         bytes[HEADER + self.used..checksum_at].fill(0);
-        let checksum = crc32c(0, &bytes[..HEADER + self.used]);
-        bytes[checksum_at..].copy_from_slice(&checksum.to_le_bytes());
+        let payload = &bytes[HEADER..HEADER + self.used];
+        let tail_crc = suffix_crc(id, self.used, &payload[self.used - suffix as usize..]);
+        let full_crc = crc32c(0, &bytes[..HEADER + self.used]) as u32;
+        let trailer = &mut bytes[checksum_at..];
+        trailer[..4].copy_from_slice(&full_crc.to_le_bytes());
+        trailer[4..8].copy_from_slice(&suffix.to_le_bytes());
+        trailer[8..].copy_from_slice(&tail_crc.to_le_bytes());
         self.holds[position]
             .region(id, 0..bytes.len() as u64)?
             .write_at(bytes, 0)
@@ -181,20 +205,30 @@ impl<'a> BlockObjectWriter<'a> {
     }
 
     /// Synchronize the data before handing a reference to the metadata publisher.
-    pub fn finish(mut self) -> Result<BlockObject, BlockError> {
+    pub fn finish(self) -> Result<BlockObject, BlockError> {
+        self.finish_with_suffix(0)
+    }
+
+    /// Protect a trailing index on a single-fragment object. Chained objects
+    /// use the full read path, including for the last fragment.
+    pub fn finish_with_suffix(mut self, suffix: u32) -> Result<BlockObject, BlockError> {
+        if u64::from(suffix) > self.length {
+            return Err(BlockError::InvalidInput("suffix exceeds object"));
+        }
+        let suffix = if self.members.is_empty() { suffix } else { 0 };
         if self.failed {
             return Err(BlockError::InvalidInput("object writer has failed"));
         }
         let length = NonZeroU64::new(self.length).ok_or(BlockError::InvalidInput("empty block object"))?;
         if self.members.is_empty() {
-            let bytes = (HEADER + self.used + CHECKSUM) as u64;
+            let bytes = (HEADER + self.used + TRAILER) as u64;
             self.allocate(if bytes.div_ceil(4096) >= 4096 {
                 self.file.block_size()
             } else {
                 bytes
             })?;
         }
-        self.write_fragment(self.members.len() - 1, None)?;
+        self.write_fragment(self.members.len() - 1, None, suffix)?;
         self.file.sync()?;
         let hold = if self.members.len() == 1 {
             self.holds.pop().unwrap()
@@ -239,7 +273,7 @@ impl UnmarkedBlockFile {
         let end = id.offset() + bytes;
         if high < end
             || !high.is_multiple_of(HEADER_PAGE_SIZE as u64)
-            || (single && (high != end || reference.length.get() + (HEADER + CHECKSUM) as u64 > bytes))
+            || (single && (high != end || reference.length.get() + (HEADER + TRAILER) as u64 > bytes))
         {
             return Err(BlockError::InvalidHeader);
         }
@@ -270,7 +304,7 @@ impl UnmarkedBlockFile {
     ) -> Result<BlockObject, BlockError> {
         let mut buffer = block_buffer(self.block_size())?;
         let block_size = buffer.len();
-        let payload_size = block_size - HEADER - CHECKSUM;
+        let payload_size = block_size - HEADER - TRAILER;
         let mut remaining = reference.length.get();
         let mut next = Some(reference.first);
         let mut members = Vec::new();
@@ -278,7 +312,7 @@ impl UnmarkedBlockFile {
             let id = next.ok_or(BlockError::InvalidHeader)?;
             let count = remaining.min(payload_size as u64) as usize;
             let region = self.region(id, 0..id.allocated_bytes(block_size as u64))?;
-            next = read_fragment(&region, &mut buffer, id, members.len(), count)?;
+            next = read_fragment(&region, &mut buffer, id, members.len(), count)?.0;
             members.try_reserve(1)?;
             members.push(BlockMember { id, kind });
             remaining -= count as u64;
@@ -296,7 +330,7 @@ impl UnmarkedBlockFile {
 
 impl BlockObject {
     pub fn payload_capacity(&self) -> usize {
-        self.hold.block_size() - HEADER - CHECKSUM
+        self.hold.block_size() - HEADER - TRAILER
     }
     pub fn related(&self, r: BlockObjectRef, high: u64) -> Result<Self, BlockError> {
         self.hold.source().checked_descriptor(r, BlockKind::Data, high)
@@ -336,9 +370,13 @@ impl BlockObject {
     }
 
     /// Read an exact logical range, verifying each physical block it touches.
-    pub fn read_at(&self, mut offset: u64, mut bytes: &mut [u8]) -> Result<(), BlockError> {
+    pub fn read_at(&self, offset: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
+        self.read_with_suffix_len(offset, bytes).map(|_| ())
+    }
+
+    fn read_with_suffix_len(&self, mut offset: u64, mut bytes: &mut [u8]) -> Result<u32, BlockError> {
         if self.deferred_end != 0 {
-            return self.resolve()?.read_at(offset, bytes);
+            return self.resolve()?.read_with_suffix_len(offset, bytes);
         }
         let length = self.length.get();
         if offset
@@ -348,9 +386,10 @@ impl BlockObject {
             return Err(BlockError::InvalidInput("read exceeds block object"));
         }
         if bytes.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
-        let payload_size = self.hold.block_size() - HEADER - CHECKSUM;
+        let mut suffix = 0;
+        let payload_size = self.hold.block_size() - HEADER - TRAILER;
         let mut buffer = block_buffer(self.hold.block_size() as u64)?;
         while !bytes.is_empty() {
             let position = (offset / payload_size as u64) as usize;
@@ -361,7 +400,8 @@ impl BlockObject {
             let region = self
                 .hold
                 .region(id, 0..id.allocated_bytes(self.hold.block_size() as u64))?;
-            let next = read_fragment(&region, &mut buffer, id, position, valid)?;
+            let (next, length) = read_fragment(&region, &mut buffer, id, position, valid)?;
+            suffix = length;
             if next != self.hold.members().get(position + 1).map(|member| member.id) {
                 return Err(BlockError::InvalidHeader);
             }
@@ -371,7 +411,7 @@ impl BlockObject {
             offset += count as u64;
             bytes = &mut bytes[count..];
         }
-        Ok(())
+        Ok(suffix)
     }
 }
 
@@ -387,12 +427,12 @@ fn read_fragment(
     id: BlockId,
     position: usize,
     payload_size: usize,
-) -> Result<Option<BlockId>, BlockError> {
+) -> Result<(Option<BlockId>, u32), BlockError> {
     let bytes = buffer
         .as_mut_slice()
         .get_mut(..region.len() as usize)
         .ok_or(BlockError::InvalidHeader)?;
-    if bytes.len() < HEADER + payload_size + CHECKSUM {
+    if bytes.len() < HEADER + payload_size + TRAILER {
         return Err(BlockError::InvalidHeader);
     }
     let transfer = region.read_at(bytes, 0);
@@ -406,10 +446,18 @@ fn read_fragment(
     {
         return Err(BlockError::InvalidHeader);
     }
-    if number(&bytes[bytes.len() - CHECKSUM..]) != crc32c(0, &bytes[..HEADER + payload_size]) {
+    let trailer = &bytes[bytes.len() - TRAILER..];
+    let suffix = word(&trailer[4..8]);
+    let payload = &bytes[HEADER..HEADER + payload_size];
+    let next = decode_id(&bytes[24..40])?;
+    if suffix as usize > payload_size
+        || (suffix != 0 && (position != 0 || next.is_some()))
+        || word(&trailer[..4]) != crc32c(0, &bytes[..HEADER + payload_size]) as u32
+        || word(&trailer[8..]) != suffix_crc(id, payload_size, &payload[payload_size - suffix as usize..])
+    {
         return Err(BlockError::ChecksumMismatch);
     }
-    decode_id(&bytes[24..40])
+    Ok((next, suffix))
 }
 
 fn encode_id(bytes: &mut [u8], id: Option<BlockId>) {
@@ -432,42 +480,89 @@ fn number(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(bytes.try_into().expect("eight bytes in block object header"))
 }
 
-/// A subrange checksum derived from an already verified immutable object.
+/// A payload extent described by an independently verified index.
 pub struct VerifiedSpan {
-    offset: usize,
-    length: usize,
-    checksum: u64,
+    pub offset: u32,
+    pub length: u32,
+    pub checksum: u32,
+}
+
+impl VerifiedSpan {
+    pub fn checksum(data: &[u8]) -> u32 {
+        crc32c(0, data) as u32
+    }
 }
 
 impl BlockObject {
     pub fn charge_index(&self, bytes: usize, limit: usize) -> Option<crate::IndexCharge> {
         self.hold.charge(bytes, limit)
     }
-    pub fn span(&self, offset: usize, data: &[u8]) -> Option<VerifiedSpan> {
-        if self.deferred_end != 0
-            || self.hold.members().len() != 1
-            || offset.checked_add(data.len())? as u64 > self.reference().length.get()
-        {
-            return None;
-        }
-        Some(VerifiedSpan {
-            offset,
-            length: data.len(),
-            checksum: crc32c(0, data),
-        })
-    }
-    pub fn read_span(&self, span: &VerifiedSpan) -> Result<Vec<u8>, BlockError> {
-        let start = HEADER + span.offset;
-        let end = start + span.length;
-        let aligned = start / HEADER_PAGE_SIZE * HEADER_PAGE_SIZE;
-        let limit = end.next_multiple_of(HEADER_PAGE_SIZE);
-        let id = self.reference().first;
-        let region = self.hold.region(id, aligned as u64..limit as u64)?;
-        let mut buf = block_buffer((limit - aligned) as u64)?;
+
+    fn read_pages(&self, start: usize, end: usize) -> Result<AlignedBuffer, BlockError> {
+        let region = self
+            .hold
+            .region(self.reference().first, start as u64..end as u64)?;
+        let mut buf = block_buffer((end - start) as u64)?;
         let transfer = region.read_at(buf.as_mut_slice(), 0);
         transfer.result?;
+        if transfer.bytes != end - start {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+        }
+        Ok(buf)
+    }
+
+    /// Fetch the last page first. If the suffix crosses a page boundary,
+    /// fetch only its missing prefix. Never trust the length before bounding it.
+    pub fn read_suffix(&self) -> Result<Option<Vec<u8>>, BlockError> {
+        if self.deferred_end != 0 || self.hold.members().len() != 1 {
+            return Ok(None);
+        }
+        let id = self.reference().first;
+        let size = id.allocated_bytes(self.hold.block_size() as u64) as usize;
+        if size <= HEADER_PAGE_SIZE {
+            return Ok(None);
+        }
+        let last = size - HEADER_PAGE_SIZE;
+        let page = self.read_pages(last, size)?;
+        let bytes = page.as_slice();
+        let trailer = &bytes[HEADER_PAGE_SIZE - TRAILER..];
+        let len = word(&trailer[4..8]) as usize;
+        let payload = self.length.get() as usize;
+        let end = HEADER + payload;
+        if len > payload || end > size - TRAILER {
+            return Err(BlockError::InvalidHeader);
+        }
+        let start = end - len;
+        let mut suffix = Vec::new();
+        suffix.try_reserve_exact(len)?;
+        if start < last {
+            let aligned = start / HEADER_PAGE_SIZE * HEADER_PAGE_SIZE;
+            let prefix = self.read_pages(aligned, last)?;
+            suffix.extend_from_slice(&prefix.as_slice()[start - aligned..end.min(last) - aligned]);
+        }
+        if end > last {
+            suffix.extend_from_slice(&bytes[start.saturating_sub(last)..end - last]);
+        }
+        if word(&trailer[8..]) != suffix_crc(id, payload, &suffix) {
+            return Err(BlockError::ChecksumMismatch);
+        }
+        Ok((len != 0).then_some(suffix))
+    }
+
+    pub fn read_span(&self, span: &VerifiedSpan) -> Result<Vec<u8>, BlockError> {
+        if self.deferred_end != 0
+            || self.hold.members().len() != 1
+            || span.length == 0
+            || u64::from(span.offset) + u64::from(span.length) > self.length.get()
+        {
+            return Err(BlockError::InvalidHeader);
+        }
+        let start = HEADER + span.offset as usize;
+        let end = start + span.length as usize;
+        let aligned = start / HEADER_PAGE_SIZE * HEADER_PAGE_SIZE;
+        let buf = self.read_pages(aligned, end.next_multiple_of(HEADER_PAGE_SIZE))?;
         let data = &buf.as_slice()[start - aligned..end - aligned];
-        if transfer.bytes != limit - aligned || crc32c(0, data) != span.checksum {
+        if VerifiedSpan::checksum(data) != span.checksum {
             return Err(BlockError::ChecksumMismatch);
         }
         Ok(data.to_vec())
@@ -505,15 +600,16 @@ impl BlockObject {
             SpaceBudget::default(),
             self.hold.members()[0].kind,
         )?;
-        let mut bytes = vec![0; self.hold.block_size() - HEADER - CHECKSUM];
+        let mut bytes = vec![0; self.hold.block_size() - HEADER - TRAILER];
         let mut offset = 0;
+        let mut suffix = 0;
         while offset < self.reference().length.get() {
             let count = (self.reference().length.get() - offset).min(bytes.len() as u64) as usize;
-            self.read_at(offset, &mut bytes[..count])?;
+            suffix = self.read_with_suffix_len(offset, &mut bytes[..count])?;
             writer.append(&bytes[..count])?;
             offset += count as u64;
         }
-        let result = writer.finish()?;
+        let result = writer.finish_with_suffix(suffix)?;
         if result.physical_end() > limit {
             return Err(BlockError::Exhausted);
         }
@@ -591,7 +687,7 @@ impl BatchLocation {
 }
 
 fn fragments(group: &BlockGroup, length: NonZeroU64) -> Result<usize, BlockError> {
-    let capacity = group.block_size() - HEADER - CHECKSUM;
+    let capacity = group.block_size() - HEADER - TRAILER;
     usize::try_from(length.get().div_ceil(capacity as u64)).map_err(|_| BlockError::InvalidHeader)
 }
 

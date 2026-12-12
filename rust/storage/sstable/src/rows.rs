@@ -373,7 +373,12 @@ impl RowCursor {
         }
     }
 
-    fn load(&self, table: &Sstable, item: &crate::index::Entry<'_>) -> Result<Vec<StoredRow>> {
+    fn load(
+        &self,
+        table: &Sstable,
+        macro_end: &[u8],
+        item: &crate::index::Entry<'_>,
+    ) -> Result<Vec<StoredRow>> {
         let owner = row_namespace(table.tablet);
         let bounds = (
             self.bounds.0.as_ref().map(Vec::as_slice),
@@ -388,14 +393,14 @@ impl RowCursor {
         let mut scratch = Vec::new();
         let narrow = match bounds {
             (Bound::Included(lo) | Bound::Excluded(lo), Bound::Included(hi) | Bound::Excluded(hi))
-                if lo <= hi && table.inline.is_none() =>
+                if lo <= hi && hi < macro_end && table.inline.is_none() =>
             {
                 Some((lo, hi))
             }
             _ => None,
         };
-        if let (Some((lo, hi)), Some(Some(dir))) = (narrow, item.directory.get()) {
-            if let Some(data) = dir.read(&item.object, lo, hi)? {
+        if let Some((lo, hi)) = narrow {
+            if let Some(data) = crate::directory::read(item, lo, hi)? {
                 let micro = crate::Micro::open(&data, &mut scratch, columns)?;
                 self.collect_rows(table, &micro, columns, &bounds, &owner, &mut rows)?;
                 return Ok(rows);
@@ -403,11 +408,6 @@ impl RowCursor {
         }
         let data = table.read_entry(item)?;
         let block = data.open()?;
-        if narrow.is_some() && item.directory.get().is_none() {
-            let _ = item
-                .directory
-                .set(crate::directory::Directory::build(&item.object, &data.0, &block)?);
-        }
         let count = block.microblock_count();
         let first = match bounds.0 {
             Bound::Unbounded => 0,
@@ -509,8 +509,8 @@ impl RowCursor {
                 return Ok(None);
             };
             let mut pin = self.window.take();
-            let (_, entry) = table.macros.entry(block, &mut pin)?;
-            self.rows = self.load(table, &entry)?.into_iter();
+            let (end, entry) = table.macros.entry(block, &mut pin)?;
+            self.rows = self.load(table, end, &entry)?.into_iter();
             self.window = pin;
         }
     }

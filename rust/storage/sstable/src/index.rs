@@ -20,12 +20,12 @@ use std::ops::Range;
 use std::mem::size_of_val;
 
 pub(super) struct Entry<'a> {
-    pub directory: &'a OnceLock<Option<Box<directory::Directory>>>,
+    pub directory: &'a OnceLock<Box<directory::Directory>>,
     pub object: BlockObject,
 }
 
 pub(super) struct Macro<T> {
-    pub directory: OnceLock<Option<Box<directory::Directory>>>,
+    pub directory: OnceLock<Box<directory::Directory>>,
     key: Range<u32>,
     object: T,
 }

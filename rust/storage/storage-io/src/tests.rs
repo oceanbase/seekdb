@@ -1249,6 +1249,66 @@ fn failed_group_hold_does_not_keep_earlier_blocks() {
 }
 
 #[test]
+fn relocated_suffix_is_bound_to_the_new_allocation() {
+    let directory = Directory::new();
+    let block_size = 16 * BLOCK;
+    let file = UnmarkedBlockFile::open(
+        &directory.path(),
+        BlockConfig {
+            block_size,
+            initial_size: FileSize::Bytes(block_size * 4),
+            direct_io: false,
+            punch_holes: false,
+        },
+        SpaceBudget::default(),
+        file_io::DirectoryDurability::Required,
+        &mut Default::default(),
+    )
+    .unwrap()
+    .finish_marking()
+    .unwrap();
+    let write = || {
+        let mut writer = BlockObjectWriter::new(
+            &file,
+            GrowthPolicy {
+                max_bytes: 0,
+                next_bytes: 0,
+            },
+            SpaceBudget::default(),
+            BlockKind::Data,
+        )
+        .unwrap();
+        writer.append(&[42; 16000]).unwrap();
+        writer.finish_with_suffix(5000).unwrap()
+    };
+    let hole = write();
+    let source = write();
+    let limit = hole.physical_end();
+    let old = hole.reference().first;
+    let mut stale = vec![0; HEADER_PAGE_SIZE];
+    let tail = 3 * BLOCK..4 * BLOCK;
+    file.region(old, tail.clone())
+        .unwrap()
+        .read_at(&mut stale, 0)
+        .result
+        .unwrap();
+    drop(hole);
+
+    let moved = source.relocate_before(&file, limit).unwrap();
+    let new = moved.reference().first;
+    assert_eq!(old.offset(), new.offset());
+    assert_ne!(old.generation(), new.generation());
+    assert_eq!(moved.read_suffix().unwrap().unwrap(), vec![42; 5000]);
+    file.region(new, tail)
+        .unwrap()
+        .write_at(&stale, 0)
+        .result
+        .unwrap();
+    assert!(matches!(moved.read_suffix(), Err(BlockError::ChecksumMismatch)));
+    assert_eq!(source.read_suffix().unwrap().unwrap(), vec![42; 5000]);
+}
+
+#[test]
 fn immutable_object_reads_across_blocks_and_survives_reopen() {
     let directory = Directory::new();
     let block_size = 2 * 1024 * 1024;

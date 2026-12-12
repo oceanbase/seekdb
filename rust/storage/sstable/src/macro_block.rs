@@ -19,9 +19,11 @@ use micro_block::{
     FlatWriter, FlatWriterConfig, Result, RowRange,
 };
 
-const MAGIC: &[u8; 8] = b"STMACRO1";
+use storage_io::VerifiedSpan;
+
+const MAGIC: &[u8; 8] = b"STMACRO2";
 const FOOTER_SIZE: usize = 16;
-const INDEX_COLUMNS: usize = 3;
+const INDEX_COLUMNS: usize = 4;
 
 pub struct Writer {
     limit: usize,
@@ -74,8 +76,9 @@ impl Writer {
         else {
             return Ok(false);
         };
-        let offset = (self.data.len() as u64).to_le_bytes();
-        let length = (bytes.len() as u64).to_le_bytes();
+        let offset = u32::try_from(self.data.len()).map_err(|_| Error::SizeOverflow)?;
+        let length = u32::try_from(bytes.len()).map_err(|_| Error::SizeOverflow)?;
+        let checksum = VerifiedSpan::checksum(bytes);
         self.data
             .try_reserve(bytes.len())
             .map_err(|_| Error::SizeOverflow)?;
@@ -86,8 +89,9 @@ impl Writer {
             &mut self.index,
             &[
                 FlatDatum::RawBytes(key),
-                FlatDatum::Bytes(&offset),
-                FlatDatum::Bytes(&length),
+                FlatDatum::Bytes(&offset.to_le_bytes()),
+                FlatDatum::Bytes(&length.to_le_bytes()),
+                FlatDatum::Bytes(&checksum.to_le_bytes()),
             ],
             index_limit,
         )?;
@@ -176,39 +180,65 @@ pub struct Block<'a> {
     index: FlatBlock<'a>,
 }
 
+fn index_start(bytes: &[u8]) -> Result<usize> {
+    let footer = bytes.len().checked_sub(FOOTER_SIZE).ok_or(Error::InvalidData)?;
+    let (offset, magic) = bytes[footer..].split_at(8);
+    if magic != MAGIC {
+        return Err(Error::InvalidData);
+    }
+    to_offset(u64::from_le_bytes(offset.try_into().unwrap()))
+}
+
+pub(crate) fn suffix_len(bytes: &[u8]) -> Result<u32> {
+    let len = bytes
+        .len()
+        .checked_sub(index_start(bytes)?)
+        .ok_or(Error::InvalidData)?;
+    u32::try_from(len).map_err(|_| Error::SizeOverflow)
+}
+
+/// Validate the same fences and contiguous extents for both read paths.
+pub(crate) fn directory<'a>(
+    suffix: &'a [u8],
+    total: usize,
+    mut visit: impl FnMut(&'a [u8], VerifiedSpan),
+) -> Result<FlatBlock<'a>> {
+    let offset = index_start(suffix)?;
+    if offset.checked_add(suffix.len()) != Some(total) {
+        return Err(Error::InvalidData);
+    }
+    let index = FlatBlock::new(&suffix[..suffix.len() - FOOTER_SIZE])?;
+    if index.row_count() == 0 || index.column_count() != INDEX_COLUMNS {
+        return Err(Error::InvalidData);
+    }
+    let mut prior_key: &[u8] = &[];
+    let mut end = 0;
+    for row in 0..index.row_count() {
+        let key = key_cell(&index, row)?;
+        let extent = span(&index, row)?;
+        let next = extent
+            .offset
+            .checked_add(extent.length)
+            .ok_or(Error::InvalidData)?;
+        if key < prior_key || extent.offset != end || next as usize > offset {
+            return Err(Error::InvalidData);
+        }
+        prior_key = key;
+        end = next;
+        visit(key, extent);
+    }
+    if end as usize != offset {
+        return Err(Error::InvalidData);
+    }
+    Ok(index)
+}
+
 impl<'a> Block<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Self> {
-        let footer_at = bytes
-            .len()
-            .checked_sub(FOOTER_SIZE)
-            .ok_or(Error::InvalidData)?;
-        let (offset, magic) = bytes[footer_at..].split_at(8);
-        if magic != MAGIC {
-            return Err(Error::InvalidData);
-        }
-        let offset = to_offset(u64::from_le_bytes(offset.try_into().unwrap()))?;
-        let index = FlatBlock::new(bytes.get(offset..footer_at).ok_or(Error::InvalidData)?)?;
-        if index.row_count() == 0 || index.column_count() != INDEX_COLUMNS {
-            return Err(Error::InvalidData);
-        }
-        let mut prior_key: &[u8] = &[];
-        let mut end = 0;
-        for row in 0..index.row_count() {
-            let key = key_cell(&index, row)?;
-            let (start, next) = range(&index, row)?;
-            if key < prior_key || start != end || next > offset {
-                return Err(Error::InvalidData);
-            }
-            prior_key = key;
-            end = next;
-        }
-        if end != offset {
-            return Err(Error::InvalidData);
-        }
-        Ok(Self {
-            data: &bytes[..offset],
-            index,
-        })
+        let offset = index_start(bytes)?;
+        let (data, suffix) = bytes.split_at_checked(offset).ok_or(Error::InvalidData)?;
+        let index = directory(suffix, bytes.len(), |_, _| {})?;
+        Ok(Self { data, index })
     }
 
     pub(crate) fn child_end(&self, index: usize) -> Result<&[u8]> {
@@ -216,7 +246,8 @@ impl<'a> Block<'a> {
     }
 
     pub(crate) fn child_range(&self, index: usize) -> Result<(usize, usize)> {
-        range(&self.index, index)
+        let extent = span(&self.index, index)?;
+        Ok((extent.offset as usize, (extent.offset + extent.length) as usize))
     }
 
     pub fn microblock_count(&self) -> usize {
@@ -244,7 +275,7 @@ impl<'a> Block<'a> {
     }
 
     pub fn projected<'b>(&'b self, position: usize, scratch: &'b mut Vec<u8>, columns: Option<&[u32]>) -> Result<crate::Micro<'b>> {
-        let (start, end) = range(&self.index, position)?;
+        let (start, end) = self.child_range(position)?;
         let block = crate::Micro::open(self.data.get(start..end).ok_or(Error::InvalidData)?, scratch, columns)?;
         let last = block.row_count().checked_sub(1).ok_or(Error::InvalidData)?;
         let first = block.cell(0, 0)?.bytes()?;
@@ -266,14 +297,19 @@ fn key_cell<'a>(block: &FlatBlock<'a>, row: usize) -> Result<&'a [u8]> {
     }
 }
 
-fn range(index: &FlatBlock<'_>, row: usize) -> Result<(usize, usize)> {
-    let start = to_offset(index.cell(row, 1)?.as_u64()?)?;
-    let length = to_offset(index.cell(row, 2)?.as_u64()?)?;
-    let end = start
-        .checked_add(length)
-        .filter(|&end| end > start)
-        .ok_or(Error::InvalidData)?;
-    Ok((start, end))
+fn span(index: &FlatBlock<'_>, row: usize) -> Result<VerifiedSpan> {
+    let field = |column| {
+        u32::try_from(index.cell(row, column)?.as_u64()?).map_err(|_| Error::InvalidData)
+    };
+    let length = field(2)?;
+    if length == 0 {
+        return Err(Error::InvalidData);
+    }
+    Ok(VerifiedSpan {
+        offset: field(1)?,
+        length,
+        checksum: field(3)?,
+    })
 }
 
 fn to_offset(value: u64) -> Result<usize> {

@@ -17,7 +17,7 @@ use std::os::fd::AsRawFd;
 
 const TABLET: TabletId = TabletId(42);
 const COUNT: u64 = 32768;
-// Physical prefix of one BLKOBJ02 fragment. Verify it against the real
+// Physical prefix of one BLKOBJ03 fragment. Verify it against the real
 // BlockObject during index construction before trusting any slices.
 const PREFIX: usize = 48;
 
@@ -263,9 +263,15 @@ fn compare_reads() {
 }
 
 #[test]
-fn point_read_checks_only_the_selected_child_after_warmup() {
+fn cold_point_read_checks_only_the_selected_child() {
     let dir = Directory::new("checked-point");
     let (file, table) = make_file(&dir.0.join("data"), SIZES[0]);
+    // No space even for a leaf or a child directory. Repeated probes must
+    // still avoid the damaged neighbor and check their own payload.
+    let pressure = table
+        .root
+        .charge_index(directory::INDEX_BUDGET, directory::INDEX_BUDGET)
+        .unwrap();
     let index = children(&file, &table);
     let get = |n: u64| {
         let key = row_prefix(TABLET, &n.to_be_bytes());
@@ -279,7 +285,6 @@ fn point_read_checks_only_the_selected_child_after_warmup() {
             .next()
             .unwrap()
     };
-    assert_eq!(get(0).unwrap().key, 0u64.to_be_bytes());
     let second = &index[1];
     assert_eq!(second.id, index[0].id);
     let pos = second.start as u64;
@@ -290,9 +295,96 @@ fn point_read_checks_only_the_selected_child_after_warmup() {
         .result
         .unwrap();
     assert!(table.read_macroblock(0).is_err());
-    assert_eq!(get(0).unwrap().key, 0u64.to_be_bytes());
+    assert!(table.scrub().is_err());
+    for _ in 0..2 {
+        assert_eq!(get(0).unwrap().data.payload(), payload(0));
+    }
     let next = decode_key(&index[0].end).unwrap().0;
-    assert!(get(u64::from_be_bytes(next.try_into().unwrap()) + 1).is_err());
+    let damaged = u64::from_be_bytes(next.try_into().unwrap()) + 1;
+    assert!(matches!(
+        get(damaged),
+        Err(Error::Block(BlockError::ChecksumMismatch))
+    ));
+    drop(pressure);
+    assert_eq!(get(0).unwrap().key, 0u64.to_be_bytes());
+    assert!(get(damaged).is_err());
+}
+
+#[test]
+fn damaged_directory_rejects_a_cold_point_read() {
+    let dir = Directory::new("checked-directory");
+    let file = create(&dir.0.join("data"), SIZES[0]);
+    let writer = Writer::new_spanning(&file, TABLET, GROWTH, SpaceBudget::default()).unwrap();
+    let mut writer = RowWriter::new(writer, PAGE).unwrap();
+    for n in 0..80u64 {
+        writer
+            .append(&PhysicalRow {
+                key: n.to_be_bytes().to_vec(),
+                version: 1,
+                data: transaction::FrozenTabletData::Value(payload(n).as_slice().into()),
+            })
+            .unwrap();
+    }
+    let table = writer.finish().unwrap().unwrap();
+    let mut pin = None;
+    let (_, item) = table.macros.entry(0, &mut pin).unwrap();
+    let r = item.object.reference();
+    let at = PREFIX as u64 + r.length.get() - 1;
+    let byte = read(&file, r.first, at as usize, 1)[0];
+    file.region(r.first, at..at + 1)
+        .unwrap()
+        .write_at(&[byte ^ 1], 0)
+        .result
+        .unwrap();
+    let lo = row_prefix(TABLET, &0u64.to_be_bytes());
+    let hi = row_prefix(TABLET, &1u64.to_be_bytes());
+    assert!(matches!(
+        table
+            .rows(
+                (std::ops::Bound::Included(lo), std::ops::Bound::Excluded(hi)),
+                false
+            )
+            .next(),
+        Some(Err(Error::Block(BlockError::ChecksumMismatch)))
+    ));
+}
+
+#[test]
+fn point_lookup_returns_versions_across_children_in_both_directions() {
+    use std::ops::Bound::Included;
+    let dir = Directory::new("point-versions");
+    let file = create(&dir.0.join("data"), SIZES[0]);
+    let writer = Writer::new_spanning(&file, TABLET, GROWTH, SpaceBudget::default()).unwrap();
+    let mut writer = RowWriter::new(writer, PAGE).unwrap();
+    for n in (1..=40).rev() {
+        writer
+            .append(&PhysicalRow {
+                key: b"k".to_vec(),
+                version: n,
+                data: transaction::FrozenTabletData::Value(payload(n).as_slice().into()),
+            })
+            .unwrap();
+    }
+    writer
+        .append(&PhysicalRow {
+            key: b"z".to_vec(),
+            version: 1,
+            data: transaction::FrozenTabletData::Value(payload(0).as_slice().into()),
+        })
+        .unwrap();
+    let table = writer.finish().unwrap().unwrap();
+    let lo = row_prefix(TABLET, b"k");
+    let mut hi = lo.clone();
+    hi.extend([255; 8]);
+    for reverse in [false, true] {
+        let rows = table.rows((Included(lo.clone()), Included(hi.clone())), reverse);
+        let mut expected: Vec<_> = (1..=40).rev().collect();
+        if reverse {
+            expected.reverse();
+        }
+        let versions: Vec<_> = rows.map(|r| r.unwrap().version).collect();
+        assert_eq!(versions, expected);
+    }
 }
 
 #[test]
