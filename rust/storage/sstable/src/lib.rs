@@ -469,3 +469,6 @@ fn read_object(object: &BlockObject) -> Result<Vec<u8>> {
     object.read_at(0, &mut bytes)?;
     Ok(bytes)
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod layout_probe;

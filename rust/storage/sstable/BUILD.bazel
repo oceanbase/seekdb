@@ -17,6 +17,11 @@ native_rust_library(
 rust_test(
     name = "sstable_test",
     crate = ":sstable",
+    deps = [
+        "//rust/libraries/checksum",
+        "//rust/storage/file-io:file_io",
+        "@rust_crates//:libc",
+    ],
 )
 
 rust_test(

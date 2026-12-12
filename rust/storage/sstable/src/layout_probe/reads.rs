@@ -1,0 +1,256 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use std::os::fd::AsRawFd;
+
+const TABLET: TabletId = TabletId(42);
+const COUNT: u64 = 32768;
+// Physical prefix of one BLKOBJ01 fragment. Verify it against the real
+// BlockObject during index construction before trusting any slices.
+const PREFIX: usize = 48;
+
+fn payload(mut n: u64) -> [u8; 512] {
+    let mut bytes = [0; 512];
+    n += 1;
+    for part in bytes.chunks_exact_mut(8) {
+        n ^= n << 13;
+        n ^= n >> 7;
+        n ^= n << 17;
+        part.copy_from_slice(&n.to_le_bytes());
+    }
+    bytes
+}
+
+fn make_file(path: &Path, size: usize) -> (BlockFile, Sstable) {
+    let reference = {
+        let file = create(path, size);
+        let writer = Writer::new_spanning(&file, TABLET, GROWTH, SpaceBudget::default()).unwrap();
+        let mut writer = RowWriter::new(writer, PAGE).unwrap();
+        for n in 0..COUNT {
+            writer
+                .append(&PhysicalRow {
+                    key: n.to_be_bytes().to_vec(),
+                    version: 1,
+                    data: transaction::FrozenTabletData::Value(payload(n).as_slice().into()),
+                })
+                .unwrap();
+        }
+        writer.finish().unwrap().unwrap().reference()
+    };
+    let mut file = UnmarkedBlockFile::open_existing(path, config(size)).unwrap();
+    let table = Sstable::recover(&mut file, TABLET, reference).unwrap();
+    (file.finish_marking().unwrap(), table)
+}
+
+struct Child {
+    end: Vec<u8>,
+    id: BlockId,
+    start: usize,
+    len: usize,
+    crc: u64,
+}
+
+impl Child {
+    fn span(&self) -> (usize, usize) {
+        let start = self.start / PAGE * PAGE;
+        (
+            start,
+            (self.start + self.len).next_multiple_of(PAGE) - start,
+        )
+    }
+    fn fetch(&self, file: &BlockFile) -> Result<Vec<u8>> {
+        let (start, len) = self.span();
+        let buf = read(file, self.id, start, len);
+        let at = self.start - start;
+        if crc32c(0, &buf[at..at + self.len]) != self.crc {
+            return Err(micro_block::Error::ChecksumMismatch.into());
+        }
+        Ok(buf)
+    }
+    fn visit(&self, file: &BlockFile, mut visit: impl FnMut(&Micro<'_>)) {
+        let buf = self.fetch(file).unwrap();
+        let at = self.start % PAGE;
+        let mut scratch = Vec::new();
+        visit(&Micro::open(&buf[at..at + self.len], &mut scratch, None).unwrap());
+    }
+}
+
+// Construct the side index only from complete, verified blocks after recovery.
+fn children(file: &BlockFile, table: &Sstable) -> Vec<Child> {
+    let mut children = Vec::new();
+    for (i, m) in table.macros.iter().enumerate() {
+        let bytes = table.read_macroblock(i).unwrap();
+        let block = bytes.open().unwrap();
+        let id = m.object.reference().first;
+        assert_eq!(read(file, id, PREFIX, bytes.0.len()), bytes.0);
+        for j in 0..block.microblock_count() {
+            let (start, end) = block.child_range(j).unwrap();
+            let mut scratch = Vec::new();
+            let micro = block.projected(j, &mut scratch, Some(&[0])).unwrap();
+            let key = micro
+                .cell(micro.row_count() - 1, 0)
+                .unwrap()
+                .bytes()
+                .unwrap();
+            children.push(Child {
+                end: key.to_vec(),
+                id,
+                start: start + PREFIX,
+                len: end - start,
+                crc: crc32c(0, &bytes.0[start..end]),
+            });
+        }
+    }
+    children
+}
+
+fn check(micro: &Micro<'_>, key: &[u8], n: u64) {
+    let row = (0..micro.row_count())
+        .find(|&i| micro.cell(i, 0).unwrap().bytes().unwrap() == key)
+        .unwrap();
+    assert_eq!(micro.cell(row, 2).unwrap().bytes().unwrap(), payload(n));
+}
+
+fn scan(file: &BlockFile, table: &Sstable, index: &[Child], partial: bool) -> usize {
+    let mut count = 0;
+    let mut bytes = 0;
+    let mut check = |micro: &Micro<'_>| {
+        for i in 0..micro.row_count() {
+            assert_eq!(micro.cell(i, 2).unwrap().bytes().unwrap(), payload(count));
+            count += 1;
+        }
+    };
+    if partial {
+        for child in index {
+            child.visit(file, &mut check);
+            bytes += child.span().1;
+        }
+    } else {
+        for i in 0..table.macroblock_count() {
+            let buf = table.read_macroblock(i).unwrap();
+            let block = buf.open().unwrap();
+            let mut scratch = Vec::new();
+            for j in 0..block.microblock_count() {
+                check(&block.microblock(j, &mut scratch).unwrap());
+            }
+            bytes += file.snapshot().block_size as usize;
+        }
+    }
+    assert_eq!(count, COUNT);
+    bytes
+}
+
+#[test]
+#[ignore = "release benchmark on a local Linux filesystem"]
+fn compare_reads() {
+    let dir = Directory::new("reads");
+    for size in SIZES {
+        let path = dir.0.join(size.to_string());
+        let (file, table) = make_file(&path, size);
+        let begin = Instant::now();
+        let index = children(&file, &table);
+        let extra = index.capacity() * std::mem::size_of::<Child>()
+            + index.iter().map(|c| c.end.capacity()).sum::<usize>();
+        println!(
+            "index,{size},{},{extra},{}",
+            index.len(),
+            begin.elapsed().as_micros()
+        );
+        let fd = fs::File::open(&path).unwrap();
+        for repeat in 0..5 {
+            for cold in [false, true] {
+                for partial in [repeat % 2 == 0, repeat % 2 != 0] {
+                    let mut latency = Vec::new();
+                    let mut bytes = 0;
+                    let mut physical = 0;
+                    let mut misses = 0;
+                    let requests = if cold { 32 } else { 512 };
+                    if !cold {
+                        scan(&file, &table, &index, false);
+                    }
+                    let mut state = repeat + 19u64;
+                    for _ in 0..requests {
+                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        let n = (state >> 32) % COUNT;
+                        let key = row_prefix(TABLET, &n.to_be_bytes());
+                        let before = if cold {
+                            // SAFETY: fd stays open and fadvise does not access user memory.
+                            assert_eq!(
+                                unsafe {
+                                    libc::posix_fadvise(
+                                        fd.as_raw_fd(),
+                                        0,
+                                        0,
+                                        libc::POSIX_FADV_DONTNEED,
+                                    )
+                                },
+                                0
+                            );
+                            stat("read_bytes:")
+                        } else {
+                            0
+                        };
+                        let start = Instant::now();
+                        let mut target = key;
+                        target.extend_from_slice(&(!1u64).to_be_bytes());
+                        if partial {
+                            let child = &index[index.partition_point(|c| c.end < target)];
+                            child.visit(&file, |m| check(m, &target, n));
+                            bytes += child.span().1;
+                        } else {
+                            let buf = table
+                                .read_macroblock(table.lower_bound(&target).unwrap())
+                                .unwrap();
+                            let block = buf.open().unwrap();
+                            let j = block.lower_bound(&target).unwrap().unwrap();
+                            check(&block.microblock(j, &mut Vec::new()).unwrap(), &target, n);
+                            bytes += size;
+                        }
+                        latency.push(start.elapsed().as_nanos());
+                        if cold {
+                            let delta = stat("read_bytes:") - before;
+                            physical += delta;
+                            misses += usize::from(delta > 0);
+                        }
+                    }
+                    latency.sort_unstable();
+                    println!("point,{size},{repeat},{partial},{cold},{requests},{},{},{},{bytes},{physical},{misses}",latency[requests/2],latency[requests*99/100],latency.iter().sum::<u128>());
+                    if !cold {
+                        let start = Instant::now();
+                        let bytes = scan(&file, &table, &index, partial);
+                        println!(
+                            "scan,{size},{repeat},{partial},{bytes},{}",
+                            start.elapsed().as_micros()
+                        );
+                    }
+                }
+            }
+        }
+        let first = &index[0];
+        let pos = first.start as u64;
+        let byte = read(&file, first.id, first.start, 1)[0];
+        file.region(first.id, pos..pos + 1)
+            .unwrap()
+            .write_at(&[byte ^ 1], 0)
+            .result
+            .unwrap();
+        assert!(matches!(
+            first.fetch(&file),
+            Err(Error::Format(micro_block::Error::ChecksumMismatch))
+        ));
+        index[1].fetch(&file).unwrap();
+        assert!(table.read_macroblock(0).is_err());
+    }
+}

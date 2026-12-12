@@ -12,5 +12,7 @@ storage-row = { workspace = true }
 transaction = { workspace = true }
 
 [dev-dependencies]
+checksum = { workspace = true }
+libc = "=0.2.189"
 file-io = { workspace = true }
 wal = { workspace = true }

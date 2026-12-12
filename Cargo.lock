@@ -1711,8 +1711,10 @@ dependencies = [
 name = "sstable"
 version = "0.1.0"
 dependencies = [
+ "checksum",
  "compression",
  "file-io",
+ "libc",
  "micro-block",
  "storage-io",
  "storage-row",

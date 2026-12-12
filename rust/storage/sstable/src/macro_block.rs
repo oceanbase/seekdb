@@ -207,6 +207,11 @@ impl<'a> Block<'a> {
         })
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn child_range(&self, index: usize) -> Result<(usize, usize)> {
+        range(&self.index, index)
+    }
+
     pub fn microblock_count(&self) -> usize {
         self.index.row_count()
     }
