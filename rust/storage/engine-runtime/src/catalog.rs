@@ -395,6 +395,28 @@ fn has_database(read: &tablet_storage::TabletRead, database: &str) -> Result<boo
 }
 
 impl Instance {
+    pub fn list_databases(&self, snapshot: &Snapshot) -> Result<Vec<String>, Error> {
+        let read = self.tablets.pin_read(TABLET, snapshot).map_err(Error::Tablet)?;
+        let rows = read.scan(ScanRange {
+            lower: Included(&[0]),
+            upper: Excluded(&[1]),
+            reverse: false,
+            limit: usize::MAX,
+        }).map_err(Error::Tablet)?;
+        let mut names = vec![DEFAULT_DATABASE.to_owned()];
+        for row in rows {
+            let (key, row) = row.map_err(Error::Tablet)?;
+            if row.value.as_ref() != DATABASE_MARKER {
+                return Err(Error::InvalidCatalog);
+            }
+            let name = std::str::from_utf8(&key[1..]).map_err(|_| Error::InvalidCatalog)?;
+            if name != DEFAULT_DATABASE {
+                names.push(name.to_owned());
+            }
+        }
+        Ok(names)
+    }
+
     pub fn list_tables(&self, snapshot: &Snapshot, database: &str) -> Result<Vec<CatalogTable>, Error> {
         let read = self.tablets.pin_read(TABLET, snapshot).map_err(Error::Tablet)?;
         if !has_database(&read, database)? {

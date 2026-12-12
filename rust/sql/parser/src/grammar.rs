@@ -1987,7 +1987,11 @@ peg::parser! {
                     body:None,format:format.is_some(),replace:false }.into_node())
             }
         rule ddl() -> Node
-            = kw("alter") kw("index") name:ident() kw("alter") kw("column")? column:type_size()
+            = kw("alter") kw("table") name:relation_name() kw("set")
+                unlogged:(kw("unlogged") { true } / kw("logged") { false }) {?
+                Ok(Node::new(Kind::TablePersistence, vec![Node::relation(name)?]).value(u64::from(unlogged)))
+            }
+            / kw("alter") kw("index") name:ident() kw("alter") kw("column")? column:type_size()
               kw("set") kw("statistics") minus:("-" _)? target:type_size() {
                 Node::new(Kind::IndexStatistics, vec![Node::name(name), column, target])
                     .value(u64::from(minus.is_some()))
@@ -2043,7 +2047,7 @@ peg::parser! {
                 Ok(Node::new(Kind::CreatePartition, vec![Node::relation(name)?, Node::relation(parent)?,
                     Node::new(Kind::TableElements, overrides.unwrap_or_default()), bound]))
             }
-            / keyword("create") hints:hint_slot() persistence:(temporary() / unlogged())? kw("table") absent:if_not_exists()? name:relation_name()
+            / keyword("create") hints:hint_slot() from:position!() persistence:(temporary() / unlogged())? to:position!() kw("table") absent:if_not_exists()? name:relation_name()
                 elements:("(" _ start:position!() elements:((from:position!() value:table_element() to:position!() { value.at(from,to) }) ** ("," _)) end:position!() ")" _ { (start,end,elements) })?
                 parents:(kw("inherits") "(" _ names:(relation_name() ++ ("," _)) ")" _ { names })?
                 options:((value:table_option() ("," _)? { value })*) partition:partition_option()?
@@ -2058,6 +2062,7 @@ peg::parser! {
                     query:query.map(|(modifier,query)| ddl::TableQuery { query, modifier, hints:hints.unwrap_or_default() }),
                     temporary, unlogged, if_not_exists:absent.is_some(),
                 }.into_node();
+                node.children.push(Node::new(Kind::TablePersistence,vec![]).at(from,to));
                 if let Some(parents) = parents {
                     node.children.push(Node::new(Kind::Inherits,
                         parents.into_iter().map(Node::relation).collect::<Result<Vec<_>,_>>()?).at(start,end));

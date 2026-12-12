@@ -26,6 +26,7 @@ pub enum ColumnAttribute<'a> {
 }
 
 pub enum DdlStatement<'sql> {
+    TablePersistence { table: TableReference<'sql>, unlogged: bool },
     IndexStatistics { name: &'sql [u8], column: u64, position: usize, target: i128 },
     CommentTable { table: TableReference<'sql>, comment: Option<&'sql [u8]> },
     CreateTable(CreateTable<'sql>),
@@ -62,6 +63,13 @@ pub enum DdlStatement<'sql> {
 /// Resolve the native DDL shape before invoking the catalog publisher.
 pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, StatementError<E>> {
     let ddl = match node.kind() {
+        NodeKind::TablePersistence => {
+            let (name, unlogged) = node.table_persistence().ok_or(StatementError::Syntax)?;
+            DdlStatement::TablePersistence {
+                table: TableReference { database: name.database.map(Node::as_text), name: name.table.as_text() },
+                unlogged,
+            }
+        }
         NodeKind::IndexStatistics => {
             let (name, column, position, target) = node.index_statistics().ok_or(StatementError::Syntax)?;
             DdlStatement::IndexStatistics { name, column, position, target }

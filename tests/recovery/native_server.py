@@ -702,6 +702,18 @@ def run_ddl_constraints(binary, work):
             cursor.execute("CREATE TABLE discarded AS SELECT * FROM copied")
             cursor.execute("ROLLBACK")
             expect_error(cursor, "SELECT * FROM discarded", "42P01")
+            cursor.execute("CREATE TABLE transient_rows(id int)")
+            cursor.execute("CREATE UNIQUE INDEX transient_key ON transient_rows(id)")
+            cursor.execute("INSERT INTO transient_rows VALUES (5)")
+            cursor.execute("ALTER TABLE transient_rows SET UNLOGGED")
+            cursor.execute("BEGIN")
+            cursor.execute("ALTER TABLE transient_rows SET LOGGED")
+            cursor.execute("ROLLBACK")
+            cursor.execute("SELECT * FROM transient_rows")
+            assert cursor.fetchall() == [(5,)]
+            cursor.execute("CREATE UNLOGGED TABLE durable_rows(id int)")
+            cursor.execute("INSERT INTO durable_rows VALUES (9)")
+            cursor.execute("ALTER TABLE durable_rows SET LOGGED")
             cursor.execute("CREATE TABLE pair(x int, y text)")
             cursor.execute("CREATE TABLE pairs(p pair, q pair)")
             cursor.execute("""INSERT INTO pairs VALUES ('(1,"a,b")', '(2,c)')""")
@@ -837,6 +849,12 @@ def run_ddl_constraints(binary, work):
 
     with server(binary, directory, password, log, signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("SELECT * FROM transient_rows")
+            assert cursor.fetchall() == []
+            cursor.execute("INSERT INTO transient_rows VALUES (5)")
+            expect_error(cursor, "INSERT INTO transient_rows VALUES (5)", "23505")
+            cursor.execute("SELECT * FROM durable_rows")
+            assert cursor.fetchall() == [(9,)]
             cursor.execute("SELECT p,q FROM pairs ORDER BY q")
             assert cursor.fetchall() == [('(1,"a,b",)', "(2,c,)"), (None, "(3,d,5)")]
             cursor.execute("ALTER TABLE pair DROP COLUMN y")
@@ -896,6 +914,11 @@ def run_ddl_constraints(binary, work):
             cursor.execute("INSERT INTO metrics(id) VALUES (3)")
             cursor.execute("SELECT value FROM metrics WHERE id=3")
             assert cursor.fetchall() == [(None,)]
+
+    with server(binary, directory, password, log, signal.SIGTERM) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("SELECT * FROM transient_rows")
+            assert cursor.fetchall() == [(5,)]
 
 
 def run_heap_rows(binary, work):

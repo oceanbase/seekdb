@@ -319,6 +319,7 @@ pub enum NodeKind {
     DropDatabase,
     IfExists,
     IfNotExists,
+    TablePersistence,
     IndexStatistics,
     CommentTable,
     CreateTable,

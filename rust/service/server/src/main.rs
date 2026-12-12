@@ -20,6 +20,7 @@ mod rows;
 mod session;
 mod settings_view;
 mod shutdown;
+mod unlogged;
 
 use std::env;
 use std::io;
@@ -81,6 +82,7 @@ fn main() -> io::Result<()> {
         Instance::open(Path::new("."))
             .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?,
     );
+    unlogged::start(&instance)?;
     let authentication = postgres::authentication(password.as_deref(), Arc::clone(&instance));
     drop(password);
     let listener = TcpListener::bind(address)?;
@@ -103,7 +105,7 @@ fn main() -> io::Result<()> {
     if !drained {
         return Err(io::Error::other("transaction engine did not drain"));
     }
-    Ok(())
+    unlogged::clean_shutdown()
 }
 
 fn parse_options(args: &[std::ffi::OsString]) -> io::Result<Values> {

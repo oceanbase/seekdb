@@ -502,6 +502,15 @@ impl Node {
         })
     }
 
+    pub fn persistence_clause(&self) -> Option<crate::Span> {
+        child(self, Kind::TablePersistence).map(Node::span)
+    }
+
+    pub fn table_persistence(&self) -> Option<(TableNameSyntax<'_>, bool)> {
+        (self.kind == Kind::TablePersistence && !self.children.is_empty())
+            .then(|| (TableNameSyntax::from_relation(&self.children[0]), self.value != 0))
+    }
+
     pub fn index_statistics(&self) -> Option<(&[u8], u64, usize, i128)> {
         if self.kind != Kind::IndexStatistics { return None; }
         let column = &self.children[1];

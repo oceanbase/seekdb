@@ -119,7 +119,6 @@ pub(crate) enum Utility {
     DropDomain { name: String, cascade: bool },
     Table(String),
     Reindex(String),
-    SetPersistence { relation: String, action: String },
     Prepare { name: String, query: String },
     Deallocate(String),
     CreateFunction { name: String, function: Function },
@@ -232,12 +231,6 @@ pub(crate) fn utility(source: &[u8]) -> Option<Utility> {
             name: rest[..open].trim().to_owned(),
             arguments: normalize_function_arguments(rest[open + 1..close].trim()),
         });
-    }
-    for action in ["logged", "unlogged"] {
-        let suffix = format!(" set {action}");
-        if let Some(relation) = lower.strip_prefix("alter table ").and_then(|sql| sql.strip_suffix(&suffix)) {
-            return Some(Utility::SetPersistence { relation: relation.trim().to_owned(), action: action.to_owned() });
-        }
     }
     None
 }
