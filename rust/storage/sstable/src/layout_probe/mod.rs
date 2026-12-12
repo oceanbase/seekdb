@@ -23,6 +23,7 @@ use std::{
 use storage_io::{BlockConfig, FileSize};
 
 mod reads;
+mod small;
 
 const PAGE: usize = 4096;
 const SIZES: [usize; 3] = [64 << 10, 256 << 10, 2 << 20];
