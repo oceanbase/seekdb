@@ -14,7 +14,7 @@
 
 impl SqlMode {
     pub fn postgres() -> Self {
-        Self { fold_identifiers: true, ansi_quotes: true, ..Self::default() }
+        Self { fold_identifiers: true, ansi_quotes: true, pipes_as_concat: true, ..Self::default() }
     }
 }
 

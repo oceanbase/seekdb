@@ -211,8 +211,8 @@ fn compile_read(access: &Access<'_>, query: sql_engine::QuerySource<'_>, paramet
 fn compile_write(access: &Access<'_>, source: sql_engine::WriteSource<'_>, parameters: bool)
     -> Result<sql_engine::CompiledWrite<Table>, QueryError>
 {
-    sql_engine::prepare_write(source, parameters, |table, _| {
-        access.write_table(table).map_err(sql_engine::StatementError::Catalog)
+    sql_engine::prepare_write(source, parameters, |table, kind| {
+        access.write_table(table, kind).map_err(sql_engine::StatementError::Catalog)
     }).map_err(QueryError::plan)
 }
 

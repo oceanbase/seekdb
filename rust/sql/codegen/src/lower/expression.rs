@@ -225,7 +225,7 @@ impl<'a> Lowering<'a> {
                     text_type,
                 }
             }
-            BoundExpr::Concat { syntax: ConcatSyntax::Function(_), operands, .. } => {
+            BoundExpr::Concat { syntax: ConcatSyntax::Function(_) | ConcatSyntax::Operator, operands, .. } => {
                 let (text_type, max_bytes) = string_type(expression)?;
                 let inputs = operands.iter().map(|input| self.string_operand(input, text_type))
                     .collect::<Result<_, _>>()?;
@@ -380,6 +380,7 @@ fn resolved_type(expression: &BoundExpr) -> Result<SqlType, LoweringError> {
 fn string_type(expression: &BoundExpr) -> Result<(Option<TextType>, usize), LoweringError> {
     match resolved_type(expression)? {
         SqlType::Char(ty) | SqlType::Varchar(ty) => Ok((Some(ty.text), ty.max_chars as usize * 4)),
+        SqlType::Text(ty) => Ok((Some(ty.text), ty.kind.max_bytes() as usize)),
         SqlType::Varbinary(ty) | SqlType::Binary(ty) => Ok((None, ty.max_bytes as usize)),
         _ => Err(LoweringError::Unsupported),
     }

@@ -323,7 +323,7 @@ impl Table {
         for record in &self.records {
             record.validate(values)?;
         }
-        Self::encode_with_layout(&self.layout, values)
+        Self::encode_with_layout(&self.layout, &values[..self.defaults.len()])
     }
 
     pub(crate) fn encode_with_layout(layout: &RowLayout, values: &[Value]) -> Result<Vec<u8>, QueryError> {
@@ -555,8 +555,12 @@ impl Access<'_> {
     pub(crate) fn write_table(
         &self,
         source: TableReference<'_>,
+        kind: &sql_engine::WriteKind,
     ) -> Result<WriteTable<Table>, QueryError> {
-        let table = self.table(source)?;
+        let mut table = self.table(source)?;
+        if !matches!(kind, sql_engine::WriteKind::Insert) {
+            table.expose_record_fields()?;
+        }
         let columns = table
             .columns
             .iter()
@@ -564,8 +568,7 @@ impl Access<'_> {
             .map(|(slot, column)| WriteColumn {
                 id: column.id,
                 ty: table.layout.column(slot).unwrap().ty,
-                default: table.defaults[slot]
-                    .clone()
+                default: table.defaults.get(slot).cloned().flatten()
                     .map_or(ColumnDefault::Absent, ColumnDefault::Constant),
             })
             .collect();
@@ -995,6 +998,13 @@ impl StatementWriter for Writer<'_> {
         control: executor::ExecContext<'_>,
     ) -> Result<(), QueryError> {
         let table = &storage.table;
+        let merged;
+        let after = if table.records.is_empty() {
+            after
+        } else {
+            merged = table.merge_record_updates(before, after)?;
+            merged.as_slice()
+        };
         let partition = table.partition_for(after)?;
         if partition != at.partition || (table.primary_key.is_some() && row_key(after)? != at.key) {
             let key = if table.primary_key.is_some() {

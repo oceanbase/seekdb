@@ -570,16 +570,7 @@ fn record_literal(items: &[Node], context: BindingContext<'_>) -> Option<BoundEx
             LiteralKind::Null => {}
             LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Decimal | LiteralKind::Float =>
                 bytes.extend_from_slice(literal.text),
-            LiteralKind::String => {
-                let quote = literal.text.is_empty() || literal.text.iter().any(|c|
-                    matches!(c, b',' | b'(' | b')' | b'"' | b'\\') || c.is_ascii_whitespace());
-                if quote { bytes.push(b'"'); }
-                for &c in literal.text {
-                    if matches!(c, b'"' | b'\\') { bytes.push(c); }
-                    bytes.push(c);
-                }
-                if quote { bytes.push(b'"'); }
-            }
+            LiteralKind::String => sql_types::append_record_field(&mut bytes, literal.text),
             _ => return None,
         }
     }

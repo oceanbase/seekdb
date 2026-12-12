@@ -77,31 +77,17 @@ impl Datum {
     fn render(&self) -> Result<Option<String>, QueryError> {
         match self {
             Self::Row { fields, .. } => {
-                let mut output = String::from("(");
+                let mut output = vec![b'('];
                 for (i, (_, child)) in fields.iter().enumerate() {
                     if i != 0 {
-                        output.push(',');
+                        output.push(b',');
                     }
                     if let Some(text) = child.render()? {
-                        if text.is_empty()
-                            || text.contains([',', '(', ')', '"', '\\'])
-                            || text.contains(char::is_whitespace)
-                        {
-                            output.push('"');
-                            for ch in text.chars() {
-                                if matches!(ch, '"' | '\\') {
-                                    output.push(ch)
-                                }
-                                output.push(ch);
-                            }
-                            output.push('"');
-                        } else {
-                            output.push_str(&text)
-                        }
+                        sql_types::append_record_field(&mut output, text.as_bytes());
                     }
                 }
-                output.push(')');
-                Ok(Some(output))
+                output.push(b')');
+                Ok(Some(String::from_utf8(output).map_err(|_| QueryError::InvalidRow)?))
             }
             Self::Field { value, .. } => Ok(match value {
                 Value::Null => None,
