@@ -237,6 +237,11 @@ impl Node {
         crate::expression::is_literal(node).then(|| crate::expression::expression_literal(node))
     }
 
+    pub fn record_parent(&self) -> Option<&[u8]> {
+        let [parent] = self.children.as_slice() else { return None };
+        (parent.kind == Kind::RecordField).then(|| parent.as_text())
+    }
+
     pub fn column_path(&self) -> Option<&[Self]> {
         let node = self.unparenthesized();
         (node.kind == Kind::Column && !node.is_wildcard()).then(|| crate::query::name_parts(node))

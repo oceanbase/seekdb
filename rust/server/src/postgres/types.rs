@@ -103,8 +103,8 @@ pub(super) fn encode(
             Value::Null => encoder.encode_field(&Option::<i64>::None),
             Value::Signed(value) => encode_integer(encoder, column.descriptor.ty, value.into())?,
             Value::Unsigned(value) => encode_integer(encoder, column.descriptor.ty, value.into())?,
-            Value::Float32(value) => encoder.encode_field(&value),
-            Value::Float64(value) => encoder.encode_field(&value),
+            Value::Float32(value) => encoder.encode_field(&Float(value)),
+            Value::Float64(value) => encoder.encode_field(&Float(value)),
             Value::Decimal(value) => encoder.encode_field(&Numeric(value.to_sql_text())),
             Value::Temporal(row_data::Temporal::DateTime(Some(micros))) =>
                 encoder.encode_field(&Timestamp(micros)),
@@ -236,6 +236,35 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
             Ok(value.unwrap_or(Value::Null))
         })
         .collect()
+}
+
+#[derive(Debug)]
+struct Float<T>(T);
+
+impl<T: postgres_types::ToSql> postgres_types::ToSql for Float<T> {
+    fn to_sql(&self, ty: &Type, output: &mut bytes::BytesMut)
+        -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>>
+    {
+        self.0.to_sql(ty, output)
+    }
+
+    fn accepts(ty: &Type) -> bool { T::accepts(ty) }
+
+    postgres_types::to_sql_checked!();
+}
+
+impl<T: pgwire::types::ToSqlText> pgwire::types::ToSqlText for Float<T> {
+    fn to_sql_text(&self, ty: &Type, output: &mut bytes::BytesMut, options: &pgwire::types::format::FormatOptions)
+        -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>>
+    {
+        let start = output.len();
+        let result = self.0.to_sql_text(ty, output, options)?;
+        // The shortest round-trip formatter retains a decimal point for integral floats.
+        if output[start..].ends_with(b".0") {
+            output.truncate(output.len() - 2);
+        }
+        Ok(result)
+    }
 }
 
 #[derive(Debug)]

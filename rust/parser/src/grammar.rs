@@ -236,7 +236,7 @@ peg::parser! {
                 if level < MAX_DEPTH { Ok(()) } else { Err("SQL nesting below 1024 levels") }
             }
         rule enabled(value: bool) = quiet!{ {? if value { Ok(()) } else { Err("SQL mode") } } }
-        rule reserved_word() = text:syntax_text(<$(word())>) {? if reserved(text) { Ok(()) } else { Err("reserved keyword") } }
+        rule reserved_word() = text:syntax_text(<$(word())>) {? if reserved(text) && !(mode.fold_identifiers && text.eq_ignore_ascii_case("key")) { Ok(()) } else { Err("reserved keyword") } }
         rule ident() -> Name
             = quiet!{ start:position!() text:syntax_text(<$("`" ("``" / !"`" [_])* "`")>) end:position!() _
                 { Name { text: text[1..text.len()-1].replace("``", "`"), quoted: true, start, end } }
@@ -378,7 +378,18 @@ peg::parser! {
                 Node::new(Kind::UserVariable,vec![]).text(name.0).at(start,name.1)
         }} / expected!("user variable")
         rule atom(level: usize) -> Node
-            = enabled(mode.fold_identifiers) start:position!() literal:string_expression() "::" _ target:ident() end:position!() {?
+            = enabled(mode.fold_identifiers) start:position!() "(" _ parent:ident() ")" _ "." _ "*" end:position!() _ {?
+                let mut parent = Node::name(parent);
+                parent.children.push(Node::new(Kind::RecordField,vec![]));
+                Node::new(Kind::Column,vec![parent, Node::new(Kind::Star,vec![]).at(end-1,end)]).expression(start,end)
+            }
+            / enabled(mode.fold_identifiers) start:position!() "(" _ parent:ident() ")" _ "." _ field:dotted_ident() {?
+                let end = field.end;
+                let mut field = Node::name(field);
+                field.children.push(Node::name(parent).with_kind(Kind::RecordField));
+                Node::new(Kind::Column,vec![field]).expression(start,end)
+            }
+            / enabled(mode.fold_identifiers) start:position!() literal:string_expression() "::" _ target:ident() end:position!() {?
                 Node::new(Kind::RelationCast,vec![literal,Node::name(target)]).expression(start,end)
             }
             / temporal_literal() / binary_literal() / number() / string_expression() / bool_null() / parameter()
@@ -425,6 +436,9 @@ peg::parser! {
                 }
             }
             / depth(level) value:fulltext_search(level+1) { value }
+            / enabled(mode.fold_identifiers) depth(level) start:position!() kw("row") "(" _ items:expr_list(level+1) ")" end:position!() _ {?
+                Node::new(Kind::ExprList,items).expression(start,end)
+            }
             / depth(level) start:position!() kw("row") "(" _ first:expr(level+1) "," _ rest:expr_list(level+1) ")" end:position!() _ {?
                 let mut values=vec![first]; values.extend(rest); Node::new(Kind::ExprList,values).expression(start,end)
             }

@@ -396,6 +396,12 @@ impl Table {
     fn decode(&self, mut bytes: &[u8]) -> Result<OwnedRow<'_>, QueryError> {
         let mut values = Vec::with_capacity(self.layout.len());
         for slot in 0..self.layout.len() {
+            if matches!(self.columns[slot].visibility, ColumnVisibility::RecordField(_)) {
+                for record in &self.records {
+                    record.expand(&mut values)?;
+                }
+                break;
+            }
             let column = self.layout.column(slot).ok_or(QueryError::InvalidRow)?;
             let (&tag, rest) = bytes.split_first().ok_or(QueryError::InvalidRow)?;
             bytes = rest;
@@ -584,9 +590,10 @@ impl ReadCatalog for Access<'_> {
         &mut self,
         source: TableReference<'_>,
     ) -> Result<ReadTable<Table>, sql_engine::StatementError<QueryError>> {
-        let table = self
+        let mut table = self
             .table(source)
             .map_err(sql_engine::StatementError::Catalog)?;
+        table.expose_record_fields().map_err(sql_engine::StatementError::Catalog)?;
         Ok(ReadTable {
             database: source.database.unwrap_or(self.database).to_vec(),
             name: source.name.to_vec(),

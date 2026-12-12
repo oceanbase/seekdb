@@ -504,6 +504,13 @@ fn bind_rows<'sql, C: BindingCatalog>(
                     prefix.push(AssignmentValue::Default);
                     continue;
                 }
+                if matches!(column.ty.scalar, sql_types::column::ScalarType::Domain(sql_types::DomainType::Record)) {
+                    if let Some(items) = value.row_expression() {
+                        let record = record_literal(items, context)?;
+                        prefix.push(AssignmentValue::Scalar(record));
+                        continue;
+                    }
+                }
                 let operand = OperandInput::read(value, context)?;
                 if !is_insert_scalar(&operand, false) {
                     return None;
@@ -549,6 +556,36 @@ fn bind_rows<'sql, C: BindingCatalog>(
         Some(DecimalTarget { id: column.id, ty })
     }).collect();
     Some(InsertRows { column_order, rows, decimal_targets })
+}
+
+// Fold literal ROW constructors into the same external form as record input.
+// The target descriptor checks field count and field types at assignment.
+fn record_literal(items: &[Node], context: BindingContext<'_>) -> Option<BoundExpr> {
+    use parser::LiteralKind;
+    let mut bytes = vec![b'('];
+    for (slot, item) in items.iter().enumerate() {
+        if slot != 0 { bytes.push(b','); }
+        let literal = item.as_literal()?;
+        match literal.kind {
+            LiteralKind::Null => {}
+            LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Decimal | LiteralKind::Float =>
+                bytes.extend_from_slice(literal.text),
+            LiteralKind::String => {
+                let quote = literal.text.is_empty() || literal.text.iter().any(|c|
+                    matches!(c, b',' | b'(' | b')' | b'"' | b'\\') || c.is_ascii_whitespace());
+                if quote { bytes.push(b'"'); }
+                for &c in literal.text {
+                    if matches!(c, b'"' | b'\\') { bytes.push(c); }
+                    bytes.push(c);
+                }
+                if quote { bytes.push(b'"'); }
+            }
+            _ => return None,
+        }
+    }
+    bytes.push(b')');
+    crate::scalar::text_literal(std::borrow::Cow::Owned(bytes), context.connection_collation,
+        context.utf8_connection, crate::LiteralForm::Text)
 }
 
 fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
