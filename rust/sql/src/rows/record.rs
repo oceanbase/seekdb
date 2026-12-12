@@ -62,8 +62,9 @@ pub(crate) fn dependencies(
 
 #[derive(Clone)]
 pub(crate) struct Record {
-    slot: usize,
+    pub(super) slot: usize,
     fields: Vec<catalog_metadata::Column>,
+    nested: Vec<Record>,
 }
 
 impl Access<'_> {
@@ -83,6 +84,14 @@ impl Access<'_> {
     }
 
     pub(crate) fn record(&self, slot: usize, target: &[u8]) -> Result<Record, QueryError> {
+        self.resolve_record(slot, target, 0)
+    }
+
+    fn resolve_record(&self, slot: usize, target: &[u8], depth: usize) -> Result<Record, QueryError> {
+        use engine_runtime::DefinitionKind;
+        if depth >= 16 {
+            return Err(QueryError::Unsupported);
+        }
         let name = table_name(
             self.database,
             TableReference {
@@ -90,22 +99,61 @@ impl Access<'_> {
                 name: target,
             },
         )?;
-        let table = self
+        let source = if let Some(table) = self
             .instance
             .find_table(&self.snapshot, name)
             .map_err(QueryError::storage)?
-            .ok_or_else(|| QueryError::semantic("42704", format!("type {:?} does not exist", name.table)))?;
-        let parsed = definition(&table)?;
-        let referenced = create(&parsed)?;
-        if referenced.row_types().next().is_some() {
-            return Err(QueryError::Unsupported);
-        }
+        {
+            table.definition
+        } else if let Some(source) = self
+            .instance
+            .find_definition(DefinitionKind::Composite, &self.snapshot, name)
+            .map_err(QueryError::storage)?
+        {
+            source
+        } else if let Some(source) = self
+            .instance
+            .find_definition(DefinitionKind::View, &self.snapshot, name)
+            .map_err(QueryError::storage)?
+        {
+            let fields = crate::session::view::scalar_fields(self, &source)?;
+            return Ok(Record {
+                slot,
+                fields,
+                nested: Vec::new(),
+            });
+        } else {
+            return Err(QueryError::semantic(
+                "42704",
+                format!("type {:?} does not exist", name.table),
+            ));
+        };
+        let parsed = sql_engine::parse_statement(
+            &source,
+            sql_engine::StackBounds {
+                low: 0,
+                high: usize::MAX,
+            },
+            sql_engine::CompileSettings::postgres(),
+        )
+        .map_err(|_| QueryError::InvalidRow)?;
+        let referenced = match parsed.classify::<QueryError>().map_err(QueryError::plan)? {
+            Statement::Ddl {
+                command: DdlStatement::CreateComposite(def) | DdlStatement::CreateTable(def),
+                ..
+            } => def,
+            _ => return Err(QueryError::InvalidRow),
+        };
+        let nested = referenced
+            .row_types()
+            .map(|(slot, _, target)| self.resolve_record(slot, target, depth + 1))
+            .collect::<Result<Vec<_>, _>>()?;
         let columns = referenced
             .bind_elements_for_storage::<QueryError>(true)
             .map_err(QueryError::plan)?
             .columns;
         let fields = Table::layout_for(columns)?.columns;
-        Ok(Record { slot, fields })
+        Ok(Record { slot, fields, nested })
     }
 }
 
@@ -153,15 +201,63 @@ fn fields(input: &[u8], arity: usize) -> Result<Vec<&[u8]>, QueryError> {
     Ok(result)
 }
 
+fn unquote(raw: &[u8]) -> Result<Vec<u8>, QueryError> {
+    let mut text = Vec::new();
+    let mut chars = raw.iter().copied().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            b'\\' => text.push(chars.next().ok_or(QueryError::InvalidRow)?),
+            b'"' if chars.next_if_eq(&b'"').is_some() => text.push(b'"'),
+            b'"' => {}
+            byte => text.push(byte),
+        }
+    }
+    Ok(text)
+}
+
 impl Record {
+    // Only stored records can predate an appended attribute. Keep input validation strict.
+    fn widen(&self, input: &[u8]) -> Result<Option<Vec<u8>>, QueryError> {
+        let parts = split_fields(input, self.fields.len())?;
+        let mut changed = parts.len() < self.fields.len();
+        if !changed && self.nested.is_empty() {
+            return Ok(None);
+        }
+        let mut output = vec![b'('];
+        for i in 0..self.fields.len() {
+            if i > 0 {
+                output.push(b',');
+            }
+            let Some(raw) = parts.get(i) else { continue };
+            if !raw.is_empty() {
+                if let Some(child) = self.nested.iter().find(|child| child.slot == i) {
+                    if let Some(bytes) = child.widen(&unquote(raw)?)? {
+                        sql_types::append_record_field(&mut output, &bytes);
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+            output.extend_from_slice(raw);
+        }
+        output.push(b')');
+        Ok(changed.then_some(output))
+    }
+
+    pub(super) fn deform(&self, values: &mut [Value]) -> Result<(), QueryError> {
+        if let Some(Value::Text(bytes, _)) = values.get_mut(self.slot) {
+            if let Some(updated) = self.widen(bytes)? {
+                *bytes = updated.into();
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn literal(&self, input: &[u8], stored: bool) -> Result<Value, QueryError> {
         let mut value = Value::Text(input.into(), sql_types::DomainType::Record.text_type());
         // Catalog expressions were checked against the descriptor at CREATE VIEW.
         if stored {
-            let arity = split_fields(input, self.fields.len())?.len();
-            for current in arity..self.fields.len() {
-                change_field(&mut value, current, None)?;
-            }
+            self.deform(std::slice::from_mut(&mut value))?;
         }
         self.validate(std::slice::from_ref(&value))?;
         Ok(value)
@@ -169,7 +265,7 @@ impl Record {
 
     pub(super) fn validate(&self, row: &[Value]) -> Result<(), QueryError> {
         if let Some(Value::Text(bytes, _)) = row.get(self.slot) {
-            self.visit_fields(bytes, |_| {})?;
+            self.visit_fields(bytes, &mut |_| {})?;
         }
         Ok(())
     }
@@ -177,14 +273,18 @@ impl Record {
     pub(super) fn expand(&self, values: &mut Vec<Value>) -> Result<(), QueryError> {
         match values.get(self.slot).cloned() {
             Some(Value::Null) => values.resize(values.len() + self.fields.len(), Value::Null),
-            Some(Value::Text(bytes, _)) => self.visit_fields(&bytes, |value| values.push(value))?,
+            Some(Value::Text(bytes, _)) => self.visit_fields(&bytes, &mut |value| values.push(value))?,
             _ => return Err(QueryError::InvalidRow),
         }
         Ok(())
     }
 
-    fn visit_fields(&self, bytes: &[u8], mut emit: impl FnMut(Value)) -> Result<(), QueryError> {
-        for (raw, field) in fields(bytes, self.fields.len())?.into_iter().zip(&self.fields) {
+    fn visit_fields(&self, bytes: &[u8], emit: &mut dyn FnMut(Value)) -> Result<(), QueryError> {
+        for (index, (raw, field)) in fields(bytes, self.fields.len())?
+            .into_iter()
+            .zip(&self.fields)
+            .enumerate()
+        {
             if raw.is_empty() {
                 emit(Value::Null);
                 continue;
@@ -193,15 +293,9 @@ impl Record {
                 .ty
                 .sql_type(sql_types::CollationCoercibility::Implicit)
                 .ok_or(QueryError::Unsupported)?;
-            let mut text = Vec::new();
-            let mut chars = raw.iter().copied().peekable();
-            while let Some(c) = chars.next() {
-                match c {
-                    b'\\' => text.push(chars.next().ok_or(QueryError::InvalidRow)?),
-                    b'"' if chars.next_if_eq(&b'"').is_some() => text.push(b'"'),
-                    b'"' => {}
-                    byte => text.push(byte),
-                }
+            let text = unquote(raw)?;
+            if let Some(child) = self.nested.iter().find(|child| child.slot == index) {
+                child.visit_fields(&text, &mut |_| {})?;
             }
             let s = std::str::from_utf8(&text)
                 .map_err(|_| QueryError::InvalidRow)?
@@ -221,6 +315,9 @@ impl Record {
                     Value::Float32(s.parse().map_err(|_| invalid())?)
                 }
                 SqlType::Floating(_) => Value::Float64(s.parse().map_err(|_| invalid())?),
+                SqlType::Domain(kind @ sql_types::DomainType::Record) => {
+                    Value::Text(text.into(), kind.text_type())
+                }
                 SqlType::Text(ty) => Value::Text(text.into(), ty.text),
                 SqlType::Varchar(ty) | SqlType::Char(ty) => Value::Text(text.into(), ty.text),
                 _ => return Err(QueryError::Unsupported),

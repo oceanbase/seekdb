@@ -2064,6 +2064,19 @@ peg::parser! {
                 Ok(Node::new(Kind::CreatePartition, vec![Node::relation(name)?, Node::relation(parent)?,
                     Node::new(Kind::TableElements, overrides.unwrap_or_default()), bound]))
             }
+            / enabled(mode.fold_identifiers) kw("create") kw("type") name:relation_name() kw("as")
+                "(" _ elements:((name:column() ty:(data_type() / row:ident() { Node::name(row).with_kind(Kind::RelationType) }) {
+                    ddl::Column { name, data_type:ty, tail:Default::default() }.into_node()
+                }) ** ("," _)) ")" _ {?
+                let fields = ddl::CreateTable {
+                    relation:Node::relation(name)?, elements, options:vec![], partition:None,
+                    query:None, temporary:false, unlogged:false, if_not_exists:false,
+                }.into_node();
+                Ok(Node::new(Kind::CreateComposite,vec![fields]))
+            }
+            / enabled(mode.fold_identifiers) kw("drop") kw("type") name:relation_name() {?
+                Ok(Node::new(Kind::DropComposite,vec![Node::relation(name)?]))
+            }
             / keyword("create") hints:hint_slot() from:position!() persistence:(temporary() / unlogged())? to:position!() kw("table") absent:if_not_exists()? name:relation_name()
                 elements:("(" _ start:position!() elements:((from:position!() value:table_element() to:position!() { value.at(from,to) }) ** ("," _)) end:position!() ")" _ { (start,end,elements) })?
                 parents:(kw("inherits") "(" _ names:(relation_name() ++ ("," _)) ")" _ { names })?

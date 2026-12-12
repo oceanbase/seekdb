@@ -27,12 +27,15 @@ pub enum ColumnAttribute<'a> {
 
 pub struct RecordProjection<'a> {
     pub name: &'a [u8],
-    pub relation: &'a [u8],
+    pub relation: Option<&'a [u8]>,
     pub literal: &'a [u8],
+    pub integer: bool,
 }
 
 pub enum DdlStatement<'sql> {
-    CreateView { table: TableReference<'sql>, projections: Vec<RecordProjection<'sql>> },
+    CreateComposite(CreateTable<'sql>),
+    DropComposite(TableReference<'sql>),
+    CreateView { table: TableReference<'sql>, replace: bool, projections: Vec<RecordProjection<'sql>> },
     DropView { table: TableReference<'sql>, if_exists: bool },
     TablePersistence { table: TableReference<'sql>, unlogged: bool },
     IndexStatistics { name: &'sql [u8], column: u64, position: usize, target: i128 },
@@ -79,21 +82,32 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
         NodeKind::CreateView => {
             let view = node.view_definition().ok_or(StatementError::Syntax)?;
             let query = view.query.as_query().ok_or(StatementError::Unsupported)?;
-            if view.alter || view.replace || !view.definer.is_empty() || !matches!(view.check, parser::ViewCheck::None)
+            if view.alter || !view.definer.is_empty() || !matches!(view.check, parser::ViewCheck::None)
                 || !query.has_only_projection_source_filter() || !query.sources().is_empty() || query.filter().is_some()
                 || !view.columns.is_empty() && view.columns.len() != query.projections().len() {
                 return Err(StatementError::Unsupported);
             }
             let mut projections = Vec::new();
             for (slot, projection) in query.projections().enumerate() {
-                let (literal, relation) = projection.expression().as_node().relation_cast().ok_or(StatementError::Unsupported)?;
-                let name = view.columns.get(slot).or_else(|| projection.alias()).map_or(relation, Node::as_text);
-                projections.push(RecordProjection { name, relation, literal });
+                let expr = projection.expression().as_node();
+                let (literal, relation, integer) = if let Some((literal, target)) = expr.relation_cast() {
+                    (literal, Some(target), false)
+                } else {
+                    let literal = expr.as_literal().ok_or(StatementError::Unsupported)?;
+                    match literal.kind {
+                        parser::LiteralKind::String => (literal.text, None, false),
+                        parser::LiteralKind::Integer | parser::LiteralKind::Unsigned => (literal.text, None, true),
+                        _ => return Err(StatementError::Unsupported),
+                    }
+                };
+                let name = view.columns.get(slot).or_else(|| projection.alias()).map(Node::as_text)
+                    .or(relation).unwrap_or(b"?column?");
+                projections.push(RecordProjection { name, relation, literal, integer });
             }
             let name = TableNameSyntax::from_relation(view.relation);
             DdlStatement::CreateView {
                 table: TableReference { database: name.database.map(Node::as_text), name: name.table.as_text() },
-                projections,
+                projections, replace: view.replace,
             }
         }
         NodeKind::DropView => {
@@ -123,13 +137,21 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 comment: comment.filter(|text| !text.is_empty()),
             }
         }
-        NodeKind::CreateTable => {
+        NodeKind::DropComposite => {
+            let name = TableNameSyntax::from_relation(node.composite_operand().ok_or(StatementError::Syntax)?);
+            DdlStatement::DropComposite(TableReference {
+                database: name.database.map(Node::as_text), name: name.table.as_text(),
+            })
+        }
+        NodeKind::CreateTable | NodeKind::CreateComposite => {
+            let composite = node.composite_operand();
+            let node = composite.unwrap_or(node);
             let ddl = binding::ddl::create_table(node).map_err(|error| match error {
                 binding::ddl::CreateTableError::Unsupported => StatementError::Unsupported,
                 binding::ddl::CreateTableError::InvalidEngine => StatementError::Syntax,
             })?;
             let syntax = ddl.syntax;
-            DdlStatement::CreateTable(CreateTable {
+            let definition = CreateTable {
                 target: TableReference {
                     database: syntax.name.database.map(Node::as_text),
                     name: syntax.name.table.as_text(),
@@ -142,7 +164,9 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 elements: syntax.elements,
                 partition: syntax.partition,
                 query: syntax.query,
-            })
+            };
+            if composite.is_some() { DdlStatement::CreateComposite(definition) }
+            else { DdlStatement::CreateTable(definition) }
         }
         NodeKind::AlterTable => {
             let syntax = node.alter_table().ok_or(StatementError::Unsupported)?;
@@ -207,6 +231,39 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 },
                 column: name.as_text(),
                 data_type: column.data_type,
+            }
+        }
+        NodeKind::AlterTable => {
+            let alter = node.alter_table().ok_or(StatementError::Unsupported)?;
+            let [action] = alter.actions else {
+                return Err(StatementError::Unsupported);
+            };
+            if !alter.hints.is_empty() {
+                return Err(StatementError::Unsupported);
+            }
+            let database = alter.name.database.map(Node::as_text);
+            let table = TableReference { database, name: alter.name.table.as_text() };
+            if let Some(AlterTableOptionSyntax::Rename(to)) = action.alter_table_option() {
+                if to.database.is_some() {
+                    return Err(StatementError::Unsupported);
+                }
+                DdlStatement::RenameTable {
+                    from: table,
+                    to: TableReference { database, name: to.table.as_text() },
+                }
+            } else if let Some(AlterColumnDeclarationSyntax::Add {
+                definitions: [definition], json_storage: None,
+            }) = action.alter_column_declarations() {
+                let column = binding::ddl::bind_added_column(definition)
+                    .map_err(|_| StatementError::Unsupported)?;
+                DdlStatement::AlterColumn { table, change: ColumnChange::Add(column) }
+            } else if let Some(AlterColumnMutationSyntax::Drop { column, cascade: false }) = action.alter_column_mutation() {
+                let [name] = parser::name_parts(column) else {
+                    return Err(StatementError::Unsupported);
+                };
+                DdlStatement::AlterColumn { table, change: ColumnChange::Drop(name.as_text()) }
+            } else {
+                return Err(StatementError::Unsupported);
             }
         }
         NodeKind::DropTable => {

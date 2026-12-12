@@ -61,6 +61,14 @@ pub(crate) fn view_definition(node: &Node) -> ViewDefinition<'_> {
 }
 
 impl Node {
+    pub fn composite_operand(&self) -> Option<&Node> {
+        if matches!(self.kind, Kind::CreateComposite | Kind::DropComposite) {
+            self.children.first()
+        } else {
+            None
+        }
+    }
+
     pub fn view_definition(&self) -> Option<ViewDefinition<'_>> {
         (self.kind == Kind::CreateView).then(|| view_definition(self))
     }

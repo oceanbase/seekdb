@@ -422,6 +422,9 @@ impl Table {
                 _ => return Err(QueryError::InvalidRow),
             };
             values.push(value);
+            if let Some(record)=self.records.iter().find(|r|r.slot==slot) {
+                record.deform(&mut values)?;
+            }
         }
         if !bytes.is_empty() {
             return Err(QueryError::InvalidRow);
