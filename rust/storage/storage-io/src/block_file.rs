@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::bitmap::{Bitmap, Fit, Map, Summary, SHARD_PAGES};
 use crate::extents::FreeSpace;
 use crate::{
     capacity, encode_block_header, validate_block_header, BlockError, FileSize, GrowthPolicy,
     HEADER_PAGE_SIZE,
 };
 use file_io::{allocate, AlignedBuffer, Allocation, ExclusiveFile, Transfer};
+use std::collections::BTreeMap;
 use std::collections::{HashMap, VecDeque};
 const PAGE: u64 = HEADER_PAGE_SIZE as u64;
 // A signed file offset has 51 page bits. Zero in the length field means a full configured block.
@@ -138,6 +140,9 @@ enum Slot {
 }
 
 struct State {
+    // With a durable map, slots and free describe temporary reservations only.
+    map: Option<Map>,
+    reads: HashMap<u64, usize>,
     slots: HashMap<u64, Slot>,
     pages: usize,
     full: usize,
@@ -227,6 +232,7 @@ impl HeldBlocks {
 }
 
 struct RegionLease {
+    durable: bool,
     inner: Arc<Inner>,
     index: u64,
     #[cfg(any(test, feature = "ownership-test-support"))]
@@ -282,6 +288,34 @@ impl InitialFile {
 }
 
 impl UnmarkedBlockFile {
+    pub fn use_bitmap(
+        &mut self,
+        generation: u64,
+        summaries: BTreeMap<usize, Summary>,
+        load: impl Fn(usize) -> Result<Bitmap, BlockError> + Send + Sync + 'static,
+    ) -> Result<(), BlockError> {
+        self.check_marking()?;
+        let mut state = self.inner.lock();
+        if generation > MAX_GENERATION
+            || state.map.is_some()
+            || !state.slots.is_empty()
+            || summaries.iter().any(|(n, s)| {
+                n.checked_mul(SHARD_PAGES)
+                    .and_then(|v| v.checked_add(s.high()))
+                    .is_none_or(|end| end > state.pages)
+            })
+        {
+            return Err(BlockError::InvalidHeader);
+        }
+        state.last_generation = generation;
+        state.map = Some(Map::new(summaries, Arc::new(load)));
+        Ok(())
+    }
+
+    pub fn uses_bitmap(&self) -> bool {
+        self.inner.lock().map.is_some()
+    }
+
     pub fn block_size(&self) -> u64 {
         self.inner.block_size
     }
@@ -446,6 +480,8 @@ impl UnmarkedBlockFile {
             let mut free = FreeSpace::default();
             free.release(1, pages);
             Ok(State {
+                map: None,
+                reads: HashMap::new(),
                 slots: HashMap::new(),
                 pages,
                 full: (config.block_size / PAGE) as usize,
@@ -501,7 +537,10 @@ impl UnmarkedBlockFile {
         result
     }
 
-    pub(crate) fn recover_chain(&mut self, members: Vec<BlockMember>) -> Result<BlockGroup, BlockError> {
+    pub(crate) fn recover_chain(
+        &mut self,
+        members: Vec<BlockMember>,
+    ) -> Result<BlockGroup, BlockError> {
         self.check_marking()?;
         self.inner.hold(HeldBlocks::chain(members)?)
     }
@@ -646,6 +685,45 @@ fn cleanup_creation(
 }
 
 impl BlockFile {
+    pub fn verify_reservations(&self, ids: &[BlockId]) -> Result<(), BlockError> {
+        let state = self.inner.lock();
+        for id in ids {
+            if !matches!(state.slots.get(&id.index),Some(Slot::Live{generation, leases:0,..}) if *generation==id.generation)
+            {
+                return Err(BlockError::StaleBlock(id.index));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn pages_in_use(&self, start: usize, end: usize) -> bool {
+        let state = self.inner.lock();
+        state.reads.keys().any(|&index| {
+            let page = (index & PAGE_MASK) as usize;
+            page < end && page + state.units(index) > start
+        })
+    }
+
+    /// Called only after the metadata transaction has selected this allocation map.
+    pub fn install_bitmap(&self, changes: Vec<(usize, Summary, Bitmap)>, ids: &[BlockId]) {
+        let mut state = self.inner.lock();
+        let map = state.map.as_mut().expect("managed file");
+        for (n, s, b) in changes {
+            map.install(n, s, b)
+        }
+        for id in ids {
+            let end = id.start() + state.units(id.index);
+            state
+                .slots
+                .remove(&id.index)
+                .expect("reserved through commit");
+            state.free.release(id.start(), end);
+        }
+        if state.slots.capacity() > 4096 && state.slots.len() < state.slots.capacity() / 4 {
+            state.slots.shrink_to_fit();
+        }
+    }
+
     pub(crate) fn owns_group(&self, group: &BlockGroup) -> bool {
         Arc::ptr_eq(&self.inner, &group.0.inner)
     }
@@ -658,7 +736,8 @@ impl BlockFile {
     pub(crate) fn allocate(&self) -> Result<BlockId, BlockError> {
         let mut state = self.inner.lock();
         self.inner.reclaim_retired(&mut state);
-        state.allocate(true, 1)
+        let start = state.free.first(1).ok_or(BlockError::Exhausted)?;
+        state.allocate(true, 1, start)
     }
 
     /// Allocates one block, growing the file when reusable blocks are exhausted.
@@ -689,10 +768,31 @@ impl BlockFile {
         if pages == 0 || pages > state.full {
             return Err(BlockError::InvalidInput("invalid extent size"));
         }
-        if state.free.first(pages).is_none() {
-            self.inner.extend(&mut state, policy, budget)?;
+        loop {
+            match state.map.as_ref().map_or_else(
+                || state.free.first(pages).map_or(Fit::Full, Fit::Found),
+                |m| m.find(&state.free, pages),
+            ) {
+                Fit::Found(start) => return state.allocate(raw_owner, pages, start),
+                Fit::Full => self.inner.extend(&mut state, policy, budget)?,
+                Fit::Load(n) => {
+                    let map = state.map.as_ref().unwrap();
+                    let (load, version) = (Arc::clone(&map.loader), map.version);
+                    drop(state);
+                    let result = load(n).map(|bits| (bits.summary(), bits));
+                    state = self.inner.lock();
+                    let map = state.map.as_mut().unwrap();
+                    if version != map.version {
+                        continue;
+                    }
+                    let (summary, bits) = result?;
+                    if Some(&summary) != map.summaries.get(&n) {
+                        return Err(BlockError::InvalidHeader);
+                    }
+                    map.remember(n, bits);
+                }
+            }
         }
-        state.allocate(raw_owner, pages)
     }
 
     /// Allocates a block and returns a hold that will return it when dropped.
@@ -736,7 +836,8 @@ impl BlockFile {
         let mut result = Vec::new();
         result.try_reserve_exact(count)?;
         for _ in 0..count {
-            result.push(state.allocate(true, 1)?);
+            let start = state.free.first(1).unwrap();
+            result.push(state.allocate(true, 1, start)?);
         }
         Ok(result)
     }
@@ -776,7 +877,7 @@ impl BlockFile {
         let mut state = self.inner.lock();
         self.inner.reclaim_retired(&mut state);
         let end = state.pages;
-        let live = state.free.tail(end) as u64 * PAGE;
+        let live = state.high() as u64 * PAGE;
         let Some(target) = live
             .saturating_add(reserve)
             .max(2 * self.block_size())
@@ -821,7 +922,7 @@ impl BlockFile {
             PAGE,
             state.pages as u64,
             // Allocation drains this queue before looking at free slots.
-            state.free.pages as u64
+            state.available() as u64
                 + state
                     .retired
                     .iter()
@@ -886,6 +987,15 @@ fn extend_and_sync(file: &File, range: Range<u64>) -> io::Result<()> {
 }
 
 impl State {
+    fn available(&self) -> usize {
+        self.free.pages - self.map.as_ref().map_or(0, |m| m.used)
+    }
+    fn high(&self) -> usize {
+        self.free
+            .tail(self.pages)
+            .max(self.map.as_ref().map_or(1, Map::high))
+    }
+
     fn units(&self, index: u64) -> usize {
         match index >> PAGE_BITS {
             0 => self.full,
@@ -899,6 +1009,19 @@ impl State {
             return Err(BlockError::InvalidBlock(id.index));
         }
         if !self.slots.contains_key(&id.index) {
+            if let Some(map) = &self.map {
+                let base = id.start() / SHARD_PAGES;
+                if id.generation == 0
+                    || id.generation > self.last_generation
+                    || map
+                        .summaries
+                        .get(&base)
+                        .is_none_or(|s| id.start() % SHARD_PAGES + pages > s.high())
+                {
+                    return Err(BlockError::InvalidBlock(id.index));
+                }
+                return Ok(());
+            }
             if !self.recovering {
                 return Err(BlockError::NotAllocated(id.index));
             }
@@ -909,11 +1032,16 @@ impl State {
         }
         Ok(())
     }
-    fn allocate(&mut self, raw_owner: bool, pages: usize) -> Result<BlockId, BlockError> {
+    fn allocate(
+        &mut self,
+        raw_owner: bool,
+        pages: usize,
+        start: usize,
+    ) -> Result<BlockId, BlockError> {
         if self.last_generation == MAX_GENERATION {
             return Err(BlockError::GenerationExhausted);
         }
-        let start = self.free.first(pages).ok_or(BlockError::Exhausted)?;
+
         let index = if pages == self.full {
             start as u64
         } else {
@@ -944,6 +1072,9 @@ impl State {
 
     fn check_hold(&mut self, id: BlockId) -> Result<(), BlockError> {
         self.prepare(id)?;
+        if self.map.is_some() && !self.slots.contains_key(&id.index) {
+            return Ok(());
+        }
         let slot = self
             .slots
             .get(&id.index)
@@ -962,7 +1093,9 @@ impl State {
 
     fn register(&mut self, id: BlockId, raw: bool) -> Result<(), BlockError> {
         self.check_hold(id)?;
-        let slot = self.slots.get_mut(&id.index).unwrap();
+        let Some(slot) = self.slots.get_mut(&id.index) else {
+            return Ok(());
+        };
         match slot {
             Slot::Unknown { leases } => {
                 *slot = Slot::Live {
@@ -1117,27 +1250,33 @@ impl Inner {
         let mut state = self.lock();
         state.prepare(id)?;
         let position = id.index;
-        let slot = state
-            .slots
-            .get_mut(&position)
-            .ok_or(BlockError::InvalidBlock(id.index))?;
-        let leases = match slot {
-            Slot::Live {
-                generation, leases, ..
-            } => {
-                if *generation != id.generation {
-                    return Err(BlockError::StaleBlock(id.index));
+        let durable = state.map.is_some() && !state.slots.contains_key(&position);
+        if durable {
+            *state.reads.entry(position).or_default() += 1;
+        } else {
+            let slot = state
+                .slots
+                .get_mut(&position)
+                .ok_or(BlockError::InvalidBlock(id.index))?;
+            let leases = match slot {
+                Slot::Live {
+                    generation, leases, ..
+                } => {
+                    if *generation != id.generation {
+                        return Err(BlockError::StaleBlock(id.index));
+                    }
+                    leases
                 }
-                leases
-            }
-            Slot::Unknown { leases } => leases,
-            _ => return Err(BlockError::NotAllocated(id.index)),
-        };
-        *leases = leases
-            .checked_add(1)
-            .ok_or(BlockError::InvalidInput("too many region leases"))?;
+                Slot::Unknown { leases } => leases,
+                _ => return Err(BlockError::NotAllocated(id.index)),
+            };
+            *leases = leases
+                .checked_add(1)
+                .ok_or(BlockError::InvalidInput("too many region leases"))?;
+        }
         Ok(BlockRegion {
             lease: Arc::new(RegionLease {
+                durable,
                 inner: Arc::clone(self),
                 index: position,
                 #[cfg(any(test, feature = "ownership-test-support"))]
@@ -1208,7 +1347,7 @@ impl Inner {
             block_size: PAGE,
             capacity: self.capacity(&state),
             total_blocks: state.pages as u64,
-            free_blocks: state.free.pages as u64,
+            free_blocks: state.available() as u64,
             reclamation_failures: state.reclamation_failures,
             pending_release_blocks,
             published_data_blocks,
@@ -1290,6 +1429,14 @@ impl Drop for RegionLease {
         #[cfg(any(test, feature = "ownership-test-support"))]
         let _witness = self.drop_witness.enter();
         let mut state = self.inner.lock();
+        if self.durable {
+            let n = state.reads.get_mut(&self.index).unwrap();
+            *n -= 1;
+            if *n == 0 {
+                state.reads.remove(&self.index);
+            }
+            return;
+        }
         match state.slots.get_mut(&self.index).unwrap() {
             Slot::Live { leases, .. } | Slot::Unknown { leases } => *leases -= 1,
             Slot::Pending { leases } => {
@@ -1303,6 +1450,13 @@ impl Drop for RegionLease {
 }
 
 impl BlockGroup {
+    pub(crate) fn source(&self) -> UnmarkedBlockFile {
+        UnmarkedBlockFile {
+            inner: Arc::clone(&self.0.inner),
+            marking_valid: true,
+        }
+    }
+
     pub(crate) fn pin_slice(&self, members: &[BlockMember]) -> Result<Self, BlockError> {
         if let [one] = members {
             return self.0.inner.hold(HeldBlocks::Single([*one]));
@@ -1340,7 +1494,7 @@ impl BlockGroup {
 
 impl GroupHold {
     fn set_published(&self, state: &mut State, published: bool) {
-        if self.published.swap(published, Ordering::Relaxed) == published {
+        if state.map.is_some() || self.published.swap(published, Ordering::Relaxed) == published {
             return;
         }
         for block in self.blocks.members() {
@@ -1372,6 +1526,11 @@ impl Drop for GroupHold {
         let recovering = state.recovering;
         for block in self.blocks.members() {
             let position = block.id.index;
+            if state.map.is_some()
+                && !matches!(state.slots.get(&position),Some(Slot::Live{generation,..}) if *generation==block.id.generation())
+            {
+                continue;
+            }
             let slot = state.slots.get_mut(&position).unwrap();
             let Slot::Live { owners, .. } = slot else {
                 unreachable!("group owns its blocks");
@@ -1446,8 +1605,8 @@ impl BlockFile {
     /// could absorb the suffix. Keep spare space to avoid resize oscillation.
     pub fn evacuation_boundary(&self, reserve: u64) -> Option<u64> {
         let state = self.inner.lock();
-        let used = (state.pages - state.free.pages) as u64 * PAGE;
-        let high = state.free.tail(state.pages) as u64 * PAGE;
+        let used = (state.pages - state.available()) as u64 * PAGE;
+        let high = state.high() as u64 * PAGE;
         let holes = high - used;
         (holes >= reserve && holes >= high / 3 && holes >= 2 * self.block_size())
             .then_some(used + holes / 2)

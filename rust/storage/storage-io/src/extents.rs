@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(super) struct FreeSpace {
-    ranges: BTreeMap<usize, usize>,
+    pub ranges: BTreeMap<usize, usize>,
     pub pages: usize,
 }
 
