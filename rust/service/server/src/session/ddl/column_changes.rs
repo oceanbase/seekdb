@@ -114,6 +114,71 @@ mod tests {
     }
 
     #[test]
+    fn projected_history_crosses_flush_patch_delete_and_reinsert() {
+        let dir = tempfile::tempdir().unwrap();
+        let Instance { main, kv } = Instance::open(dir.path()).unwrap();
+        let config_path = dir.path().join("etc/test.conf");
+        Config::install(&config_path, Default::default()).unwrap();
+        let config = Arc::new(Config::open(&config_path, Default::default()).unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        let mut session = Session::new(main.clone(), config, socket, 1);
+        query(&mut session, "CREATE TABLE people(id BIGINT PRIMARY KEY, city BIGINT, age BIGINT)");
+        query(&mut session, "INSERT INTO people VALUES(1, 10, 20)");
+        main.checkpoint().unwrap();
+        let engine = main.transaction_engine();
+        let snapshot = || engine.snapshot(None).unwrap();
+        let tablet = Catalog::new(&main).find_table(&snapshot(), "people").unwrap().unwrap().tablet;
+        let layout = main.physical_layout(tablet, &snapshot()).unwrap().unwrap();
+        let city = layout.columns()[1].id;
+        let age = layout.columns()[2].id;
+        let key = (1_u64 ^ (1 << 63)).to_be_bytes();
+        let read = |view: &transaction::Snapshot, ids: &[u32]| {
+            let read = main.tablets().pin_columns(tablet, view, ids).unwrap();
+            let row = read.get_many(&[&key]).unwrap().pop().unwrap()?;
+            let mut values = Vec::new();
+            layout.visit_projected(&row.value, ids, |_, value| {
+                values.push(value.map(|v| i64::from_le_bytes(v.try_into().unwrap())));
+                Some(())
+            }).unwrap();
+            Some(values)
+        };
+        let base = snapshot();
+        query(&mut session, "UPDATE people SET city=11 WHERE id=1");
+        let middle = snapshot();
+        query(&mut session, "UPDATE people SET age=21 WHERE id=1");
+        assert_eq!(read(&middle, &[city, age]), Some(vec![Some(11), Some(20)]));
+        assert_eq!(read(&snapshot(), &[age]), Some(vec![Some(21)]));
+        main.checkpoint().unwrap();
+        query(&mut session, "DELETE FROM people WHERE id=1");
+        let deleted = snapshot();
+        query(&mut session, "INSERT INTO people VALUES(1, 12, NULL)");
+        main.checkpoint().unwrap();
+        main.tablets().compact_history(engine.reader(), tablet).unwrap();
+        assert_eq!(read(&base, &[city]), Some(vec![Some(10)]));
+        assert_eq!(read(&middle, &[city, age]), Some(vec![Some(11), Some(20)]));
+        assert_eq!(read(&deleted, &[age]), None);
+        assert_eq!(read(&snapshot(), &[city, age]), Some(vec![Some(12), None]));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for n in 0..32u8 {
+                    let mut tx = kv.begin().unwrap();
+                    tx.put(b"concurrent/component", &[n; 4096]).unwrap();
+                    tx.commit().unwrap();
+                }
+            });
+            for n in 0..32 {
+                query(&mut session, &format!("UPDATE people SET city={n} WHERE id=1"));
+                if n % 8 == 0 { main.checkpoint().unwrap(); }
+            }
+        });
+        assert_eq!(kv.get(b"concurrent/component").unwrap().unwrap(), [31; 4096]);
+        assert_eq!(read(&snapshot(), &[city, age]), Some(vec![Some(31), None]));
+        assert_eq!(read(&middle, &[city, age]), Some(vec![Some(11), Some(20)]));
+    }
+
+    #[test]
     fn mixed_column_layouts_remain_readable_after_storage_rewrites() {
         let dir = tempfile::tempdir().unwrap();
         let instance = Instance::open(dir.path()).unwrap().main;

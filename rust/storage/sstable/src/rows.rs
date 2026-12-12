@@ -245,10 +245,14 @@ impl StoredValue {
 }
 
 impl StoredRow {
-    fn decode(self) -> Result<PhysicalRow<FrozenRowVersion>> {
+    fn decode(self, opaque_projection: Option<&[u32]>) -> Result<PhysicalRow<FrozenRowVersion>> {
         let payload = self.payload.read()?;
         let data = if self.deleted {
             FrozenTabletData::Delete(payload)
+        } else if let Some(ids) = opaque_projection {
+            // A restored image may carry a complete framed row in one cell.
+            let selected = transaction::project_column_row(&payload, ids).map_err(|_| InvalidData)?;
+            FrozenTabletData::Value(selected.into())
         } else {
             FrozenTabletData::Value(payload)
         };
@@ -452,7 +456,14 @@ impl<T: Deref<Target = Sstable>> Iterator for VersionRows<T> {
         if self.cursor.failed {
             return None;
         }
-        let next = self.cursor.advance(&self.table).and_then(|row| row.map(StoredRow::decode).transpose());
+        let next = self.cursor.advance(&self.table).and_then(|row| {
+            let ids = if self.table.layout.is_none() && self.cursor.include_values {
+                self.cursor.columns.as_deref()
+            } else {
+                None
+            };
+            row.map(|row| row.decode(ids)).transpose()
+        });
         self.cursor.failed = next.is_err();
         next.transpose()
     }

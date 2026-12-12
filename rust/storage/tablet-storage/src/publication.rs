@@ -159,26 +159,6 @@ impl TabletStore {
         Ok(())
     }
 
-    /// Record a major cutoff only after its rows have been published.
-    pub fn install_major_baseline(&self, tablet: TabletId, version: u64) -> Result<(), Error> {
-        if version == 0 {
-            return Err(Error::InvalidExport);
-        }
-        let _guard = self.lock_publisher(tablet)?;
-        let physical = self.pin(tablet)?;
-        if physical.major_baseline()?.is_some_and(|installed| installed >= version) {
-            return Ok(());
-        }
-        if physical.published_through() < version {
-            return Err(Error::CutoffPending);
-        }
-        physical.check_history(version)?;
-        self.tables.update_metadata(&[tablet], |write| {
-            write.put(&Key::MajorBaseline.for_tablet(tablet), &version.to_be_bytes())?;
-            Ok(())
-        })
-    }
-
     /// Freeze and atomically publish applied versions for one tablet.
     /// The returned receipt authorizes eviction of the corresponding resident rows.
     pub fn flush(

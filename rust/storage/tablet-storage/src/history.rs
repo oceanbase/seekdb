@@ -53,7 +53,7 @@ impl TabletStore {
                     break;
                 }
             }
-            self.compact_history_locked(engine.reader(), tablet)
+            self.compact_history_locked(engine.reader(), tablet, None)
         };
         match work() {
             // Tablet GC may have completed between root selection and locking.
@@ -152,15 +152,29 @@ impl TabletStore {
     /// Select the replacement roots and history floor atomically.
     pub fn compact_history(&self, reader: &Reader, tablet: TabletId) -> Result<usize, Error> {
         let _guard = self.lock_publisher(tablet)?;
-        self.compact_history_locked(reader, tablet)
+        self.compact_history_locked(reader, tablet, None)
+    }
+
+    /// Materialize the baseline anchors in the same rewrite that selects the cutoff.
+    pub fn install_major_baseline(&self, reader: &Reader, tablet: TabletId, version: u64) -> Result<(), Error> {
+        let _guard = self.lock_publisher(tablet)?;
+        self.compact_history_locked(reader, tablet, Some(version)).map(|_| ())
     }
 
     fn compact_history_locked(
         &self,
         reader: &Reader,
         tablet: TabletId,
+        baseline: Option<u64>,
     ) -> Result<usize, Error> {
         let physical = self.pin(tablet)?;
+        let installed = physical.major_baseline()?.unwrap_or(0);
+        if let Some(version) = baseline {
+            if version == 0 { return Err(Error::InvalidExport); }
+            if installed >= version { return Ok(0); }
+            if physical.published_through() < version { return Err(Error::CutoffPending); }
+            physical.check_history(version)?;
+        }
         if physical.coverage.is_none() {
             return Ok(0);
         }
@@ -180,12 +194,12 @@ impl TabletStore {
             }
         }
         let resolved = outcomes.values().any(|&keep_pending| !keep_pending);
-        if !resolved && floor <= physical.history_floor && physical.tables.len() < 4 {
+        if baseline.is_none() && !resolved && floor <= physical.history_floor && physical.tables.len() < 4 {
             return Ok(0);
         }
 
         let tablet = physical.tablet;
-        let major_baseline = physical.major_baseline()?.unwrap_or(0);
+        let major_baseline = baseline.unwrap_or(installed);
         let layout = physical.tables.iter().filter_map(|t| t.layout())
             .max_by_key(|schema| schema.generation()).cloned();
         let mut writer = self.row_writer(tablet)?.with_layout(layout.clone())?;
@@ -252,6 +266,9 @@ impl TabletStore {
             }
         }
         self.tables.publish(tablet, &expected, &replacement, |write| {
+            if let Some(version) = baseline {
+                write.put(&Key::MajorBaseline.for_tablet(tablet), &version.to_be_bytes())?;
+            }
             write.put(&Key::HistoryFloor.for_tablet(tablet), &floor.to_be_bytes())
         })?;
         Ok(removed)

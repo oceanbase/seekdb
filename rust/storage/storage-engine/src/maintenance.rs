@@ -339,21 +339,27 @@ mod tests {
                 .args(["--exact", "maintenance::tests::crash_during_cross_tablet_write_recovers_both_or_neither"])
                 .env(ROOT, dir.path()).env(PHASE, phase).status().unwrap();
             assert_eq!(status.code(), Some(42), "failed to reach crash point {phase}");
-            let storage = StorageEngine::open_existing(dir.path()).unwrap();
-            let snapshot = storage.transaction_engine().snapshot(None).unwrap();
-            let mut checked = 0;
-            for tablet in storage.tablets().pin_all().unwrap() {
-                if tablet.id() == crate::METADATA_TABLET { continue; }
-                let view = storage.tablets().pin_read(tablet.id(), &snapshot).unwrap();
-                let rows = view.get_many(&[b"k"]).unwrap();
-                if phase.starts_with("commit") {
-                    assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), vec![7; 128 * 1024]);
-                } else {
-                    assert!(rows[0].is_none());
+            for pass in 0..2 {
+                let storage = StorageEngine::open_existing(dir.path()).unwrap();
+                let snapshot = storage.transaction_engine().snapshot(None).unwrap();
+                let mut checked = 0;
+                for tablet in storage.tablets().pin_all().unwrap() {
+                    if tablet.id() == crate::METADATA_TABLET { continue; }
+                    let view = storage.tablets().pin_read(tablet.id(), &snapshot).unwrap();
+                    let rows = view.get_many(&[b"k"]).unwrap();
+                    if phase.starts_with("commit") {
+                        assert_eq!(rows[0].as_ref().unwrap().value.as_ref(), vec![7; 128 * 1024]);
+                    } else {
+                        assert!(rows[0].is_none());
+                    }
+                    checked += 1;
                 }
-                checked += 1;
+                assert_eq!(checked, 2);
+                if pass == 0 {
+                    drop(snapshot);
+                    storage.checkpoint().unwrap();
+                }
             }
-            assert_eq!(checked, 2);
         }
     }
 

@@ -439,6 +439,36 @@ fn check_sstable_rows(path: &Path) {
     };
     let store = open();
     let table = sstable::Writer::new(store.data_file().unwrap(), tablet, 60 * 1024, growth, budget).unwrap();
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        use storage_row::{Column, Encoder, Kind, Layout};
+        let layout = Layout::new(0, (1..=3).map(|id| Column {
+            id, kind: Kind::Bytes, nullable: false, added: 0, dropped: None, missing: None,
+        }).collect()).unwrap();
+        let mut writer = sstable::RowWriter::new(table, 4096).unwrap().with_layout(Some(Arc::new(layout))).unwrap();
+        let image = |both| {
+            let mut row = Encoder::with_capacity(200_000);
+            row.push(2, Some(&[0x31; 70_000])).unwrap();
+            if both { row.push(3, Some(&[0xa7; 70_000])).unwrap(); }
+            row.finish_image(0).unwrap()
+        };
+        writer.append(&PhysicalRow {
+            key: b"x".to_vec(), version: 1, data: FrozenTabletData::Value(image(true).into()),
+        }).unwrap();
+        let table = writer.finish().unwrap().unwrap();
+        let scan = || table.rows(storage_metadata::Range::all(), false);
+        assert_eq!(scan().next().unwrap().unwrap().data.payload(), image(true));
+        let data = std::fs::read(path).unwrap();
+        let offset = data.windows(64).position(|v| v == [0xa7; 64]).unwrap();
+        let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.seek(SeekFrom::Start(offset as u64)).unwrap();
+        file.write_all(&[0]).unwrap();
+        file.sync_all().unwrap();
+        let selected = scan().select(Some(Arc::from([2]))).next().unwrap().unwrap();
+        assert_eq!(selected.data.payload(), image(false));
+        assert!(scan().next().unwrap().is_err());
+    }
+    let table = sstable::Writer::new(store.data_file().unwrap(), tablet, 60 * 1024, growth, budget).unwrap();
     let mut writer = sstable::RowWriter::new(table, 512).unwrap();
     let mut lob = vec![0x5a; MAX_ROW_BYTES];
     lob[127 * 1024] = 0x75;
@@ -994,9 +1024,14 @@ fn check_history_compaction(directory: &Path) {
     let major = TabletId(3);
     store.register(major).unwrap();
     let baseline = write(major, &[Mutation::put(b"a", b"base"), Mutation::put(b"b", b"deleted later")]);
-    assert!(matches!(store.install_major_baseline(major, baseline), Err(Error::CutoffPending)));
+    assert!(matches!(store.install_major_baseline(engine.reader(), major, baseline), Err(Error::CutoffPending)));
     store.flush(&engine, major).unwrap().unwrap();
-    store.install_major_baseline(major, baseline).unwrap();
+    let pinned = store.pin(major).unwrap();
+    store.install_major_baseline(engine.reader(), major, baseline).unwrap();
+    assert_ne!(pinned.table_references(), store.pin(major).unwrap().table_references());
+    assert_eq!(pinned.major_baseline().unwrap(), None);
+    assert_eq!(pinned.get(b"a", baseline).unwrap().unwrap().data.payload(), b"base");
+    drop(pinned);
     write(major, &[Mutation::put(b"a", b"intermediate")]);
     let latest = write(major, &[
         Mutation::put(b"a", b"current"),
@@ -1008,7 +1043,7 @@ fn check_history_compaction(directory: &Path) {
     drop(store);
 
     let store = TabletStore::open(&data).unwrap();
-    store.install_major_baseline(major, baseline).unwrap();
+    store.install_major_baseline(engine.reader(), major, baseline).unwrap();
     let physical = store.pin(major).unwrap();
     assert_eq!(physical.major_baseline().unwrap(), Some(baseline));
     let versions = physical.versions().unwrap().collect::<Result<Vec<_>, _>>().unwrap();
