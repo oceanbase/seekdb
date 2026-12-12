@@ -161,6 +161,7 @@ pub enum NodeKind {
     HashPartitionElement,
     ListPartitionElement,
     RangePartitionElement,
+    MinValue,
     MaxValue,
     PartitionKeyFunction,
     PartitionHashFunction,

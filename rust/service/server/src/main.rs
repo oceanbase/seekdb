@@ -16,6 +16,7 @@ mod postgres;
 mod postgres_catalog;
 mod postgres_ddl;
 mod maintenance;
+mod relation_catalog;
 mod rows;
 mod session;
 mod settings_view;

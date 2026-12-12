@@ -801,6 +801,20 @@ def run_ddl_constraints(binary, work):
             cursor.execute("INSERT INTO opt_out VALUES (9)")
             cursor.execute("SELECT * FROM opt_out")
             assert cursor.fetchall() == [(9,)]
+            cursor.execute("CREATE TABLE catalog_copy AS SELECT relname, relkind FROM pg_catalog.pg_class WHERE relname='opt_out'")
+            cursor.execute("SELECT * FROM catalog_copy")
+            assert cursor.fetchall() == [("opt_out", "r")]
+            cursor.execute("PREPARE copy_rows AS SELECT a FROM opt_out")
+            expect_error(cursor, "PREPARE copy_rows AS SELECT 42", "42P05")
+            cursor.execute("BEGIN")
+            cursor.execute("CREATE TABLE snapshot_copy AS EXECUTE copy_rows")
+            cursor.execute("SELECT a FROM snapshot_copy")
+            assert cursor.fetchall() == [(9,)]
+            cursor.execute("ROLLBACK")
+            expect_error(cursor, "SELECT a FROM snapshot_copy", "42P01")
+            cursor.execute("CREATE TABLE snapshot_copy AS EXECUTE copy_rows")
+            cursor.execute("DEALLOCATE copy_rows")
+            expect_error(cursor, "CREATE TABLE absent_copy AS EXECUTE copy_rows", "26000")
             cursor.execute("DROP TABLE opt_out")
             cursor.execute("CREATE TABLE pair(x int, y text)")
             cursor.execute("CREATE TABLE pairs(p pair, q pair)")
@@ -955,6 +969,11 @@ def run_ddl_constraints(binary, work):
             assert cursor.fetchall() == [('(new,5)', 2, 'later', 6), ('(old,)', 1, 'plain', None)]
             cursor.execute("SELECT * FROM origin")
             assert cursor.fetchall() == [('b', 2)]
+            cursor.execute("SELECT * FROM catalog_copy")
+            assert cursor.fetchall() == [("opt_out", "r")]
+            cursor.execute("SELECT a FROM snapshot_copy")
+            assert cursor.fetchall() == [(9,)]
+            cursor.execute("DROP TABLE snapshot_copy, catalog_copy")
             cursor.execute("DROP TABLE captures")
             cursor.execute("DROP TYPE wrapper")
             cursor.execute("DROP VIEW origin")

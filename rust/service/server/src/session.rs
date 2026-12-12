@@ -40,7 +40,7 @@ mod role;
 mod column_attribute;
 mod inheritance;
 mod point_reads;
-mod postgres_ctas;
+mod ctas;
 mod write;
 
 use point_reads::{PointRead, PointReads};
@@ -345,8 +345,6 @@ impl Session {
     }
 
     pub(crate) fn describe_prepared(&self, source: &[u8]) -> Result<PreparedMetadata, QueryError> {
-        let expanded = postgres_ddl::expand_execute(source, &self.prepared_sql)?;
-        let source = expanded.as_deref().unwrap_or(source);
         let normalized = postgres_ddl::normalize(source, &self.functions)?;
         let source = normalized.as_deref().unwrap_or(source);
         let parsed = parse(source, self.compile_settings())?;
@@ -420,8 +418,6 @@ impl Session {
             Vec<Vec<Value>>,
         ) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
-        let expanded = postgres_ddl::expand_execute(query, &self.prepared_sql)?;
-        let query = expanded.as_deref().unwrap_or(query);
         let postgres_source = query;
         if self.current_role.is_some() {
             // Roles without grants may change session state but cannot access user data.
@@ -447,7 +443,7 @@ impl Session {
             if let Ok(parsed) = parse(query, self.compile_settings()) {
                 if let Ok(Statement::Ddl { command, source }) = parsed.classify::<QueryError>() {
                     let native = match &command {
-                        DdlStatement::CreateTable(table) => table.invalid_default().is_some() || table.query.is_some()
+                        DdlStatement::CreateTable(table) => table.invalid_default().is_some() || table.query.is_some() || table.execute.is_some()
                             || table.has_hash_partition_count()
                             || !table.is_partitioned() && table.bind_elements_for_storage::<()>(true).is_ok(),
                         DdlStatement::ChangeColumn { .. } | DdlStatement::AlterColumnAttribute { .. }
@@ -597,19 +593,6 @@ impl Session {
                     }
                     return Ok(Reply::Command("REINDEX", None));
                 }
-                postgres_ddl::Utility::Prepare { name, query } => {
-                    self.prepared_sql.insert(name, query);
-                    return Ok(Reply::Command("PREPARE", None));
-                }
-                postgres_ddl::Utility::Deallocate(name) => {
-                    if self.prepared_sql.remove(&name).is_none() {
-                        return Err(QueryError::semantic(
-                            "26000",
-                            format!("prepared statement {name:?} does not exist"),
-                        ));
-                    }
-                    return Ok(Reply::Command("DEALLOCATE", None));
-                }
                 postgres_ddl::Utility::CreateFunction { name, function } => {
                     self.functions.insert(name, function);
                     return Ok(Reply::Command("CREATE FUNCTION", None));
@@ -687,6 +670,22 @@ impl Session {
                 self.explicit_block = matches!(command, TransactionCommand::Begin);
                 Ok(Reply::Command(tag, None))
             },
+            Statement::Session(SessionCommand::Prepare { name, sql }) => {
+                let name = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
+                let sql = std::str::from_utf8(sql).map_err(|_| QueryError::Syntax)?;
+                if self.prepared_sql.contains_key(name) {
+                    return Err(QueryError::semantic("42P05", format!("prepared statement {name:?} already exists")));
+                }
+                self.prepared_sql.insert(name.to_owned(), sql.to_owned());
+                Ok(Reply::Command("PREPARE", None))
+            }
+            Statement::Session(SessionCommand::Deallocate(name)) => {
+                let name = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
+                if self.prepared_sql.remove(name).is_none() {
+                    return Err(QueryError::semantic("26000", format!("prepared statement {name:?} does not exist")));
+                }
+                Ok(Reply::Command("DEALLOCATE", None))
+            }
             Statement::Session(SessionCommand::UseDatabase(database)) => {
                 self.select_database(database).map(|()| Reply::Command("USE", None))
             }
@@ -1022,7 +1021,7 @@ impl Session {
             }
             DdlStatement::CreateTable(table) => {
                 validate_table_declaration(&table)?;
-                if table.query.is_some() {
+                if table.query.is_some() || table.execute.is_some() {
                     return self.create_ctas(&table, source);
                 }
                 let schema = table.target.database;

@@ -160,6 +160,7 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 elements: syntax.elements,
                 partition: syntax.partition,
                 query: syntax.query,
+                execute: node.table_execute(),
             };
             if composite.is_some() { DdlStatement::CreateComposite(definition) }
             else { DdlStatement::CreateTable(definition) }
@@ -298,6 +299,7 @@ pub struct CreateTable<'sql> {
     elements: &'sql [Node],
     partition: Option<&'sql Node>,
     pub query: Option<parser::CreateTableQuery<'sql>>,
+    pub execute: Option<&'sql [u8]>,
 }
 
 #[derive(Clone)]

@@ -22,12 +22,7 @@ use std::collections::{BTreeSet, HashMap};
 use crate::session::{QueryError, SettingsResult};
 use crate::settings_view;
 
-struct Relation {
-    pub(crate) name: String,
-    pub(crate) kind: char,
-    pub(crate) persistence: char,
-    pub(crate) partition: bool,
-}
+use crate::relation_catalog::relations;
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -980,52 +975,7 @@ fn generated_ddl(query: &str, lower: &str) -> Result<SettingsResult, QueryError>
     Ok((vec![settings_view::column(b"?column?", &value)], vec![vec![value]]))
 }
 
-fn relations(instance: &Instance, snapshot: &Snapshot, database: &str) -> Result<Vec<Relation>, QueryError> {
-    let tables = instance.list_tables(snapshot, database).map_err(QueryError::storage)?;
-    let mut relations = Vec::new();
-    for catalog in tables {
-            let parsed = parser::parse(
-                &catalog.table.definition,
-                parser::SqlMode::postgres(),
-                parser::ParseMode::Sql,
-                parser::StackBounds { low: 0, high: usize::MAX },
-            ).map_err(|_| QueryError::InvalidRow)?;
-            let create = parsed.root().create_table().ok_or(QueryError::InvalidRow)?;
-            let persistence = if create.temporary
-                || create.name.database.is_some_and(|schema| schema.as_text().eq_ignore_ascii_case(b"pg_temp"))
-            {
-                't'
-            } else if create.unlogged {
-                'u'
-            } else {
-                'p'
-            };
-            let kind = if create.partition.is_some() { 'p' } else { 'r' };
-            let partition = catalog.table.postgres_definition.as_ref().is_some_and(|source|
-                crate::postgres_ddl::is_partition_of(source));
-            relations.push(Relation { name: catalog.name.clone(), kind, persistence, partition });
-            let statement = sql_engine::parse_statement(
-                &catalog.table.definition,
-                sql_engine::StackBounds { low: 0, high: usize::MAX },
-                sql_engine::CompileSettings::postgres(),
-            ).map_err(|_| QueryError::InvalidRow)?;
-            let sql_engine::Statement::Ddl {
-                command: sql_engine::DdlStatement::CreateTable(create), ..
-            } = statement.classify::<()>().map_err(|_| QueryError::InvalidRow)? else {
-                return Err(QueryError::InvalidRow);
-            };
-            let elements = create.bind_elements_for_storage::<()>(true).map_err(|_| QueryError::InvalidRow)?;
-            let columns = elements.columns;
-            if columns.iter().any(|column| column.key_position != 0) {
-                relations.push(Relation { name: format!("{}_pkey", catalog.name), kind: 'i', persistence, partition: false });
-            }
-            for index in catalog.table.indexes {
-                let name = String::from_utf8(index.name).map_err(|_| QueryError::InvalidRow)?;
-                relations.push(Relation { name, kind: 'i', persistence, partition: false });
-            }
-    }
-    Ok(relations)
-}
+
 
 enum Filter {
     Name(String),

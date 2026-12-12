@@ -119,24 +119,8 @@ pub(crate) enum Utility {
     DropDomain { name: String, cascade: bool },
     Table(String),
     Reindex(String),
-    Prepare { name: String, query: String },
-    Deallocate(String),
     CreateFunction { name: String, function: Function },
     DropFunction { name: String, arguments: String },
-}
-
-pub(crate) fn expand_execute(source: &[u8], prepared: &HashMap<String, String>) -> Result<Option<Vec<u8>>, QueryError> {
-    let Ok(text) = std::str::from_utf8(source) else { return Ok(None) };
-    let lower = text.to_ascii_lowercase();
-    let Some(offset) = lower.find(" as execute ") else { return Ok(None) };
-    let name = lower[offset + 12..].trim().trim_end_matches(';').trim();
-    let query = prepared.get(name).ok_or_else(|| QueryError::semantic(
-        "26000",
-        format!("prepared statement {name:?} does not exist"),
-    ))?;
-    let mut expanded = text[..offset + 4].to_owned();
-    expanded.push_str(query);
-    Ok(Some(expanded.into_bytes()))
 }
 
 pub(crate) fn utility(source: &[u8]) -> Option<Utility> {
@@ -199,16 +183,6 @@ pub(crate) fn utility(source: &[u8]) -> Option<Utility> {
     }
     if let Some(name) = lower.strip_prefix("reindex index ") {
         return Some(Utility::Reindex(name.trim().to_owned()));
-    }
-    if let Some(rest) = lower.strip_prefix("prepare ") {
-        if let Some(split) = rest.find(" as ") {
-            let name = rest[..split].trim().to_owned();
-            let query_start = 8 + split + 4;
-            return Some(Utility::Prepare { name, query: source[query_start..].trim().to_owned() });
-        }
-    }
-    if let Some(name) = lower.strip_prefix("deallocate ") {
-        return Some(Utility::Deallocate(name.trim().trim_start_matches("prepare ").trim().to_owned()));
     }
     for prefix in ["create function ", "create or replace function "] {
         if let Some(rest) = lower.strip_prefix(prefix) {
