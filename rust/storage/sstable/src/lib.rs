@@ -401,7 +401,15 @@ impl Sstable {
         if tablet.0 == 0 || reference.length.get() > (HEADER + MAX_INDEX_BYTES) as u64 {
             return Err(micro_block::Error::InvalidData.into());
         }
-        let root = file.recover_object(reference, BlockKind::Metadata)?;
+        // read_object below already verifies the full root. Only a
+        // spanning root needs a chain walk to locate the later fragments.
+        let root = if file.uses_bitmap() && reference.length.get() <= file.object_payload_capacity() {
+            let first = reference.first;
+            let end = first.offset() + first.allocated_bytes(file.block_size());
+            file.descriptor(reference, BlockKind::Metadata, end)?
+        } else {
+            file.recover_object(reference, BlockKind::Metadata)?
+        };
         let bytes = read_object(&root)?;
         let header = bytes.get(..HEADER).ok_or(micro_block::Error::InvalidData)?;
         let inline = header[..8] == INLINE;

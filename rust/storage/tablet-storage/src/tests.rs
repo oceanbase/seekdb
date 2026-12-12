@@ -1877,6 +1877,8 @@ fn evacuation_preserves_pinned_view_and_shrinks_after_release() {
                 )
                 .unwrap()
         };
+        let cut = std::env::var("TABLET_EVACUATION_CUT");
+        sstable_manifest::INTERRUPT_AFTER_COMMIT.set(i == 1 && cut.as_deref() == Ok("select"));
         run();
         if i == 1 && std::env::var("TABLET_EVACUATION_CUT").as_deref() == Ok("publish") {
             std::process::exit(72);
@@ -1889,6 +1891,7 @@ fn evacuation_preserves_pinned_view_and_shrinks_after_release() {
             value.as_slice()
         );
         drop(old);
+        sstable_manifest::INTERRUPT_AFTER_COMMIT.set(i == 1 && cut.as_deref() == Ok("clear"));
         assert!(run() > 0);
         assert!(file.snapshot().capacity < pinned);
         if i == 1 && std::env::var("TABLET_EVACUATION_CUT").as_deref() == Ok("trim") {
@@ -1915,7 +1918,7 @@ fn evacuation_preserves_pinned_view_and_shrinks_after_release() {
 
 #[test]
 fn restart_selects_only_published_evacuations() {
-    for cut in ["copy", "publish", "trim"] {
+    for cut in ["copy", "select", "publish", "clear", "trim"] {
         let path = std::env::temp_dir().join(format!(
             "evacuation-{}-{}-{cut}",
             std::process::id(),
@@ -1933,6 +1936,7 @@ fn restart_selects_only_published_evacuations() {
         assert_eq!(status.code(), Some(72), "{cut}");
         for _ in 0..2 {
             let store = TabletStore::open_existing(path.join("tables/1")).unwrap();
+            store.scrub().unwrap();
             let view = store.pin(TabletId(92)).unwrap();
             let root = view.table_references()[0].first;
             assert_eq!(root.offset() >= 1 << 20, cut == "copy");
@@ -1949,6 +1953,8 @@ fn restart_selects_only_published_evacuations() {
             let mut rows = view.versions().unwrap();
             assert_eq!(rows.next().unwrap().unwrap().data.payload(), &[9u8; 160_000][..]);
             assert!(rows.next().is_none());
+            while store.reclaim_space().unwrap() {}
+            store.scrub().unwrap();
         }
         std::fs::remove_dir_all(path).unwrap();
     }
@@ -1983,3 +1989,5 @@ fn view_read_does_not_wait_for_metadata_writer() {
     drop(store);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+mod managed;

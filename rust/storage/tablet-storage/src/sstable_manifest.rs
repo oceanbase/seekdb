@@ -26,6 +26,11 @@ use crate::{metadata::Key, sstable, PhysicalTablet, TabletView};
 mod allocation;
 use allocation::{Space, Delta, Install};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static INTERRUPT_AFTER_COMMIT: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+}
+
 const REFERENCE_SIZE: usize = 24;
 
 #[derive(Debug)]
@@ -63,7 +68,7 @@ type ViewChanges = Vec<(TabletId, Option<Arc<TabletView>>)>;
 pub struct Store {
     metadata: storage_metadata::Store,
     data: BlockFile,
-    publication: Mutex<Space>,
+    publication: Arc<Mutex<Space>>,
     state: RwLock<State>,
 }
 
@@ -144,7 +149,7 @@ impl Store {
         Ok(Self {
             metadata,
             data,
-            publication: Mutex::new(space),
+            publication: space,
             state: RwLock::new(State {
                 candidates: views
                     .iter()
@@ -371,8 +376,13 @@ impl Store {
             ) {
                 return Err(error.into());
             }
+            self.data.fence();
             self.write_state()?.uncertain = Some(changes);
             return Err(Error::CommitUnknown(Box::new(error.into())));
+        }
+        #[cfg(test)]
+        if install.is_some() && INTERRUPT_AFTER_COMMIT.get() {
+            std::process::exit(72);
         }
         if let Some(install) = install {
             space.install(&self.data, install)

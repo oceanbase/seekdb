@@ -1640,3 +1640,74 @@ fn a_batch_pins_fragments_in_stream_order_and_readers_release_independently() {
     two.read_at(0, &mut data).unwrap();
     assert_eq!(data, payload);
 }
+
+#[test]
+fn managed_reservations_and_regions_outlive_independent_publications() {
+    use crate::bitmap::Bitmap;
+    let dir = Directory::new();
+    let mut raw = dir.open(5, false);
+    raw.use_bitmap(0, Default::default(), |_| unreachable!())
+        .unwrap();
+    let file = raw.finish_marking().unwrap();
+    let policy = GrowthPolicy {
+        max_bytes: 5 * BLOCK,
+        next_bytes: 0,
+    };
+    let reserve = || file.allocate_owned(policy, Default::default()).unwrap();
+    let (a, first) = reserve();
+    let (b, second) = reserve();
+    let mut bits = Bitmap::empty();
+    bits.change(2, 3, true).unwrap();
+    file.verify_reservations(&[b]).unwrap();
+    file.install_bitmap(vec![(0, bits.summary(), bits)], &[b]);
+    assert!(file.verify_reservations(&[b]).is_err());
+    assert!(file.verify_reservations(&[a]).is_ok());
+    let io = second.region(b, 0..BLOCK).unwrap();
+    let delayed = io.subregion(0..8).unwrap();
+    drop((io, first, second));
+    assert!(file.pages_in_use(2, 3));
+    assert!(!file.pages_in_use(1, 2));
+    let (c, _hold) = reserve();
+    assert_eq!(c.offset(), a.offset());
+    assert_ne!(c.generation(), a.generation());
+    drop(delayed);
+    assert!(!file.pages_in_use(2, 3));
+    assert_eq!(file.snapshot().free_blocks, 2);
+}
+
+#[test]
+fn stale_bitmap_fill_cannot_overwrite_a_concurrent_selection() {
+    use crate::bitmap::Bitmap;
+    use std::sync::{Arc, Barrier};
+    let dir = Directory::new();
+    let mut raw = dir.open(5, false);
+    let mut base = Bitmap::empty();
+    base.change(1, 2, true).unwrap();
+    let mut current = base.clone();
+    current.change(2, 3, true).unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+    let gate = barrier.clone();
+    raw.use_bitmap(2, [(0, base.summary())].into(), move |_| {
+        gate.wait();
+        gate.wait();
+        Ok(base.clone())
+    })
+    .unwrap();
+    let file = raw.finish_marking().unwrap();
+    std::thread::scope(|s| {
+        let writer = s.spawn(|| {
+            file.allocate_owned(
+                GrowthPolicy {
+                    max_bytes: 5 * BLOCK,
+                    next_bytes: 0,
+                },
+                Default::default(),
+            )
+            .unwrap()
+        });
+        barrier.wait();
+        file.install_bitmap(vec![(0, current.summary(), current)], &[]);
+        barrier.wait();
+        assert_eq!(writer.join().unwrap().0.offset(), 3 * BLOCK);
+    });
+}

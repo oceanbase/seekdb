@@ -141,6 +141,7 @@ enum Slot {
 
 struct State {
     // With a durable map, slots and free describe temporary reservations only.
+    fenced: bool,
     map: Option<Map>,
     reads: HashMap<u64, usize>,
     slots: HashMap<u64, Slot>,
@@ -480,6 +481,7 @@ impl UnmarkedBlockFile {
             let mut free = FreeSpace::default();
             free.release(1, pages);
             Ok(State {
+                fenced: false,
                 map: None,
                 reads: HashMap::new(),
                 slots: HashMap::new(),
@@ -685,6 +687,12 @@ fn cleanup_creation(
 }
 
 impl BlockFile {
+    /// Stop cached file handles from changing the file after a lost commit
+    /// acknowledgement. Only a new open can establish the selected map.
+    pub fn fence(&self) {
+        self.inner.lock().fenced = true;
+    }
+
     pub fn verify_reservations(&self, ids: &[BlockId]) -> Result<(), BlockError> {
         let state = self.inner.lock();
         for id in ids {
@@ -768,10 +776,15 @@ impl BlockFile {
         if pages == 0 || pages > state.full || (state.map.is_some() && pages > SHARD_PAGES) {
             return Err(BlockError::InvalidInput("invalid extent size"));
         }
+        // Do not restart a search at shard zero after each cache fill.
+        // Fragmentation and concurrent reservations can defeat more candidate
+        // summaries than the cache holds.
+        let mut from = 0;
         loop {
+            state.check_writable()?;
             match state.map.as_ref().map_or_else(
                 || state.free.first(pages).map_or(Fit::Full, Fit::Found),
-                |m| m.find(&state.free, pages),
+                |m| m.find(&state.free, pages, from),
             ) {
                 Fit::Found(start) => return state.allocate(raw_owner, pages, start),
                 Fit::Full => self.inner.extend(&mut state, policy, budget)?,
@@ -783,6 +796,7 @@ impl BlockFile {
                     state = self.inner.lock();
                     let map = state.map.as_mut().unwrap();
                     if version != map.version {
+                        from = 0;
                         continue;
                     }
                     let (summary, bits) = result?;
@@ -790,6 +804,7 @@ impl BlockFile {
                         return Err(BlockError::InvalidHeader);
                     }
                     map.remember(n, bits);
+                    from = n * SHARD_PAGES;
                 }
             }
         }
@@ -885,6 +900,7 @@ impl BlockFile {
     /// stay out of the free map until the last reference has gone away.
     pub fn trim_tail(&self, reserve: u64) -> Result<u64, BlockError> {
         let mut state = self.inner.lock();
+        state.check_writable()?;
         self.inner.reclaim_retired(&mut state);
         let end = state.pages;
         let live = state.high() as u64 * PAGE;
@@ -997,6 +1013,13 @@ fn extend_and_sync(file: &File, range: Range<u64>) -> io::Result<()> {
 }
 
 impl State {
+    fn check_writable(&self) -> Result<(), BlockError> {
+        if self.fenced {
+            Err(BlockError::InvalidInput("file requires recovery"))
+        } else {
+            Ok(())
+        }
+    }
     fn available(&self) -> usize {
         self.free.pages - self.map.as_ref().map_or(0, |m| m.used)
     }
@@ -1228,6 +1251,7 @@ impl Inner {
         budget: SpaceBudget,
         extend_and_sync: impl FnOnce(&File, Range<u64>) -> io::Result<()>,
     ) -> Result<(), BlockError> {
+        state.check_writable()?;
         block_count(target_bytes, self.block_size)?;
         let count = usize::try_from(target_bytes / PAGE).map_err(|_| BlockError::Exhausted)?;
         let old_count = state.pages;

@@ -114,7 +114,7 @@ impl Space {
         snapshot: &Snapshot,
         file: &mut UnmarkedBlockFile,
         live: bool,
-    ) -> Result<Self> {
+    ) -> Result<Arc<Mutex<Self>>> {
         let header = snapshot.get(HEADER)?;
         if live && header.is_none() {
             return Err(Error::Corrupt);
@@ -155,19 +155,28 @@ impl Space {
             return Err(Error::Corrupt);
         }
         let store = metadata.clone();
+        let publication = Arc::new(Mutex::new(Self {
+            head,
+            readers: VecDeque::new(),
+            prune_at: 1024,
+        }));
+        let selection = Arc::clone(&publication);
         file.use_bitmap(head.generation, summaries, move |n| {
+            // Publication can have committed the new bytes while the allocator
+            // still has the prior summary. Pair the snapshot with installation.
+            // The allocator drops its own lock before invoking this loader.
+            let snapshot = {
+                let _guard = selection.lock().map_err(|_| BlockError::InvalidHeader)?;
+                store.snapshot().map_err(|_| BlockError::InvalidHeader)?
+            };
             Bitmap::decode(
-                store
+                snapshot
                     .get(&key(BITS, n as u64))
                     .map_err(|_| BlockError::InvalidHeader)?
                     .ok_or(BlockError::InvalidHeader)?,
             )
         })?;
-        Ok(Self {
-            head,
-            readers: VecDeque::new(),
-            prune_at: 1024,
-        })
+        Ok(publication)
     }
 
     fn check_head(&self, txn: &Transaction<'_>) -> Result<()> {

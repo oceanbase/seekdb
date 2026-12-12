@@ -110,6 +110,27 @@ impl Bitmap {
         }
         Ok(())
     }
+    fn first_fit(&self, mut start: usize, stop: usize, pages: usize) -> Option<usize> {
+        while start + pages <= stop {
+            let word = start / 64 * 8;
+            let bits =
+                u64::from_le_bytes(self.0[word..word + 8].try_into().unwrap()) >> (start % 64);
+            if bits & 1 != 0 {
+                start += bits.trailing_ones() as usize;
+                continue;
+            }
+            let check = (64 - start % 64).min(pages);
+            if (bits.trailing_zeros() as usize) < check {
+                start += bits.trailing_zeros() as usize + 1;
+                continue;
+            }
+            match (start + check..start + pages).find(|&i| self.occupied(i)) {
+                Some(taken) => start = taken + 1,
+                None => return Some(start),
+            }
+        }
+        None
+    }
     pub fn summary(&self) -> Summary {
         let mut s = Summary {
             used: 0,
@@ -201,9 +222,9 @@ impl Map {
         }
         self.remember(n, b);
     }
-    pub fn find(&self, free: &FreeSpace, pages: usize) -> Fit {
-        for (&mut_start, &end) in &free.ranges {
-            let mut start = mut_start;
+    pub fn find(&self, free: &FreeSpace, pages: usize, from: usize) -> Fit {
+        for (&begin, &end) in &free.ranges {
+            let mut start = begin.max(from);
             while start + pages <= end {
                 let n = start / SHARD_PAGES;
                 let base = n * SHARD_PAGES;
@@ -213,20 +234,16 @@ impl Map {
                         return Fit::Found(start);
                     };
                     start = start.max(base + s.first as usize);
-                    if s.longest as usize >= pages && start + pages <= stop {
+                    // Page zero belongs to the file header and cannot satisfy a fit.
+                    if (n != 0 || s.first != 0 || s.used() < SHARD_PAGES - 1)
+                        && s.longest as usize >= pages
+                        && start + pages <= stop
+                    {
                         let Some((_, bits)) = self.cache.iter().find(|(k, _)| *k == n) else {
                             return Fit::Load(n);
                         };
-                        let mut run = 0;
-                        for i in start..stop {
-                            if bits.occupied(i - base) {
-                                run = 0;
-                            } else {
-                                run += 1;
-                                if run == pages {
-                                    return Fit::Found(i + 1 - pages);
-                                }
-                            }
+                        if let Some(at) = bits.first_fit(start - base, stop - base, pages) {
+                            return Fit::Found(base + at);
                         }
                     }
                 }
@@ -276,7 +293,7 @@ mod tests {
                 .windows(n)
                 .position(|w| !w.contains(&true))
                 .map(|p| p + 1);
-            let got = match map.find(&free, n) {
+            let got = match map.find(&free, n, 0) {
                 Fit::Found(p) => Some(p),
                 Fit::Full => None,
                 _ => panic!(),
