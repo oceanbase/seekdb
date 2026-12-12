@@ -1404,11 +1404,16 @@ impl State {
         } else {
             ObjectLockMode::Exclusive
         };
-        // A schema floor can advance while a durable reservation already excludes DML.
+        // A second schema rewrite can encounter rows written by the first one.
+        // Only the transaction that already reserved this tablet can reuse those locks.
+        let reservation = self.live.tablet_write_reservations.get(&tablet);
+        let reentrant = advancing_write_schema && reservation.is_some_and(|r| r.owner == owner);
+        let blocks = |writer| !reentrant || writer != owner;
         if (!advancing_write_schema && self.held_write_reservations.contains_key(&tablet))
-            || self.live.tablet_write_reservations.get(&tablet).is_some_and(|reservation| reservation.owner != owner)
-            || self.transactions.active_entries().any(|(_, e)| e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet))
-            || self.live.row_locks.get(&tablet).is_some_and(|locks| !locks.is_empty())
+            || reservation.is_some_and(|r| r.owner != owner)
+            || self.transactions.active_entries().any(|(&writer, e)|
+                blocks(writer) && e.workspace().writer.lock().unwrap().tablets.contains_key(&tablet))
+            || self.live.row_locks.get(&tablet).is_some_and(|locks| locks.values().copied().any(blocks))
             || self.tablet_object_lock_conflicts(owner, tablet, lock_mode)
         {
             return Err(Error::Conflict);
