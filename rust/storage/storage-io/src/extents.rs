@@ -68,3 +68,37 @@ impl FreeSpace {
         assert!(self.ranges.insert(left, right).is_none());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fragmented_first_fit_matches_a_page_oracle() {
+        let mut free = FreeSpace::default();
+        let mut used = [false; 256];
+        let mut live = Vec::<(usize, usize)>::new();
+        free.release(0, used.len());
+        let mut seed = 4721u64;
+        for _ in 0..5000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            if !live.is_empty() && seed >> 62 == 0 {
+                let (start, len) = live.swap_remove(seed as usize % live.len());
+                free.release(start, start + len);
+                used[start..start + len].fill(false);
+            } else {
+                let len = 1 + (seed >> 40) as usize % 16;
+                let expected = used.windows(len).position(|r| !r.contains(&true));
+                assert_eq!(free.first(len), expected);
+                if let Some(start) = expected {
+                    assert!(free.take(start, len));
+                    assert!(!free.take(start + len - 1, 2));
+                    used[start..start + len].fill(true);
+                    live.push((start, len));
+                }
+            }
+            assert_eq!(free.pages, used.iter().filter(|&&live| !live).count());
+            assert_eq!(free.tail(used.len()), used.iter().rposition(|&b| b).map_or(0, |p| p + 1));
+        }
+    }
+}
