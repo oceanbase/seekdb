@@ -14,7 +14,7 @@
 
 mod change_stream;
 mod checkpoint;
-mod column_row;
+use storage_row as column_row;
 mod log;
 mod mvcc;
 mod recovery;
@@ -59,8 +59,7 @@ pub fn visit_column_row<'a>(
     mut visit: impl FnMut(u32, Option<&'a [u8]>),
 ) -> Result<()> {
     let mut fields = column_row::Fields::new(row).ok_or(Error::InvalidBatch)?;
-    while let Some((id, field)) = fields.next().ok_or(Error::InvalidBatch)? {
-        let bytes = if field[4..8] == [0; 4] { None } else { Some(&field[8..]) };
+    while let Some((id, bytes)) = fields.next_value().ok_or(Error::InvalidBatch)? {
         visit(id, bytes);
     }
     Ok(())

@@ -19,5 +19,5 @@ rust_test(
 
 native_rust_library(
     crate_name = "transaction",
-    deps = ["//rust/replication/wal:wal"],
+    deps = ["//rust/replication/wal:wal", "//rust/storage/storage-row:storage_row"],
 )

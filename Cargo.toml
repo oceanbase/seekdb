@@ -18,6 +18,7 @@ variables = { path = "rust/runtime/variables" }
 crypto = { path = "rust/libraries/crypto" }
 storage-metadata = { path = "rust/storage/storage-metadata" }
 storage-engine = { path = "rust/storage/storage-engine" }
+storage-row = { path = "rust/storage/storage-row" }
 executor = { path = "rust/sql/executor" }
 file-io = { path = "rust/storage/file-io" }
 fulltext = { path = "rust/retrieval/fulltext" }

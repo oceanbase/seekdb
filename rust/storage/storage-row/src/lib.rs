@@ -12,26 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Ordered column-id rows exchanged with TransactionRowBatch.
+//! Borrowed access and transformations for rows ordered by physical column ID.
+mod encode;
+pub use encode::{Encoder, Selection};
+
 const FORMAT: [u8; 4] = (-1_i32).to_be_bytes();
 const HEADER: usize = 8;
 const INROW_LOB: u32 = 1 << 30;
 
-pub(crate) struct Fields<'a> {
+pub struct Fields<'a> {
     bytes: &'a [u8],
     remaining: u32,
     previous: u32,
 }
 
 impl<'a> Fields<'a> {
-    pub(crate) fn new(row: &'a [u8]) -> Option<Self> {
+    pub fn new(row: &'a [u8]) -> Option<Self> {
         let (header, bytes) = row.split_at_checked(HEADER)?;
         let remaining = u32::from_be_bytes(header[4..].try_into().ok()?);
         (header[..4] == FORMAT && remaining as usize <= bytes.len() / HEADER)
             .then_some(Self { bytes, remaining, previous: 0 })
     }
 
-    pub(crate) fn next(&mut self) -> Option<Option<(u32, &'a [u8])>> {
+    pub fn next(&mut self) -> Option<Option<(u32, &'a [u8])>> {
         if self.remaining == 0 {
             return self.bytes.is_empty().then_some(None);
         }
@@ -50,7 +53,7 @@ impl<'a> Fields<'a> {
     }
 }
 
-pub(crate) fn visit_update(
+pub fn visit_update(
     before: &[u8], delta: &[u8], mut emit: impl FnMut(&[u8]),
 ) -> Option<()> {
     let mut base = Fields::new(before)?;
@@ -72,7 +75,7 @@ pub(crate) fn visit_update(
     change.is_none().then_some(())
 }
 
-pub(crate) fn valid_delta(delta: &[u8]) -> bool {
+pub fn valid_delta(delta: &[u8]) -> bool {
     let Some(mut fields) = Fields::new(delta) else { return false };
     if fields.remaining == 0 {
         return false;
@@ -81,11 +84,11 @@ pub(crate) fn valid_delta(delta: &[u8]) -> bool {
     fields.remaining == 0 && fields.bytes.is_empty()
 }
 
-pub(crate) fn valid_update(before: &[u8], delta: &[u8]) -> bool {
+pub fn valid_update(before: &[u8], delta: &[u8]) -> bool {
     visit_update(before, delta, |_| {}).is_some()
 }
 
-pub(crate) fn merge(before: &[u8], delta: &[u8]) -> Option<Vec<u8>> {
+pub fn merge(before: &[u8], delta: &[u8]) -> Option<Vec<u8>> {
     let mut row = Vec::with_capacity(before.len());
     row.extend_from_slice(before.get(..HEADER)?);
     visit_update(before, delta, |field| row.extend_from_slice(field))?;
@@ -94,7 +97,7 @@ pub(crate) fn merge(before: &[u8], delta: &[u8]) -> Option<Vec<u8>> {
 
 /// Combine projected column images. For an overlapping column, use the
 /// value from `updates`, including an explicit NULL value.
-pub(crate) fn overlay(base: &[u8], updates: &[u8]) -> Option<Vec<u8>> {
+pub fn overlay(base: &[u8], updates: &[u8]) -> Option<Vec<u8>> {
     let mut older = Fields::new(base)?;
     let mut newer = Fields::new(updates)?;
     let mut left = older.next()?;
@@ -130,18 +133,18 @@ pub(crate) fn overlay(base: &[u8], updates: &[u8]) -> Option<Vec<u8>> {
 
 /// Fill sorted, unique column IDs from newest to oldest in one snapshot.
 /// A present field may contain SQL NULL. An absent field remains unfilled.
-pub(crate) struct ProjectedRow<'a> {
+pub struct ProjectedRow<'a> {
     columns: &'a [u32],
     values: Vec<Option<&'a [u8]>>,
     remaining: usize,
 }
 
 impl<'a> ProjectedRow<'a> {
-    pub(crate) fn new(columns: &'a [u32]) -> Self {
+    pub fn new(columns: &'a [u32]) -> Self {
         Self { columns, values: vec![None; columns.len()], remaining: columns.len() }
     }
 
-    pub(crate) fn fill(&mut self, id: u32, field: &'a [u8]) {
+    pub fn fill(&mut self, id: u32, field: &'a [u8]) {
         if let Ok(index) = self.columns.binary_search(&id) {
             if self.values[index].is_none() {
                 self.values[index] = Some(field);
@@ -150,11 +153,11 @@ impl<'a> ProjectedRow<'a> {
         }
     }
 
-    pub(crate) fn is_complete(&self) -> bool {
+    pub fn is_complete(&self) -> bool {
         self.remaining == 0
     }
 
-    pub(crate) fn fill_row(&mut self, row: &'a [u8]) -> Option<()> {
+    pub fn fill_row(&mut self, row: &'a [u8]) -> Option<()> {
         let mut fields = Fields::new(row)?;
         while !self.is_complete() {
             let Some((id, field)) = fields.next()? else { break };
@@ -163,7 +166,7 @@ impl<'a> ProjectedRow<'a> {
         Some(())
     }
 
-    pub(crate) fn encode(self) -> Vec<u8> {
+    pub fn encode(self) -> Vec<u8> {
         let count = (self.columns.len() - self.remaining) as u32;
         let values = self.values.into_iter().flatten();
         let mut row = Vec::with_capacity(8 + values.clone().map(<[u8]>::len).sum::<usize>());
@@ -178,7 +181,7 @@ impl<'a> ProjectedRow<'a> {
 
 /// Project a complete row with its sorted overrides. An empty projection
 /// requests all fields. A NULL field remains present in the result.
-pub(crate) fn project<'a>(
+pub fn project<'a>(
     base_row: &'a [u8],
     overrides: impl Iterator<Item = (u32, &'a [u8])>,
     columns: &'a [u32],

@@ -54,6 +54,7 @@ native-catalog: storage-engine tablet-storage transaction
 
 # Storage (rust/storage)
 storage-engine: file-io storage-metadata tablet-storage transaction wal
+storage-row:
 file-io:
 kv: dev/wal file-io storage-engine storage-metadata tablet-storage transaction
 sstable: dev/file-io dev/wal micro-block storage-io transaction
@@ -64,7 +65,7 @@ tmp-file: file-io
 tablet-storage: dev/wal file-io micro-block sstable storage-io storage-metadata transaction
 
 # Transactions (rust/transaction)
-transaction: wal
+transaction: storage-row wal
 
 # Replication (rust/replication)
 wal: file-io
