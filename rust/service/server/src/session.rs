@@ -34,6 +34,7 @@ use crate::postgres_ddl;
 
 mod checks;
 mod change_column;
+mod role;
 mod column_attribute;
 mod inheritance;
 mod point_reads;
@@ -228,6 +229,9 @@ pub(crate) struct Session {
     functions: HashMap<String, postgres_ddl::Function>,
     domains: HashMap<String, String>,
     catalog: postgres_catalog::State,
+    current_role: Option<String>,
+    message_level: &'static str,
+    control_before: Option<(Option<String>, &'static str)>,
     notices: Vec<String>,
 }
 
@@ -255,6 +259,9 @@ impl Session {
             functions: HashMap::new(),
             domains: HashMap::new(),
             catalog: postgres_catalog::State::default(),
+            current_role: None,
+            message_level: "notice",
+            control_before: None,
             notices: Vec::new(),
         }
     }
@@ -299,6 +306,9 @@ impl Session {
     }
 
     pub(crate) fn take_notices(&mut self) -> Vec<String> {
+        if matches!(self.message_level, "warning" | "error") {
+            self.notices.clear();
+        }
         std::mem::take(&mut self.notices)
     }
 
@@ -372,6 +382,16 @@ impl Session {
         let expanded = postgres_ddl::expand_execute(query, &self.prepared_sql)?;
         let query = expanded.as_deref().unwrap_or(query);
         let postgres_source = query;
+        if self.current_role.is_some() {
+            // Roles without grants may change session state but cannot access user data.
+            let parsed = parse(query, self.compile_settings())?;
+            match parsed.classify::<QueryError>().map_err(QueryError::plan)? {
+                Statement::Transaction(_) | Statement::Session(SessionCommand::AssumeRole(_)
+                    | SessionCommand::SetRole(_) | SessionCommand::ShowSetting(_)
+                    | SessionCommand::ResetSetting(_) | SessionCommand::SetVariable(_)) => {}
+                _ => return Err(QueryError::semantic("42501", "permission denied for current role")),
+            }
+        }
         // Bind supported DDL before any dialect-specific transformation can discard attributes.
         let first = query.trim_ascii_start().split(|byte| byte.is_ascii_whitespace()).next().unwrap_or_default();
         if prepared.is_none() && [b"create".as_slice(), b"alter", b"drop"].iter().any(|word| first.eq_ignore_ascii_case(word)) {
@@ -641,6 +661,32 @@ impl Session {
                         .is_none_or(|name| name.eq_ignore_ascii_case(b"utf8mb4_bin")) =>
             {
                 Ok(Reply::Command("SET", None))
+            }
+            Statement::Session(SessionCommand::CreateRole { name, login, conditional }) =>
+                self.change_role(name, Some(login), conditional),
+            Statement::Session(SessionCommand::DropRole { name, conditional }) =>
+                self.change_role(name, None, conditional),
+            Statement::Session(SessionCommand::AssumeRole(name)) => self.assume_role(Some(name)),
+            Statement::Session(SessionCommand::SetRole(sql_engine::RoleActivation::None)) => self.assume_role(None),
+            Statement::Session(SessionCommand::ResetSetting(name)) => {
+                if name.eq_ignore_ascii_case(b"role") {
+                    self.assume_role(None)?;
+                } else {
+                    self.set_session(VariableAssignment { name, value: VariableValue::Default })?;
+                }
+                Ok(Reply::Command("RESET", None))
+            }
+            Statement::Session(SessionCommand::ShowSetting(name)) => {
+                let text = if name.eq_ignore_ascii_case(b"client_min_messages") {
+                    self.message_level
+                } else if name.eq_ignore_ascii_case(b"role") {
+                    self.current_role.as_deref().unwrap_or("none")
+                } else {
+                    return Err(QueryError::UnknownVariable);
+                };
+                let value = settings_view::text(text);
+                emit(&[settings_view::column(name, &value)], vec![vec![value]])?;
+                Ok(Reply::Rows)
             }
             Statement::Session(SessionCommand::SetVariable(Some(variable))) => {
                 self.set_session(variable).map(|()| Reply::Command("SET", None))
@@ -1084,6 +1130,9 @@ impl Session {
     }
 
     fn set_session(&mut self, variable: VariableAssignment<'_>) -> Result<(), QueryError> {
+        if variable.name.eq_ignore_ascii_case(b"client_min_messages") {
+            return self.set_message_level(variable.value);
+        }
         let key = Key::named(variable.name).filter(|key| key.session()).ok_or(QueryError::UnknownVariable)?;
         key.require_writable(true).map_err(|error| QueryError::Configuration(Arc::new(error)))?;
         let value = match setting_input(variable.value)? {
@@ -1272,6 +1321,12 @@ impl Session {
             } else {
                 self.instance.commit_client(&tx).map_err(QueryError::storage)
             };
+            if let Some((role, level)) = self.control_before.take() {
+                if result.is_err() || matches!(command, TransactionCommand::Rollback) {
+                    self.current_role = role;
+                    self.message_level = level;
+                }
+            }
             if let Err(error) = result {
                 let _ = engine.abort(&tx);
                 return Err(error);

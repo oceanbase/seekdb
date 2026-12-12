@@ -2119,7 +2119,8 @@ peg::parser! {
                 Node::new(Kind::TransactionCharacteristics,vec![Node::optional(access),isolation])
             }
         rule setting() -> Node
-            = kw("set") scope:scope()? kw("transaction") options:transaction_characteristics() {
+            = kw("reset") name:ident() { Node::name(name).with_kind(Kind::ResetSetting) }
+            / kw("set") scope:scope()? kw("transaction") options:transaction_characteristics() {
                 Node::new(Kind::SetTransaction,vec![Node::new(Kind::HiddenInt,vec![]).value(scope.unwrap_or(0)),options])
             }
             / kw("set") assignments:(variable_assignment() ++ ("," _)) {
@@ -2831,7 +2832,8 @@ peg::parser! {
                     partitions:partitions.unwrap_or_default(),hints:hints.unwrap_or_default(),
                 }.into_node())
             }
-        rule sql_statement() -> Node = select(0) / insert() / update() / delete() / transaction() / ddl() / account_statement() / role_statement() / setting() / explain() / show() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
+        rule show_setting() -> Node = kw("show") name:ident() { Node::name(name).with_kind(Kind::ShowSetting) }
+        rule sql_statement() -> Node = select(0) / insert() / update() / delete() / transaction() / ddl() / account_statement() / role_statement() / setting() / explain() / show() / show_setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
         rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / pl_call() / anonymous_statement() / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]

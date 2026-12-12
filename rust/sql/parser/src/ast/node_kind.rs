@@ -438,6 +438,8 @@ pub enum NodeKind {
     UserAssignment,
     UserVariableTarget,
     VariableSet,
+    ResetSetting,
+    ShowSetting,
     VariableValue,
     SetNames,
     SetCharset,

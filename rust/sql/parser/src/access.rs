@@ -407,6 +407,22 @@ pub struct AccountMutationSyntax<'a> {
 }
 
 impl Node {
+    /// A single unqualified principal without authentication or resource clauses.
+    pub fn simple_role_name(&self) -> Option<&[u8]> {
+        let accounts = match self.kind {
+            Kind::CreateRole | Kind::DropRole | Kind::CreateUser | Kind::DropUser
+                if self.children.iter().all(|item| matches!(item.kind,
+                    Kind::Users | Kind::IfExists | Kind::IfNotExists)) => access_accounts(self),
+            Kind::SetRole if access_role_selection(self) == RoleSelection::Listed => access_roles(self),
+            _ => return None,
+        };
+        let [account] = accounts else { return None };
+        if account.children.len() != 1 || account_kind(account) == AccountKind::Current || account_has_host(account) {
+            return None;
+        }
+        Some(account_name(account))
+    }
+
     pub fn account_mutation(&self) -> Option<AccountMutationSyntax<'_>> {
         let input = |node| AccountMutationInput {
             principal: account_principal(node),

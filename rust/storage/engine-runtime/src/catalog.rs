@@ -32,6 +32,14 @@ const TABLE_FORMAT: &[u8; 4] = b"STB3";
 const PARTITIONED_TABLE_FORMAT: &[u8; 4] = b"STB4";
 const POSTGRES_TABLE_FORMAT: &[u8; 4] = b"STB5";
 const DATABASE_MARKER: &[u8] = b"SDB1";
+const ROLE_PREFIX: u8 = 2;
+
+fn role_key(name: &str) -> Result<Vec<u8>, Error> {
+    check_name(name)?;
+    let mut key = vec![ROLE_PREFIX];
+    key.extend_from_slice(name.as_bytes());
+    Ok(key)
+}
 
 #[derive(Clone, Copy)]
 pub struct TableName<'a> {
@@ -284,6 +292,13 @@ pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Res
         .map_err(Error::Tablet)?;
     for row in rows {
         let (key, row) = row.map_err(Error::Tablet)?;
+        if let Some((&ROLE_PREFIX, name)) = key.split_first() {
+            check_name(std::str::from_utf8(name).map_err(|_| Error::InvalidCatalog)?)?;
+            if !matches!(row.value.as_ref(), [0] | [1]) {
+                return Err(Error::InvalidCatalog);
+            }
+            continue;
+        }
         if let Some((0, name)) = key.split_first() {
             check_name(std::str::from_utf8(name).map_err(|_| Error::InvalidCatalog)?)?;
             if row.value.as_ref() != DATABASE_MARKER {
@@ -353,6 +368,41 @@ impl Instance {
             tables.push(CatalogTable { name, table: Table::decode(&row.value)? });
         }
         Ok(tables)
+    }
+
+    /// Roles are cluster-wide. The record stores whether LOGIN was declared.
+    pub fn role_login(&self, snapshot: &Snapshot, name: &str) -> Result<Option<bool>, Error> {
+        let key = role_key(name)?;
+        let read = self.tablets.pin_read(TABLET, snapshot).map_err(Error::Tablet)?;
+        let row = read.get_many(&[&key]).map_err(Error::Tablet)?.pop().flatten();
+        match row.as_ref().map(|row| row.value.as_ref()) {
+            None => Ok(None),
+            Some([0]) => Ok(Some(false)),
+            Some([1]) => Ok(Some(true)),
+            _ => Err(Error::InvalidCatalog),
+        }
+    }
+
+    /// Returns false if the role already exists on create or is absent on drop.
+    pub fn change_role(&self, active: Option<&Transaction>, name: &str, create: Option<bool>) -> Result<bool, Error> {
+        let key = role_key(name)?;
+        let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
+        let snapshot = self.engine.snapshot(active).map_err(Error::Transaction)?;
+        let existing = self.role_login(&snapshot, name)?;
+        if existing.is_some() == create.is_some() {
+            return Ok(false);
+        }
+        let before = existing.map(|login| [u8::from(login)]);
+        let after = create.map(|login| [u8::from(login)]);
+        let stage = |tx: &Transaction| self.change_catalog_record(tx, &key,
+            before.as_ref().map(<[_; 1]>::as_slice), after.as_ref().map(<[_; 1]>::as_slice));
+        if let Some(tx) = active {
+            stage(tx)?;
+        } else {
+            let tx = self.engine.begin(Isolation::ReadCommitted, false).map_err(Error::Transaction)?;
+            self.finish_catalog(&tx, stage(&tx))?;
+        }
+        Ok(true)
     }
 
     pub fn database_exists(&self, snapshot: &Snapshot, database: &str) -> Result<bool, Error> {
