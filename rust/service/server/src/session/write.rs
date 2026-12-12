@@ -68,6 +68,7 @@ impl Session {
         write: sql_engine::WriteSource<'_>,
         parameters: Option<&[Value]>,
     ) -> Result<Reply, QueryError> {
+        let clock = sql_engine::StatementTime::capture();
         self.with_statement(database, |access, writer, control| {
             let plan = compile_write(access, write, parameters.is_some())?;
             if writer.tx.is_read_only() {
@@ -76,7 +77,7 @@ impl Session {
             let storage = access.prepare(&plan.table)?;
             let parameters = parameters.unwrap_or_default();
             let (_, changed) =
-                plan.execute(writer, &storage, parameters, Default::default(), control)?;
+                plan.execute(writer, &storage, parameters, clock.evaluation(None), control)?;
             let tag = match plan.kind {
                 sql_engine::WriteKind::Insert => "INSERT",
                 sql_engine::WriteKind::Update => "UPDATE",

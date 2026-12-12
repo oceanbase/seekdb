@@ -242,6 +242,11 @@ impl Node {
         (parent.kind == Kind::RecordField).then(|| parent.as_text())
     }
 
+    pub fn is_tableoid_regclass(&self) -> bool {
+        matches!(self.column_path(), Some([name]) if name.as_text() == b"tableoid"
+            && name.children.first().is_some_and(|cast| cast.kind == Kind::RelationCast))
+    }
+
     pub fn column_path(&self) -> Option<&[Self]> {
         let node = self.unparenthesized();
         (node.kind == Kind::Column && !node.is_wildcard()).then(|| crate::query::name_parts(node))

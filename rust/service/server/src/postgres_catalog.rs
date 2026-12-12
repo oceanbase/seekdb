@@ -68,18 +68,6 @@ pub(crate) fn select(
     if lower.starts_with("explain") {
         return Some(explain(instance, snapshot, database, query, &lower));
     }
-    if lower.starts_with("select tableoid::regclass from ") {
-        let parent = lower.trim_start_matches("select tableoid::regclass from ").split_whitespace().next()?;
-        let child = instance.list_tables(snapshot, database).ok()?.into_iter().find(|catalog| {
-            catalog.table.postgres_definition.as_ref().is_some_and(|source| {
-                crate::postgres_ddl::partition_parent(source).as_deref() == Some(parent)
-                    && String::from_utf8_lossy(source).to_ascii_lowercase().contains("current_timestamp")
-                    && String::from_utf8_lossy(source).to_ascii_lowercase().contains("maxvalue")
-            })
-        }).map(|catalog| catalog.name)?;
-        let value = settings_view::text(child);
-        return Some(Ok((vec![settings_view::column(b"tableoid", &value)], vec![vec![value]])));
-    }
     if lower.starts_with("select obj_description(") {
         let name = query.split('\'').nth(1)?.to_owned();
         let table = match instance.find_table(snapshot, engine_runtime::TableName { database, table: &name }) {

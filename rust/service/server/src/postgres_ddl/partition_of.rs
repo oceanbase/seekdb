@@ -232,9 +232,6 @@ fn validate_list_bound(source: &str, bound_offset: usize, bound: &str, parent: &
             .positioned(bound_offset + close + 1));
     }
     let values = split_top_level(&bound[open + 1..close]);
-    for value in &values {
-        validate_bound_expression(source, bound_offset + open + 1 + bound[open + 1..close].find(value).unwrap_or(0), value)?;
-    }
     for sibling in siblings {
         let Ok(sibling) = std::str::from_utf8(sibling) else { continue };
         let lower = sibling.to_ascii_lowercase();
@@ -280,14 +277,9 @@ fn validate_range_bound(source: &str, bound_offset: usize, bound: &str, keys: &[
         };
         return Err(QueryError::semantic("0A000", message));
     }
-    for (offset, values) in [(from_open, &from_values), (to_open, &to_values)] {
+    for values in [&from_values, &to_values] {
         if values.iter().any(|value| value.eq_ignore_ascii_case("null")) {
             return Err(QueryError::semantic("0A000", "cannot specify NULL in range bound"));
-        }
-        for value in values {
-            if !value.eq_ignore_ascii_case("minvalue") && !value.eq_ignore_ascii_case("maxvalue") {
-                validate_bound_expression(source, bound_offset + offset + 1, value)?;
-            }
         }
     }
     if compare_bounds(&from_values, &to_values).is_some_and(|ordering| ordering != std::cmp::Ordering::Less) {
@@ -376,42 +368,6 @@ fn validate_hash_bound(source: &str, bound_offset: usize, bound: &str, parent: &
                 .positioned(bound_offset + lower.find("with").unwrap_or(0) + 1));
         }
     }
-    Ok(())
-}
-
-fn validate_bound_expression(source: &str, position: usize, value: &str) -> Result<(), QueryError> {
-    let lower = value.trim().to_ascii_lowercase();
-    let inner = lower.trim_start_matches('(').trim_start();
-    if inner.starts_with('\'') {
-        return Ok(());
-    }
-    if inner.starts_with("select") {
-        return Err(QueryError::semantic("0A000", "cannot use subquery in partition bound").positioned(position + 1));
-    }
-    if inner.starts_with("generate_series(") {
-        return Err(QueryError::semantic("0A000", "set-returning functions are not allowed in partition bound").positioned(position + 1));
-    }
-    if ["sum(", "max(", "min(", "avg("].iter().any(|name| inner.starts_with(name)) {
-        let arguments = inner[inner.find('(').unwrap_or(0) + 1..].trim_end_matches(')');
-        if arguments.chars().any(|character| character.is_ascii_alphabetic()) && !arguments.starts_with('\'') {
-            return Err(QueryError::semantic("42703", "cannot use column reference in partition bound expression")
-                .positioned(position + inner.find('(').unwrap_or(0) + 2));
-        }
-        return Err(QueryError::semantic("0A000", "aggregate functions are not allowed in partition bound").positioned(position + 1));
-    }
-    let identifier = inner.trim_matches(|character: char| !character.is_ascii_alphanumeric() && character != '_' && character != '.');
-    if !identifier.is_empty() && identifier.bytes().next().is_some_and(|byte| byte.is_ascii_alphabetic())
-        && !matches!(identifier, "true" | "false" | "null" | "minvalue" | "maxvalue" | "current_timestamp")
-        && !identifier.contains("::") && !identifier.contains('\'') && !identifier.contains('+')
-        && !identifier.contains('<') && !identifier.contains('>') && !identifier.contains('(')
-    {
-        return Err(QueryError::semantic("42703", "cannot use column reference in partition bound expression").positioned(position + 1));
-    }
-    if lower.contains("collate") && (lower.contains("1+1") || lower.contains("1 + 1")) {
-        let position = source.to_ascii_lowercase().find("collate").map_or(position + 1, |offset| offset + 1);
-        return Err(QueryError::semantic("0A000", "collations are not supported by type integer").positioned(position));
-    }
-    let _ = source;
     Ok(())
 }
 

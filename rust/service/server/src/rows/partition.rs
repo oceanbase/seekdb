@@ -24,6 +24,43 @@ enum Key {
     Text(Vec<u8>),
 }
 
+impl Access<'_> {
+    pub(crate) fn select_tableoid(
+        &self,
+        target: sql_engine::TableReference<'_>,
+        query: sql_engine::QuerySource<'_>,
+    ) -> Result<crate::session::SettingsResult, QueryError> {
+        use executor::ScanReader;
+        let table = self.table(target)?;
+        let storage = self.prepare(&table)?;
+        let mut cursor = storage.cursor(super::Lookup::Base(executor::ScanBounds::Full));
+        let mut rows = Vec::new();
+        while let Some((at, row)) = cursor.next_row()? {
+            let name = table.partitions[at.partition]
+                .child
+                .as_ref()
+                .map_or(&table.name, |c| &c.name);
+            let mut values = row.values().to_vec();
+            values.push(crate::settings_view::text(name.as_str()));
+            rows.push(values);
+        }
+        let mut columns = table.columns.clone();
+        for (slot, column) in columns.iter_mut().enumerate() {
+            column.id = slot as u64;
+        }
+        columns.push(Column {
+            id: columns.len() as u64,
+            name: b"tableoid".to_vec(),
+            visibility: catalog_metadata::ColumnVisibility::Visible,
+            not_null_for_read: true,
+            auto_increment: false,
+            generated: false,
+            ty: crate::settings_view::text_type(false),
+        });
+        crate::settings_view::select_rows(self.database, query, self.database, target.name, columns, rows)
+    }
+}
+
 impl Key {
     fn literal(node: &Node) -> Result<Self, QueryError> {
         if let Some(unary) = node.as_unary() {
@@ -36,6 +73,16 @@ impl Key {
                     .map(Self::Integer)
                     .ok_or(QueryError::Unsupported),
                 parser::UnaryOperator::Plus => Ok(Self::Integer(value)),
+                _ => Err(QueryError::Unsupported),
+            };
+        }
+        if let Some((_, expr)) = sql_engine::compile_index_expression(node, &[]) {
+            return match expr.evaluate(&[]).map_err(QueryError::Evaluation)? {
+                Value::Signed(n) => Ok(Self::Integer(n)),
+                Value::Unsigned(n) => i64::try_from(n)
+                    .map(Self::Integer)
+                    .map_err(|_| QueryError::Unsupported),
+                Value::Null => Ok(Self::Null),
                 _ => Err(QueryError::Unsupported),
             };
         }
@@ -54,6 +101,15 @@ impl Key {
             return Ok(Self::Text(
                 if node.is_false_literal() { b"f" } else { b"t" }.to_vec(),
             ));
+        }
+        if boolean && node.binary_expression().is_some() {
+            if let Some(predicate) = sql_engine::compile_partition_predicate(node) {
+                return match predicate.evaluate(&[]).map_err(QueryError::Evaluation)? {
+                    Value::Signed(v) => Ok(Self::Text(if v == 0 { b"f" } else { b"t" }.to_vec())),
+                    Value::Null => Ok(Self::Null),
+                    _ => Err(QueryError::Unsupported),
+                };
+            }
         }
         let key = Self::literal(node)?;
         match (key, column.ty.scalar) {
@@ -76,6 +132,17 @@ impl Key {
                 ),
             )
             .positioned(node.span().start + 1)),
+            (Key::Text(text), ScalarType::MysqlDateTime | ScalarType::DateTime) => {
+                match row_data::Temporal::parse_canonical_literal(
+                    &text,
+                    sql_types::TemporalType::DateTime(sql_types::FractionalSecondsPrecision::new(6).unwrap()),
+                    row_data::DateRepresentation::Epoch,
+                    row_data::FractionalSecondsMode::Round,
+                ) {
+                    Some(row_data::Temporal::DateTime(Some(value))) => Ok(Self::Integer(value)),
+                    _ => Err(QueryError::semantic("22007", "invalid timestamp partition bound")),
+                }
+            }
             (Key::Text(text), ScalarType::Integer(_)) => {
                 let s = std::str::from_utf8(&text).map_err(|_| QueryError::InvalidRow)?;
                 s.trim().parse::<i64>().map(Self::Integer).map_err(|_| {
@@ -98,6 +165,7 @@ impl Key {
             }
         }
         match value {
+            Value::Temporal(row_data::Temporal::DateTime(Some(value))) => Ok(Self::Integer(*value)),
             Value::Signed(value) => Ok(Self::Integer(*value)),
             Value::Text(value, _) => Ok(Self::Text(value.to_vec())),
             Value::Null => Ok(Self::Null),

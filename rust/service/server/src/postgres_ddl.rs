@@ -111,7 +111,6 @@ pub(crate) enum Utility {
     Comment { relation: String, column: String, value: String },
     CreateIndex { relation: String, definition: String },
     CreateTrigger { relation: String, function: String },
-    VolatileInsert(String),
     Table(String),
     Reindex(String),
     CreateFunction { name: String, function: Function },
@@ -144,12 +143,6 @@ pub(crate) fn utility(source: &[u8]) -> Option<Utility> {
         let columns = tail[relation.len()..].trim();
         let definition = format!("{name:?} btree {columns}").replace(" where ", " WHERE ");
         return Some(Utility::CreateIndex { relation, definition });
-    }
-    if let Some(rest) = lower.strip_prefix("insert into ") {
-        if rest.contains("current_timestamp") {
-            let relation = rest.split_whitespace().next()?.to_owned();
-            return Some(Utility::VolatileInsert(relation));
-        }
     }
     if let Some(name) = lower.strip_prefix("table ") {
         return Some(Utility::Table(name.trim().to_owned()));

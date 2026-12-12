@@ -822,6 +822,20 @@ def run_ddl_constraints(binary, work):
             cursor.execute("INSERT INTO zones VALUES (1, 'ok')")
             cursor.execute("SELECT * FROM east")
             assert cursor.fetchall() == [(1, "ok")]
+            cursor.execute("CREATE TABLE arithmetic(n int) PARTITION BY LIST(n)")
+            cursor.execute("CREATE TABLE three PARTITION OF arithmetic FOR VALUES IN ((2+1))")
+            expect_error(cursor, "CREATE TABLE duplicate_three PARTITION OF arithmetic FOR VALUES IN (3)", "42P17")
+            expect_error(cursor, "CREATE TABLE bad_sum PARTITION OF arithmetic FOR VALUES IN (sum(1))", "0A000")
+            cursor.execute("INSERT INTO arithmetic VALUES (3)")
+            cursor.execute("SELECT * FROM three")
+            assert cursor.fetchall() == [(3,)]
+            cursor.execute("CREATE TABLE events(at_time timestamp) PARTITION BY RANGE(at_time)")
+            cursor.execute("CREATE TABLE future_events PARTITION OF events FOR VALUES FROM (CURRENT_TIMESTAMP) TO (MAXVALUE)")
+            cursor.execute("SELECT tableoid::regclass FROM events")
+            assert cursor.fetchall() == []
+            cursor.execute("INSERT INTO events VALUES (CURRENT_TIMESTAMP), (CURRENT_TIMESTAMP)")
+            cursor.execute("SELECT tableoid::regclass FROM events")
+            assert cursor.fetchall() == [("future_events",)] * 2
             cursor.execute("CREATE TABLE spans(n int) PARTITION BY RANGE(n)")
             cursor.execute("CREATE TABLE band PARTITION OF spans FOR VALUES FROM (3) TO (9)")
             expect_error(cursor, "CREATE TABLE intersects PARTITION OF spans FOR VALUES FROM (0) TO (10)", "42P17")
@@ -1016,6 +1030,14 @@ def run_ddl_constraints(binary, work):
             assert cursor.fetchall() == [('(new,5)', 2, 'later', 6), ('(old,)', 1, 'plain', None)]
             cursor.execute("SELECT * FROM origin")
             assert cursor.fetchall() == [('b', 2)]
+            cursor.execute("SELECT tableoid::regclass FROM events")
+            assert cursor.fetchall() == [("future_events",)] * 2
+            cursor.execute("SELECT * FROM future_events", binary=True)
+            events = cursor.fetchall()
+            assert len(events) == 2 and events[0][0] is not None and events[0] == events[1]
+            cursor.execute("SELECT tableoid::regclass FROM arithmetic WHERE n = 3")
+            assert cursor.fetchall() == [("three",)]
+            cursor.execute("DROP TABLE arithmetic, events")
             cursor.execute("SELECT * FROM catalog_copy")
             assert cursor.fetchall() == [("opt_out", "r")]
             cursor.execute("SELECT a FROM snapshot_copy")

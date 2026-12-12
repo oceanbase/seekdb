@@ -109,6 +109,12 @@ pub struct WriteSource<'sql> {
 }
 
 impl QuerySource<'_> {
+    pub fn projects_tableoid(&self) -> bool {
+        self.node.as_query().is_some_and(|query| query.projections().any(|projection| {
+            projection.expression().as_node().is_tableoid_regclass()
+        }))
+    }
+
     pub fn single_table(&self) -> Option<TableReference<'_>> {
         let query = self.node.as_query()?;
         let [source] = query.sources() else { return None };

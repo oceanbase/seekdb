@@ -288,6 +288,18 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
     Ok(Some(ddl))
 }
 
+/// Lower a constant partition predicate using the comparison and collation
+/// rules shared with CHECK, without any table columns in scope.
+pub fn compile_partition_predicate(node: &Node) -> Option<std::sync::Arc<scalar::PhysicalExpr>> {
+    let catalog = crate::catalog::Snapshot::new(|_: &catalog_metadata::TableName<'_>| {
+        Ok::<_, ()>(catalog_metadata::RelationLookup::Missing)
+    }, false);
+    let context = crate::CompileSettings::postgres().binding(b"", false);
+    let bound = binding::ddl::bind_check(node, &[], context, &catalog)?;
+    if !matches!(bound,bound_statement::BoundExpr::Predicate(_)) {return None;}
+    codegen::lower_stored_expression(&bound, &[]).ok()
+}
+
 pub fn compile_index_expression(
     node: &Node, columns: &[catalog_metadata::Column],
 ) -> Option<(sql_types::SqlType, std::sync::Arc<scalar::PhysicalExpr>)> {

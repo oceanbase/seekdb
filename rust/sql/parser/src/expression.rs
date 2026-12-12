@@ -128,6 +128,11 @@ impl Node {
         }
     }
 
+    pub fn collation_span(&self) -> Option<crate::Span> {
+        let node=self.unparenthesized();
+        (node.kind==Kind::SetCollation).then(|| call_arguments(node)[1].span())
+    }
+
     pub fn explicit_collation(&self) -> Option<(&Node, &[u8])> {
         let node = self.unparenthesized();
         (node.kind == Kind::SetCollation).then(|| (collation_argument(node), collation_name(node)))

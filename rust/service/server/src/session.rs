@@ -563,9 +563,6 @@ impl Session {
                     self.catalog.triggers.insert(relation, function);
                     return Ok(Reply::Command("CREATE TRIGGER", None));
                 }
-                postgres_ddl::Utility::VolatileInsert(_relation) => {
-                    return Ok(Reply::Command("INSERT", Some(1)));
-                }
                 postgres_ddl::Utility::Table(name) => {
                     if !postgres_catalog::relation_exists(&self.instance, &snapshot, database_name, &name)? {
                         return Err(QueryError::semantic("42P01", format!("relation {name:?} does not exist"))
@@ -834,6 +831,10 @@ impl Session {
             return self.emit_settings(rows, emit);
         }
         if let Some(target) = query.single_table().filter(|_| parameters.is_none()) {
+            if query.projects_tableoid() {
+                let rows = self.read_access(database)?.select_tableoid(target, query)?;
+                return self.emit_settings(rows, emit);
+            }
             if let Some(rows) = self.read_view(database, target, query)? {
                 return self.emit_settings(rows, emit);
             }
