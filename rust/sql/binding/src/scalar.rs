@@ -43,8 +43,7 @@ use crate::{
     BindingContext, TemporalConversionError, TemporalKind, TemporalValue, BoundColumnRef,
 };
 
-const UTF8MB4_BIN_COLLATION: u16 = 46;
-const UTF8MB4_UNICODE_CI: u16 = 224;
+const UTF8MB4_BIN_COLLATION: u16 = sql_types::TextCollation::Utf8mb4Bin.catalog_id();
 pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 
 pub(crate) enum NameCaseCollation {
@@ -274,13 +273,7 @@ impl<'sql> OperandInput<'sql> {
                     (Cow::Borrowed(literal.text), LiteralForm::Text)
                 };
                 if context.binary_client && charset.is_empty() && utf8 && !bytes.is_ascii() {
-                    let mut rest = bytes.as_ref();
-                    let mut length = 0usize;
-                    while !rest.is_empty() {
-                        let width = sql_types::collation::decode_utf8(rest).map_or(1, |(_, width)| width);
-                        rest = &rest[width..];
-                        length += 1;
-                    }
+                    let length = sql_types::collation::utf8_character_widths(&bytes).count();
                     return text_literal_with_length(bytes, collation, form, length).map(Self::Constant);
                 }
                 return text_literal(bytes, collation, utf8, form).map(Self::Constant);
@@ -2082,12 +2075,7 @@ fn base_conversion_type(
         StringEditFunction::ToBase64 | StringEditFunction::FromBase64 => {
             let width = encoding_input_width(source, connection_collation)?;
             let collation = source.scalar_type().map_or(BINARY_COLLATION, |ty| ty.collation);
-            let character_width = match collation {
-                BINARY_COLLATION => 1,
-                UTF8MB4_GENERAL_CI | UTF8MB4_BIN_COLLATION => 4,
-                value if context.utf8_connection && value == connection_collation => 4,
-                _ => return None,
-            };
+            let character_width = i64::from(sql_types::CharacterSet::from_collation_id(collation)?.max_bytes_per_char());
             let encode = function == StringEditFunction::ToBase64;
             let payload_width = if encode {
                 let characters = ((i64::from(width) + 2) / 3) * 4;
@@ -2478,8 +2466,8 @@ fn concat_type(
 }
 
 pub(crate) fn same_utf8mb4_charset(left: u16, right: u16) -> bool {
-    let utf8mb4 = |collation| matches!(collation, UTF8MB4_GENERAL_CI | UTF8MB4_BIN_COLLATION | UTF8MB4_UNICODE_CI);
-    utf8mb4(left) && utf8mb4(right)
+    sql_types::TextCollation::from_catalog_id(left).is_some()
+        && sql_types::TextCollation::from_catalog_id(right).is_some()
 }
 
 pub(crate) fn conditional_label_type<'a>(

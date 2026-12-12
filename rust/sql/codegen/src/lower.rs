@@ -244,11 +244,10 @@ pub(super) fn project_query<'sql, T, I>(
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
     }
-    let projection = share_projection(slots)?;
+    let projection = share_projection(slots, &columns)?;
     root = PhysicalNode::Projection {
         input: Box::new(root),
         expressions: projection,
-        output: RowLayout::new(columns),
     };
     if !aggregates.is_empty() {
         if !group_keys.is_empty() {
@@ -276,8 +275,7 @@ pub(super) fn project_query<'sql, T, I>(
     if has_hidden_columns {
         root = PhysicalNode::Projection {
             input: Box::new(root),
-            expressions: Projection::Prefix,
-            output: output.clone(),
+            expressions: Projection::Prefix(output.len()),
         };
     }
     Ok(LoweredQuery {

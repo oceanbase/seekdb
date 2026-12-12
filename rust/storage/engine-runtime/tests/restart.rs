@@ -367,6 +367,30 @@ fn truncating_a_table_replaces_all_roots_and_keeps_older_reads() {
 }
 
 #[test]
+fn database_collation_survives_restart_and_database_recreation() {
+    use engine_runtime::{DatabaseOptions, TableName};
+    let dir = tempfile::tempdir().unwrap();
+    let name = TableName { database: "app", table: "words" };
+    {
+        let instance = Instance::open(dir.path()).unwrap();
+        instance.create_database_with_options("app", DatabaseOptions { collation_id: Some(224) }).unwrap();
+        instance.create_table(name, b"schema").unwrap();
+    }
+    let instance = Instance::open_existing(dir.path()).unwrap();
+    let old = instance.engine().snapshot(None).unwrap();
+    instance.drop_database("app").unwrap();
+    instance.create_database("app").unwrap();
+    instance.create_table(name, b"new schema").unwrap();
+    let new = instance.engine().snapshot(None).unwrap();
+    let (table, options) = instance.find_table_with_options(&old, name).unwrap().unwrap();
+    assert_eq!(table.definition, b"schema");
+    assert_eq!(options.collation_id, Some(224));
+    let (table, options) = instance.find_table_with_options(&new, name).unwrap().unwrap();
+    assert_eq!(table.definition, b"new schema");
+    assert_eq!(options.collation_id, None);
+}
+
+#[test]
 fn dropping_a_database_reclaims_its_table_and_index_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let app = engine_runtime::TableName {

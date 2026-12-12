@@ -16,6 +16,8 @@ mod retrieval;
 pub use retrieval::{CandidateLookup, FulltextSource};
 
 mod access;
+mod projection;
+mod groups;
 mod execute;
 mod operators;
 mod memory;
@@ -73,66 +75,7 @@ where
     }
 }
 
-struct Limit<S> {
-    input: Option<S>,
-    remaining: u64,
-}
-
-impl<S> Limit<S> {
-    pub fn new(input: S, remaining: u64) -> Self {
-        Self { input: (remaining != 0).then_some(input), remaining }
-    }
-}
-
-impl<S: BatchSource> BatchSource for Limit<S> {
-    type Row = S::Row;
-    type Error = S::Error;
-
-    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, Self::Error> {
-        let Some(input) = &mut self.input else { return Ok(None) };
-        let request = max_rows.min(NonZeroUsize::new(usize::try_from(self.remaining).unwrap_or(usize::MAX)).unwrap());
-        let rows = input.next_batch(request)?;
-        if let Some(rows) = &rows {
-            self.remaining -= rows.len() as u64;
-        }
-        if rows.is_none() || self.remaining == 0 {
-            self.input = None;
-        }
-        Ok(rows)
-    }
-}
-
 mod nested_loop;
-use nested_loop::IndexNestedLoop;
-
-struct FilterProject<'a, S: ?Sized, F> {
-    pub input: &'a mut S,
-    pub evaluate: F,
-}
-
-impl<S, F, R> BatchSource for FilterProject<'_, S, F>
-where
-    S: BatchSource + ?Sized,
-    F: FnMut(S::Row) -> Result<Option<R>, S::Error>,
-{
-    type Row = R;
-    type Error = S::Error;
-
-    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<R>>, S::Error> {
-        while let Some(batch) = self.input.next_batch(max_rows)? {
-            let mut result = Vec::new();
-            for row in batch {
-                if let Some(row) = (self.evaluate)(row)? {
-                    result.push(row);
-                }
-            }
-            if !result.is_empty() {
-                return Ok(Some(result));
-            }
-        }
-        Ok(None)
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -140,21 +83,23 @@ mod tests {
 
     #[test]
     fn selective_limit_stops_after_the_last_qualifying_row() {
-        let mut reads = 0;
+        use row_data::{Batch, Value};
+        let mut reads = 0i64;
         {
-            let mut input = Scan(|| {
-                reads += 1;
-                Ok::<_, ()>(Some(reads))
+            let mut filtered = |max| execute::collect_batches(max, |request| {
+                let mut rows = Vec::new();
+                for _ in 0..request.get() {
+                    reads += 1;
+                    if reads % 3 == 0 { rows.push(vec![Value::Signed(reads)]); }
+                }
+                Ok::<_, scalar::Error>(Some(Batch::from_rows(rows)?))
             });
-            let filter = FilterProject {
-                input: &mut input,
-                evaluate: |row| Ok((row % 3 == 0).then_some(row)),
-            };
-            let mut limit = Limit::new(filter, 2);
-            let request = NonZeroUsize::new(64).unwrap();
-            assert_eq!(limit.next_batch(request), Ok(Some(vec![3])));
-            assert_eq!(limit.next_batch(request), Ok(Some(vec![6])));
-            assert_eq!(limit.next_batch(request), Ok(None));
+            let mut remaining = 2;
+            for expected in [3, 6] {
+                let rows = execute::limited(&mut filtered, &mut remaining, NonZeroUsize::MIN).unwrap().unwrap();
+                assert_eq!(rows.into_rows(), [vec![Value::Signed(expected)]]);
+            }
+            assert!(execute::limited(&mut filtered, &mut remaining, NonZeroUsize::new(64).unwrap()).unwrap().is_none());
         }
         assert_eq!(reads, 6);
     }

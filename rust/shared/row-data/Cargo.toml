@@ -6,5 +6,8 @@ publish = false
 description = "Shared typed values, row layouts and owned row images"
 
 [dependencies]
+arrow-array = { version = "60.1", default-features = false }
+arrow-buffer = { version = "60.1", default-features = false }
+arrow-schema = { version = "60.1", default-features = false }
 sql-decimal = { workspace = true }
 sql-types = { workspace = true }

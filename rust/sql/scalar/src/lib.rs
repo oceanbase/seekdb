@@ -14,6 +14,7 @@
 
 //! Resolved scalar operations shared by stored programs and SQL execution.
 
+use sql_types::collation::utf8_character_widths;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -22,6 +23,7 @@ mod diagnostics;
 pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};
 pub use diagnostics::overflow_details;
 use row_data::TemporalInputs;
+#[cfg(test)]
 use sql_types::collation;
 
 mod enumset;
@@ -30,13 +32,13 @@ pub use control::{ExecControl, ExecutionInterruption};
 pub use row_data::{
     CalendarDate, CalendarDateTime, ColumnDesc, DateRepresentation, EnumSetInner, FractionalSecondsMode,
     NullOrder, OverflowPolicy, OwnedRow, Row, RowLayout, Temporal, TimestampTimeZone,
-    Truth, Value, ValueRef,
+    Truth, TypedValue, Value, ValueRef,
 };
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
     BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetId, EnumSetKind, EnumSetType, FloatingDeclarationError,
-    FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth, SqlCollation,
-    SqlType, TemporalType, TextCollation, LobKind, TextLobType, TextType,
+    FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth,
+    PhysicalType, SqlType, SqlTypeId, TypeTable, TemporalType, TextCollation, LobKind, TextLobType, TextType,
 };
 
 /// The session semantics used by every scalar expression in one execution.
@@ -81,7 +83,7 @@ fn compare_with_collation(
     match collation {
         None => Ok(left.compare(right)?),
         Some(collation) => match (left, right) {
-            (ValueRef::Text(left, _), ValueRef::Text(right, _)) => Ok(collation::compare(collation, left, right)),
+            (ValueRef::Text(left, _), ValueRef::Text(right, _)) => Ok(collation.compare(left, right)),
             _ => Err(Error::TypeMismatch),
         },
     }
@@ -778,17 +780,6 @@ fn numeric_function(value: Value, result: SqlType, places: Option<i64>) -> Resul
     }
 }
 
-fn utf8_character_widths(mut bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
-    std::iter::from_fn(move || {
-        if bytes.is_empty() {
-            return None;
-        }
-        let width = collation::decode_utf8(bytes).map_or(1, |(_, width)| width);
-        bytes = &bytes[width..];
-        Some(width)
-    })
-}
-
 fn assign_character(
     bytes: Arc<[u8]>,
     target: CharacterType,
@@ -926,6 +917,8 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Round { input: T, places: Option<T>, result: SqlType },
     ByteLength(T),
     CharacterLength(T),
+    /// CHARSET/COLLATION evaluate the input, then return its bound type's name (also for NULL).
+    CollationLabel { input: T, label: Value },
     ToDouble(T),
     ToFloat { input: T, overflow: OverflowPolicy },
     AssignFloating { input: T, target: FloatingType, overflow: OverflowPolicy },
@@ -1083,6 +1076,7 @@ impl<T> PhysicalExprKind<T> {
                 places: places.map(&mut map).transpose()?,
                 result,
             },
+            Self::CollationLabel { input, label } => PhysicalExprKind::CollationLabel { input: map(input)?, label },
             Self::ByteLength(value) => PhysicalExprKind::ByteLength(map(value)?),
             Self::CharacterLength(value) => PhysicalExprKind::CharacterLength(map(value)?),
             Self::ToDouble(value) => PhysicalExprKind::ToDouble(map(value)?),
@@ -1205,6 +1199,7 @@ impl<T> PhysicalExprKind<T> {
             | Self::Truth(value)
             | Self::IsNull(value)
             | Self::IsNotNull(value)
+            | Self::CollationLabel { input: value, .. }
             | Self::ByteLength(value)
             | Self::CharacterLength(value)
             | Self::ToDouble(value)
@@ -1385,12 +1380,28 @@ impl PhysicalExpr {
         parameters: &'a [Value],
         context: EvalContext<'_>,
     ) -> Result<Vec<Value>, Error> {
+        let mut values = Vec::with_capacity(expressions.len());
+        Self::evaluate_projection_into(expressions.iter().enumerate().map(|(i, e)| (i, e.as_ref())),
+            slots, input, parameters, context, |_, value| { values.push(value); Ok(()) })?;
+        Ok(values)
+    }
+
+    /// Emit computed output slots in SQL order, sharing the memo only within this row.
+    pub fn evaluate_projection_into<'a>(
+        expressions: impl Iterator<Item = (usize, &'a Self)>,
+        slots: usize,
+        input: impl Fn(InputSlot) -> Result<ValueRef<'a>, Error>,
+        parameters: &'a [Value],
+        context: EvalContext<'_>,
+        mut write: impl FnMut(usize, Value) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let memo = (slots != 0).then(|| std::cell::RefCell::new(vec![None; slots]));
         let input = |slot| input(slot).map(EvalValue::Borrowed);
-        expressions.iter().enumerate().map(|(index, expression)| {
+        for (index, expression) in expressions {
             context.check_iteration(index)?;
-            expression.eval(&input, parameters, context, memo.as_ref())
-        }).collect()
+            write(index, expression.eval(&input, parameters, context, memo.as_ref())?)?;
+        }
+        Ok(())
     }
 
     pub fn evaluate(&self, inputs: &[Value]) -> Result<Value, Error> {
@@ -1691,24 +1702,24 @@ impl PhysicalExpr {
                 };
                 numeric_function(value, *result, Some(places))
             }
+            PhysicalExprKind::CollationLabel { input, label } => {
+                operand(input)?;
+                Ok(label.clone())
+            }
             PhysicalExprKind::ByteLength(id) | PhysicalExprKind::CharacterLength(id) => {
                 let digits = |value: u64| value.checked_ilog10().unwrap_or(0) as usize + 1;
                 let length = match operand(id)?.as_ref() {
                     ValueRef::Null => return Ok(Value::Null),
-                    ValueRef::Text(bytes, text) if matches!(kind, PhysicalExprKind::CharacterLength(_)) =>
-                        match text.collation {
-                            SqlCollation::Supported(_) => {
-                                let mut count = 0;
-                                for _ in utf8_character_widths(bytes) {
-                                    if count % 1024 == 0 {
-                                        context.control.check().map_err(Error::Interrupted)?;
-                                    }
-                                    count += 1;
-                                }
-                                count
+                    ValueRef::Text(bytes, _) if matches!(kind, PhysicalExprKind::CharacterLength(_)) => {
+                        let mut count = 0;
+                        for _ in utf8_character_widths(bytes) {
+                            if count % 1024 == 0 {
+                                context.control.check().map_err(Error::Interrupted)?;
                             }
-                            SqlCollation::Other(_) => return Err(Error::TypeMismatch),
-                        },
+                            count += 1;
+                        }
+                        count
+                    }
                     ValueRef::Binary(bytes) | ValueRef::Text(bytes, _) => bytes.len(),
                     ValueRef::Signed(value) => digits(value.unsigned_abs()) + usize::from(value < 0),
                     ValueRef::Unsigned(value) => digits(value),
@@ -1793,10 +1804,7 @@ impl PhysicalExpr {
             PhysicalExprKind::AssignCharacter { input, target, overflow, assignment } => {
                 match child(input)? {
                     value @ Value::Null => Ok(value),
-                    Value::Text(bytes, source)
-                        if matches!((target.text.collation, source.collation),
-                            (SqlCollation::Supported(_), SqlCollation::Supported(_))) =>
-                    {
+                    Value::Text(bytes, _) => {
                         assign_character(bytes, *target, *overflow, *assignment)
                     }
                     _ => Err(Error::TypeMismatch),
@@ -1804,10 +1812,7 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::AssignText { input, target, overflow } => match child(input)? {
                 value @ Value::Null => Ok(value),
-                Value::Text(bytes, source)
-                    if matches!((target.text.collation, source.collation),
-                        (SqlCollation::Supported(_), SqlCollation::Supported(_))) =>
-                {
+                Value::Text(bytes, _) => {
                     let limit = target.kind.max_bytes() as usize;
                     if bytes.len() <= limit {
                         Ok(Value::Text(bytes, target.text))

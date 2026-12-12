@@ -16,13 +16,13 @@
 
 use crate::{
     LobKind, TextLobType, BinaryStringType, CharacterType, CollationCoercibility, DecimalType, FractionalSecondsPrecision,
-    SqlCollation, SqlType, TemporalType, TextCollation, TextType,
+    SqlType, TemporalType, TextCollation, TextType,
     IntegerType::{self, Signed, Unsigned},
     IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64},
 };
 
 pub const BINARY_COLLATION: u16 = 63;
-pub const UTF8MB4_GENERAL_CI: u16 = 45;
+pub const UTF8MB4_GENERAL_CI: u16 = TextCollation::DEFAULT.catalog_id();
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct ColumnType {
@@ -63,8 +63,7 @@ impl ColumnType {
                     if !self.length_in_characters {
                         return None;
                     }
-                    let collation = TextCollation::from_catalog_id(self.collation)
-                        .map_or(SqlCollation::Other(self.collation), SqlCollation::Supported);
+                    let collation = TextCollation::from_catalog_id(self.collation)?;
                     let ty = CharacterType { max_chars: length, text: TextType { collation, coercibility } };
                     if self.scalar == ScalarType::Character {
                         SqlType::Char(ty)
@@ -83,8 +82,7 @@ impl ColumnType {
                 if self.collation == BINARY_COLLATION {
                     SqlType::Blob(kind)
                 } else {
-                    let collation = TextCollation::from_catalog_id(self.collation)
-                        .map_or(SqlCollation::Other(self.collation), SqlCollation::Supported);
+                    let collation = TextCollation::from_catalog_id(self.collation)?;
                     SqlType::Text(TextLobType { kind, text: TextType { collation, coercibility } })
                 }
             }

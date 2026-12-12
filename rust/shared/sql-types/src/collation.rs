@@ -22,25 +22,37 @@ use weights::{GENERAL_PAGE_INDEX, GENERAL_PAGES};
 
 use crate::TextCollation::{self, Utf8mb4Bin, Utf8mb4GeneralCi, Utf8mb4UnicodeCi};
 
-pub fn compare(collation: TextCollation, left: &[u8], right: &[u8]) -> Ordering {
-    match collation {
-        Utf8mb4Bin => {
-            let common = left.len().min(right.len());
-            left[..common]
-                .cmp(&right[..common])
-                .then_with(|| compare_pad_space(&left[common..], &right[common..]))
+impl TextCollation {
+    pub fn compare(self, left: &[u8], right: &[u8]) -> Ordering {
+        match self {
+            Utf8mb4Bin => {
+                let common = left.len().min(right.len());
+                left[..common]
+                    .cmp(&right[..common])
+                    .then_with(|| compare_pad_space(&left[common..], &right[common..]))
+            }
+            Utf8mb4GeneralCi => compare_general_ci(left, right, true),
+            Utf8mb4UnicodeCi => unicode::compare(left, right, true),
         }
-        Utf8mb4GeneralCi => compare_general_ci(left, right, true),
-        Utf8mb4UnicodeCi => unicode::compare(left, right, true),
     }
+
+    pub fn compare_no_pad(self, left: &[u8], right: &[u8]) -> Ordering {
+        match self {
+            Utf8mb4Bin => left.cmp(right),
+            Utf8mb4GeneralCi => compare_general_ci(left, right, false),
+            Utf8mb4UnicodeCi => unicode::compare(left, right, false),
+        }
+    }
+
+}
+
+/// Compare SQL text with PAD SPACE semantics.
+pub fn compare(collation: TextCollation, left: &[u8], right: &[u8]) -> Ordering {
+    collation.compare(left, right)
 }
 
 pub fn compare_no_pad(collation: TextCollation, left: &[u8], right: &[u8]) -> Ordering {
-    match collation {
-        Utf8mb4Bin => left.cmp(right),
-        Utf8mb4GeneralCi => compare_general_ci(left, right, false),
-        Utf8mb4UnicodeCi => unicode::compare(left, right, false),
-    }
+    collation.compare_no_pad(left, right)
 }
 
 /// A validated UTF-8 key for operators that use SQL text equality.
@@ -59,7 +71,7 @@ impl<'a> TextKey<'a> {
 impl PartialEq for TextKey<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.collation == other.collation
-            && compare(self.collation, self.text.as_bytes(), other.text.as_bytes()).is_eq()
+            && self.collation.compare(self.text.as_bytes(), other.text.as_bytes()).is_eq()
     }
 }
 
@@ -154,6 +166,18 @@ pub fn decode_utf8(bytes: &[u8]) -> Option<(u32, usize)> {
         code = (code << 6) | u32::from(byte & 0x3f);
     }
     Some((code, width))
+}
+
+/// Count each malformed byte as one character when advancing through legacy SQL byte strings.
+pub fn utf8_character_widths(mut bytes: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    std::iter::from_fn(move || {
+        if bytes.is_empty() {
+            return None;
+        }
+        let width = decode_utf8(bytes).map_or(1, |(_, width)| width);
+        bytes = &bytes[width..];
+        Some(width)
+    })
 }
 
 fn general_weight(code: u32) -> u16 {

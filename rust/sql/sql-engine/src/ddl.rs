@@ -17,6 +17,8 @@ use parser::{DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, T
 pub use binding::ddl::CreateIndex;
 use catalog_metadata::column_history::ColumnDefinition;
 
+use sql_types::TextCollation;
+
 use crate::{StatementError, TableReference};
 
 pub enum DdlStatement<'sql> {
@@ -24,7 +26,7 @@ pub enum DdlStatement<'sql> {
     DropTables { relations: Vec<TableReference<'sql>>, if_exists: bool },
     CreateIndex(CreateIndex<'sql>),
     DropIndex { table: TableReference<'sql>, name: &'sql [u8] },
-    CreateDatabase { name: &'sql [u8], if_not_exists: bool },
+    CreateDatabase { name: &'sql [u8], if_not_exists: bool, collation: TextCollation },
     DropDatabase { name: &'sql [u8], if_exists: bool },
 }
 
@@ -44,6 +46,7 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 },
                 if_not_exists: syntax.if_not_exists,
                 ignored_engines: ddl.ignored_engines,
+                collation: ddl.collation,
                 elements: syntax.elements,
             })
         }
@@ -73,15 +76,14 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
             }
         }
         NodeKind::CreateDatabase => {
-            let Some(DatabaseDefinitionSyntax::Create { name, if_not_exists, options }) =
+            let Some(definition @ DatabaseDefinitionSyntax::Create { name, if_not_exists, .. }) =
                 node.database_definition()
             else {
                 return Err(StatementError::Unsupported);
             };
-            if !options.is_empty() {
-                return Err(StatementError::Unsupported);
-            }
-            DdlStatement::CreateDatabase { name, if_not_exists }
+            let collation = binding::ddl::default_text_collation(definition.options())
+                .map_err(|_| StatementError::Unsupported)?.unwrap_or(TextCollation::DEFAULT);
+            DdlStatement::CreateDatabase { name, if_not_exists, collation }
         }
         NodeKind::DropDatabase => {
             let syntax = node.drop_database().ok_or(StatementError::Unsupported)?;
@@ -97,6 +99,7 @@ pub struct CreateTable<'sql> {
     pub if_not_exists: bool,
     pub ignored_engines: Vec<&'sql [u8]>,
     elements: &'sql [Node],
+    collation: Option<TextCollation>,
 }
 
 pub struct CreateTableElements {
@@ -116,9 +119,15 @@ impl CreateTable<'_> {
     }
 
     pub fn bind_elements_for_storage<E>(&self, allow_lobs: bool) -> Result<CreateTableElements, StatementError<E>> {
+        self.bind_elements_with_default(allow_lobs, TextCollation::DEFAULT)
+    }
+
+    pub fn bind_elements_with_default<E>(&self, allow_lobs: bool, database_collation: TextCollation)
+        -> Result<CreateTableElements, StatementError<E>>
+    {
         let (indexes, columns): (Vec<_>, Vec<_>) = self.elements.iter()
             .partition(|element| matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
-        let columns = binding::ddl::bind_columns_with_lobs(columns, allow_lobs).map_err(|error| match error {
+        let columns = binding::ddl::bind_columns_with_default(columns, allow_lobs, self.collation.unwrap_or(database_collation)).map_err(|error| match error {
             binding::ddl::ColumnError::Unsupported => StatementError::Unsupported,
             binding::ddl::ColumnError::UnknownColumn => StatementError::UnknownColumn,
         })?;

@@ -54,7 +54,7 @@ use scalar::{
     CollationCoercibility, Comparison, DateRepresentation, DecimalOp, DivisionByZero, EnumSetId, EnumSetType, FloatingDeclarationError,
     FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode, FractionalSecondsPrecision, IntegerOperation,
     IntegerType, IntegerWidth, PhysicalExpr, PhysicalExprKind as Expr, OverflowPolicy,
-    SqlCollation, SqlType, Temporal, TemporalType, TextCollation, LobKind, TextLobType, TextType, Truth, Value,
+    SqlType, Temporal, TemporalType, TextCollation, LobKind, TextLobType, TextType, Truth, Value,
 };
 use std::{collections::{HashMap, HashSet}, ops::Range, sync::Arc};
 
@@ -1441,7 +1441,7 @@ impl<'a> Declaration<'a> {
                     }
                     DeclaredType::Blob(kind)
                 } else {
-                    if syntax.has_charset && !syntax.charset.eq_ignore_ascii_case(b"utf8mb4") {
+                    if syntax.has_charset && sql_types::CharacterSet::from_sql_name(syntax.charset) != Some(sql_types::CharacterSet::Utf8mb4) {
                         return None;
                     }
                     let collation = if syntax.has_collation {
@@ -1469,7 +1469,7 @@ impl<'a> Declaration<'a> {
                     } else {
                         if (!ty.fixed && ty.width > 65_535)
                             || syntax.binary
-                            || (syntax.has_charset && !syntax.charset.eq_ignore_ascii_case(b"utf8mb4"))
+                            || (syntax.has_charset && sql_types::CharacterSet::from_sql_name(syntax.charset) != Some(sql_types::CharacterSet::Utf8mb4))
                         {
                             return None;
                         }
@@ -2649,7 +2649,7 @@ impl<'a> Binder<'a> {
                     (
                         Some(CaseSelector {
                             input: id,
-                            collation: Self::native_text_collation(ty.and_then(ChoiceType::text_type))?,
+                            collation: ty.and_then(ChoiceType::text_type).map(|text| text.collation),
                         }),
                         ty,
                     )
@@ -3646,16 +3646,6 @@ impl<'a> Binder<'a> {
         self.defer_sql_warnings(start, &requests);
     }
 
-    fn native_text_collation(
-        text: Option<TextType>,
-    ) -> Result<Option<TextCollation>, CompileError> {
-        match text.map(|ty| ty.collation) {
-            Some(SqlCollation::Supported(collation)) => Ok(Some(collation)),
-            Some(SqlCollation::Other(_)) => Err(CompileError::Unsupported),
-            None => Ok(None),
-        }
-    }
-
     fn comparison_type(
         left: Option<SqlType>,
         right: Option<SqlType>,
@@ -3732,7 +3722,7 @@ impl<'a> Binder<'a> {
     fn comparison_collation(ty: Option<SqlType>) -> Result<Option<TextCollation>, CompileError> {
         match ty {
             Some(SqlType::Varchar(ty) | SqlType::Char(ty)) => {
-                Self::native_text_collation(Some(ty.text))
+                Ok(Some(ty.text.collation))
             }
             _ => Ok(None),
         }

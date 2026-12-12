@@ -17,6 +17,8 @@
 pub mod cast;
 pub mod column;
 pub mod declaration;
+mod charset;
+pub use charset::{CharacterSet, TextCollation};
 pub mod collation;
 pub mod expression;
 pub mod query;
@@ -47,6 +49,9 @@ pub enum SqlType {
     EnumSetInner(EnumSetKind, TextType),
     Temporal(TemporalType),
 }
+
+mod type_table;
+pub use type_table::{PhysicalType, SqlTypeId, TypeTable};
 
 /// A resolved definition in the type table of the current compilation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -286,14 +291,8 @@ impl TemporalType {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct TextType {
-    pub collation: SqlCollation,
+    pub collation: TextCollation,
     pub coercibility: CollationCoercibility,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum SqlCollation {
-    Supported(TextCollation),
-    Other(u16),
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
@@ -324,81 +323,6 @@ impl TryFrom<u8> for CollationCoercibility {
             7 => Self::Invalid,
             _ => return Err(()),
         })
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CharacterSet {
-    Utf8mb4,
-    Binary,
-}
-
-impl CharacterSet {
-    pub const fn sql_name(self) -> &'static str {
-        match self {
-            Self::Utf8mb4 => "utf8mb4",
-            Self::Binary => "binary",
-        }
-    }
-
-    pub fn from_sql_name(name: &[u8]) -> Option<Self> {
-        if name.eq_ignore_ascii_case(b"binary") {
-            Some(Self::Binary)
-        } else if [b"utf8mb4".as_slice(), b"utf8mb3", b"utf8"].iter().any(|alias| alias.eq_ignore_ascii_case(name)) {
-            Some(Self::Utf8mb4)
-        } else {
-            None
-        }
-    }
-
-    pub const fn default_collation(self) -> Option<TextCollation> {
-        match self {
-            Self::Utf8mb4 => Some(TextCollation::Utf8mb4GeneralCi),
-            Self::Binary => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum TextCollation {
-    Utf8mb4Bin,
-    Utf8mb4GeneralCi,
-    Utf8mb4UnicodeCi,
-}
-
-impl TextCollation {
-    pub const fn sql_name(self) -> &'static str {
-        match self {
-            Self::Utf8mb4Bin => "utf8mb4_bin",
-            Self::Utf8mb4GeneralCi => "utf8mb4_general_ci",
-            Self::Utf8mb4UnicodeCi => "utf8mb4_unicode_ci",
-        }
-    }
-
-    pub const fn catalog_id(self) -> u16 {
-        match self {
-            Self::Utf8mb4GeneralCi => column::UTF8MB4_GENERAL_CI,
-            Self::Utf8mb4Bin => 46,
-            Self::Utf8mb4UnicodeCi => 224,
-        }
-    }
-
-    pub fn from_catalog_id(id: u16) -> Option<Self> {
-        [Self::Utf8mb4GeneralCi, Self::Utf8mb4Bin, Self::Utf8mb4UnicodeCi]
-            .into_iter()
-            .find(|collation| collation.catalog_id() == id)
-    }
-
-    pub fn from_sql_name(name: &[u8]) -> Option<Self> {
-        if name.eq_ignore_ascii_case(b"utf8mb4_bin") {
-            Some(Self::Utf8mb4Bin)
-        } else if name.eq_ignore_ascii_case(b"utf8mb4_general_ci") {
-            Some(Self::Utf8mb4GeneralCi)
-        } else if name.eq_ignore_ascii_case(b"utf8mb4_unicode_ci") {
-            Some(Self::Utf8mb4UnicodeCi)
-        } else {
-            None
-        }
     }
 }
 
@@ -550,7 +474,7 @@ impl BinaryStringType {
 impl TextType {
     pub const fn utf8mb4(collation: TextCollation, coercibility: CollationCoercibility) -> Self {
         Self {
-            collation: SqlCollation::Supported(collation),
+            collation,
             coercibility,
         }
     }
@@ -560,11 +484,7 @@ impl TextType {
     pub fn merge_utf8mb4(self, other: Self) -> Option<Self> {
         use CollationCoercibility::{Explicit, Invalid};
         use TextCollation::Utf8mb4Bin;
-        let (SqlCollation::Supported(left), SqlCollation::Supported(right)) =
-            (self.collation, other.collation)
-        else {
-            return None;
-        };
+        let (left, right) = (self.collation, other.collation);
         if self.coercibility == Invalid || other.coercibility == Invalid {
             return None;
         }

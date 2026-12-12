@@ -120,19 +120,19 @@ impl Sharing {
     }
 }
 
-pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>) -> Result<Projection, Error> {
+pub(crate) fn share_projection(expressions: Vec<Arc<PhysicalExpr>>, columns: &[row_data::ColumnDesc]) -> Result<Projection, Error> {
     if expressions.iter().enumerate().all(|(index, expression)| expression.input_slot() == Some(InputSlot(index))) {
-        return Ok(Projection::Prefix);
+        return Ok(Projection::Prefix(expressions.len()));
     }
     let mut sharing = Sharing::default();
     let expressions = expressions.into_iter().map(|expr| sharing.intern(expr).map(|(expr, _)| expr))
         .collect::<Result<Vec<_>, _>>()?;
     let memo_slots = sharing.slots.len();
     if memo_slots == 0 {
-        return Ok(Projection::Expressions { expressions, memo_slots });
+        return Projection::bind(expressions, columns, memo_slots);
     }
     let mut emitted = HashMap::new();
     let expressions = expressions.iter().map(|expr| sharing.materialize(expr, &mut emitted))
         .collect::<Result<_, _>>()?;
-    Ok(Projection::Expressions { expressions, memo_slots })
+    Projection::bind(expressions, columns, memo_slots)
 }

@@ -1,4 +1,5 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rust_crates//:crates.bzl", "all_crate_deps")
 
 package(default_visibility = ["//rust:__subpackages__"])
 
@@ -10,7 +11,7 @@ rust_library(
     deps = [
         "//rust/shared/sql-decimal:sql_decimal",
         "//rust/shared/sql-types:sql_types",
-    ],
+    ] + all_crate_deps(normal = True),
 )
 
 rust_test(

@@ -50,6 +50,11 @@ impl RowLayout {
 pub trait Row {
     fn layout(&self) -> &RowLayout;
     fn value(&self, slot: usize) -> Result<ValueRef<'_>, Error>;
+
+    /// Move an owned cursor row or retain a borrowing cursor's values before it advances.
+    fn into_row_values(self) -> Result<Vec<Value>, Error> where Self: Sized {
+        (0..self.layout().len()).map(|i| self.value(i).map(ValueRef::into_owned)).collect()
+    }
 }
 
 /// Owns the values, shares the layout, and can outlive its source row or cursor.
@@ -102,6 +107,8 @@ impl<'layout> OwnedRow<'layout> {
 }
 
 impl Row for OwnedRow<'_> {
+    fn into_row_values(self) -> Result<Vec<Value>, Error> { Ok(self.values) }
+
     fn layout(&self) -> &RowLayout {
         self.layout
     }

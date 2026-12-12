@@ -12,54 +12,63 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::execute::{Pull, Run};
+use crate::memory::{row_bytes, MemoryBudget};
+use crate::{BatchSource, MemoryLimit};
+use row_data::{Batch, BatchWriter, ColumnReader, Value};
+use scalar::{Error, InputSlot};
 use std::num::NonZeroUsize;
 
-use crate::BatchSource;
-
-/// Keeps a probe open across output batches. A new outer row is requested
-/// only after all matches for the preceding row have been consumed.
-pub struct IndexNestedLoop<O, P, I> {
-    outer: O,
-    probe: P,
-    inner: Option<I>,
-}
-
-impl<O, P, I> IndexNestedLoop<O, P, I> {
-    pub fn new(outer: O, probe: P) -> Self {
-        Self {
-            outer,
-            probe,
-            inner: None,
-        }
-    }
-}
-
-impl<O, P, I> BatchSource for IndexNestedLoop<O, P, I>
+/// Retain one outer row until the corresponding probe is exhausted. Its
+/// values are broadcast over each batch of matches.
+pub(super) fn join<S, E>(
+    outer: &mut Pull<'_, E>,
+    slot: InputSlot,
+    mut probe: impl FnMut(&Value) -> Result<S, E>,
+    budget: &MemoryBudget,
+    run: &mut Run<'_, E>,
+) -> Result<(), E>
 where
-    O: BatchSource,
-    P: FnMut(O::Row) -> Result<Option<I>, O::Error>,
-    I: BatchSource<Error = O::Error>,
+    S: BatchSource<Row = Vec<Value>, Error = E>,
+    E: From<Error> + From<MemoryLimit>,
 {
-    type Row = I::Row;
-    type Error = O::Error;
-
-    fn next_batch(
-        &mut self,
-        max_rows: NonZeroUsize,
-    ) -> Result<Option<Vec<Self::Row>>, Self::Error> {
-        loop {
-            if let Some(inner) = &mut self.inner {
-                if let Some(rows) = inner.next_batch(max_rows)? {
-                    return Ok(Some(rows));
+    let mut inner: Option<S> = None;
+    let mut held = Vec::<Value>::new();
+    let mut reservation = budget.reserve();
+    run(&mut |max| loop {
+        if let Some(source) = &mut inner {
+            if let Some(rows) = source.next_batch(max)? {
+                let batch = Batch::from_rows(rows).map_err(Error::from)?;
+                let n = batch.row_count();
+                let mut out = BatchWriter::new(n, held.len() + batch.width());
+                for (dst, value) in held.iter().enumerate() {
+                    out.attach(dst, ColumnReader::constant(value.clone(), n))
+                        .map_err(Error::from)?;
                 }
-                self.inner = None;
+                for i in 0..batch.width() {
+                    out.forward(held.len() + i, &batch, i)
+                        .map_err(Error::from)?;
+                }
+                return Ok(Some(out.finish().map_err(Error::from)?));
             }
-            let Some(mut batch) = self.outer.next_batch(NonZeroUsize::MIN)? else {
-                return Ok(None);
-            };
-            self.inner = (self.probe)(batch.pop().expect("positive pull returned an empty batch"))?;
+            inner = None;
+            held = Vec::new();
+            reservation.resize(0)?;
         }
-    }
+        let Some(batch) = outer(NonZeroUsize::MIN)? else {
+            return Ok(None);
+        };
+        let key = batch
+            .column(slot.0)
+            .and_then(|col| col.get_owned(0))
+            .map_err(Error::from)?;
+        if key.is_null() {
+            continue;
+        }
+        held = batch.row(0).map_err(Error::from)?;
+        reservation.resize(row_bytes(&held))?;
+        inner = Some(probe(&key)?);
+    })
 }
 
 #[cfg(test)]
@@ -67,27 +76,69 @@ mod tests {
     use super::*;
     use crate::Scan;
 
+    #[derive(Debug)]
+    struct TestError;
+    impl From<Error> for TestError {
+        fn from(_: Error) -> Self {
+            Self
+        }
+    }
+    impl From<MemoryLimit> for TestError {
+        fn from(_: MemoryLimit) -> Self {
+            Self
+        }
+    }
+
     #[test]
     fn preserves_both_cursors_across_short_and_full_batches() {
-        let mut keys = [None, Some((1, 5)), Some((2, 0)), Some((3, 3))].into_iter();
-        let outer = Scan(|| Ok::<_, ()>(keys.next()));
-        let mut join = IndexNestedLoop::new(outer, |key: Option<(i32, i32)>| {
-            Ok(key.map(|(key, count)| {
-                let mut matches = (0..count).map(move |value| (key, value));
-                Scan(move || Ok(matches.next()))
-            }))
-        });
-        let mut rows = Vec::new();
-        for limit in [2, 1, 3, 1, 4] {
-            let batch = join
-                .next_batch(NonZeroUsize::new(limit).unwrap())
-                .unwrap()
-                .unwrap();
-            assert!((1..=limit).contains(&batch.len()));
-            rows.extend(batch);
-        }
+        let mut keys = [
+            Value::Null,
+            Value::Signed(1),
+            Value::Signed(2),
+            Value::Signed(3),
+        ]
+        .into_iter();
+        let mut outer = |_| {
+            Ok::<_, TestError>(
+                keys.next()
+                    .map(|v| Batch::from_rows(vec![vec![v]]).unwrap()),
+            )
+        };
+        let mut result = Vec::new();
+        join(
+            &mut outer,
+            InputSlot(0),
+            |key| {
+                let n = match key {
+                    Value::Signed(1) => 5,
+                    Value::Signed(2) => 0,
+                    Value::Signed(3) => 3,
+                    _ => panic!(),
+                };
+                let mut matches = 0..n;
+                Ok(Scan(move || {
+                    Ok(matches.next().map(|i| vec![Value::Signed(i)]))
+                }))
+            },
+            &MemoryBudget::new(1 << 16, None),
+            &mut |pull| {
+                for limit in [2, 1, 3, 1, 4] {
+                    let batch = pull(NonZeroUsize::new(limit).unwrap())?.unwrap();
+                    assert!((1..=limit).contains(&batch.row_count()));
+                    for row in 0..batch.row_count() {
+                        result.push((
+                            batch.column(0).unwrap().read_i64(row).unwrap().unwrap(),
+                            batch.column(1).unwrap().read_i64(row).unwrap().unwrap(),
+                        ));
+                    }
+                }
+                assert!(pull(NonZeroUsize::MIN)?.is_none());
+                Ok(())
+            },
+        )
+        .unwrap();
         assert_eq!(
-            rows,
+            result,
             [
                 (1, 0),
                 (1, 1),
@@ -99,6 +150,5 @@ mod tests {
                 (3, 2)
             ]
         );
-        assert_eq!(join.next_batch(NonZeroUsize::MIN), Ok(None));
     }
 }

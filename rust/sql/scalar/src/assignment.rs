@@ -17,7 +17,7 @@ use crate::{
     canonical_datetime, cast_integer,
 };
 use row_data::{DateRepresentation, FractionalSecondsMode, OverflowPolicy, Temporal};
-use sql_types::{FractionalSecondsPrecision, SqlCollation, SqlType, TemporalType};
+use sql_types::{FractionalSecondsPrecision, SqlType, TemporalType};
 
 #[derive(Clone, Copy)]
 pub struct AssignmentMode {
@@ -76,12 +76,7 @@ pub(super) fn apply(
             },
             |overflow| cast_integer(target, &value, overflow),
         ),
-        (Value::Text(bytes, source), SqlType::Varchar(target) | SqlType::Char(target))
-            if matches!(
-                (target.text.collation, source.collation),
-                (SqlCollation::Supported(_), SqlCollation::Supported(_))
-            ) =>
-        {
+        (Value::Text(bytes, _), SqlType::Varchar(target) | SqlType::Char(target)) => {
             let assignment = if matches!(target_type, SqlType::Char(_)) {
                 CharacterAssignment::Fixed { pad: false }
             } else {

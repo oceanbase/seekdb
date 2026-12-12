@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::{InputSlot, PhysicalExpr, RowLayout};
+use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, SqlTypeId, TypeTable, TypedValue};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -91,9 +91,35 @@ pub struct IndexNestedLoopJoin<T, I> {
 }
 
 pub enum Projection {
-    Expressions { expressions: Vec<Arc<PhysicalExpr>>, memo_slots: usize },
+    Expressions { items: Vec<ProjectionItem>, types: TypeTable, memo_slots: usize },
     /// Keep the leading output columns, discarding hidden sort keys.
-    Prefix,
+    Prefix(usize),
+}
+
+#[derive(Debug)]
+pub enum ProjectionItem {
+    Forward(InputSlot),
+    Constant(TypedValue),
+    Compute { expr: Arc<PhysicalExpr>, result_type: SqlTypeId, nullable: bool },
+}
+
+impl Projection {
+    pub fn bind(expressions: Vec<Arc<PhysicalExpr>>, columns: &[ColumnDesc], memo_slots: usize)
+        -> Result<Self, scalar::Error>
+    {
+        if expressions.len() != columns.len() { return Err(scalar::Error::InvalidRow); }
+        let mut types = TypeTable::default();
+        let items = expressions.into_iter().zip(columns).map(|(expr, column)| {
+            if let Some(slot) = expr.input_slot() { return Ok(ProjectionItem::Forward(slot)); }
+            let result_type = types.intern(column.ty).ok_or(scalar::Error::ProgramLimit)?;
+            Ok(match expr.kind() {
+                scalar::PhysicalExprKind::Constant(value) =>
+                    ProjectionItem::Constant(TypedValue::new(result_type, value.clone())),
+                _ => ProjectionItem::Compute { expr, result_type, nullable: column.nullable },
+            })
+        }).collect::<Result<_, scalar::Error>>()?;
+        Ok(Self::Expressions { items, types, memo_slots })
+    }
 }
 
 pub struct PhysicalPlan<T, I> {
@@ -107,7 +133,7 @@ pub enum PhysicalNode<T, I> {
     ScalarSubquery { input: Box<Self> },
     Scan { table: T, access: ScanAccess<I> },
     Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
-    Projection { input: Box<Self>, expressions: Projection, output: RowLayout },
+    Projection { input: Box<Self>, expressions: Projection },
     Sort { input: Box<Self>, keys: Vec<SortKey> },
     Distinct { input: Box<Self>, keys: Vec<SortKey> },
     Aggregate { input: Box<Self>, keys: Vec<SortKey>, expressions: Vec<AggregateExpr> },

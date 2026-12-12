@@ -19,7 +19,7 @@ use bound_statement::{
     BoundColumnRef, same_comparison_type,
 };
 use sql_types::{
-    BinaryStringType, CollationCoercibility, SqlCollation, SqlType, TextCollation,
+    BinaryStringType, CollationCoercibility, SqlType, TextCollation,
     column::{ColumnType, ScalarType, BINARY_COLLATION},
 };
 
@@ -191,10 +191,7 @@ fn expression_text_collation(operand: &BoundExpr) -> Option<(u16, Option<u8>)> {
         _ => return None,
     };
     match ty {
-        SqlType::Varchar(ty) | SqlType::Char(ty) => match ty.text.collation {
-            SqlCollation::Supported(collation) => Some((collation.catalog_id(), Some(ty.text.coercibility as u8))),
-            SqlCollation::Other(_) => None,
-        },
+        SqlType::Varchar(ty) | SqlType::Char(ty) => Some((ty.text.collation.catalog_id(), Some(ty.text.coercibility as u8))),
         _ => None,
     }
 }
