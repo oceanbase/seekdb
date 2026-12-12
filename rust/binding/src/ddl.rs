@@ -27,20 +27,24 @@ pub struct CreateIndex<'a> {
     pub database: Option<&'a [u8]>,
     pub table: &'a [u8],
     pub name: &'a [u8],
-    pub column: Vec<u8>,
+    pub keys: Vec<parser::IndexColumnSyntax<'a>>,
     pub unique: bool,
     pub if_not_exists: bool,
 }
 
 pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
     let index = node.create_index()?;
-    let mut keys = index.columns();
-    let key = keys.next()?;
-    let key_name = key.plain_name?;
+    use parser::BinaryOperator::{Add, Divide, Multiply, Subtract};
+    let keys: Vec<_> = index.columns().collect();
+    if keys.is_empty() || keys.len() > 32 || keys.iter().any(|key| {
+        key.prefix.is_some() || key.explicit_direction || (key.plain_name.is_none()
+            && !key.expression.as_binary().is_some_and(|op| matches!(op.operator(), Add | Subtract | Multiply | Divide)))
+    }) {
+        return None;
+    }
     if !matches!(index.kind, IndexKind::Normal | IndexKind::Unique)
         || index.method != IndexMethod::Default || index.partition.is_some()
         || !index.hints.is_empty() || !index.options().is_empty() || index.name.database.is_some()
-        || keys.len() != 0 || key.prefix.is_some() || key.explicit_direction
     {
         return None;
     }
@@ -48,7 +52,7 @@ pub fn create_index(node: &Node) -> Option<CreateIndex<'_>> {
         database: index.table.database.map(Node::as_text),
         table: index.table.table.as_text(),
         name: index.name.table.as_text(),
-        column: key_name.to_vec(),
+        keys,
         unique: index.kind == IndexKind::Unique,
         if_not_exists: index.if_not_exists,
     })
@@ -101,6 +105,17 @@ pub fn bind_columns(elements: &[Node]) -> Result<Vec<ColumnDefinition>, ColumnEr
 
 pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) -> Result<Vec<ColumnDefinition>, ColumnError> {
     bind_columns_with_lobs(elements, false, false)
+}
+
+pub fn bind_index_expression(
+    expression: &Node, columns: &[catalog_metadata::Column], context: crate::BindingContext<'_>,
+    catalog: &impl crate::BindingCatalog,
+) -> Option<crate::BoundExpr> {
+    let table = catalog_metadata::Table {
+        id: 0, version: 0, has_triggers: false, columns: columns.to_vec(),
+    };
+    crate::constraint::bind_stored_expression(expression, Some(table), 0,
+        crate::constraint::StoredExpression::Index, context, catalog)
 }
 
 pub fn bind_check(

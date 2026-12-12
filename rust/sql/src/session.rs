@@ -359,6 +359,7 @@ impl Session {
         let tag = match &command {
             DdlStatement::CreateTable(_) => "CREATE TABLE",
             DdlStatement::ChangeColumn { .. } | DdlStatement::AlterChecks { .. } | DdlStatement::AlterColumnType { .. } | DdlStatement::AlterColumnAttribute { .. } => "ALTER TABLE",
+            DdlStatement::IndexStatistics { .. } => "ALTER INDEX",
             DdlStatement::CommentTable { .. } => "COMMENT",
             DdlStatement::DropTables { .. } => "DROP TABLE",
             DdlStatement::CreateIndex(_) => "CREATE INDEX",
@@ -403,7 +404,7 @@ impl Session {
                             && table.bind_elements_for_storage::<()>(true).is_ok(),
                         DdlStatement::ChangeColumn { .. } | DdlStatement::AlterColumnAttribute { .. }
                         | DdlStatement::AlterChecks { .. } | DdlStatement::CreateIndex(_)
-                        | DdlStatement::DropIndex { .. } => true,
+                        | DdlStatement::IndexStatistics { .. } | DdlStatement::DropIndex { .. } => true,
                         _ => false,
                     };
                     if native {
@@ -901,6 +902,31 @@ impl Session {
 
     fn ddl(&mut self, command: DdlStatement<'_>, source: &[u8], postgres_source: &[u8]) -> Result<(), QueryError> {
         match command {
+            DdlStatement::IndexStatistics { name, column, position, target } => {
+                self.check_ddl_access()?;
+                let name = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
+                if !(1..=32767).contains(&column) {
+                    return Err(QueryError::semantic("22023", "column number must be in range from 1 to 32767")
+                        .positioned(position));
+                }
+                let snapshot = self.instance.engine().snapshot(self.active.as_ref()).map_err(QueryError::Transaction)?;
+                let (owner, index) = crate::rows::find_index(&self.instance, &snapshot, &self.database, name)?
+                    .ok_or_else(|| QueryError::semantic("42P01", format!("relation {name:?} does not exist")))?;
+                let attributes = crate::rows::index_attributes(&owner.table, &index)?;
+                let attribute = attributes.get(column as usize - 1).ok_or_else(|| QueryError::semantic(
+                    "42703", format!("column number {column} of relation {name:?} does not exist")))?;
+                if attribute.expression.is_none() {
+                    return Err(QueryError::semantic("0A000", format!(
+                        "cannot alter statistics on non-expression column {:?} of index {name:?}", attribute.name))
+                        .hinted("Alter statistics on table column instead."));
+                }
+                if !(-1..=10000).contains(&target) {
+                    return Err(QueryError::semantic("22023", "statistics target must be between -1 and 10000"));
+                }
+                let table = engine_runtime::TableName { database: &self.database, table: &owner.name };
+                self.instance.set_index_statistics(self.active.as_ref(), table, index.tablet,
+                    column as u16, u16::try_from(target).ok()).map_err(QueryError::storage)
+            }
             DdlStatement::CommentTable { table, comment } => {
                 self.check_ddl_access()?;
                 let name = table_name(self.database.as_bytes(), table)?;
@@ -1059,14 +1085,15 @@ impl Session {
                 };
                 let table = access.table(reference)?;
                 let name = table_name(access.database, reference)?;
-                let column = table.index_column(&index.column, index.unique)?;
-                match self.instance.create_index(
+                let plan = crate::rows::IndexPlan::bind(&index, &table)?;
+                match self.instance.create_index_with_definition(
                     name,
                     table.revision(),
                     index.name,
-                    column,
+                    plan.lookup,
                     index.unique,
-                    |primary, row| table.backfill_key(column, index.unique, primary, row),
+                    if plan.lookup == 0 { source } else { &[] },
+                    |primary, row| table.backfill_key(&plan, index.unique, primary, row),
                 ) {
                     Ok(()) => Ok(()),
                     Err(engine_runtime::Error::IndexExists) if index.if_not_exists => Ok(()),

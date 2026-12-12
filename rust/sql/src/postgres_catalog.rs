@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod index;
+
 use engine_runtime::Instance;
 use row_data::Value;
 use transaction::Snapshot;
@@ -62,6 +64,14 @@ pub(crate) fn select(
 ) -> Option<Result<SettingsResult, QueryError>> {
     let query = std::str::from_utf8(source).ok()?.trim().trim_end_matches(';').trim_end();
     let lower = query.to_ascii_lowercase();
+    if lower.contains("pg_catalog.pg_get_indexdef(a.attrelid") || lower.contains("i.indnullsnotdistinct") {
+        let name = relation_name_for_oid(instance, snapshot, database, &lower).ok()?;
+        match crate::rows::find_index(instance, snapshot, database, &name) {
+            Ok(Some((owner, index))) => return Some(index::describe(&owner, &index, &lower)),
+            Err(error) => return Some(Err(error)),
+            Ok(None) => {}
+        }
+    }
     if lower.starts_with("explain") {
         return Some(explain(instance, snapshot, database, query, &lower));
     }
@@ -565,7 +575,7 @@ fn relation_name_for_oid(
     database: &str,
     lower: &str,
 ) -> Result<String, QueryError> {
-    let markers = ["where a.attrelid = '", "where c.oid = '", "c.conrelid = '"];
+    let markers = ["where a.attrelid = '", "where c.oid = '", "c.oid = '", "c.conrelid = '"];
     let (marker, oid) = markers.into_iter().find_map(|marker| {
         lower.split(marker).nth(1).and_then(|tail| tail.split('\'').next())
             .and_then(|value| value.parse::<i64>().ok()).map(|oid| (marker, oid))

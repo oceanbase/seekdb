@@ -175,6 +175,7 @@ impl Table {
                     tablet: child.table.tablet,
                     schema_version: Some(child.table.revision),
                 },
+                plans: super::IndexPlan::load(&child.table.indexes, &self.columns)?,
                 indexes: child.table.indexes,
                 child: Some(super::ChildPartition {
                     name: child.name,

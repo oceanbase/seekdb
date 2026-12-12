@@ -64,6 +64,7 @@ pub(crate) fn plan_check(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StoredExpression {
+    Index,
     Check,
     GeneratedInteger,
     GeneratedText,
@@ -95,6 +96,7 @@ pub(crate) fn bind_stored_expression(
     let input = OperandInput::read(node, context)?;
     let bound = input.bind(&scope, context, ColumnScope::FieldList, catalog).ok()??;
     let supported = match kind {
+        StoredExpression::Index => matches!(bound, BoundExpr::Arithmetic(_)) && supported_operand(&bound),
         StoredExpression::Check => matches!(bound,
             BoundExpr::Predicate(_) | BoundExpr::Boolean(_) | BoundExpr::SignedInteger { .. })
             && supported_operand(&bound),
