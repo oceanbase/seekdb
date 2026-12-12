@@ -168,6 +168,13 @@ impl Table {
                 let value = match sql_type {
                     SqlType::Domain(kind @ sql_types::DomainType::Boolean) =>
                         Value::Text(raw.as_slice().into(), kind.text_type()),
+                    SqlType::Floating(ty) => {
+                        let text = std::str::from_utf8(raw).map_err(|_| QueryError::InvalidRow)?;
+                        match ty.width {
+                            sql_types::FloatingWidth::Single => Value::Float32(text.parse().map_err(|_| QueryError::InvalidRow)?),
+                            sql_types::FloatingWidth::Double => Value::Float64(text.parse().map_err(|_| QueryError::InvalidRow)?),
+                        }
+                    }
                     SqlType::Integer(kind) => match decode_integer(kind, raw) {
                         Ok(IntegerDefault::Signed(value)) => Value::Signed(value),
                         _ => return Err(QueryError::Unsupported),
