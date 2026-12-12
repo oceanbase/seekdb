@@ -1,5 +1,8 @@
 # seekdb WebAssembly shell
 
+> Historical instructions for the retired Bazel product target. See the
+> [Cargo build guide](developer-guide/en/build-and-run.md) for the standalone server.
+
 A browser SQL shell backed by the seekdb engine compiled to WebAssembly. The
 terminal layout, command history, and example entry point take inspiration from
 the [Lite4MariaDB shell](https://lite4mariadb.shyim.de/repl?run=example). Its

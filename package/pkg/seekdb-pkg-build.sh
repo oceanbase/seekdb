@@ -13,7 +13,7 @@
 #   # produces: package/pkg/seekdb-1.4.0-1-macos15-arm64.pkg
 #
 # Env:
-#   SEEKDB_BUILD   Build directory (default: <repo>/build/bin)
+#   SEEKDB_BUILD   Build directory (default: <repo>/target/release)
 
 set -euo pipefail
 
@@ -21,7 +21,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TOPDIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 MACPKG_DIR="$TOPDIR/package/pkg"
 
-SEEKDB_BUILD="${SEEKDB_BUILD:-$TOPDIR/build/bin}"
+SEEKDB_BUILD="${SEEKDB_BUILD:-$TOPDIR/target/release}"
 
 DO_MENUBAR=true
 
@@ -39,7 +39,7 @@ Options:
 
 Environment:
   SEEKDB_BUILD    Directory containing existing macOS artifacts
-                  (default: <repo>/build/bin)
+                  (default: <repo>/target/release)
 
 Typical workflow:
   cd <oceanbase-lite>
@@ -79,7 +79,7 @@ MACOS_MINIMUM_OS=15.0
 # ---------------------------------------------------------------------------
 # Validate build artifacts
 # ---------------------------------------------------------------------------
-SEEKDB_BIN="$SEEKDB_BUILD/rust/service/server/seekdb"
+SEEKDB_BIN="$SEEKDB_BUILD/seekdb"
 [[ -x "$SEEKDB_BIN" ]] || die "seekdb binary not found: $SEEKDB_BIN (set SEEKDB_BUILD to existing macOS artifacts)"
 
 # ---------------------------------------------------------------------------

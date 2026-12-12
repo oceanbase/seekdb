@@ -1,10 +1,10 @@
 # Install the toolchain
 
-seekdb uses Bazel, Rust, and a repository-managed compiler and dependency set. Install the host tools below, then run `./build.py init` to prepare Rust and the pinned C/C++ dependencies under `deps/3rd`.
+Cargo builds the Rust server. Bazel is available for C++ targets. Install the host tools below, then run `./build.py init` to prepare Rust and the pinned C/C++ dependencies under `deps/3rd`.
 
 ## Rust
 
-`./build.py init` installs rustup if needed, then prepares the toolchain, components, and targets declared in `rust-toolchain.toml`. The repository pins Rust `1.100.0`. Run `init` before the first build and after changing the toolchain file. Downloads and installation logs are shown in the terminal; `build` reports a missing toolchain and asks you to run `init`.
+`./build.py init` installs rustup if needed, then prepares the toolchain, components, and targets declared in `rust-toolchain.toml`. The repository pins Rust `1.100.0`. Run `init` before the first build and after changing the toolchain file. Downloads and installation logs are shown in the terminal.
 
 Native init requires only the host Rust standard library and clippy. The Android, iOS device, and iOS simulator init options install their Rust targets on demand. CI installs the Windows GNU target explicitly before its cross-platform check. Host and cross targets use the same pinned toolchain.
 
@@ -14,21 +14,13 @@ Existing `CARGO_HOME` and `RUSTUP_HOME` settings are preserved. Without override
 
 ### Native module tests
 
-Run the XML, compression, HTTP, and crypto module tests with Bazel:
+Run the XML and compression module tests with Cargo.
 
 ```bash
-python3 build.py test -j32 \
-  //rust/libraries/xml-parser:xml_parser_test \
-  //rust/libraries/compression:compression_test \
-  //rust/runtime/http-client:http_client_test \
-  //rust/libraries/crypto:crypto_test \
-  --@rules_rust//rust/settings:extra_rustc_flags=-Cpanic=unwind \
-  --test_output=errors
+cargo test --locked -p xml-parser -p compression
 ```
 
-The standard Rust test harness requires unwinding. This supported rules_rust setting applies to the test build and its Rust dependencies. Product builds retain `panic=abort` when invoked without the override.
-
-The build script downloads locked Cargo dependencies through the RsProxy sparse registry, overriding the user's crates.io source selection for this step. Downloads reuse the existing Cargo cache (`CARGO_HOME`, or `~/.cargo` by default).
+Cargo uses its configured registry and caches downloads in `CARGO_HOME`.
 
 ## Host detection and supported architectures
 
@@ -118,7 +110,7 @@ Return to the repository root and run:
 
 ```bash
 ./build.py init
-./build.py version
+cargo --version
 ```
 
 Continue with [Build and run seekdb](build-and-run.md).

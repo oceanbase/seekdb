@@ -1658,9 +1658,3 @@ cc_library(
     tags = ["manual"],
     visibility = ["//src/observer:__pkg__"],
 )
-
-exports_files(["geo/ob_vector_tile.proto"], visibility = ["//rust/libraries/mvt:__pkg__"])
-exports_files(
-    ["system_variable/ob_system_variable_init.json"],
-    visibility = ["//rust/catalog/table-access:__pkg__"],
-)

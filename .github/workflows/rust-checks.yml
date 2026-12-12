@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Fast checks for every Rust workspace member without a full server build.
+# Check every Cargo workspace member.
 name: rust-checks
 
 on:
@@ -22,14 +22,10 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - 'rust/**'
-      - 'bazel/rust*'
       - 'package/ios/**'
       - 'deps/external/**'
       - 'build.py'
       - 'deps/init/**'
-      - 'MODULE.bazel'
-      - 'MODULE.bazel.lock'
-      - '.bazelrc'
       - '.github/workflows/rust-checks.yml'
       - '!**/*.md'
 
@@ -64,8 +60,11 @@ jobs:
       - name: Initialize build dependencies
         run: ./build.py init
 
-      - name: Build the Bazel product and check Rust dependencies
-        run: ./build.py build seekdb --lockfile_mode=error //bazel:rust_dependency_check
+      - name: Check direct workspace dependencies
+        run: python3 rust/check_dependencies.py
+
+      - name: Build the Rust service
+        run: cargo build --locked --release -p server
 
       - name: Clippy (deny warnings)
         run: cargo clippy --locked --workspace -- -D warnings

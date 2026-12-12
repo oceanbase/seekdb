@@ -23,7 +23,7 @@ requires a password, use a libpq password file.
 Pass the standalone Rust binary to start a disposable SeekDB instance per case.
 
 ```sh
-tools/sqltest/bin/linux-amd64/sqltest --seekdb build/bin/rust/service/server/seekdb basic.select_one
+tools/sqltest/bin/linux-amd64/sqltest --seekdb target/release/seekdb basic.select_one
 ```
 
 Put each case in `cases/<suite>/t/<name>.test` and its expected output in

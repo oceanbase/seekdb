@@ -1,5 +1,8 @@
 # Build seekdb for WebAssembly
 
+> Historical instructions for the retired Bazel product target. See the
+> [Cargo build guide](build-and-run.md) for the standalone server.
+
 Compile seekdb with Emscripten into a WebAssembly engine that runs inside a browser page, together with its JavaScript API and a browser SQL shell.
 
 ## Prerequisites

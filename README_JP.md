@@ -542,9 +542,9 @@ seekdb のハイブリッド検索 + マルチモデルエンジンは、従来�
 # リポジトリをクローン
 git clone https://github.com/oceanbase/seekdb.git
 cd seekdb
-./build.py build seekdb
+cargo build --locked --release -p server
 mkdir -p ~/seekdb/bin
-cp build/bin/rust/service/server/seekdb ~/seekdb/bin
+cp target/release/seekdb ~/seekdb/bin
 cd ~/seekdb
 ./bin/seekdb init --listen-address=127.0.0.1 --pg-port=5432
 ./bin/seekdb

@@ -27,7 +27,7 @@ The following dependencies are direct dependencies within the SQL pipeline. Shar
 - `pl-runtime` depends on `parser` and `scalar`. SQL binding and PL share declaration rules in `sql-types`.
 - `sql-engine` composes parsing, binding, planning, and execution. It owns compiled query and write plans and translates errors before they reach the caller.
 
-Each crate manifest declares its direct dependencies. The [workspace manifest](../../../Cargo.toml) defines local dependency paths under `[workspace.dependencies]`. Look there to find a package's source directory by name. Build and test with the same direct dependencies in Cargo and Bazel.
+Each crate manifest declares its direct dependencies. The [workspace manifest](../../../Cargo.toml) defines local dependency paths under `[workspace.dependencies]`. Look there to find a package's source directory by name. The approved direct dependencies are listed in [the dependency policy](../../../rust/dependencies.txt).
 
 ## Service dependencies
 
@@ -95,12 +95,13 @@ When an interface changes, update its consumers together before starting work th
 
 ## Verify a change
 
-Use Cargo to build the smallest crate that owns the changed interface. Use the standalone Bazel build to check production integration.
+Use Cargo to build the smallest crate that owns the changed interface. Build the standalone server with Cargo to check production integration.
 
 ```sh
 cargo metadata --offline --locked --no-deps --format-version 1
 cargo test --offline --locked -p binding -p rewrite -p optimizer -p logical-plan -p codegen -p executor -p sql-engine --lib
-./build.py build seekdb //bazel:rust_dependency_check
+python3 rust/check_dependencies.py
+cargo build --locked --release -p server
 ```
 
 For an entry or transport refactor, run the PostgreSQL client tests in

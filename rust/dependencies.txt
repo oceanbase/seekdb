@@ -94,6 +94,3 @@ vector-kernels:
 compression:
 checksum:
 json:
-
-# Build tooling (bazel/prost-codegen)
-prost-codegen:
