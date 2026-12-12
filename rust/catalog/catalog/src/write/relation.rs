@@ -42,7 +42,6 @@ const ORIGINAL_VERSION: &[CatalogTable] = &[OriginalTableVersion];
 
 fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
     const BINARY: i64 = 63;
-    const UTF8MB4_GENERAL_CI: i64 = 45;
     const VARCHAR: i64 = 22;
     const CHAR: i64 = 23;
     Ok(match kind {
@@ -57,11 +56,11 @@ fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
             (kind, BINARY)
         }
         ColumnKind::Varbinary => (VARCHAR, BINARY),
-        ColumnKind::Utf8mb4 => (VARCHAR, UTF8MB4_GENERAL_CI),
-        ColumnKind::Utf8mb4Char => (CHAR, UTF8MB4_GENERAL_CI),
+        ColumnKind::Utf8mb4(rule) => (VARCHAR, i64::from(rule.catalog_id())),
+        ColumnKind::Utf8mb4Char(rule) => (CHAR, i64::from(rule.catalog_id())),
         ColumnKind::Timestamp => (18, BINARY),
         ColumnKind::MysqlDateTime => (42, BINARY),
-        ColumnKind::Other => return Err(Error::InvalidArgument),
+        ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => return Err(Error::InvalidArgument),
     })
 }
 
@@ -134,7 +133,7 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
         ("index_attributes_set", zero),
         ("comment", empty),
         ("block_size", Integer(16 * 1024)),
-        ("collation_type", Integer(45)),
+        ("collation_type", Integer(i64::from(relation.definition.collation.catalog_id()))),
         ("data_table_id", Integer(data_table_id)),
         ("index_status", Integer(if is_index { 2 } else { 1 })),
         ("progressive_merge_num", zero),
@@ -188,8 +187,8 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
         let (data_type, collation) = catalog_type(column.data_type)?;
         let length = match column.data_type {
             ColumnKind::Signed(_) | ColumnKind::Timestamp | ColumnKind::MysqlDateTime => 0,
-            ColumnKind::Varbinary | ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char => i64::from(column.size),
-            ColumnKind::Other | ColumnKind::Text(_) | ColumnKind::Blob(_) => return Err(Error::InvalidArgument),
+            ColumnKind::Varbinary | ColumnKind::Utf8mb4(_) | ColumnKind::Utf8mb4Char(_) => i64::from(column.size),
+            ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => return Err(Error::InvalidArgument),
         };
         let id = Integer(integer_id(column.storage.id)?);
         let rowkey_position = column.key_position;

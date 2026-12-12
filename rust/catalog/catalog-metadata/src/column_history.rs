@@ -17,18 +17,21 @@
 pub enum ColumnKind {
     Signed(sql_types::IntegerWidth),
     Varbinary,
-    Utf8mb4,
-    Utf8mb4Char,
+    Utf8mb4(sql_types::TextCollation),
+    Utf8mb4Char(sql_types::TextCollation),
     Timestamp,
     MysqlDateTime,
-    Text(sql_types::LobKind),
+    Text(sql_types::LobKind, sql_types::TextCollation),
     Blob(sql_types::LobKind),
     Other,
 }
 
 impl ColumnKind {
     pub fn supports_native_index_key(self) -> bool {
-        matches!(self, Self::Signed(_) | Self::Varbinary | Self::Utf8mb4 | Self::Utf8mb4Char)
+        // The native text index reader orders its keys with general_ci.
+        matches!(self, Self::Signed(_) | Self::Varbinary
+            | Self::Utf8mb4(sql_types::TextCollation::Utf8mb4GeneralCi)
+            | Self::Utf8mb4Char(sql_types::TextCollation::Utf8mb4GeneralCi))
     }
 }
 
@@ -38,8 +41,12 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
     }
     match (column_type, collation) {
         (22, 63) => ColumnKind::Varbinary,
-        (22, 45) => ColumnKind::Utf8mb4,
-        (23, 45) => ColumnKind::Utf8mb4Char,
+        (22 | 23, id) => {
+            let Some(text) = u16::try_from(id).ok().and_then(sql_types::TextCollation::from_catalog_id) else {
+                return ColumnKind::Other;
+            };
+            if column_type == 22 { ColumnKind::Utf8mb4(text) } else { ColumnKind::Utf8mb4Char(text) }
+        }
         (18, 63) => ColumnKind::Timestamp,
         (42, 63) => ColumnKind::MysqlDateTime,
         _ => ColumnKind::Other,

@@ -175,6 +175,7 @@ pub(crate) struct Session {
     settings: SessionSettings,
     next: TransactionOverrides,
     point_reads: PointReads,
+    connection_collation: sql_types::TextCollation,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -197,6 +198,7 @@ impl Session {
             settings: SessionSettings::inherit(Arc::clone(&snapshot.effective)),
             next: TransactionOverrides::default(),
             point_reads: PointReads::default(),
+            connection_collation: sql_types::TextCollation::DEFAULT,
         }
     }
 
@@ -229,7 +231,7 @@ impl Session {
     }
 
     fn compile_settings(&self) -> sql_engine::CompileSettings {
-        sql_engine::CompileSettings::default()
+        sql_engine::CompileSettings { connection_collation: Some(self.connection_collation), ..Default::default() }
     }
 
     pub(crate) fn rolls_back_to_savepoint(&self, sql: &[u8]) -> bool {
@@ -324,11 +326,10 @@ impl Session {
             Statement::Session(SessionCommand::UseDatabase(database)) => {
                 self.select_database(database).map(|()| Reply::Command("USE", None))
             }
-            Statement::Session(SessionCommand::SetNames { charset, collation })
-                if charset.eq_ignore_ascii_case(b"utf8mb4")
-                    && collation
-                        .is_none_or(|name| name.eq_ignore_ascii_case(b"utf8mb4_bin")) =>
-            {
+            Statement::Session(SessionCommand::SetNames { charset, collation }) => {
+                self.connection_collation = sql_types::TextCollation::resolve(
+                    Some(charset), collation, sql_types::TextCollation::DEFAULT,
+                ).ok_or(QueryError::Unsupported)?;
                 Ok(Reply::Command("SET", None))
             }
             Statement::Session(SessionCommand::SetVariable(Some(variable))) => {
@@ -458,10 +459,12 @@ impl Session {
             DdlStatement::CreateDatabase {
                 name,
                 if_not_exists,
+                collation,
             } => {
                 let database = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
                 self.begin_ddl()?;
-                match self.instance.create_database(database) {
+                let options = engine_runtime::DatabaseOptions { collation_id: Some(collation.catalog_id()) };
+                match self.instance.create_database_with_options(database, options) {
                     Ok(()) => Ok(()),
                     Err(engine_runtime::Error::DatabaseExists) if if_not_exists => Ok(()),
                     Err(error) => Err(QueryError::storage(error)),

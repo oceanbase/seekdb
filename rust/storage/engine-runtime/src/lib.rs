@@ -19,7 +19,7 @@ mod replication;
 mod rows;
 mod startup;
 
-pub use catalog::{Index, Table, TableName, DEFAULT_DATABASE};
+pub use catalog::{DatabaseOptions, Index, Table, TableName, DEFAULT_DATABASE};
 pub use maintenance::{Maintenance, MaintenanceReport};
 pub use replication::{Baseline, Standby};
 pub use rows::{IndexKeys, PinnedRows, RowWrite};

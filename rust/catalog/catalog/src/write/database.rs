@@ -27,13 +27,12 @@ const DATABASE_HISTORY: &[CatalogTable] = &[CatalogTable::DatabaseHistory];
 pub(crate) fn create(statement: &mut Statement<'_>, definition: &DatabaseDefinition<'_>,
     id: u64, revision: i64) -> Result<()> {
     const ADD_DATABASE: i64 = 202;
-    const UTF8MB4_GENERAL_CI: i64 = 45;
     let id = i64::try_from(id).map_err(|_| Error::InvalidData)?;
     let now = TimestampMicros(timestamp_micros()?);
     let definition_fields = [
         ("database_name", Bytes(definition.name)),
         ("database_id", Integer(id)),
-        ("collation_type", Integer(UTF8MB4_GENERAL_CI)),
+        ("collation_type", Integer(i64::from(definition.collation.catalog_id()))),
         ("comment", Bytes(b"")),
         ("read_only", Integer(0)),
         ("in_recyclebin", Integer(0)),

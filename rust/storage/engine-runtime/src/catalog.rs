@@ -30,6 +30,31 @@ pub(crate) const TABLET: TabletId = TabletId(1);
 pub const DEFAULT_DATABASE: &str = "test";
 const TABLE_FORMAT: &[u8; 4] = b"STB3";
 const DATABASE_MARKER: &[u8] = b"SDB1";
+const DATABASE_WITH_COLLATION: &[u8] = b"SDB2";
+
+/// The SQL layer owns the meaning of the persisted collation ID.
+#[derive(Clone, Copy, Default)]
+pub struct DatabaseOptions {
+    pub collation_id: Option<u16>,
+}
+
+impl DatabaseOptions {
+    fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes == DATABASE_MARKER {
+            return Ok(Self::default());
+        }
+        let id = bytes.strip_prefix(DATABASE_WITH_COLLATION)
+            .and_then(|bytes| bytes.try_into().ok()).ok_or(Error::InvalidCatalog)?;
+        Ok(Self { collation_id: Some(u16::from_le_bytes(id)) })
+    }
+
+    fn encode(self) -> Vec<u8> {
+        match self.collation_id {
+            Some(id) => [DATABASE_WITH_COLLATION, &id.to_le_bytes()].concat(),
+            None => DATABASE_MARKER.to_vec(),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct TableName<'a> {
@@ -200,9 +225,7 @@ pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Res
         let (key, row) = row.map_err(Error::Tablet)?;
         if let Some((0, name)) = key.split_first() {
             check_name(std::str::from_utf8(name).map_err(|_| Error::InvalidCatalog)?)?;
-            if row.value.as_ref() != DATABASE_MARKER {
-                return Err(Error::InvalidCatalog);
-            }
+            DatabaseOptions::decode(&row.value)?;
             continue;
         }
         let Some((1, name)) = key.split_first() else {
@@ -216,7 +239,7 @@ pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Res
         let relation = &rest[1..];
         let database = std::str::from_utf8(database).map_err(|_| Error::InvalidCatalog)?;
         check_name(std::str::from_utf8(relation).map_err(|_| Error::InvalidCatalog)?)?;
-        if !has_database(&catalog, database)? {
+        if database_options(&catalog, database)?.is_none() {
             return Err(Error::InvalidCatalog);
         }
         let table = Table::decode(&row.value)?;
@@ -228,9 +251,9 @@ pub(crate) fn validate_live_roots(engine: &Engine, tablets: &TabletStore) -> Res
     Ok(())
 }
 
-fn has_database(read: &tablet_storage::TabletRead, database: &str) -> Result<bool, Error> {
+fn database_options(read: &tablet_storage::TabletRead, database: &str) -> Result<Option<DatabaseOptions>, Error> {
     if database == DEFAULT_DATABASE {
-        return Ok(true);
+        return Ok(Some(DatabaseOptions::default()));
     }
     let key = database_key(database)?;
     let [row] = read
@@ -238,11 +261,7 @@ fn has_database(read: &tablet_storage::TabletRead, database: &str) -> Result<boo
         .map_err(Error::Tablet)?
         .try_into()
         .map_err(|_| Error::InvalidCatalog)?;
-    match row {
-        None => Ok(false),
-        Some(row) if row.value.as_ref() == DATABASE_MARKER => Ok(true),
-        Some(_) => Err(Error::InvalidCatalog),
-    }
+    row.map(|row| DatabaseOptions::decode(&row.value)).transpose()
 }
 
 impl Instance {
@@ -251,19 +270,23 @@ impl Instance {
             .tablets
             .pin_read(TABLET, snapshot)
             .map_err(Error::Tablet)?;
-        has_database(&read, database)
+        Ok(database_options(&read, database)?.is_some())
     }
 
     pub fn create_database(&self, database: &str) -> Result<(), Error> {
-        self.change_database(database, true)
+        self.create_database_with_options(database, DatabaseOptions::default())
+    }
+
+    pub fn create_database_with_options(&self, database: &str, options: DatabaseOptions) -> Result<(), Error> {
+        self.change_database(database, Some(options))
     }
 
     /// Retire every table and index in this namespace at the same version.
     pub fn drop_database(&self, database: &str) -> Result<(), Error> {
-        self.change_database(database, false)
+        self.change_database(database, None)
     }
 
-    fn change_database(&self, database: &str, create: bool) -> Result<(), Error> {
+    fn change_database(&self, database: &str, create: Option<DatabaseOptions>) -> Result<(), Error> {
         let key = database_key(database)?;
         let _guard = self.ddl.lock().map_err(|_| Error::InvalidCatalog)?;
         let snapshot = self.engine.snapshot(None).map_err(Error::Transaction)?;
@@ -271,12 +294,13 @@ impl Instance {
             .tablets
             .pin_read(TABLET, &snapshot)
             .map_err(Error::Tablet)?;
-        match (create, has_database(&catalog, database)?) {
+        let before = database_options(&catalog, database)?;
+        match (create.is_some(), before.is_some()) {
             (true, true) => return Err(Error::DatabaseExists),
             (false, false) => return Err(Error::DatabaseNotFound),
             _ => {}
         }
-        if !create && database == DEFAULT_DATABASE {
+        if create.is_none() && database == DEFAULT_DATABASE {
             return Err(Error::InvalidCatalog);
         }
         let tx = self
@@ -284,9 +308,10 @@ impl Instance {
             .begin(Isolation::ReadCommitted, false)
             .map_err(Error::Transaction)?;
         let staged = (|| {
-            if create {
-                return self.change_catalog_record(&tx, &key, None, Some(DATABASE_MARKER));
+            if let Some(options) = create {
+                return self.change_catalog_record(&tx, &key, None, Some(&options.encode()));
             }
+            let before = before.ok_or(Error::DatabaseNotFound)?.encode();
             let prefix = table_prefix(database)?;
             let mut upper = prefix.clone();
             *upper.last_mut().unwrap() = 1;
@@ -314,7 +339,7 @@ impl Instance {
             for (key, value) in tables {
                 self.change_catalog_record(&tx, &key, Some(&value), None)?;
             }
-            self.change_catalog_record(&tx, &key, Some(DATABASE_MARKER), None)
+            self.change_catalog_record(&tx, &key, Some(&before), None)
         })();
         self.finish_catalog(&tx, staged)
     }
@@ -324,20 +349,27 @@ impl Instance {
         snapshot: &Snapshot,
         name: impl Into<TableName<'a>>,
     ) -> Result<Option<Table>, Error> {
+        Ok(self.find_table_with_options(snapshot, name)?.map(|(table, _)| table))
+    }
+
+    /// Read the owning database defaults and the table definition in one catalog snapshot.
+    pub fn find_table_with_options<'a>(
+        &self,
+        snapshot: &Snapshot,
+        name: impl Into<TableName<'a>>,
+    ) -> Result<Option<(Table, DatabaseOptions)>, Error> {
         let name = name.into();
         let read = self
             .tablets
             .pin_read(TABLET, snapshot)
             .map_err(Error::Tablet)?;
-        if !has_database(&read, name.database)? {
-            return Err(Error::DatabaseNotFound);
-        }
+        let options = database_options(&read, name.database)?.ok_or(Error::DatabaseNotFound)?;
         let [row] = read
             .get_many(&[&name.key()?])
             .map_err(Error::Tablet)?
             .try_into()
             .map_err(|_| Error::InvalidCatalog)?;
-        row.map(|row| Table::decode(&row.value)).transpose()
+        row.map(|row| Ok((Table::decode(&row.value)?, options))).transpose()
     }
 
     /// Publish the table definition and its tablet at the same commit version.

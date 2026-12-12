@@ -95,10 +95,10 @@ impl Table {
                 ColumnKind::Signed(width) => {
                     (ScalarType::Integer(IntegerType::Signed(width)), 63, false)
                 }
-                ColumnKind::Utf8mb4 if slot != 0 => (ScalarType::Varchar, 45, true),
-                ColumnKind::Utf8mb4Char if slot != 0 => (ScalarType::Character, 45, true),
+                ColumnKind::Utf8mb4(text) if slot != 0 => (ScalarType::Varchar, text.catalog_id(), true),
+                ColumnKind::Utf8mb4Char(text) if slot != 0 => (ScalarType::Character, text.catalog_id(), true),
                 ColumnKind::Varbinary if slot != 0 => (ScalarType::Varchar, 63, false),
-                ColumnKind::Text(kind) if slot != 0 => (lob_scalar(kind), 45, false),
+                ColumnKind::Text(kind, text) if slot != 0 => (lob_scalar(kind), text.catalog_id(), false),
                 ColumnKind::Blob(kind) if slot != 0 => (lob_scalar(kind), 63, false),
                 _ => return Err(QueryError::Unsupported),
             };
@@ -358,9 +358,9 @@ pub(crate) fn table_name<'a>(
 
 impl Access<'_> {
     pub(crate) fn table(&self, source: TableReference<'_>) -> Result<Table, QueryError> {
-        let table = self
+        let (table, database) = self
             .instance
-            .find_table(&self.snapshot, table_name(self.database, source)?)
+            .find_table_with_options(&self.snapshot, table_name(self.database, source)?)
             .map_err(QueryError::storage)?
             .ok_or(QueryError::UnknownTable)?;
         let parsed = sql_engine::parse_statement(
@@ -377,8 +377,12 @@ impl Access<'_> {
         else {
             return Err(QueryError::InvalidRow);
         };
+        let inherited = match database.collation_id {
+            Some(id) => sql_types::TextCollation::from_catalog_id(id).ok_or(QueryError::InvalidRow)?,
+            None => sql_types::TextCollation::DEFAULT,
+        };
         let columns = create
-            .bind_elements_for_storage::<()>(true)
+            .bind_elements_with_default::<()>(true, inherited)
             .map_err(|_| QueryError::InvalidRow)?;
         let TableLayout { layout, columns, defaults } =
             Table::layout_for(columns.columns)?;
