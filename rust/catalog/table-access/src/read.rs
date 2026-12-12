@@ -162,7 +162,7 @@ impl ProjectedRow<'_> {
         };
         let collation = sql_types::TextCollation::from_sql_name(self.0[index].collation.as_bytes())
             .ok_or(Error::Unsupported)?;
-        Ok(sql_types::collation::compare(collation, bytes, literal).is_eq())
+        Ok(collation.compare(bytes, literal).is_eq())
     }
 
     pub fn bytes(&self, index: usize) -> Result<Option<&[u8]>> {

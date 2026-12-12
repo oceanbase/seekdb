@@ -186,6 +186,23 @@ impl<'a> Lowering<'a> {
                     None => PhysicalExprKind::ToBinary(input),
                 }
             }
+            BoundExpr::StringEdit {
+                function: function @ (StringEditFunction::Charset | StringEditFunction::CollationName), operands, ..
+            } => {
+                let [arg] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
+                let id = arg.scalar_type().map_or(BINARY_COLLATION, |ty| ty.collation);
+                let name = if id == BINARY_COLLATION {
+                    sql_types::CharacterSet::Binary.sql_name()
+                } else {
+                    let collation = TextCollation::from_catalog_id(id).ok_or(LoweringError::Unsupported)?;
+                    if *function == StringEditFunction::Charset { collation.charset().sql_name() } else { collation.sql_name() }
+                };
+                let ty = string_type(expression)?.0.ok_or(LoweringError::Unsupported)?;
+                PhysicalExprKind::CollationLabel {
+                    input: self.expression(arg)?,
+                    label: Value::Text(Arc::from(name.as_bytes()), ty),
+                }
+            }
             BoundExpr::StringEdit { function: StringEditFunction::ConvertCharset, operands, .. } => {
                 let [input, _] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
                 let input = self.expression(input)?;

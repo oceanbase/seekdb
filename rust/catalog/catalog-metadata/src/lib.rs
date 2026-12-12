@@ -86,6 +86,6 @@ pub fn name_matches(sensitive: bool, name: &[u8], other: &[u8]) -> bool {
     if sensitive {
         name == other
     } else {
-        sql_types::collation::compare_no_pad(sql_types::TextCollation::Utf8mb4GeneralCi, name, other).is_eq()
+        sql_types::TextCollation::Utf8mb4GeneralCi.compare_no_pad(name, other).is_eq()
     }
 }

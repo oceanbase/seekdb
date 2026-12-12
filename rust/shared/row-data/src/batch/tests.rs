@@ -122,6 +122,98 @@ fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
 }
 
 #[test]
+fn arrow_text_metadata_accepts_aliases_and_rejects_unknown_encodings() {
+    use crate::{ColumnDesc, RowLayout};
+    use sql_types::{CharacterType, CollationCoercibility, TextCollation, TextType};
+
+    for rule in [
+        TextCollation::Utf8mb4GeneralCi,
+        TextCollation::Utf8mb4UnicodeCi,
+        TextCollation::Utf8mb4Bin,
+    ] {
+        let text = TextType::utf8mb4(rule, CollationCoercibility::Implicit);
+        let ty = SqlType::Varchar(CharacterType { max_chars: 8, text });
+        let schema = RowLayout::new(vec![ColumnDesc {
+            ty,
+            nullable: false,
+        }])
+        .arrow_schema(&["s"])
+        .unwrap();
+        let field = schema.field(0);
+        assert_eq!(field.metadata()["seekdb.sql.charset"], "utf8mb4");
+        assert_eq!(field.metadata()["seekdb.sql.collation"], rule.sql_name());
+        let import = |charset: &str, collation: &str| {
+            let mut metadata = field.metadata().clone();
+            metadata.insert("seekdb.sql.charset", charset);
+            metadata.insert("seekdb.sql.collation", collation);
+            let schema = Arc::new(Schema::new(vec![field.clone().with_metadata(metadata)]));
+            let batch = RecordBatch::try_new(
+                schema,
+                vec![Arc::new(arrow_array::StringArray::from(vec!["猫😀"]))],
+            )
+            .unwrap();
+            Batch::from_arrow(&batch)
+        };
+        let alias = rule.sql_name().replacen("utf8mb4", "utf8", 1);
+        assert_eq!(
+            import("UTF8", &alias)
+                .unwrap()
+                .column(0)
+                .unwrap()
+                .get(0)
+                .unwrap(),
+            ValueRef::Text("猫😀".as_bytes(), text)
+        );
+        assert!(import("latin1", &alias).is_err());
+        assert!(import("utf8", "binary").is_err());
+        assert!(import("utf8", "utf8mb4_0900_ai_ci").is_err());
+    }
+}
+
+#[test]
+fn arrow_binary_keeps_arbitrary_bytes_and_checks_its_sql_declaration() {
+    use crate::{ColumnDesc, RowLayout};
+    use sql_types::{BinaryStringType, CollationCoercibility};
+    let bytes = BinaryStringType {
+        max_bytes: 2,
+        coercibility: CollationCoercibility::Implicit,
+    };
+    let layout = RowLayout::new(vec![ColumnDesc {
+        ty: SqlType::Varbinary(bytes),
+        nullable: false,
+    }]);
+    let schema = layout.arrow_schema(&["raw"]).unwrap();
+    assert_eq!(schema.field(0).metadata()["seekdb.sql.collation"], "binary");
+    let raw = Batch::from_rows(vec![vec![Value::Binary([0xff, 0x20].as_slice().into())]]).unwrap();
+    let arrow = raw.to_arrow(schema.clone()).unwrap();
+    assert_eq!(
+        Batch::from_arrow(&arrow)
+            .unwrap()
+            .column(0)
+            .unwrap()
+            .get(0)
+            .unwrap(),
+        ValueRef::Binary(&[0xff, 0x20])
+    );
+    for (key, value) in [
+        ("seekdb.sql.max_bytes", "1"),
+        ("seekdb.sql.collation", "utf8_bin"),
+    ] {
+        let mut meta = schema.field(0).metadata().clone();
+        meta.insert(key, value);
+        let bad = Arc::new(Schema::new(vec![schema
+            .field(0)
+            .clone()
+            .with_metadata(meta)]));
+        assert!(raw.to_arrow(bad.clone()).is_err());
+        assert!(
+            Batch::from_arrow(&RecordBatch::try_new(bad, arrow.columns().to_vec()).unwrap())
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn arrow_varchar_checks_the_bound_character_limit_and_collation() {
     use crate::{ColumnDesc, RowLayout};
     use sql_types::{CharacterType, CollationCoercibility, TextCollation, TextType};

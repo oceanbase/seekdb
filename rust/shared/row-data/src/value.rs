@@ -16,7 +16,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use sql_decimal::Decimal;
-use sql_types::{collation, EnumSetKind, SqlCollation, TextType};
+use sql_types::{EnumSetKind, TextType};
 
 use crate::{Error, Temporal};
 
@@ -166,10 +166,7 @@ impl ValueRef<'_> {
             (Self::Decimal(left), ValueRef::Decimal(right)) => left.compare(right),
             (Self::Binary(left), ValueRef::Binary(right)) => left.cmp(right),
             (Self::Text(left, ty), ValueRef::Text(right, right_ty)) if ty.collation == right_ty.collation => {
-                match ty.collation {
-                    SqlCollation::Supported(collation) => collation::compare(collation, left, right),
-                    SqlCollation::Other(_) => return Err(Error::TypeMismatch),
-                }
+                ty.collation.compare(left, right)
             }
             _ => return Err(Error::TypeMismatch),
         })

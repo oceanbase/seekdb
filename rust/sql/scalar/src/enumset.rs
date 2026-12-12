@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{EnumSetInner, Error, OverflowPolicy, SqlCollation, TextType, Value, ValueRef};
+use crate::{EnumSetInner, Error, OverflowPolicy, TextType, Value, ValueRef};
 use sql_types::{EnumSetKind, EnumSetType};
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -22,9 +22,7 @@ pub(crate) fn cast(definition: &EnumSetType, value: ValueRef<'_>, policy: Overfl
         ValueRef::Null => Ok(Value::Null),
         ValueRef::Signed(value) => cast_integer(definition, value as u64, policy),
         ValueRef::Unsigned(value) => cast_integer(definition, value, policy),
-        ValueRef::Text(bytes, text_type)
-            if matches!(text_type.collation, SqlCollation::Supported(_)) =>
-        {
+        ValueRef::Text(bytes, _) => {
             match definition.kind() {
                 EnumSetKind::Enum => parse_enum(definition, bytes, policy),
                 EnumSetKind::Set => parse_set(definition, bytes, policy),
@@ -137,7 +135,7 @@ fn mask_limit(definition: &EnumSetType) -> u64 {
 }
 
 fn find_label(definition: &EnumSetType, bytes: &[u8]) -> Option<usize> {
-    definition.labels().iter().position(|label| crate::collation::compare_no_pad(definition.collation(), bytes, label) == Ordering::Equal)
+    definition.labels().iter().position(|label| definition.collation().compare_no_pad(bytes, label) == Ordering::Equal)
 }
 
 fn trim_spaces(bytes: &[u8]) -> &[u8] {

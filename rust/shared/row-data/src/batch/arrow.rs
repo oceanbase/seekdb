@@ -24,7 +24,7 @@ use arrow_array::{
 };
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use sql_types::{
-    CharacterType, CollationCoercibility, FloatingWidth, IntegerType, IntegerWidth, SqlCollation,
+    CharacterSet, CharacterType, CollationCoercibility, FloatingWidth, IntegerType, IntegerWidth,
     SqlType, TextCollation, TextType,
 };
 use std::sync::Arc;
@@ -44,7 +44,44 @@ fn check_offsets<'a>(lengths: impl Iterator<Item = &'a [u8]>) -> Result<(), Arro
     Ok(())
 }
 
-fn check_integer_width(field: &Field, array: &ArrayRef) -> Result<(), ArrowError> {
+fn check_binary_declaration(field: &Field, array: &BinaryArray) -> Result<(), ArrowError> {
+    let metadata = field.metadata();
+    if ["seekdb.sql.charset", "seekdb.sql.collation"]
+        .iter()
+        .any(|key| {
+            metadata
+                .get(*key)
+                .is_some_and(|s| !s.eq_ignore_ascii_case("binary"))
+        })
+    {
+        return Err(invalid("Arrow Binary requires binary collation"));
+    }
+    let Some(kind) = metadata.get("seekdb.sql.type") else {
+        return Ok(());
+    };
+    let fixed = match kind.as_str() {
+        "BINARY" => true,
+        "VARBINARY" => false,
+        _ => return Err(invalid("invalid SQL declaration for Arrow Binary")),
+    };
+    let width = metadata
+        .get("seekdb.sql.max_bytes")
+        .and_then(|s| s.parse::<u32>().ok())
+        .ok_or_else(|| invalid("invalid SQL binary length"))? as usize;
+    if array
+        .iter()
+        .flatten()
+        .any(|s| s.len() > width || (fixed && s.len() != width))
+    {
+        return Err(invalid("binary value does not fit the declared SQL width"));
+    }
+    Ok(())
+}
+
+fn check_declaration(field: &Field, array: &ArrayRef) -> Result<(), ArrowError> {
+    if let Some(bytes) = array.as_any().downcast_ref::<BinaryArray>() {
+        check_binary_declaration(field, bytes)?;
+    }
     let Some(bits) = field.metadata().get("seekdb.sql.integer_bits") else {
         return Ok(());
     };
@@ -112,10 +149,30 @@ impl RowLayout {
                             FloatingWidth::Double => DataType::Float64,
                         }
                     }
-                    SqlType::Varchar(c) | SqlType::Char(c) => {
-                        let SqlCollation::Supported(collation) = c.text.collation else {
-                            return Err(invalid("unsupported SQL charset"));
+                    SqlType::Binary(b) | SqlType::Varbinary(b) => {
+                        let kind = if matches!(desc.ty, SqlType::Binary(_)) {
+                            "BINARY"
+                        } else {
+                            "VARBINARY"
                         };
+                        metadata.insert("seekdb.sql.type".into(), kind.into());
+                        metadata.insert(
+                            "seekdb.sql.charset".into(),
+                            CharacterSet::Binary.sql_name().into(),
+                        );
+                        metadata.insert(
+                            "seekdb.sql.collation".into(),
+                            CharacterSet::Binary.sql_name().into(),
+                        );
+                        metadata.insert("seekdb.sql.max_bytes".into(), b.max_bytes.to_string());
+                        metadata.insert(
+                            "seekdb.sql.coercibility".into(),
+                            (b.coercibility as u8).to_string(),
+                        );
+                        DataType::Binary
+                    }
+                    SqlType::Varchar(c) | SqlType::Char(c) => {
+                        let collation = c.text.collation;
                         let kind = if matches!(desc.ty, SqlType::Char(_)) {
                             "CHAR"
                         } else {
@@ -123,7 +180,10 @@ impl RowLayout {
                         };
                         metadata.insert("seekdb.sql.type".into(), kind.into());
                         metadata.insert("seekdb.sql.max_chars".into(), c.max_chars.to_string());
-                        metadata.insert("seekdb.sql.charset".into(), "utf8mb4".into());
+                        metadata.insert(
+                            "seekdb.sql.charset".into(),
+                            collation.charset().sql_name().into(),
+                        );
                         metadata.insert("seekdb.sql.collation".into(), collation.sql_name().into());
                         metadata.insert(
                             "seekdb.sql.coercibility".into(),
@@ -142,7 +202,9 @@ impl RowLayout {
 
 fn character(field: &Field) -> Result<CharacterType, ArrowError> {
     let m = field.metadata();
-    if m.get("seekdb.sql.charset").map(String::as_str) != Some("utf8mb4")
+    if m.get("seekdb.sql.charset")
+        .and_then(|s| CharacterSet::from_sql_name(s.as_bytes()))
+        != Some(CharacterSet::Utf8mb4)
         || !matches!(
             m.get("seekdb.sql.type").map(String::as_str),
             Some("VARCHAR" | "CHAR")
@@ -182,7 +244,7 @@ impl Batch {
             .zip(schema.fields.iter())
             .map(|(col, field)| {
                 let a = col.to_arrow(field)?;
-                check_integer_width(field, &a)?;
+                check_declaration(field, &a)?;
                 Ok(a)
             })
             .collect::<Result<Vec<_>, ArrowError>>()?;
@@ -198,7 +260,7 @@ impl Batch {
     pub fn from_arrow(input: &RecordBatch) -> Result<Self, ArrowError> {
         let mut out = BatchWriter::new(input.num_rows(), input.num_columns());
         for (slot, array) in input.columns().iter().enumerate() {
-            check_integer_width(input.schema_ref().field(slot), array)?;
+            check_declaration(input.schema_ref().field(slot), array)?;
             let column = ColumnReader::from_arrow(array, input.schema_ref().field(slot))?;
             out.attach(slot, column)
                 .map_err(|_| invalid("invalid Arrow column length"))?;

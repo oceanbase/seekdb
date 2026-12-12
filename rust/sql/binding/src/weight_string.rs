@@ -16,8 +16,8 @@ use parser::{Node, NodeKind, expression::StringEditFunction};
 
 use crate::{
     ColumnType, BoundExpr, BindingContext,
-    scalar::{encoding_input_width, same_utf8mb4_charset},
-    types::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI},
+    scalar::encoding_input_width,
+    types::{ScalarType, BINARY_COLLATION},
 };
 
 // The weight transform consumes these flag bits in the character set runtime.
@@ -141,13 +141,7 @@ impl WeightString {
             self.weights
         } else {
             let collation = source.map_or(BINARY_COLLATION, |ty| ty.collation);
-            let bytes: u64 = if collation == BINARY_COLLATION {
-                1
-            } else if same_utf8mb4_charset(collation, UTF8MB4_GENERAL_CI) {
-                4
-            } else {
-                return None;
-            };
+            let bytes = u64::from(sql_types::CharacterSet::from_collation_id(collation)?.max_bytes_per_char());
             let width = u64::try_from(encoding_input_width(input, connection_collation)?).ok()?;
             bytes.checked_mul(self.weights.max(width.checked_mul(bytes)?))?
         };

@@ -2042,10 +2042,13 @@ peg::parser! {
             = start:position!() value:(kw("on") { "ON" } / kw("binary") { "BINARY" }) { Node::new(Kind::String,vec![]).text(value.into()).at(start,start+value.len()) }
             / kw("default") !"(" { Node::new(Kind::Default,vec![]) }
         rule setting_value() -> Node = setting_keyword() / expr(0)
+        rule binary_name() -> Node = start:position!() kw("binary") {
+            Node::new(Kind::Ident,vec![]).text("binary".into()).at(start,start+6)
+        }
         rule charset_name() -> Node = kw("default") { Node::new(Kind::Default,vec![]) }
-            / start:position!() kw("binary") { Node::new(Kind::CharsetName,vec![]).text("binary".into()).at(start,start+6) }
+            / value:binary_name() { value.with_kind(Kind::CharsetName) }
             / string() / name:ident() { Node::name(name).with_kind(Kind::CharsetName) }
-        rule collation_name() -> Node = string() / name:ident() { Node::name(name) }
+        rule collation_name() -> Node = binary_name() / string() / name:ident() { Node::name(name) }
         rule assignment_name(scoped: bool) -> Name
             = (enabled(scoped) / !kw("password")) name:ident() { name }
         rule assignment_scope() -> u64 = kw("global") { 1 } / kw("session") { 2 }

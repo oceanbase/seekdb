@@ -1042,7 +1042,31 @@ fn native_string_functions_use_bound_character_or_binary_output() {
     assert_eq!(result[4], Value::Null);
     assert!(matches!(&result[5], Value::Text(bytes, ty)
         if bytes.as_ref() == "é好".as_bytes()
-        && ty.collation == sql_types::SqlCollation::Supported(sql_types::TextCollation::Utf8mb4Bin)));
+        && ty.collation == sql_types::TextCollation::Utf8mb4Bin));
+}
+
+#[test]
+fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
+    let run = |sql: &str| {
+        let stmt = parse_statement(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX }, Default::default())
+            .unwrap_or_else(|_| panic!("parse {sql}"));
+        let Statement::Select { query, .. } = stmt.classify::<StorageError>().unwrap_or_else(|_| panic!("classify {sql}"))
+            else { panic!("expected SELECT") };
+        let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog)).unwrap_or_else(|_| panic!("bind {sql}"));
+        let mut rows = Vec::new();
+        plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
+            while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? { rows.extend(batch); }
+            Ok(())
+        }).map(|()| rows)
+    };
+    let rows = run("SELECT CHARSET('😀'), COLLATION('ß' COLLATE UTF8_UNICODE_CI), \
+                          COLLATION(NULL), CHARSET(_binary'x' COLLATE binary), 'x' COLLATE utf8_bin = 'x ', _binary'x' = _binary'x '").unwrap();
+    let [row] = rows.as_slice() else { panic!("expected a single row"); };
+    for (label, expected) in row[..4].iter().zip(["utf8mb4", "utf8mb4_unicode_ci", "binary", "binary"]) {
+        assert!(matches!(label, Value::Text(bytes, _) if bytes.as_ref() == expected.as_bytes()));
+    }
+    assert_eq!(&row[4..], [Value::Signed(1), Value::Signed(0)]);
+    assert!(run("SELECT COLLATION(9223372036854775807 * 2)").is_err());
 }
 
 #[test]
