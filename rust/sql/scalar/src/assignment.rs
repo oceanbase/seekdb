@@ -62,6 +62,9 @@ pub(super) fn apply(
 ) -> Result<Value, Error> {
     match (value, target_type) {
         (Value::Null, _) => Ok(Value::Null),
+        (Value::Signed(value @ (0 | 1)), SqlType::Domain(kind @ sql_types::DomainType::Boolean)) =>
+            crate::domain::assign(kind, if value == 1 { b"t" } else { b"f" }),
+        (Value::Text(bytes, _), SqlType::Domain(kind)) => crate::domain::assign(kind, &bytes),
         (value, SqlType::Integer(target)) => apply_policy(
             context,
             AssignmentIssue::OutOfRange,
@@ -180,6 +183,7 @@ fn assign_temporal(
     let temporal = match input {
         ValueRef::Null => return Ok(Value::Null),
         ValueRef::Temporal(value) => Some(value),
+        ValueRef::Text(bytes, _) if bytes.eq_ignore_ascii_case(b"epoch") => Some(Temporal::DateTime(Some(0))),
         ValueRef::Binary(bytes) | ValueRef::Text(bytes, _) => {
             let full = FractionalSecondsPrecision::new(6).unwrap();
             canonical_datetime(bytes, full, mode)

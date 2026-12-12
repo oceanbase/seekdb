@@ -82,6 +82,9 @@ pub(super) fn query_error(query: QueryError) -> PgWireError {
         QueryError::Evaluation(Eval::Assignment(scalar::AssignmentDiagnostic {
             issue: scalar::AssignmentIssue::OutOfRange, ..
         })) => ("22003", "numeric value out of range"),
+        QueryError::Evaluation(Eval::InvalidTemporal | Eval::Assignment(scalar::AssignmentDiagnostic {
+            issue: scalar::AssignmentIssue::InvalidDateTime, ..
+        })) => ("22007", "invalid input syntax for type timestamp"),
         QueryError::Evaluation(Eval::DataTruncated) => ("22P02", "invalid input syntax"),
         QueryError::Evaluation(Eval::DivisionByZero) => ("22012", "division by zero"),
         QueryError::Evaluation(

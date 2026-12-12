@@ -63,7 +63,7 @@ fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
         ColumnKind::Utf8mb4Char => (CHAR, UTF8MB4_GENERAL_CI),
         ColumnKind::Timestamp => (18, BINARY),
         ColumnKind::MysqlDateTime => (42, BINARY),
-        ColumnKind::Other => return Err(Error::InvalidArgument),
+        ColumnKind::Other | ColumnKind::Domain(_) => return Err(Error::InvalidArgument),
     })
 }
 
@@ -191,7 +191,7 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
         let length = match column.data_type {
             ColumnKind::Signed(_) | ColumnKind::Floating(_) | ColumnKind::Timestamp | ColumnKind::MysqlDateTime => 0,
             ColumnKind::Varbinary | ColumnKind::Utf8mb4 | ColumnKind::Utf8mb4Char => i64::from(column.size),
-            ColumnKind::Other | ColumnKind::Text(_) | ColumnKind::Blob(_) => return Err(Error::InvalidArgument),
+            ColumnKind::Domain(_) | ColumnKind::Other | ColumnKind::Text(_) | ColumnKind::Blob(_) => return Err(Error::InvalidArgument),
         };
         let id = Integer(integer_id(column.storage.id)?);
         let rowkey_position = column.key_position;

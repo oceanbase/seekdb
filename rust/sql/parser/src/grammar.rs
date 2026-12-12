@@ -1471,6 +1471,14 @@ peg::parser! {
             / kw("varbinary") { "varbinary" } / kw("binary") { "binary" }
             / kw("datetime") { "datetime" } / kw("timestamp") { "timestamp" }
             / kw("time") { "time" } / kw("date") { "date" } / kw("year") { "year" } / kw("json") { "json" }
+            / kw("name") { "name" }
+            / kw("tid") { "tid" }
+            / kw("xid") { "xid" }
+            / kw("oidvector") { "oidvector" }
+            / kw("lseg") { "lseg" }
+            / kw("path") { "path" }
+            / kw("box") { "box" }
+            / kw("interval") { "interval" }
             / kw("bit") { "bit" }
         rule type_size() -> Node = start:position!() text:syntax_text(<$([b'0'..=b'9']+)>) !cont() end:position!() _ {? Node::number(text, start, end) }
         rule fractional_type_size() -> Node

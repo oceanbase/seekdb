@@ -2988,7 +2988,7 @@ fn inferred_string_cast_length(
         Varchar | Character | TinyText | Text | MediumText | LongText | Json | HexString => {
             return Some((ty.length, ty.length_in_characters));
         }
-        Untyped | Enum | Set | DenseVector(_) | SparseVector | Array { .. } | Map { .. } => return None,
+        Domain(_) | Untyped | Enum | Set | DenseVector(_) | SparseVector | Array { .. } | Map { .. } => return None,
     };
     Some((length, false))
 }

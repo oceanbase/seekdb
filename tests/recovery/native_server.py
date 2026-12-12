@@ -693,6 +693,15 @@ def run_ddl_constraints(binary, work):
             cursor.execute("ALTER TABLE readings ADD CONSTRAINT positive CHECK (lo > 0)")
             cursor.execute("INSERT INTO readings VALUES (2, 1.25, 2.75, 'm')")
             expect_error(cursor, "UPDATE readings SET lo=-1 WHERE id=2", "23514")
+            cursor.execute("CREATE TABLE samples(id int, active boolean DEFAULT true, taken timestamp)")
+            cursor.execute("ALTER TABLE samples ADD coords point")
+            cursor.execute("ALTER TABLE samples ADD bins int2[]")
+            cursor.execute("ALTER TABLE samples ADD weights float8[]")
+            cursor.execute("INSERT INTO samples(id,taken,coords,bins,weights) "
+                           "VALUES (1,'2000-02-29 03:04:05.12','(2, 5)','{1,NULL,-2}','{1.0,2.5}')")
+            expect_error(cursor, "UPDATE samples SET taken='2001-02-29'", "22007")
+            expect_error(cursor, "UPDATE samples SET bins='{40000}'", "22P02")
+            expect_error(cursor, "UPDATE samples SET coords='(1,2,3)'", "22P02")
             cursor.execute("CREATE TABLE inventory(bucket int DEFAULT 3, qty int) PARTITION BY LIST(bucket)")
             cursor.execute("CREATE TABLE bin3 PARTITION OF inventory FOR VALUES IN (3)")
             cursor.execute("CREATE TABLE overflow PARTITION OF inventory DEFAULT")
@@ -735,6 +744,11 @@ def run_ddl_constraints(binary, work):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT lo,hi,lo+hi,unit FROM readings ORDER BY id")
             assert cursor.fetchall() == [(None, None, None, None), (1.25, 2.75, 4.0, "m")]
+            cursor.execute("SELECT active,coords,bins,weights FROM samples")
+            assert cursor.fetchall() == [(True, "(2,5)", "{1,NULL,-2}", "{1,2.5}")]
+            with client.cursor(binary=True) as binary_cursor:
+                binary_cursor.execute("SELECT taken FROM samples")
+                assert binary_cursor.fetchone()[0].isoformat() == "2000-02-29T03:04:05.120000"
             cursor.execute("INSERT INTO copied VALUES (4)")
             cursor.execute("SELECT id FROM copied ORDER BY id")
             assert cursor.fetchall() == [(1,), (2,), (3,), (4,)]

@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlType {
+    Domain(DomainType),
     /// The result type of a bare, untyped SQL NULL.
     Null,
     Integer(IntegerType),
@@ -46,6 +47,30 @@ pub enum SqlType {
     EnumSet(EnumSetId),
     EnumSetInner(EnumSetKind, TextType),
     Temporal(TemporalType),
+}
+
+/// Built-in domains with a validated, canonical UTF-8 representation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DomainType {
+    Boolean,
+    Name,
+    Tid,
+    Xid,
+    OidVector,
+    Point,
+    Lseg,
+    Path,
+    Box,
+    Polygon,
+    Interval,
+    IntegerArray(IntegerWidth),
+    FloatArray(FloatingWidth),
+}
+
+impl DomainType {
+    pub const fn text_type(self) -> TextType {
+        TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit)
+    }
 }
 
 /// A resolved definition in the type table of the current compilation.

@@ -117,7 +117,7 @@ pub fn bind_check(
 }
 
 pub fn bind_columns_with_lobs<'a>(
-    elements: impl IntoIterator<Item = &'a Node>, allow_lobs: bool, bind_checks_separately: bool,
+    elements: impl IntoIterator<Item = &'a Node>, allow_lobs: bool, native_storage: bool,
 ) -> Result<Vec<ColumnDefinition>, ColumnError> {
     let mut columns: Vec<ColumnDefinition> = Vec::new();
     let mut explicit_nullable = Vec::new();
@@ -144,6 +144,11 @@ pub fn bind_columns_with_lobs<'a>(
             .and_then(|input| input.map(IntegerDeclarationInput::bind).transpose())
             .map_err(|_| ColumnError::Unsupported)?;
         let temporal = match parser::temporal_declaration(&syntax).map_err(|_| ColumnError::Unsupported)? {
+            Some(TemporalDeclaration::Timestamp(digits)) if native_storage => {
+                // A timestamp without time zone represents wall time.
+                let precision = if syntax.has_scale { digits } else { 6 };
+                Some((ColumnKind::MysqlDateTime, precision))
+            }
             Some(TemporalDeclaration::Timestamp(digits)) =>
                 Some((ColumnKind::Timestamp, digits)),
             Some(TemporalDeclaration::DateTime(digits)) =>
@@ -154,7 +159,11 @@ pub fn bind_columns_with_lobs<'a>(
             Ok((kind, precision))
         }).transpose()?;
         let lob = allow_lobs.then(|| lob_kind(&syntax)).flatten();
-        let (kind, size) = match (integer, temporal, lob) {
+        let extended = native_storage.then(|| domain_kind(column.data_type, &syntax)).flatten()
+            .map(|kind| (ColumnKind::Domain(kind), i32::MAX as u32));
+        let (kind, size) = match (integer, temporal, lob.or(extended)) {
+            (Some(_), _, _) if native_storage && syntax.name == TypeName::Boolean =>
+                (ColumnKind::Domain(sql_types::DomainType::Boolean), 1),
             (Some(integer), _, _) => {
                 let IntegerType::Signed(width) = integer.ty else { return Err(ColumnError::Unsupported); };
                 let kind = ColumnKind::Signed(width);
@@ -209,7 +218,7 @@ pub fn bind_columns_with_lobs<'a>(
         let mut autoincrement = false;
         for attribute in column.attributes {
             match attribute.kind() {
-                NodeKind::CheckConstraint if bind_checks_separately && attribute.check_constraint().is_some() => (),
+                NodeKind::CheckConstraint if native_storage && attribute.check_constraint().is_some() => (),
                 NodeKind::NotNull if !allow_null => nullable = false,
                 NodeKind::Nullable if nullable => allow_null = true,
                 NodeKind::ColumnPrimaryKey if !key => key = true,
@@ -267,6 +276,44 @@ pub fn bind_columns_with_lobs<'a>(
     Ok(columns)
 }
 
+fn domain_kind(node: &Node, ty: &parser::TypeSyntax<'_>) -> Option<sql_types::DomainType> {
+    use sql_types::{DomainType as D, FloatingWidth, IntegerWidth};
+    if ty.argument_count != 0 || ty.is_unsigned || ty.zerofill {
+        return None;
+    }
+    Some(match ty.name {
+        TypeName::Name => D::Name,
+        TypeName::Tid => D::Tid,
+        TypeName::Xid => D::Xid,
+        TypeName::OidVector => D::OidVector,
+        TypeName::Lseg => D::Lseg,
+        TypeName::Path => D::Path,
+        TypeName::Box => D::Box,
+        TypeName::Interval => D::Interval,
+        TypeName::Geometry => match ty.geometry {
+            parser::GeometryType::Point => D::Point,
+            parser::GeometryType::Polygon => D::Polygon,
+            _ => return None,
+        },
+        TypeName::Array => {
+            let parser::CollectionChildren::Array(element) = node.collection_children()? else { return None };
+            let item = element.declared_type()?;
+            if item.argument_count != 0 || item.is_unsigned || item.zerofill {
+                return None;
+            }
+            match item.name {
+                TypeName::SmallInteger => D::IntegerArray(IntegerWidth::Bits16),
+                TypeName::Integer => D::IntegerArray(IntegerWidth::Bits32),
+                TypeName::BigInteger => D::IntegerArray(IntegerWidth::Bits64),
+                TypeName::Float => D::FloatArray(FloatingWidth::Single),
+                TypeName::Double => D::FloatArray(FloatingWidth::Double),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    })
+}
+
 fn lob_kind(syntax: &parser::TypeSyntax<'_>) -> Option<(ColumnKind, u32)> {
     if syntax.argument_count != 0 || syntax.binary {
         return None;
@@ -307,6 +354,9 @@ fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u
             return Err(ColumnError::Unsupported);
         }
         return Ok(literal.text.to_vec());
+    }
+    if kind == ColumnKind::Domain(sql_types::DomainType::Boolean) && literal.kind == LiteralKind::Boolean {
+        return Ok(if literal.integer == 0 { b"f" } else { b"t" }.to_vec());
     }
     let ColumnKind::Signed(width) = kind else {
         return Err(ColumnError::Unsupported);

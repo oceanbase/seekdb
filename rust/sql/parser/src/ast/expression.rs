@@ -103,6 +103,14 @@ pub enum VariableScope {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TypeName {
+    Name,
+    Tid,
+    Xid,
+    OidVector,
+    Lseg,
+    Path,
+    Box,
+    Interval,
     TinyInteger,
     SmallInteger,
     MediumInteger,

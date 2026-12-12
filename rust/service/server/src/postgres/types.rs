@@ -52,7 +52,9 @@ fn data_type(ty: SqlType) -> Option<Type> {
         }
         SqlType::Floating(ty) if ty.width == FloatingWidth::Single => Type::FLOAT4,
         SqlType::Floating(_) => Type::FLOAT8,
-        SqlType::Null | SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Text(_) => Type::TEXT,
+        SqlType::Temporal(sql_types::TemporalType::DateTime(_)) => Type::TIMESTAMP,
+        SqlType::Domain(sql_types::DomainType::Boolean) => Type::BOOL,
+        SqlType::Domain(_) | SqlType::Null | SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Text(_) => Type::TEXT,
         SqlType::Binary(_) | SqlType::Varbinary(_) | SqlType::Blob(_) => Type::BYTEA,
         _ => return None,
     })
@@ -79,7 +81,8 @@ pub(super) fn fields(
             let size = match ty {
                 Type::INT2 => 2,
                 Type::INT4 | Type::FLOAT4 => 4,
-                Type::INT8 | Type::FLOAT8 => 8,
+                Type::BOOL => 1,
+                Type::INT8 | Type::FLOAT8 | Type::TIMESTAMP => 8,
                 _ => -1,
             };
             Ok(FieldInfo::new(name, None, None, ty, format.format_for(index)).with_type_size(size))
@@ -103,6 +106,10 @@ pub(super) fn encode(
             Value::Float32(value) => encoder.encode_field(&value),
             Value::Float64(value) => encoder.encode_field(&value),
             Value::Decimal(value) => encoder.encode_field(&Numeric(value.to_sql_text())),
+            Value::Temporal(row_data::Temporal::DateTime(Some(micros))) =>
+                encoder.encode_field(&Timestamp(micros)),
+            Value::Text(bytes, _) if column.descriptor.ty == SqlType::Domain(sql_types::DomainType::Boolean) =>
+                encoder.encode_field(&(bytes.as_ref() == b"t")),
             Value::Text(bytes, _) => {
                 let text = std::str::from_utf8(&bytes).map_err(|_| QueryError::InvalidRow)?;
                 if text.contains('\0') {
@@ -229,4 +236,42 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
             Ok(value.unwrap_or(Value::Null))
         })
         .collect()
+}
+
+#[derive(Debug)]
+struct Timestamp(i64);
+
+impl postgres_types::ToSql for Timestamp {
+    fn to_sql(&self, _: &Type, output: &mut bytes::BytesMut)
+        -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>>
+    {
+        // PostgreSQL counts microseconds from 2000-01-01.
+        let relative = self.0.checked_sub(946_684_800_000_000).ok_or("timestamp out of range")?;
+        output.extend_from_slice(&relative.to_be_bytes());
+        Ok(postgres_types::IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool { *ty == Type::TIMESTAMP }
+
+    postgres_types::to_sql_checked!();
+}
+
+impl pgwire::types::ToSqlText for Timestamp {
+    fn to_sql_text(&self, _: &Type, output: &mut bytes::BytesMut, _: &pgwire::types::format::FormatOptions)
+        -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>>
+    {
+        let date = row_data::CalendarDateTime::from_epoch(Some(self.0)).ok_or("timestamp out of range")?;
+        let days = self.0.div_euclid(86_400_000_000);
+        let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][days.rem_euclid(7) as usize];
+        let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+            [usize::from(date.date.month) - 1];
+        let mut text = format!("{weekday} {month} {:02} {:02}:{:02}:{:02}",
+            date.date.day, date.hour, date.minute, date.second);
+        if date.microsecond != 0 {
+            text.push_str(format!(".{:06}", date.microsecond).trim_end_matches('0'));
+        }
+        text.push_str(&format!(" {:04}", date.date.year));
+        output.extend_from_slice(text.as_bytes());
+        Ok(postgres_types::IsNull::No)
+    }
 }

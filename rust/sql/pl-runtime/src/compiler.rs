@@ -413,6 +413,7 @@ impl CallTypeClass {
             SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Binary(_) | SqlType::Varbinary(_) => Self::String,
             SqlType::Text(_) | SqlType::Blob(_) => Self::Lob,
             SqlType::Json => Self::Json,
+            SqlType::Domain(_) => Self::String,
             SqlType::Geometry => Self::Geometry,
             SqlType::EnumSet(_) | SqlType::EnumSetInner(..) => Self::EnumSet,
             SqlType::Bit(_) => Self::Bit,
@@ -2356,7 +2357,7 @@ impl<'a> Binder<'a> {
                     Some(SqlType::Floating(ty)) => ArithmeticType::Floating(ty),
                     Some(SqlType::Bit(ty)) => return Ok(ChoiceType::Bit(ty)),
                     Some(SqlType::Temporal(ty)) => return Ok(ChoiceType::Temporal(ty)),
-                    Some(SqlType::Text(_) | SqlType::Blob(_) | SqlType::Json | SqlType::Geometry
+                    Some(SqlType::Domain(_) | SqlType::Text(_) | SqlType::Blob(_) | SqlType::Json | SqlType::Geometry
                         | SqlType::EnumSet(_) | SqlType::EnumSetInner(..)) => {
                         return Err(CompileError::Unsupported);
                     }

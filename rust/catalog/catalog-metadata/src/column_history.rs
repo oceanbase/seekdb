@@ -15,6 +15,7 @@
 /// The stored column type and collation numbers come from the catalog schema.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColumnKind {
+    Domain(sql_types::DomainType),
     Signed(sql_types::IntegerWidth),
     Floating(sql_types::FloatingWidth),
     Varbinary,
