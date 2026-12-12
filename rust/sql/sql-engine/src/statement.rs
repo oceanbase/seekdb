@@ -94,6 +94,7 @@ pub struct ParsedStatement<'sql> {
     source: &'sql [u8],
 }
 
+#[derive(Clone, Copy)]
 pub struct QuerySource<'sql> {
     pub(crate) node: &'sql Node,
     pub(crate) source: &'sql [u8],

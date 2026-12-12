@@ -435,6 +435,7 @@ pub enum NodeKind {
     Always,
     VirtualColumn,
     StoredColumn,
+    RelationCast,
     RelationType,
     DataType,
     SystemVariable,

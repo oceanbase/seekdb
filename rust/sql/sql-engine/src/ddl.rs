@@ -25,7 +25,15 @@ pub enum ColumnAttribute<'a> {
     Default(Option<&'a Node>),
 }
 
+pub struct RecordProjection<'a> {
+    pub name: &'a [u8],
+    pub relation: &'a [u8],
+    pub literal: &'a [u8],
+}
+
 pub enum DdlStatement<'sql> {
+    CreateView { table: TableReference<'sql>, projections: Vec<RecordProjection<'sql>> },
+    DropView { table: TableReference<'sql>, if_exists: bool },
     TablePersistence { table: TableReference<'sql>, unlogged: bool },
     IndexStatistics { name: &'sql [u8], column: u64, position: usize, target: i128 },
     CommentTable { table: TableReference<'sql>, comment: Option<&'sql [u8]> },
@@ -63,6 +71,35 @@ pub enum DdlStatement<'sql> {
 /// Resolve the native DDL shape before invoking the catalog publisher.
 pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, StatementError<E>> {
     let ddl = match node.kind() {
+        NodeKind::CreateView => {
+            let view = node.view_definition().ok_or(StatementError::Syntax)?;
+            let query = view.query.as_query().ok_or(StatementError::Unsupported)?;
+            if view.alter || view.replace || !view.definer.is_empty() || !matches!(view.check, parser::ViewCheck::None)
+                || !query.has_only_projection_source_filter() || !query.sources().is_empty() || query.filter().is_some()
+                || !view.columns.is_empty() && view.columns.len() != query.projections().len() {
+                return Err(StatementError::Unsupported);
+            }
+            let mut projections = Vec::new();
+            for (slot, projection) in query.projections().enumerate() {
+                let (literal, relation) = projection.expression().as_node().relation_cast().ok_or(StatementError::Unsupported)?;
+                let name = view.columns.get(slot).or_else(|| projection.alias()).map_or(relation, Node::as_text);
+                projections.push(RecordProjection { name, relation, literal });
+            }
+            let name = TableNameSyntax::from_relation(view.relation);
+            DdlStatement::CreateView {
+                table: TableReference { database: name.database.map(Node::as_text), name: name.table.as_text() },
+                projections,
+            }
+        }
+        NodeKind::DropView => {
+            let Some(TableMutationSyntax::Drop { relations: [relation], view: true, if_exists, .. }) =
+                node.table_mutation() else { return Err(StatementError::Unsupported) };
+            let name = TableNameSyntax::from_relation(relation);
+            DdlStatement::DropView {
+                table: TableReference { database: name.database.map(Node::as_text), name: name.table.as_text() },
+                if_exists,
+            }
+        }
         NodeKind::TablePersistence => {
             let (name, unlogged) = node.table_persistence().ok_or(StatementError::Syntax)?;
             DdlStatement::TablePersistence {

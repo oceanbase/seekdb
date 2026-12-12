@@ -830,6 +830,12 @@ impl Node {
         arguments.try_into().ok()
     }
 
+    pub fn relation_cast(&self) -> Option<(&[u8], &[u8])> {
+        let node = self.unparenthesized();
+        if node.kind != Kind::RelationCast { return None; }
+        Some((node.children[0].as_literal()?.text, node.children[1].as_text()))
+    }
+
     pub fn cast_parts(&self) -> Option<(&Node, TypeSyntax<'_>)> {
         let node = self.unparenthesized();
         if node.kind != Kind::Cast || cast_ignore(node) || cast_array(node) {

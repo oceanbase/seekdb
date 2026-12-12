@@ -714,6 +714,18 @@ def run_ddl_constraints(binary, work):
             cursor.execute("CREATE UNLOGGED TABLE durable_rows(id int)")
             cursor.execute("INSERT INTO durable_rows VALUES (9)")
             cursor.execute("ALTER TABLE durable_rows SET LOGGED")
+            cursor.execute("CREATE TABLE source_row(n int)")
+            cursor.execute("CREATE VIEW source_view AS SELECT '(31)'::source_row AS datum")
+            cursor.execute("BEGIN")
+            cursor.execute("DROP VIEW source_view")
+            cursor.execute("ALTER TABLE source_row ADD m int DEFAULT 4")
+            cursor.execute("ROLLBACK")
+            cursor.execute("SELECT datum FROM source_view")
+            assert cursor.fetchall() == [("(31)",)]
+            cursor.execute("ALTER TABLE source_row ADD m int")
+            expect_error(cursor, "ALTER TABLE source_row ADD z int DEFAULT 4", "0A000")
+            expect_error(cursor, "ALTER TABLE source_row ADD z int GENERATED ALWAYS AS (n) STORED", "0A000")
+            expect_error(cursor, "DROP TABLE source_row", "2BP01")
             cursor.execute("CREATE TABLE pair(x int, y text)")
             cursor.execute("CREATE TABLE pairs(p pair, q pair)")
             cursor.execute("""INSERT INTO pairs VALUES ('(1,"a,b")', '(2,c)')""")
@@ -849,6 +861,11 @@ def run_ddl_constraints(binary, work):
 
     with server(binary, directory, password, log, signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("SELECT * FROM source_view")
+            assert cursor.fetchall() == [("(31,)",)]
+            cursor.execute("DROP VIEW source_view")
+            cursor.execute("ALTER TABLE source_row ADD z int DEFAULT 4")
+            cursor.execute("DROP TABLE source_row")
             cursor.execute("SELECT * FROM transient_rows")
             assert cursor.fetchall() == []
             cursor.execute("INSERT INTO transient_rows VALUES (5)")

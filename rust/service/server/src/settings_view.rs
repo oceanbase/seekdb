@@ -13,15 +13,17 @@
 // limitations under the License.
 
 use std::num::NonZeroUsize;
-use std::sync::LazyLock;
 
 use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
-use variables::{instance::Snapshot, Key};
-use executor::{CandidateLookup, Cursor, FulltextSource, PartitionReader, AnnReader, FulltextReader, IndexReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader};
+use executor::{
+    AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader, PartitionReader,
+    PartitionedReader, ReadTypes, ScanBounds, ScanReader,
+};
 use physical_plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use sql_engine::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, IntegerWidth, SqlType};
+use variables::{instance::Snapshot, Key};
 
 use crate::rows::NoIndex;
 use crate::session::{QueryError, SettingsResult};
@@ -99,9 +101,7 @@ pub(crate) fn column(name: &[u8], value: &Value) -> SelectColumn {
 }
 
 pub(crate) fn matches(source: TableReference<'_>) -> bool {
-    source
-        .database
-        .is_some_and(|db| db.eq_ignore_ascii_case(SCHEMA))
+    source.database.is_some_and(|db| db.eq_ignore_ascii_case(SCHEMA))
         && source.name.eq_ignore_ascii_case(TABLE)
 }
 
@@ -110,33 +110,90 @@ pub(crate) fn select(
     query: QuerySource<'_>,
     snapshot: &Snapshot,
 ) -> Result<SettingsResult, QueryError> {
-    let plan = sql_engine::prepare_select(database, query, false, || Ok(View { rows: Vec::new() }))
-        .map_err(QueryError::plan)?;
-    let view = View {
-        rows: Key::all()
-            .filter(|key| key.global())
-            .map(|key| {
-                vec![
-                    text(key.name()),
-                    text(snapshot.effective.get(key).to_string()),
-                    snapshot.file_value(key).map_or(Value::Null, |value| text(value.to_string())),
-                    text(snapshot.source(key)),
-                    Value::Signed(i64::from(snapshot.pending_restart(key))),
-                ]
+    let columns = FIELDS
+        .iter()
+        .enumerate()
+        .map(|(slot, name)| Column {
+            id: slot as u64,
+            name: name.to_vec(),
+            visibility: ColumnVisibility::Visible,
+            not_null_for_read: slot != 2,
+            auto_increment: false,
+            generated: false,
+            ty: field_type(slot),
+        })
+        .collect();
+    let rows = Key::all()
+        .filter(|key| key.global())
+        .map(|key| {
+            vec![
+                text(key.name()),
+                text(snapshot.effective.get(key).to_string()),
+                snapshot
+                    .file_value(key)
+                    .map_or(Value::Null, |value| text(value.to_string())),
+                text(snapshot.source(key)),
+                Value::Signed(i64::from(snapshot.pending_restart(key))),
+            ]
+        })
+        .collect();
+    select_rows(database, query, SCHEMA, TABLE, columns, rows)
+}
+
+pub(crate) fn select_rows(
+    database: &[u8],
+    query: QuerySource<'_>,
+    schema: &[u8],
+    name: &[u8],
+    columns: Vec<Column>,
+    rows: Vec<Vec<Value>>,
+) -> Result<SettingsResult, QueryError> {
+    let layout = RowLayout::new(
+        columns
+            .iter()
+            .map(|column| {
+                Ok(ColumnDesc {
+                    ty: column
+                        .ty
+                        .sql_type(CollationCoercibility::Implicit)
+                        .ok_or(QueryError::Unsupported)?,
+                    nullable: column.ty.nullable,
+                })
             })
-            .collect(),
+            .collect::<Result<Vec<_>, QueryError>>()?,
+    );
+    let mut view = View {
+        schema: schema.to_vec(),
+        name: name.to_vec(),
+        columns,
+        layout,
+        rows: Vec::new(),
     };
+    let plan =
+        sql_engine::prepare_select(database, query, false, || Ok(view.clone())).map_err(QueryError::plan)?;
+    view.rows = rows;
     let mut rows = Vec::new();
-    plan.execute(&[], &view, Default::default(), Default::default(), |mut batches| {
-        while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
-            rows.extend(batch);
-        }
-        Ok(())
-    })?;
+    plan.execute(
+        &[],
+        &view,
+        Default::default(),
+        Default::default(),
+        |mut batches| {
+            while let Some(batch) = batches.next_batch(NonZeroUsize::new(64).unwrap())? {
+                rows.extend(batch);
+            }
+            Ok(())
+        },
+    )?;
     Ok((plan.columns().to_vec(), rows))
 }
 
+#[derive(Clone)]
 struct View {
+    schema: Vec<u8>,
+    name: Vec<u8>,
+    columns: Vec<Column>,
+    layout: RowLayout,
     rows: Vec<Vec<Value>>,
 }
 
@@ -150,33 +207,21 @@ impl ReadCatalog for View {
         &mut self,
         source: TableReference<'_>,
     ) -> Result<ReadTable<()>, sql_engine::StatementError<QueryError>> {
-        if !matches(source) {
+        if source.name != self.name && !(self.schema == SCHEMA && matches(source)) {
             return Err(sql_engine::StatementError::Catalog(QueryError::UnknownTable));
         }
-        let columns = FIELDS
-            .iter()
-            .enumerate()
-            .map(|(slot, name)| Column {
-                id: slot as u64,
-                name: name.to_vec(),
-                visibility: ColumnVisibility::Visible,
-                not_null_for_read: slot != 2,
-                auto_increment: false,
-                generated: false,
-                ty: field_type(slot),
-            })
-            .collect();
+        let columns = self.columns.clone();
         Ok(ReadTable {
             handle: (),
-            database: SCHEMA.to_vec(),
-            name: TABLE.to_vec(),
+            database: self.schema.clone(),
+            name: self.name.clone(),
             columns: Table {
                 id: 0,
                 version: 0,
                 has_triggers: false,
                 columns,
             },
-            slots: (0..FIELDS.len() as u64).collect(),
+            slots: (0..self.columns.len() as u64).collect(),
             primary_key: None,
             ann_indexes: Vec::new(),
             ordinary_columns: true,
@@ -204,7 +249,7 @@ impl ReadCatalog for View {
     }
 }
 
-struct ViewCursor<'a>(std::slice::Iter<'a, Vec<Value>>);
+struct ViewCursor<'a>(std::slice::Iter<'a, Vec<Value>>, &'a RowLayout);
 
 impl Cursor for ViewCursor<'_> {
     type Error = QueryError;
@@ -212,24 +257,10 @@ impl Cursor for ViewCursor<'_> {
     fn advance(&mut self) -> Result<Option<impl Row + '_>, QueryError> {
         self.0
             .next()
-            .map(|row| OwnedRow::new(&LAYOUT, row.clone()).map_err(|_| QueryError::InvalidRow))
+            .map(|row| OwnedRow::new(self.1, row.clone()).map_err(|_| QueryError::InvalidRow))
             .transpose()
     }
 }
-
-static LAYOUT: LazyLock<RowLayout> = LazyLock::new(|| {
-    RowLayout::new(
-        (0..FIELDS.len())
-            .map(|slot| {
-                let column = field_type(slot);
-                ColumnDesc {
-                    ty: column.sql_type(CollationCoercibility::Implicit).unwrap(),
-                    nullable: column.nullable,
-                }
-            })
-            .collect(),
-    )
-});
 
 impl ReadTypes for View {
     type Table = ();
@@ -237,32 +268,31 @@ impl ReadTypes for View {
 }
 
 impl ScanReader for View {
-    type Storage = ();
-    type Cursor<'a> = ViewCursor<'a> where Self: 'a;
+    type Storage = RowLayout;
+    type Cursor<'a>
+        = ViewCursor<'a>
+    where
+        Self: 'a;
 
-    fn prepare(&self, _: &()) -> Result<(), QueryError> {
-        Ok(())
+    fn prepare(&self, _: &()) -> Result<RowLayout, QueryError> {
+        Ok(self.layout.clone())
     }
-    fn scan<'a>(
-        &'a self,
-        _: &'a (),
-        selection: ScanBounds,
-    ) -> Result<ViewCursor<'a>, QueryError> {
+    fn scan<'a>(&'a self, _: &'a RowLayout, selection: ScanBounds) -> Result<ViewCursor<'a>, QueryError> {
         if !matches!(selection, ScanBounds::Full) {
             return Err(QueryError::Unsupported);
         }
-        Ok(ViewCursor(self.rows.iter()))
+        Ok(ViewCursor(self.rows.iter(), &self.layout))
     }
- }
+}
 
 impl IndexReader for View {
     type Index = ();
     const INVALID_ROW: QueryError = QueryError::InvalidRow;
 
-    fn lookup<'a>(&'a self, _: &'a (), _: &'a (), _: &Value) -> Result<ViewCursor<'a>, QueryError> {
+    fn lookup<'a>(&'a self, _: &'a RowLayout, _: &'a (), _: &Value) -> Result<ViewCursor<'a>, QueryError> {
         Err(QueryError::Unsupported)
     }
- }
+}
 
 impl AnnReader for View {
     fn ann(
@@ -272,7 +302,7 @@ impl AnnReader for View {
     ) -> Result<(Vec<u64>, impl CandidateLookup<Error = QueryError>), QueryError> {
         Err::<(Vec<u64>, NoIndex), _>(QueryError::Unsupported)
     }
- }
+}
 
 impl FulltextReader for View {
     fn fulltext(
@@ -282,17 +312,17 @@ impl FulltextReader for View {
     ) -> Result<impl FulltextSource<Error = QueryError>, QueryError> {
         Err::<NoIndex, _>(QueryError::Unsupported)
     }
- }
+}
 
 impl PartitionedReader for View {
     const WORKER_UNAVAILABLE: QueryError = QueryError::Unsupported;
 
-    fn layout(_: &()) -> &RowLayout {
-        &LAYOUT
+    fn layout(storage: &RowLayout) -> &RowLayout {
+        storage
     }
     fn snapshot<'a>(
         &'a self,
-        _: &'a (),
+        _: &'a RowLayout,
     ) -> Result<impl PartitionReader<Error = QueryError> + 'a, QueryError> {
         Err::<NoIndex, _>(QueryError::Unsupported)
     }

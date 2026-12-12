@@ -187,6 +187,24 @@ impl Session {
                 format!("relation {relation:?} does not exist"),
             ));
         };
+        let requires_rewrite = addition
+            .and_then(Node::as_column_definition)
+            .is_some_and(|field| {
+                field.generation != parser::ColumnGeneration::None
+                    || field
+                        .attributes
+                        .iter()
+                        .any(|attr| attr.kind() == parser::NodeKind::ColumnDefault)
+            });
+        if requires_rewrite || addition.is_none() {
+            if let Some(view) = super::view::dependent(&self.instance, &snapshot, name.database, relation)? {
+                return Err(QueryError::semantic(
+                    "0A000",
+                    format!(
+                    "cannot alter table {relation:?} because rule _RETURN on view {view} uses its row type"),
+                ));
+            }
+        }
         let parsed = parse(&table.definition, self.compile_settings())?;
         let Statement::Ddl {
             command: DdlStatement::CreateTable(create),
