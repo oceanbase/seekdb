@@ -1944,3 +1944,33 @@ fn restart_selects_only_published_evacuations() {
         std::fs::remove_dir_all(path).unwrap();
     }
 }
+
+#[test]
+fn view_read_does_not_wait_for_metadata_writer() {
+    use std::sync::mpsc::channel;
+    let path = std::env::temp_dir().join(format!("manifest-read-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let store = TabletStore::open(&path).unwrap();
+    let id = TabletId(42);
+    store.register(id).unwrap();
+    let tables = &store.tables;
+    std::thread::scope(|scope| {
+        let (entered, waiting) = channel();
+        let (resume, blocked) = channel();
+        scope.spawn(move || {
+            tables.update_metadata(&[id], |_| {
+                entered.send(()).unwrap();
+                blocked.recv().unwrap();
+                Ok(())
+            }).unwrap();
+        });
+        waiting.recv().unwrap();
+        let (read, done) = channel();
+        scope.spawn(move || read.send(tables.pin(id).unwrap().table_references()).unwrap());
+        let result = done.recv_timeout(std::time::Duration::from_secs(5));
+        resume.send(()).unwrap();
+        assert!(result.unwrap().is_empty());
+    });
+    drop(store);
+    std::fs::remove_dir_all(path).unwrap();
+}

@@ -9,7 +9,7 @@ and metadata KV engines. Both retain 4 KiB allocation units and the
 
 A bit set in the durable allocation map means the page cannot be reused.
 The page belongs to a current object, a retired extent awaiting collection,
-or an explicitly staged reservation. A reader can still use retired pages.
+or the file header. A reader can still use retired pages.
 The single source of truth is the metadata transaction selecting the
 SSTable manifest and its matching allocation changes.
 
@@ -111,32 +111,14 @@ would require a different accounting scheme.
 
 ### Large operations and capacity
 
-Represent a 1 GiB region with eight independently checksummed 4 KiB
-bitmap values. Each value covers 128 MiB. A 1 MiB cache holds 256 such
-values. Summaries guide placement. Only the bitmap and reservation state
-authorize allocation. A 32-byte region summary would cost 32 KiB per
-TiB. These figures exclude active operations, upper indexes, metadata
-backend indexes and retirement records. In particular FileStore indexes
-live keys in memory and compacts records. Measure this cost separately.
-
-For a large replacement, bound transaction size by staging batches under
-a unique operation ID. Each preparation transaction atomically reserves
-its bitmap bits and stores its allocation list and progress. Stage proposed
-retirements under that ID without making them reclaimable. The final
-transaction validates the complete operation, selects all replacement
-roots and changes its state from preparing to published with sequence E.
-Ordinary replacements use the single transaction above. No allocation
-may bypass a prepared bit. A failed preparation can release only its own
-new extents. Publishing never frees the transferred ones.
-
-After restart, unfinished preparations are unreachable and their bits
-remain occupied until cleanup atomically clears each batch and consumes
-its record. Published allocation lists can be discarded without clearing
-bits. Published retirement lists use the normal reclamation rule. Keep
-the operation marker until all dependent records are consumed. Never
-reuse operation IDs. Ordinary allocation generations must also remain
-unique across restart. Persist the maximum issued generation when
-publishing or preparing and never decrease it on cleanup.
+Each 4 KiB bitmap covers 128 MiB. A 1 MiB cache holds 256 such
+values. Summaries guide placement. The bitmap and transient reservations
+authorize allocation. Never allocate beyond the actual file length.
+One metadata transaction handles the entire publication including
+large replacements. Bitmap pages and bounded retirement records are
+separate values within that transaction. The backend owns redo batching
+and recovery. Measure peak memory and publication latency for fragmented
+replacements and FileStore compaction.
 
 Grow and sync the physical file before exposing capacity in metadata.
 To shrink, exclude new reservations from the suffix, verify that it has
@@ -149,7 +131,6 @@ A physical file shorter than the committed limit is an error.
 | Interruption | Durable result |
 | --- | --- |
 | While writing ordinary unselected objects | Old manifest, new bytes may be overwritten |
-| After staging but before selection | Old manifest, resume cleanup of staged reservations |
 | After selection before swapping RAM views | New manifest, new blocks occupied and retired blocks still protected |
 | Before releasing a retirement batch | Bits set, batch still pending |
 | After releasing a batch before updating RAM | Bits clear, batch consumed, later reuse protected from duplicate cleanup |
@@ -170,7 +151,7 @@ explicit validation before switching startup.
    Check transfers and retirements against full reachability after every
    publication in tests, including mixed old and new physical generations.
 2. Persist shadow allocation metadata through both backends. Exercise
-   shared bitmap pages, group publication, interrupted staging, unknown
+   shared bitmap pages, group publication, unknown
    commits, cleanup retries, file capacity changes and out-of-space errors.
    Compare each recovered bitmap with a full offline reachability walk.
 3. Propagate guards through every reader and I/O lifetime. Test stalled
@@ -189,7 +170,7 @@ state explorer checked 11,183 states and 43,440 transitions with four data
 blocks, up to four replacements and two reader pins. It detected split
 publication, protecting only the immediately previous view, and freeing
 without consuming the retirement record. The model covers ordinary
-publication, crash and retry. It excludes staging, file growth, actual
+publication, crash and retry. It excludes file growth, actual
 I/O, multiple concurrent publishers and backend failures inside a commit.
 This is design evidence only. Production implementation and crash tests
 remain outstanding.

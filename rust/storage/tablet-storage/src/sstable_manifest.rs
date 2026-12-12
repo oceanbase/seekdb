@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use storage_io::{
     BlockConfig, BlockError, BlockFile, BlockObjectRef, SpaceBudget,
@@ -63,6 +63,7 @@ type ViewChanges = Vec<(TabletId, Option<Arc<TabletView>>)>;
 pub struct Store {
     metadata: storage_metadata::Store,
     data: BlockFile,
+    publication: Mutex<()>,
     state: RwLock<State>,
 }
 
@@ -151,6 +152,7 @@ impl Store {
         Ok(Self {
             metadata,
             data,
+            publication: Mutex::new(()),
             state: RwLock::new(State {
                 candidates: views
                     .iter()
@@ -182,7 +184,7 @@ impl Store {
 
     fn read_state(&self) -> Result<std::sync::RwLockReadGuard<'_, State>> {
         let state = self.state.read().map_err(|_| Error::Fenced)?;
-        if state.uncertain.is_some() {
+        if state.uncertain.is_some() || self.publication.is_poisoned() {
             return Err(Error::Fenced);
         }
         self.metadata.check_health()?;
@@ -200,16 +202,18 @@ impl Store {
         &self,
         tablet: TabletId,
     ) -> std::result::Result<PhysicalTablet, crate::Error> {
-        let state = self.read_state()?;
+        let _publish = self.publication()?;
+        let view = self.pin(tablet)?;
         Ok(PhysicalTablet {
-            view: state.pin(tablet)?,
+            view,
             snapshot: Arc::new(self.metadata.snapshot()?),
         })
     }
 
     pub(crate) fn pin_all(&self) -> std::result::Result<Vec<PhysicalTablet>, crate::Error> {
-        let state = self.read_state()?;
+        let _publish = self.publication()?;
         let snapshot = Arc::new(self.metadata.snapshot()?);
+        let state = self.read_state()?;
         Ok(state
             .views
             .values()
@@ -239,26 +243,34 @@ impl Store {
         tablets: &[TabletId],
         update: impl FnOnce(&mut storage_metadata::Transaction<'_>) -> std::result::Result<(), crate::Error>,
     ) -> std::result::Result<(), crate::Error> {
-        let mut state = self.write_state()?;
+        let _publish = self.publication()?;
         let mut txn = self.metadata.begin()?;
         update(&mut txn)?;
         let changes = tablets
             .iter()
             .map(|&tablet| {
-                let tables = state
+                let tables = self.read_state()?
                     .views
                     .get(&tablet)
                     .map_or_else(Vec::new, |view| view.tables.clone());
                 Ok((tablet, load_view(tablet, tables, |key| txn.get(&key.for_tablet(tablet)))?))
             })
             .collect::<Result<_>>()?;
-        state.commit(txn, changes)?;
+        self.commit(txn, changes)?;
         Ok(())
+    }
+
+    // Serialize commits and paired snapshots. Pure view readers never wait
+    // on a metadata transaction, including the file backend's sync.
+    fn publication(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+        let guard = self.publication.lock().map_err(|_| Error::Fenced)?;
+        drop(self.read_state()?);
+        Ok(guard)
     }
 
     fn write_state(&self) -> Result<std::sync::RwLockWriteGuard<'_, State>> {
         let state = self.state.write().map_err(|_| Error::Fenced)?;
-        if state.uncertain.is_some() {
+        if state.uncertain.is_some() || self.publication.is_poisoned() {
             return Err(Error::Fenced);
         }
         Ok(state)
@@ -283,7 +295,7 @@ impl Store {
         >,
         update_metadata: impl FnOnce(&mut storage_metadata::Transaction<'_>) -> storage_metadata::Result<()>,
     ) -> Result<()> {
-        let mut state = self.write_state()?;
+        let _publish = self.publication()?;
         let mut changed = BTreeMap::new();
         let mut txn = self.metadata.begin()?;
         for (tablet, expected, tables) in replacements {
@@ -323,7 +335,7 @@ impl Store {
                 ))
             })
             .collect::<Result<_>>()?;
-        state.commit(txn, changes)
+        self.commit(txn, changes)
     }
 }
 
@@ -335,29 +347,32 @@ impl State {
             .ok_or(crate::Error::UnregisteredTablet(tablet))
     }
 
-    fn commit(&mut self, txn: storage_metadata::Transaction<'_>, changes: ViewChanges) -> Result<()> {
+}
+
+impl Store {
+    fn commit(&self, txn: storage_metadata::Transaction<'_>, changes: ViewChanges) -> Result<()> {
         if let Err(error) = txn.commit() {
             if matches!(error, storage_metadata::Error::Conflict | storage_metadata::Error::TransactionAborted) {
                 return Err(error.into());
             }
-            self.uncertain = Some(changes);
+            self.write_state()?.uncertain = Some(changes);
             return Err(Error::CommitUnknown(Box::new(error.into())));
         }
+        let mut old = Vec::with_capacity(changes.len());
+        let mut state = self.write_state()?;
         for (tablet, view) in changes {
             if view.as_deref().is_some_and(needs_history) {
-                self.candidates.insert(tablet);
+                state.candidates.insert(tablet);
             } else {
-                self.candidates.remove(&tablet);
+                state.candidates.remove(&tablet);
             }
-            match view {
-                Some(view) => {
-                    self.views.insert(tablet, view);
-                }
-                None => {
-                    self.views.remove(&tablet);
-                }
-            }
+            old.push(match view {
+                Some(view) => state.views.insert(tablet, view),
+                None => state.views.remove(&tablet),
+            });
         }
+        drop(state);
+        drop(old);
         Ok(())
     }
 }

@@ -14,6 +14,7 @@
 
 //! File-backed metadata for the innermost storage instance. The manifest selects
 //! a durable prefix of a records file. Snapshots pin its index and descriptor.
+use std::sync::atomic::{AtomicBool, Ordering};
 use super::{Backend, Cursor, Error, Range, Read, Result, Snapshot, Transaction, Write};
 use file_io::{DirectoryDurability, DirectorySyncSummary, ExclusiveFile};
 use std::{
@@ -139,13 +140,13 @@ struct State {
     view: View,
     live_bytes: u64,
     revision: u64,
-    fenced: bool,
 }
 
 pub(super) struct FileStore {
     dir: PathBuf,
     durability: DirectoryDurability,
     state: Mutex<State>,
+    fenced: AtomicBool,
 }
 
 impl FileStore {
@@ -246,18 +247,18 @@ impl FileStore {
                 index: Arc::new(index),
                 _claim: Arc::new(lock),
             },
-            fenced: false,
         };
         Ok(Self {
             dir,
             durability,
             state: Mutex::new(state),
+            fenced: AtomicBool::new(false),
         })
     }
 
     fn state(&self) -> Result<MutexGuard<'_, State>> {
         let state = self.state.lock().map_err(|_| Error::Poisoned)?;
-        if state.fenced {
+        if self.fenced.load(Ordering::Acquire) {
             return Err(Error::Poisoned);
         }
         Ok(state)
@@ -326,7 +327,11 @@ impl Backend for FileStore {
         Ok(Snapshot::new(self.state()?.view.clone()))
     }
     fn check_health(&self) -> Result<()> {
-        self.state().map(drop)
+        if self.fenced.load(Ordering::Acquire) || self.state.is_poisoned() {
+            Err(Error::Poisoned)
+        } else {
+            Ok(())
+        }
     }
     fn begin(&self) -> Result<Transaction<'_>> {
         Ok(Transaction::new(Batch {
@@ -382,7 +387,7 @@ impl Write for Batch<'_> {
         }
         drop(base);
         if let Err(err) = state.apply(store, changes) {
-            state.fenced = true;
+            store.fenced.store(true, Ordering::Release);
             return Err(err);
         }
         Ok(())
