@@ -389,6 +389,11 @@ impl<'sql> CreateTable<'sql> {
         Ok(checks)
     }
 
+    pub fn has_hash_partition_count(&self) -> bool {
+        self.partition.and_then(Node::partition).is_some_and(|part|
+            part.kind == parser::PartitionKind::Hash && part.count.is_some())
+    }
+
     pub fn is_partitioned(&self) -> bool {
         self.partition.is_some()
     }
