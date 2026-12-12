@@ -63,6 +63,10 @@ impl Writer {
             }
             key = following;
         }
+        self.append_encoded(key,bytes)
+    }
+
+    pub(crate) fn append_encoded(&mut self,key:&[u8],bytes:&[u8])->Result<bool> {
         let available = self.limit - FOOTER_SIZE - self.data.len();
         let Some(index_limit) = available
             .checked_sub(bytes.len())

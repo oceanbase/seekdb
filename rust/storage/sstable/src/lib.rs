@@ -56,9 +56,11 @@ const MAX_SPANNING_MACRO_BYTES: usize = 2 * MAX_SPANNING_KEY_BYTES;
 pub const MAX_STORED_VALUE_BYTES: usize = 16 * 1024 * 1024
     + storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(None);
 
-const INLINE: [u8; 8] = *b"STLEAF01";
-const MAGIC: [u8; 8] = *b"STROOT04";
-const HEADER: usize = 36;
+const INLINE: [u8; 8] = *b"STLEAF02";
+const MAGIC: [u8; 8] = *b"STROOT05";
+// The final word bounds all commit versions when each logical key occurs
+// once. MAX means the merge must inspect the version chains.
+const HEADER: usize = 44;
 const INDEX_COLUMNS: usize = 4;
 const MAX_INDEX_BYTES: usize = u32::MAX as usize - HEADER;
 const REFERENCE_BYTES: usize = 24;
@@ -96,6 +98,7 @@ pub struct Writer<'a> {
     macros: Vec<Macro>,
     overflow: Vec<BlockObject>,
     layout: Option<std::sync::Arc<storage_row::Layout>>,
+    single_through: u64,
     transactions: BTreeMap<TxId, u64>,
     failed: bool,
 }
@@ -111,6 +114,7 @@ struct Macro {
 pub struct Sstable {
     tablet: TabletId,
     root: BlockObject,
+    single_through: u64,
     transactions: BTreeMap<TxId, u64>,
     pins: OnceLock<BTreeMap<TxId, PhysicalTxPin>>,
     macros: Vec<Macro>,
@@ -142,6 +146,7 @@ impl<'a> Writer<'a> {
             macros: Vec::new(),
             overflow: Vec::new(),
             layout: None,
+            single_through:u64::MAX,
             transactions: BTreeMap::new(),
             failed: false,
         })
@@ -217,6 +222,10 @@ impl<'a> Writer<'a> {
             BlockObjectWriter::new(self.file, self.growth, self.budget, BlockKind::Data)?;
         writer.append(data)?;
         let object = writer.finish()?;
+        self.link_macro(end_key,object)
+    }
+
+    fn link_macro(&mut self,end_key:Vec<u8>,object:BlockObject)->Result<()>{
         let reference = object.reference();
         let accepted = append_index(
             &mut self.index,
@@ -273,6 +282,7 @@ impl<'a> Writer<'a> {
         root.append(&(index.len() as u64).to_le_bytes())?;
         root.append(&(self.transactions.len() as u64).to_le_bytes())?;
         root.append(&(layout.len() as u32).to_le_bytes())?;
+        root.append(&self.single_through.to_le_bytes())?;
         root.append(&layout)?;
         root.append(&index)?;
         for (id, sequence) in &self.transactions {
@@ -292,6 +302,7 @@ impl<'a> Writer<'a> {
             tablet: self.tablet,
             layout: self.layout,
             root,
+            single_through:self.single_through,
             transactions: self.transactions,
             pins: OnceLock::new(),
             macros: self.macros,
@@ -374,6 +385,7 @@ impl Sstable {
         }
         let index_size = usize::try_from(u64::from_le_bytes(header[16..24].try_into().unwrap()))
             .map_err(|_| micro_block::Error::InvalidData)?;
+        let single_through=u64::from_le_bytes(header[36..44].try_into().unwrap());
         let size = u32::from_le_bytes(header[32..36].try_into().unwrap()) as usize;
         let (layout, rest) = bytes[HEADER..].split_at_checked(size).ok_or(micro_block::Error::InvalidData)?;
         let layout = if layout.is_empty() { None } else {
@@ -405,7 +417,7 @@ impl Sstable {
             let macros = vec![Macro {
                 directory:OnceLock::new(),end_key:block.end_key()?.to_vec(), object:root.clone(), inline:Some(start..start+index.len()),
             }];
-            return Ok(Self {tablet,layout,root,transactions,pins:OnceLock::new(),macros,overflow:Vec::new()});
+            return Ok(Self {tablet,layout,root,single_through,transactions,pins:OnceLock::new(),macros,overflow:Vec::new()});
         }
         let index = FlatBlock::new(index)?;
         if !refs.len().is_multiple_of(REFERENCE_BYTES) {
@@ -464,7 +476,7 @@ impl Sstable {
             tablet,
             layout,
             root,
-            transactions,
+            single_through, transactions,
             pins: OnceLock::new(),
             macros,
             overflow,

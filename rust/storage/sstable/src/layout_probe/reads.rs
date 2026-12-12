@@ -279,3 +279,50 @@ fn point_read_checks_only_the_selected_child_after_warmup() {
     let next=decode_key(&index[0].end).unwrap().0;
     assert!(get(u64::from_be_bytes(next.try_into().unwrap())+1).is_err());
 }
+
+#[test]
+fn local_merge_reopens_with_shared_macros_and_retains_old_reader(){
+    use std::sync::Arc;
+    use std::ops::{Bound,RangeBounds};
+    let dir=Directory::new("reuse");
+    let path=dir.0.join("data");
+    let file=create(&path,SIZES[0]);
+    let rows=||RowWriter::new(Writer::new_spanning(&file,TABLET,GROWTH,SpaceBudget::default()).unwrap(),PAGE).unwrap();
+    let row=|n:u64,version:u64|PhysicalRow{key:n.to_be_bytes().to_vec(),version,
+        data:transaction::FrozenTabletData::Value(payload(n+version).as_slice().into())};
+    let mut writer=rows();
+    for n in 0..1024 {writer.append(&row(n,1)).unwrap();}
+    let base=Arc::new(writer.finish().unwrap().unwrap());
+    let mut delta=rows();
+    delta.append(&row(512,2)).unwrap();
+    let update=Arc::new(delta.finish().unwrap().unwrap());
+    let mut writer=rows();
+    let mut rewritten=0;
+    writer.merge_ranges::<Error>(&[base.clone(),update.clone()],2,|writer,lo,hi|{
+        for n in 0..1024u64 {
+            if RangeBounds::<[u8]>::contains(&(lo,hi),n.to_be_bytes().as_slice()){
+                rewritten+=1;
+                writer.append(&row(n,if n==512{2}else{1}))?;
+            }
+        }
+        Ok(())
+    }).unwrap();
+    let new=writer.finish().unwrap().unwrap();
+    assert!((1..16).contains(&rewritten));
+    let shared=base.macros.iter().filter(|a|new.macros.iter().any(|b|a.object.reference()==b.object.reference())).count();
+    assert_eq!(shared,base.macros.len()-1);
+    let all=(Bound::Unbounded,Bound::Unbounded);
+    assert_eq!(base.rows(all.clone(),false).nth(512).unwrap().unwrap().version,1);
+    let refs=[base.reference(),new.reference()];
+    drop((base,update,new,file));
+    let mut recovery=UnmarkedBlockFile::open_existing(&path,config(SIZES[0])).unwrap();
+    let [old,new]=refs.map(|r|Sstable::recover(&mut recovery,TABLET,r).unwrap());
+    let file=recovery.finish_marking().unwrap();
+    drop(old);
+    file.trim_tail(0).unwrap();
+    let values=new.rows(all,false).collect::<Result<Vec<_>>>().unwrap();
+    assert_eq!(values.len(),1024);
+    for (n,record) in values.iter().enumerate(){
+        assert_eq!(*record,row(n as u64,if n==512{2}else{1}));
+    }
+}

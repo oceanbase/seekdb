@@ -41,7 +41,10 @@ pub struct RowWriter<'a> {
 }
 
 impl<'a> RowWriter<'a> {
-    pub fn new(table: Writer<'a>, microblock_limit: usize) -> Result<Self> {
+    pub fn new(mut table: Writer<'a>, microblock_limit: usize) -> Result<Self> {
+        if table.macros.is_empty() && table.pending.end_key().is_empty() {
+            table.single_through=0;
+        }
         if microblock_limit > table.limit / 2 {
             return Err(micro_block::Error::InvalidArgument.into());
         }
@@ -99,6 +102,13 @@ impl<'a> RowWriter<'a> {
         }
         if self.last_key.as_ref().is_some_and(|last| last >= &key) {
             return Err(micro_block::Error::InvalidArgument.into());
+        }
+        match version {
+            FrozenRowVersion::Committed { version } if !self.last_key.as_ref()
+                .is_some_and(|last|last.starts_with(&key[..key.len()-8])) => {
+                    self.table.single_through=self.table.single_through.max(version);
+                }
+            _ => self.table.single_through=u64::MAX,
         }
         let (tag, payload) = match data {
             FrozenTabletData::Value(payload) => (0, payload),
@@ -529,3 +539,5 @@ impl<T: Deref<Target = Sstable>> Iterator for Rows<T> {
         })
     }
 }
+
+mod reuse;

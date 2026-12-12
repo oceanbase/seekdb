@@ -204,27 +204,30 @@ impl TabletStore {
             .max_by_key(|schema| schema.generation()).cloned();
         let mut writer = self.row_writer(tablet)?.with_layout(layout.clone())?;
         let mut removed = 0;
-        let mut previous = None;
-        let mut anchor_kept = false;
-        let mut major_anchor_kept = false;
-        for row in physical.versions()? {
-            let row = row?;
-            if previous.as_ref() != Some(&row.key) {
-                anchor_kept = false;
-                major_anchor_kept = false;
-                previous = Some(row.key.clone());
-            }
-            let keep_major = !major_anchor_kept && row.version <= major_baseline;
-            major_anchor_kept |= keep_major;
-            if row.version <= floor {
-                if anchor_kept && !keep_major {
-                    removed += 1;
-                    continue;
+        writer.merge_ranges::<Error>(&physical.tables,physical.published_through(),|writer,lower,upper| {
+            let mut previous = None;
+            let mut anchor_kept = false;
+            let mut major_anchor_kept = false;
+            for row in physical.versions_in(lower,upper)? {
+                let row = row?;
+                if previous.as_ref() != Some(&row.key) {
+                    anchor_kept = false;
+                    major_anchor_kept = false;
+                    previous = Some(row.key.clone());
                 }
-                anchor_kept = true;
+                let keep_major = !major_anchor_kept && row.version <= major_baseline;
+                major_anchor_kept |= keep_major;
+                if row.version <= floor {
+                    if anchor_kept && !keep_major {
+                        removed += 1;
+                        continue;
+                    }
+                    anchor_kept = true;
+                }
+                writer.append(&row)?;
             }
-            writer.append(&row)?;
-        }
+            Ok(())
+        })?;
         let expected = physical.table_references();
         let mut replacement = writer.finish()?.map(Arc::new).into_iter().collect::<Vec<_>>();
         if outcomes.values().any(|&keep_pending| keep_pending) {
