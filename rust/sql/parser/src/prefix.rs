@@ -16,6 +16,11 @@ use crate::ast::{PlPrefix, StatementClass, StatementInfo, StatementSplits, Trans
 use crate::lex::{identifier, quoted_end, space};
 use crate::{budget::Budget, grammar, ParseErrorKind, SqlMode, StackBounds};
 
+/// Return the first token after whitespace and comments, without changing the SQL.
+pub fn first_token(input: &[u8], mode: SqlMode) -> Option<&[u8]> {
+    Tokens::new(input, mode).next().ok().flatten().map(|token| token.text)
+}
+
 pub fn transaction_command(sql: &[u8]) -> TransactionCommand {
     if sql.eq_ignore_ascii_case(b"begin") {
         TransactionCommand::Begin

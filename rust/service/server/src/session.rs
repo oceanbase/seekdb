@@ -437,7 +437,7 @@ impl Session {
             }
         }
         // Bind supported DDL before any dialect-specific transformation can discard attributes.
-        let first = query.trim_ascii_start().split(|byte| byte.is_ascii_whitespace()).next().unwrap_or_default();
+        let first = parser::first_token(query, parser::SqlMode::postgres()).unwrap_or_default();
         if prepared.is_none() && first.eq_ignore_ascii_case(b"do") {
             if let Ok(parsed) = parse(query, self.compile_settings()) {
                 if let Ok(Statement::Block { steps, source }) = parsed.classify::<QueryError>() {
