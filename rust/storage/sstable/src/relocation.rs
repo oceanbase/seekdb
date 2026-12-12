@@ -19,7 +19,7 @@ use std::sync::Arc;
 impl Sstable {
     pub fn extends_past(&self, limit: u64) -> bool {
         self.root.physical_end() > limit
-            || self.macros.iter().any(|m| m.object.physical_end() > limit)
+            || self.macros.high() > limit
             || self.overflow.iter().any(|o| o.physical_end() > limit)
     }
 
@@ -39,7 +39,7 @@ impl Sstable {
         }
         if let Some(span) = &self.inline {
             let root = self.root.relocate_before(file, limit)?;
-            let macros = Page::single(self.macros.key(0), root.clone())?;
+            let macros = Index::small(Page::single(self.macros.last(), root.clone())?);
             return Ok(Some(Self {
                 tablet: self.tablet,
                 root,
@@ -72,14 +72,16 @@ impl Sstable {
             remaining = remaining.saturating_sub(o.reference().length.get());
             Ok(o.relocate_before(file, limit)?)
         };
-        for (i, b) in self.macros.iter().enumerate() {
-            writer.link_macro(self.macros.key(i).to_vec(), relocate(&b.object)?)?;
+        let mut pin = None;
+        for i in 0..self.macroblock_count() {
+            let (key, entry) = self.macros.entry(i, &mut pin)?;
+            writer.link_macro(key.to_vec(), relocate(&entry.object)?)?;
         }
         for value in &self.overflow {
             writer.overflow.push(relocate(value)?);
         }
         let table = writer.finish()?.ok_or(micro_block::Error::InvalidData)?;
-        if table.root.physical_end() > limit {
+        if table.root.physical_end() > limit || table.macros.index_past(limit) {
             return Err(BlockError::Exhausted.into());
         }
         Ok(Some(table))

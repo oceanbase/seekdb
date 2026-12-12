@@ -16,7 +16,7 @@
 use crate::{macro_block, Result};
 use storage_io::{BlockObject, IndexCharge, VerifiedSpan};
 
-const INDEX_BUDGET: usize = 4 << 20;
+pub(super) const INDEX_BUDGET: usize = 4 << 20;
 struct Child {
     end: Box<[u8]>,
     span: VerifiedSpan,

@@ -302,7 +302,8 @@ enum ReadSelection {
 
 struct RowCursor {
     bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
-    blocks: std::ops::Range<usize>,
+    blocks: Option<std::ops::Range<usize>>,
+    window: Option<crate::index::Window>,
     rows: std::vec::IntoIter<StoredRow>,
     reverse: bool,
     selection: ReadSelection,
@@ -319,20 +320,26 @@ impl Sstable {
         VersionRows::new(self, bounds, reverse, Projection::All)
     }
 
-    fn block_range(&self, start: &Bound<Vec<u8>>, end: &Bound<Vec<u8>>) -> std::ops::Range<usize> {
+    fn block_range(
+        &self,
+        start: &Bound<Vec<u8>>,
+        end: &Bound<Vec<u8>>,
+        pin: &mut Option<crate::index::Window>,
+    ) -> Result<std::ops::Range<usize>> {
         let first = match start {
             Bound::Included(key) | Bound::Excluded(key) => {
-                self.lower_bound(key).unwrap_or(self.macros.len())
+                self.macros.seek(key, pin)?.unwrap_or(self.macros.len())
             }
             Bound::Unbounded => 0,
         };
         let end = match end {
             Bound::Included(key) | Bound::Excluded(key) => self
-                .lower_bound(key)
+                .macros
+                .seek(key, pin)?
                 .map_or(self.macros.len(), |index| index + 1),
             Bound::Unbounded => self.macros.len(),
         };
-        first..end
+        Ok(first..end)
     }
 
     pub fn visit_blocks(
@@ -341,21 +348,32 @@ impl Sstable {
         end: &Bound<Vec<u8>>,
         mut visit: impl FnMut(crate::macro_block::Block<'_>, u64) -> Result<()>,
     ) -> Result<()> {
-        for index in self.block_range(start, end) {
-            let len = self.macros[index].object.reference().length.get();
-            visit(self.read_macroblock(index)?.open()?, len)?;
+        let mut pin = None;
+        for i in self.block_range(start, end, &mut pin)? {
+            let (_, entry) = self.macros.entry(i, &mut pin)?;
+            visit(
+                self.read_entry(&entry)?.open()?,
+                entry.object.reference().length.get(),
+            )?;
         }
         Ok(())
     }
 }
 
 impl RowCursor {
-    fn new(table: &Sstable, bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>), reverse: bool, selection: ReadSelection) -> Self {
-        let blocks = table.block_range(&bounds.0, &bounds.1);
-        Self { bounds, blocks, rows: Vec::new().into_iter(), reverse, selection, failed: false }
+    fn new(bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>), reverse: bool, selection: ReadSelection) -> Self {
+        Self {
+            bounds,
+            blocks: None,
+            window: None,
+            rows: Vec::new().into_iter(),
+            reverse,
+            selection,
+            failed: false,
+        }
     }
 
-    fn load(&self, table: &Sstable, index: usize) -> Result<Vec<StoredRow>> {
+    fn load(&self, table: &Sstable, item: &crate::index::Entry<'_>) -> Result<Vec<StoredRow>> {
         let owner = row_namespace(table.tablet);
         let bounds = (
             self.bounds.0.as_ref().map(Vec::as_slice),
@@ -368,7 +386,6 @@ impl RowCursor {
             _ => None,
         };
         let mut scratch = Vec::new();
-        let item = &table.macros[index];
         let narrow = match bounds {
             (Bound::Included(lo) | Bound::Excluded(lo), Bound::Included(hi) | Bound::Excluded(hi))
                 if lo <= hi && table.inline.is_none() =>
@@ -384,7 +401,7 @@ impl RowCursor {
                 return Ok(rows);
             }
         }
-        let data = table.read_macroblock(index)?;
+        let data = table.read_entry(item)?;
         let block = data.open()?;
         if narrow.is_some() && item.directory.get().is_none() {
             let _ = item
@@ -479,15 +496,22 @@ impl RowCursor {
             if let Some(row) = row {
                 return Ok(Some(row));
             }
+            if self.blocks.is_none() {
+                self.blocks = Some(table.block_range(&self.bounds.0, &self.bounds.1, &mut self.window)?);
+            }
+            let blocks = self.blocks.as_mut().unwrap();
             let block = if self.reverse {
-                self.blocks.next_back()
+                blocks.next_back()
             } else {
-                self.blocks.next()
+                blocks.next()
             };
             let Some(block) = block else {
                 return Ok(None);
             };
-            self.rows = self.load(table, block)?.into_iter();
+            let mut pin = self.window.take();
+            let (_, entry) = table.macros.entry(block, &mut pin)?;
+            self.rows = self.load(table, &entry)?.into_iter();
+            self.window = pin;
         }
     }
 }
@@ -509,7 +533,7 @@ impl<T: Deref<Target = Sstable>> VersionRows<T> {
                 ReadSelection::Ordinals(positions)
             }
         };
-        let cursor = RowCursor::new(&table, bounds.into(), reverse, selection);
+        let cursor = RowCursor::new(bounds.into(), reverse, selection);
         Self { table, cursor }
     }
 }

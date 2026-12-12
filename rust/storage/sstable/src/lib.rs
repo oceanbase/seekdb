@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Native SSTable storage. A durable Flat root index addresses immutable macroblocks.
+//! Native SSTable storage. Large root indexes address immutable leaf pages.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use std::num::NonZeroU64;
 
-use micro_block::{FlatBlock, FlatDatum, FlatWriter};
+use micro_block::{FlatBlock, FlatDatum};
 use storage_io::{
     BlockError, BlockFile, BlockId, BlockKind, BlockObject, BlockObjectRef, BlockObjectWriter,
     GrowthPolicy, SpaceBudget, UnmarkedBlockFile,
@@ -58,7 +58,8 @@ pub const MAX_STORED_VALUE_BYTES: usize = 16 * 1024 * 1024
     + storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(None);
 
 const INLINE: [u8; 8] = *b"STLEAF02";
-const MAGIC: [u8; 8] = *b"STROOT05";
+const MAGIC: [u8; 8] = *b"STROOT06";
+const PAGED: [u8; 8] = *b"STTREE01";
 // The final word bounds all commit versions when each logical key occurs
 // once. MAX means the merge must inspect the version chains.
 const HEADER: usize = 44;
@@ -95,7 +96,7 @@ pub struct Writer<'a> {
     growth: GrowthPolicy,
     budget: SpaceBudget,
     pending: macro_block::Writer,
-    index: FlatWriter,
+    leaves: Vec<Leaf>,
     macros: PageBuilder,
     overflow: Vec<BlockObject>,
     layout: Option<std::sync::Arc<storage_row::Layout>>,
@@ -105,7 +106,7 @@ pub struct Writer<'a> {
 }
 
 mod index;
-use index::{Page, PageBuilder};
+use index::{Index, Leaf, Page, PageBuilder};
 
 /// Holds the root and all macroblocks for the lifetime of a pinned table.
 pub struct Sstable {
@@ -115,7 +116,7 @@ pub struct Sstable {
     single_through: u64,
     transactions: BTreeMap<TxId, u64>,
     pins: OnceLock<BTreeMap<TxId, PhysicalTxPin>>,
-    macros: Page,
+    macros: Index,
     overflow: Vec<BlockObject>,
     layout: Option<std::sync::Arc<storage_row::Layout>>,
 }
@@ -140,7 +141,7 @@ impl<'a> Writer<'a> {
             growth,
             budget,
             pending: macro_block::Writer::new(macroblock_limit)?,
-            index: index_writer(INDEX_COLUMNS, MAX_INDEX_BYTES)?,
+            leaves: Vec::new(),
             macros: PageBuilder::default(),
             overflow: Vec::new(),
             layout: None,
@@ -223,19 +224,8 @@ impl<'a> Writer<'a> {
     }
 
     fn link_macro(&mut self, end_key: Vec<u8>, object: BlockObject) -> Result<()> {
-        let reference = object.reference();
-        let accepted = append_index(
-            &mut self.index,
-            &[
-                FlatDatum::RawBytes(&end_key),
-                FlatDatum::Bytes(&reference.first.index().to_le_bytes()),
-                FlatDatum::Bytes(&reference.first.generation().to_le_bytes()),
-                FlatDatum::Bytes(&reference.length.get().to_le_bytes()),
-            ],
-            MAX_INDEX_BYTES,
-        )?;
-        if !accepted {
-            return Err(micro_block::Error::SizeOverflow.into());
+        if self.macros.split_before(&end_key) {
+            self.flush_leaf()?;
         }
         self.macros.push(&end_key, object)
     }
@@ -266,9 +256,21 @@ impl<'a> Writer<'a> {
         if leaf.is_none() && self.macros.is_empty() {
             return Ok(None);
         }
-        let (magic, key, index) = match leaf {
-            Some((key, data)) => (INLINE, Some(key), data),
-            None => (MAGIC, None, finish_index(&mut self.index)?),
+        let (magic, key, index, macros) = match leaf {
+            Some((key, data)) => (INLINE, Some(key), data, None),
+            None if self.leaves.is_empty() => {
+                let page = self.macros.finish();
+                (MAGIC, None, page.encode()?, Some(Index::small(page)))
+            }
+            None => {
+                self.flush_leaf()?;
+                (
+                    PAGED,
+                    None,
+                    Leaf::encode(&self.leaves)?,
+                    Some(Index::paged(self.leaves)),
+                )
+            }
         };
         let root_size = (HEADER + index.len() + layout.len())
             .checked_add(self.transactions.len().saturating_mul(16)).ok_or(micro_block::Error::SizeOverflow)?
@@ -295,9 +297,10 @@ impl<'a> Writer<'a> {
         let root = root.finish()?;
         let start = HEADER + layout.len();
         let inline = key.as_ref().map(|_| start..start + index.len());
-        if let Some(end_key) = key {
-            self.macros.push(&end_key, root.clone())?;
-        }
+        let macros = match macros {
+            Some(macros) => macros,
+            None => Index::small(Page::single(&key.unwrap(), root.clone())?),
+        };
         debug_assert_eq!(root.reference().length.get(), root_size as u64);
         Ok(Some(Sstable {
             inline,
@@ -307,7 +310,7 @@ impl<'a> Writer<'a> {
             single_through: self.single_through,
             transactions: self.transactions,
             pins: OnceLock::new(),
-            macros: self.macros.finish(),
+            macros,
             overflow: self.overflow,
         }))
     }
@@ -382,7 +385,8 @@ impl Sstable {
         let bytes = read_object(&root)?;
         let header = bytes.get(..HEADER).ok_or(micro_block::Error::InvalidData)?;
         let inline = header[..8] == INLINE;
-        if (!inline && header[..8] != MAGIC) || header[8..16] != tablet.0.to_le_bytes() {
+        let paged = header[..8] == PAGED;
+        if (!inline && !paged && header[..8] != MAGIC) || header[8..16] != tablet.0.to_le_bytes() {
             return Err(micro_block::Error::InvalidData.into());
         }
         let index_size = usize::try_from(u64::from_le_bytes(header[16..24].try_into().unwrap()))
@@ -416,7 +420,7 @@ impl Sstable {
             let mut scratch = Vec::new();
             block.projected(0, &mut scratch, Some(&[0]))?;
             let start = HEADER + size;
-            let macros = Page::single(block.end_key()?, root.clone())?;
+            let macros = Index::small(Page::single(block.end_key()?, root.clone())?);
             return Ok(Self {
                 tablet,
                 layout,
@@ -429,38 +433,11 @@ impl Sstable {
                 overflow: Vec::new(),
             });
         }
-        let index = FlatBlock::new(index)?;
         if !refs.len().is_multiple_of(REFERENCE_BYTES) {
             return Err(micro_block::Error::InvalidData.into());
         }
-        if index.row_count() == 0 || index.column_count() != INDEX_COLUMNS {
-            return Err(micro_block::Error::InvalidData.into());
-        }
-        let mut macros = PageBuilder::default();
-        let mut block_indices = BTreeSet::new();
-        for row in 0..index.row_count() {
-            let end = index.cell(row, 0)?.bytes()?;
-            let id = BlockId::new(index.cell(row, 1)?.as_u64()?, index.cell(row, 2)?.as_u64()?)?;
-            let length = NonZeroU64::new(index.cell(row, 3)?.as_u64()?)
-                .filter(|length| length.get() <= file.object_payload_capacity().max(MAX_SPANNING_MACRO_BYTES as u64))
-                .ok_or(micro_block::Error::InvalidData)?;
-            if end.is_empty() || !block_indices.insert(id.index()) {
-                return Err(micro_block::Error::InvalidData.into());
-            }
-            let object =
-                file.recover_object(BlockObjectRef { first: id, length }, BlockKind::Data)?;
-            let bytes = read_object(&object)?;
-            let block = macro_block::Block::open(&bytes)?;
-            let mut scratch = Vec::new();
-            let child = block.projected(0, &mut scratch, Some(&[0]))?;
-            let first = child.cell(0, 0)?.bytes()?;
-            if block.end_key()? != end
-                || macros.last_key().is_some_and(|prior| prior > first)
-            {
-                return Err(micro_block::Error::InvalidData.into());
-            }
-            macros.push(end, object)?;
-        }
+        let mut block_indices = BTreeSet::from([reference.first.index()]);
+        let macros = Index::recover(file, index, paged, &mut block_indices)?;
         let mut overflow = Vec::new();
         overflow
             .try_reserve_exact(refs.len() / REFERENCE_BYTES)
@@ -482,19 +459,18 @@ impl Sstable {
             transactions,
             pins: OnceLock::new(),
             inline: None,
-            macros: macros.finish(),
+            macros,
             overflow,
         })
     }
 
     pub fn encoded_bytes(&self) -> u64 {
         self.root.reference().length.get()
-            + self
-                .macros
-                .iter()
-                .filter(|_| self.inline.is_none())
-                .map(|m| m.object.reference().length.get())
-                .sum::<u64>()
+            + if self.inline.is_some() {
+                0
+            } else {
+                self.macros.bytes()
+            }
             + self
                 .overflow
                 .iter()
@@ -507,15 +483,15 @@ impl Sstable {
     }
 
     /// The first macroblock whose end key can cover the search key.
-    pub fn lower_bound(&self, key: &[u8]) -> Option<usize> {
-        self.macros.lower_bound(key)
+    pub fn lower_bound(&self, key: &[u8]) -> Result<Option<usize>> {
+        self.macros.seek(key, &mut None)
     }
 
     pub fn read_macroblock(&self, position: usize) -> Result<Macroblock> {
-        let block = self
-            .macros
-            .get(position)
-            .ok_or(micro_block::Error::InvalidArgument)?;
+        self.read_entry(&self.macros.entry(position, &mut None)?.1)
+    }
+
+    fn read_entry(&self, block: &index::Entry<'_>) -> Result<Macroblock> {
         if let Some(span) = &self.inline {
             let mut bytes = vec![0; span.len()];
             block.object.read_at(span.start as u64, &mut bytes)?;

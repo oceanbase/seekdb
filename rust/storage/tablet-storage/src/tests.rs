@@ -727,9 +727,9 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
         Some(root.as_slice())
     );
     let table = Arc::clone(&pinned.tables[0]);
-    assert_eq!(table.lower_bound(b"k"), Some(0));
-    assert_eq!(table.lower_bound(b"k\0"), Some(2));
-    assert_eq!(table.lower_bound(b"z"), None);
+    assert_eq!(table.lower_bound(b"k").unwrap(), Some(0));
+    assert_eq!(table.lower_bound(b"k\0").unwrap(), Some(2));
+    assert_eq!(table.lower_bound(b"z").unwrap(), None);
     let expected = [
         (b"k".as_slice(), after, new),
         (b"k", before, old),

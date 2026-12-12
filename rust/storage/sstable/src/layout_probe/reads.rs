@@ -65,10 +65,7 @@ struct Child {
 impl Child {
     fn span(&self) -> (usize, usize) {
         let start = self.start / PAGE * PAGE;
-        (
-            start,
-            (self.start + self.len).next_multiple_of(PAGE) - start,
-        )
+        (start, (self.start + self.len).next_multiple_of(PAGE) - start)
     }
     fn fetch(&self, file: &BlockFile) -> Result<Vec<u8>> {
         let (start, len) = self.span();
@@ -90,7 +87,9 @@ impl Child {
 // Construct the side index only from complete, verified blocks after recovery.
 fn children(file: &BlockFile, table: &Sstable) -> Vec<Child> {
     let mut children = Vec::new();
-    for (i, m) in table.macros.iter().enumerate() {
+    for i in 0..table.macroblock_count() {
+        let mut pin = None;
+        let (_, m) = table.macros.entry(i, &mut pin).unwrap();
         let bytes = table.read_macroblock(i).unwrap();
         let block = bytes.open().unwrap();
         let id = m.object.reference().first;
@@ -99,11 +98,7 @@ fn children(file: &BlockFile, table: &Sstable) -> Vec<Child> {
             let (start, end) = block.child_range(j).unwrap();
             let mut scratch = Vec::new();
             let micro = block.projected(j, &mut scratch, Some(&[0])).unwrap();
-            let key = micro
-                .cell(micro.row_count() - 1, 0)
-                .unwrap()
-                .bytes()
-                .unwrap();
+            let key = micro.cell(micro.row_count() - 1, 0).unwrap().bytes().unwrap();
             children.push(Child {
                 end: key.to_vec(),
                 id,
@@ -146,7 +141,11 @@ fn scan(file: &BlockFile, table: &Sstable, index: &[Child], partial: bool) -> us
             for j in 0..block.microblock_count() {
                 check(&block.microblock(j, &mut scratch).unwrap());
             }
-            bytes += table.macros[i]
+            bytes += table
+                .macros
+                .entry(i, &mut None)
+                .unwrap()
+                .1
                 .object
                 .reference()
                 .first
@@ -194,12 +193,7 @@ fn compare_reads() {
                             // SAFETY: fd stays open and fadvise does not access user memory.
                             assert_eq!(
                                 unsafe {
-                                    libc::posix_fadvise(
-                                        fd.as_raw_fd(),
-                                        0,
-                                        0,
-                                        libc::POSIX_FADV_DONTNEED,
-                                    )
+                                    libc::posix_fadvise(fd.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED)
                                 },
                                 0
                             );
@@ -215,12 +209,16 @@ fn compare_reads() {
                             child.visit(&file, |m| check(m, &target, n));
                             bytes += child.span().1;
                         } else {
-                            let i = table.lower_bound(&target).unwrap();
+                            let i = table.lower_bound(&target).unwrap().unwrap();
                             let buf = table.read_macroblock(i).unwrap();
                             let block = buf.open().unwrap();
                             let j = block.lower_bound(&target).unwrap().unwrap();
                             check(&block.microblock(j, &mut Vec::new()).unwrap(), &target, n);
-                            bytes += table.macros[i]
+                            bytes += table
+                                .macros
+                                .entry(i, &mut None)
+                                .unwrap()
+                                .1
                                 .object
                                 .reference()
                                 .first
@@ -299,47 +297,179 @@ fn point_read_checks_only_the_selected_child_after_warmup() {
 
 #[test]
 fn local_merge_reopens_with_shared_macros_and_retains_old_reader() {
+    verify_merge(1024);
+    verify_merge(16384);
+}
+
+fn verify_merge(count: u64) {
     use std::sync::Arc;
-    use std::ops::{Bound,RangeBounds};
-    let dir=Directory::new("reuse");
-    let path=dir.0.join("data");
-    let file=create(&path,SIZES[0]);
-    let rows=||RowWriter::new(Writer::new_spanning(&file,TABLET,GROWTH,SpaceBudget::default()).unwrap(),PAGE).unwrap();
-    let row=|n:u64,version:u64|PhysicalRow{key:n.to_be_bytes().to_vec(),version,
-        data:transaction::FrozenTabletData::Value(payload(n+version).as_slice().into())};
-    let mut writer=rows();
-    for n in 0..1024 {writer.append(&row(n,1)).unwrap();}
-    let base=Arc::new(writer.finish().unwrap().unwrap());
-    let mut delta=rows();
-    delta.append(&row(512,2)).unwrap();
-    let update=Arc::new(delta.finish().unwrap().unwrap());
-    let mut writer=rows();
-    let mut rewritten=0;
-    writer.merge_ranges::<Error>(&[base.clone(),update.clone()],2,|writer,lo,hi|{
-        for n in 0..1024u64 {
-            if RangeBounds::<[u8]>::contains(&(lo,hi),n.to_be_bytes().as_slice()){
-                rewritten+=1;
-                writer.append(&row(n,if n==512{2}else{1}))?;
+    use std::ops::{Bound, RangeBounds};
+    let dir = Directory::new("reuse");
+    let path = dir.0.join("data");
+    let file = create(&path, SIZES[0]);
+    let rows = || {
+        RowWriter::new(
+            Writer::new_spanning(&file, TABLET, GROWTH, SpaceBudget::default()).unwrap(),
+            PAGE,
+        )
+        .unwrap()
+    };
+    let row = |n: u64, version: u64| PhysicalRow {
+        key: n.to_be_bytes().to_vec(),
+        version,
+        data: transaction::FrozenTabletData::Value(payload(n + version).as_slice().into()),
+    };
+    let mut writer = rows();
+    for n in 0..count {
+        writer.append(&row(n, 1)).unwrap();
+    }
+    let base = Arc::new(writer.finish().unwrap().unwrap());
+    let mut delta = rows();
+    delta.append(&row(512, 2)).unwrap();
+    let update = Arc::new(delta.finish().unwrap().unwrap());
+    let mut writer = rows();
+    let mut rewritten = 0;
+    writer
+        .merge_ranges::<Error>(&[base.clone(), update.clone()], 2, |writer, lo, hi| {
+            for n in 0..count {
+                if RangeBounds::<[u8]>::contains(&(lo, hi), n.to_be_bytes().as_slice()) {
+                    rewritten += 1;
+                    writer.append(&row(n, if n == 512 { 2 } else { 1 }))?;
+                }
             }
-        }
-        Ok(())
-    }).unwrap();
-    let new=writer.finish().unwrap().unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let new = writer.finish().unwrap().unwrap();
     assert!((1..16).contains(&rewritten));
-    let shared=base.macros.iter().filter(|a|new.macros.iter().any(|b|a.object.reference()==b.object.reference())).count();
-    assert_eq!(shared,base.macros.len()-1);
-    let all=(Bound::Unbounded,Bound::Unbounded);
-    assert_eq!(base.rows(all.clone(),false).nth(512).unwrap().unwrap().version,1);
-    let refs=[base.reference(),new.reference()];
-    drop((base,update,new,file));
-    let mut recovery=UnmarkedBlockFile::open_existing(&path,config(SIZES[0])).unwrap();
-    let [old,new]=refs.map(|r|Sstable::recover(&mut recovery,TABLET,r).unwrap());
-    let file=recovery.finish_marking().unwrap();
+    let refs = |t: &Sstable| {
+        (0..t.macroblock_count())
+            .map(|i| t.macros.entry(i, &mut None).unwrap().1.object.reference())
+            .collect::<Vec<_>>()
+    };
+    let updated = refs(&new);
+    let shared = refs(&base).iter().filter(|a| updated.contains(a)).count();
+    assert_eq!(shared, base.macros.len() - 1);
+    let all = (Bound::Unbounded, Bound::Unbounded);
+    assert_eq!(
+        base.rows(all.clone(), false).nth(512).unwrap().unwrap().version,
+        1
+    );
+    let refs = [base.reference(), new.reference()];
+    drop((base, update, new, file));
+    let mut recovery = UnmarkedBlockFile::open_existing(&path, config(SIZES[0])).unwrap();
+    let [old, new] = refs.map(|r| Sstable::recover(&mut recovery, TABLET, r).unwrap());
+    let file = recovery.finish_marking().unwrap();
     drop(old);
     file.trim_tail(0).unwrap();
     let values = new.rows(all, false).collect::<Result<Vec<_>>>().unwrap();
-    assert_eq!(values.len(), 1024);
+    assert_eq!(values.len(), count as usize);
     for (n, record) in values.iter().enumerate() {
         assert_eq!(*record, row(n as u64, if n == 512 { 2 } else { 1 }));
     }
+}
+
+#[test]
+fn paged_index_scans_both_ways_and_rechecks_evicted_leaves() {
+    use std::ops::Bound::{Excluded, Included};
+    let dir = Directory::new("paged");
+    let path = dir.0.join("data");
+    let size = 8192;
+    let (file, table) = make_file(&path, size);
+    let reference = table.reference();
+    // Leave space for one ordinary directory page, forcing eviction
+    // without depending on the default number of cache slots.
+    let _pressure = table
+        .root
+        .charge_index(directory::INDEX_BUDGET - 24000, directory::INDEX_BUDGET)
+        .unwrap();
+    let bytes = read_object(&table.root).unwrap();
+    assert_eq!(&bytes[..8], &PAGED);
+    let root = FlatBlock::new(&bytes[HEADER..]).unwrap();
+    assert!(root.row_count() > 9);
+    let leaf = BlockId::new(
+        root.cell(0, 1).unwrap().as_u64().unwrap(),
+        root.cell(0, 2).unwrap().as_u64().unwrap(),
+    )
+    .unwrap();
+    let key = |n: u64| row_prefix(TABLET, &n.to_be_bytes());
+    let bounds = (Included(key(11)), Excluded(key(COUNT - 13)));
+    for reverse in [true, false] {
+        let mut rows = table.rows(bounds.clone(), reverse);
+        for i in 11..COUNT - 13 {
+            let n = if reverse { COUNT - 14 - (i - 11) } else { i };
+            let row = rows.next().unwrap().unwrap();
+            assert_eq!(row.key, n.to_be_bytes());
+            assert_eq!(row.data.payload(), payload(n));
+        }
+        assert!(rows.next().is_none());
+    }
+    // The forward scan displaced the first leaf. Damage it and verify that
+    // a disjoint point read succeeds, while a lookup in this leaf reports I/O failure.
+    let b = read(&file, leaf, PREFIX, 1)[0];
+    file.region(leaf, PREFIX as u64..PREFIX as u64 + 1)
+        .unwrap()
+        .write_at(&[b ^ 1], 0)
+        .result
+        .unwrap();
+    let get = |n| {
+        table
+            .rows((Included(key(n)), Excluded(key(n + 1))), false)
+            .next()
+            .unwrap()
+    };
+    assert_eq!(get(COUNT - 2).unwrap().data.payload(), payload(COUNT - 2));
+    assert!(matches!(get(0), Err(Error::Block(BlockError::ChecksumMismatch))));
+    drop((_pressure, table, file));
+    let mut recovery = UnmarkedBlockFile::open_existing(&path, config(size)).unwrap();
+    assert!(Sstable::recover(&mut recovery, TABLET, reference).is_err());
+    assert!(recovery.finish_marking().is_err());
+}
+
+#[test]
+fn evacuating_a_tree_protects_old_readers_and_recovers_the_new_root() {
+    use std::ops::Bound::Unbounded;
+    let dir = Directory::new("tree-move");
+    let path = dir.0.join("data");
+    let size = 8192;
+    let file = create(&path, size);
+    let build = |count: u64| {
+        let writer = Writer::new_spanning(&file, TABLET, GROWTH, SpaceBudget::default()).unwrap();
+        let mut w = RowWriter::new(writer, PAGE).unwrap();
+        for n in 0..count {
+            w.append(&PhysicalRow {
+                key: n.to_be_bytes().to_vec(),
+                version: 1,
+                data: transaction::FrozenTabletData::Value(payload(n).as_slice().into()),
+            })
+            .unwrap();
+        }
+        w.finish().unwrap().unwrap()
+    };
+    let hole = build(4096);
+    let limit = hole.root.physical_end();
+    let table = build(2048);
+    assert!(matches!(table.macros, Index::Paged(_)));
+    let mut old = table.rows((Unbounded, Unbounded), false);
+    assert_eq!(old.next().unwrap().unwrap().data.payload(), payload(0));
+    drop(hole);
+    let moved = table.relocate_before(&file, limit, u64::MAX).unwrap().unwrap();
+    assert!(!moved.extends_past(limit));
+    file.trim_tail(0).unwrap();
+    for n in 1..2048 {
+        assert_eq!(old.next().unwrap().unwrap().data.payload(), payload(n));
+    }
+    drop(old);
+    drop(table);
+    assert!(file.trim_tail(0).unwrap() > 0);
+    let reference = moved.reference();
+    drop((moved, file));
+    let mut f = UnmarkedBlockFile::open_existing(&path, config(size)).unwrap();
+    let table = Sstable::recover(&mut f, TABLET, reference).unwrap();
+    let _file = f.finish_marking().unwrap();
+    let mut rows = table.rows((Unbounded, Unbounded), true);
+    for n in (0..2048).rev() {
+        assert_eq!(rows.next().unwrap().unwrap().data.payload(), payload(n));
+    }
+    assert!(rows.next().is_none());
 }

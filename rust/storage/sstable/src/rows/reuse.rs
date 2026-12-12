@@ -28,7 +28,7 @@ impl Sstable {
         let micro = block.projected(0, &mut scratch, Some(&[0]))?;
         Ok((
             decode_key(micro.cell(0, 0)?.bytes()?)?.0,
-            decode_key(self.macros.key(self.macros.len() - 1))?.0,
+            decode_key(self.macros.last())?.0,
         ))
     }
 }
@@ -91,7 +91,8 @@ impl RowWriter<'_> {
         let mut visit = |writer: &mut Self,
                          end: &[u8],
                          child: Option<(&[u8], &[u8])>,
-                         index: usize|
+                         fence: &[u8],
+                         source: &crate::index::Entry<'_>|
          -> std::result::Result<(), E> {
             if overlaps(cursor.as_deref(), end) {
                 if gap.is_none() {
@@ -99,45 +100,39 @@ impl RowWriter<'_> {
                 }
             } else {
                 if let Some(start) = gap.take() {
-                    merge(
-                        writer,
-                        lower(&start),
-                        Bound::Included(cursor.as_deref().unwrap()),
-                    )?;
+                    merge(writer, lower(&start), Bound::Included(cursor.as_deref().unwrap()))?;
                 }
-                let source = &base.macros[index];
                 if let Some((key, bytes)) = child {
                     writer.copy_child(key, bytes)?;
                 } else {
                     writer.boundary()?;
-                    writer
-                        .table
-                        .link_macro(base.macros.key(index).to_vec(), source.object.clone())?;
-                    writer.last_key = Some(base.macros.key(index).to_vec());
+                    writer.table.link_macro(fence.to_vec(), source.object.clone())?;
+                    writer.last_key = Some(fence.to_vec());
                 }
             }
             cursor = Some(end.to_vec());
             Ok(())
         };
-        for (i, source) in base.macros.iter().enumerate() {
-            let end = logical(base.macros.key(i))?;
-            let prior = i
-                .checked_sub(1)
-                .map(|j| logical(base.macros.key(j)))
-                .transpose()?;
+        let mut prior = None;
+        let mut pin = None;
+        for i in 0..base.macroblock_count() {
+            let (fence, source) = base.macros.entry(i, &mut pin)?;
+            let end = logical(fence)?;
             if !overlaps(prior.as_deref(), &end)
                 || source.object.reference().length.get() > self.table.normal_limit as u64
             {
-                visit(self, &end, None, i)?;
+                visit(self, &end, None, fence, &source)?;
+                prior = Some(end);
                 continue;
             }
-            let data = base.read_macroblock(i)?;
+            let data = base.read_entry(&source)?;
             let block = data.open()?;
             for n in 0..block.microblock_count() {
                 let key = block.child_end(n).map_err(crate::Error::from)?;
                 let (a, b) = block.child_range(n).map_err(crate::Error::from)?;
-                visit(self, &logical(key)?, Some((key, &data.0[a..b])), i)?;
+                visit(self, &logical(key)?, Some((key, &data.0[a..b])), fence, &source)?;
             }
+            prior = Some(end);
         }
         if let Some(start) = gap {
             merge(self, lower(&start), Bound::Unbounded)?;
