@@ -17,6 +17,8 @@ mod layout;
 pub use layout::LAYOUT_PREFIX;
 mod checkpoint;
 mod maintenance;
+mod wake;
+pub use wake::{MaintenanceControl, MaintenanceWait};
 mod startup;
 
 pub use tablet_lifecycle::METADATA_TABLET;

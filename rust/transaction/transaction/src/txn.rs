@@ -1898,6 +1898,13 @@ impl Reader {
         Ok(state.read_floor(&self.snapshots))
     }
 
+    /// A read-only sample for pressure notifications from IO callbacks.
+    /// Captures only the byte counter so callers never lock transaction state.
+    pub fn resident_meter(&self) -> impl Fn() -> usize + Send + Sync + 'static {
+        let bytes = self.state.read().unwrap().rows.retained_bytes.clone();
+        move || bytes.load(Ordering::Relaxed)
+    }
+
     /// Estimated bytes in resident MVCC keys, indexes, chains and row payloads.
     /// The count excludes allocator rounding, spare capacity and temporary exports.
     pub fn retained_row_bytes(&self) -> usize {

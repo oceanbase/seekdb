@@ -1384,7 +1384,7 @@ impl BlockGroup {
         let inner = &self.0.inner;
         inner
             .index_bytes
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 n.checked_add(bytes).filter(|&n| n <= limit)
             })
             .ok()?;

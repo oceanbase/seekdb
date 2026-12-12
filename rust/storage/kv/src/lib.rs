@@ -28,7 +28,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc, Arc,
+    Arc,
 };
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -140,13 +140,13 @@ pub struct KVStore {
 struct Inner {
     engine: Arc<StorageEngine>,
     fenced: Arc<AtomicBool>,
-    stop: mpsc::Sender<()>,
+    stop: storage_engine::MaintenanceControl,
     worker: Option<JoinHandle<()>>,
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
+        self.stop.stop();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -203,14 +203,13 @@ impl KVStore {
             directory, options, metadata, summary,
         )?);
         let fenced = Arc::new(AtomicBool::new(false));
-        let (stop, receiver) = mpsc::channel();
+        let (stop, receiver) = engine.maintenance_channel()?;
         let worker_engine = Arc::clone(&engine);
         let worker_fenced = Arc::clone(&fenced);
         let worker = thread::Builder::new()
             .name("kv-maintenance".into())
             .spawn(move || {
-                while receiver.recv_timeout(Duration::from_secs(10))
-                    == Err(mpsc::RecvTimeoutError::Timeout)
+                while receiver.wait(Duration::from_secs(10))
                 {
                     match catch_unwind(AssertUnwindSafe(|| {
                         maintain(&worker_engine, &worker_fenced)

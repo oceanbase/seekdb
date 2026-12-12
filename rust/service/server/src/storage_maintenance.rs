@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use std::io;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
@@ -24,7 +23,7 @@ use row_store::RowStore;
 use variables::Key;
 
 pub(crate) struct StorageMaintenanceWorker {
-    stop: Sender<()>,
+    stop: storage_engine::MaintenanceControl,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -33,17 +32,17 @@ impl StorageMaintenanceWorker {
         instance: RowStore,
         config: Arc<variables::instance::Config>,
     ) -> io::Result<Self> {
-        let (stop, receiver) = mpsc::channel();
+        let (stop, receiver) = instance.maintenance_channel()?;
         let thread = thread::Builder::new()
             .name("storage-maintenance".to_owned())
             .spawn(move || {
                 let mut last_recycled = 0;
-                while receiver.recv_timeout(Duration::from_millis(
+                while receiver.wait(Duration::from_millis(
                     config
                         .snapshot()
                         .effective
                         .integer(Key::MAINTENANCE_INTERVAL_MS),
-                )) == Err(RecvTimeoutError::Timeout)
+                ))
                 {
                     match tick(&instance) {
                         Ok(Some(report)) if report.recycled_through > last_recycled => {
@@ -64,7 +63,7 @@ impl StorageMaintenanceWorker {
 
 impl Drop for StorageMaintenanceWorker {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
+        self.stop.stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
