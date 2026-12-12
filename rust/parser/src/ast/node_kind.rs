@@ -326,6 +326,7 @@ pub enum NodeKind {
     IndexStatistics,
     CommentTable,
     CreateTable,
+    AttachDefault,
     CreatePartition,
     Inherits,
     CreateDomain,

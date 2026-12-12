@@ -394,7 +394,7 @@ impl Session {
             DdlStatement::DropComposite(_) => "DROP TYPE",
             DdlStatement::CreateView { .. } => "CREATE VIEW",
             DdlStatement::DropView { .. } => "DROP VIEW",
-            DdlStatement::TablePersistence { .. } => "ALTER TABLE",
+            DdlStatement::AttachDefault { .. } | DdlStatement::TablePersistence { .. } => "ALTER TABLE",
             DdlStatement::IndexStatistics { .. } => "ALTER INDEX",
             DdlStatement::CommentTable { .. } => "COMMENT",
             DdlStatement::DropTables { .. } => "DROP TABLE",
@@ -469,7 +469,7 @@ impl Session {
                         | DdlStatement::AlterChecks { .. } | DdlStatement::CreateIndex(_)
                         | DdlStatement::Domain { .. } | DdlStatement::CreateComposite(_) | DdlStatement::DropComposite(_)
                         | DdlStatement::CreateView { .. } | DdlStatement::DropView { .. }
-                        | DdlStatement::TablePersistence { .. } | DdlStatement::IndexStatistics { .. }
+                        | DdlStatement::AttachDefault { .. } | DdlStatement::TablePersistence { .. } | DdlStatement::IndexStatistics { .. }
                         | DdlStatement::DropIndex { .. } => true,
                         _ => false,
                     };
@@ -505,15 +505,14 @@ impl Session {
                 parser::StackBounds { low: 0, high: usize::MAX });
             if let Some(child) = partition.as_ref().ok().and_then(|parsed| parsed.root().create_partition())
             {
-                let default = self.catalog.default_partitions.get(&parent_name).cloned().or_else(|| {
-                    self.instance.list_tables(&snapshot, database_name).ok()?.into_iter().find_map(|entry| {
+                let default = self.instance.list_tables(&snapshot, database_name).map_err(QueryError::storage)?
+                    .into_iter().find_map(|entry| {
                         let parsed = parser::parse(entry.table.postgres_definition.as_deref()?, parser::SqlMode::postgres(),
                             parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok()?;
                         let partition = parsed.root().create_partition()?;
                         (partition.parent.table.as_text() == parent_name.as_bytes()
                             && matches!(partition.bound, parser::PartitionBoundSyntax::Default)).then_some(entry.name)
-                    })
-                });
+                    });
                 if let Some(default) = default {
                     let parsed = parse(&parent.definition, settings)?;
                     let Statement::Ddl { command: DdlStatement::CreateTable(table), .. } =
@@ -553,11 +552,6 @@ impl Session {
                 postgres_ddl::Utility::CreateIndex { relation, definition } => {
                     self.catalog.indexes.entry(relation).or_default().push(definition);
                     return Ok(Reply::Command("CREATE INDEX", None));
-                }
-                postgres_ddl::Utility::AttachPartition { parent, child } => {
-                    self.catalog.default_partitions.insert(parent.clone(), child.clone());
-                    self.catalog.attached_parent.insert(child, parent);
-                    return Ok(Reply::Command("ALTER TABLE", None));
                 }
                 postgres_ddl::Utility::CreateTrigger { relation, function } => {
                     self.catalog.triggers.insert(relation, function);
@@ -946,6 +940,7 @@ impl Session {
             DdlStatement::DropComposite(target) => self.drop_composite(target),
             DdlStatement::CreateView { table, projections, replace } => self.create_view(table, &projections, source, replace),
             DdlStatement::DropView { table, if_exists } => self.drop_view(table, if_exists),
+            DdlStatement::AttachDefault { parent, child } => self.attach_default(parent, child),
             DdlStatement::TablePersistence { table, unlogged } => self.set_persistence(table, unlogged),
             DdlStatement::IndexStatistics { name, column, position, target } => {
                 self.check_ddl_access()?;

@@ -2070,6 +2070,10 @@ peg::parser! {
                 Ok(ddl::TableLike { relation:Node::relation(name)?, source:Node::relation(source)?,
                     temporary:temporary.is_some(), if_not_exists:absent.is_some() }.into_node())
             }
+            / enabled(mode.fold_identifiers) kw("alter") kw("table") parent:relation_name()
+                kw("attach") kw("partition") child:relation_name() kw("default") {?
+                Ok(Node::new(Kind::AttachDefault,vec![Node::relation(parent)?,Node::relation(child)?]))
+            }
             / kw("create") kw("table") name:relation_name() kw("partition") kw("of") parent:relation_name()
                 overrides:("(" _ values:((check_constraint() / name:ident() (kw("with") kw("options"))? attrs:column_attribute()+ {
                     Node::new(Kind::ColumnDefinition, vec![Node::name(name), Node::new(Kind::ColumnAttributes, attrs)])

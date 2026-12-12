@@ -29,8 +29,6 @@ pub(crate) struct State {
     pub dropped_columns: HashMap<String, BTreeSet<String>>,
     pub column_comments: HashMap<(String, String), String>,
     pub indexes: HashMap<String, Vec<String>>,
-    pub attached_parent: HashMap<String, String>,
-    pub default_partitions: HashMap<String, String>,
     pub triggers: HashMap<String, String>,
 }
 

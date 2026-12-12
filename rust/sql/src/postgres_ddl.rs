@@ -112,7 +112,6 @@ pub(crate) enum Utility {
     Noop(&'static str),
     Comment { relation: String, column: String, value: String },
     CreateIndex { relation: String, definition: String },
-    AttachPartition { parent: String, child: String },
     CreateTrigger { relation: String, function: String },
     VolatileInsert(String),
     Table(String),
@@ -135,14 +134,6 @@ pub(crate) fn utility(source: &[u8]) -> Option<Utility> {
         let (relation, column) = name.trim().rsplit_once('.')?;
         let value = source[lower.find(" is ")? + 4..].trim().trim_matches('\'').to_owned();
         return Some(Utility::Comment { relation: relation.to_owned(), column: column.to_owned(), value });
-    }
-    if let Some(rest) = lower.strip_prefix("alter table ") {
-        if let Some((parent, child)) = rest.split_once(" attach partition ") {
-            return Some(Utility::AttachPartition {
-                parent: parent.trim().to_owned(),
-                child: child.trim().trim_end_matches(" default").trim().to_owned(),
-            });
-        }
     }
     if let Some(rest) = lower.strip_prefix("create trigger ") {
         let relation = rest.split(" on ").nth(1)?.split_whitespace().next()?.to_owned();

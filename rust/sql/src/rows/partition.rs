@@ -64,7 +64,9 @@ impl Key {
                     Key::Text(s) => std::str::from_utf8(&s).ok().and_then(sql_types::money_cents),
                     Key::Null => None,
                 };
-                cents.map(Key::Integer).ok_or_else(|| QueryError::semantic("22P02", "invalid monetary amount"))
+                cents
+                    .map(Key::Integer)
+                    .ok_or_else(|| QueryError::semantic("22P02", "invalid monetary amount"))
             }
             (Key::Integer(_), _) if boolean => Err(QueryError::semantic(
                 "42804",
@@ -88,8 +90,11 @@ impl Key {
     fn from_value(value: &Value, column: &Column) -> Result<Self, QueryError> {
         if let Value::Text(bytes, _) = value {
             if column.ty.scalar == ScalarType::Domain(sql_types::DomainType::Money) {
-                return std::str::from_utf8(bytes).ok().and_then(sql_types::money_cents)
-                    .map(Self::Integer).ok_or(QueryError::InvalidRow);
+                return std::str::from_utf8(bytes)
+                    .ok()
+                    .and_then(sql_types::money_cents)
+                    .map(Self::Integer)
+                    .ok_or(QueryError::InvalidRow);
             }
         }
         match value {
@@ -247,7 +252,10 @@ impl Table {
     }
 
     pub(super) fn destination(&self, routing: &Routing, row: &[Value]) -> Result<usize, QueryError> {
-        let key = Key::from_value(row.get(routing.slot).ok_or(QueryError::InvalidRow)?, &self.columns[routing.slot])?;
+        let key = Key::from_value(
+            row.get(routing.slot).ok_or(QueryError::InvalidRow)?,
+            &self.columns[routing.slot],
+        )?;
         routing
             .destinations
             .iter()
@@ -268,6 +276,47 @@ impl Table {
                     "Partition key of the failing row contains ({column}) = ({value})."
                 ))
             })
+    }
+
+    pub(crate) fn check_default_candidate(&self, child: &Table) -> Result<(), QueryError> {
+        if self.routing.as_ref().is_some_and(|r| r.default.is_some()) {
+            return Err(QueryError::semantic(
+                "42P17",
+                "partitioned table already has a default partition",
+            ));
+        }
+        if self.columns.len() != child.columns.len()
+            || self.columns.iter().zip(&child.columns).any(|(a, b)| {
+                a.name != b.name || a.ty.scalar != b.ty.scalar || a.not_null_for_read && !b.not_null_for_read
+            })
+        {
+            return Err(QueryError::semantic(
+                "42804",
+                "partition columns do not match parent table",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_default_row(&self, row: &[Value]) -> Result<(), QueryError> {
+        for check in &self.checks {
+            if !check.accepts(row).map_err(QueryError::Evaluation)? {
+                return Err(QueryError::semantic(
+                    "23514",
+                    "partition row violates parent check constraint",
+                ));
+            }
+        }
+        if let Some(routing) = &self.routing {
+            let key = Key::from_value(&row[routing.slot], &self.columns[routing.slot])?;
+            if routing.destinations.iter().any(|(bound, _)| bound.contains(&key)) {
+                return Err(QueryError::semantic(
+                    "23514",
+                    "partition constraint is violated by some row",
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_partition(
@@ -372,7 +421,10 @@ impl Table {
         let storage = access.prepare(self)?;
         let mut cursor = storage.cursor(super::Lookup::Base(executor::ScanBounds::Full));
         while let Some((_, row)) = cursor.next_row()? {
-            let key = Key::from_value(row.values().get(slot).ok_or(QueryError::InvalidRow)?, &self.columns[slot])?;
+            let key = Key::from_value(
+                row.values().get(slot).ok_or(QueryError::InvalidRow)?,
+                &self.columns[slot],
+            )?;
             if bound.contains(&key) {
                 return Err(QueryError::semantic("23514",
                     format!("updated partition constraint for default partition {default:?} would be violated by some row")));

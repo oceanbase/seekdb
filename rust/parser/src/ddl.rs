@@ -285,6 +285,11 @@ impl CreatePartitionSyntax<'_> {
 }
 
 impl Node {
+    pub fn attach_default(&self) -> Option<(TableNameSyntax<'_>,TableNameSyntax<'_>)> {
+        if self.kind != Kind::AttachDefault {return None;}
+        Some((TableNameSyntax::from_relation(&self.children[0]),TableNameSyntax::from_relation(&self.children[1])))
+    }
+
     pub fn create_partition(&self) -> Option<CreatePartitionSyntax<'_>> {
         if self.kind != Kind::CreatePartition {
             return None;
