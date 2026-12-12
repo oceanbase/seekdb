@@ -526,9 +526,13 @@ impl Node {
     // in an argument gets its own source location. SELECT introduces a scope.
     pub fn invalid_default_operand(&self) -> Option<&Node> {
         if self.kind != Kind::ColumnDefault { return None; }
+        self.invalid_stored_operand(false)
+    }
+
+    pub fn invalid_stored_operand(&self, allow_columns: bool) -> Option<&Node> {
         let mut pending = vec![(self, false)];
         while let Some((node, visited)) = pending.pop() {
-            if matches!(node.kind, Kind::Select | Kind::Column) {
+            if matches!(node.kind, Kind::Select | Kind::WindowFunction) || (!allow_columns && node.kind == Kind::Column) {
                 return Some(node);
             }
             if !visited {
@@ -795,6 +799,14 @@ pub struct PartitionSyntax<'a> {
 }
 
 impl PartitionSyntax<'_> {
+    pub fn key_expressions(&self) -> &[Node] {
+        if matches!(self.kind, PartitionKind::Hash | PartitionKind::Key) {
+            crate::expression::call_arguments(self.expression)
+        } else {
+            &self.expression.children
+        }
+    }
+
     pub fn hash_column(&self) -> Option<&[u8]> {
         if self.kind != PartitionKind::Hash {
             return None;
@@ -820,6 +832,18 @@ impl PartitionSyntax<'_> {
 }
 
 impl Node {
+    pub fn partition_term(&self) -> (&Node, Option<&Node>) {
+        if self.kind == Kind::PartitionOperatorClass {
+            (&self.children[0], Some(&self.children[1]))
+        } else {
+            (self, None)
+        }
+    }
+
+    pub fn unknown_partition_strategy(&self) -> Option<&Node> {
+        (self.kind == Kind::UnknownPartitionStrategy).then(|| &self.children[0])
+    }
+
     pub fn partition(&self) -> Option<PartitionSyntax<'_>> {
         let kind = match self.kind {
             Kind::HashPartition => PartitionKind::Hash,

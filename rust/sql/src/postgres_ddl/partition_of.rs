@@ -12,10 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::HashMap;
-
 use crate::postgres_ddl::partition::{self, find_top_level, matching_paren, normalize_element, split_top_level, trim_outer};
-use crate::postgres_ddl::Function;
 use crate::session::QueryError;
 
 pub(crate) fn is_partition_of(source: &[u8]) -> bool {
@@ -39,7 +36,6 @@ pub(crate) fn normalize_partition_of(
     parent_definition: &[u8],
     parent_postgres: &[u8],
     siblings: &[Vec<u8>],
-    functions: &HashMap<String, Function>,
 ) -> Result<Vec<u8>, QueryError> {
     let text = std::str::from_utf8(source).map_err(|_| QueryError::Syntax)?.trim();
     let parent_text = std::str::from_utf8(parent_postgres).map_err(|_| QueryError::InvalidRow)?;
@@ -126,7 +122,7 @@ pub(crate) fn normalize_partition_of(
     if let Some(partition) = own_partition {
         normalized.push(' ');
         normalized.push_str(text[partition..].trim().trim_end_matches(';'));
-        partition::normalize(normalized.as_bytes(), functions)
+        partition::normalize(normalized.as_bytes())
     } else {
         Ok(normalized.into_bytes())
     }

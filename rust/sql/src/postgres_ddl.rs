@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::HashMap;
-
 use crate::session::QueryError;
 
 mod partition;
@@ -200,7 +198,7 @@ fn normalize_function_arguments(source: &str) -> String {
     }).collect::<Vec<_>>().join(", ")
 }
 
-pub(crate) fn normalize(source: &[u8], functions: &HashMap<String, Function>) -> Result<Option<Vec<u8>>, QueryError> {
+pub(crate) fn normalize(source: &[u8]) -> Result<Option<Vec<u8>>, QueryError> {
     let lower = String::from_utf8_lossy(source).to_ascii_lowercase();
     if !(lower.starts_with("create table") || lower.starts_with("create unlogged table")
         || lower.starts_with("create temp table") || lower.starts_with("create temporary table")
@@ -209,7 +207,7 @@ pub(crate) fn normalize(source: &[u8], functions: &HashMap<String, Function>) ->
         return Ok(None);
     }
     if lower.contains("partition by") {
-        return partition::normalize(source, functions).map(Some);
+        return partition::normalize(source).map(Some);
     }
     Ok(None)
 }

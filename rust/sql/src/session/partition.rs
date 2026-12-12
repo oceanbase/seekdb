@@ -246,3 +246,131 @@ impl Session {
         })
     }
 }
+
+impl Session {
+    pub(super) fn validate_partition_key(
+        &self,
+        table: &sql_engine::CreateTable<'_>,
+    ) -> Result<(), QueryError> {
+        use parser::NodeKind;
+        if let Some(name) = table.unknown_partition_strategy() {
+            return Err(QueryError::semantic(
+                "0A000",
+                format!(
+                    "unrecognized partitioning strategy {:?}",
+                    String::from_utf8_lossy(name.as_text())
+                ),
+            )
+            .positioned(name.span().start + 1));
+        }
+        let Some(partition) = table.partition_key() else {
+            return Ok(());
+        };
+        if !matches!(
+            partition.kind,
+            PartitionKind::List | PartitionKind::Range | PartitionKind::Hash
+        ) || partition.count.is_some()
+        {
+            return Ok(());
+        }
+        let keys = partition.key_expressions();
+        if partition.kind == PartitionKind::List && keys.len() != 1 {
+            return Err(QueryError::semantic(
+                "0A000",
+                "cannot use \"list\" partition strategy with more than one column",
+            ));
+        }
+        for (i, term) in keys.iter().enumerate() {
+            let (expr, opclass) = term.partition_term();
+            if let Some(node) = expr.invalid_stored_operand(true) {
+                let message = match node.kind() {
+                    NodeKind::Select => "cannot use subquery in partition key expression",
+                    NodeKind::WindowFunction => {
+                        "window functions are not allowed in partition key expressions"
+                    }
+                    NodeKind::Function => {
+                        "set-returning functions are not allowed in partition key expressions"
+                    }
+                    _ => "aggregate functions are not allowed in partition key expressions",
+                };
+                return Err(QueryError::semantic("0A000", message));
+            }
+            let pseudo = if expr.row_expression().is_some() {
+                Some("record")
+            } else if expr
+                .literal()
+                .is_some_and(|v| v.kind == parser::LiteralKind::String)
+            {
+                Some("unknown")
+            } else {
+                None
+            };
+            if let Some(ty) = pseudo {
+                return Err(QueryError::semantic(
+                    "42804",
+                    format!("partition key column {} has pseudo-type {ty}", i + 1),
+                ));
+            }
+            if let Some([column]) = expr.column_path() {
+                let name = column.as_text();
+                let ty = table.column_type_node(name);
+                if let Some(opclass) = opclass {
+                    if ty.and_then(parser::Node::declared_type).is_some_and(|ty| {
+                        ty.name == parser::TypeName::Geometry && ty.geometry == parser::GeometryType::Point
+                    }) {
+                        return Err(QueryError::semantic(
+                            "42704",
+                            format!(
+                                "operator class {:?} does not exist for access method \"btree\"",
+                                String::from_utf8_lossy(opclass.as_text())
+                            ),
+                        ));
+                    }
+                }
+                if ty.is_none() && name != table.target.name && table.inheritance.is_none() {
+                    let label = String::from_utf8_lossy(name);
+                    let error = if matches!(
+                        name,
+                        b"xmin" | b"xmax" | b"cmin" | b"cmax" | b"ctid" | b"tableoid"
+                    ) {
+                        QueryError::semantic(
+                            "0A000",
+                            format!("cannot use system column {label:?} in partition key"),
+                        )
+                    } else {
+                        QueryError::semantic(
+                            "42703",
+                            format!("column {label:?} named in partition key does not exist"),
+                        )
+                    };
+                    return Err(error.positioned(column.span().start + 1));
+                }
+            }
+            if let Some((name, _)) = expr.unqualified_function() {
+                if let Some(function) = self.functions.get(name) {
+                    if function.returns_setof {
+                        return Err(QueryError::semantic(
+                            "0A000",
+                            "set-returning functions are not allowed in partition key expressions",
+                        ));
+                    }
+                    if function.mutable {
+                        return Err(QueryError::semantic(
+                            "42P17",
+                            "functions in partition key expression must be marked IMMUTABLE",
+                        ));
+                    }
+                }
+            }
+            if !expr.references_unqualified_column(&|_| true)
+                && (expr.literal().is_some() || expr.unqualified_function().is_some())
+            {
+                return Err(QueryError::semantic(
+                    "0A000",
+                    "cannot use constant expression as partition key",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
