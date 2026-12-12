@@ -19,9 +19,12 @@ use sql_types::column::ScalarType;
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
+    Min,
     Null,
     Integer(i64),
     Text(Vec<u8>),
+    Tuple(Vec<Key>),
+    Max,
 }
 
 impl Access<'_> {
@@ -62,6 +65,17 @@ impl Access<'_> {
 }
 
 impl Key {
+    fn display(&self) -> String {
+        match self {
+            Self::Min => "MINVALUE".into(),
+            Self::Max => "MAXVALUE".into(),
+            Self::Null => "null".into(),
+            Self::Integer(n) => n.to_string(),
+            Self::Text(t) => String::from_utf8_lossy(t).into_owned(),
+            Self::Tuple(keys) => keys.iter().map(Self::display).collect::<Vec<_>>().join(", "),
+        }
+    }
+
     fn literal(node: &Node) -> Result<Self, QueryError> {
         if let Some(unary) = node.as_unary() {
             let Self::Integer(value) = Self::literal(unary.operand())? else {
@@ -96,6 +110,7 @@ impl Key {
     }
 
     fn typed(node: &Node, column: &Column) -> Result<Self, QueryError> {
+        let node = node.explicit_collation().map_or(node, |(value, _)| value);
         let boolean = column.ty.scalar == ScalarType::Domain(sql_types::DomainType::Boolean);
         if boolean && node.literal().is_some_and(|v| v.kind == LiteralKind::Boolean) {
             return Ok(Self::Text(
@@ -118,7 +133,7 @@ impl Key {
                 let cents = match key {
                     Key::Integer(n) => n.checked_mul(100),
                     Key::Text(s) => std::str::from_utf8(&s).ok().and_then(sql_types::money_cents),
-                    Key::Null => None,
+                    _ => None,
                 };
                 cents
                     .map(Key::Integer)
@@ -183,8 +198,47 @@ enum Bound {
 }
 
 impl Bound {
-    fn bind(bound: PartitionBoundSyntax<'_>, column: &Column) -> Result<Self, QueryError> {
+    fn bind(bound: PartitionBoundSyntax<'_>, terms: &[Term]) -> Result<Self, QueryError> {
+        let column = &terms.first().ok_or(QueryError::Unsupported)?.column;
+        let width_error = |side| {
+            QueryError::semantic(
+                "42P17",
+                format!("{side} must specify exactly one value per partitioning column"),
+            )
+        };
+        let tuple = |side, nodes: &[Node]| {
+            if nodes.len() != terms.len() {
+                return Err(width_error(side));
+            }
+            let mut keys = Vec::new();
+            for (node, term) in nodes.iter().zip(terms) {
+                let key = match node.kind() {
+                    parser::NodeKind::MinValue => Key::Min,
+                    parser::NodeKind::MaxValue => Key::Max,
+                    _ => Key::typed(node, &term.column)?,
+                };
+                if key == Key::Null {
+                    return Err(QueryError::semantic(
+                        "0A000",
+                        "cannot specify NULL in range bound",
+                    ));
+                }
+                if keys
+                    .last()
+                    .is_some_and(|prev| matches!(prev, Key::Min | Key::Max) && prev != &key)
+                {
+                    return Err(QueryError::semantic(
+                        "42P17",
+                        "inconsistent unbounded range suffix",
+                    ));
+                }
+                keys.push(key);
+            }
+            Ok(Some(Key::Tuple(keys)))
+        };
         Ok(match bound {
+            PartitionBoundSyntax::TupleRange(a, b) => Self::Range(tuple("FROM", a)?, tuple("TO", b)?),
+            PartitionBoundSyntax::Range(..) if terms.len() != 1 => return Err(width_error("FROM")),
             PartitionBoundSyntax::Hash { modulus, remainder } => {
                 if modulus == 0 || modulus > i32::MAX as u64 {
                     return Err(QueryError::semantic(
@@ -219,6 +273,7 @@ impl Bound {
             Self::Hash { modulus, remainder } => {
                 let bucket = match key {
                     Key::Null => 0,
+                    Key::Min | Key::Max | Key::Tuple(_) => return false,
                     // Use the same signed modulo as counted hash tablets.
                     Key::Integer(n) => n.rem_euclid(*modulus as i64) as u64,
                     // Stable FNV-1a over stored bytes, independent of process seeds.
@@ -243,18 +298,121 @@ impl Bound {
 
 #[derive(Clone)]
 pub(super) struct Routing {
-    slot: usize,
+    terms: Vec<Term>,
     destinations: Vec<(Bound, usize)>,
     default: Option<usize>,
 }
 
+#[derive(Clone)]
+struct Term {
+    column: Column,
+    slot: usize,
+    expression: Option<std::sync::Arc<scalar::PhysicalExpr>>,
+    label: String,
+}
+
+impl Term {
+    fn direct(column: &Column, slot: usize) -> Self {
+        Self {
+            column: column.clone(),
+            slot,
+            expression: None,
+            label: String::from_utf8_lossy(&column.name).into_owned(),
+        }
+    }
+
+    fn compile(
+        create: &sql_engine::CreateTable<'_>,
+        source: &[u8],
+        columns: &[Column],
+        slot: usize,
+    ) -> Result<Vec<Self>, QueryError> {
+        let key = create.partition_key().ok_or(QueryError::InvalidRow)?;
+        if key.kind != parser::PartitionKind::Range {
+            return Ok(vec![Self::direct(&columns[slot], slot)]);
+        }
+        key.key_expressions()
+            .iter()
+            .map(|term| {
+                let (expr, _) = term.partition_term();
+                let expr = expr.explicit_collation().map_or(expr, |(value, _)| value);
+                if let Some([name]) = expr.column_path() {
+                    let i = columns
+                        .iter()
+                        .position(|c| c.name == name.as_text())
+                        .ok_or(QueryError::Unsupported)?;
+                    return Ok(Self::direct(&columns[i], i));
+                }
+                let (ty, expression) =
+                    sql_engine::compile_index_expression(expr, columns).ok_or(QueryError::Unsupported)?;
+                let mut column = columns[slot].clone();
+                column.ty.scalar = match ty {
+                    sql_types::SqlType::Integer(integer) => ScalarType::Integer(integer),
+                    sql_types::SqlType::Varchar(_) | sql_types::SqlType::Text(_) => {
+                        crate::settings_view::text_type(false).scalar
+                    }
+                    _ => return Err(QueryError::Unsupported),
+                };
+                let text = |node: &Node| {
+                    let span = node.span();
+                    String::from_utf8_lossy(&source[span.start..span.end])
+                        .trim()
+                        .to_owned()
+                };
+                let label = match expr.binary_expression() {
+                    Some((parser::BinaryOperator::Add, left, right)) => {
+                        format!("({} + {})", text(left), text(right))
+                    }
+                    _ => text(expr),
+                };
+                Ok(Self {
+                    column,
+                    slot,
+                    expression: Some(expression),
+                    label,
+                })
+            })
+            .collect()
+    }
+
+    fn evaluate(terms: &[Self], row: &[Value]) -> Result<Key, QueryError> {
+        let mut keys = Vec::with_capacity(terms.len());
+        for term in terms {
+            let value = match &term.expression {
+                Some(expr) => &expr.evaluate(row).map_err(QueryError::Evaluation)?,
+                None => row.get(term.slot).ok_or(QueryError::InvalidRow)?,
+            };
+            let key = Key::from_value(value, &term.column)?;
+            if key == Key::Null || terms.len() == 1 {
+                return Ok(key);
+            }
+            keys.push(key);
+        }
+        Ok(Key::Tuple(keys))
+    }
+}
+
 impl Table {
+    pub(crate) fn supports_range(create: &sql_engine::CreateTable<'_>, source: &[u8]) -> bool {
+        let Ok(elements) = create.bind_elements_for_storage::<()>(true) else {
+            return false;
+        };
+        let Some(part) = elements.partition else {
+            return false;
+        };
+        Self::layout_for(elements.columns)
+            .is_ok_and(|layout| Term::compile(create, source, &layout.columns, part.slot).is_ok())
+    }
+
     pub(super) fn bind_children(
         &mut self,
         access: &Access<'_>,
         database: &str,
         slot: usize,
+        create: &sql_engine::CreateTable<'_>,
+        source: &[u8],
     ) -> Result<(), QueryError> {
+        let terms = Term::compile(create, source, &self.columns, slot)?;
         let mut destinations = Vec::new();
         let mut default = None;
         let children = access
@@ -283,7 +441,7 @@ impl Table {
                 continue;
             }
             let ordinal = self.partitions.len();
-            let bound = Bound::bind(partition.bound, &self.columns[slot])?;
+            let bound = Bound::bind(partition.bound, &terms)?;
             if matches!(bound, Bound::Default) {
                 if default.replace(ordinal).is_some() {
                     return Err(QueryError::InvalidRow);
@@ -339,33 +497,29 @@ impl Table {
                 }),
             });
         }
-        if !destinations.is_empty() || default.is_some() {
-            self.routing = Some(Routing {
-                slot,
-                destinations,
-                default,
-            });
-        }
+        self.routing = Some(Routing {
+            terms,
+            destinations,
+            default,
+        });
         Ok(())
     }
 
     pub(super) fn destination(&self, routing: &Routing, row: &[Value]) -> Result<usize, QueryError> {
-        let key = Key::from_value(
-            row.get(routing.slot).ok_or(QueryError::InvalidRow)?,
-            &self.columns[routing.slot],
-        )?;
+        let key = Term::evaluate(&routing.terms, row)?;
         routing
             .destinations
             .iter()
             .find_map(|(bound, ordinal)| bound.contains(&key).then_some(*ordinal))
             .or(routing.default)
             .ok_or_else(|| {
-                let column = String::from_utf8_lossy(&self.columns[routing.slot].name);
-                let value = match key {
-                    Key::Null => "null".to_owned(),
-                    Key::Integer(n) => n.to_string(),
-                    Key::Text(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                };
+                let column = routing
+                    .terms
+                    .iter()
+                    .map(|t| t.label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let value = key.display();
                 QueryError::semantic(
                     "23514",
                     format!("no partition of relation {:?} found for row", self.name),
@@ -406,7 +560,7 @@ impl Table {
             }
         }
         if let Some(routing) = &self.routing {
-            let key = Key::from_value(&row[routing.slot], &self.columns[routing.slot])?;
+            let key = Term::evaluate(&routing.terms, row)?;
             if routing.destinations.iter().any(|(bound, _)| bound.contains(&key)) {
                 return Err(QueryError::semantic(
                     "23514",
@@ -420,11 +574,11 @@ impl Table {
     pub(crate) fn validate_partition(
         &self,
         access: &Access<'_>,
-        slot: usize,
         child: &parser::CreatePartitionSyntax<'_>,
     ) -> Result<(), QueryError> {
         let name = String::from_utf8_lossy(child.name.table.as_text());
-        let bound = Bound::bind(child.bound, &self.columns[slot])?;
+        let routing = self.routing.as_ref().ok_or(QueryError::InvalidRow)?;
+        let bound = Bound::bind(child.bound, &routing.terms)?;
         if let Bound::Range(lower, upper) = &bound {
             if lower.as_ref() == Some(&Key::Null) || upper.as_ref() == Some(&Key::Null) {
                 return Err(QueryError::semantic(
@@ -434,11 +588,7 @@ impl Table {
             }
             if let (Some(a), Some(b)) = (lower, upper) {
                 if a >= b {
-                    let show = |v: &Key| match v {
-                        Key::Integer(n) => n.to_string(),
-                        Key::Text(t) => String::from_utf8_lossy(t).into_owned(),
-                        Key::Null => "NULL".into(),
-                    };
+                    let show = Key::display;
                     return Err(QueryError::semantic(
                         "42P17",
                         format!("empty range bound specified for partition {name:?}"),
@@ -452,9 +602,6 @@ impl Table {
                 }
             }
         }
-        let Some(routing) = &self.routing else {
-            return Ok(());
-        };
         let child_name = |i: usize| {
             self.partitions[i]
                 .child
@@ -476,7 +623,7 @@ impl Table {
                     database: None,
                     name: default.as_bytes(),
                 })?
-                .validate_default(access, default, slot, child.bound)?;
+                .validate_default_terms(access, default, &routing.terms, &bound)?;
         }
         if let Bound::Hash { modulus, .. } = bound {
             let existing = routing.destinations.iter().filter_map(|(part, i)| match part {
@@ -521,6 +668,17 @@ impl Table {
                 }
                 (Bound::List(keys), _) => keys.iter().any(|key| existing.contains(key)),
                 (Bound::Range(a, b), Bound::Range(c, d)) => {
+                    if let PartitionBoundSyntax::TupleRange(values, _) = child.bound {
+                        if let Some(last) = values
+                            .iter()
+                            .take_while(|v| {
+                                !matches!(v.kind(), parser::NodeKind::MinValue | parser::NodeKind::MaxValue)
+                            })
+                            .last()
+                        {
+                            pos = last.span().start;
+                        }
+                    }
                     if let (Some(lo), Some(hi), Some(x), Some(y)) = (a, b, c, d) {
                         if lo <= x && hi >= y {
                             if let PartitionBoundSyntax::Range(_, Some(to)) = child.bound {
@@ -552,15 +710,22 @@ impl Table {
         slot: usize,
         bound: PartitionBoundSyntax<'_>,
     ) -> Result<(), QueryError> {
+        let terms = [Term::direct(&self.columns[slot], slot)];
+        self.validate_default_terms(access, default, &terms, &Bound::bind(bound, &terms)?)
+    }
+
+    fn validate_default_terms(
+        &self,
+        access: &Access<'_>,
+        default: &str,
+        terms: &[Term],
+        bound: &Bound,
+    ) -> Result<(), QueryError> {
         use executor::ScanReader;
-        let bound = Bound::bind(bound, &self.columns[slot])?;
         let storage = access.prepare(self)?;
         let mut cursor = storage.cursor(super::Lookup::Base(executor::ScanBounds::Full));
         while let Some((_, row)) = cursor.next_row()? {
-            let key = Key::from_value(
-                row.values().get(slot).ok_or(QueryError::InvalidRow)?,
-                &self.columns[slot],
-            )?;
+            let key = Term::evaluate(terms, row.values())?;
             if bound.contains(&key) {
                 return Err(QueryError::semantic("23514",
                     format!("updated partition constraint for default partition {default:?} would be violated by some row")));

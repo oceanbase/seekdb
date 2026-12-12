@@ -96,7 +96,13 @@ pub(crate) fn bind_stored_expression(
     let input = OperandInput::read(node, context)?;
     let bound = input.bind(&scope, context, ColumnScope::FieldList, catalog).ok()??;
     let supported = match kind {
-        StoredExpression::Index => matches!(bound, BoundExpr::Arithmetic(_)) && supported_operand(&bound),
+        StoredExpression::Index => match &bound {
+            BoundExpr::Arithmetic(_) => supported_operand(&bound),
+            BoundExpr::Numeric { function: parser::expression::NumericFunction::Abs, operands, .. } =>
+                operands.iter().all(is_integer_expression),
+            BoundExpr::StringEdit { .. } => is_text_expression(&bound),
+            _ => false,
+        },
         StoredExpression::Check => matches!(bound,
             BoundExpr::Predicate(_) | BoundExpr::Boolean(_) | BoundExpr::SignedInteger { .. })
             && supported_operand(&bound),

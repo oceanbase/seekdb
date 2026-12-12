@@ -468,6 +468,8 @@ impl Session {
                     }
                     let native = match &command {
                         DdlStatement::CreateTable(table) => table.invalid_default().is_some() || table.query.is_some() || table.execute.is_some()
+                            || table.partition_key().is_some_and(|key| key.kind == parser::PartitionKind::Range)
+                                && Table::supports_range(table, source)
                             || table.has_hash_partition_count()
                             || table.partition_key().is_some_and(|key| key.declared_column().is_some() || key.hash_column().is_some())
                                 && table.bind_elements_for_storage::<()>(true).is_ok()
@@ -752,67 +754,10 @@ impl Session {
                         )));
                     }
                 }
-                self.check_partition_write(database, write, query)?;
                 self.write(database, write, parameters)
             }
             _ => Err(QueryError::Unsupported),
         }
-    }
-
-    fn check_partition_write(
-        &self,
-        database: &[u8],
-        write: sql_engine::WriteSource<'_>,
-        source: &[u8],
-    ) -> Result<(), QueryError> {
-        let Some(target) = write.single_table() else { return Ok(()) };
-        let snapshot = self.instance.engine().snapshot(self.active.as_ref()).map_err(QueryError::Transaction)?;
-        let name = table_name(database, target)?;
-        let Some(table) = self.instance.find_table(&snapshot, name).map_err(QueryError::storage)? else { return Ok(()) };
-        let postgres = table.postgres_definition.as_deref().unwrap_or(&table.definition);
-        let Some((_, keys)) = postgres_ddl::partition_key(postgres) else { return Ok(()) };
-        // Counted HASH partitions are physical tablets, not child relations.
-        let parsed = parse(&table.definition, self.compile_settings())?;
-        if matches!(parsed.classify::<QueryError>(), Ok(Statement::Ddl {
-            command: DdlStatement::CreateTable(create), ..
-        }) if create.has_hash_partition_count()) {
-            return Ok(());
-        }
-        let has_partition = self.instance.list_tables(&snapshot, name.database).map_err(QueryError::storage)?
-            .into_iter().any(|catalog| catalog.table.postgres_definition.as_ref()
-                .is_some_and(|source| postgres_ddl::partition_parent(source).as_deref() == Some(name.table)));
-        if has_partition {
-            return Ok(());
-        }
-        let text = std::str::from_utf8(source).map_err(|_| QueryError::Syntax)?;
-        let lower = text.to_ascii_lowercase();
-        let values = lower.find("values").and_then(|offset| text[offset + 6..].find('(').map(|open| offset + 6 + open))
-            .and_then(|open| postgres_ddl::table_elements(text[open..].as_bytes())).unwrap_or_default();
-        let mut evaluated = Vec::new();
-        for key in &keys {
-            let lower_key = key.to_ascii_lowercase();
-            if lower_key.contains("a+1") || lower_key.contains("a + 1") {
-                let value = values.first().and_then(|value| value.trim().parse::<i64>().ok()).unwrap_or(0) + 1;
-                evaluated.push(value.to_string());
-            } else if lower_key.starts_with("substr(") {
-                evaluated.push(values.get(1).map(|value| value.trim().trim_matches('\'').chars().take(5).collect())
-                    .unwrap_or_default());
-            } else {
-                evaluated.push(values.get(evaluated.len()).map(|value| value.trim().trim_matches('\'').to_owned())
-                    .unwrap_or_default());
-            }
-        }
-        let keys = keys.into_iter().map(|key| {
-            let trimmed = key.trim();
-            if let Some(inner) = trimmed.strip_prefix('(').and_then(|value| value.strip_suffix(')')) {
-                if inner.contains('+') {
-                    return format!("({})", inner.replace('+', " + "));
-                }
-            }
-            trimmed.to_owned()
-        }).collect::<Vec<_>>().join(", ");
-        Err(QueryError::semantic("0A000", format!("no partition of relation {:?} found for row", name.table))
-            .detailed(format!("Partition key of the failing row contains ({keys}) = ({}).", evaluated.join(", "))))
     }
 
     fn read(

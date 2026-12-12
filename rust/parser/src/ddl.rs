@@ -262,6 +262,7 @@ pub enum PartitionBoundSyntax<'a> {
     Hash { modulus: u64, remainder: u64 },
     List(&'a [Node]),
     Range(Option<&'a Node>, Option<&'a Node>),
+    TupleRange(&'a [Node], &'a [Node]),
     Default,
 }
 
@@ -309,6 +310,8 @@ impl Node {
                 (Kind::ListPartitionElement, values) => PartitionBoundSyntax::List(values),
                 (Kind::RangePartitionElement, [lower, upper]) if lower.kind != Kind::ExprList => PartitionBoundSyntax::Range(
                     (lower.kind != Kind::Missing).then_some(lower), (upper.kind != Kind::Missing).then_some(upper)),
+                (Kind::RangePartitionElement, [lower, upper]) =>
+                    PartitionBoundSyntax::TupleRange(&lower.children, &upper.children),
                 (Kind::Default, []) => PartitionBoundSyntax::Default,
                 _ => return None,
             },
