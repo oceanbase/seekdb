@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! One-row SSTables only. Keep the durable directory separate from the data
-//! so the three layouts can be compared with identical publication rules.
+//! to isolate allocation. Only the two page layouts share publication rules.
 use super::*;
 use std::{io::Write, os::unix::fs::MetadataExt};
 use storage_io::{BlockGroup, BlockMember};
@@ -268,11 +268,7 @@ fn measure(mode: Packing, size: usize, count: u64, round: usize) {
             drop(writer);
             publish(&dir.0, &file, &entries);
             time = start.elapsed();
-            blocks = entries
-                .iter()
-                .map(|e| e.id.index())
-                .collect::<BTreeSet<_>>()
-                .len();
+            blocks = backing_blocks(&entries);
             written = count as usize * PAGE;
             drop(entries);
             drop(file);
@@ -311,7 +307,182 @@ fn compare_tiny() {
 #[ignore = "100000 small tables, up to 6.2 GiB of local space"]
 fn large_population() {
     measure(Packing::Inline, SIZES[0], 100_000, 0);
-    for size in SIZES {
-        measure(Packing::Shared, size, 100_000, 0);
+    for size in &SIZES[1..] {
+        measure(Packing::Shared, *size, 100_000, 0);
     }
+}
+
+// Separate filters let the harness compare process high-water marks without
+// retaining allocations from a preceding layout.
+#[test]
+#[ignore = "100000 shared pages on a local Linux filesystem"]
+fn shared_page_file() {
+    measure(Packing::Shared, SIZES[0], 100_000, 0);
+}
+
+fn backing_blocks(entries: &[Entry]) -> usize {
+    entries
+        .iter()
+        .map(|e| e.id.index())
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+
+// Select the most recent of four one-row runs for each tablet. The merge
+// reads every input page, including the superseded versions. A reader holds
+// the previous generation until the replacement has been verified.
+#[test]
+#[ignore = "local flush, merge and retirement load"]
+fn churn() {
+    const N: usize = 2048;
+    for size in [PAGE].into_iter().chain(SIZES) {
+        for round in 0..5 {
+            for i in 0..2 {
+                let mode = [Packing::Inline, Packing::Shared][(round + i) % 2];
+                if size == PAGE && matches!(mode, Packing::Shared) {
+                    continue;
+                }
+                let dir = Directory::new("churn");
+                let file = create(&dir.0.join("data"), size);
+                let initial = stat("wchar:");
+                let start = Instant::now();
+                let mut runs = Vec::new();
+                for version in 1..=4 {
+                    let mut writer = Appender::new(&file, mode);
+                    for id in 1..=N {
+                        runs.push(writer.push(id as u64, version));
+                    }
+                    publish(&dir.0, &file, &runs);
+                }
+                let flush = start.elapsed();
+                let before_merge = stat("wchar:");
+                let merge = Instant::now();
+                let mut writer = Appender::new(&file, mode);
+                let merged: Vec<_> = (0..N)
+                    .map(|i| {
+                        let id = i as u64 + 1;
+                        let version = runs
+                            .iter()
+                            .skip(i)
+                            .step_by(N)
+                            .map(|e| e.version(&file, id))
+                            .max()
+                            .unwrap();
+                        writer.push(id, version)
+                    })
+                    .collect();
+                drop(writer);
+                publish(&dir.0, &file, &merged);
+                let merge = merge.elapsed();
+                let after_merge = stat("wchar:");
+                let pinned = backing_blocks(&runs) + backing_blocks(&merged);
+                assert_eq!(runs[0].version(&file, 1), 1);
+                let old = runs[0].id;
+                drop(runs);
+                assert!(file.region(old, 0..1).is_err());
+                for (i, e) in merged.iter().enumerate() {
+                    assert_eq!(e.version(&file, i as u64 + 1), 4);
+                }
+
+                // Keep one tablet in four, retire the rest. Retain the old
+                // root until its replacement directory has reached disk.
+                let survivors: Vec<_> = merged.iter().step_by(4).cloned().collect();
+                publish(&dir.0, &file, &survivors);
+                drop(merged);
+                let fragmented = backing_blocks(&survivors);
+                let start = Instant::now();
+                let mut output = Appender::new(&file, mode);
+                let mut packed = Vec::new();
+                let mut moved = 0;
+                for (i, e) in survivors.iter().enumerate() {
+                    let id = (i * 4 + 1) as u64;
+                    if fragmented > survivors.len().div_ceil(output.slots) {
+                        packed.push(output.push(id, e.version(&file, id)));
+                        moved += PAGE;
+                    } else {
+                        packed.push(e.clone());
+                    }
+                }
+                publish(&dir.0, &file, &packed);
+                let packing = start.elapsed();
+                drop(output);
+                drop(survivors);
+                let compacted = backing_blocks(&packed);
+                // Recreate the retired population under different identities.
+                let mut writer = Appender::new(&file, mode);
+                for i in packed.len()..N {
+                    packed.push(writer.push((N + i) as u64, 5));
+                }
+                drop(writer);
+                publish(&dir.0, &file, &packed);
+                drop(packed);
+                drop(file);
+                let (file, live) = reopen(&dir.0, size);
+                assert_eq!(live.len(), N);
+                for (i, e) in live.iter().enumerate() {
+                    let (id, version) = if i < N / 4 {
+                        (i * 4 + 1, 4)
+                    } else {
+                        (N + i, 5)
+                    };
+                    assert_eq!(e.version(&file, id as u64), version);
+                }
+                println!("churn,{mode:?},{size},{round},{},{},{},{},{pinned},{fragmented},{compacted},{moved},{}",flush.as_micros(),merge.as_micros(),before_merge-initial,after_merge-before_merge,packing.as_micros());
+            }
+        }
+    }
+}
+
+#[test]
+fn interrupted_replacement() {
+    const CASE: &str = "SSTABLE_PROBE_REPLACEMENT";
+    const COUNT: u64 = 65;
+    if let Some(dir) = std::env::var_os(CASE) {
+        let dir = PathBuf::from(dir);
+        let file = create(&dir.join("data"), SIZES[0]);
+        let mut writer = Appender::new(&file, Packing::Shared);
+        let old: Vec<_> = (1..=COUNT).map(|i| writer.push(i, 1)).collect();
+        publish(&dir, &file, &old);
+        let replacement: Vec<_> = (1..=COUNT)
+            .filter(|i| i % 2 == 0)
+            .map(|i| writer.push(i, 2))
+            .collect();
+        file.sync().unwrap();
+        if dir.join("install").exists() {
+            publish(&dir, &file, &replacement);
+        }
+        std::process::exit(42);
+    }
+    for installed in [false, true] {
+        let dir = Directory::new("cut");
+        if installed {
+            fs::write(dir.0.join("install"), []).unwrap();
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "layout_probe::small::interrupted_replacement"])
+            .env(CASE, &dir.0)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(42));
+        for _ in 0..2 {
+            let (file, selected) = reopen(&dir.0, SIZES[0]);
+            let stride = if installed { 2 } else { 1 };
+            assert_eq!(selected.len() as u64, COUNT / stride);
+            // Force reuse of blocks outside the published set before reading it.
+            let mut writer = Appender::new(&file, Packing::Shared);
+            let pressure: Vec<_> = (1..=COUNT * 2).map(|i| writer.push(COUNT + i, 3)).collect();
+            for (index, e) in selected.iter().enumerate() {
+                assert_eq!(e.version(&file, (index as u64 + 1) * stride), stride);
+            }
+            drop(pressure);
+        }
+    }
+}
+
+/// Isolate the benefit of allocating at page granularity from the benefit
+/// of sharing. Only the small-table file uses this geometry.
+#[test]
+#[ignore = "100000 single-page objects on a local Linux filesystem"]
+fn page_sized_file() {
+    measure(Packing::Inline, PAGE, 100_000, 0);
 }

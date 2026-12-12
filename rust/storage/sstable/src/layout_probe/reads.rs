@@ -113,6 +113,7 @@ fn children(file: &BlockFile, table: &Sstable) -> Vec<Child> {
             });
         }
     }
+    children.shrink_to_fit();
     children
 }
 
@@ -125,6 +126,7 @@ fn check(micro: &Micro<'_>, key: &[u8], n: u64) {
 
 fn scan(file: &BlockFile, table: &Sstable, index: &[Child], partial: bool) -> usize {
     let mut count = 0;
+    let block_size = file.snapshot().block_size as usize;
     let mut bytes = 0;
     let mut check = |micro: &Micro<'_>| {
         for i in 0..micro.row_count() {
@@ -145,7 +147,7 @@ fn scan(file: &BlockFile, table: &Sstable, index: &[Child], partial: bool) -> us
             for j in 0..block.microblock_count() {
                 check(&block.microblock(j, &mut scratch).unwrap());
             }
-            bytes += file.snapshot().block_size as usize;
+            bytes += block_size;
         }
     }
     assert_eq!(count, COUNT);
