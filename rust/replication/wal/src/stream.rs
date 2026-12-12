@@ -392,6 +392,8 @@ impl AppendCompletion {
 
 struct PlannedRecord {
     lsn: u64,
+    // Padding belongs to the following append and cannot advance application on its own.
+    append_end: Option<BaseInfo>,
     bytes: Vec<u8>,
     new_segment: Option<SegmentHeader>,
 }
@@ -458,6 +460,11 @@ struct ManifestWriter {
     fail_writes: bool,
 }
 
+enum PendingApply {
+    Reserved,
+    Durable { before: BaseInfo },
+}
+
 struct State {
     directory: PathBuf,
     manifest_writer: Option<ManifestWriter>,
@@ -475,7 +482,7 @@ struct State {
     closed: bool,
     io_in_progress: bool,
     unflushed_appends: usize,
-    pending_apply: BTreeMap<u64, u64>,
+    pending_apply: BTreeMap<u64, PendingApply>,
     read_retention: BTreeMap<u64, usize>,
     failed: Option<Error>,
     #[cfg(test)]
@@ -808,10 +815,8 @@ impl Stream {
             positions.push(reserved);
         }
         // Publish only after every reservation succeeds.
-        let mut before_scn = state.reserved_end_scn;
         for pos in &positions {
-            state.pending_apply.insert(pos.lsn, before_scn);
-            before_scn = pos.end_scn;
+            state.pending_apply.insert(pos.lsn, PendingApply::Reserved);
         }
         state.reserved_end_lsn = end_lsn;
         state.reserved_end_scn = end_scn;
@@ -869,11 +874,21 @@ impl Stream {
     pub fn apply_progress(&self) -> Result<ApplyProgress> {
         let state = self.lock()?;
         state.check_open()?;
-        let (end_scn, has_pending) = state.pending_apply.first_key_value().map_or(
-            (state.end_scn, false),
-            |(_, &before_scn)| (state.end_scn.min(before_scn), true),
-        );
-        Ok(ApplyProgress { end_scn, has_pending })
+        Ok(ApplyProgress {
+            end_scn: state.applied_boundary().prev_scn,
+            has_pending: !state.pending_apply.is_empty(),
+        })
+    }
+
+    /// The exact durable prefix preceding the first outstanding local application.
+    /// As with applied_tail, callers coordinate untracked producers and retention.
+    pub fn applied_boundary(&self) -> Result<BaseInfo> {
+        let state = self.lock()?;
+        state.check_open()?;
+        if !state.integrity {
+            return Err(Error::Corrupt);
+        }
+        Ok(state.applied_boundary())
     }
 
     /// Capture the durable tail once all tracked local appends are applied.
@@ -887,12 +902,7 @@ impl Stream {
         if !state.pending_apply.is_empty() {
             return Err(Error::ApplyPending);
         }
-        Ok(state
-            .last_record
-            .as_ref()
-            .map_or(state.manifest.previous, |record| {
-                base_after_record(state.end_lsn, record)
-            }))
+        Ok(state.durable_tail())
     }
 
     /// Return a segment boundary known to precede every pending application.
@@ -901,12 +911,11 @@ impl Stream {
         let state = self.lock()?;
         state.check_open()?;
         if !state.integrity { return Err(Error::Corrupt); }
-        let (limit, scn) = state.pending_apply.first_key_value().map_or(
-            (state.end_lsn, state.end_scn), |(&lsn, &scn)| (lsn.min(state.end_lsn), scn.min(state.end_scn)),
-        );
-        state.segments.range(..=self.inner.segment_size.block_id(limit)).rev().map(|(_, segment)| segment.base_info())
-            .find(|base| base.curr_lsn >= state.manifest.base_lsn && base.prev_scn <= scn)
-            .or_else(|| (state.manifest.previous.prev_scn <= scn).then_some(state.manifest.previous))
+        let applied = state.applied_boundary();
+        let limit = self.inner.segment_size.block_id(applied.curr_lsn);
+        state.segments.range(..=limit).rev().map(|(_, segment)| segment.base_info())
+            .find(|base| base.curr_lsn >= state.manifest.base_lsn && base.prev_scn <= applied.prev_scn)
+            .or_else(|| (state.manifest.previous.prev_scn <= applied.prev_scn).then_some(state.manifest.previous))
             .ok_or(Error::ApplyPending)
     }
 
@@ -934,10 +943,9 @@ impl Stream {
         let mut state = self.lock()?;
         state.check_writable()?;
         self.ensure_worker(&mut queue)?;
-        let before_scn = state.reserved_end_scn;
         let result = state.reserve_append(payload.len(), ref_scn)?;
         if matches!(kind, AppendKind::Tracked) {
-            state.pending_apply.insert(result.lsn, before_scn);
+            state.pending_apply.insert(result.lsn, PendingApply::Reserved);
         }
         state.unflushed_appends += 1;
         drop(state);
@@ -1251,7 +1259,7 @@ impl Stream {
             .read_retention
             .first_key_value()
             .map_or(lsn, |(&reader_lsn, _)| lsn.min(self.inner.segment_size.block_start(reader_lsn)));
-        if state.pending_apply.first_key_value().is_some_and(|(&pending_lsn, _)| pending_lsn < lsn) {
+        if lsn > state.applied_boundary().curr_lsn {
             return Err(Error::ApplyPending);
         }
         let previous = state.previous_info(lsn)?;
@@ -1690,11 +1698,14 @@ impl AppendBatch {
             );
         }
         self.note_write(lsn, bytes.len())?;
-        if let Some(meta) = &meta {
-            self.last_record = Some(meta.clone());
+        let append_end = meta.as_ref().filter(|record| !record.header.padding)
+            .map(|record| base_after_record(record.end_lsn(), record));
+        if let Some(meta) = meta {
+            self.last_record = Some(meta);
         }
         self.records.push(PlannedRecord {
             lsn,
+            append_end,
             bytes,
             new_segment,
         });
@@ -1847,6 +1858,20 @@ impl AppendQueue {
 }
 
 impl State {
+    fn durable_tail(&self) -> BaseInfo {
+        self.last_record.as_ref().map_or(self.manifest.previous, |record| {
+            base_after_record(self.end_lsn, record)
+        })
+    }
+
+    fn applied_boundary(&self) -> BaseInfo {
+        match self.pending_apply.first_key_value() {
+            Some((_, PendingApply::Durable { before })) => *before,
+            // Reservations are ordered after all published durable records.
+            Some((_, PendingApply::Reserved)) | None => self.durable_tail(),
+        }
+    }
+
     fn check_open(&self) -> Result<()> {
         if self.closed {
             Err(Error::Closed)
@@ -1936,6 +1961,16 @@ impl State {
         }
         state.io_in_progress = false;
         state.unflushed_appends = state.unflushed_appends.saturating_sub(requests.len());
+        // Publish the predecessor together with durability, before waking any
+        // waiter. Each local append contributes one non-padding group.
+        let mut before = state.durable_tail();
+        for end in plan.records.iter().filter_map(|record| record.append_end) {
+            let entry_lsn = end.prev_lsn + GROUP_HEADER_SIZE as u64;
+            if let Some(pending) = state.pending_apply.get_mut(&entry_lsn) {
+                *pending = PendingApply::Durable { before };
+            }
+            before = end;
+        }
         state.publish_append_batch(&mut plan);
         inner.durable_end_lsn.store(state.end_lsn, Ordering::Release);
         inner.changed.notify_all();
@@ -2868,14 +2903,17 @@ mod tests {
         later.wait().unwrap().mark_applied().unwrap();
         let first = first.wait().unwrap();
         let last = last.wait().unwrap();
+        assert_eq!(stream.applied_boundary(), stream.base_info(prefix.end_lsn));
         assert_eq!(stream.apply_progress().unwrap().end_scn, prefix.scn);
         assert!(stream.apply_progress().unwrap().has_pending);
 
         first.mark_applied().unwrap();
+        assert_eq!(stream.applied_boundary(), stream.base_info(middle.end_lsn));
         assert_eq!(stream.apply_progress().unwrap().end_scn, middle.scn);
         assert!(stream.apply_progress().unwrap().has_pending);
 
         last.mark_applied().unwrap();
+        assert_eq!(stream.applied_boundary(), stream.applied_tail());
         assert!(!stream.apply_progress().unwrap().has_pending);
         assert_eq!(stream.apply_progress().unwrap().end_scn, stream.progress().unwrap().end_scn);
     }
@@ -3896,9 +3934,13 @@ mod tests {
         let (preceding, last) = ticket.wait().unwrap();
         last.mark_applied().unwrap();
         assert!(matches!(stream.applied_tail(), Err(Error::ApplyPending)));
+        let mut before = start;
         for receipt in preceding {
+            assert_eq!(stream.applied_boundary(), Ok(before));
+            before = stream.base_info(receipt.position().end_lsn).unwrap();
             receipt.mark_applied().unwrap();
         }
+        assert_eq!(stream.applied_boundary(), stream.applied_tail());
         let end = stream.applied_tail().unwrap();
         let mut cursor = stream.cursor(start.curr_lsn, false);
         for record in records {

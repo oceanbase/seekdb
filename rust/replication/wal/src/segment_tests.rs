@@ -138,6 +138,56 @@ fn short_padding_is_preserved_by_small_stream_import_and_reopen() {
 }
 
 #[test]
+fn applied_prefix_stops_before_both_kinds_of_segment_padding() {
+    for remaining in [32, 640] {
+        let dir = Directory::new();
+        let wal = dir.small();
+        let first = vec![5; wal.max_log_body_size() - remaining];
+        let batch = wal.submit_owned_batch_for_apply(vec![first, vec![6; 1024]]).unwrap();
+        let (mut earlier, pending) = batch.wait().unwrap();
+        let first = earlier.pop().unwrap();
+        let before = wal.base_info(first.position().end_lsn).unwrap();
+        assert_eq!(before.curr_lsn, SMALL_CAPACITY - remaining as u64);
+        first.mark_applied().unwrap();
+        assert_eq!(wal.applied_boundary(), Ok(before));
+        assert!(matches!(wal.set_base_lsn(SMALL_CAPACITY), Err(Error::ApplyPending)));
+        assert_eq!(wal.checkpoint_recycle_boundary().unwrap().advance(), Ok(0));
+        pending.mark_applied().unwrap();
+        assert_eq!(wal.applied_boundary(), wal.applied_tail());
+        assert_eq!(wal.checkpoint_recycle_boundary().unwrap().advance(), Ok(SMALL_CAPACITY));
+    }
+}
+
+#[test]
+fn reserved_appends_do_not_advance_the_durable_prefix() {
+    use std::sync::{mpsc, Mutex};
+    use std::time::Duration;
+
+    let dir = Directory::new();
+    let wal = dir.small();
+    let (release, wait) = mpsc::channel();
+    let wait = Mutex::new(wait);
+    // Hold the WAL worker after the first write while reserving two more.
+    wal.set_flush_callback(move |_, scn| {
+        if scn == 10 {
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        }
+    }).unwrap();
+    wal.append(b"first", 10).unwrap();
+    let before = wal.applied_tail().unwrap();
+    let middle = wal.submit_durable(b"untracked", 20).unwrap();
+    let pending = wal.submit_for_apply(b"tracked", 30).unwrap();
+    assert_eq!(wal.applied_boundary(), Ok(before));
+    assert_eq!(wal.applied_tail(), Err(Error::ApplyPending));
+    release.send(()).unwrap();
+    let end = middle.wait().unwrap().end_lsn;
+    let pending = pending.wait().unwrap();
+    assert_eq!(wal.applied_boundary(), wal.base_info(end));
+    pending.mark_applied().unwrap();
+    assert_eq!(wal.applied_boundary().unwrap().prev_scn, 30);
+}
+
+#[test]
 fn small_checkpoint_recycles_only_applied_unpinned_segments_and_survives_reopen() {
     let dir = Directory::new();
     let wal = dir.small();
