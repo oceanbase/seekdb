@@ -47,10 +47,10 @@ fn check_offsets<'a>(lengths: impl Iterator<Item = &'a [u8]>) -> Result<(), Arro
 fn check_binary_declaration(field: &Field, array: &BinaryArray) -> Result<(), ArrowError> {
     let metadata = field.metadata();
     if ["seekdb.sql.charset", "seekdb.sql.collation"]
-        .iter()
+        .into_iter()
         .any(|key| {
             metadata
-                .get(*key)
+                .get(key)
                 .is_some_and(|s| !s.eq_ignore_ascii_case("binary"))
         })
     {
