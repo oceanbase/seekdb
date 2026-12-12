@@ -14,6 +14,11 @@
 
 use crate::node::{Kind, Node};
 
+pub fn record_steps(node:&Node) -> Option<impl Iterator<Item=(crate::NodeKind, &[Node], &Node)>> {
+    (node.kind == Kind::RecordBlock).then(||node.children.iter().map(|step|
+        (step.kind,step.children.as_slice(),step)))
+}
+
 pub fn do_expressions(node: &Node) -> &[Node] {
     &node.children
 }

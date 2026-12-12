@@ -716,6 +716,39 @@ def run_ddl_constraints(binary, work):
             cursor.execute("CREATE TABLE discarded AS SELECT * FROM copied")
             cursor.execute("ROLLBACK")
             expect_error(cursor, "SELECT * FROM discarded", "42P01")
+            cursor.execute("CREATE TABLE coords(x int, y int)")
+            cursor.execute("CREATE TABLE units(id int)")
+            cursor.execute("CREATE TABLE points(label text, p coords, u units)")
+            cursor.execute("INSERT INTO points VALUES ('point', ROW(3,4), ROW(7))")
+            messages = []
+
+            def collect_notice(diag):
+                messages.append(diag.message_primary)
+
+            client.add_notice_handler(collect_notice)
+            cursor.execute("""DO $$
+                DECLARE point points; saved coords; copy record;
+                BEGIN
+                  point := t FROM points t WHERE label = 'point';
+                  saved = point.p;
+                  SELECT * INTO copy FROM points WHERE label = 'point';
+                  RAISE NOTICE 'before % / %', point, saved;
+                  ALTER TABLE coords DROP COLUMN x;
+                  ALTER TABLE units DROP COLUMN id;
+                  RAISE NOTICE 'after % / % / %', point, saved, copy;
+                END;
+            $$""")
+            client.remove_notice_handler(collect_notice)
+            assert messages == ['before (point,"(3,4)","(7)") / (3,4)',
+                                'after (point,"(4)","()") / (4) / (point,"(4)","()")']
+            cursor.execute("INSERT INTO points VALUES ('next', ROW(5), ROW())")
+            expect_error(cursor, """DO $$ DECLARE p record;
+                BEGIN
+                  ALTER TABLE coords DROP COLUMN y;
+                  ALTER TABLE units DROP COLUMN missing;
+                END; $$""", "42703")
+            cursor.execute("SELECT (p).y FROM points ORDER BY label")
+            assert cursor.fetchall() == [(5,), (4,)]
             cursor.execute("CREATE TABLE transient_rows(id int)")
             cursor.execute("CREATE UNIQUE INDEX transient_key ON transient_rows(id)")
             cursor.execute("INSERT INTO transient_rows VALUES (5)")
@@ -880,6 +913,8 @@ def run_ddl_constraints(binary, work):
 
     with server(binary, directory, password, log, signal.SIGTERM) as (_, port):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("SELECT label,p,u FROM points ORDER BY label")
+            assert cursor.fetchall() == [("next", "(5)", "()"), ("point", "(4)", "()")]
             cursor.execute("SELECT * FROM source_view")
             assert cursor.fetchall() == [("(31,)",)]
             cursor.execute("DROP VIEW source_view")

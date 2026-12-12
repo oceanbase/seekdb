@@ -123,7 +123,16 @@ impl WriteSource<'_> {
     }
 }
 
+pub enum BlockStep<'a> {
+    Declare { name:&'a [u8], ty:&'a [u8] },
+    Fetch { target:&'a [u8], source:Option<&'a [u8]>, query:QuerySource<'a> },
+    Assign { target:&'a [u8], source:&'a [u8], field:&'a [u8] },
+    Notice { message:&'a [u8], arguments:Vec<&'a [u8]> },
+    Alter(DdlStatement<'a>),
+}
+
 pub enum Statement<'sql> {
+    Block { steps: Vec<BlockStep<'sql>>, source:&'sql [u8] },
     Transaction(TransactionCommand),
     Session(SessionCommand<'sql>),
     Select { query: QuerySource<'sql>, explain: Option<parser::query::ExplainFormat> },
@@ -176,6 +185,32 @@ impl ParsedStatement<'_> {
             ParsedSyntax::Transaction(command) => return Ok(Statement::Transaction(*command)),
             ParsedSyntax::Sql(parsed) => parsed.root(),
         };
+        if let Some(commands) = parser::routine::record_steps(node) {
+            let mut steps = Vec::new();
+            for (kind, operands, step) in commands {
+                steps.push(match (kind, operands) {
+                    (NodeKind::RecordDeclaration, [name, ty]) =>
+                        BlockStep::Declare { name: name.as_text(), ty: ty.as_text() },
+                    (NodeKind::RecordFetch, [target, source, select]) => {
+                        let table = select.as_query().and_then(|q| q.sources().first())
+                            .and_then(Node::as_named_table).ok_or(StatementError::Unsupported)?;
+                        let whole = table.alias.unwrap_or(table.name).as_text();
+                        let source = (source.kind() != NodeKind::Missing && source.as_text() != whole)
+                            .then(||source.as_text());
+                        BlockStep::Fetch { target:target.as_text(),source,
+                            query:QuerySource { node:select, source:self.source,settings:self.settings } }
+                    }
+                    (NodeKind::RecordAssignment, [target,source,field]) => BlockStep::Assign {
+                        target:target.as_text(),source:source.as_text(),field:field.as_text() },
+                    (NodeKind::RaiseNotice, [message, args @ ..]) => BlockStep::Notice {
+                        message:message.as_literal().ok_or(StatementError::Syntax)?.text,
+                        arguments:args.iter().map(Node::as_text).collect() },
+                    (NodeKind::AlterTable, _) => BlockStep::Alter(ddl::prepare_ddl(step)?.ok_or(StatementError::Unsupported)?),
+                    _ => return Err(StatementError::Unsupported),
+                });
+            }
+            return Ok(Statement::Block { steps,source:self.source });
+        }
         if let Some(command) = session_command(node, self.source) {
             return Ok(Statement::Session(command));
         }
