@@ -159,13 +159,7 @@ pub(super) fn normalize(
         .or_else(|| columns.first()).ok_or(QueryError::Unsupported)?.name.clone();
     let routing_type = columns.iter().find(|column| column.name == routing)
         .map(|column| column.data_type.as_str()).unwrap_or("int");
-    let native_elements = split_top_level(elements).into_iter().filter_map(|element| {
-        let lower = element.trim_start().to_ascii_lowercase();
-        if lower.starts_with("constraint ") || lower.starts_with("check ") {
-            return None;
-        }
-        Some(normalize_element(&element))
-    }).collect::<Vec<_>>().join(", ");
+    let native_elements = split_top_level(elements).into_iter().map(|element| normalize_element(&element)).collect::<Vec<_>>().join(", ");
     let mut normalized = String::with_capacity(text.len());
     normalized.push_str(&text[..elements_open + 1]);
     normalized.push_str(&native_elements);

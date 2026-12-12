@@ -19,8 +19,32 @@ use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 
 use crate::{StatementError, TableReference};
 
+#[derive(Clone, Copy)]
+pub enum ColumnAttribute<'a> {
+    NotNull(bool),
+    Default(Option<&'a Node>),
+}
+
 pub enum DdlStatement<'sql> {
     CreateTable(CreateTable<'sql>),
+    ChangeColumn {
+        table: TableReference<'sql>,
+        column: &'sql [u8],
+        addition: Option<&'sql Node>,
+        if_exists: bool,
+        conditional: bool,
+    },
+    AlterChecks {
+        table: TableReference<'sql>,
+        actions: &'sql [Node],
+        if_exists: bool,
+    },
+    AlterColumnAttribute {
+        table: TableReference<'sql>,
+        column: &'sql [u8],
+        attribute: ColumnAttribute<'sql>,
+        if_exists: bool,
+    },
     AlterColumnType {
         table: TableReference<'sql>,
         column: &'sql [u8],
@@ -50,6 +74,7 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 if_not_exists: syntax.if_not_exists,
                 temporary: syntax.temporary,
                 unlogged: syntax.unlogged,
+                inheritance: syntax.inheritance,
                 ignored_engines: ddl.ignored_engines,
                 elements: syntax.elements,
                 partition: syntax.partition,
@@ -58,8 +83,49 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
         }
         NodeKind::AlterTable => {
             let syntax = node.alter_table().ok_or(StatementError::Unsupported)?;
+            if !syntax.actions.is_empty() && syntax.actions.iter().all(|action| matches!(
+                action.alter_constraint(), Some(parser::AlterConstraintSyntax::AddCheck(_) | parser::AlterConstraintSyntax::DropNamed(_) | parser::AlterConstraintSyntax::Validate(_))
+            )) {
+                return Ok(Some(DdlStatement::AlterChecks {
+                    table: TableReference { database: syntax.name.database.map(Node::as_text), name: syntax.name.table.as_text() },
+                    actions: syntax.actions, if_exists: syntax.if_exists,
+                }));
+            }
             let [action] = syntax.actions else { return Err(StatementError::Unsupported); };
-            if !action.is_postgres_column_type_change() {
+            let change = match (action.alter_column_declarations(), action.alter_column_mutation()) {
+                (Some(parser::AlterColumnDeclarationSyntax::Add { definitions: [field], json_storage: None }), _)
+                    if field.span().end > field.span().start => {
+                    Some((field.as_column_definition().ok_or(StatementError::Unsupported)?.name, Some(field)))
+                }
+                (_, Some(parser::AlterColumnMutationSyntax::Drop(column))) => Some((column, None)),
+                _ => None,
+            };
+            if let Some((column, addition)) = change {
+                let [name] = parser::name_parts(column) else { return Err(StatementError::Unsupported); };
+                return Ok(Some(DdlStatement::ChangeColumn {
+                    table: TableReference { database: syntax.name.database.map(Node::as_text), name: syntax.name.table.as_text() },
+                    column: name.as_text(), addition, conditional: action.conditional_column_change(), if_exists: syntax.if_exists,
+                }));
+            }
+            if let Some(mutation) = action.alter_column_mutation() {
+                use parser::AlterColumnMutationSyntax::*;
+                let (column, attribute) = match mutation {
+                    NotNull { column, required } => (column, ColumnAttribute::NotNull(required)),
+                    Default { column, value } => (column, ColumnAttribute::Default(value)),
+                    _ => return Err(StatementError::Unsupported),
+                };
+                let [name] = parser::name_parts(column) else { return Err(StatementError::Unsupported); };
+                return Ok(Some(DdlStatement::AlterColumnAttribute {
+                    table: TableReference {
+                        database: syntax.name.database.map(Node::as_text),
+                        name: syntax.name.table.as_text(),
+                    },
+                    column: name.as_text(),
+                    attribute,
+                    if_exists: syntax.if_exists,
+                }));
+            }
+            if syntax.if_exists || !action.is_postgres_column_type_change() {
                 return Err(StatementError::Unsupported);
             }
             let Some(parser::AlterColumnDeclarationSyntax::Modify([definition])) =
@@ -129,9 +195,25 @@ pub struct CreateTable<'sql> {
     pub temporary: bool,
     pub unlogged: bool,
     pub ignored_engines: Vec<&'sql [u8]>,
+    pub inheritance: Option<(parser::Span, &'sql [Node])>,
     elements: &'sql [Node],
     partition: Option<&'sql Node>,
     pub query: Option<parser::CreateTableQuery<'sql>>,
+}
+
+#[derive(Clone)]
+pub struct CheckConstraint {
+    pub name: String,
+    pub validated: bool,
+    enforced: bool,
+    expression: std::sync::Arc<scalar::PhysicalExpr>,
+}
+
+impl CheckConstraint {
+    pub fn accepts(&self, row: &[row_data::Value]) -> Result<bool, scalar::Error> {
+        // SQL CHECK rejects FALSE and accepts UNKNOWN.
+        Ok(!self.enforced || !matches!(self.expression.evaluate(row)?, row_data::Value::Signed(0) | row_data::Value::Unsigned(0)))
+    }
 }
 
 pub struct CreateTableElements {
@@ -185,6 +267,46 @@ impl<'sql> CreateTable<'sql> {
         })
     }
 
+    pub fn bind_checks<E>(&self, columns: &[catalog_metadata::Column]) -> Result<Vec<CheckConstraint>, StatementError<E>> {
+        let catalog = crate::catalog::Snapshot::new(|_: &catalog_metadata::TableName<'_>| {
+            Ok::<_, ()>(catalog_metadata::RelationLookup::Missing)
+        }, false);
+        let context = crate::CompileSettings::default().binding(self.target.database.unwrap_or_default(), false);
+        let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
+        let mut checks = Vec::<CheckConstraint>::new();
+        for element in self.elements {
+            let nodes = element.as_column_definition().map_or(std::slice::from_ref(element), |column| column.attributes);
+            for check in nodes.iter().filter_map(Node::check_constraint) {
+                let bound = binding::ddl::bind_check(check.expression, columns, context, &catalog)
+                    .ok_or(StatementError::Unsupported)?;
+                let expression = codegen::lower_check(&bound, &ids).map_err(|_| StatementError::Unsupported)?;
+                let name = if let Some(name) = check.name {
+                    String::from_utf8_lossy(name).into_owned()
+                } else {
+                    let mut base = String::from_utf8_lossy(self.target.name).into_owned();
+                    if let Some(column) = columns.iter().find(|column| check.expression.references_unqualified_column(
+                        &|name| catalog_metadata::name_matches(false, &column.name, name))) {
+                        base.push('_');
+                        base.push_str(&String::from_utf8_lossy(&column.name));
+                    }
+                    base.push_str("_check");
+                    let mut name = base.clone();
+                    let mut suffix = 1;
+                    while checks.iter().any(|check| check.name == name) {
+                        name = format!("{base}{suffix}");
+                        suffix += 1;
+                    }
+                    name
+                };
+                if checks.iter().any(|check| check.name == name) {
+                    return Err(StatementError::InvalidArgument);
+                }
+                checks.push(CheckConstraint { name, expression, enforced: check.enforced, validated: check.enforced && check.not_valid.is_none() });
+            }
+        }
+        Ok(checks)
+    }
+
     pub fn is_partitioned(&self) -> bool {
         self.partition.is_some()
     }
@@ -197,24 +319,11 @@ impl<'sql> CreateTable<'sql> {
     pub fn bind_elements_for_storage<E>(&self, allow_lobs: bool) -> Result<CreateTableElements, StatementError<E>> {
         let (indexes, elements): (Vec<_>, Vec<_>) = self.elements.iter()
             .partition(|element| matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
-        let (checks, columns): (Vec<_>, Vec<_>) = elements.into_iter()
-            .partition(|element| element.check_constraint().is_some());
-        let columns = binding::ddl::bind_columns_with_lobs(columns, allow_lobs).map_err(|error| match error {
+        let columns = elements.into_iter().filter(|element| element.check_constraint().is_none());
+        let columns = binding::ddl::bind_columns_with_lobs(columns, allow_lobs, true).map_err(|error| match error {
             binding::ddl::ColumnError::Unsupported => StatementError::Unsupported,
             binding::ddl::ColumnError::UnknownColumn => StatementError::UnknownColumn,
         })?;
-        for check in checks {
-            let check = check.check_constraint().ok_or(StatementError::Unsupported)?;
-            let Some((subject, true)) = check.expression.null_test() else {
-                return Err(StatementError::Unsupported);
-            };
-            let Some([name]) = subject.column_path() else { return Err(StatementError::Unsupported); };
-            if !check.enforced || !columns.iter().any(|column| !column.nullable
-                && catalog_metadata::name_matches(false, &column.name, name.as_text()))
-            {
-                return Err(StatementError::Unsupported);
-            }
-        }
         let indexes = bind_inline_indexes(&indexes, &columns)?;
         let partition = self.partition.map(|node| HashPartition::bind(node, &columns)).transpose()?;
         Ok(CreateTableElements { columns, indexes, partition })

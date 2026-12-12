@@ -100,11 +100,24 @@ pub fn bind_columns(elements: &[Node]) -> Result<Vec<ColumnDefinition>, ColumnEr
 }
 
 pub fn bind_column_elements<'a>(elements: impl IntoIterator<Item = &'a Node>) -> Result<Vec<ColumnDefinition>, ColumnError> {
-    bind_columns_with_lobs(elements, false)
+    bind_columns_with_lobs(elements, false, false)
+}
+
+pub fn bind_check(
+    expression: &Node,
+    columns: &[catalog_metadata::Column],
+    context: crate::BindingContext<'_>,
+    catalog: &impl crate::BindingCatalog,
+) -> Option<crate::BoundExpr> {
+    let table = catalog_metadata::Table {
+        id: 0, version: 0, has_triggers: false, columns: columns.to_vec(),
+    };
+    crate::constraint::bind_stored_expression(expression, Some(table), 0,
+        crate::constraint::StoredExpression::Check, context, catalog)
 }
 
 pub fn bind_columns_with_lobs<'a>(
-    elements: impl IntoIterator<Item = &'a Node>, allow_lobs: bool,
+    elements: impl IntoIterator<Item = &'a Node>, allow_lobs: bool, bind_checks_separately: bool,
 ) -> Result<Vec<ColumnDefinition>, ColumnError> {
     let mut columns: Vec<ColumnDefinition> = Vec::new();
     let mut explicit_nullable = Vec::new();
@@ -185,6 +198,7 @@ pub fn bind_columns_with_lobs<'a>(
         let mut autoincrement = false;
         for attribute in column.attributes {
             match attribute.kind() {
+                NodeKind::CheckConstraint if bind_checks_separately && attribute.check_constraint().is_some() => (),
                 NodeKind::NotNull if !allow_null => nullable = false,
                 NodeKind::Nullable if nullable => allow_null = true,
                 NodeKind::ColumnPrimaryKey if !key => key = true,

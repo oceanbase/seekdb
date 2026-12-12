@@ -541,6 +541,22 @@ impl Instance {
         .map(|_| ())
     }
 
+    /// Publish both catalog definitions without rewriting unchanged row bytes.
+    pub fn revise_table_definitions(
+        &self,
+        tx: Option<&Transaction>,
+        name: TableName<'_>,
+        expected: NonZeroU64,
+        definition: &[u8],
+        original: &[u8],
+    ) -> Result<(), Error> {
+        let change = Change::Revise { expected, definition, postgres_definition: Some(original) };
+        match tx {
+            Some(tx) => self.change_table_with(tx, name, change),
+            None => self.change_table(name, change),
+        }.map(|_| ())
+    }
+
     pub fn revise_table_in<'a>(
         &self,
         tx: &Transaction,

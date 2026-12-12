@@ -25,6 +25,13 @@ pub use logical_plan::Unsupported;
 use bound_statement::BoundWrite;
 use physical_plan::PrimaryKeySelection;
 
+pub fn lower_check(
+    expression: &bound_statement::BoundExpr,
+    columns: &[u64],
+) -> Result<std::sync::Arc<scalar::PhysicalExpr>, LoweringError> {
+    lower::Lowering::new(columns).expression(expression)
+}
+
 pub fn plan_write(write: BoundWrite, columns: &[WriteColumn], primary_key: Option<u64>) -> Result<LoweredWrite, LoweringError> {
     let selection = match &write {
         BoundWrite::Insert(_) => PrimaryKeySelection::Full,

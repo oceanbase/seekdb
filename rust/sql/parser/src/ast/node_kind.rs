@@ -418,6 +418,7 @@ pub enum NodeKind {
     ForeignKeyDrop,
     AlterForeignKey,
     DropConstraint,
+    ValidateConstraint,
     ReferenceOptions,
     ReferenceOption,
     Restrict,

@@ -665,6 +665,68 @@ def run_unique_index(binary, work):
             cursor.execute("INSERT INTO events VALUES (9, 30)")
 
 
+def run_ddl_constraints(binary, work):
+    directory = work / "ddl-constraints"
+    log = work / "ddl-constraints.log"
+    password = secrets.token_hex(16)
+    with server(binary, directory, password, log) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("CREATE TABLE inventory(bucket int DEFAULT 3, qty int) PARTITION BY LIST(bucket)")
+            cursor.execute("CREATE TABLE bin3 PARTITION OF inventory FOR VALUES IN (3)")
+            cursor.execute("CREATE TABLE overflow PARTITION OF inventory DEFAULT")
+            cursor.execute("INSERT INTO inventory VALUES (3, 9), (7, -1)")
+            expect_error(cursor, "ALTER TABLE inventory ADD CONSTRAINT positive CHECK (qty > 0)", "23514")
+            cursor.execute("UPDATE inventory SET qty=5 WHERE bucket=7")
+            cursor.execute("ALTER TABLE inventory ADD CONSTRAINT positive CHECK (qty > 0)")
+            expect_error(cursor, "INSERT INTO bin3 VALUES (3, -2)", "23514")
+            expect_error(cursor, "INSERT INTO inventory VALUES (3, 1), (7, -2)", "23514")
+            cursor.execute("BEGIN")
+            cursor.execute("ALTER TABLE inventory DROP CONSTRAINT positive")
+            cursor.execute("INSERT INTO inventory VALUES (3, -1)")
+            cursor.execute("ROLLBACK")
+            expect_error(cursor, "UPDATE inventory SET qty=0", "23514")
+            cursor.execute("CREATE TABLE metrics(id int, value int DEFAULT 2)")
+            cursor.execute("INSERT INTO metrics VALUES (1, NULL)")
+            expect_error(cursor, "ALTER TABLE metrics ALTER value SET NOT NULL", "23502")
+            cursor.execute("UPDATE metrics SET value=1")
+            cursor.execute("ALTER TABLE metrics ALTER value SET NOT NULL")
+            cursor.execute("ALTER TABLE metrics ALTER value SET DEFAULT 8")
+            expect_error(cursor, "ALTER TABLE metrics ADD COLUMN missing int NOT NULL", "23502")
+            cursor.execute("ALTER TABLE metrics ADD COLUMN old_qty int DEFAULT 6")
+            cursor.execute("BEGIN")
+            cursor.execute("ALTER TABLE metrics DROP COLUMN old_qty")
+            cursor.execute("ROLLBACK")
+            cursor.execute("SELECT old_qty FROM metrics")
+            assert cursor.fetchall() == [(6,)]
+            cursor.execute("ALTER TABLE metrics DROP COLUMN old_qty")
+            cursor.execute("ALTER TABLE metrics ADD CONSTRAINT high CHECK(value > 3) NOT VALID")
+            expect_error(cursor, "INSERT INTO metrics VALUES (4, 2)", "23514")
+            expect_error(cursor, "ALTER TABLE metrics VALIDATE CONSTRAINT high", "23514")
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            expect_error(cursor, "INSERT INTO metrics VALUES (2, NULL)", "23502")
+            cursor.execute("INSERT INTO metrics(id) VALUES (2)")
+            expect_error(cursor, "CREATE TABLE bin7 PARTITION OF inventory FOR VALUES IN (7)", "23514")
+
+    with server(binary, directory, password, log, signal.SIGTERM) as (_, port):
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("SELECT * FROM inventory ORDER BY bucket")
+            assert cursor.fetchall() == [(3, 9), (7, 5)]
+            cursor.execute("SELECT * FROM overflow")
+            assert cursor.fetchall() == [(7, 5)]
+            expect_error(cursor, "INSERT INTO inventory(qty) VALUES (-1)", "23514")
+            cursor.execute("ALTER TABLE inventory DROP CONSTRAINT positive")
+            cursor.execute("INSERT INTO inventory(qty) VALUES (-1)")
+            cursor.execute("SELECT * FROM metrics ORDER BY id")
+            assert cursor.fetchall() == [(1, 1), (2, 8)]
+            cursor.execute("UPDATE metrics SET value=9 WHERE id=1")
+            cursor.execute("ALTER TABLE metrics VALIDATE CONSTRAINT high")
+            cursor.execute("ALTER TABLE metrics ALTER value DROP NOT NULL")
+            cursor.execute("ALTER TABLE metrics ALTER value DROP DEFAULT")
+            cursor.execute("INSERT INTO metrics(id) VALUES (3)")
+            cursor.execute("SELECT value FROM metrics WHERE id=3")
+            assert cursor.fetchall() == [(None,)]
+
+
 def run_heap_rows(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "heap-rows", password, work / "heap-rows.log") as (_, port):
@@ -918,6 +980,7 @@ def main():
         run_char_defaults(binary, Path(directory))
         run_index_lifecycle(binary, Path(directory))
         run_unique_index(binary, Path(directory))
+        run_ddl_constraints(binary, Path(directory))
         run_heap_rows(binary, Path(directory))
         run_hash_heap(binary, Path(directory), options.single_node)
         run(binary, Path(directory), options.single_node)

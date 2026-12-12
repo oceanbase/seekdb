@@ -32,10 +32,8 @@ pub(crate) struct State {
     pub dropped_columns: HashMap<String, BTreeSet<String>>,
     pub comments: HashMap<String, String>,
     pub column_comments: HashMap<(String, String), String>,
-    pub constraints: HashMap<String, Vec<Constraint>>,
     pub indexes: HashMap<String, Vec<String>>,
     pub attached_parent: HashMap<String, String>,
-    pub default_rows: HashMap<String, Vec<String>>,
     pub default_partitions: HashMap<String, String>,
     pub triggers: HashMap<String, String>,
 }
@@ -90,7 +88,7 @@ pub(crate) fn select(
     }
     if lower.starts_with("select conname, conislocal, coninhcount from pg_constraint") {
         let name = query.split('\'').nth(1)?.to_owned();
-        return Some(Ok(partition_constraints(state, &name)));
+        return Some(partition_constraints(instance, snapshot, database, &name));
     }
     if lower.starts_with("select ") && lower.contains("array_to_string(array_agg(")
         && lower.contains("generate_series(")
@@ -217,8 +215,42 @@ fn partition_attributes(
     Ok((columns, rows))
 }
 
-fn partition_constraints(state: &State, table: &str) -> SettingsResult {
-    let mut constraints = state.constraints.get(table).cloned().unwrap_or_default();
+fn partition_constraints(instance: &Instance, snapshot: &Snapshot, database: &str, table: &str) -> Result<SettingsResult, QueryError> {
+    let lookup = |table: &str| instance.find_table(snapshot, engine_runtime::TableName { database, table })
+        .map_err(QueryError::storage)?.ok_or(QueryError::UnknownTable);
+    let catalog = lookup(table)?;
+    let parse = |source: &[u8]| parser::parse(source, parser::SqlMode::default(), parser::ParseMode::Sql,
+        parser::StackBounds { low: 0, high: usize::MAX }).map_err(|_| QueryError::InvalidRow);
+    let parsed = parse(&catalog.definition)?;
+    let create = parsed.root().create_table().ok_or(QueryError::InvalidRow)?;
+    let original = catalog.postgres_definition.as_deref().and_then(|source| parse(source).ok());
+    let child = original.as_ref().and_then(|parsed| parsed.root().create_partition());
+    let parent = child.as_ref().map(|partition| {
+        let name = std::str::from_utf8(partition.parent.table.as_text()).map_err(|_| QueryError::InvalidRow)?;
+        parse(&lookup(name)?.definition)
+    }).transpose()?;
+    let parent = parent.as_ref().and_then(|parsed| parsed.root().create_table());
+    let mut constraints = Vec::new();
+    for element in create.elements {
+        if let Some(name) = element.check_constraint().and_then(|check| check.name) {
+            let inherited = parent.as_ref().is_some_and(|parent| parent.elements.iter()
+                .filter_map(parser::Node::check_constraint).any(|check| check.name == Some(name)));
+            constraints.push(Constraint { name: String::from_utf8_lossy(name).into_owned(), local: !inherited, inherited: inherited.into() });
+        }
+        if let Some(field) = element.as_column_definition() {
+            let [column] = parser::name_parts(field.name) else { return Err(QueryError::InvalidRow) };
+            let required = |attrs: &[parser::Node]| attrs.iter().any(|attr| attr.kind() == parser::NodeKind::NotNull);
+            if required(field.attributes) {
+                let inherited = parent.as_ref().is_some_and(|parent| parent.elements.iter()
+                    .filter_map(parser::Node::as_column_definition).any(|field|
+                        matches!(parser::name_parts(field.name), [name] if name.as_text() == column.as_text()) && required(field.attributes)));
+                let local = !inherited || child.as_ref().is_some_and(|child|
+                    child.overrides().any(|(name, attrs)| name == column.as_text() && required(attrs)));
+                let name = format!("{table}_{}_not_null", String::from_utf8_lossy(column.as_text()));
+                constraints.push(Constraint { name, local, inherited: inherited.into() });
+            }
+        }
+    }
     constraints.sort_by(|left, right| right.inherited.cmp(&left.inherited).then(left.name.cmp(&right.name)));
     let rows = constraints.into_iter().map(|constraint| vec![
         settings_view::text(constraint.name),
@@ -228,7 +260,7 @@ fn partition_constraints(state: &State, table: &str) -> SettingsResult {
     let samples = [settings_view::text(""), settings_view::text(""), Value::Signed(0)];
     let columns = ["conname", "conislocal", "coninhcount"].into_iter().zip(&samples)
         .map(|(name, sample)| settings_view::column(name.as_bytes(), sample)).collect();
-    (columns, rows)
+    Ok((columns, rows))
 }
 
 fn explain(

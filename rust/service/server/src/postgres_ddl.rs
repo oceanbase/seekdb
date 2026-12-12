@@ -111,8 +111,6 @@ pub(crate) struct Function {
 pub(crate) enum Utility {
     Noop(&'static str),
     Comment { relation: String, column: Option<String>, value: String },
-    AddConstraint { relation: String, name: Option<String> },
-    DropConstraints { relation: String, names: Vec<String> },
     CreateIndex { relation: String, definition: String },
     AttachPartition { parent: String, child: String },
     CreateTrigger { relation: String, function: String },
@@ -120,7 +118,6 @@ pub(crate) enum Utility {
     CreateDomain { name: String, data_type: String },
     DropDomain { name: String, cascade: bool },
     Table(String),
-    DropColumn { relation: String, column: String },
     Reindex(String),
     SetPersistence { relation: String, action: String },
     Prepare { name: String, query: String },
@@ -171,18 +168,6 @@ pub(crate) fn utility(source: &[u8]) -> Option<Utility> {
         }
     }
     if let Some(rest) = lower.strip_prefix("alter table ") {
-        if let Some((relation, constraint)) = rest.split_once(" add constraint ") {
-            let name = constraint.split_whitespace().next()?.to_owned();
-            return Some(Utility::AddConstraint { relation: relation.trim().to_owned(), name: Some(name) });
-        }
-        if let Some((relation, _)) = rest.split_once(" add check ") {
-            return Some(Utility::AddConstraint { relation: relation.trim().to_owned(), name: None });
-        }
-        if let Some((relation, constraints)) = rest.split_once(" drop constraint ") {
-            let names = constraints.split(',')
-                .map(|part| part.trim().trim_start_matches("drop constraint ").trim().to_owned()).collect();
-            return Some(Utility::DropConstraints { relation: relation.trim().to_owned(), names });
-        }
         if let Some((parent, child)) = rest.split_once(" attach partition ") {
             return Some(Utility::AttachPartition {
                 parent: parent.trim().to_owned(),
@@ -224,14 +209,6 @@ pub(crate) fn utility(source: &[u8]) -> Option<Utility> {
     }
     if let Some(name) = lower.strip_prefix("table ") {
         return Some(Utility::Table(name.trim().to_owned()));
-    }
-    if let Some(rest) = lower.strip_prefix("alter table ").and_then(|rest| rest.split_once(" drop column ")) {
-        return Some(Utility::DropColumn { relation: rest.0.trim().to_owned(), column: rest.1.trim().to_owned() });
-    }
-    if let Some(rest) = lower.strip_prefix("alter table ").and_then(|rest| rest.split_once(" drop ")) {
-        if !rest.1.starts_with("constraint ") {
-            return Some(Utility::DropColumn { relation: rest.0.trim().to_owned(), column: rest.1.trim().to_owned() });
-        }
     }
     if let Some(name) = lower.strip_prefix("reindex index ") {
         return Some(Utility::Reindex(name.trim().to_owned()));
@@ -329,19 +306,6 @@ fn normalize_function_arguments(source: &str) -> String {
             _ => tokens[1..].join(" "),
         }
     }).collect::<Vec<_>>().join(", ")
-}
-
-pub(crate) fn inheritance_parent(source: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(source).ok()?;
-    let lower = text.to_ascii_lowercase();
-    if !lower.starts_with("create table") {
-        return None;
-    }
-    let inherits = lower.find("inherits")?;
-    let open = lower[inherits + 8..].find('(')? + inherits + 8;
-    let close = lower[open + 1..].find(')')? + open + 1;
-    let parent = text[open + 1..close].split(',').next()?.trim();
-    Some(parent.split('.').next_back()?.trim_matches('"').to_owned())
 }
 
 pub(crate) fn normalize(source: &[u8], functions: &HashMap<String, Function>) -> Result<Option<Vec<u8>>, QueryError> {
