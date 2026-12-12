@@ -63,7 +63,7 @@ pub(crate) fn dependencies(
 #[derive(Clone)]
 pub(crate) struct Record {
     pub(super) slot: usize,
-    fields: Vec<catalog_metadata::Column>,
+    pub(super) fields: Vec<catalog_metadata::Column>,
     nested: Vec<Record>,
 }
 
@@ -279,7 +279,7 @@ impl Record {
         Ok(())
     }
 
-    fn visit_fields(&self, bytes: &[u8], emit: &mut dyn FnMut(Value)) -> Result<(), QueryError> {
+    pub(super) fn visit_fields(&self, bytes: &[u8], emit: &mut dyn FnMut(Value)) -> Result<(), QueryError> {
         for (index, (raw, field)) in fields(bytes, self.fields.len())?
             .into_iter()
             .zip(&self.fields)

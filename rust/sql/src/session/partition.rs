@@ -16,6 +16,21 @@ use super::{checks, parse, table_name, DdlStatement, QueryError, Session, Statem
 use catalog_metadata::column_history::ColumnKind;
 use parser::{CreatePartitionSyntax, PartitionBoundSyntax, PartitionKind};
 
+pub(crate) fn parent_name(source: &[u8]) -> Option<String> {
+    let parsed = parser::parse(
+        source,
+        parser::SqlMode::postgres(),
+        parser::ParseMode::Sql,
+        parser::StackBounds {
+            low: 0,
+            high: usize::MAX,
+        },
+    )
+    .ok()?;
+    let partition = parsed.root().create_partition()?;
+    String::from_utf8(partition.parent.table.as_text().to_vec()).ok()
+}
+
 fn validate_bound_expression(node: &parser::Node) -> Result<(), QueryError> {
     use parser::NodeKind;
     if let Some(bad) = node.invalid_stored_operand(false) {
@@ -90,7 +105,7 @@ impl Session {
         &mut self,
         child: CreatePartitionSyntax<'_>,
         source: &[u8],
-    ) -> Result<bool, QueryError> {
+    ) -> Result<(), QueryError> {
         match child.bound {
             PartitionBoundSyntax::List([]) => {
                 return Err(QueryError::semantic("42601", "syntax error at or near \")\"")
@@ -135,12 +150,6 @@ impl Session {
         else {
             return Err(QueryError::InvalidRow);
         };
-        if parent.postgres_definition.as_ref().is_some_and(|sql| {
-            sql.trim_ascii() != parent.definition.trim_ascii()
-                && !parse(sql, self.compile_settings()).is_ok_and(|p| p.create_partition().is_some())
-        }) {
-            return Ok(false);
-        }
         let Some(key) = schema.partition_key() else {
             return Err(QueryError::semantic(
                 "0A000",
@@ -217,7 +226,7 @@ impl Session {
                 )
                 .positioned(child.bound_span.start + 1));
             }
-            _ => return Ok(false),
+            _ => return Err(QueryError::Unsupported),
         }
         // Freeze statement-time bounds in the catalog so loading a partition
         // after restart uses the same interval as the original validation.
@@ -319,7 +328,7 @@ impl Session {
             self.validate_partition_key(&schema)?;
         }
         self.publish_table(schema, &definition, source)?;
-        Ok(true)
+        Ok(())
     }
 }
 

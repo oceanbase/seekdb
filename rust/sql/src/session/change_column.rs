@@ -258,7 +258,7 @@ impl Session {
                         .table
                         .postgres_definition
                         .as_deref()
-                        .and_then(super::postgres_ddl::partition_parent)
+                        .and_then(super::partition::parent_name)
                         .as_deref()
                         == Some(relation)
                 })

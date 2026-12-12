@@ -441,8 +441,13 @@ peg::parser! {
                 }
             }
             / depth(level) value:fulltext_search(level+1) { value }
-            / enabled(mode.fold_identifiers) depth(level) start:position!() kw("row") "(" _ items:expr_list(level+1)? ")" end:position!() _ {?
-                Node::new(Kind::ExprList,items.unwrap_or_default()).expression(start,end)
+            / enabled(mode.fold_identifiers) depth(level) start:position!() kw("row") "(" _ items:expr_list(level+1)? ")" close:position!() _
+                target:("::" _ ty:ident() { ty })? {?
+                let row=Node::new(Kind::ExprList,items.unwrap_or_default()).expression(start,close)?;
+                if let Some(ty)=target {
+                    let end=ty.end;
+                    Node::new(Kind::RelationCast,vec![row,Node::name(ty)]).expression(start,end)
+                } else { Ok(row) }
             }
             / depth(level) start:position!() kw("row") "(" _ first:expr(level+1) "," _ rest:expr_list(level+1) ")" end:position!() _ {?
                 let mut values=vec![first]; values.extend(rest); Node::new(Kind::ExprList,values).expression(start,end)
@@ -1861,7 +1866,12 @@ peg::parser! {
         rule bound_expr() -> Node
             = enabled(mode.fold_identifiers) start:position!() kw("name") value:string_expression()
                 (kw("collate") collation_name())? end:position!() { value.at(start,end) }
-            / start:position!() value:expr(0) end:position!() { value.at(start,end) }
+            / start:position!() value:expr(0) cast:("::" _ (kw("int") / kw("integer") / kw("int4")))? end:position!() {
+                if cast.is_some() {
+                    Node::named_call(Kind::Cast,Node::new(Kind::Ident,vec![]).text("cast".into()),
+                        vec![value,Node::new(Kind::CastType,vec![]).text("int".into())]).at(start,end)
+                } else { value.at(start,end) }
+            }
         rule range_datum() -> Node
             = start:position!() kw("minvalue") {Node::new(Kind::MinValue,vec![]).at(start,start+8)}
             / start:position!() kw("maxvalue") {Node::new(Kind::MaxValue,vec![]).at(start,start+8)}

@@ -835,6 +835,12 @@ impl Node {
         arguments.try_into().ok()
     }
 
+    pub fn row_cast(&self) -> Option<(&[Node], &[u8])> {
+        let node = self.unparenthesized();
+        if node.kind != Kind::RelationCast { return None; }
+        Some((node.children.first()?.row_expression()?, node.children.get(1)?.as_text()))
+    }
+
     pub fn relation_cast(&self) -> Option<(&[u8], &[u8])> {
         let node = self.unparenthesized();
         if node.kind != Kind::RelationCast { return None; }

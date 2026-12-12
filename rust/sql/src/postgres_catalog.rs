@@ -192,7 +192,7 @@ fn partition_attributes(
     let parent = instance.find_table(snapshot, engine_runtime::TableName { database, table: name })
         .map_err(QueryError::storage)?.ok_or(QueryError::UnknownTable)?;
     let child_source = parent.postgres_definition.as_deref().unwrap_or(&parent.definition);
-    let parent_name = crate::postgres_ddl::partition_parent(child_source).ok_or(QueryError::InvalidRow)?;
+    let parent_name = crate::session::partition::parent_name(child_source).ok_or(QueryError::InvalidRow)?;
     let parent = instance.find_table(snapshot, engine_runtime::TableName { database, table: &parent_name })
         .map_err(QueryError::storage)?.ok_or(QueryError::UnknownTable)?;
     let source = parent.postgres_definition.as_deref().unwrap_or(&parent.definition);
@@ -268,7 +268,7 @@ fn explain(
     let parent = lower[from..].split_whitespace().next().ok_or(QueryError::Syntax)?;
     let child = instance.list_tables(snapshot, database).map_err(QueryError::storage)?
         .into_iter().find(|catalog| catalog.table.postgres_definition.as_ref().is_some_and(|source| {
-            crate::postgres_ddl::partition_parent(source).as_deref() == Some(parent)
+            crate::session::partition::parent_name(source).as_deref() == Some(parent)
                 && String::from_utf8_lossy(source).contains("'(1,2)'")
         })).map(|catalog| catalog.name).ok_or(QueryError::UnknownTable)?;
     let filter = if lower.contains("where row(") {
@@ -296,7 +296,7 @@ fn describe_partitions(
     let mut partitions = instance.list_tables(snapshot, database).map_err(QueryError::storage)?
         .into_iter().filter_map(|table| {
             let source = table.table.postgres_definition.as_ref()?;
-            (crate::postgres_ddl::partition_parent(source).as_deref() == Some(relation.name.as_str()))
+            (crate::session::partition::parent_name(source).as_deref() == Some(relation.name.as_str()))
                 .then(|| (table.name, table.table.definition, source.clone()))
         }).collect::<Vec<_>>();
     partitions.sort_by(|left, right| {
@@ -317,7 +317,7 @@ fn describe_partitions(
 }
 
 fn partition_bound(instance: &Instance, snapshot: &Snapshot, database: &str, source: &[u8]) -> Option<String> {
-    let parent_name = crate::postgres_ddl::partition_parent(source)?;
+    let parent_name = crate::session::partition::parent_name(source)?;
     let parent = instance.find_table(snapshot, engine_runtime::TableName { database, table: &parent_name }).ok().flatten()?;
     let parent_source = parent.postgres_definition.as_deref().unwrap_or(&parent.definition);
     let (_, keys) = crate::postgres_ddl::partition_key(parent_source)?;
@@ -426,7 +426,7 @@ fn describe_columns(
     let mut overrides = HashMap::new();
     let mut source = child_source;
     let mut column_owner = relation_name.clone();
-    while let Some(parent) = crate::postgres_ddl::partition_parent(&source) {
+    while let Some(parent) = crate::session::partition::parent_name(&source) {
         for element in crate::postgres_ddl::partition_overrides(&source) {
             if let Some(name) = element.split_whitespace().next().map(|name| name.trim_matches('"').to_ascii_lowercase()) {
                 overrides.entry(name).or_insert(element);
@@ -518,11 +518,11 @@ fn describe_not_null(
     let table = relation_table(instance, snapshot, database, lower)?;
     let name = relation_name_for_oid(instance, snapshot, database, lower)?;
     let source = table.postgres_definition.as_deref().unwrap_or(&table.definition);
-    let partition = crate::postgres_ddl::is_partition_of(source);
-    let parent = crate::postgres_ddl::partition_parent(source);
+    let partition = crate::session::partition::parent_name(source).is_some();
+    let parent = crate::session::partition::parent_name(source);
     let inherited_twice = parent.as_deref().is_some_and(|parent| {
         instance.find_table(snapshot, engine_runtime::TableName { database, table: parent }).ok().flatten()
-            .and_then(|table| table.postgres_definition).is_some_and(|source| crate::postgres_ddl::is_partition_of(&source))
+            .and_then(|table| table.postgres_definition).is_some_and(|source| crate::session::partition::parent_name(&source).is_some())
     });
     let column_source = if partition { &table.definition } else { source };
     let elements = crate::postgres_ddl::table_elements(column_source).ok_or(QueryError::InvalidRow)?;
@@ -595,7 +595,7 @@ fn describe_partition(
 ) -> Result<SettingsResult, QueryError> {
     let table = relation_table(instance, snapshot, database, lower)?;
     let source = table.postgres_definition.as_deref().unwrap_or(&table.definition);
-    let parent = crate::postgres_ddl::partition_parent(source).ok_or(QueryError::InvalidRow)?;
+    let parent = crate::session::partition::parent_name(source).ok_or(QueryError::InvalidRow)?;
     let bound = partition_bound(instance, snapshot, database, source).map_or(Value::Null, |bound| settings_view::text(bound));
     let mut values = vec![settings_view::text(parent), bound, settings_view::text("f")];
     let mut names = vec!["regclass", "pg_get_expr", "inhdetachpending"];
@@ -620,7 +620,7 @@ fn partition_constraint(
         return Err(QueryError::InvalidRow);
     }
     let source = table.postgres_definition.as_deref().unwrap_or(&table.definition);
-    let parent_name = crate::postgres_ddl::partition_parent(source).ok_or(QueryError::InvalidRow)?;
+    let parent_name = crate::session::partition::parent_name(source).ok_or(QueryError::InvalidRow)?;
     let parent = instance.find_table(snapshot, engine_runtime::TableName { database, table: &parent_name })
         .map_err(QueryError::storage)?.ok_or(QueryError::UnknownTable)?;
     let parent_source = parent.postgres_definition.as_deref().unwrap_or(&parent.definition);
@@ -640,7 +640,7 @@ fn partition_constraint(
         crate::postgres_ddl::PartitionBound::Default => "(true)".to_owned(),
     };
     let _ = strategy;
-    if crate::postgres_ddl::is_partition_of(parent_source) {
+    if crate::session::partition::parent_name(parent_source).is_some() {
         let inherited = partition_constraint(instance, snapshot, database, &parent, &parent_name, depth + 1)?;
         Ok(format!("({} AND {})", trim_constraint(&inherited), trim_constraint(&own)))
     } else {
@@ -831,7 +831,7 @@ fn describe_relation(
     let has_index = state.indexes.contains_key(&relation.name)
         || instance.find_table(snapshot, engine_runtime::TableName { database, table: &relation.name })
             .ok().flatten().and_then(|table| table.postgres_definition).and_then(|source|
-                crate::postgres_ddl::partition_parent(&source)).is_some_and(|parent| state.indexes.contains_key(&parent));
+                crate::session::partition::parent_name(&source)).is_some_and(|parent| state.indexes.contains_key(&parent));
     let values = vec![
         Value::Signed(0),
         settings_view::text(relation.kind.to_string()),
@@ -869,7 +869,7 @@ fn describe_indexes(
         let table = instance.find_table(snapshot, engine_runtime::TableName { database, table: &relation })
             .map_err(QueryError::storage)?.ok_or(QueryError::UnknownTable)?;
         let source = table.postgres_definition.as_deref().unwrap_or(&table.definition);
-        if let Some(parent) = crate::postgres_ddl::partition_parent(source) {
+        if let Some(parent) = crate::session::partition::parent_name(source) {
             let mut expression = 0;
             for definition in state.indexes.get(&parent).into_iter().flatten() {
                 let column = if definition.contains("(b") { "b" } else { "d" };
