@@ -28,7 +28,7 @@ impl Session {
             .snapshot(self.active.as_ref())
             .map_err(QueryError::Transaction)?;
         let mut inherited = Vec::new();
-        let mut names = std::collections::HashSet::new();
+        let mut names = std::collections::HashMap::new();
         for relation in parents {
             let parent = TableNameSyntax::from_relation(relation);
             let target = TableReference {
@@ -61,21 +61,65 @@ impl Session {
                 ));
             }
             for element in create.elements {
+                if let Some(check) = element.check_constraint() {
+                    if !check.no_inherit {
+                        let span = element.span();
+                        inherited.push(table.definition[span.start..span.end].to_vec());
+                    }
+                    continue;
+                }
                 let Some(field) = element.as_column_definition() else {
                     continue;
                 };
                 let [name] = parser::name_parts(field.name) else {
                     return Err(QueryError::InvalidRow);
                 };
-                if !names.insert(name.as_text().to_vec()) {
-                    return Err(QueryError::Unsupported);
-                }
                 let span = element.span();
-                inherited.push(table.definition[span.start..span.end].to_vec());
+                let mut declaration = table.definition[span.start..span.end].to_vec();
+                for attr in field.attributes.iter().rev() {
+                    if attr.check_constraint().is_some_and(|check| check.no_inherit) {
+                        let range = attr.span();
+                        declaration.drain(range.start - span.start..range.end - span.start);
+                    }
+                }
+                if let Some(existing) = names.get(name.as_text()) {
+                    if existing != &declaration {
+                        return Err(QueryError::Unsupported);
+                    }
+                    continue;
+                }
+                names.insert(name.as_text().to_vec(), declaration.clone());
+                inherited.push(declaration);
             }
         }
         if elements.end > elements.start {
-            inherited.push(source[elements.start..elements.end].to_vec());
+            let parsed = parser::parse(
+                source,
+                parser::SqlMode::default(),
+                parser::ParseMode::Sql,
+                parser::StackBounds {
+                    low: 0,
+                    high: usize::MAX,
+                },
+            )
+            .map_err(|_| QueryError::Syntax)?;
+            let create = parsed.root().create_table().ok_or(QueryError::InvalidRow)?;
+            for element in create.elements {
+                let span = element.span();
+                let declaration = &source[span.start..span.end];
+                if let Some(field) = element.as_column_definition() {
+                    let [name] = parser::name_parts(field.name) else {
+                        return Err(QueryError::InvalidRow);
+                    };
+                    if let Some(existing) = names.get(name.as_text()) {
+                        if existing.trim_ascii() != declaration.trim_ascii() {
+                            return Err(QueryError::Unsupported);
+                        }
+                        continue;
+                    }
+                }
+                inherited.push(declaration.to_vec());
+            }
         }
         let mut definition = source.to_vec();
         definition.splice(elements.start..elements.end, inherited.join(&b','));

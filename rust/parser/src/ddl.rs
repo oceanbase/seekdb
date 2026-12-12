@@ -831,6 +831,7 @@ impl Node {
     }
 }
 pub struct CheckConstraintSyntax<'a> {
+    pub name_span: Option<crate::Span>,
     pub name: Option<&'a [u8]>,
     pub expression: &'a Node,
     pub enforced: bool,
@@ -846,6 +847,7 @@ impl Node {
         }
         let name = name.children.first().filter(|node| node.kind != Kind::Missing);
         Some(CheckConstraintSyntax {
+            name_span: name.map(Node::span),
             name: name.map(Node::as_text),
             expression,
             enforced: state.kind == Kind::Enforced,
@@ -1564,6 +1566,7 @@ pub enum AlterConstraintSyntax<'a> {
     DropChecks(&'a [Node]),
     DropForeignKey(&'a [u8]),
     DropNamed(&'a [u8]),
+    Rename { name: &'a [u8], replacement: &'a Node, only: bool },
     Validate(&'a [u8]),
     SetEnforcement { name: &'a [u8], check_only: bool, enforced: bool },
 }
@@ -1576,6 +1579,8 @@ impl Node {
             (Kind::ForeignKey, _) => self.foreign_key().map(AddForeignKey),
             (Kind::CheckConstraintDrop, names) => Some(DropChecks(names)),
             (Kind::ForeignKeyDrop, [name]) => Some(DropForeignKey(name.as_text())),
+            (Kind::RenameConstraint, [name, replacement]) =>
+                Some(Rename { name: name.as_text(), replacement, only: self.value != 0 }),
             (Kind::DropConstraint, [name]) => Some(DropNamed(name.as_text())),
             (Kind::ValidateConstraint, [name]) => Some(Validate(name.as_text())),
             (Kind::AlterCheckConstraint, [name, state]) => Some(SetEnforcement {
