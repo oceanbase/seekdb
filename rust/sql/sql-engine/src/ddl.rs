@@ -92,7 +92,9 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
         NodeKind::AlterTable => {
             let syntax = node.alter_table().ok_or(StatementError::Unsupported)?;
             if !syntax.actions.is_empty() && syntax.actions.iter().all(|action| matches!(
-                action.alter_constraint(), Some(parser::AlterConstraintSyntax::AddCheck(_) | parser::AlterConstraintSyntax::DropNamed(_) | parser::AlterConstraintSyntax::Validate(_))
+                action.alter_constraint(), Some(parser::AlterConstraintSyntax::AddCheck(_)
+                    | parser::AlterConstraintSyntax::Rename { .. } | parser::AlterConstraintSyntax::DropNamed(_)
+                    | parser::AlterConstraintSyntax::Validate(_))
             )) {
                 return Ok(Some(DdlStatement::AlterChecks {
                     table: TableReference { database: syntax.name.database.map(Node::as_text), name: syntax.name.table.as_text() },

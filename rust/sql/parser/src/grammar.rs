@@ -1919,6 +1919,9 @@ peg::parser! {
                 / kw("drop") kw("foreign") kw("key") name:ident() { Node::new(Kind::ForeignKeyDrop,vec![Node::name(name)]) }) {
                 value
             }
+            / kw("rename") kw("constraint") old:ident() kw("to") new:ident() {
+                Node::new(Kind::RenameConstraint,vec![Node::name(old),Node::name(new)])
+            }
             / kw("validate") kw("constraint") name:ident() { Node::new(Kind::ValidateConstraint,vec![Node::name(name)]) }
             / kw("drop") kw("constraint") name:ident() { Node::new(Kind::DropConstraint,vec![Node::name(name)]) }
             / alter_index()
@@ -2078,9 +2081,15 @@ peg::parser! {
                 Ok(Node::new(Kind::OptimizeTable,vec![Node::new(Kind::TableList,names.into_iter().map(Node::relation).collect::<Result<Vec<_>,_>>()?)]))
             }
             / kw("rename") kw("table") values:(rename_table() ++ ("," _)) { Node::new(Kind::RenameTables,values) }
-            / keyword("alter") hints:hint_slot() kw("table") exists:if_exists()? name:relation_name() actions:(first:(alter_partition() / alter_action())? rest:("," _ value:alter_action() { value })* {
+            / keyword("alter") hints:hint_slot() kw("table") exists:if_exists()? only:kw("only")? name:relation_name() actions:(first:(alter_partition() / alter_action())? rest:("," _ value:alter_action() { value })* {
                 let mut actions=vec![];actions.extend(first);actions.extend(rest);actions
             }) {?
+                let mut actions = actions;
+                if only.is_some() {
+                    let [action] = actions.as_mut_slice() else { return Err("single ONLY action") };
+                    if action.kind != Kind::RenameConstraint { return Err("unsupported ONLY action"); }
+                    action.value = 1;
+                }
                 Ok(Node::new(Kind::AlterTable,vec![Node::relation(name)?,Node::list(Kind::AlterTableActions,actions.into_iter().filter(|value| value.kind!=Kind::Missing).collect()),Node::missing(),Node::list(Kind::Hints,hints.unwrap_or_default())]).value(u64::from(exists.is_some())))
             }
             / enabled(!pl) kw("use") name:ident() { Node::new(Kind::UseDatabase, vec![Node::name(name)]) }

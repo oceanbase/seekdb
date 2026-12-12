@@ -34,6 +34,37 @@ fn fragment<'a>(source: &'a [u8], node: &Node) -> Result<&'a [u8], QueryError> {
     source.get(span.start..span.end).ok_or(QueryError::InvalidRow)
 }
 
+fn checks(elements: &[Node]) -> impl Iterator<Item = parser::CheckConstraintSyntax<'_>> {
+    elements
+        .iter()
+        .flat_map(|node| {
+            node.as_column_definition()
+                .map_or(std::slice::from_ref(node), |field| field.attributes)
+        })
+        .filter_map(Node::check_constraint)
+}
+
+fn parents(table: &engine_runtime::Table) -> Result<Vec<String>, QueryError> {
+    if let Some(parent) = table
+        .postgres_definition
+        .as_deref()
+        .and_then(super::postgres_ddl::partition_parent)
+    {
+        return Ok(vec![parent]);
+    }
+    let parsed = syntax(&table.definition)?;
+    let create = parsed.root().create_table().ok_or(QueryError::InvalidRow)?;
+    Ok(create
+        .inheritance
+        .into_iter()
+        .flat_map(|(_, parents)| parents.iter())
+        .map(|node| {
+            let name = parser::TableNameSyntax::from_relation(node);
+            String::from_utf8_lossy(name.table.as_text()).into_owned()
+        })
+        .collect())
+}
+
 fn merge_check(
     definition: &[u8],
     source: &[u8],
@@ -45,7 +76,7 @@ fn merge_check(
     let table = parsed.root().create_table().ok_or(QueryError::InvalidRow)?;
     let check = addition.check_constraint().ok_or(QueryError::Syntax)?;
     if let Some(name) = check.name {
-        for existing in table.elements.iter().filter_map(Node::check_constraint) {
+        for existing in checks(table.elements) {
             if existing.name != Some(name) {
                 continue;
             }
@@ -167,13 +198,38 @@ impl Session {
             .instance
             .list_tables(&snapshot, name.database)
             .map_err(QueryError::storage)?;
-        let mut children = Vec::new();
-        super::collect_partition_children(&tables, name.table, &mut children);
-        let parent = root
-            .postgres_definition
-            .as_deref()
-            .and_then(super::postgres_ddl::partition_parent)
-            .and_then(|parent| tables.iter().find(|item| item.name == parent));
+        let mut edges = std::collections::HashMap::<String, Vec<&str>>::new();
+        for item in &tables {
+            for parent in parents(&item.table)? {
+                edges.entry(parent).or_default().push(&item.name);
+            }
+        }
+        let mut family = vec![name.table];
+        let mut seen = std::collections::HashSet::from([name.table]);
+        let mut next = 0;
+        while next < family.len() {
+            if let Some(children) = edges.get(family[next]) {
+                family.extend(children.iter().copied().filter(|child| seen.insert(*child)));
+            }
+            next += 1;
+        }
+        let mut inherited = std::collections::HashSet::new();
+        for parent in parents(&root)? {
+            if let Some(item) = tables.iter().find(|item| item.name == parent) {
+                let parsed = syntax(&item.table.definition)?;
+                let create = parsed.root().create_table().ok_or(QueryError::InvalidRow)?;
+                inherited.extend(
+                    checks(create.elements)
+                        .filter(|check| !check.no_inherit)
+                        .filter_map(|check| check.name.map(<[u8]>::to_vec)),
+                );
+            }
+        }
+        let root_syntax = syntax(&root.definition)?;
+        let root_create = root_syntax.root().create_table().ok_or(QueryError::InvalidRow)?;
+        let local = |name: &[u8]| {
+            checks(root_create.elements).any(|check| check.name == Some(name) && check.no_inherit)
+        };
         let instance = self.instance.clone();
         let access = Access {
             instance: &instance,
@@ -182,7 +238,7 @@ impl Session {
         };
         let mut revisions = Vec::new();
         let mut notices = Vec::new();
-        for relation in std::iter::once(name.table).chain(children.iter().map(String::as_str)) {
+        for &relation in &family {
             let catalog = tables
                 .iter()
                 .find(|item| item.name == relation)
@@ -200,13 +256,57 @@ impl Session {
                             merge_check(&definition, source, action, relation != name.table, &mut notices)?;
                         validate |= check.enforced && check.not_valid.is_none();
                     }
-                    AlterConstraintSyntax::Validate(label) => {
+                    AlterConstraintSyntax::Rename {
+                        name: old,
+                        replacement,
+                        only,
+                    } => {
+                        let label = String::from_utf8_lossy(old);
+                        if inherited.contains(old) {
+                            return Err(QueryError::semantic(
+                                "42P16",
+                                format!("cannot rename inherited constraint {label:?}"),
+                            ));
+                        }
+                        if local(old) && relation != name.table {
+                            continue;
+                        }
                         let parsed = syntax(&definition)?;
                         let create = parsed.root().create_table().ok_or(QueryError::InvalidRow)?;
-                        let check = create
-                            .elements
-                            .iter()
-                            .filter_map(Node::check_constraint)
+                        let span = checks(create.elements)
+                            .find(|check| check.name == Some(old))
+                            .and_then(|check| check.name_span)
+                            .ok_or_else(|| {
+                                QueryError::semantic(
+                                    "42704",
+                                    format!("constraint {label:?} of relation {relation:?} does not exist"),
+                                )
+                            })?;
+                        if only && family.len() > 1 && !local(old) {
+                            return Err(QueryError::semantic(
+                                "42P16",
+                                format!("inherited constraint {label:?} must be renamed in child tables too"),
+                            ));
+                        }
+                        if checks(create.elements).any(|check| check.name == Some(replacement.as_text())) {
+                            let new = String::from_utf8_lossy(replacement.as_text());
+                            return Err(QueryError::semantic(
+                                "42710",
+                                format!("constraint {new:?} for relation {relation:?} already exists"),
+                            ));
+                        }
+                        definition.splice(
+                            span.start..span.end,
+                            fragment(source, replacement)?.iter().copied(),
+                        );
+                    }
+                    AlterConstraintSyntax::Validate(label) => {
+                        if local(label) && relation != name.table {
+                            continue;
+                        }
+                        let parsed = syntax(&definition)?;
+                        let create = parsed.root().create_table().ok_or(QueryError::InvalidRow)?;
+                        let check = checks(create.elements)
                             .find(|check| check.name == Some(label))
                             .ok_or_else(|| {
                                 let label = String::from_utf8_lossy(label);
@@ -227,28 +327,25 @@ impl Session {
                         }
                     }
                     AlterConstraintSyntax::DropNamed(constraint) => {
-                        if let Some(parent) = parent {
-                            let parsed = syntax(&parent.table.definition)?;
-                            if parsed.root().create_table().is_some_and(|create| {
-                                create
-                                    .elements
-                                    .iter()
-                                    .filter_map(Node::check_constraint)
-                                    .any(|check| check.name == Some(constraint))
-                            }) {
-                                let label = String::from_utf8_lossy(constraint);
-                                return Err(QueryError::semantic(
-                                    "0A000",
-                                    format!(
-                                        "cannot drop inherited constraint {label:?} of relation {relation:?}"
-                                    ),
-                                ));
-                            }
+                        if local(constraint) && relation != name.table {
+                            continue;
+                        }
+                        if inherited.contains(constraint) {
+                            let label = String::from_utf8_lossy(constraint);
+                            return Err(QueryError::semantic(
+                                "0A000",
+                                format!(
+                                    "cannot drop inherited constraint {label:?} of relation {relation:?}"
+                                ),
+                            ));
                         }
                         definition = remove_check(&definition, constraint)?;
                     }
                     _ => return Err(QueryError::Unsupported),
                 }
+            }
+            if definition == table.definition {
+                continue;
             }
             let parsed = parse(&definition, self.compile_settings())?;
             let Statement::Ddl {
