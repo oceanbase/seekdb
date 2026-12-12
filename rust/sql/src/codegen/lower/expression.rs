@@ -140,6 +140,23 @@ impl<'a> Lowering<'a> {
                     .ok_or(LoweringError::Unsupported)?;
                 PhysicalExprKind::Input(scalar::InputSlot(offset + index))
             }
+            BoundExpr::Arithmetic(operation) if operation.ty.is_some_and(|ty|
+                matches!(ty.scalar, ScalarType::Float32 | ScalarType::Float64)) =>
+            {
+                use scalar::FloatingOperation;
+                let op = match operation.operator {
+                    ArithmeticOperator::Add => FloatingOperation::Add,
+                    ArithmeticOperator::Subtract => FloatingOperation::Sub,
+                    ArithmeticOperator::Multiply => FloatingOperation::Mul,
+                    ArithmeticOperator::Divide => FloatingOperation::Div,
+                    _ => return Err(LoweringError::Unsupported),
+                };
+                let target = resolved_type(expression)?;
+                let left = self.expression(&operation.left)?;
+                let right = self.expression(&operation.right)?;
+                PhysicalExprKind::Binary(BinaryOp::Floating(op, DivisionByZero::Statement),
+                    self.assign_input(left, target)?, self.assign_input(right, target)?)
+            }
             BoundExpr::Arithmetic(operation)
                 if operation.ty.is_some_and(|ty| {
                     matches!(ty.scalar, ScalarType::Integer(IntegerType::Signed(_)))

@@ -133,6 +133,13 @@ impl Table {
                 ColumnKind::Signed(width) => {
                     (ScalarType::Integer(IntegerType::Signed(width)), 63, false)
                 }
+                ColumnKind::Floating(width) if c.key_position == 0 => {
+                    let scalar = match width {
+                        sql_types::FloatingWidth::Single => ScalarType::Float32,
+                        sql_types::FloatingWidth::Double => ScalarType::Float64,
+                    };
+                    (scalar, 63, false)
+                }
                 ColumnKind::Utf8mb4 if c.key_position == 0 => (ScalarType::Varchar, 45, true),
                 ColumnKind::Utf8mb4Char if c.key_position == 0 => (ScalarType::Character, 45, true),
                 ColumnKind::Varbinary if c.key_position == 0 => (ScalarType::Varchar, 63, false),
@@ -315,6 +322,10 @@ impl Table {
                 {
                     encoded.extend_from_slice(&value.to_le_bytes());
                 }
+                (SqlType::Floating(ty), Value::Float32(value)) if ty.width == sql_types::FloatingWidth::Single =>
+                    encoded.extend_from_slice(&value.to_le_bytes()),
+                (SqlType::Floating(ty), Value::Float64(value)) if ty.width == sql_types::FloatingWidth::Double =>
+                    encoded.extend_from_slice(&value.to_le_bytes()),
                 (SqlType::Varchar(ty) | SqlType::Char(ty), Value::Text(value, _)) => {
                     let text = std::str::from_utf8(value).map_err(|_| QueryError::InvalidRow)?;
                     if text.chars().count() > ty.max_chars as usize {
@@ -368,6 +379,9 @@ impl Table {
             bytes = rest;
             let value = match (tag, column.ty) {
                 (0, _) if column.nullable => Value::Null,
+                (1, SqlType::Floating(ty)) if ty.width == sql_types::FloatingWidth::Single =>
+                    Value::Float32(f32::from_le_bytes(take(&mut bytes)?)),
+                (1, SqlType::Floating(_)) => Value::Float64(f64::from_le_bytes(take(&mut bytes)?)),
                 (1, SqlType::Integer(_)) => Value::Signed(i64::from_le_bytes(take(&mut bytes)?)),
                 (1, SqlType::Varchar(ty) | SqlType::Char(ty)) => Value::Text(read_bytes(&mut bytes)?.into(), ty.text),
                 (1, SqlType::Text(ty)) => Value::Text(read_bytes(&mut bytes)?.into(), ty.text),

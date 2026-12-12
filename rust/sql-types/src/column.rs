@@ -40,6 +40,14 @@ impl ColumnType {
     pub fn sql_type(self, coercibility: CollationCoercibility) -> Option<SqlType> {
         Some(match self.scalar {
             ScalarType::Integer(ty) => SqlType::Integer(ty),
+            ScalarType::Float32 | ScalarType::Float64 if self.scale <= 0 => {
+                let width = if self.scalar == ScalarType::Float32 {
+                    crate::FloatingWidth::Single
+                } else {
+                    crate::FloatingWidth::Double
+                };
+                SqlType::Floating(crate::FloatingType::unscaled(width, false))
+            }
             ScalarType::Decimal => SqlType::Decimal(DecimalType::new(
                 u8::try_from(self.precision).ok()?,
                 u8::try_from(self.scale).ok()?,

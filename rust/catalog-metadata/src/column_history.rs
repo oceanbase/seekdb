@@ -16,6 +16,7 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColumnKind {
     Signed(sql_types::IntegerWidth),
+    Floating(sql_types::FloatingWidth),
     Varbinary,
     Utf8mb4,
     Utf8mb4Char,
@@ -37,6 +38,8 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
         return ColumnKind::Signed(width);
     }
     match (column_type, collation) {
+        (11, 63) => ColumnKind::Floating(sql_types::FloatingWidth::Single),
+        (12, 63) => ColumnKind::Floating(sql_types::FloatingWidth::Double),
         (22, 63) => ColumnKind::Varbinary,
         (22, 45) => ColumnKind::Utf8mb4,
         (23, 45) => ColumnKind::Utf8mb4Char,
