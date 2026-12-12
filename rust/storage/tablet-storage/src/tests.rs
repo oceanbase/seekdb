@@ -769,17 +769,23 @@ fn check_block_sstable(engine: &Engine, path: &Path) {
         replacement.finish(),
         Err(sstable::Error::Block(BlockError::Exhausted))
     ));
+    assert!(!store.reclaim().unwrap());
+    store.scrub().unwrap();
     drop(table);
     drop(pinned);
 
-    // The last reader releases the blocks without another metadata commit.
+    // Retired pages stay reserved until the cleanup transaction commits.
+    assert_eq!(store.data_file().unwrap().snapshot().free_blocks,0);
+    assert!(store.reclaim().unwrap());
+    assert!(!store.reclaim().unwrap());
+    store.scrub().unwrap();
     let mut replacement = sstable::Writer::new(store.data_file().unwrap(), tablet, 1024, growth, budget).unwrap();
     replacement.append_microblock(&microblock).unwrap();
     assert_ne!(replacement.finish().unwrap().unwrap().reference(), reference);
     drop(store);
     drop(kv);
 
-    // Restart reconstructs allocations from the committed manifest alone.
+    // Restart observes the committed bitmap and the consumed retirement.
     let (_kv, store) = open();
     assert!(matches!(store.pin(tablet), Err(Error::UnregisteredTablet(_))));
     let mut replacement = sstable::Writer::new(store.data_file().unwrap(), tablet, 1024, growth, budget).unwrap();
@@ -1850,6 +1856,7 @@ fn evacuation_preserves_pinned_view_and_shrinks_after_release() {
         let version = engine.commit(&tx).unwrap();
         store.flush(&engine, id).unwrap().unwrap();
         let old = store.pin(id).unwrap();
+        store.scrub().unwrap();
         drop(holes);
         if i == 1 && std::env::var("TABLET_EVACUATION_CUT").as_deref() == Ok("copy") {
             let unpublished = old.tables[0]
@@ -1874,6 +1881,7 @@ fn evacuation_preserves_pinned_view_and_shrinks_after_release() {
         if i == 1 && std::env::var("TABLET_EVACUATION_CUT").as_deref() == Ok("publish") {
             std::process::exit(72);
         }
+        store.scrub().unwrap();
         let pinned = file.snapshot().capacity;
         assert_ne!(old.table_references(), store.pin(id).unwrap().table_references());
         assert_eq!(
@@ -1888,6 +1896,7 @@ fn evacuation_preserves_pinned_view_and_shrinks_after_release() {
         }
         drop(store);
         let reopened = TabletStore::open(&directory).unwrap();
+        reopened.scrub().unwrap();
         assert_eq!(
             reopened
                 .pin(id)

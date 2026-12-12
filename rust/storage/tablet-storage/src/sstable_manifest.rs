@@ -18,13 +18,13 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
-use storage_io::{
-    BlockConfig, BlockError, BlockFile, BlockObjectRef, SpaceBudget,
-    UnmarkedBlockFile,
-};
+use storage_io::{BlockConfig, BlockError, BlockFile, BlockObjectRef, SpaceBudget, UnmarkedBlockFile};
 use transaction::TabletId;
 
 use crate::{metadata::Key, sstable, PhysicalTablet, TabletView};
+
+mod allocation;
+use allocation::{Space, Delta, Install};
 
 const REFERENCE_SIZE: usize = 24;
 
@@ -63,7 +63,7 @@ type ViewChanges = Vec<(TabletId, Option<Arc<TabletView>>)>;
 pub struct Store {
     metadata: storage_metadata::Store,
     data: BlockFile,
-    publication: Mutex<()>,
+    publication: Mutex<Space>,
     state: RwLock<State>,
 }
 
@@ -102,17 +102,12 @@ impl Store {
             }
             references.insert(tablet, decode(Some(&value))?);
         }
-        let mut file = if references.is_empty() {
-            UnmarkedBlockFile::open(
-                path,
-                config,
-                budget,
-                durability,
-                summary,
-            )?
+        let mut file = if references.is_empty() && snapshot.get(&[12])?.is_none() {
+            UnmarkedBlockFile::open(path, config, budget, durability, summary)?
         } else {
             UnmarkedBlockFile::open_existing(path, config)?
         };
+        let space = Space::open(&metadata, &snapshot, &mut file, !references.is_empty())?;
         let mut views = Views::new();
         // Each family is ordered by the big-endian tablet ID. Merge the
         // sparse families with roots without a point read per tablet.
@@ -126,11 +121,7 @@ impl Store {
                 .remove(&tablet)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|reference| {
-                    Ok(Arc::new(sstable::Sstable::recover(
-                        &mut file, tablet, reference,
-                    )?))
-                })
+                .map(|reference| Ok(Arc::new(sstable::Sstable::recover(&mut file, tablet, reference)?)))
                 .collect::<Result<Vec<_>>>()?;
             let mut root = Some(root);
             let view = load_view(tablet, tables, |family| {
@@ -142,7 +133,8 @@ impl Store {
                     _ => return snapshot.get(&family.for_tablet(tablet)),
                 };
                 take_metadata(cursor, &family.for_tablet(tablet))
-            })?.ok_or(Error::Corrupt)?;
+            })?
+            .ok_or(Error::Corrupt)?;
             views.insert(tablet, view);
         }
         if !references.is_empty() {
@@ -152,7 +144,7 @@ impl Store {
         Ok(Self {
             metadata,
             data,
-            publication: Mutex::new(()),
+            publication: Mutex::new(space),
             state: RwLock::new(State {
                 candidates: views
                     .iter()
@@ -191,10 +183,7 @@ impl Store {
         Ok(state)
     }
 
-    pub(crate) fn pin(
-        &self,
-        tablet: TabletId,
-    ) -> std::result::Result<Arc<TabletView>, crate::Error> {
+    pub(crate) fn pin(&self, tablet: TabletId) -> std::result::Result<Arc<TabletView>, crate::Error> {
         self.read_state()?.pin(tablet)
     }
 
@@ -243,26 +232,30 @@ impl Store {
         tablets: &[TabletId],
         update: impl FnOnce(&mut storage_metadata::Transaction<'_>) -> std::result::Result<(), crate::Error>,
     ) -> std::result::Result<(), crate::Error> {
-        let _publish = self.publication()?;
+        let mut publish = self.publication()?;
         let mut txn = self.metadata.begin()?;
         update(&mut txn)?;
         let changes = tablets
             .iter()
             .map(|&tablet| {
-                let tables = self.read_state()?
+                let tables = self
+                    .read_state()?
                     .views
                     .get(&tablet)
                     .map_or_else(Vec::new, |view| view.tables.clone());
-                Ok((tablet, load_view(tablet, tables, |key| txn.get(&key.for_tablet(tablet)))?))
+                Ok((
+                    tablet,
+                    load_view(tablet, tables, |key| txn.get(&key.for_tablet(tablet)))?,
+                ))
             })
             .collect::<Result<_>>()?;
-        self.commit(txn, changes)?;
+        self.commit(txn, changes, &mut publish, None)?;
         Ok(())
     }
 
     // Serialize commits and paired snapshots. Pure view readers never wait
     // on a metadata transaction, including the file backend's sync.
-    fn publication(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+    fn publication(&self) -> Result<std::sync::MutexGuard<'_, Space>> {
         let guard = self.publication.lock().map_err(|_| Error::Fenced)?;
         drop(self.read_state()?);
         Ok(guard)
@@ -290,12 +283,11 @@ impl Store {
 
     pub(crate) fn publish_group<'a>(
         &self,
-        replacements: impl IntoIterator<
-            Item = (TabletId, &'a [BlockObjectRef], &'a [Arc<sstable::Sstable>]),
-        >,
+        replacements: impl IntoIterator<Item = (TabletId, &'a [BlockObjectRef], &'a [Arc<sstable::Sstable>])>,
         update_metadata: impl FnOnce(&mut storage_metadata::Transaction<'_>) -> storage_metadata::Result<()>,
     ) -> Result<()> {
-        let _publish = self.publication()?;
+        let mut publish = self.publication()?;
+        let mut delta = Delta::default();
         let mut changed = BTreeMap::new();
         let mut txn = self.metadata.begin()?;
         for (tablet, expected, tables) in replacements {
@@ -319,6 +311,8 @@ impl Store {
             if decode(old.as_deref())?.as_slice() != expected {
                 return Err(Error::Stale);
             }
+            let prior = self.read_state()?.views.get(&tablet).cloned();
+            delta.replace(prior.as_ref().map_or(&[], |v| v.tables.as_slice()), tables);
             if replacement.is_empty() {
                 txn.delete(&key)?;
             } else {
@@ -335,7 +329,21 @@ impl Store {
                 ))
             })
             .collect::<Result<_>>()?;
-        self.commit(txn, changes)
+        let install = publish.prepare(&self.data, &mut txn, delta)?;
+        self.commit(txn, changes, &mut publish, install)
+    }
+
+    pub(crate) fn reclaim(&self) -> Result<bool> {
+        let mut publish = self.publication()?;
+        if !publish.pending() {
+            return Ok(false);
+        }
+        let mut txn = self.metadata.begin()?;
+        let Some(install) = publish.reclaim(&self.data, &mut txn)? else {
+            return Ok(false);
+        };
+        self.commit(txn, Vec::new(), &mut publish, Some(install))?;
+        Ok(true)
     }
 }
 
@@ -346,17 +354,28 @@ impl State {
             .cloned()
             .ok_or(crate::Error::UnregisteredTablet(tablet))
     }
-
 }
 
 impl Store {
-    fn commit(&self, txn: storage_metadata::Transaction<'_>, changes: ViewChanges) -> Result<()> {
+    fn commit(
+        &self,
+        txn: storage_metadata::Transaction<'_>,
+        changes: ViewChanges,
+        space: &mut Space,
+        install: Option<Install>,
+    ) -> Result<()> {
         if let Err(error) = txn.commit() {
-            if matches!(error, storage_metadata::Error::Conflict | storage_metadata::Error::TransactionAborted) {
+            if matches!(
+                error,
+                storage_metadata::Error::Conflict | storage_metadata::Error::TransactionAborted
+            ) {
                 return Err(error.into());
             }
             self.write_state()?.uncertain = Some(changes);
             return Err(Error::CommitUnknown(Box::new(error.into())));
+        }
+        if let Some(install) = install {
+            space.install(&self.data, install)
         }
         let mut old = Vec::with_capacity(changes.len());
         let mut state = self.write_state()?;

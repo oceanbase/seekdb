@@ -19,6 +19,10 @@ use std::time::Instant;
 use transaction::{Reader, TabletId};
 
 impl TabletStore {
+    pub fn scrub(&self) -> Result<(), Error> {
+        Ok(self.tables.scrub()?)
+    }
+
     pub fn maintain_space(
         &self,
         reader: &Reader,
@@ -27,6 +31,11 @@ impl TabletStore {
         budget: u64,
         deadline: Instant,
     ) -> Result<u64, Error> {
+        for _ in 0..8 {
+            if Instant::now() >= deadline || !self.tables.reclaim()? {
+                break;
+            }
+        }
         let file = self.tables.data_file()?;
         let released = file.trim_tail(reserve).map_err(sstable::Error::from)?;
         let Some(limit) = file.evacuation_boundary(reserve) else {
@@ -46,9 +55,7 @@ impl TabletStore {
             let _guard = match self.publisher(tablet)?.try_lock() {
                 Ok(g) => g,
                 Err(TryLockError::WouldBlock) => continue,
-                Err(TryLockError::Poisoned(_)) => {
-                    return Err(storage_metadata::Error::Poisoned.into())
-                }
+                Err(TryLockError::Poisoned(_)) => return Err(storage_metadata::Error::Poisoned.into()),
             };
             let view = match self.tables.pin(tablet) {
                 Ok(v) => v,
