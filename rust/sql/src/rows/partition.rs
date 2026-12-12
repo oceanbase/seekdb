@@ -176,6 +176,7 @@ impl Key {
 
 #[derive(Clone)]
 enum Bound {
+    Hash { modulus: u64, remainder: u64 },
     List(Vec<Key>),
     Range(Option<Key>, Option<Key>),
     Default,
@@ -184,6 +185,21 @@ enum Bound {
 impl Bound {
     fn bind(bound: PartitionBoundSyntax<'_>, column: &Column) -> Result<Self, QueryError> {
         Ok(match bound {
+            PartitionBoundSyntax::Hash { modulus, remainder } => {
+                if modulus == 0 || modulus > i32::MAX as u64 {
+                    return Err(QueryError::semantic(
+                        "22023",
+                        "modulus for hash partition must be an integer value greater than zero",
+                    ));
+                }
+                if remainder >= modulus {
+                    return Err(QueryError::semantic(
+                        "22023",
+                        "remainder for hash partition must be less than modulus",
+                    ));
+                }
+                Self::Hash { modulus, remainder }
+            }
             PartitionBoundSyntax::Default => Self::Default,
             PartitionBoundSyntax::List(values) => Self::List(
                 values
@@ -200,6 +216,20 @@ impl Bound {
 
     fn contains(&self, key: &Key) -> bool {
         match self {
+            Self::Hash { modulus, remainder } => {
+                let bucket = match key {
+                    Key::Null => 0,
+                    // Use the same signed modulo as counted hash tablets.
+                    Key::Integer(n) => n.rem_euclid(*modulus as i64) as u64,
+                    // Stable FNV-1a over stored bytes, independent of process seeds.
+                    Key::Text(bytes) => {
+                        bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+                            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+                        }) % modulus
+                    }
+                };
+                bucket == *remainder
+            }
             Self::List(keys) => keys.contains(key),
             Self::Range(lower, upper) => {
                 *key != Key::Null
@@ -448,9 +478,47 @@ impl Table {
                 })?
                 .validate_default(access, default, slot, child.bound)?;
         }
+        if let Bound::Hash { modulus, .. } = bound {
+            let existing = routing.destinations.iter().filter_map(|(part, i)| match part {
+                Bound::Hash {
+                    modulus: m,
+                    remainder: r,
+                } => Some((*m, *r, *i)),
+                _ => None,
+            });
+            let smaller = existing.clone().filter(|(m, _, _)| *m < modulus).max();
+            let larger = existing.filter(|(m, _, _)| *m > modulus).min();
+            for (other, _, i) in smaller.into_iter().chain(larger) {
+                if modulus.max(other) % modulus.min(other) != 0 {
+                    let reason = if modulus > other {
+                        "not divisible by"
+                    } else {
+                        "not a factor of"
+                    };
+                    let relation = child_name(i)?;
+                    return Err(QueryError::semantic("42P17",
+                        "every hash partition modulus must be a factor of the next larger modulus")
+                        .detailed(format!("The new modulus {modulus} is {reason} {other}, the modulus of existing partition {relation:?}.")));
+                }
+            }
+        }
         for (existing, i) in &routing.destinations {
             let mut pos = child.first_value;
             let overlaps = match (&bound, existing) {
+                (
+                    Bound::Hash {
+                        modulus: a,
+                        remainder: x,
+                    },
+                    Bound::Hash {
+                        modulus: b,
+                        remainder: y,
+                    },
+                ) => {
+                    pos = child.bound_span.start;
+                    let base = a.min(b);
+                    x % base == y % base
+                }
                 (Bound::List(keys), _) => keys.iter().any(|key| existing.contains(key)),
                 (Bound::Range(a, b), Bound::Range(c, d)) => {
                     if let (Some(lo), Some(hi), Some(x), Some(y)) = (a, b, c, d) {

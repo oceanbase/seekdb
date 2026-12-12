@@ -259,6 +259,7 @@ impl CreateTable {
 
 #[derive(Clone,Copy)]
 pub enum PartitionBoundSyntax<'a> {
+    Hash { modulus: u64, remainder: u64 },
     List(&'a [Node]),
     Range(Option<&'a Node>, Option<&'a Node>),
     Default,
@@ -303,6 +304,8 @@ impl Node {
             first_value: bound.children.first().map_or(bound.start, |node|node.start),
             subpartition: self.children.get(4),
             bound: match (bound.kind, bound.children.as_slice()) {
+                (Kind::HashPartitionElement, [m,r]) if m.kind == Kind::Int && r.kind == Kind::Int =>
+                    PartitionBoundSyntax::Hash { modulus: m.value, remainder: r.value },
                 (Kind::ListPartitionElement, values) => PartitionBoundSyntax::List(values),
                 (Kind::RangePartitionElement, [lower, upper]) if lower.kind != Kind::ExprList => PartitionBoundSyntax::Range(
                     (lower.kind != Kind::Missing).then_some(lower), (upper.kind != Kind::Missing).then_some(upper)),

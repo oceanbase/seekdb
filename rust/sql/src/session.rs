@@ -469,7 +469,7 @@ impl Session {
                     let native = match &command {
                         DdlStatement::CreateTable(table) => table.invalid_default().is_some() || table.query.is_some() || table.execute.is_some()
                             || table.has_hash_partition_count()
-                            || table.partition_key().is_some_and(|key| key.declared_column().is_some())
+                            || table.partition_key().is_some_and(|key| key.declared_column().is_some() || key.hash_column().is_some())
                                 && table.bind_elements_for_storage::<()>(true).is_ok()
                             || !table.is_partitioned() && table.bind_elements_for_storage::<()>(true).is_ok(),
                         DdlStatement::ChangeColumn { .. } | DdlStatement::AlterColumnAttribute { .. }

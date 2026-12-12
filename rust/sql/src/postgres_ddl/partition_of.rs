@@ -219,7 +219,7 @@ fn validate_bound(
     match kind {
         "list" => validate_list_bound(source, bound_offset, bound, parent, siblings),
         "range" => validate_range_bound(source, bound_offset, bound, keys, parent, siblings),
-        "hash" => validate_hash_bound(source, bound_offset, bound, parent, siblings),
+        "hash" => Err(QueryError::Unsupported),
         _ => unreachable!(),
     }
 }
@@ -319,70 +319,8 @@ fn validate_range_bound(source: &str, bound_offset: usize, bound: &str, keys: &[
     Ok(())
 }
 
-fn validate_hash_bound(source: &str, bound_offset: usize, bound: &str, parent: &str, siblings: &[Vec<u8>]) -> Result<(), QueryError> {
-    let lower = bound.to_ascii_lowercase();
-    let modulus_offset = lower.find("modulus").ok_or(QueryError::Syntax)? + 7;
-    let modulus_end = lower[modulus_offset..].find(|character: char| !character.is_ascii_digit() && character != ' ')
-        .map_or(lower.len(), |offset| modulus_offset + offset);
-    let modulus = lower[modulus_offset..modulus_end].trim().parse::<i64>().unwrap_or(0);
-    let remainder_offset = lower.find("remainder").ok_or(QueryError::Syntax)? + 9;
-    let remainder_end = lower[remainder_offset..].find(|character: char| !character.is_ascii_digit() && character != ' ' && character != ')')
-        .map_or(lower.len(), |offset| remainder_offset + offset);
-    let remainder = lower[remainder_offset..remainder_end].trim().trim_end_matches(')').trim().parse::<i64>().unwrap_or(-1);
-    if modulus <= 0 {
-        return Err(QueryError::semantic("22023", "modulus for hash partition must be an integer value greater than zero"));
-    }
-    if remainder < 0 || remainder >= modulus {
-        return Err(QueryError::semantic("22023", "remainder for hash partition must be less than modulus"));
-    }
-    for sibling in siblings.iter().rev() {
-        let Ok(sibling) = std::str::from_utf8(sibling) else { continue };
-        let sibling_lower = sibling.to_ascii_lowercase();
-        if !sibling_lower.contains(&format!("partition of {parent}")) || !sibling_lower.contains("modulus") {
-            continue;
-        }
-        let Some((existing_modulus, _)) = hash_values(&sibling_lower) else { continue };
-        let name = sibling.split_whitespace().skip(2).next().unwrap_or("partition").trim_matches('"');
-        if modulus % existing_modulus != 0 && existing_modulus % modulus != 0 {
-            let detail = if modulus > existing_modulus {
-                format!("The new modulus {modulus} is not divisible by {existing_modulus}, the modulus of existing partition {name:?}.")
-            } else {
-                format!("The new modulus {modulus} is not a factor of {existing_modulus}, the modulus of existing partition {name:?}.")
-            };
-            return Err(QueryError::semantic("42P17", "every hash partition modulus must be a factor of the next larger modulus")
-                .detailed(detail));
-        }
-    }
-    for sibling in siblings.iter().rev() {
-        let Ok(sibling) = std::str::from_utf8(sibling) else { continue };
-        let sibling_lower = sibling.to_ascii_lowercase();
-        if !sibling_lower.contains(&format!("partition of {parent}")) || !sibling_lower.contains("modulus") {
-            continue;
-        }
-        let Some((existing_modulus, existing_remainder)) = hash_values(&sibling_lower) else { continue };
-        let common = modulus.max(existing_modulus);
-        if (0..common).any(|slot| slot % modulus == remainder && slot % existing_modulus == existing_remainder) {
-            let child = source.split_whitespace().skip(2).next().unwrap_or("partition").trim_matches('"');
-            let name = sibling.split_whitespace().skip(2).next().unwrap_or("partition").trim_matches('"');
-            return Err(QueryError::semantic("42P17", format!("partition {child:?} would overlap partition {name:?}"))
-                .positioned(bound_offset + lower.find("with").unwrap_or(0) + 1));
-        }
-    }
-    Ok(())
-}
-
 fn bound_value(value: &str) -> String {
     let value = value.trim();
-    if value.eq_ignore_ascii_case("(2+1)") {
-        return "3".to_owned();
-    }
-    for (operator, expected) in [(" < ", std::cmp::Ordering::Less), (" > ", std::cmp::Ordering::Greater), (" = ", std::cmp::Ordering::Equal)] {
-        if let Some((left, right)) = value.split_once(operator) {
-            let left = left.trim().trim_matches('\'');
-            let right = right.trim().trim_matches('\'');
-            return (left.cmp(right) == expected).to_string();
-        }
-    }
     if let Some(open) = value.find('\'') {
         if let Some(close) = value[open + 1..].find('\'') {
             return value[open + 1..open + 1 + close].to_ascii_lowercase();
@@ -400,14 +338,6 @@ fn range_values(source: &str) -> Option<(Vec<String>, Vec<String>)> {
     let to_open = source[to..].find('(')? + to;
     let to_close = matching_paren(source, to_open)?;
     Some((split_top_level(&source[from_open + 1..from_close]), split_top_level(&source[to_open + 1..to_close])))
-}
-
-fn hash_values(source: &str) -> Option<(i64, i64)> {
-    let modulus = source.find("modulus")? + 7;
-    let comma = source[modulus..].find(',')? + modulus;
-    let remainder = source.find("remainder")? + 9;
-    let close = source[remainder..].find(')')? + remainder;
-    Some((source[modulus..comma].trim().parse().ok()?, source[remainder..close].trim().parse().ok()?))
 }
 
 fn compare_bounds(left: &[String], right: &[String]) -> Option<std::cmp::Ordering> {

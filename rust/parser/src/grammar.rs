@@ -1599,6 +1599,11 @@ peg::parser! {
             unsigned:(kw("unsigned") { true } / kw("signed") { false })? zerofill:kw("zerofill")? binary:kw("binary")?
             charset:(charset_keyword() !kw("default") value:charset_name() { value.with_kind(Kind::Charset) })? end:position!() {?
                 let span=crate::Span { start,end };
+                // PostgreSQL varchar without a length has the same storage and
+                // assignment semantics as text. Preserve its original source span.
+                let name = if mode.fold_identifiers && name == "varchar" && parameters.is_none() {
+                    "text"
+                } else { name };
                 let mut value=Node::data_type(name, parameters.unwrap_or_default(), unsigned, zerofill.is_some(), start, end)
                     .map_err(|message| diagnostics.record(message,span,end))?;
                 if (binary.is_some() || charset.is_some())
@@ -2110,6 +2115,10 @@ peg::parser! {
                     Node::new(Kind::ColumnDefinition, vec![Node::name(name), Node::new(Kind::ColumnAttributes, attrs)])
                 }) ++ ("," _)) ")" _ { values })?
                 bound_start:position!() bound:(kw("default") { Node::new(Kind::Default,vec![]) }
+                    / kw("for") kw("values") spec:position!() kw("with") "(" _
+                        kw("modulus") modulus:type_size() "," _ kw("remainder") remainder:type_size() close:position!() ")" _ {
+                        Node::new(Kind::HashPartitionElement,vec![modulus,remainder]).at(spec,close)
+                    }
                     / kw("for") kw("values") spec:position!() kw("in") "(" _ values:(bound_expr() ** ("," _)) close:position!() ")" _ {
                         Node::new(Kind::ListPartitionElement,values).at(spec,close)
                     }

@@ -14,12 +14,6 @@
 
 use crate::session::QueryError;
 
-#[derive(Clone)]
-pub(super) struct Column {
-    name: String,
-    data_type: String,
-}
-
 pub(super) fn normalize(
     source: &[u8],
 ) -> Result<Vec<u8>, QueryError> {
@@ -69,39 +63,28 @@ pub(super) fn normalize(
     let elements_close = matching_paren(text, elements_open).ok_or(QueryError::Syntax)?;
     let elements = &text[elements_open + 1..elements_close];
     let columns = columns(elements);
-    let routing = columns.iter().find(|column| contains_word(&lower_key, &column.name))
-        .or_else(|| columns.first()).ok_or(QueryError::Unsupported)?.name.clone();
-    let routing_type = columns.iter().find(|column| column.name == routing)
-        .map(|column| column.data_type.as_str()).unwrap_or("int");
+    let routing = columns.iter().find(|column| contains_word(&lower_key, column))
+        .or_else(|| columns.first()).ok_or(QueryError::Unsupported)?;
     let native_elements = split_top_level(elements).into_iter().map(|element| normalize_element(&element)).collect::<Vec<_>>().join(", ");
     let mut normalized = String::with_capacity(text.len());
     normalized.push_str(&text[..elements_open + 1]);
     normalized.push_str(&native_elements);
     normalized.push(')');
     normalized.push_str(&text[elements_close + 1..partition]);
-    if strategy == "hash" && matches!(routing_type, "text" | "varchar") {
-        normalized.push_str(&format!("PARTITION BY LIST ({routing})"));
-    } else {
-        normalized.push_str(&format!("PARTITION BY {} ({routing})", strategy.to_ascii_uppercase()));
-        if strategy == "hash" {
-            normalized.push_str(" PARTITIONS 1");
-        }
-    }
+    normalized.push_str(&format!("PARTITION BY {} ({routing})", strategy.to_ascii_uppercase()));
     normalized.push_str(&text[key_close + 1..]);
     Ok(normalized.into_bytes())
 }
 
-pub(super) fn columns(elements: &str) -> Vec<Column> {
+fn columns(elements: &str) -> Vec<String> {
     split_top_level(elements).into_iter().filter_map(|element| {
         let mut tokens = element.split_whitespace();
         let name = tokens.next()?.trim_matches('"').to_ascii_lowercase();
         if matches!(name.as_str(), "constraint" | "check" | "primary" | "foreign" | "unique") {
             return None;
         }
-        let data_type = tokens.next()?.trim_matches(|character: char| {
-            !character.is_ascii_alphanumeric() && character != '_'
-        }).to_ascii_lowercase();
-        Some(Column { name, data_type })
+        tokens.next()?;
+        Some(name)
     }).collect()
 }
 
@@ -121,9 +104,6 @@ pub(super) fn normalize_element(element: &str) -> String {
         result = replace_word(&result, from, to);
     }
     let lower = result.to_ascii_lowercase();
-    if lower.split_whitespace().any(|token| token == "varchar") {
-        result = replace_word(&result, "varchar", "text");
-    }
     if lower.contains("int[]") || lower.contains("int []") {
         result = replace_word(&result, "int", "text");
         result = result.replace("[]", "").replace("[ ]", "");
