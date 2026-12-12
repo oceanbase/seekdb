@@ -822,6 +822,15 @@ def run_ddl_constraints(binary, work):
             cursor.execute("INSERT INTO zones VALUES (1, 'ok')")
             cursor.execute("SELECT * FROM east")
             assert cursor.fetchall() == [(1, "ok")]
+            cursor.execute("CREATE TABLE shards(k int) PARTITION BY HASH(k)")
+            cursor.execute("CREATE TABLE odd PARTITION OF shards FOR VALUES WITH (MODULUS 2, REMAINDER 1)")
+            cursor.execute("CREATE TABLE even PARTITION OF shards FOR VALUES WITH (MODULUS 2, REMAINDER 0)")
+            expect_error(cursor, "CREATE TABLE clash PARTITION OF shards FOR VALUES WITH (MODULUS 4, REMAINDER 3)", "42P17")
+            expect_error(cursor, "CREATE TABLE bad_factor PARTITION OF shards FOR VALUES WITH (MODULUS 3, REMAINDER 2)", "42P17")
+            expect_error(cursor, "CREATE TABLE bad_mod PARTITION OF shards FOR VALUES WITH (MODULUS 0, REMAINDER 0)", "22023")
+            cursor.execute("INSERT INTO shards VALUES (-1), (2), (3)")
+            cursor.execute("SELECT * FROM odd ORDER BY k")
+            assert cursor.fetchall() == [(-1,), (3,)]
             cursor.execute("CREATE TABLE arithmetic(n int) PARTITION BY LIST(n)")
             cursor.execute("CREATE TABLE three PARTITION OF arithmetic FOR VALUES IN ((2+1))")
             expect_error(cursor, "CREATE TABLE duplicate_three PARTITION OF arithmetic FOR VALUES IN (3)", "42P17")
@@ -1038,6 +1047,9 @@ def run_ddl_constraints(binary, work):
             cursor.execute("SELECT tableoid::regclass FROM arithmetic WHERE n = 3")
             assert cursor.fetchall() == [("three",)]
             cursor.execute("DROP TABLE arithmetic, events")
+            cursor.execute("SELECT k, tableoid::regclass FROM shards ORDER BY k")
+            assert cursor.fetchall() == [(-1, "odd"), (2, "even"), (3, "odd")]
+            cursor.execute("DROP TABLE shards")
             cursor.execute("SELECT * FROM catalog_copy")
             assert cursor.fetchall() == [("opt_out", "r")]
             cursor.execute("SELECT a FROM snapshot_copy")

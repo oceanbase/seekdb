@@ -361,8 +361,10 @@ impl HashPartition {
         if !partition.elements.is_empty() || partition.subpartition.is_some() {
             return Err(StatementError::Unsupported);
         }
-        let hash = !matches!(partition.kind, parser::PartitionKind::Range | parser::PartitionKind::List);
-        let name = if hash { partition.hash_column() } else { partition.declared_column() }
+        // Counted hash partitions are physical tablets. A declarative hash
+        // parent routes through the modulus and remainder of its children.
+        let hash = partition.kind == parser::PartitionKind::Hash && partition.count.is_some();
+        let name = partition.hash_column().or_else(|| partition.declared_column())
             .ok_or(StatementError::Unsupported)?;
         let slot = columns.iter().position(|column| catalog_metadata::name_matches(false, &column.name, name))
             .ok_or(StatementError::UnknownColumn)?;

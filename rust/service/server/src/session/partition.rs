@@ -106,7 +106,7 @@ impl Session {
                     validate_bound_expression(node)?;
                 }
             }
-            PartitionBoundSyntax::Default => {}
+            PartitionBoundSyntax::Hash { .. } | PartitionBoundSyntax::Default => {}
         }
         if child.subpartition.is_some() || child.overrides().next().is_some() {
             return Ok(false);
@@ -156,11 +156,20 @@ impl Session {
             ));
         }
         match (key.kind, child.bound) {
-            (PartitionKind::Range, PartitionBoundSyntax::Range(..) | PartitionBoundSyntax::Default)
+            (PartitionKind::Hash, PartitionBoundSyntax::Default) => {
+                return Err(QueryError::semantic(
+                    "0A000",
+                    "a hash-partitioned table may not have a default partition",
+                ))
+            }
+            (PartitionKind::Hash, PartitionBoundSyntax::Hash { .. })
+            | (PartitionKind::Range, PartitionBoundSyntax::Range(..) | PartitionBoundSyntax::Default)
             | (PartitionKind::List, PartitionBoundSyntax::List(_) | PartitionBoundSyntax::Default) => {}
-            (kind @ (PartitionKind::Range | PartitionKind::List), _) => {
+            (kind @ (PartitionKind::Range | PartitionKind::List | PartitionKind::Hash), _) => {
                 let strategy = if kind == PartitionKind::Range {
                     "range"
+                } else if kind == PartitionKind::Hash {
+                    "hash"
                 } else {
                     "list"
                 };
@@ -183,7 +192,7 @@ impl Session {
         let nodes: Vec<_> = match child.bound {
             PartitionBoundSyntax::List(values) => values.iter().collect(),
             PartitionBoundSyntax::Range(a, b) => a.into_iter().chain(b).collect(),
-            PartitionBoundSyntax::Default => vec![],
+            PartitionBoundSyntax::Hash { .. } | PartitionBoundSyntax::Default => vec![],
         };
         let mut frozen = None;
         let clock = sql_engine::StatementTime::capture();
