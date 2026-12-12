@@ -1615,6 +1615,9 @@ peg::parser! {
             = start:position!() "(" _ value:expr(0) ")" end:position!() _ {?
                 Node::new(Kind::Parenthesized,vec![value]).expression(start,end)
             }
+            / enabled(mode.fold_identifiers) start:position!() "(" _ query:select(0) ")" end:position!() _ {
+                query.at(start,end)
+            }
             / signed_literal()
             / enabled(timestamp) value:current_timestamp() { value }
         rule column_attribute() -> Node
@@ -1714,8 +1717,21 @@ peg::parser! {
                 let mut children=vec![Node::name(column)];children.extend(chunks);
                 Node::new(Kind::JsonStorage,children)
             }
+        rule storage_parameter() -> Node
+            = name:ident() value:("=" _ value:signed_literal() { value })? {
+                let mut values=vec![Node::name(name)];
+                values.extend(value);
+                Node::new(Kind::Assignment,values)
+            }
         rule table_option() -> Node
-            = kw("organization") ("=" _)? kind:(kw("index") { Kind::OrganizationIndex } / kw("heap") { Kind::OrganizationHeap }) { Node::new(Kind::Organization,vec![Node::new(kind,vec![])]) }
+            = enabled(mode.fold_identifiers) kw("without") kw("oids") { Node::missing() }
+            / enabled(mode.fold_identifiers) kw("with") start:position!() kw("oids") {
+                Node::new(Kind::LegacyOids,vec![]).at(start,start+4)
+            }
+            / enabled(mode.fold_identifiers) kw("with") "(" _ options:(storage_parameter() ++ ("," _)) ")" _ {
+                Node::new(Kind::StorageParameters,options)
+            }
+            / kw("organization") ("=" _)? kind:(kw("index") { Kind::OrganizationIndex } / kw("heap") { Kind::OrganizationHeap }) { Node::new(Kind::Organization,vec![Node::new(kind,vec![])]) }
             / kw("default")? charset_keyword() ("=" _)? value:charset_name() { Node::new(Kind::TableCharset,vec![value]) }
             / kw("default")? kw("collate") ("=" _)? value:collation_name() { value.with_kind(Kind::Collation) }
             / parallel_option()

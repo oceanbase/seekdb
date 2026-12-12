@@ -94,6 +94,8 @@ pub enum NodeKind {
     SampleBase,
     SampleIncremental,
     TableOptions,
+    StorageParameters,
+    LegacyOids,
     Organization,
     OrganizationIndex,
     OrganizationHeap,

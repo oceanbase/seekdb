@@ -82,6 +82,9 @@ fn validate_table_options<'a>(
     }
     let mut ignored_engines = Vec::new();
     for option in ddl.options {
+        if matches!(option.kind(), NodeKind::StorageParameters | NodeKind::LegacyOids) {
+            continue;
+        }
         if let Some(engine) = option.table_option_engine() {
             let name = engine.as_text();
             if !name.eq_ignore_ascii_case(b"InnoDB") && !name.eq_ignore_ascii_case(b"MyISAM") {
