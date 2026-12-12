@@ -109,6 +109,7 @@ impl SqlMode {
 
     pub(crate) fn parser_mode(self) -> parser::SqlMode {
         parser::SqlMode {
+            fold_identifiers: false,
             ansi_quotes: self.has(2),
             no_backslash_escapes: self.has(20),
             pipes_as_concat: self.has(1),
@@ -122,6 +123,7 @@ impl SqlMode {
 /// to literal types and coercions, including in statements kept for EXECUTE.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CompileSettings {
+    pub postgres_identifiers: bool,
     pub sql_mode: SqlMode,
     pub client_charset: CharacterSet,
     /// A missing character collation means a binary connection.
@@ -131,6 +133,7 @@ pub struct CompileSettings {
 impl Default for CompileSettings {
     fn default() -> Self {
         Self {
+            postgres_identifiers: false,
             sql_mode: SqlMode::default(), client_charset: CharacterSet::Utf8mb4,
             connection_collation: CharacterSet::Utf8mb4.default_collation(),
         }
@@ -138,10 +141,23 @@ impl Default for CompileSettings {
 }
 
 impl CompileSettings {
+    pub fn postgres() -> Self {
+        Self { postgres_identifiers: true, ..Self::default() }
+    }
+
+    pub(crate) fn parser_mode(self) -> parser::SqlMode {
+        let mut mode = self.sql_mode.parser_mode();
+        if self.postgres_identifiers {
+            mode.fold_identifiers = true;
+            mode.ansi_quotes = true;
+        }
+        mode
+    }
+
     pub fn same_plan_inputs(self, previous: Self) -> bool {
         self.client_charset == previous.client_charset
             && self.connection_collation == previous.connection_collation
-            && self.sql_mode.parser_mode() == previous.sql_mode.parser_mode()
+            && self.parser_mode() == previous.parser_mode()
             && self.sql_mode.no_unsigned_subtraction() == previous.sql_mode.no_unsigned_subtraction()
     }
 

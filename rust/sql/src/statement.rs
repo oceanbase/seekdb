@@ -135,7 +135,7 @@ pub fn parse_statement(sql: &[u8], bounds: StackBounds, settings: CompileSetting
     let syntax = match transaction_command(source) {
         Some(transaction) => ParsedSyntax::Transaction(transaction),
         None => {
-            let parsed = parse(source, bounds, settings.sql_mode.parser_mode())?;
+            let parsed = parse(source, bounds, settings.parser_mode())?;
             match map_transaction(parsed.root().simple_transaction_command()) {
                 Some(transaction) => ParsedSyntax::Transaction(transaction),
                 None => ParsedSyntax::Sql(parsed),

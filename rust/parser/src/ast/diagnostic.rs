@@ -12,8 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+impl SqlMode {
+    pub fn postgres() -> Self {
+        Self { fold_identifiers: true, ansi_quotes: true, ..Self::default() }
+    }
+}
+
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub struct SqlMode {
+    pub fold_identifiers: bool,
     pub ansi_quotes: bool,
     pub no_backslash_escapes: bool,
     pub pipes_as_concat: bool,

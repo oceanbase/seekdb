@@ -262,7 +262,7 @@ impl Session {
 fn edit_columns(definition: &[u8], column: &[u8], addition: Option<&[u8]>) -> Result<Vec<u8>, QueryError> {
     let parsed = parser::parse(
         definition,
-        parser::SqlMode::default(),
+        parser::SqlMode::postgres(),
         parser::ParseMode::Sql,
         parser::StackBounds {
             low: 0,

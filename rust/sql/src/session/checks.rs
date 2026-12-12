@@ -19,7 +19,7 @@ use parser::{AlterConstraintSyntax, Node};
 fn syntax(source: &[u8]) -> Result<parser::Parsed, QueryError> {
     parser::parse(
         source,
-        parser::SqlMode::default(),
+        parser::SqlMode::postgres(),
         parser::ParseMode::Sql,
         parser::StackBounds {
             low: 0,
