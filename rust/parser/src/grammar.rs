@@ -436,8 +436,8 @@ peg::parser! {
                 }
             }
             / depth(level) value:fulltext_search(level+1) { value }
-            / enabled(mode.fold_identifiers) depth(level) start:position!() kw("row") "(" _ items:expr_list(level+1) ")" end:position!() _ {?
-                Node::new(Kind::ExprList,items).expression(start,end)
+            / enabled(mode.fold_identifiers) depth(level) start:position!() kw("row") "(" _ items:expr_list(level+1)? ")" end:position!() _ {?
+                Node::new(Kind::ExprList,items.unwrap_or_default()).expression(start,end)
             }
             / depth(level) start:position!() kw("row") "(" _ first:expr(level+1) "," _ rest:expr_list(level+1) ")" end:position!() _ {?
                 let mut values=vec![first]; values.extend(rest); Node::new(Kind::ExprList,values).expression(start,end)
@@ -2874,7 +2874,37 @@ peg::parser! {
             }
         rule show_setting() -> Node = kw("show") name:ident() { Node::name(name).with_kind(Kind::ShowSetting) }
         rule sql_statement() -> Node = select(0) / insert() / update() / delete() / transaction() / ddl() / account_statement() / role_statement() / setting() / explain() / show() / show_setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
-        rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / pl_call() / anonymous_statement() / sql_statement()) { value }
+        rule record_block() -> Node = enabled(mode.fold_identifiers) kw("do") "$$" _ kw("declare")
+            declarations:(name:ident() ty:ident() ";" _ {
+                Node::new(Kind::RecordDeclaration, vec![Node::name(name), Node::name(ty)])
+            })* kw("begin") commands:(value:record_command() ";" _ { value })* kw("end") ";"? _ "$$" _ {
+                let mut steps=declarations;
+                steps.extend(commands);
+                Node::new(Kind::RecordBlock, steps)
+            }
+        rule record_command() -> Node
+            = kw("raise") kw("notice") message:string() args:("," _ arg:ident() { Node::name(arg) })* {
+                let mut args=args;
+                args.insert(0,message);
+                Node::new(Kind::RaiseNotice,args)
+            }
+            / start:position!() pair:(
+                kw("select") "*" _ kw("into") target:ident() { (target,None) }
+                / target:ident() (":=" / "=") _ source:ident() { (target,Some(source)) }
+            ) kw("from") table:table(0) filter:(kw("where") condition:expr(0) {condition})? end:position!() {?
+                let mut query=Box::<Select>::default();
+                query.projection.push(Node::projection(Node::new(Kind::Star,vec![]).at(start,start+1),None));
+                query.from.push(table);
+                query.filter=filter;
+                Ok(Node::new(Kind::RecordFetch,vec![Node::name(pair.0),
+                    Node::optional(pair.1.map(Node::name)),Node::select(query)?.at(start,end)]))
+            }
+            / target:ident() (":=" / "=") _ source:ident() "." _ field:dotted_ident() {
+                Node::new(Kind::RecordAssignment,vec![Node::name(target),Node::name(source),Node::name(field)])
+            }
+            / &kw("alter") value:ddl() {value}
+
+        rule statement() -> Node = _ value:(record_block() / package_statement() / routine_statement(0) / pl_call() / anonymous_statement() / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]
         pub rule statement_end() -> usize = (statement() / _) (";" / ![_]) end:position!() { end }

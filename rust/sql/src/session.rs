@@ -34,6 +34,7 @@ use crate::postgres_ddl;
 
 mod checks;
 mod change_column;
+mod record_block;
 mod view;
 mod role;
 mod column_attribute;
@@ -404,6 +405,14 @@ impl Session {
         }
         // Bind supported DDL before any dialect-specific transformation can discard attributes.
         let first = query.trim_ascii_start().split(|byte| byte.is_ascii_whitespace()).next().unwrap_or_default();
+        if prepared.is_none() && first.eq_ignore_ascii_case(b"do") {
+            if let Ok(parsed) = parse(query, self.compile_settings()) {
+                if let Ok(Statement::Block { steps, source }) = parsed.classify::<QueryError>() {
+                    if failed_transaction { return Err(QueryError::FailedTransaction); }
+                    return self.record_block(steps, source);
+                }
+            }
+        }
         if prepared.is_none() && [b"create".as_slice(), b"alter", b"drop"].iter().any(|word| first.eq_ignore_ascii_case(word)) {
             if let Ok(parsed) = parse(query, self.compile_settings()) {
                 if let Ok(Statement::Ddl { command, source }) = parsed.classify::<QueryError>() {
@@ -711,6 +720,7 @@ impl Session {
                 };
                 self.savepoint(point).map(|()| Reply::Command(tag, None))
             }
+            Statement::Block { steps, source } => self.record_block(steps, source),
             Statement::Ddl { command, source } => self.execute_ddl(command, source, postgres_source),
             Statement::Select {
                 query,
