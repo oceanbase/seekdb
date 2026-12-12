@@ -108,11 +108,11 @@ struct Macro {
     directory: OnceLock<Option<Box<directory::Directory>>>,
     end_key: Vec<u8>,
     object: BlockObject,
-    inline: Option<std::ops::Range<usize>>,
 }
 
 /// Holds the root and all macroblocks for the lifetime of a pinned table.
 pub struct Sstable {
+    inline: Option<std::ops::Range<usize>>,
     tablet: TabletId,
     root: BlockObject,
     single_through: u64,
@@ -245,7 +245,6 @@ impl<'a> Writer<'a> {
             directory: OnceLock::new(),
             end_key,
             object,
-            inline: None,
         });
         Ok(())
     }
@@ -303,17 +302,18 @@ impl<'a> Writer<'a> {
             root.append(&value.reference().encode())?;
         }
         let root = root.finish()?;
+        let start = HEADER + layout.len();
+        let inline = key.as_ref().map(|_| start..start + index.len());
         if let Some(end_key) = key {
-            let start = HEADER + layout.len();
             self.macros.push(Macro {
                 directory: OnceLock::new(),
                 end_key,
                 object: root.clone(),
-                inline: Some(start..start + index.len()),
             });
         }
         debug_assert_eq!(root.reference().length.get(), root_size as u64);
         Ok(Some(Sstable {
+            inline,
             tablet: self.tablet,
             layout: self.layout,
             root,
@@ -433,7 +433,6 @@ impl Sstable {
                 directory: OnceLock::new(),
                 end_key: block.end_key()?.to_vec(),
                 object: root.clone(),
-                inline: Some(start..start + index.len()),
             }];
             return Ok(Self {
                 tablet,
@@ -442,6 +441,7 @@ impl Sstable {
                 single_through,
                 transactions,
                 pins: OnceLock::new(),
+                inline: Some(start..start + index.len()),
                 macros,
                 overflow: Vec::new(),
             });
@@ -485,7 +485,6 @@ impl Sstable {
                 directory: OnceLock::new(),
                 end_key: end.to_vec(),
                 object,
-                inline: None,
             });
         }
         let mut overflow = Vec::new();
@@ -508,6 +507,7 @@ impl Sstable {
             single_through,
             transactions,
             pins: OnceLock::new(),
+            inline: None,
             macros,
             overflow,
         })
@@ -518,7 +518,7 @@ impl Sstable {
             + self
                 .macros
                 .iter()
-                .filter(|m| m.inline.is_none())
+                .filter(|_| self.inline.is_none())
                 .map(|m| m.object.reference().length.get())
                 .sum::<u64>()
             + self
@@ -545,7 +545,7 @@ impl Sstable {
             .macros
             .get(position)
             .ok_or(micro_block::Error::InvalidArgument)?;
-        if let Some(span) = &block.inline {
+        if let Some(span) = &self.inline {
             let mut bytes = vec![0; span.len()];
             block.object.read_at(span.start as u64, &mut bytes)?;
             Ok(Macroblock(bytes))

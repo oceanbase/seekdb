@@ -68,7 +68,7 @@ impl RowWriter<'_> {
                     && t.layout == self.table.layout
                     && t.tablet == self.table.tablet
                     && t.belongs_to(self.table.file)
-                    && t.macros[0].inline.is_none()
+                    && t.inline.is_none()
             })
             .max_by_key(|t| t.macros.len());
         let Some(base) = base.filter(|_| !tables.iter().any(|t| t.has_pending())) else {

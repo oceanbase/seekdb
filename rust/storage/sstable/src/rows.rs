@@ -371,7 +371,7 @@ impl RowCursor {
         let item = &table.macros[index];
         let narrow = match bounds {
             (Bound::Included(lo) | Bound::Excluded(lo), Bound::Included(hi) | Bound::Excluded(hi))
-                if lo <= hi && item.inline.is_none() =>
+                if lo <= hi && table.inline.is_none() =>
             {
                 Some((lo, hi))
             }

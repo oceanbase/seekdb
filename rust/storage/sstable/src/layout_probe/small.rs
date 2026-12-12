@@ -215,7 +215,7 @@ fn measure(mode: Packing, size: usize, count: u64, round: usize) {
                 .unwrap();
                 let table = w.finish().unwrap().unwrap();
                 assert_eq!(table.macroblock_count(), 1);
-                assert!(table.macros[0].inline.is_some());
+                assert!(table.inline.is_some());
                 tables.push(table);
             }
             let mut out = fs::File::create(dir.0.join("current")).unwrap();

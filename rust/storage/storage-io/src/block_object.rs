@@ -16,7 +16,6 @@
 
 use std::io;
 use std::num::NonZeroU64;
-use std::sync::Arc;
 
 use file_io::AlignedBuffer;
 
@@ -75,12 +74,8 @@ impl BlockObjectRef {
 
 /// An immutable stream whose blocks remain allocated while any handle is held.
 #[derive(Clone)]
-pub struct BlockObject(Arc<Object>);
-
-struct Object {
-    reference: BlockObjectRef,
-    block_size: usize,
-    members: Vec<BlockMember>,
+pub struct BlockObject {
+    length: NonZeroU64,
     hold: BlockGroup,
 }
 
@@ -205,17 +200,12 @@ impl<'a> BlockObjectWriter<'a> {
         }
         self.write_fragment(self.members.len() - 1, None)?;
         self.file.sync()?;
-        let hold = self.file.hold(&self.members)?;
-        let reference = BlockObjectRef {
-            first: self.members[0].id,
-            length,
+        let hold = if self.members.len() == 1 {
+            self.holds.pop().unwrap()
+        } else {
+            self.file.hold_chain(self.members)?
         };
-        Ok(BlockObject(Arc::new(Object {
-            reference,
-            block_size: self.buffer.len(),
-            members: self.members,
-            hold,
-        })))
+        Ok(BlockObject { length, hold })
     }
 }
 
@@ -257,33 +247,29 @@ impl UnmarkedBlockFile {
         if next.is_some() {
             return Err(BlockError::InvalidHeader);
         }
-        let hold = self.recover(&members)?;
-        Ok(BlockObject(Arc::new(Object {
-            reference,
-            block_size,
-            members,
-            hold,
-        })))
+        Ok(BlockObject {
+            length: reference.length,
+            hold: self.recover_chain(members)?,
+        })
     }
 }
 
 impl BlockObject {
     pub fn belongs_to(&self, file: &BlockFile) -> bool {
-        file.owns_group(&self.0.hold)
+        file.owns_group(&self.hold)
     }
 
     pub fn reference(&self) -> BlockObjectRef {
-        self.0.reference
+        BlockObjectRef { first: self.hold.members()[0].id, length: self.length }
     }
 
     pub fn set_published(&self, published: bool) {
-        self.0.hold.set_published(published);
+        self.hold.set_published(published);
     }
 
     /// Read an exact logical range, verifying each physical block it touches.
     pub fn read_at(&self, mut offset: u64, mut bytes: &mut [u8]) -> Result<(), BlockError> {
-        let object = &self.0;
-        let length = object.reference.length.get();
+        let length = self.length.get();
         if offset
             .checked_add(bytes.len() as u64)
             .is_none_or(|end| end > length)
@@ -293,19 +279,19 @@ impl BlockObject {
         if bytes.is_empty() {
             return Ok(());
         }
-        let payload_size = object.block_size - HEADER - CHECKSUM;
-        let mut buffer = block_buffer(object.block_size as u64)?;
+        let payload_size = self.hold.block_size() - HEADER - CHECKSUM;
+        let mut buffer = block_buffer(self.hold.block_size() as u64)?;
         while !bytes.is_empty() {
             let position = (offset / payload_size as u64) as usize;
             let start = (offset % payload_size as u64) as usize;
             let block_offset = offset - start as u64;
             let valid = (length - block_offset).min(payload_size as u64) as usize;
-            let id = object.members[position].id;
-            let region = object
+            let id = self.hold.members()[position].id;
+            let region = self
                 .hold
-                .region(id, 0..id.allocated_bytes(object.block_size as u64))?;
+                .region(id, 0..id.allocated_bytes(self.hold.block_size() as u64))?;
             let next = read_fragment(&region, &mut buffer, id, position, valid)?;
-            if next != object.members.get(position + 1).map(|member| member.id) {
+            if next != self.hold.members().get(position + 1).map(|member| member.id) {
                 return Err(BlockError::InvalidHeader);
             }
             let count = bytes.len().min(valid - start);
@@ -388,10 +374,10 @@ pub struct VerifiedSpan {
 
 impl BlockObject {
     pub fn charge_index(&self, bytes: usize, limit: usize) -> Option<crate::IndexCharge> {
-        self.0.hold.charge(bytes, limit)
+        self.hold.charge(bytes, limit)
     }
     pub fn span(&self, offset: usize, data: &[u8]) -> Option<VerifiedSpan> {
-        if self.0.members.len() != 1
+        if self.hold.members().len() != 1
             || offset.checked_add(data.len())? as u64 > self.reference().length.get()
         {
             return None;
@@ -408,7 +394,7 @@ impl BlockObject {
         let aligned = start / HEADER_PAGE_SIZE * HEADER_PAGE_SIZE;
         let limit = end.next_multiple_of(HEADER_PAGE_SIZE);
         let id = self.reference().first;
-        let region = self.0.hold.region(id, aligned as u64..limit as u64)?;
+        let region = self.hold.region(id, aligned as u64..limit as u64)?;
         let mut buf = block_buffer((limit - aligned) as u64)?;
         let transfer = region.read_at(buf.as_mut_slice(), 0);
         transfer.result?;
@@ -422,10 +408,10 @@ impl BlockObject {
 
 impl BlockObject {
     pub fn physical_end(&self) -> u64 {
-        self.0
-            .members
+        self.hold
+            .members()
             .iter()
-            .map(|m| m.id.offset() + m.id.allocated_bytes(self.0.block_size as u64))
+            .map(|m| m.id.offset() + m.id.allocated_bytes(self.hold.block_size() as u64))
             .max()
             .unwrap()
     }
@@ -443,9 +429,9 @@ impl BlockObject {
                 next_bytes: 0,
             },
             SpaceBudget::default(),
-            self.0.members[0].kind,
+            self.hold.members()[0].kind,
         )?;
-        let mut bytes = vec![0; self.0.block_size - HEADER - CHECKSUM];
+        let mut bytes = vec![0; self.hold.block_size() - HEADER - CHECKSUM];
         let mut offset = 0;
         while offset < self.reference().length.get() {
             let count = (self.reference().length.get() - offset).min(bytes.len() as u64) as usize;

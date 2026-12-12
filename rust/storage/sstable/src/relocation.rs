@@ -37,12 +37,11 @@ impl Sstable {
         if !self.extends_past(limit) {
             return Ok(None);
         }
-        if let Some(span) = &self.macros[0].inline {
+        if let Some(span) = &self.inline {
             let root = self.root.relocate_before(file, limit)?;
             let leaf = Macro {
                 end_key: self.macros[0].end_key.clone(),
                 object: root.clone(),
-                inline: Some(span.clone()),
                 directory: OnceLock::new(),
             };
             return Ok(Some(Self {
@@ -51,6 +50,7 @@ impl Sstable {
                 single_through: self.single_through,
                 transactions: self.transactions.clone(),
                 pins: OnceLock::new(),
+                inline: Some(span.clone()),
                 macros: vec![leaf],
                 overflow: Vec::new(),
                 layout: self.layout.as_ref().map(Arc::clone),

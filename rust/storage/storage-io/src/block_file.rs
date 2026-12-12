@@ -182,6 +182,18 @@ enum HeldBlocks {
 }
 
 impl HeldBlocks {
+    // Unlike arbitrary groups, a fragment chain must preserve logical order.
+    // Validate identities before registration, even for a corrupt recovered chain.
+    fn chain(members: Vec<BlockMember>) -> Result<Self, BlockError> {
+        if let [member] = members.as_slice() {
+            return Ok(Self::Single([*member]));
+        }
+        if members.is_empty() || Self::new(&members)?.members().len() != members.len() {
+            return Err(BlockError::InvalidHeader);
+        }
+        Ok(Self::Many(members))
+    }
+
     fn new(members: &[BlockMember]) -> Result<Self, BlockError> {
         if let [member] = members {
             return Ok(Self::Single([*member]));
@@ -489,6 +501,11 @@ impl UnmarkedBlockFile {
         result
     }
 
+    pub(crate) fn recover_chain(&mut self, members: Vec<BlockMember>) -> Result<BlockGroup, BlockError> {
+        self.check_marking()?;
+        self.inner.hold(HeldBlocks::chain(members)?)
+    }
+
     pub fn abort_marking(&mut self) {
         self.marking_valid = false;
     }
@@ -697,6 +714,10 @@ impl BlockFile {
         let id = self.allocate_with_policy(policy, budget, false, bytes)?;
         let member = BlockMember { id, kind };
         Ok((id, self.inner.group(HeldBlocks::Single([member]))))
+    }
+
+    pub(crate) fn hold_chain(&self, members: Vec<BlockMember>) -> Result<BlockGroup, BlockError> {
+        self.inner.hold(HeldBlocks::chain(members)?)
     }
 
     /// Acquires every identity in one operation. Repeated IDs need only one hold.
@@ -1277,6 +1298,14 @@ impl Drop for RegionLease {
 }
 
 impl BlockGroup {
+    pub(crate) fn members(&self) -> &[BlockMember] {
+        self.0.blocks.members()
+    }
+
+    pub(crate) fn block_size(&self) -> usize {
+        self.0.inner.block_size as usize
+    }
+
     pub(crate) fn region(&self, id: BlockId, range: Range<u64>) -> Result<BlockRegion, BlockError> {
         self.0.inner.region(id, range)
     }
