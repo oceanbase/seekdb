@@ -696,6 +696,7 @@ mod tests {
             engine.end_statement(&tx, &statement, false).unwrap();
             engine.commit(&tx).unwrap();
         }
+        let before = instance.stream.applied_tail().unwrap();
         let pending = instance
             .stream
             .submit_for_apply(b"held apply", 0)
@@ -703,7 +704,8 @@ mod tests {
             .wait()
             .unwrap();
         let cutoff = engine.applied_wal_position(0).unwrap();
-        assert!(cutoff.curr_lsn >= wal::BLOCK_SIZE);
+        assert!(before.curr_lsn > wal::BLOCK_SIZE);
+        assert_eq!(cutoff, before);
 
         Maintenance::default().tick(&instance, 0).unwrap();
         let installed = instance.tablets().pin(tablet).unwrap().coverage().unwrap();

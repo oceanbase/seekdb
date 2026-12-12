@@ -2831,7 +2831,7 @@ impl Engine {
         self.applied_wal_boundary(minimum)
     }
 
-    /// Wait for pending WAL applications when the safe fallback is too old.
+    /// Wait for pending WAL applications when the applied prefix is too old.
     pub fn wait_for_applied_wal_position(&self, minimum: u64, deadline: Instant) -> Result<wal::BaseInfo> {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -2849,9 +2849,7 @@ impl Engine {
 
     fn applied_wal_boundary(&self, minimum: u64) -> Result<wal::BaseInfo> {
         match self.wal.applied_tail() {
-            Err(wal::Error::ApplyPending) => self.wal.applied_segment_boundary().and_then(|position| {
-                // A pending append can make the safe segment boundary older than
-                // the tablet root that was published at a previously applied tail.
+            Err(wal::Error::ApplyPending) => self.wal.applied_boundary().and_then(|position| {
                 if position.prev_scn < minimum {
                     Err(wal::Error::ApplyPending)
                 } else {

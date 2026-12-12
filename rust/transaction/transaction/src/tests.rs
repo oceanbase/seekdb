@@ -758,7 +758,7 @@ fn installed_tablet_becomes_reclaimable_after_an_old_snapshot_drops() {
 }
 
 #[test]
-fn committed_tablet_export_waits_if_the_applied_segment_precedes_its_root() {
+fn committed_tablet_export_uses_the_exact_applied_prefix_with_a_pending_tail() {
     let fixture = Fixture::new();
     let wal = fixture.create_wal();
     let engine = replay_wal(wal.clone(), None, &[]).unwrap();
@@ -767,19 +767,29 @@ fn committed_tablet_export_waits_if_the_applied_segment_precedes_its_root() {
     engine.commit(&writer).unwrap();
     let root = engine.freeze_tablet(TEST_TABLET, 0).unwrap().applied_position();
 
+    let writer = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    fixture_write(&engine, &writer, TEST_TABLET, &[put(b"new", b"next")]).unwrap();
+    engine.commit(&writer).unwrap();
+    let through = wal.applied_tail().unwrap();
     let record = crate::log::encode(wal::MAX_LOG_BODY_SIZE, TxId(0), 0, crate::log::Event::FreezeBoundary).unwrap();
     let pending = wal.submit_for_apply(&record, 0).unwrap().wait().unwrap();
     assert!(wal.applied_segment_boundary().unwrap().prev_scn < root.prev_scn);
+    let (boundary, rows) = engine.freeze_committed_tablet(TEST_TABLET, root.prev_scn).unwrap().into_rows();
+    assert_eq!(boundary.applied_position(), through);
+    let rows = rows.collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(&*rows[0].key, b"new");
+    let minimum = pending.position().scn;
     assert!(matches!(
-        engine.freeze_committed_tablet(TEST_TABLET, root.prev_scn),
+        engine.freeze_committed_tablet(TEST_TABLET, minimum),
         Err(Error::Wal(wal::Error::ApplyPending)),
     ));
     assert_eq!(
-        engine.wait_for_applied_wal_position(root.prev_scn, std::time::Instant::now()),
+        engine.wait_for_applied_wal_position(minimum, std::time::Instant::now()),
         Err(Error::TimedOut),
     );
     pending.mark_applied().unwrap();
-    assert!(engine.freeze_committed_tablet(TEST_TABLET, root.prev_scn).is_ok());
+    assert!(engine.freeze_committed_tablet(TEST_TABLET, minimum).is_ok());
 }
 
 #[test]
