@@ -1,0 +1,157 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::{
+    fs,
+    io::{Seek, SeekFrom, Write},
+    sync::Barrier,
+    thread,
+};
+use tempfile::tempdir;
+use wal::{BaseInfo, Error, Next, SegmentSize, Stream};
+
+fn create(path: &std::path::Path) -> Stream {
+    Stream::create_with_segment_size(path, BaseInfo::ORIGIN, 0, SegmentSize::Small).unwrap()
+}
+
+#[test]
+fn concurrent_appends_replay_once_in_acknowledged_log_order() {
+    let dir = tempdir().unwrap();
+    let log = create(dir.path());
+    let start = Barrier::new(4);
+    let mut expected = thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for writer in 0..4 {
+            let (log, start) = (&log, &start);
+            workers.push(scope.spawn(move || {
+                start.wait();
+                (0..32)
+                    .map(|n| {
+                        let payload = format!("{writer}/{n}");
+                        let record = log.append(payload.as_bytes(), n + 1).unwrap();
+                        (record.lsn, payload)
+                    })
+                    .collect::<Vec<_>>()
+            }));
+        }
+        workers
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    drop(log);
+    expected.sort_unstable();
+    let log = Stream::open(dir.path()).unwrap();
+    let mut cursor = log.cursor(0, false);
+    for (lsn, bytes) in expected {
+        assert_eq!(cursor.next(u64::MAX), Ok(Next::Entry));
+        assert_eq!(cursor.lsn(), lsn);
+        assert_eq!(cursor.payload(), bytes.as_bytes());
+    }
+    assert_eq!(cursor.next(u64::MAX), Ok(Next::End));
+}
+
+#[test]
+fn capacity_rejection_does_not_break_subsequent_appends_or_recycling() {
+    let dir = tempdir().unwrap();
+    let log = create(dir.path());
+    let limit = log.max_log_body_size();
+    assert_eq!(log.append(&vec![1; limit + 1], 1), Err(Error::Invalid));
+    let large = vec![42; limit];
+    let first = log.append(&large, 2).unwrap();
+    let second = log.append(b"after boundary", 3).unwrap();
+    drop(log);
+    let log = Stream::open(dir.path()).unwrap();
+    let pin = log.retain_for_read(first.lsn).unwrap();
+    let other = log.retain_for_read(first.lsn).unwrap();
+    drop(pin);
+    assert!(log.set_base_lsn(first.end_lsn).unwrap().base_lsn <= first.lsn);
+    let mut read = log.cursor(0, false);
+    assert_eq!(read.next(u64::MAX), Ok(Next::Entry));
+    assert_eq!(read.payload(), large);
+    drop(read);
+    drop(other);
+    assert_eq!(
+        log.set_base_lsn(first.end_lsn).unwrap().base_lsn,
+        first.end_lsn
+    );
+    drop(log);
+    let log = Stream::open(dir.path()).unwrap();
+    assert!(matches!(
+        log.retain_for_read(first.lsn),
+        Err(Error::OutLower)
+    ));
+    let mut read = log.cursor(second.lsn, false);
+    assert_eq!(read.next(u64::MAX), Ok(Next::Entry));
+    assert_eq!(read.payload(), b"after boundary");
+    assert_eq!(read.next(u64::MAX), Ok(Next::End));
+}
+
+#[test]
+fn close_drains_outstanding_submissions() {
+    let dir = tempdir().unwrap();
+    let log = create(dir.path());
+    for i in 1..=128u64 {
+        log.submit(&i.to_be_bytes(), i).unwrap();
+    }
+    log.close().unwrap();
+    drop(log);
+    let log = Stream::open(dir.path()).unwrap();
+    let mut read = log.cursor(0, false);
+    for i in 1..=128u64 {
+        assert_eq!(read.next(u64::MAX), Ok(Next::Entry));
+        assert_eq!(read.payload(), i.to_be_bytes());
+    }
+    assert_eq!(read.next(u64::MAX), Ok(Next::End));
+}
+
+// Locate the injected record by its unique payload, independent of WAL header sizes.
+#[test]
+fn recovery_discards_an_incomplete_tail_but_rejects_corrupt_durable_data() {
+    const MARKER: &[u8] = b"confirmed record before a torn write";
+    let dir = tempdir().unwrap();
+    let log = create(dir.path());
+    let record = log.append(MARKER, 1).unwrap();
+    drop(log);
+    let (path, offset) = fs::read_dir(dir.path())
+        .unwrap()
+        .find_map(|entry| {
+            let path = entry.unwrap().path();
+            if !path.is_file() {
+                return None;
+            }
+            let bytes = fs::read(&path).unwrap();
+            let pos = bytes.windows(MARKER.len()).position(|b| b == MARKER)?;
+            Some((path, pos))
+        })
+        .unwrap();
+    let overwrite = |offset: usize, data: &[u8]| {
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(offset as u64)).unwrap();
+        file.write_all(data).unwrap();
+        file.sync_all().unwrap();
+    };
+    overwrite(offset + MARKER.len(), b"torn");
+    {
+        let log = Stream::open(dir.path()).unwrap();
+        let mut cursor = log.cursor(0, false);
+        assert_eq!(cursor.next(u64::MAX), Ok(Next::Entry));
+        assert_eq!(cursor.payload(), MARKER);
+        assert_eq!(cursor.next(u64::MAX), Ok(Next::End));
+        assert_eq!(log.progress().unwrap().end_lsn, record.end_lsn);
+        log.append(b"next confirmed", 2).unwrap();
+    }
+    overwrite(offset, b"X");
+    assert!(matches!(Stream::open(dir.path()), Err(Error::Corrupt)));
+}

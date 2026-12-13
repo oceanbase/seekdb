@@ -61,7 +61,7 @@ Pass `--pg-bin-dir /path/to/pg19/bin` if client binaries are outside `PATH` and 
 
 ```bash
 ./tests/pg_regress/run.sh \
-  --seekdb build/bin/rust/service/server/seekdb \
+  --seekdb target/release/seekdb \
   --run-dir "$(mktemp -d "$PWD/build/pg_regress.XXXXXX")" \
   --schedule gate \
   --dbname test

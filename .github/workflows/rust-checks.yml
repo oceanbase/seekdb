@@ -60,10 +60,7 @@ jobs:
       - name: Initialize build dependencies
         run: ./build.py init
 
-      - name: Check direct workspace dependencies
-        run: python3 rust/check_dependencies.py
-
-      - name: Build the Rust service
+      - name: Build the Rust service and check architecture boundaries
         run: cargo build --locked --release -p server
 
       - name: Clippy (deny warnings)

@@ -1,0 +1,370 @@
+// Copyright (c) 2026 OceanBase.
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::{
+    cmp::Reverse,
+    collections::BTreeMap,
+    num::NonZeroUsize,
+    sync::{Arc, TryLockError},
+};
+
+use transaction::{FrozenRowVersion, Outcome, Reader, TabletId};
+
+use super::{PinnedTable, Error, TabletStore, metadata::Key, sstable_manifest::Change};
+
+pub(crate) fn decode_floor(value: Option<Vec<u8>>) -> Result<u64, Error> {
+    value.map_or(Ok(0), |value| {
+        let bytes = value.as_slice().try_into().map_err(|_| Error::Corrupt)?;
+        Ok(u64::from_be_bytes(bytes))
+    })
+}
+
+const FAN_IN: usize = 4;
+const MAX_RUNS: usize = 12;
+
+pub struct HistoryPlan {
+    view: Arc<super::TabletView>,
+    inputs: std::ops::Range<usize>,
+}
+
+impl HistoryPlan {
+    pub fn tablet(&self) -> TabletId { self.view.tablet }
+
+    pub fn input_bytes(&self) -> u64 {
+        self.view.tables[self.inputs.clone()].iter().map(|t| t.encoded_bytes()).sum()
+    }
+}
+
+// Size tiers are derived from existing references. Prefer the cheapest
+// comparable adjacent runs. Bound read amplification even with skewed sizes.
+fn select_inputs(view: &super::TabletView, advance: bool, sweep: bool)
+    -> Result<Option<std::ops::Range<usize>>, Error>
+{
+    let tables = &view.tables;
+    if tables.is_empty() { return Ok(None); }
+    // A cold run with a finished writer must make progress even when its
+    // neighbours are too large to join it. Never pull in unrelated tables.
+    let group = size_group(tables, advance, sweep);
+    for (index, table) in tables.iter().enumerate() {
+        for id in table.pending_transactions() {
+            if !matches!(table.transaction_outcome(id).map_err(Error::Transaction)?, Outcome::Active) {
+                return Ok(group.filter(|range| range.contains(&index)).or(Some(index..index + 1)));
+            }
+        }
+    }
+    Ok(group)
+}
+
+fn size_group(tables: &[PinnedTable], advance: bool, sweep: bool)
+    -> Option<std::ops::Range<usize>>
+{
+    let n = tables.len();
+    let full = Some(0..n);
+    if sweep && n > 1 { return full; }
+    if !advance && n < FAN_IN { return None; }
+    if n == 1 { return full; }
+    let sizes: Vec<_> = tables.iter().map(|t| t.encoded_bytes()).collect();
+    // Keep a tiny tablet in one block when possible. Splitting it would
+    // strand a short tail once the partial merge advances the history floor.
+    if sizes.iter().sum::<u64>() <= 64 << 10 { return full; }
+    if let Some((i, _)) = sizes.windows(FAN_IN).enumerate()
+        .filter(|(_, group)| n >= MAX_RUNS ||
+            *group.iter().max().unwrap() <= group.iter().min().unwrap().saturating_mul(2))
+        .min_by_key(|(_, group)| group.iter().sum::<u64>())
+    {
+        return Some(i..i + FAN_IN);
+    }
+    let largest = *sizes.iter().max().unwrap();
+    let rest = sizes.iter().sum::<u64>() - largest;
+    (largest <= 64 << 10 || largest <= rest.saturating_mul(2)).then_some(0..n)
+}
+
+// Only an append-only publication can commute with a history rewrite.
+// Holding the input view pins identities, even if a root gets evicted.
+fn compatible(current: &Arc<super::TabletView>, input: &Arc<super::TabletView>) -> bool {
+    Arc::ptr_eq(current, input)
+        || (current.coverage.zip(input.coverage).is_some_and(|(now, old)| {
+                now.through > old.through && now.covers(old)
+            })
+            && current.major_baseline == input.major_baseline
+            && current.history_floor == input.history_floor
+            && current.backfill == input.backfill
+            && current.attempt == input.attempt
+            && current.tables.len() >= input.tables.len()
+            && current.tables.iter().zip(&input.tables).all(|(a, b)| a.same_root(b)))
+}
+
+impl TabletStore {
+    /// Poll only tablets whose physical generation can still need work.
+    /// Pending transactions and old snapshots can become reclaimable without
+    /// another write. Leave their candidates in rotation until publication.
+    pub(crate) fn history_candidates(&self, after: Option<TabletId>, limit: usize) -> Result<Vec<TabletId>, Error> {
+        Ok(self.tables.history_candidates(after, limit)?)
+    }
+
+    /// Pin the generation used to estimate work. Recheck it under the
+    /// publisher latch, since a concurrent flush may change the input range.
+    pub fn plan_history(&self, reader: &Reader, tablet: TabletId, sweep: bool) -> Result<Option<HistoryPlan>, Error> {
+        let view = match self.tables.pin(tablet) {
+            Ok(view) => view,
+            Err(Error::UnregisteredTablet(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let advance = reader.oldest_readable_version().map_err(Error::Transaction)?
+            .min(view.published_through()) > view.history_floor;
+        let Some(inputs) = select_inputs(&view, advance, sweep)? else { return Ok(None) };
+        Ok(Some(HistoryPlan { view, inputs }))
+    }
+
+    pub fn try_compact_history(
+        &self,
+        engine: &transaction::Engine,
+        tablet: TabletId,
+    ) -> Result<usize, Error> {
+        match self.plan_history(engine.reader(), tablet, false)? {
+            Some(plan) => self.execute_history(engine, plan),
+            None => Ok(0),
+        }
+    }
+
+    pub fn execute_history(&self, engine: &transaction::Engine, plan: HistoryPlan) -> Result<usize, Error> {
+        let tablet = plan.tablet();
+        let guard = match self.publisher(tablet)?.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return Ok(0),
+            Err(TryLockError::Poisoned(_)) => return Err(common::kv::Error::Poisoned.into()),
+        };
+        let work = || {
+            let HistoryPlan { view: mut physical, inputs } = plan;
+            if !compatible(&self.tables.pin(tablet)?, &physical) { return Ok(0); }
+            for table in &physical.tables[inputs.clone()] {
+                let mut needs_flush = false;
+                for id in table.pending_transactions() {
+                    if matches!(table.transaction_outcome(id).map_err(Error::Transaction)?,
+                        Outcome::Committed { version } if version > physical.published_through()) {
+                        needs_flush = true;
+                        break;
+                    }
+                }
+                if needs_flush {
+                    // A concurrent flush may already have published the commit.
+                    if let Some(installed) = self.flush_locked(engine, tablet)? {
+                        installed.evict(engine, NonZeroUsize::new(256).unwrap())?;
+                    }
+                    physical = self.tables.pin(tablet)?;
+                    break;
+                }
+            }
+            // Encoding and block I/O may take seconds. The view pins all
+            // sources while unrelated publishers on this stripe make progress.
+            drop(guard);
+            self.rewrite_history(engine.reader(), physical, None, Some(inputs))
+        };
+        match work() {
+            // Tablet GC may have completed between root selection and locking.
+            Err(Error::UnregisteredTablet(_)) => Ok(0),
+            result => result,
+        }
+    }
+
+    /// The caller has verified that the selected transaction checkpoint includes
+    /// the retirement and that readable snapshots no longer need this tablet.
+    /// A published empty shell keeps retries discoverable until this finishes.
+    pub fn remove_retired_tablet(
+        &self,
+        tablet: TabletId,
+        budget: NonZeroUsize,
+    ) -> Result<bool, Error> {
+        let _guard = self.lock_publisher(tablet)?;
+        let tombstone = Key::Retired.for_tablet(tablet);
+        if let Some(old) = self.tables.pin_existing(tablet)? {
+            let had_tables = !old.tables.is_empty();
+            self.tables.publish(Change::Retire(old))?;
+            if had_tables {
+                return Ok(false);
+            }
+        }
+        let snapshot = self.store.snapshot()?;
+        if snapshot.get(&tombstone)?.is_none() {
+            return Ok(true);
+        }
+        let range = common::kv::Range::prefix(&Key::MajorSum.for_tablet(tablet));
+        let mut records = snapshot.scan_keys(range)?;
+        let mut keys = Vec::new();
+        for _ in 0..budget.get().min(256) {
+            let Some(key) = records.next().transpose()? else { break };
+            keys.push(key);
+        }
+        let more = records.next().transpose()?.is_some();
+        let mut write = self.store.begin()?;
+        for key in keys {
+            write.delete(&key)?;
+        }
+        if !more {
+            for key in [Key::HistoryFloor, Key::Retired, Key::BackfillAttempt, Key::Sequence, Key::MajorBaseline] {
+                write.delete(&key.for_tablet(tablet))?;
+            }
+        }
+        write.commit()?;
+        Ok(!more)
+    }
+
+    /// Rewrite one whole tablet while preserving the current snapshot anchors.
+    /// Select the replacement roots and history floor atomically.
+    pub fn compact_history(&self, reader: &Reader, tablet: TabletId) -> Result<usize, Error> {
+        let _guard = self.lock_publisher(tablet)?;
+        self.rewrite_history(reader, self.tables.pin(tablet)?, None, None)
+    }
+
+    /// Materialize the baseline anchors in the same rewrite that selects the cutoff.
+    pub fn install_major_baseline(&self, reader: &Reader, tablet: TabletId, version: u64) -> Result<(), Error> {
+        let _guard = self.lock_publisher(tablet)?;
+        self.rewrite_history(reader, self.tables.pin(tablet)?, Some(version), None).map(|_| ())
+    }
+
+    fn rewrite_history(
+        &self,
+        reader: &Reader,
+        physical: Arc<super::TabletView>,
+        baseline: Option<u64>,
+        inputs: Option<std::ops::Range<usize>>,
+    ) -> Result<usize, Error> {
+        let installed = physical.major_baseline()?.unwrap_or(0);
+        if let Some(version) = baseline {
+            if version == 0 { return Err(Error::InvalidExport); }
+            if installed >= version { return Ok(0); }
+            if physical.published_through() < version { return Err(Error::CutoffPending); }
+            physical.check_history(version)?;
+        }
+        if physical.coverage.is_none() {
+            return Ok(0);
+        }
+        let floor = reader.oldest_readable_version().map_err(Error::Transaction)?
+            .min(physical.published_through())
+            .max(physical.history_floor);
+        let background = inputs.is_some();
+        let range = inputs.unwrap_or(0..physical.tables.len());
+        let selected = physical.with_tables(physical.tables[range.clone()].to_vec());
+        // Keep one decision per writer for the entire merge. An active writer
+        // may commit while the new macroblocks are being built.
+        let mut outcomes = BTreeMap::new();
+        for table in &selected.tables {
+            for id in table.pending_transactions() {
+                if let std::collections::btree_map::Entry::Vacant(slot) = outcomes.entry(id) {
+                    let outcome = table.transaction_outcome(id).map_err(Error::Transaction)?;
+                    slot.insert(matches!(outcome, Outcome::Active)
+                        || matches!(outcome, Outcome::Committed { version } if version > physical.published_through()));
+                }
+            }
+        }
+        let resolved = outcomes.values().any(|&keep_pending| !keep_pending);
+        if baseline.is_none() && !resolved && floor <= physical.history_floor
+            && selected.tables.len() < FAN_IN && (!background || selected.tables.len() < 2) {
+            return Ok(0);
+        }
+
+        let tablet = physical.tablet;
+        let major_baseline = baseline.unwrap_or(installed);
+        let layout = selected.tables.iter().filter_map(|t| t.layout())
+            .max_by_key(|schema| schema.generation()).cloned();
+        let mut writer = self.row_writer(tablet)?.with_layout(layout.clone())?;
+        let mut removed = 0;
+        writer.merge_ranges::<Error>(
+            &selected.tables,
+            physical.published_through(),
+            |writer, lower, upper| {
+                let mut previous = None;
+                let mut anchor_kept = false;
+                let mut major_anchor_kept = false;
+                let rows = selected.disk_rows(selected.key_range(lower, upper), false);
+                for entry in rows.sequenced() {
+                    let (sequence, row) = entry?;
+                    if row.version > physical.published_through() { continue; }
+                    if previous.as_ref() != Some(&row.key) {
+                        anchor_kept = false;
+                        major_anchor_kept = false;
+                        previous = Some(row.key.clone());
+                    }
+                    let keep_major = !major_anchor_kept && row.version <= major_baseline;
+                    major_anchor_kept |= keep_major;
+                    if row.version <= floor {
+                        if anchor_kept && !keep_major {
+                            removed += 1;
+                            continue;
+                        }
+                        anchor_kept = true;
+                    }
+                    if sequence == u64::MAX {
+                        writer.append(&row)?;
+                    } else {
+                        let version = FrozenRowVersion::Resolved { version: row.version, sequence };
+                        writer.append_version(&row.key, version, &row.data)?;
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        let mut replacement = writer.finish()?.map(PinnedTable::new).into_iter().collect::<Vec<_>>();
+        if outcomes.values().any(|&keep_pending| keep_pending) {
+            let mut pending_writer = self.row_writer(tablet)?.with_layout(layout)?;
+            let mut streams: Vec<_> = selected.tables.iter().filter(|table| table.has_pending()).map(|table|
+                table.pending_rows().filter_map(|row| match row {
+                    Ok(row) => match row.version {
+                        FrozenRowVersion::Pending { transaction, sequence } if outcomes[&transaction] =>
+                            Some(Ok(((row.key, transaction, Reverse(sequence)), row.data))),
+                        _ => None,
+                    },
+                    Err(error) => Some(Err(error)),
+                }).peekable()
+            ).collect();
+            let mut previous = None;
+            loop {
+                let mut first = None;
+                for (index, stream) in streams.iter_mut().enumerate() {
+                    match stream.peek() {
+                        Some(Ok((key, _))) if first.is_none_or(|(_, other)| key < other) =>
+                            first = Some((index, key)),
+                        Some(Err(_)) => return Err(stream.next().unwrap().unwrap_err().into()),
+                        _ => (),
+                    }
+                }
+                let Some((index, _)) = first else { break };
+                let (key, data) = streams[index].next().unwrap()?;
+                if previous.as_ref() != Some(&key) {
+                    let (row_key, transaction, Reverse(sequence)) = &key;
+                    pending_writer.append_version(row_key, FrozenRowVersion::Pending {
+                        transaction: *transaction, sequence: *sequence,
+                    }, &data)?;
+                    previous = Some(key);
+                }
+            }
+            if let Some(table) = pending_writer.finish()?.map(PinnedTable::new) {
+                table.bind_decisions(|id,_| selected.tables.iter().find_map(|t| t.decision(id))
+                    .ok_or(transaction::Error::ReplayIncomplete)).map_err(Error::Transaction)?;
+                replacement.push(table);
+            }
+        }
+        // Synchronous callers already hold the latch. Splice into the current
+        // root so a flush that won the race keeps its suffix and WAL coverage.
+        let _guard = background.then(|| self.lock_publisher(tablet)).transpose()?;
+        let current = self.tables.pin(tablet)?;
+        if !compatible(&current, &physical) { return Ok(0); }
+        let mut tables = current.tables.clone();
+        tables.splice(range, replacement);
+        let mut next = current.with_tables(tables);
+        next.major_baseline = baseline.or(current.major_baseline);
+        next.history_floor = floor;
+        self.tables.publish(Change::Replace(current, next))?;
+        Ok(removed)
+    }
+
+}

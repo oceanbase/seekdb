@@ -1,0 +1,16 @@
+[package]
+name = "engine"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+file-io = { workspace = true }
+common = { workspace = true }
+storage = { workspace = true }
+transaction = { workspace = true }
+wal = { workspace = true }
+
+[dev-dependencies]
+kv = { workspace = true }
+tempfile = "3"

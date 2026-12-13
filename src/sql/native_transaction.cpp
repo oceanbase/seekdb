@@ -13,7 +13,7 @@
 // limitations under the License.
 
 #include "rust/native_sql.h"
-#include "rust/catalog/table-access/include/engine.h"
+#include "rust/legacy/table-access/include/engine.h"
 
 #include <charconv>
 #include <cstring>

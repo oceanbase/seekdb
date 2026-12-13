@@ -39,7 +39,7 @@
 #include "data_plane/transaction/ob_tx_seq.h"
 #include "storage/blocksstable/ob_datum_row.h"     // ObDmlFlag
 #include "observer/change_stream/ob_change_stream_fetcher.h"
-#include "rust/catalog/table-access/include/engine.h"
+#include "rust/legacy/table-access/include/engine.h"
 #include "share/schema/ob_schema_getter_guard.h"
 
 namespace oceanbase

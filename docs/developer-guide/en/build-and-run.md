@@ -26,10 +26,11 @@ the registry cache, add `--offline` for a local build.
 
 ## Rust build declarations
 
-Declare server dependencies in `rust/service/server/Cargo.toml` and update
-`Cargo.lock` when dependencies change. Check local crate boundaries with
-`python3 rust/check_dependencies.py` against `rust/dependencies.txt`.
-Cargo runs `rust/runtime/variables/build.rs` when the variable registry changes.
+Declare server dependencies in `rust/server/Cargo.toml` and update
+`Cargo.lock` when dependencies change. Building the server runs the
+[workspace architecture checks](../../../rust/server/architecture.rs).
+Use `cargo check --locked --bin seekdb` to run them without linking the server.
+Cargo runs `rust/variables/build.rs` when the variable registry changes.
 
 To collect the artifact list and dependencies for `package/package.py binary`,
 pass the resulting file to `--cargo-output`.

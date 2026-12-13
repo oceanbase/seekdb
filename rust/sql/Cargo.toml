@@ -1,0 +1,20 @@
+[package]
+name = "sql"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+common = { workspace = true }
+engine = { workspace = true }
+native-catalog = { workspace = true }
+binding = { workspace = true }
+catalog-metadata = { workspace = true }
+executor = { workspace = true }
+parser = { workspace = true }
+row-data = { workspace = true }
+scalar = { workspace = true }
+sql-types = { workspace = true }
+
+[dev-dependencies]
+fulltext = { workspace = true }

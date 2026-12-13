@@ -1,0 +1,20 @@
+[package]
+name = "kv"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Concurrent local transactions over WAL and immutable SSTables"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+file-io = { workspace = true }
+engine = { workspace = true }
+common = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "=0.2.189"

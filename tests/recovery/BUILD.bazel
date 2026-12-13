@@ -8,6 +8,6 @@ cc_test(
         "@platforms//os:windows": ["/OPT:REF"],
         "//conditions:default": ["-Wl,--gc-sections"],
     }),
-    deps = ["//rust:tablet_storage", "//rust:transaction", "//rust:wal"],
+    deps = ["//rust/legacy:tablet_storage", "//rust/legacy:transaction", "//rust/legacy:wal"],
     tags = ["no-remote"],
 )

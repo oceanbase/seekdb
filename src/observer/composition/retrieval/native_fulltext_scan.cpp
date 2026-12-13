@@ -13,7 +13,7 @@
 // limitations under the License.
 
 #include "observer/composition/retrieval/native_retrieval_scan.h"
-#include "rust/catalog/table-access/include/engine.h"
+#include "rust/legacy/table-access/include/engine.h"
 #include "data_plane/fts/ob_fts_parser_helper.h"
 #include <new>
 

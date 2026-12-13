@@ -14,7 +14,7 @@
 
 #include "observer/composition/retrieval/native_retrieval_scan.h"
 #include <new>
-#include "rust/catalog/table-access/include/engine.h"
+#include "rust/legacy/table-access/include/engine.h"
 #include "data_plane/access/ob_table_param.h"
 #include "data_plane/access/ob_table_scan_access.h"
 #include "data_plane/access/ob_table_scan_param.h"
