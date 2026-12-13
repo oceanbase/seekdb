@@ -73,7 +73,7 @@ impl PointReads {
             .position(|entry| entry.matches(access.database, point, settings))
         {
             let entry = &self.0[index];
-            let current = Catalog::new(access.instance)
+            let current = Catalog::new(access.instance.engine())
                 .find_table(
                     &access.snapshot,
                     TableName {
@@ -204,17 +204,28 @@ mod tests {
     fn point_plan_reuses_parameters_and_follows_table_replacement() {
         use super::super::ddl::Ddl;
 
+        fn columns(sql: &[u8]) -> catalog_metadata::native_table::VersionedColumns {
+            let parsed = super::super::parse(sql, Default::default()).unwrap();
+            let Ok(crate::Statement::Ddl(crate::DdlStatement::CreateTable(table))) = parsed.classify::<()>() else {
+                panic!("expected CREATE TABLE");
+            };
+            let Ok(elements) = table.bind_elements_for_storage::<()>(true) else {
+                panic!("invalid table definition");
+            };
+            catalog_metadata::native_table::VersionedColumns::initial(elements.columns)
+        }
+
         let directory = tempfile::tempdir().unwrap();
         let instance = crate::session::tests::Instance::open(directory.path()).unwrap().main;
-        let tablet = Ddl::new(&instance)
+        let tablet = Ddl::new(instance.engine())
             .create_table(
                 "items",
-                b"CREATE TABLE items(id INT PRIMARY KEY, c CHAR(60))",
+                &columns(b"CREATE TABLE items(id INT PRIMARY KEY, c CHAR(60))"),
             )
             .unwrap();
         let access = || Access {
             instance: &instance,
-            snapshot: instance.snapshot(None).unwrap(),
+            snapshot: instance.engine().snapshot(None).unwrap(),
             database: b"test",
             dependencies: None,
         };
@@ -246,9 +257,9 @@ mod tests {
         let oversized = compile(b"SELECT c FROM items WHERE id=2147483648");
         assert!(matches!(oversized, ReadExecution::Ordinary(_, _)));
 
-        Ddl::new(&instance).drop_table("items").unwrap();
-        let replacement = Ddl::new(&instance)
-            .create_table("items", b"CREATE TABLE items(id BIGINT PRIMARY KEY, c INT)")
+        Ddl::new(instance.engine()).drop_table("items").unwrap();
+        let replacement = Ddl::new(instance.engine())
+            .create_table("items", &columns(b"CREATE TABLE items(id BIGINT PRIMARY KEY, c INT)"))
             .unwrap();
         let ReadExecution::Point(third, Value::Signed(2)) =
             compile(b"SELECT c FROM items WHERE id=2")

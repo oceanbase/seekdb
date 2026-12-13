@@ -43,7 +43,8 @@ pub struct Table {
 }
 
 impl Table {
-    pub fn new(table: native_catalog::Table, schema: VersionedColumns) -> Result<Self, Error> {
+    pub(crate) fn new(table: native_catalog::Table) -> Result<Self, Error> {
+        let schema = table.columns().map_err(|_| Error::InvalidRow)?;
         let (
             TableLayout {
                 layout,
@@ -511,9 +512,7 @@ mod tests {
             },
         });
         schema.generation = 1;
-        let schema = VersionedColumns::decode(&schema.encode().unwrap())
-            .unwrap()
-            .unwrap();
+        let schema = VersionedColumns::decode(&schema.encode().unwrap()).unwrap();
         let (logical, layout) = Table::versioned_layout(schema).unwrap();
         assert_eq!(logical.defaults[1], Some(Value::Signed(7)));
         let original = Encoder::with_capacity(20).finish_image(0).unwrap();

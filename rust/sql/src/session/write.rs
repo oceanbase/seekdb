@@ -121,12 +121,12 @@ impl Session {
                 Some((deadline, _)) => ExecContext::new(deadline, None),
                 None => ExecContext::default(),
             };
-            let statement = instance
+            let statement = instance.engine()
                 .begin_statement(&txn)
                 .map_err(QueryError::Transaction)?;
             let attempt = (|| {
                 let snapshot = instance
-                    .statement_snapshot(&statement)
+                    .engine().statement_snapshot(&statement)
                     .map_err(QueryError::Transaction)?;
                 let mut access = Access {
                     instance: &instance,
@@ -141,7 +141,7 @@ impl Session {
                 };
                 operation(&mut access, &mut writer, control)
             })();
-            if let Err(error) = instance.end_statement(&txn, &statement, attempt.is_err()) {
+            if let Err(error) = instance.engine().end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
                 return match attempt {
                     Err(QueryError::Transaction(Deadlock | TimedOut)) => attempt,
@@ -193,14 +193,14 @@ impl Session {
             }
             if implicit {
                 instance
-                    .refresh_retry_snapshot(&txn)
+                    .engine().refresh_retry_snapshot(&txn)
                     .map_err(QueryError::Transaction)?;
             }
         })();
 
         if implicit && result.is_ok() {
-            if let Err(error) = instance.commit(&txn) {
-                let _ = instance.abort(&txn);
+            if let Err(error) = instance.engine().commit(&txn) {
+                let _ = instance.engine().abort(&txn);
                 return Err(QueryError::storage(error));
             }
         } else if implicit
@@ -216,7 +216,7 @@ impl Session {
                 ) | QueryError::Output(_))
             )
         {
-            if let Err(error) = instance.abort(&txn) {
+            if let Err(error) = instance.engine().abort(&txn) {
                 if !implicit {
                     self.active = Some(txn);
                 }

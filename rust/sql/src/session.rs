@@ -330,7 +330,7 @@ impl Session {
         database: &'s [u8],
         dependencies: Option<&'s RefCell<Vec<RelationDependency>>>,
     ) -> Result<Access<'s>, QueryError> {
-        let snapshot = self.instance.snapshot(self.active.as_ref())
+        let snapshot = self.instance.engine().snapshot(self.active.as_ref())
             .map_err(QueryError::Transaction)?;
         Ok(Access { instance: &self.instance, snapshot, database, dependencies })
     }
@@ -518,7 +518,7 @@ impl Session {
         let result = (|| {
             let access = Access {
                 instance: &self.instance,
-                snapshot: self.instance.snapshot(self.active.as_ref())
+                snapshot: self.instance.engine().snapshot(self.active.as_ref())
                     .map_err(QueryError::Transaction)?,
                 database,
                 dependencies: None,
@@ -558,7 +558,7 @@ impl Session {
         }
         if let (Key::TRANSACTION_ISOLATION, Setting::Isolation(isolation)) = (key, &value) {
             if let Some(tx) = self.active.as_mut() {
-                self.instance.update_idle_isolation(tx, transaction_isolation(*isolation))
+                self.instance.engine().update_idle_isolation(tx, transaction_isolation(*isolation))
                     .map_err(QueryError::Transaction)?;
             }
         }
@@ -689,7 +689,7 @@ impl Session {
         let isolation = self.next.isolation.unwrap_or(self.isolation());
         let read_only = self.next.read_only.unwrap_or(self.read_only());
         let deadline = self.timeout(b"ob_trx_timeout").and_then(|timeout| Instant::now().checked_add(timeout));
-        let tx = self.instance.begin_client_transaction(
+        let tx = self.instance.engine().begin_client_transaction(
             isolation, read_only, deadline, self.client_id, explicit,
         ).map_err(QueryError::Transaction)?;
         self.next = TransactionOverrides::default();
@@ -698,7 +698,7 @@ impl Session {
 
     fn savepoint(&mut self, command: SavepointCommand<'_>) -> Result<(), QueryError> {
         let instance = self.instance.clone();
-        let engine = &instance;
+        let engine = instance.engine();
         let result = match command {
             SavepointCommand::Create(name) => {
                 if self.active.is_none() && !self.autocommit() {
@@ -724,7 +724,7 @@ impl Session {
     }
 
     fn transaction(&mut self, command: TransactionCommand) -> Result<(), QueryError> {
-        let engine = &self.instance;
+        let engine = self.instance.engine();
         if let Some(tx) = self.active.take() {
             let result = if matches!(command, TransactionCommand::Rollback) {
                 engine.abort(&tx).map_err(QueryError::Transaction)
@@ -746,7 +746,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if let Some(tx) = self.active.take() {
-            let _ = self.instance.abort(&tx);
+            let _ = self.instance.engine().abort(&tx);
         }
     }
 }

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use catalog_metadata::native_table::VersionedColumns;
 use std::{
     num::{NonZeroU32, NonZeroU64},
     ops::Bound::{Excluded, Included, Unbounded},
@@ -104,7 +105,7 @@ pub struct Table {
     oid: Option<NonZeroU32>,
     pub tablet: TabletId,
     pub revision: NonZeroU64,
-    pub definition: Vec<u8>,
+    definition: Vec<u8>,
     pub indexes: Vec<Index>,
 }
 
@@ -117,6 +118,11 @@ pub struct Index {
 }
 
 impl Table {
+    /// Decode on demand so identity checks need no column allocations.
+    pub fn columns(&self) -> Result<VersionedColumns, Error> {
+        VersionedColumns::decode(&self.definition).map_err(|_| Error::InvalidCatalog)
+    }
+
     pub fn tablets(&self) -> impl Iterator<Item = TabletId> + '_ {
         std::iter::once(self.tablet).chain(self.indexes.iter().map(|index| index.tablet))
     }

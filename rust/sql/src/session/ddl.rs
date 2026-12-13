@@ -16,7 +16,8 @@ use std::num::NonZeroU64;
 
 use native_catalog::{Catalog, CatalogEdit, Index, RelationId, TableName};
 use crate::{DdlStatement, TransactionCommand};
-use crate::{RowStore, Table};
+use catalog_metadata::native_table::VersionedColumns;
+use crate::Table;
 use engine::{Isolation, TabletId, Transaction};
 
 use crate::rows::{table_name, Access};
@@ -38,7 +39,7 @@ impl Session {
             } => {
                 let database = std::str::from_utf8(name).map_err(|_| QueryError::Syntax)?;
                 self.begin_ddl()?;
-                match Ddl::new(&self.instance).create_database(database) {
+                match Ddl::new(self.instance.engine()).create_database(database) {
                     Ok(()) => Ok(()),
                     Err(QueryError::Catalog(error))
                         if matches!(*error, native_catalog::Error::DatabaseExists)
@@ -55,7 +56,7 @@ impl Session {
                     return Err(QueryError::Unsupported);
                 }
                 self.begin_ddl()?;
-                match Ddl::new(&self.instance).drop_database(database) {
+                match Ddl::new(self.instance.engine()).drop_database(database) {
                     Ok(()) => Ok(()),
                     Err(QueryError::Catalog(error))
                         if matches!(*error, native_catalog::Error::DatabaseNotFound)
@@ -74,11 +75,10 @@ impl Session {
                     return Err(QueryError::Unsupported);
                 }
                 Table::validate_layout(&columns.columns)?;
-                let definition = catalog_metadata::native_table::encode(&columns.columns)
-                    .map_err(|_| QueryError::InvalidRow)?;
+                let schema = VersionedColumns::initial(columns.columns);
                 self.begin_ddl()?;
                 let name = table_name(self.database.as_bytes(), table.target)?;
-                match Ddl::new(&self.instance).create_table(name, &definition) {
+                match Ddl::new(self.instance.engine()).create_table(name, &schema) {
                     Ok(_) => Ok(()),
                     Err(QueryError::Catalog(error))
                         if matches!(*error, native_catalog::Error::TableExists)
@@ -93,13 +93,13 @@ impl Session {
                 self.begin_ddl()?;
                 let from = table_name(self.database.as_bytes(), from)?;
                 let to = table_name(self.database.as_bytes(), to)?;
-                Ddl::new(&self.instance).rename_table(from, to)
+                Ddl::new(self.instance.engine()).rename_table(from, to)
             }
             DdlStatement::AlterColumn { table, change } => self.alter_column(table, change),
             DdlStatement::CreateIndex(index) => {
                 self.begin_ddl()?;
                 let snapshot = self
-                    .instance
+                    .instance.engine()
                     .snapshot(None)
                     .map_err(QueryError::Transaction)?;
                 let access = Access {
@@ -115,7 +115,7 @@ impl Session {
                 let table = access.table(reference)?;
                 let name = table_name(access.database, reference)?;
                 let column = table.index_column(&index.column)?;
-                match Ddl::new(&self.instance).create_index(
+                match Ddl::new(self.instance.engine()).create_index(
                     name,
                     table.catalog_identity(),
                     index.name,
@@ -137,7 +137,7 @@ impl Session {
             DdlStatement::DropIndex { table, name } => {
                 self.begin_ddl()?;
                 let table = table_name(self.database.as_bytes(), table)?;
-                Ddl::new(&self.instance).drop_index(table, name)
+                Ddl::new(self.instance.engine()).drop_index(table, name)
             }
             DdlStatement::DropTables {
                 relations,
@@ -148,7 +148,7 @@ impl Session {
                 };
                 self.begin_ddl()?;
                 let name = table_name(self.database.as_bytes(), *table)?;
-                match Ddl::new(&self.instance).drop_table(name) {
+                match Ddl::new(self.instance.engine()).drop_table(name) {
                     Ok(_) => Ok(()),
                     Err(QueryError::Catalog(error))
                         if matches!(*error, native_catalog::Error::TableNotFound) && if_exists =>
@@ -174,11 +174,11 @@ impl Session {
 }
 
 pub(super) struct Ddl<'a> {
-    storage: &'a RowStore,
+    storage: &'a engine::StorageEngine,
 }
 
 impl<'a> Ddl<'a> {
-    pub(super) fn new(storage: &'a RowStore) -> Self {
+    pub(super) fn new(storage: &'a engine::StorageEngine) -> Self {
         Self { storage }
     }
 
@@ -207,14 +207,14 @@ impl<'a> Ddl<'a> {
         }
     }
 
-    fn stage_layout(&self, tx: &Transaction, tablet: TabletId, definition: &[u8]) -> Result<(), QueryError> {
-        if let Some(schema) = catalog_metadata::native_table::VersionedColumns::decode(definition)
-            .map_err(|_| QueryError::InvalidRow)?
-        {
-            let layout = Table::physical_layout(&schema)?;
-            self.storage.stage_layout(tx, tablet, Some(&layout)).map_err(QueryError::storage)?;
-        }
-        Ok(())
+    fn stage_layout(
+        &self,
+        tx: &Transaction,
+        tablet: TabletId,
+        schema: &VersionedColumns,
+    ) -> Result<(), QueryError> {
+        let layout = Table::physical_layout(schema)?;
+        self.storage.stage_layout(tx, tablet, Some(&layout)).map_err(QueryError::storage)
     }
 
     fn retire(&self, tx: &Transaction, tablets: &[TabletId]) -> Result<(), QueryError> {
@@ -248,7 +248,7 @@ impl<'a> Ddl<'a> {
     pub(super) fn create_table<'n>(
         &self,
         name: impl Into<TableName<'n>>,
-        definition: &[u8],
+        schema: &VersionedColumns,
     ) -> Result<TabletId, QueryError> {
         self.execute(|catalog, tx| {
             let name = name.into();
@@ -260,9 +260,9 @@ impl<'a> Ddl<'a> {
                 .stage_create_tablet(tx)
                 .map_err(QueryError::storage)?
                 .id();
-            self.stage_layout(tx, tablet, definition)?;
+            self.stage_layout(tx, tablet, schema)?;
             catalog
-                .stage_create_table(name, definition, tablet)
+                .stage_create_table(name, schema, tablet)
                 .map_err(QueryError::catalog)?;
             Ok(tablet)
         })
@@ -307,7 +307,7 @@ impl<'a> Ddl<'a> {
                 .storage
                 .stage_create_tablets(tx, table.indexes.len())
                 .map_err(QueryError::storage)?;
-            self.stage_layout(tx, new[0], &table.definition)?;
+            self.stage_layout(tx, new[0], &table.columns().map_err(QueryError::catalog)?)?;
             edit.replace_tablets(&new).map_err(QueryError::catalog)?;
             catalog.stage_table(edit).map_err(QueryError::catalog)?;
             Ok(new[0])
@@ -318,7 +318,7 @@ impl<'a> Ddl<'a> {
         &self,
         name: impl Into<TableName<'n>>,
         expected: &native_catalog::Table,
-        definition: &[u8],
+        schema: &VersionedColumns,
         dropped_column: Option<u64>,
     ) -> Result<(), QueryError> {
         self.execute(|catalog, tx| {
@@ -326,13 +326,13 @@ impl<'a> Ddl<'a> {
             edit.require_identity((expected.id, expected.revision))
                 .map_err(QueryError::catalog)?;
             let retired = edit
-                .revise(definition, dropped_column)
+                .revise(schema, dropped_column)
                 .map_err(QueryError::catalog)?;
             let table = edit.table();
             self.storage
                 .stage_tablet_write_revision(tx, table.tablet, table.revision)
                 .map_err(QueryError::storage)?;
-            self.stage_layout(tx, table.tablet, definition)?;
+            self.stage_layout(tx, table.tablet, schema)?;
             self.retire(tx, &retired)?;
             catalog.stage_table(edit).map_err(QueryError::catalog)
         })

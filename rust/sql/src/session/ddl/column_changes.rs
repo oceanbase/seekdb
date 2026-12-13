@@ -16,7 +16,7 @@ use catalog_metadata::native_table::{ColumnLifetime, VersionedColumn};
 use native_catalog::Catalog;
 use crate::{ColumnChange, TableReference};
 
-use crate::rows::{table_columns, table_name};
+use crate::rows::table_name;
 use crate::Table;
 
 use super::{Ddl, QueryError, Session};
@@ -30,14 +30,14 @@ impl Session {
         self.begin_ddl()?;
         let name = table_name(self.database.as_bytes(), table)?;
         let snapshot = self
-            .instance
+            .instance.engine()
             .snapshot(None)
             .map_err(QueryError::Transaction)?;
-        let table = Catalog::new(&self.instance)
+        let table = Catalog::new(self.instance.engine())
             .find_table(&snapshot, name)
             .map_err(QueryError::catalog)?
             .ok_or(QueryError::UnknownTable)?;
-        let mut schema = table_columns(&table.definition)?;
+        let mut schema = table.columns().map_err(QueryError::catalog)?;
         let generation = schema
             .generation
             .checked_add(1)
@@ -83,9 +83,8 @@ impl Session {
         };
         schema.generation = generation;
         Table::validate_columns(&schema)?;
-        let definition = schema.encode().map_err(|_| QueryError::InvalidRow)?;
-        Ddl::new(&self.instance)
-            .revise_table(name, &table, &definition, dropped_column)
+        Ddl::new(self.instance.engine())
+            .revise_table(name, &table, &schema, dropped_column)
     }
 }
 
@@ -121,16 +120,16 @@ mod tests {
         let mut session = Session::new(main.clone(), config, || false, 1);
         query(&mut session, "CREATE TABLE people(id BIGINT PRIMARY KEY, city BIGINT, age BIGINT)");
         query(&mut session, "INSERT INTO people VALUES(1, 10, 20)");
-        main.checkpoint().unwrap();
-        let engine = main.transaction_engine();
+        main.engine().checkpoint().unwrap();
+        let engine = main.engine().transaction_engine();
         let snapshot = || engine.snapshot(None).unwrap();
-        let tablet = Catalog::new(&main).find_table(&snapshot(), "people").unwrap().unwrap().tablet;
-        let layout = main.physical_layout(tablet, &snapshot()).unwrap().unwrap();
+        let tablet = Catalog::new(main.engine()).find_table(&snapshot(), "people").unwrap().unwrap().tablet;
+        let layout = main.engine().physical_layout(tablet, &snapshot()).unwrap().unwrap();
         let city = layout.columns()[1].id;
         let age = layout.columns()[2].id;
         let key = (1_u64 ^ (1 << 63)).to_be_bytes();
         let read = |view: &engine::Snapshot, ids: &[u32]| {
-            let read = main.tablets().pin_columns(tablet, view, ids).unwrap();
+            let read = main.engine().tablets().pin_columns(tablet, view, ids).unwrap();
             let row = read.get_many(&[&key]).unwrap().pop().unwrap()?;
             let mut values = Vec::new();
             layout.visit_projected(&row.value, ids, |_, value| {
@@ -145,12 +144,12 @@ mod tests {
         query(&mut session, "UPDATE people SET age=21 WHERE id=1");
         assert_eq!(read(&middle, &[city, age]), Some(vec![Some(11), Some(20)]));
         assert_eq!(read(&snapshot(), &[age]), Some(vec![Some(21)]));
-        main.checkpoint().unwrap();
+        main.engine().checkpoint().unwrap();
         query(&mut session, "DELETE FROM people WHERE id=1");
         let deleted = snapshot();
         query(&mut session, "INSERT INTO people VALUES(1, 12, NULL)");
-        main.checkpoint().unwrap();
-        main.tablets().compact_history(engine.reader(), tablet).unwrap();
+        main.engine().checkpoint().unwrap();
+        main.engine().tablets().compact_history(engine.reader(), tablet).unwrap();
         assert_eq!(read(&base, &[city]), Some(vec![Some(10)]));
         assert_eq!(read(&middle, &[city, age]), Some(vec![Some(11), Some(20)]));
         assert_eq!(read(&deleted, &[age]), None);
@@ -165,7 +164,7 @@ mod tests {
             });
             for n in 0..32 {
                 query(&mut session, &format!("UPDATE people SET city={n} WHERE id=1"));
-                if n % 8 == 0 { main.checkpoint().unwrap(); }
+                if n % 8 == 0 { main.engine().checkpoint().unwrap(); }
             }
         });
         assert_eq!(kv.get(b"concurrent/component").unwrap().unwrap(), [31; 4096]);
@@ -187,9 +186,9 @@ mod tests {
             "CREATE TABLE events (id BIGINT PRIMARY KEY, old_value BIGINT)",
         );
         query(&mut session, "INSERT INTO events VALUES (1, 10), (2, 20)");
-        let engine = instance.transaction_engine();
-        let tablets = instance.tablets();
-        let tablet = Catalog::new(&instance)
+        let engine = instance.engine().transaction_engine();
+        let tablets = instance.engine().tablets();
+        let tablet = Catalog::new(instance.engine())
             .find_table(&engine.snapshot(None).unwrap(), "events")
             .unwrap()
             .unwrap()
@@ -211,7 +210,7 @@ mod tests {
             &mut session,
             "ALTER TABLE events ADD COLUMN score BIGINT NOT NULL DEFAULT 7",
         );
-        let layout = instance.physical_layout(tablet, &pinned).unwrap().unwrap();
+        let layout = instance.engine().physical_layout(tablet, &pinned).unwrap().unwrap();
         assert_eq!(layout.generation(), 0);
         drop(pinned);
         query(&mut session, "INSERT INTO events VALUES (3, 30, 13)");
@@ -219,7 +218,7 @@ mod tests {
 
         {
             let snapshot = engine.snapshot(None).unwrap();
-            let layout = instance.physical_layout(tablet, &snapshot).unwrap().unwrap();
+            let layout = instance.engine().physical_layout(tablet, &snapshot).unwrap().unwrap();
             let score = layout.columns()[2].id;
             let read = tablets.pin_columns(tablet, &snapshot, &[score]).unwrap();
             let keys = [1_u64, 3].map(|id| (id ^ (1 << 63)).to_be_bytes());
@@ -251,16 +250,16 @@ mod tests {
                 vec![Value::Signed(3), Value::Signed(13)],
             ]
         );
-        instance.checkpoint().unwrap();
+        instance.engine().checkpoint().unwrap();
         drop(session);
         drop(instance);
         let reopened = Instance::open(dir.path()).unwrap().main;
-        let snapshot = reopened.snapshot(None).unwrap();
-        let layout = reopened.physical_layout(tablet, &snapshot).unwrap().unwrap();
+        let snapshot = reopened.engine().snapshot(None).unwrap();
+        let layout = reopened.engine().physical_layout(tablet, &snapshot).unwrap().unwrap();
         assert_eq!(layout.generation(), 2);
         // The original and patched rows must decode using only the recovered
         // physical layout, even after the history floor has advanced.
-        let read = reopened.tablets().pin_read(tablet, &snapshot).unwrap();
+        let read = reopened.engine().tablets().pin_read(tablet, &snapshot).unwrap();
         let keys = [1_u64, 2, 3].map(|id| (id ^ (1 << 63)).to_be_bytes());
         let rows = read.get_many(&[&keys[0], &keys[1], &keys[2]]).unwrap();
         let mut scores = Vec::new();

@@ -12,10 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::ops::{
-    Bound::{Included, Unbounded},
-    Deref,
-};
+use std::ops::Bound::{Included, Unbounded};
 use std::sync::Arc;
 
 use row_data::{ColumnDesc, OwnedRow, RowLayout, Value};
@@ -102,14 +99,6 @@ impl RowStore {
             primary,
             indexes,
         })
-    }
-}
-
-impl Deref for RowStore {
-    type Target = StorageEngine;
-
-    fn deref(&self) -> &StorageEngine {
-        &self.0
     }
 }
 

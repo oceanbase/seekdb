@@ -723,6 +723,7 @@ dependencies = [
 name = "native-catalog"
 version = "0.1.0"
 dependencies = [
+ "catalog-metadata",
  "engine",
 ]
 

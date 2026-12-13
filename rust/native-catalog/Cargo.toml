@@ -6,3 +6,4 @@ publish = false
 
 [dependencies]
 engine = { workspace = true }
+catalog-metadata = { workspace = true }

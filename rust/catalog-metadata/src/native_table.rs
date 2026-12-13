@@ -61,13 +61,16 @@ impl VersionedColumns {
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, InvalidDefinition> {
-        let count = u32::try_from(self.columns.len()).map_err(|_| InvalidDefinition)?;
-        let mut output = VERSIONED_FORMAT.to_vec();
-        output.extend_from_slice(&self.generation.to_le_bytes());
-        output.extend_from_slice(&count.to_le_bytes());
-        for column in &self.columns {
-            output.extend_from_slice(&column.lifetime.added.to_le_bytes());
-            output.extend_from_slice(&column.lifetime.dropped.unwrap_or(0).to_le_bytes());
+        let mut output = Vec::new();
+        if self.generation != 0 {
+            let count = u32::try_from(self.columns.len()).map_err(|_| InvalidDefinition)?;
+            output.extend_from_slice(VERSIONED_FORMAT);
+            output.extend_from_slice(&self.generation.to_le_bytes());
+            output.extend_from_slice(&count.to_le_bytes());
+            for column in &self.columns {
+                output.extend_from_slice(&column.lifetime.added.to_le_bytes());
+                output.extend_from_slice(&column.lifetime.dropped.unwrap_or(0).to_le_bytes());
+            }
         }
         encode_columns(
             &mut output,
@@ -76,16 +79,16 @@ impl VersionedColumns {
         Ok(output)
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Option<Self>, InvalidDefinition> {
+    pub fn decode(bytes: &[u8]) -> Result<Self, InvalidDefinition> {
         let Some(mut input) = bytes.strip_prefix(VERSIONED_FORMAT) else {
-            return Ok(decode(bytes)?.map(Self::initial));
+            return decode_columns(bytes).map(Self::initial);
         };
         let generation = u32::from_le_bytes(take(&mut input)?);
         let count = u32::from_le_bytes(take(&mut input)?) as usize;
         let length = count.checked_mul(8).ok_or(InvalidDefinition)?;
         let (mut lifetimes, definitions) =
             input.split_at_checked(length).ok_or(InvalidDefinition)?;
-        let definitions = decode(definitions)?.ok_or(InvalidDefinition)?;
+        let definitions = decode_columns(definitions)?;
         if definitions.len() != count || generation == 0 {
             return Err(InvalidDefinition);
         }
@@ -104,22 +107,12 @@ impl VersionedColumns {
                 lifetime: ColumnLifetime { added, dropped },
             });
         }
-        Ok(Some(Self {
-            generation,
-            columns,
-        }))
+        Ok(Self { generation, columns })
     }
 }
 
 #[derive(Debug)]
 pub struct InvalidDefinition;
-
-/// Persist the columns accepted by the native row layout.
-pub fn encode(columns: &[ColumnDefinition]) -> Result<Vec<u8>, InvalidDefinition> {
-    let mut output = Vec::new();
-    encode_columns(&mut output, columns)?;
-    Ok(output)
-}
 
 fn encode_columns<'a>(
     output: &mut Vec<u8>,
@@ -149,10 +142,8 @@ fn encode_columns<'a>(
     Ok(())
 }
 
-pub fn decode(bytes: &[u8]) -> Result<Option<Vec<ColumnDefinition>>, InvalidDefinition> {
-    let Some(mut input) = bytes.strip_prefix(FORMAT) else {
-        return Ok(None);
-    };
+fn decode_columns(bytes: &[u8]) -> Result<Vec<ColumnDefinition>, InvalidDefinition> {
+    let mut input = bytes.strip_prefix(FORMAT).ok_or(InvalidDefinition)?;
     let mut columns = Vec::new();
     while !input.is_empty() {
         let id = i64::from_le_bytes(take(&mut input)?);
@@ -183,7 +174,7 @@ pub fn decode(bytes: &[u8]) -> Result<Option<Vec<ColumnDefinition>>, InvalidDefi
         }
         columns.push(column);
     }
-    Ok(Some(columns))
+    Ok(columns)
 }
 
 fn encode_kind(kind: ColumnKind) -> Result<u8, InvalidDefinition> {

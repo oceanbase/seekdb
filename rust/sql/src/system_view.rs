@@ -214,7 +214,7 @@ pub(crate) fn select(
             Relation::Class => {
                 let database =
                     std::str::from_utf8(access.database).map_err(|_| QueryError::Syntax)?;
-                Catalog::new(access.instance)
+                Catalog::new(access.instance.engine())
                     .list_tables(&access.snapshot, database)
                     .map_err(QueryError::catalog)?
                     .into_iter()

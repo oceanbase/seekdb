@@ -68,15 +68,15 @@ mod tests {
                 metadata.get(key).unwrap().as_deref(),
                 Some(b"initial".as_slice())
             );
-            let tx = instance.main
+            let tx = instance.main.engine()
                 .begin(engine::Isolation::ReadCommitted, false)
                 .unwrap();
-            let tablet = instance.main.stage_create_tablet(&tx).unwrap().id();
-            instance.main.commit(&tx).unwrap();
+            let tablet = instance.main.engine().stage_create_tablet(&tx).unwrap().id();
+            instance.main.engine().commit(&tx).unwrap();
             let mut write = metadata.begin().unwrap();
             write.put(key, b"updated").unwrap();
             write.commit().unwrap();
-            instance.main.checkpoint().unwrap();
+            instance.main.engine().checkpoint().unwrap();
             tablet
         };
         let instance = Instance::open_existing(directory.path()).unwrap();
@@ -84,6 +84,6 @@ mod tests {
             instance.kv.get(key).unwrap().as_deref(),
             Some(b"updated".as_slice())
         );
-        instance.main.tablets().pin(tablet).unwrap();
+        instance.main.engine().tablets().pin(tablet).unwrap();
     }
 }

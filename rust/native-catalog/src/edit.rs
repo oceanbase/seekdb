@@ -18,6 +18,7 @@ use std::{
     sync::Arc,
 };
 
+use catalog_metadata::native_table::VersionedColumns;
 use engine::{Mutation, ScanRange, Snapshot, TabletId, Transaction};
 
 use super::{
@@ -94,11 +95,12 @@ impl TableEdit {
 
     pub fn revise(
         &mut self,
-        definition: &[u8],
+        columns: &VersionedColumns,
         dropped_column: Option<u64>,
     ) -> Result<Vec<TabletId>, Error> {
+        let definition = columns.encode().map_err(|_| Error::InvalidCatalog)?;
         self.table.revision = self.table.next_revision()?;
-        self.table.definition = definition.to_vec();
+        self.table.definition = definition;
         Ok(self
             .table
             .indexes
@@ -211,7 +213,7 @@ impl CatalogEdit<'_> {
     pub fn stage_create_table(
         &self,
         name: TableName<'_>,
-        definition: &[u8],
+        columns: &VersionedColumns,
         tablet: TabletId,
     ) -> Result<(), Error> {
         let id = self
@@ -228,7 +230,7 @@ impl CatalogEdit<'_> {
             oid: Some(oid),
             tablet,
             revision: NonZeroU64::MIN,
-            definition: definition.to_vec(),
+            definition: columns.encode().map_err(|_| Error::InvalidCatalog)?,
             indexes: Vec::new(),
         };
         self.stage_record(&name.key()?, None, Some(&table.encode()))

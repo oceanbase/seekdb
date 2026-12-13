@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use catalog_metadata::column_history::ColumnDefinition;
-use catalog_metadata::native_table::VersionedColumns;
 use catalog_metadata::FulltextIndex;
 use executor::{
     AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
@@ -80,36 +78,6 @@ pub(crate) fn table_name<'a>(
     })
 }
 
-pub(crate) fn table_columns(definition: &[u8]) -> Result<VersionedColumns, QueryError> {
-    match VersionedColumns::decode(definition).map_err(|_| QueryError::InvalidRow)? {
-        Some(columns) => Ok(columns),
-        None => Ok(VersionedColumns::initial(legacy_columns(definition)?)),
-    }
-}
-
-// Instances created before typed definitions stored their CREATE TABLE SQL.
-fn legacy_columns(definition: &[u8]) -> Result<Vec<ColumnDefinition>, QueryError> {
-    let parsed = crate::parse_statement(
-        definition,
-        crate::StackBounds {
-            low: 0,
-            high: usize::MAX,
-        },
-        Default::default(),
-    )
-    .map_err(|_| QueryError::Unsupported)?;
-    let crate::Statement::Ddl(crate::DdlStatement::CreateTable(create)) = parsed
-        .classify::<()>()
-        .map_err(|_| QueryError::InvalidRow)?
-    else {
-        return Err(QueryError::InvalidRow);
-    };
-    let elements = create
-        .bind_elements_for_storage::<()>(true)
-        .map_err(|_| QueryError::InvalidRow)?;
-    Ok(elements.columns)
-}
-
 impl Access<'_> {
     pub(crate) fn check_dependencies(
         &self,
@@ -120,7 +88,7 @@ impl Access<'_> {
                 database: &dependency.database,
                 table: &dependency.name,
             };
-            let table = Catalog::new(self.instance).find_table(&self.snapshot, name);
+            let table = Catalog::new(self.instance.engine()).find_table(&self.snapshot, name);
             match table {
                 Ok(Some(table)) if table.id == dependency.id => {}
                 Ok(_) | Err(native_catalog::Error::DatabaseNotFound) => {
@@ -134,7 +102,7 @@ impl Access<'_> {
 
     pub(crate) fn table(&self, source: TableReference<'_>) -> Result<Table, QueryError> {
         let name = table_name(self.database, source)?;
-        let table = Catalog::new(self.instance)
+        let table = Catalog::new(self.instance.engine())
             .find_table(&self.snapshot, name)
             .map_err(QueryError::catalog)?
             .ok_or(QueryError::UnknownTable)?;
@@ -149,8 +117,7 @@ impl Access<'_> {
                 dependencies.push(dependency);
             }
         }
-        let schema = table_columns(&table.definition)?;
-        Ok(Table::new(table, schema)?)
+        Ok(Table::new(table)?)
     }
 
     pub(crate) fn write_table(

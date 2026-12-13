@@ -59,7 +59,7 @@ fn main() -> io::Result<()> {
     let instance = Instance::open(Path::new("."))
         .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?;
     let database = &instance.main;
-    Catalog::new(database)
+    Catalog::new(database.engine())
         .validate_storage_references()
         .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
     let authentication = postgres::authentication(password.as_deref(), database.clone());
@@ -76,13 +76,13 @@ fn main() -> io::Result<()> {
     let mut connections = Connections(Vec::new());
     let result = connections.accept(&listener, database, &config, &authentication);
     drop(listener);
-    let admission = database.close_admission();
+    let admission = database.engine().close_admission();
     drop(connections);
     drop(maintenance);
     result?;
     admission
         .map_err(|error| io::Error::other(format!("close transaction admission: {error:?}")))?;
-    let drained = database
+    let drained = database.engine()
         .transactions_drained()
         .map_err(|error| io::Error::other(format!("drain transactions: {error:?}")))?;
     if !drained {
