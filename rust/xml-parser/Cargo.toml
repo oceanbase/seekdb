@@ -4,5 +4,8 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[package.metadata.architecture]
+layer = 0
+
 [dependencies]
 quick-xml = "=0.41.0"

@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[package.metadata.architecture]
+layer = 0
+
 [dependencies]
 memchr = "=2.8.3"
 ryu = "=1.0.23"

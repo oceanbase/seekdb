@@ -5,7 +5,6 @@ members = [
     "rust/binding",
     "rust/catalog-metadata",
     "rust/checksum",
-    "rust/storage-row",
     "rust/compression",
     "rust/engine",
     "rust/executor",
@@ -29,6 +28,7 @@ members = [
     "rust/sql-decimal",
     "rust/sql-types",
     "rust/storage",
+    "rust/storage-row",
     "rust/transaction",
     "rust/uuid-generator",
     "rust/variables",
@@ -40,8 +40,10 @@ default-members = ["rust/server"]
 exclude = ["rust/legacy"]
 
 [workspace.metadata.architecture]
-# Reserved for future layering. Only the rules in rust/server/architecture.rs
-# are enforced today. A layer may depend on its own or a lower layer.
+# Every member sets [package.metadata.architecture] layer = <number>.
+# Choose by responsibility. Production and build dependencies may stay on
+# the same layer or go down. See rust/server/architecture.rs for the
+# boundaries within a layer and restrictions on direct dependencies.
 layers = [
     0,  # General-purpose libraries
     10, # Shared domain types and interfaces
@@ -53,7 +55,6 @@ layers = [
 binding = { path = "rust/binding" }
 catalog-metadata = { path = "rust/catalog-metadata" }
 checksum = { path = "rust/checksum" }
-storage-row = { path = "rust/storage-row" }
 compression = { path = "rust/compression" }
 engine = { path = "rust/engine" }
 executor = { path = "rust/executor" }
@@ -69,6 +70,7 @@ sql = { path = "rust/sql" }
 sql-decimal = { path = "rust/sql-decimal" }
 sql-types = { path = "rust/sql-types" }
 storage = { path = "rust/storage" }
+storage-row = { path = "rust/storage-row" }
 transaction = { path = "rust/transaction" }
 variables = { path = "rust/variables" }
 wal = { path = "rust/wal" }

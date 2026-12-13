@@ -5,6 +5,9 @@ edition = "2021"
 publish = false
 description = "Owned file operations and platform I/O backends"
 
+[package.metadata.architecture]
+layer = 0
+
 [dependencies]
 tokio = { version = "=1.52.3", default-features = false, features = ["rt"] }
 libc = "0.2"

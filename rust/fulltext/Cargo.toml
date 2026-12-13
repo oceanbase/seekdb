@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[package.metadata.architecture]
+layer = 20
+
 [dependencies]
 # Match the portable math used by the SQL runtime.
 libm = { version = "=0.2.16", default-features = false }

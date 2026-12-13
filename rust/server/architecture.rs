@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::{collections::BTreeMap, fs, path::Path};
+
 use refpact::{any_of, rule, Kind, Workspace};
 
 const SQL: &[&str] = &[
@@ -24,66 +26,220 @@ const SQL: &[&str] = &[
 ];
 const CATALOG: &[&str] = &["native_catalog", "catalog_metadata"];
 const SQL_DATA: &[&str] = &["sql_types", "sql_decimal", "row_data"];
-const PRIMITIVES: &[&str] = &["checksum", "storage_row", "file_io", "compression"];
+const STORAGE: &[&str] = &["wal", "transaction", "storage"];
 const ENGINE: &[&str] = &["wal", "transaction", "storage", "engine", "kv"];
 
-pub fn check(workspace: &Workspace) {
-    let forbid = |name: &str, from: &[&str], to: &[&str]| {
-        // RefPact also accepts external names. A stale workspace name must fail the build.
-        for &target in from.iter().chain(to) {
-            assert!(
-                workspace.members().iter().any(|m| m.name == target),
-                "{name}: unknown workspace crate {target}"
-            );
-        }
-        rule(name)
-            .modules(any_of(from.iter().copied()))
-            .must_not_use(any_of(to.iter().copied()))
-            .only_kinds([
-                Kind::Dependency,
-                Kind::BuildDependency,
-                Kind::TransitiveDependency,
-            ])
-            .except_in_test_code()
-            .check(workspace);
+pub fn check(workspace: &Workspace, root: &Path) {
+    check_layers(workspace, root);
+
+    // Forbid a path through any production or build dependency.
+    let forbid_dependency = |name: &str, from: &[&str], to: &[&str]| {
+        dependencies(workspace, name, from, to, true);
+    };
+    // A facade may use its implementation internally. Its clients may not bypass it.
+    let forbid_direct = |name: &str, from: &[&str], to: &[&str]| {
+        dependencies(workspace, name, from, to, false);
     };
 
-    forbid(
-        "shared primitives stay independent of database services",
-        &[PRIMITIVES, SQL_DATA].concat(),
+    forbid_dependency(
+        "shared data types stay independent of database services",
+        &[SQL_DATA, &["storage_row"]].concat(),
         &[SQL, CATALOG, ENGINE].concat(),
     );
-    forbid("catalog is independent of SQL processing", CATALOG, SQL);
-    forbid(
+    forbid_dependency("catalog is independent of SQL processing", CATALOG, SQL);
+    forbid_dependency(
         "storage does not interpret SQL or catalog definitions",
         ENGINE,
         &[SQL, CATALOG, SQL_DATA].concat(),
     );
-    forbid(
+    forbid_dependency(
         "WAL is independent of its consumers",
         &["wal"],
         &["transaction", "storage"],
     );
-    forbid(
+    forbid_dependency(
         "transaction is independent of storage",
         &["transaction"],
         &["storage"],
     );
-    forbid(
+    forbid_dependency(
         "storage is independent of transaction",
         &["storage"],
         &["transaction"],
     );
-    forbid(
-        "the engine coordinates WAL, transactions and storage",
-        &["wal", "transaction", "storage"],
-        &["engine", "kv"],
+    forbid_dependency("engine uses the KV contract", &["engine"], &["kv"]);
+    forbid_dependency(
+        "SQL processing uses caller-provided catalog and row access",
+        &["parser", "binding", "executor", "scalar", "pl_runtime"],
+        &[ENGINE, &["native_catalog", "local"]].concat(),
     );
-    forbid("engine uses the KV contract", &["engine"], &["kv"]);
+    forbid_dependency(
+        "SQL and catalog operate on the main engine",
+        &["sql", "native_catalog"],
+        &["kv", "local"],
+    );
+    forbid_dependency(
+        "binding and execution are independent",
+        &["binding"],
+        &["executor"],
+    );
+    forbid_dependency(
+        "execution does not parse or bind SQL",
+        &["executor", "scalar"],
+        &["parser", "binding"],
+    );
 
-    rule("optimizer produces a logical plan without code generation")
-        .modules(any_of(["sql::optimizer::**"]))
-        .must_not_use(any_of(["sql::codegen"]))
+    forbid_direct(
+        "engine coordinates WAL, transactions and storage",
+        &["sql", "server", "native_catalog", "kv"],
+        STORAGE,
+    );
+    forbid_direct(
+        "server delegates SQL processing to sql",
+        &["server"],
+        &[
+            "parser",
+            "binding",
+            "executor",
+            "scalar",
+            "catalog_metadata",
+            "fulltext",
+            "pl_runtime",
+        ],
+    );
+
+    let forbid_use = |name: &str, from: &str, to: &[&str]| {
+        rule(name)
+            .modules(any_of([format!("{from}::**")]))
+            .must_not_use(any_of(to.iter().copied()))
+            .except_in_test_code()
+            .check(workspace);
+    };
+    forbid_use(
+        "protocol adapters use SQL sessions",
+        "server",
+        &["sql::compiler"],
+    );
+    forbid_use(
+        "rewrite precedes optimization",
+        "sql::rewrite",
+        &[
+            "sql::optimizer",
+            "sql::codegen",
+            "executor",
+            "engine",
+            "native_catalog",
+        ],
+    );
+    for module in ["sql::optimizer", "sql::logical_plan"] {
+        forbid_use(
+            "logical planning is independent of physical execution",
+            module,
+            &[
+                "sql::codegen",
+                "executor",
+                "engine",
+                "native_catalog",
+                "sql::session",
+            ],
+        );
+    }
+    forbid_use(
+        "code generation lowers plans without driving execution",
+        "sql::codegen",
+        &[
+            "sql::session",
+            "sql::rows",
+            "sql::row_store",
+            "engine",
+            "native_catalog",
+        ],
+    );
+    forbid_use(
+        "row storage is independent of SQL compilation",
+        "sql::row_store",
+        &[
+            "parser",
+            "binding",
+            "sql::optimizer",
+            "sql::rewrite",
+            "sql::codegen",
+            "sql::session",
+        ],
+    );
+}
+
+fn dependencies(workspace: &Workspace, name: &str, from: &[&str], to: &[&str], transitive: bool) {
+    // RefPact also accepts external names. A stale workspace name must fail the build.
+    for &target in from.iter().chain(to) {
+        assert!(
+            workspace.members().iter().any(|m| m.name == target),
+            "{name}: unknown workspace crate {target}"
+        );
+    }
+    let kinds = [Kind::Dependency, Kind::BuildDependency]
+        .into_iter()
+        .chain(transitive.then_some(Kind::TransitiveDependency));
+    rule(name)
+        .modules(any_of(from.iter().copied()))
+        .must_not_use(any_of(to.iter().copied()))
+        .only_kinds(kinds)
         .except_in_test_code()
         .check(workspace);
+}
+
+fn manifest(dir: &Path) -> toml::Table {
+    let path = dir.join("Cargo.toml");
+    let source = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    source
+        .parse()
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn check_layers(workspace: &Workspace, root: &Path) {
+    let config = manifest(root);
+    let layers = config["workspace"]["metadata"]["architecture"]["layers"]
+        .as_array()
+        .expect("workspace.metadata.architecture.layers must be an array");
+    let mut groups = BTreeMap::new();
+    for layer in layers {
+        let number = layer
+            .as_integer()
+            .expect("architecture layers must be integers");
+        assert!(
+            groups.insert(number, Vec::new()).is_none(),
+            "duplicate layer {number}"
+        );
+    }
+    for member in workspace.members() {
+        let package = manifest(&root.join(&member.dir));
+        let layer = package["package"]
+            .get("metadata")
+            .and_then(|m| m.get("architecture"))
+            .and_then(|a| a.get("layer"))
+            .and_then(toml::Value::as_integer)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{}/Cargo.toml: set [package.metadata.architecture] layer to an integer",
+                    member.dir
+                )
+            });
+        groups
+            .get_mut(&layer)
+            .unwrap_or_else(|| panic!("{}: unknown architecture layer {layer}", member.name))
+            .push(member.name.as_str());
+    }
+    let mut higher = Vec::new();
+    for (layer, members) in groups.into_iter().rev() {
+        if !members.is_empty() && !higher.is_empty() {
+            dependencies(
+                workspace,
+                &format!("layer {layer} cannot depend on higher layers"),
+                &members,
+                &higher,
+                false,
+            );
+        }
+        higher.extend(members);
+    }
 }

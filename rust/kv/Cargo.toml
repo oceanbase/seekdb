@@ -5,6 +5,9 @@ edition = "2021"
 publish = false
 description = "Concurrent local transactions over WAL and immutable SSTables"
 
+[package.metadata.architecture]
+layer = 30
+
 [lib]
 crate-type = ["rlib"]
 

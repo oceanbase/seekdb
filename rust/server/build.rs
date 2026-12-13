@@ -27,5 +27,5 @@ fn main() {
         println!("cargo::rerun-if-changed=../../{}/Cargo.toml", member.dir);
         println!("cargo::rerun-if-changed=../../{}/src", member.dir);
     }
-    architecture::check(&workspace);
+    architecture::check(&workspace, root);
 }
