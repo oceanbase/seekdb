@@ -23,7 +23,7 @@ use crate::io::{
     BlockError, BlockFile, BlockGroup, BlockId, BlockKind, BlockMember, BlockRegion, GrowthPolicy,
     SpaceBudget, UnmarkedBlockFile, HEADER_PAGE_SIZE,
 };
-use common::checksum::crc32c;
+use checksum::crc32c;
 
 const MAGIC: [u8; 8] = *b"BLKOBJ03";
 const HEADER: usize = 48;

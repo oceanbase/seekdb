@@ -4,7 +4,8 @@ resolver = "2"
 members = [
     "rust/binding",
     "rust/catalog-metadata",
-    "rust/common",
+    "rust/checksum",
+    "rust/storage-row",
     "rust/compression",
     "rust/engine",
     "rust/executor",
@@ -51,7 +52,8 @@ layers = [
 [workspace.dependencies]
 binding = { path = "rust/binding" }
 catalog-metadata = { path = "rust/catalog-metadata" }
-common = { path = "rust/common" }
+checksum = { path = "rust/checksum" }
+storage-row = { path = "rust/storage-row" }
 compression = { path = "rust/compression" }
 engine = { path = "rust/engine" }
 executor = { path = "rust/executor" }

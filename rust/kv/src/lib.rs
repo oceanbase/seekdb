@@ -35,7 +35,7 @@ use engine::METADATA_TABLET as DATASET;
 use engine::{SegmentSize, StorageDirectory, StorageEngine, StorageOptions, TabletRead};
 pub use write::Transaction;
 
-pub use common::kv::{Range, Record};
+pub use engine::kv::{Range, Record};
 pub const MAX_KEY_SIZE: usize = 2 * 1024 * 1024;
 pub const MAX_VALUE_SIZE: usize = 16 * 1024 * 1024;
 
@@ -181,17 +181,17 @@ impl KVStore {
             summary,
         )
         .map_err(engine::Error::from)?;
-        Self::start(directory, common::kv::Store::new(metadata), durability, summary)
+        Self::start(directory, engine::kv::Store::new(metadata), durability, summary)
     }
 
     /// The caller holds the directory lock while opening the metadata store.
-    pub fn open_with_store(directory: StorageDirectory, metadata: common::kv::Store) -> Result<Self> {
+    pub fn open_with_store(directory: StorageDirectory, metadata: engine::kv::Store) -> Result<Self> {
         Self::start(directory, metadata, file_io::DirectoryDurability::Required, &mut Default::default())
     }
 
     fn start(
         directory: StorageDirectory,
-        metadata: common::kv::Store,
+        metadata: engine::kv::Store,
         durability: file_io::DirectoryDurability,
         summary: &mut file_io::DirectorySyncSummary,
     ) -> Result<Self> {
@@ -284,28 +284,28 @@ impl Snapshot {
 
 // The key travels separately in ordered form. The single value column is
 // non-nullable, so an empty byte string remains distinct from a missing key.
-static LAYOUT: std::sync::LazyLock<common::row::Layout> = std::sync::LazyLock::new(|| {
-    let column = |id| common::row::Column {
+static LAYOUT: std::sync::LazyLock<storage_row::Layout> = std::sync::LazyLock::new(|| {
+    let column = |id| storage_row::Column {
         id,
-        kind: common::row::Kind::Bytes,
+        kind: storage_row::Kind::Bytes,
         nullable: false,
         added: 0,
         dropped: None,
         missing: None,
     };
-    common::row::Layout::new(0, vec![column(1), column(2)]).unwrap()
+    storage_row::Layout::new(0, vec![column(1), column(2)]).unwrap()
 });
 
 fn encode_value(value: &[u8]) -> Result<Vec<u8>> {
-    let capacity = common::row::IMAGE_HEADER_BYTES + common::row::field_size(Some(value));
-    let mut row = common::row::Encoder::with_capacity(capacity);
+    let capacity = storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(Some(value));
+    let mut row = storage_row::Encoder::with_capacity(capacity);
     row.push(LAYOUT.columns()[1].id, Some(value)).ok_or(Error::ValueTooLarge)?;
     row.finish_image(LAYOUT.generation()).ok_or(Error::ValueTooLarge)
 }
 
 fn decode_value(row: &[u8]) -> Result<Vec<u8>> {
     let mut value = None;
-    LAYOUT.visit(row, common::row::Selection::All, |_, bytes| {
+    LAYOUT.visit(row, storage_row::Selection::All, |_, bytes| {
         value = bytes;
         Some(())
     }).ok_or(Error::Corrupt("invalid value row"))?;

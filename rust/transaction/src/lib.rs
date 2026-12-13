@@ -14,7 +14,7 @@
 
 mod change_stream;
 mod checkpoint;
-use common::row as column_row;
+use storage_row as column_row;
 mod log;
 mod memtable;
 mod mvcc;

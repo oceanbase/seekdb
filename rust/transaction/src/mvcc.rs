@@ -190,7 +190,7 @@ impl<'a> Mutation<'a> {
     }
 }
 
-pub use common::row::{FrozenRowVersion, FrozenTabletData, TabletId};
+pub use storage_row::{FrozenRowVersion, FrozenTabletData, TabletId};
 
 pub struct ScanRange<'a> {
     pub lower: Bound<&'a [u8]>,

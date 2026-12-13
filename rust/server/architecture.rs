@@ -24,7 +24,7 @@ const SQL: &[&str] = &[
 ];
 const CATALOG: &[&str] = &["native_catalog", "catalog_metadata"];
 const SQL_DATA: &[&str] = &["sql_types", "sql_decimal", "row_data"];
-const PRIMITIVES: &[&str] = &["common", "file_io", "compression"];
+const PRIMITIVES: &[&str] = &["checksum", "storage_row", "file_io", "compression"];
 const ENGINE: &[&str] = &["wal", "transaction", "storage", "engine", "kv"];
 
 pub fn check(workspace: &Workspace) {

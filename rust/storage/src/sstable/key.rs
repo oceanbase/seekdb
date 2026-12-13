@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::sstable::micro_block;
-use common::row::TabletId;
+use storage_row::TabletId;
 
 pub fn row_namespace(tablet: TabletId) -> [u8; 9] {
     let mut key = [1; 9];
@@ -33,7 +33,7 @@ pub fn row_prefix(tablet: TabletId, row: &[u8]) -> Vec<u8> {
     key
 }
 
-pub fn append_pending_identity(key: &mut Vec<u8>, transaction: common::row::TxId, sequence: u64) {
+pub fn append_pending_identity(key: &mut Vec<u8>, transaction: storage_row::TxId, sequence: u64) {
     key.extend_from_slice(&[0; 8]);
     key.extend_from_slice(&transaction.0.to_be_bytes());
     key.extend_from_slice(&(!sequence).to_be_bytes());
@@ -41,7 +41,7 @@ pub fn append_pending_identity(key: &mut Vec<u8>, transaction: common::row::TxId
 
 pub fn decode_key(
     key: &[u8],
-) -> Result<(Vec<u8>, common::row::FrozenRowVersion), micro_block::Error> {
+) -> Result<(Vec<u8>, storage_row::FrozenRowVersion), micro_block::Error> {
     let mut encoded_key = key.get(9..).ok_or(micro_block::Error::InvalidData)?.iter();
     let mut key = Vec::new();
     loop {
@@ -62,7 +62,7 @@ pub fn decode_key(
             if version == 0 {
                 return Err(micro_block::Error::InvalidData);
             }
-            common::row::FrozenRowVersion::Committed { version }
+            storage_row::FrozenRowVersion::Committed { version }
         }
         16 => {
             let version = !u64::from_be_bytes(bytes[..8].try_into().unwrap());
@@ -70,16 +70,16 @@ pub fn decode_key(
             if matches!(version, 0 | u64::MAX) || sequence == 0 {
                 return Err(micro_block::Error::InvalidData);
             }
-            common::row::FrozenRowVersion::Resolved { version, sequence }
+            storage_row::FrozenRowVersion::Resolved { version, sequence }
         }
         24 if bytes[..8] == [0; 8] => {
             let transaction =
-                common::row::TxId(u64::from_be_bytes(bytes[8..16].try_into().unwrap()));
+                storage_row::TxId(u64::from_be_bytes(bytes[8..16].try_into().unwrap()));
             let sequence = !u64::from_be_bytes(bytes[16..].try_into().unwrap());
             if transaction.0 == 0 || sequence == 0 {
                 return Err(micro_block::Error::InvalidData);
             }
-            common::row::FrozenRowVersion::Pending {
+            storage_row::FrozenRowVersion::Pending {
                 transaction,
                 sequence,
             }

@@ -58,7 +58,7 @@ pub struct RowStore(Arc<StorageEngine>);
 impl RowStore {
     pub fn open(
         directory: StorageDirectory,
-        metadata: common::kv::Store,
+        metadata: engine::kv::Store,
     ) -> Result<Self, engine::Error> {
         let options = StorageOptions {
             wal_segment_size: SegmentSize::Standard,

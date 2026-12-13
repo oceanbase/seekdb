@@ -14,7 +14,7 @@
 
 //! Physical types describe stored bytes. SQL names and expressions stay above storage.
 
-use crate::row::{Fields, Selection};
+use crate::{Fields, Selection};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]

@@ -21,7 +21,7 @@ use crate::sstable::micro_block::{
     WriterConfig,
 };
 use std::borrow::Cow;
-use common::row::{Kind, Layout};
+use storage_row::{Kind, Layout};
 
 const MAGIC: &[u8; 4] = b"SBC1";
 const HEADER: usize = 10;

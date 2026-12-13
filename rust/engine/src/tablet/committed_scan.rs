@@ -34,7 +34,7 @@ impl CommittedScan {
         deadline: Instant,
         mut visit: impl FnMut(&[u8]) -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        let mut range = common::kv::Range::prefix(&row_namespace(physical.tablet));
+        let mut range = crate::kv::Range::prefix(&row_namespace(physical.tablet));
         if !self.resume.is_empty() {
             range.start = Bound::Excluded(self.resume.clone());
         }

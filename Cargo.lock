@@ -193,6 +193,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "checksum"
+version = "0.1.0"
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -210,10 +214,6 @@ name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
-
-[[package]]
-name = "common"
-version = "0.1.0"
 
 [[package]]
 name = "compression"
@@ -306,10 +306,10 @@ dependencies = [
 name = "engine"
 version = "0.1.0"
 dependencies = [
- "common",
  "file-io",
  "kv",
  "storage",
+ "storage-row",
  "tempfile",
  "transaction",
  "wal",
@@ -617,10 +617,11 @@ dependencies = [
 name = "kv"
 version = "0.1.0"
 dependencies = [
- "common",
+ "checksum",
  "engine",
  "file-io",
  "libc",
+ "storage-row",
  "tempfile",
 ]
 
@@ -1207,7 +1208,6 @@ dependencies = [
  "async-trait",
  "bytes",
  "catalog-metadata",
- "common",
  "engine",
  "executor",
  "fulltext",
@@ -1319,7 +1319,6 @@ version = "0.1.0"
 dependencies = [
  "binding",
  "catalog-metadata",
- "common",
  "engine",
  "executor",
  "fulltext",
@@ -1328,6 +1327,7 @@ dependencies = [
  "row-data",
  "scalar",
  "sql-types",
+ "storage-row",
 ]
 
 [[package]]
@@ -1348,12 +1348,17 @@ dependencies = [
 name = "storage"
 version = "0.1.0"
 dependencies = [
- "common",
+ "checksum",
  "compression",
  "file-io",
  "smallvec",
+ "storage-row",
  "tokio",
 ]
+
+[[package]]
+name = "storage-row"
+version = "0.1.0"
 
 [[package]]
 name = "stringprep"
@@ -1487,7 +1492,8 @@ dependencies = [
 name = "transaction"
 version = "0.1.0"
 dependencies = [
- "common",
+ "checksum",
+ "storage-row",
  "tempfile",
  "wal",
 ]
@@ -1576,6 +1582,7 @@ dependencies = [
 name = "wal"
 version = "0.1.0"
 dependencies = [
+ "checksum",
  "file-io",
  "log",
  "tempfile",

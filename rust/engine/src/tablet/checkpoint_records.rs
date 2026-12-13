@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
-use common::kv::{Cursor, Range};
+use crate::kv::{Cursor, Range};
 
 use super::{metadata::Key, Error, TabletStore};
 use transaction::{CheckpointDirectory, CheckpointRecords};
@@ -67,7 +67,7 @@ impl TabletStore {
         Self::directory(&self.store.snapshot()?)
     }
 
-    fn directory(snapshot: &common::kv::Snapshot) -> Result<Option<CheckpointDirectory>, Error> {
+    fn directory(snapshot: &crate::kv::Snapshot) -> Result<Option<CheckpointDirectory>, Error> {
         let Some(head) = snapshot.get(HEAD)? else {
             return Ok(None);
         };

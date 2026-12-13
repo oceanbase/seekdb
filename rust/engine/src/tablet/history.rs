@@ -141,7 +141,7 @@ impl TabletStore {
         let guard = match self.publisher(tablet)?.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::WouldBlock) => return Ok(0),
-            Err(TryLockError::Poisoned(_)) => return Err(common::kv::Error::Poisoned.into()),
+            Err(TryLockError::Poisoned(_)) => return Err(crate::kv::Error::Poisoned.into()),
         };
         let work = || {
             let HistoryPlan { view: mut physical, inputs } = plan;
@@ -197,7 +197,7 @@ impl TabletStore {
         if snapshot.get(&tombstone)?.is_none() {
             return Ok(true);
         }
-        let range = common::kv::Range::prefix(&Key::MajorSum.for_tablet(tablet));
+        let range = crate::kv::Range::prefix(&Key::MajorSum.for_tablet(tablet));
         let mut records = snapshot.scan_keys(range)?;
         let mut keys = Vec::new();
         for _ in 0..budget.get().min(256) {

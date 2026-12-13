@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::io::BlockError;
-use common::checksum::crc32c;
+use checksum::crc32c;
 
 pub const HEADER_PAGE_SIZE: usize = 4096;
 const MAGIC: u64 = 0x424c_4f43_4b46_494c;

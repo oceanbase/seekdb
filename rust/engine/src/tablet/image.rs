@@ -80,7 +80,7 @@ impl PhysicalTablet {
         let row_limit = point.attempt.map_or(through, |attempt| attempt.base_version.get());
         if physical {
             for table in &self.tables {
-                for row in table.version_rows(common::kv::Range::all(), false) {
+                for row in table.version_rows(crate::kv::Range::all(), false) {
                     let row = row?;
                     let (tag, payload) = match row.data {
                         FrozenTabletData::Value(value) => (0, value),

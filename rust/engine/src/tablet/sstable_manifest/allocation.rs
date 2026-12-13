@@ -19,7 +19,7 @@ use storage::io::{
     BlockId,
     bitmap::{space_checksum, Bitmap, Summary, SHARD_PAGES},
 };
-use common::kv::{Snapshot, Transaction, Range};
+use crate::kv::{Snapshot, Transaction, Range};
 use std::sync::Weak;
 
 pub(super) const HEADER: &[u8] = &[12];
@@ -112,7 +112,7 @@ pub(super) struct Space {
 
 impl Space {
     pub fn open(
-        metadata: &common::kv::Store,
+        metadata: &crate::kv::Store,
         snapshot: &Snapshot,
         file: &mut UnmarkedBlockFile,
         live: bool,

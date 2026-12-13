@@ -58,7 +58,7 @@ use transaction::{
 
 #[derive(Debug)]
 pub enum Error {
-    Store(common::kv::Error),
+    Store(crate::kv::Error),
     Sstable(storage::sstable::Error),
     Manifest(sstable_manifest::Error),
     Transaction(transaction::Error),
@@ -79,13 +79,13 @@ impl Error {
     /// error's origin and never retry an uncertain commit.
     pub(crate) fn is_publication_conflict(&self) -> bool {
         matches!(self, Self::StaleRoot
-            | Self::Store(common::kv::Error::Conflict)
-            | Self::Manifest(sstable_manifest::Error::Metadata(common::kv::Error::Conflict)))
+            | Self::Store(crate::kv::Error::Conflict)
+            | Self::Manifest(sstable_manifest::Error::Metadata(crate::kv::Error::Conflict)))
     }
 }
 
-impl From<common::kv::Error> for Error {
-    fn from(error: common::kv::Error) -> Self {
+impl From<crate::kv::Error> for Error {
+    fn from(error: crate::kv::Error) -> Self {
         Self::Store(error)
     }
 }
@@ -119,7 +119,7 @@ pub struct TableLayout {
     policy: BlockPolicy,
     block_bytes: u64,
     growth_bytes: u64,
-    root: Option<(TabletId, Option<&'static common::row::Layout>)>,
+    root: Option<(TabletId, Option<&'static storage_row::Layout>)>,
 }
 
 use storage::sstable::BlockPolicy;
@@ -130,7 +130,7 @@ impl TableLayout {
         self
     }
 
-    pub fn with_root(mut self, id: TabletId, layout: Option<&'static common::row::Layout>) -> Self {
+    pub fn with_root(mut self, id: TabletId, layout: Option<&'static storage_row::Layout>) -> Self {
         self.root = Some((id, layout));
         self
     }
@@ -156,15 +156,15 @@ pub(crate) fn layout_key(tablet: TabletId) -> [u8; 9] {
 
 impl TabletStore {
     pub(crate) fn read_layout(&self, root: TabletId, tablet: TabletId, snapshot: &transaction::Snapshot)
-        -> Result<Option<common::row::Layout>, Error>
+        -> Result<Option<storage_row::Layout>, Error>
     {
         self.pin_read(root, snapshot)?.get_many(&[&layout_key(tablet)])?
-            .pop().flatten().map(|row| common::row::Layout::decode(&row.value).ok_or(Error::Corrupt)).transpose()
+            .pop().flatten().map(|row| storage_row::Layout::decode(&row.value).ok_or(Error::Corrupt)).transpose()
     }
 }
 
 pub struct TabletStore {
-    store: common::kv::Store,
+    store: crate::kv::Store,
     recovery_publisher: Mutex<()>,
     tables: sstable_manifest::Store,
     layout: TableLayout,
@@ -198,7 +198,7 @@ impl InstalledFlush {
 
 /// Pins a consistent view of the physical rows and their coverage.
 pub struct PhysicalTablet {
-    snapshot: Arc<common::kv::Snapshot>,
+    snapshot: Arc<crate::kv::Snapshot>,
     view: Arc<TabletView>,
 }
 
@@ -816,13 +816,13 @@ pub struct VisibleRow {
 
 impl TabletStore {
     /// Open the tablet files using the instance's already-open metadata store.
-    pub fn open_with_store(directory: &Path, store: common::kv::Store) -> Result<Self, Error> {
+    pub fn open_with_store(directory: &Path, store: crate::kv::Store) -> Result<Self, Error> {
         Self::open_with_layout(directory, store, TableLayout::default(), file_io::DirectoryDurability::Required, &mut Default::default())
     }
 
     pub(crate) fn open_with_layout(
         directory: &Path,
-        store: common::kv::Store,
+        store: crate::kv::Store,
         layout: TableLayout,
         durability: file_io::DirectoryDurability,
         summary: &mut file_io::DirectorySyncSummary,
@@ -904,7 +904,7 @@ impl TabletStore {
                 continue;
             }
             let bound = |item| Included(Key::Root.for_tablet(id(item)).to_vec());
-            let range = common::kv::Range {
+            let range = crate::kv::Range {
                 start: bound(&group[0]),
                 end: bound(group.last().unwrap()),
             };
@@ -957,7 +957,7 @@ impl TabletStore {
     }
 
     fn root_coverage(
-        snapshot: &common::kv::Snapshot,
+        snapshot: &crate::kv::Snapshot,
         tablet: TabletId,
     ) -> Result<Option<TabletPublication>, Error> {
         Ok(snapshot
@@ -1049,7 +1049,7 @@ impl TabletStore {
     pub fn pin_columns(&self, tablet: TabletId, snapshot: &transaction::Snapshot, ids: &[u32]) -> Result<TabletRead, Error> {
         let mut read = self.pin_read(tablet, snapshot)?;
         let mut columns = ids.to_vec();
-        columns.push(common::row::Layout::GENERATION);
+        columns.push(storage_row::Layout::GENERATION);
         columns.sort_unstable();
         columns.dedup();
         Arc::get_mut(&mut read.overlay).ok_or(Error::InvalidExport)?.set_projection(&columns);
@@ -1093,7 +1093,7 @@ impl TabletView {
     fn load(
         tablet: TabletId,
         tables: Vec<PinnedTable>,
-        mut get: impl FnMut(Key) -> common::kv::Result<Option<Vec<u8>>>,
+        mut get: impl FnMut(Key) -> crate::kv::Result<Option<Vec<u8>>>,
     ) -> Result<Option<Self>, Error> {
         let Some(root) = get(Key::Root)? else {
             return if tables.is_empty() { Ok(None) } else { Err(Error::Corrupt) };
@@ -1278,8 +1278,8 @@ impl TabletView {
         }))
     }
 
-    fn key_range(&self, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> common::kv::Range {
-        let mut range = common::kv::Range::prefix(&row_namespace(self.tablet));
+    fn key_range(&self, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> crate::kv::Range {
+        let mut range = crate::kv::Range::prefix(&row_namespace(self.tablet));
         range.start = match lower {
             Bound::Unbounded => range.start,
             Bound::Included(key) => Bound::Included(row_prefix(self.tablet, key)),
@@ -1294,7 +1294,7 @@ impl TabletView {
     }
 }
 
-fn scan_task_ends(ranges: &[common::kv::Range], weights: &[u64], parts: usize) -> Vec<usize> {
+fn scan_task_ends(ranges: &[crate::kv::Range], weights: &[u64], parts: usize) -> Vec<usize> {
     // Tablet key ranges are half-open and have finite bounds after encoding.
     let mut intervals = ranges.iter().enumerate().filter_map(|(index, range)| {
         match (&range.start, &range.end) {
@@ -1350,11 +1350,11 @@ fn scan_task_ends(ranges: &[common::kv::Range], weights: &[u64], parts: usize) -
     ends
 }
 
-fn point_range(tablet: TabletId, key: &[u8], version: u64) -> common::kv::Range {
+fn point_range(tablet: TabletId, key: &[u8], version: u64) -> crate::kv::Range {
     let mut start = row_prefix(tablet, key);
     let end = Bound::Excluded(row_end(tablet, key));
     start.extend_from_slice(&(!version).to_be_bytes());
-    common::kv::Range {
+    crate::kv::Range {
         start: Bound::Included(start),
         end,
     }

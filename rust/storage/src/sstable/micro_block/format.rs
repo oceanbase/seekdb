@@ -15,7 +15,7 @@
 use super::checksum::{fold_u32, fold_u64};
 use super::hash_index::Buckets;
 use super::{Error, Result};
-use common::checksum::crc32c;
+use checksum::crc32c;
 
 pub(crate) const MICRO_BLOCK_MAGIC: u16 = 0x03ed;
 pub(crate) const MICRO_BLOCK_VERSION: u16 = 3;

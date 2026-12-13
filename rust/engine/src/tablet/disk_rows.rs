@@ -26,13 +26,13 @@ pub(crate) struct CommittedRows {
 
 impl TabletView {
 
-    pub(crate) fn disk_rows(&self, range: common::kv::Range, reverse: bool) -> Rows {
+    pub(crate) fn disk_rows(&self, range: crate::kv::Range, reverse: bool) -> Rows {
         self.project_disk_rows(range, reverse, None, None, true, None)
     }
 
     pub(crate) fn project_disk_rows(
         &self,
-        range: common::kv::Range,
+        range: crate::kv::Range,
         reverse: bool,
         lease: Option<&Arc<PhysicalReadLease>>,
         before: Option<(u64, u64)>,
@@ -131,7 +131,7 @@ impl Iterator for Rows {
 pub(crate) struct MixedRows {
     streams: Vec<(PinnedTable, Peekable<storage::sstable::VersionRows<PinnedTable>>)>,
     reverse: bool,
-    range: common::kv::Range,
+    range: crate::kv::Range,
     lease: Option<Arc<PhysicalReadLease>>,
     before: Option<(u64, u64)>,
     buffered: std::vec::IntoIter<(u64, PhysicalRow)>,
@@ -241,7 +241,7 @@ pub(crate) struct RangeEstimate {
 impl TabletView {
     pub(crate) fn native_estimate(
         &self,
-        range: &common::kv::Range,
+        range: &crate::kv::Range,
         keep: impl Fn(&[u8]) -> bool,
     ) -> Result<RangeEstimate, Error> {
         let mut bytes: u64 = 0;
@@ -267,7 +267,7 @@ impl TabletView {
 
     pub(crate) fn estimate_disk(
         &self,
-        range: &common::kv::Range,
+        range: &crate::kv::Range,
         parts: usize,
     ) -> Result<RangeEstimate, Error> {
         let mut estimate = self.native_estimate(range, |_| true)?;

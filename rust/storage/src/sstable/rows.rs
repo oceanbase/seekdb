@@ -16,9 +16,9 @@ use std::ops::{Bound, RangeBounds};
 use std::sync::Arc;
 
 use crate::sstable::micro_block::{self, Cell, FlatDatum, FlatFinishOptions, FlatWriter};
-use common::row::{Encoder, Fields, Layout};
+use storage_row::{Encoder, Fields, Layout};
 use micro_block::Error::InvalidData;
-use common::row::{FrozenRowVersion, FrozenTabletData};
+use storage_row::{FrozenRowVersion, FrozenTabletData};
 
 use super::{Result, Sstable, Writer, append_index, index_writer};
 use crate::sstable::{PhysicalRow, decode_key, row_namespace, row_prefix};
@@ -253,10 +253,10 @@ impl StoredValue {
         match self {
             StoredValue::Columns(generation, fields) => {
                 let mut row = Encoder::with_capacity(20 + fields.len() * 16);
-                let mut size = common::row::IMAGE_HEADER_BYTES;
+                let mut size = storage_row::IMAGE_HEADER_BYTES;
                 for (id, value) in fields {
                     let bytes = value.map(Self::read).transpose()?;
-                    size += common::row::field_size(bytes.as_deref());
+                    size += storage_row::field_size(bytes.as_deref());
                     if size > crate::sstable::MAX_STORED_VALUE_BYTES { return Err(InvalidData.into()); }
                     row.push(id, bytes.as_deref()).ok_or(InvalidData)?;
                 }
@@ -275,7 +275,7 @@ impl StoredRow {
             FrozenTabletData::Delete(payload)
         } else if let Some(ids) = opaque_projection {
             // A restored image may carry a complete framed row in one cell.
-            let selected = common::row::project(&payload, std::iter::empty(), ids, payload.len()).ok_or(InvalidData)?;
+            let selected = storage_row::project(&payload, std::iter::empty(), ids, payload.len()).ok_or(InvalidData)?;
             FrozenTabletData::Value(selected.into())
         } else {
             FrozenTabletData::Value(payload)

@@ -19,6 +19,7 @@ pub use transaction::{
     TabletId, Transaction, WriteTarget,
 };
 
+pub mod kv;
 mod tablet;
 mod tablet_lifecycle;
 mod layout;
@@ -76,8 +77,8 @@ impl From<wal::Error> for Error {
     }
 }
 
-impl From<common::kv::Error> for Error {
-    fn from(error: common::kv::Error) -> Self {
+impl From<crate::kv::Error> for Error {
+    fn from(error: crate::kv::Error) -> Self {
         Self::Tablet(error.into())
     }
 }

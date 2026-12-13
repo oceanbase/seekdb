@@ -25,7 +25,7 @@ pub const BITMAP_BYTES: usize = SHARD_PAGES / 8;
 const CACHE_SHARDS: usize = (1 << 20) / BITMAP_BYTES;
 
 pub fn space_checksum(seed: u64, data: &[u8]) -> u64 {
-    common::checksum::crc32c(seed, data)
+    checksum::crc32c(seed, data)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

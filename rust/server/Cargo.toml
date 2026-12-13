@@ -10,7 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 kv = { workspace = true }
-common = { workspace = true }
 variables = { workspace = true }
 engine = { workspace = true }
 native-catalog = { workspace = true }

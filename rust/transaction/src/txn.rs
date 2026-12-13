@@ -62,7 +62,7 @@ use crate::{
     StorageEffect,
 };
 
-pub use common::row::TxId;
+pub use storage_row::TxId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {

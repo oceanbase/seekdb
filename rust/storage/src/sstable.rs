@@ -23,7 +23,7 @@ use crate::io::{
     BlockError, BlockFile, BlockId, BlockKind, BlockObject, BlockObjectRef, BlockObjectWriter, GrowthPolicy,
     SpaceBudget, UnmarkedBlockFile,
 };
-use common::row::{TabletId, TxId};
+use storage_row::{TabletId, TxId};
 
 use crate::sstable::macro_block::{append_index, finish_index, index_writer};
 
@@ -43,7 +43,7 @@ pub const MAX_ROW_BYTES: usize = 16 * 1024 * 1024 - 1;
 pub struct PhysicalRow<V = u64> {
     pub key: Vec<u8>,
     pub version: V,
-    pub data: common::row::FrozenTabletData,
+    pub data: storage_row::FrozenTabletData,
 }
 
 mod rows;
@@ -56,7 +56,7 @@ pub const MAX_SPANNING_KEY_BYTES: usize = 4 * 1024 * 1024 + 4096;
 const MAX_SPANNING_MACRO_BYTES: usize = 2 * MAX_SPANNING_KEY_BYTES;
 // Reserve framing for a maximum-size single field plus its generation.
 pub const MAX_STORED_VALUE_BYTES: usize =
-    16 * 1024 * 1024 + common::row::IMAGE_HEADER_BYTES + common::row::field_size(None);
+    16 * 1024 * 1024 + storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(None);
 
 const INLINE: [u8; 8] = *b"STLEAF03";
 const MAGIC: [u8; 8] = *b"STROOT08";
@@ -101,7 +101,7 @@ pub struct Writer<'a> {
     leaves: Vec<Leaf>,
     macros: PageBuilder,
     overflow: Vec<BlockObject>,
-    layout: Option<std::sync::Arc<common::row::Layout>>,
+    layout: Option<std::sync::Arc<storage_row::Layout>>,
     single_through: u64,
     has_resolved: bool,
     transactions: BTreeMap<TxId, u64>,
@@ -123,7 +123,7 @@ pub struct Sstable {
     retirement: OnceLock<std::sync::Arc<()>>,
     macros: Index,
     overflow: Vec<BlockObject>,
-    layout: Option<std::sync::Arc<common::row::Layout>>,
+    layout: Option<std::sync::Arc<storage_row::Layout>>,
 }
 
 impl<'a> Writer<'a> {
@@ -345,7 +345,7 @@ impl AsRef<Sstable> for Sstable {
 }
 
 impl Sstable {
-    pub fn layout(&self) -> Option<&std::sync::Arc<common::row::Layout>> {
+    pub fn layout(&self) -> Option<&std::sync::Arc<storage_row::Layout>> {
         self.layout.as_ref()
     }
 
@@ -434,7 +434,7 @@ impl Sstable {
             None
         } else {
             Some(std::sync::Arc::new(
-                common::row::Layout::decode(layout).ok_or(micro_block::Error::InvalidData)?,
+                storage_row::Layout::decode(layout).ok_or(micro_block::Error::InvalidData)?,
             ))
         };
         let (index, refs) = rest

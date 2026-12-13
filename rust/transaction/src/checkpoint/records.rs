@@ -26,7 +26,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ops::{Range, RangeInclusive},
 };
-use wal::crc64;
+use checksum::crc64;
 
 const MAGIC: &[u8; 8] = b"TXREC005";
 pub(crate) const PAGE_BITS: u32 = 8;

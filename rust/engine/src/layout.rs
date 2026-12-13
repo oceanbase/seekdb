@@ -15,7 +15,7 @@
 //! Layouts share the metadata tablet's ordinary MVCC, WAL and checkpoint.
 //! Keys 0..=2 belong to application metadata. Tablet IDs identify incarnations.
 
-use common::row::Layout;
+use storage_row::Layout;
 use transaction::{Mutation, Snapshot, TabletId, Transaction};
 
 use crate::{Error, StorageEngine, METADATA_TABLET};

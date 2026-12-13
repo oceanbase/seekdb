@@ -310,7 +310,7 @@ fn simultaneous_transactions_on_the_same_counter_preserve_increments() {
 
 #[test]
 fn both_backends_preserve_atomic_changes_snapshots_and_conflicts() {
-    fn exercise(open: impl Fn(bool) -> common::kv::Store) {
+    fn exercise(open: impl Fn(bool) -> engine::kv::Store) {
         let store = open(true);
         let mut initial = store.begin().unwrap();
         initial.put(b"record", b"original").unwrap();
@@ -322,7 +322,7 @@ fn both_backends_preserve_atomic_changes_snapshots_and_conflicts() {
         writer.put(b"record", b"new").unwrap();
         writer.commit().unwrap();
         let result = stale.erase(b"record").and_then(|()| stale.commit());
-        assert!(matches!(result, Err(common::kv::Error::Conflict)));
+        assert!(matches!(result, Err(engine::kv::Error::Conflict)));
 
         let old = store.snapshot().unwrap();
         let mut tx = store.begin().unwrap();
@@ -338,12 +338,12 @@ fn both_backends_preserve_atomic_changes_snapshots_and_conflicts() {
         let reopened = open(false);
         let snapshot = reopened.snapshot().unwrap();
         let rows = snapshot.scan(Range::all()).unwrap()
-            .collect::<common::kv::Result<Vec<_>>>().unwrap();
+            .collect::<engine::kv::Result<Vec<_>>>().unwrap();
         assert_eq!(rows, vec![(b"head".to_vec(), b"selected".to_vec())]);
     }
 
     let files = tempdir().unwrap();
-    exercise(|create| common::kv::Store::new(kv::FileKV::open(files.path(), create).unwrap()));
+    exercise(|create| engine::kv::Store::new(kv::FileKV::open(files.path(), create).unwrap()));
 
     let directory = tempdir().unwrap();
     exercise(|create| {
@@ -352,7 +352,7 @@ fn both_backends_preserve_atomic_changes_snapshots_and_conflicts() {
         } else {
             KVStore::open_existing(directory.path())
         };
-        common::kv::Store::new(store.unwrap())
+        engine::kv::Store::new(store.unwrap())
     });
 }
 

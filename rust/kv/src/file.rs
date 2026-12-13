@@ -15,7 +15,7 @@
 //! File-backed KV. The manifest selects a durable prefix of the records file.
 //! Snapshots pin its index and descriptor.
 use std::sync::atomic::{AtomicBool, Ordering};
-use common::kv::{Backend, Cursor, Error, Range, Read, Result, Snapshot, Transaction, Write};
+use engine::kv::{Backend, Cursor, Error, Range, Read, Result, Snapshot, Transaction, Write};
 use file_io::{DirectoryDurability, DirectorySyncSummary, ExclusiveFile};
 use std::{
     collections::BTreeMap,
@@ -55,7 +55,7 @@ impl Head {
             return Err(Error::Corrupt("invalid metadata manifest"));
         }
         let number = |offset| u64::from_be_bytes(bytes[offset..offset + 8].try_into().unwrap());
-        if common::checksum::crc32c(0, &bytes[..32]) != number(32) {
+        if checksum::crc32c(0, &bytes[..32]) != number(32) {
             return Err(Error::Corrupt("metadata manifest checksum"));
         }
         Ok(Self {
@@ -75,7 +75,7 @@ impl Head {
         for number in [self.epoch, self.end, self.checksum] {
             bytes.extend_from_slice(&number.to_be_bytes());
         }
-        bytes.extend_from_slice(&common::checksum::crc32c(0, &bytes).to_be_bytes());
+        bytes.extend_from_slice(&checksum::crc32c(0, &bytes).to_be_bytes());
         let tmp = dir.join("metadata.tmp");
         let mut file = File::create(&tmp)?;
         file.write_all(&bytes)?;
@@ -279,7 +279,7 @@ fn recover(file: &File, head: Head) -> Result<(Index, u64)> {
     while pos < head.end {
         let mut header = [0; HEADER_BYTES as usize];
         input.read_exact(&mut header)?;
-        sum = common::checksum::crc32c(sum, &header);
+        sum = checksum::crc32c(sum, &header);
         let key_size = u32::from_be_bytes(header[..4].try_into().unwrap()) as u64;
         let size = u64::from_be_bytes(header[4..].try_into().unwrap());
         let offset = pos
@@ -288,7 +288,7 @@ fn recover(file: &File, head: Head) -> Result<(Index, u64)> {
             .ok_or(Error::Corrupt("invalid metadata key length"))?;
         let mut key = vec![0; key_size as usize];
         input.read_exact(&mut key)?;
-        sum = common::checksum::crc32c(sum, &key);
+        sum = checksum::crc32c(sum, &key);
         pos = offset;
         if size == DELETED {
             index.remove(&key);
@@ -304,7 +304,7 @@ fn recover(file: &File, head: Head) -> Result<(Index, u64)> {
                 return Err(Error::Corrupt("truncated metadata value"));
             }
             let len = (bytes.len() as u64).min(end - pos) as usize;
-            sum = common::checksum::crc32c(sum, &bytes[..len]);
+            sum = checksum::crc32c(sum, &bytes[..len]);
             input.consume(len);
             pos += len as u64;
         }
@@ -417,7 +417,7 @@ impl Appender<'_> {
         header[4..].copy_from_slice(&value.map_or(DELETED, |v| v.len() as u64).to_be_bytes());
         let offset = self.head.end + HEADER_BYTES + key_size as u64;
         for part in [&header[..], key, value.unwrap_or_default()] {
-            self.head.checksum = common::checksum::crc32c(self.head.checksum, part);
+            self.head.checksum = checksum::crc32c(self.head.checksum, part);
             self.out.write_all(part)?;
             self.head.end += part.len() as u64;
         }

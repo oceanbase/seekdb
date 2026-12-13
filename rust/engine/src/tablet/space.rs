@@ -58,7 +58,7 @@ impl TabletStore {
             let _guard = match self.publisher(tablet)?.try_lock() {
                 Ok(g) => g,
                 Err(TryLockError::WouldBlock) => continue,
-                Err(TryLockError::Poisoned(_)) => return Err(common::kv::Error::Poisoned.into()),
+                Err(TryLockError::Poisoned(_)) => return Err(crate::kv::Error::Poisoned.into()),
             };
             let Some(view) = self.tables.pin_existing(tablet)? else {
                 continue;

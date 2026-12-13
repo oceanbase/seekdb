@@ -34,7 +34,7 @@ const REFERENCE_SIZE: usize = 24;
 
 #[derive(Debug)]
 pub enum Error {
-    Metadata(common::kv::Error),
+    Metadata(crate::kv::Error),
     Storage(storage::sstable::Error),
     Corrupt,
     Stale,
@@ -42,8 +42,8 @@ pub enum Error {
     CommitUnknown(Box<Error>),
 }
 
-impl From<common::kv::Error> for Error {
-    fn from(error: common::kv::Error) -> Self {
+impl From<crate::kv::Error> for Error {
+    fn from(error: crate::kv::Error) -> Self {
         Self::Metadata(error)
     }
 }
@@ -64,7 +64,7 @@ type Result<T> = std::result::Result<T, Error>;
 type ViewChanges = Vec<(TabletId, Option<Arc<TabletView>>)>;
 
 pub struct Store {
-    metadata: common::kv::Store,
+    metadata: crate::kv::Store,
     data: BlockFile,
     publication: Arc<Mutex<Space>>,
     state: RwLock<State>,
@@ -87,7 +87,7 @@ struct State {
 
 impl Store {
     pub fn open(
-        metadata: common::kv::Store,
+        metadata: crate::kv::Store,
         path: &Path,
         config: BlockConfig,
         budget: SpaceBudget,
@@ -155,14 +155,14 @@ impl Store {
 
     // The publication mutex pairs the snapshot and cache generation. No
     // cache lock spans IO. Racing first pins reuse the winner's identity.
-    fn load(&self, tablet: TabletId, snapshot: &common::kv::Snapshot) -> Result<Option<Arc<TabletView>>> {
+    fn load(&self, tablet: TabletId, snapshot: &crate::kv::Snapshot) -> Result<Option<Arc<TabletView>>> {
         if let Some(view) = self.read_state()?.views.get(tablet) {
             return Ok(Some(view));
         }
         self.materialize(tablet, |k| snapshot.get(&k.for_tablet(tablet)))
     }
 
-    fn materialize(&self, tablet: TabletId, mut get: impl FnMut(Key) -> common::kv::Result<Option<Vec<u8>>>) -> Result<Option<Arc<TabletView>>> {
+    fn materialize(&self, tablet: TabletId, mut get: impl FnMut(Key) -> crate::kv::Result<Option<Vec<u8>>>) -> Result<Option<Arc<TabletView>>> {
         let manifest = get(Key::Manifest)?;
         let tables = self.open_tables(tablet, &decode(manifest.as_deref())?)?;
         let view = load_view(tablet, tables, get)?;
@@ -249,7 +249,7 @@ impl Store {
 
     // Dense requests share a bounded range scan per family. Never scan
     // through a gap in a sparse request or load unrelated tablet roots.
-    fn batch(&self, snapshot: &common::kv::Snapshot, ids: &[TabletId]) -> Result<Vec<Option<Arc<TabletView>>>> {
+    fn batch(&self, snapshot: &crate::kv::Snapshot, ids: &[TabletId]) -> Result<Vec<Option<Arc<TabletView>>>> {
         use std::ops::Bound::Included;
         let mut views: Vec<_> = {
             let state = self.read_state()?;
@@ -270,7 +270,7 @@ impl Store {
             } else {
                 let mut values = BTreeMap::new();
                 for family in [Key::Root, Key::Manifest, Key::HistoryFloor, Key::MajorBaseline] {
-                    let range = common::kv::Range {
+                    let range = crate::kv::Range {
                         start: Included(family.for_tablet(ids[start]).to_vec()),
                         end: Included(family.for_tablet(ids[end-1]).to_vec()),
                     };
@@ -327,7 +327,7 @@ impl Store {
     // Standalone sequence records do not change a tablet generation.
     pub(crate) fn update_metadata(
         &self,
-        update: impl FnOnce(&mut common::kv::Transaction<'_>) -> std::result::Result<(), super::Error>,
+        update: impl FnOnce(&mut crate::kv::Transaction<'_>) -> std::result::Result<(), super::Error>,
     ) -> std::result::Result<(), super::Error> {
         let mut publish = self.publication()?;
         let mut txn = self.metadata.begin()?;
@@ -349,7 +349,7 @@ impl Store {
     pub(crate) fn publish_with(
         &self,
         updates: impl IntoIterator<Item = Change>,
-        extra: impl FnOnce(&mut common::kv::Transaction<'_>) -> common::kv::Result<()>,
+        extra: impl FnOnce(&mut crate::kv::Transaction<'_>) -> crate::kv::Result<()>,
     ) -> Result<()> {
         let mut publish = self.publication()?;
         let mut txn = self.metadata.begin()?;
@@ -392,7 +392,7 @@ impl Store {
 impl Store {
     fn commit(
         &self,
-        txn: common::kv::Transaction<'_>,
+        txn: crate::kv::Transaction<'_>,
         changes: ViewChanges,
         space: &mut Space,
         install: Option<Install>,
@@ -401,7 +401,7 @@ impl Store {
         if let Err(error) = txn.commit() {
             if matches!(
                 error,
-                common::kv::Error::Conflict | common::kv::Error::TransactionAborted
+                crate::kv::Error::Conflict | crate::kv::Error::TransactionAborted
             ) {
                 return Err(error.into());
             }
@@ -432,7 +432,7 @@ fn replay_key(lsn: u64, tablet: TabletId) -> [u8;17] {
     key
 }
 
-fn scan_ids(snapshot: &common::kv::Snapshot, key: Key, after: Option<TabletId>, through: Option<TabletId>, limit: usize) -> Result<Vec<TabletId>> {
+fn scan_ids(snapshot: &crate::kv::Snapshot, key: Key, after: Option<TabletId>, through: Option<TabletId>, limit: usize) -> Result<Vec<TabletId>> {
     use std::ops::Bound::{Excluded, Included};
     let mut range = key.range();
     if let Some(id) = after { range.start = Excluded(key.for_tablet(id).to_vec()); }
@@ -443,7 +443,7 @@ fn scan_ids(snapshot: &common::kv::Snapshot, key: Key, after: Option<TabletId>, 
 fn load_view(
     tablet: TabletId,
     tables: Vec<PinnedTable>,
-    get: impl FnMut(Key) -> common::kv::Result<Option<Vec<u8>>>,
+    get: impl FnMut(Key) -> crate::kv::Result<Option<Vec<u8>>>,
 ) -> Result<Option<Arc<TabletView>>> {
     TabletView::load(tablet, tables, get)
         .map(|view| view.map(Arc::new))

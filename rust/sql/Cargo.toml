@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-common = { workspace = true }
+storage-row = { workspace = true }
 engine = { workspace = true }
 native-catalog = { workspace = true }
 binding = { workspace = true }

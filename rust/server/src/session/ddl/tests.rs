@@ -106,7 +106,7 @@ fn startup_requires_tablet_roots_to_match_installed_wal() {
     ];
     for (name, lsn) in invalid_positions {
         let dest = path.join(name);
-        let metadata = common::kv::Store::new(kv::KVStore::open(&dest).unwrap());
+        let metadata = engine::kv::Store::new(kv::KVStore::open(&dest).unwrap());
         let store = engine::TabletStore::open_with_store(&dest, metadata).unwrap();
         for root in instance.tablets().pin_all().unwrap() {
             let (through, replay_lsn) = if root.id() == tablet {

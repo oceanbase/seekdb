@@ -9,4 +9,5 @@ compression = { workspace = true }
 smallvec = "1.16.2"
 file-io = { workspace = true }
 tokio = { version = "=1.52.3", default-features = false, features = ["rt"] }
-common = { workspace = true }
+storage-row = { workspace = true }
+checksum = { workspace = true }

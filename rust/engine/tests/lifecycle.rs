@@ -48,7 +48,7 @@ fn open(root: &Path, create: bool) -> StorageEngine {
     StorageEngine::open_directory(
         dir,
         options,
-        common::kv::Store::new(metadata),
+        engine::kv::Store::new(metadata),
         &mut Default::default(),
     )
     .unwrap()
@@ -274,7 +274,7 @@ fn a_late_merge_preserves_newer_writes_deletions_and_old_readers() {
 #[test]
 fn partial_column_updates_keep_absent_null_and_empty_values_distinct() {
     fn columns(fields: &[(u32, Option<&[u8]>)]) -> Vec<u8> {
-        let mut encoder = common::row::Encoder::with_capacity(64);
+        let mut encoder = storage_row::Encoder::with_capacity(64);
         for &(id, value) in fields {
             encoder.push(id, value).unwrap();
         }
@@ -475,7 +475,7 @@ fn cross_tablet_commit_is_atomic_across_crashes_and_repeated_recovery() {
 
 #[test]
 fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
-    use common::row::{Column, Kind, Layout};
+    use storage_row::{Column, Kind, Layout};
     let dir = tempfile::tempdir().unwrap();
     let engine = open(dir.path(), true);
     let key = Column {

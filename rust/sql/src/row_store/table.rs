@@ -18,7 +18,7 @@ use catalog_metadata::native_table::VersionedColumns;
 use catalog_metadata::{Column, ColumnType, ColumnVisibility};
 use row_data::{ColumnDesc, OwnedRow, RowLayout, Value, ValueRef};
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, LobKind, SqlType};
-use common::row::{Encoder, Layout, Selection};
+use storage_row::{Encoder, Layout, Selection};
 use engine::TabletId;
 
 use super::Error;
@@ -270,7 +270,7 @@ impl Table {
         }
         let mut encoded =
             Encoder::with_capacity(32 + assigned.map_or(values.len(), <[u64]>::len) * 16);
-        let mut size = common::row::IMAGE_HEADER_BYTES;
+        let mut size = storage_row::IMAGE_HEADER_BYTES;
         for (slot, value) in values.iter().enumerate() {
             let column = self.layout.column(slot).ok_or(Error::InvalidRow)?;
             let integer;
@@ -318,7 +318,7 @@ impl Table {
             if slot == 0 {
                 continue;
             }
-            size += common::row::field_size(bytes);
+            size += storage_row::field_size(bytes);
             if size > engine::MAX_ROW_BYTES {
                 return Err(Error::RowTooLarge);
             }
@@ -358,7 +358,7 @@ impl Table {
     }
 
     /// Convert the supported native physical representations at the DDL boundary.
-    pub fn physical_layout(schema: &VersionedColumns) -> Result<common::row::Layout, Error> {
+    pub fn physical_layout(schema: &VersionedColumns) -> Result<storage_row::Layout, Error> {
         let full = Self::layout_for(schema.columns.iter().map(|c| &c.definition))?;
         Self::storage_layout(schema, &full)
     }
@@ -366,8 +366,8 @@ impl Table {
     fn storage_layout(
         schema: &VersionedColumns,
         full: &TableLayout,
-    ) -> Result<common::row::Layout, Error> {
-        use common::row::{Column, Kind, Layout};
+    ) -> Result<storage_row::Layout, Error> {
+        use storage_row::{Column, Kind, Layout};
         let mut columns = Vec::with_capacity(schema.columns.len());
         for (slot, column) in schema.columns.iter().enumerate() {
             let descriptor = full.layout.column(slot).ok_or(Error::InvalidRow)?;

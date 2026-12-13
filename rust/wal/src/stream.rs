@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use checksum::{crc64, crc64_with_seed};
 use crate::format::{
-    copied_bytes, crc64, crc64_with_seed, decode_group_header,
+    copied_bytes, decode_group_header,
     encode_entry, encode_group, encode_local_group, encode_segment_header, group_entries,
     segment_path, validate_group, validate_segment_header, zeroed_bytes, Error, GroupHeader,
     Result, SegmentHeader, SegmentSize, ENTRY_HEADER_SIZE, GROUP_HEADER_SIZE,

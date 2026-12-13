@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use file_io::{DirectoryDurability, DirectorySyncSummary, ExclusiveFile};
-use common::kv::Store;
+use crate::kv::Store;
 use crate::tablet::{TableLayout, TabletStore};
 use transaction::{EffectCommitError, Recovery};
 use wal::{BaseInfo, Env, RecoveryLog, SegmentSize, Stream};

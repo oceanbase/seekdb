@@ -16,7 +16,7 @@ use std::path::Path;
 
 use sql::RowStore;
 use kv::{FileKV, KVStore};
-use common::kv::Store;
+use engine::kv::Store;
 use engine::{Error, StorageDirectory};
 
 /// Process-owned handles. Storage metadata shares the local KV instance.
@@ -40,7 +40,7 @@ impl Instance {
         // Each WAL determines whether its own metadata can be created.
         let kv_dir = StorageDirectory::open(&directory.metadata_path(), directory.can_create_metadata())?;
         let file = FileKV::open(&kv_dir.metadata_path(), kv_dir.can_create_metadata())?;
-        let kv = KVStore::open_with_store(kv_dir, Store::new(file)).map_err(common::kv::Error::from)?;
+        let kv = KVStore::open_with_store(kv_dir, Store::new(file)).map_err(engine::kv::Error::from)?;
         let main = RowStore::open(directory, Store::new(kv.clone()))?;
         Ok(Self { main, kv })
     }

@@ -14,7 +14,7 @@
 
 //! A single output allocation. The caller supplies fields in stable ID order.
 
-use crate::row::{Fields, FORMAT};
+use crate::{Fields, FORMAT};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Selection<'a> {
@@ -74,7 +74,7 @@ impl Encoder {
     }
 
     pub fn finish_image(mut self, generation: u32) -> Option<Vec<u8>> {
-        self.push(crate::row::Layout::GENERATION, Some(&generation.to_le_bytes()))?;
+        self.push(crate::Layout::GENERATION, Some(&generation.to_le_bytes()))?;
         Some(self.finish())
     }
 

@@ -22,7 +22,8 @@ use records::RecordSection;
 
 use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc};
 
-use wal::{crc64, BaseInfo, MAX_LOG_BODY_SIZE};
+use checksum::crc64;
+use wal::{BaseInfo, MAX_LOG_BODY_SIZE};
 
 use crate::{
     log::{row_data_len, Decoder},

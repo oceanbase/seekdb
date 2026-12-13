@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use checksum::{crc64, crc64_with_seed};
 use std::fmt;
 
 pub const PHYSICAL_BLOCK_SIZE: u64 = 1 << 24;
@@ -172,62 +173,6 @@ impl SegmentSize {
 pub fn segment_path(directory: &std::path::Path, id: u64) -> std::path::PathBuf {
     directory.join(format!("{id:016x}.log"))
 }
-
-pub fn crc64(bytes: &[u8]) -> u64 {
-    crc64_with_seed(0, bytes)
-}
-
-pub fn crc64_with_seed(seed: u64, bytes: &[u8]) -> u64 {
-    let mut crc = seed;
-    let (chunks, remainder) = bytes.as_chunks::<8>();
-    for chunk in chunks {
-        let value = u64::from_le_bytes(*chunk) ^ crc;
-        crc = CRC_TABLES[7][(value & 0xff) as usize]
-            ^ CRC_TABLES[6][((value >> 8) & 0xff) as usize]
-            ^ CRC_TABLES[5][((value >> 16) & 0xff) as usize]
-            ^ CRC_TABLES[4][((value >> 24) & 0xff) as usize]
-            ^ CRC_TABLES[3][((value >> 32) & 0xff) as usize]
-            ^ CRC_TABLES[2][((value >> 40) & 0xff) as usize]
-            ^ CRC_TABLES[1][((value >> 48) & 0xff) as usize]
-            ^ CRC_TABLES[0][(value >> 56) as usize];
-    }
-    for byte in remainder {
-        crc = CRC_TABLES[0][((crc ^ u64::from(*byte)) & 0xff) as usize] ^ (crc >> 8);
-    }
-    crc
-}
-
-const fn make_crc_tables() -> [[u64; 256]; 8] {
-    let mut tables = [[0; 256]; 8];
-    let mut index = 0;
-    while index < 256 {
-        let mut value = index as u64;
-        let mut bit = 0;
-        while bit < 8 {
-            value = if value & 1 != 0 {
-                (value >> 1) ^ 0xc96c5795d7870f42
-            } else {
-                value >> 1
-            };
-            bit += 1;
-        }
-        tables[0][index] = value;
-        index += 1;
-    }
-    let mut table = 1;
-    while table < 8 {
-        let mut index = 0;
-        while index < 256 {
-            let previous = tables[table - 1][index];
-            tables[table][index] = (previous >> 8) ^ tables[0][(previous & 0xff) as usize];
-            index += 1;
-        }
-        table += 1;
-    }
-    tables
-}
-
-static CRC_TABLES: [[u64; 256]; 8] = make_crc_tables();
 
 fn get_u16(bytes: &[u8], offset: usize) -> Result<u16> {
     let value = bytes.get(offset..offset + 2).ok_or(Error::Corrupt)?;

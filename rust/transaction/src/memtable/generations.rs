@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use common::row::TabletId;
+use storage_row::TabletId;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct RedoStart {

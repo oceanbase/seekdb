@@ -19,7 +19,7 @@ use super::format::{
     HAS_COLUMN_CHECKSUM, SELECTIVE_ENCODING_ROW_STORE,
 };
 use super::{Error, Result};
-use common::checksum::crc32c;
+use checksum::crc32c;
 
 const RAW: u8 = 0;
 const DICT: u8 = 1;

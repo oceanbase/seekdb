@@ -152,7 +152,7 @@ impl super::TabletView {
         let data = if let Some((transaction, sequence)) = earlier {
             let mut encoded = super::row_prefix(self.tablet, key);
             super::append_pending_identity(&mut encoded, transaction, sequence);
-            let range = common::kv::Range {
+            let range = crate::kv::Range {
                 start: std::ops::Bound::Included(encoded.clone()),
                 end: std::ops::Bound::Included(encoded),
             };
@@ -493,7 +493,7 @@ impl TabletStore {
 
     pub(crate) fn lock_publisher(&self, tablet: TabletId) -> Result<MutexGuard<'_, ()>, Error> {
         // A second flush must observe the published root before capturing rows.
-        self.publisher(tablet)?.lock().map_err(|_| common::kv::Error::Poisoned.into())
+        self.publisher(tablet)?.lock().map_err(|_| crate::kv::Error::Poisoned.into())
     }
 
     pub(crate) fn publisher(&self, tablet: TabletId) -> Result<&std::sync::Mutex<()>, Error> {
@@ -513,7 +513,7 @@ impl TabletStore {
             .iter()
             .zip(selected)
             .filter(|(_, selected)| *selected)
-            .map(|(publisher, _)| publisher.lock().map_err(|_| common::kv::Error::Poisoned.into()))
+            .map(|(publisher, _)| publisher.lock().map_err(|_| crate::kv::Error::Poisoned.into()))
             .collect()
     }
 
@@ -530,7 +530,7 @@ impl TabletStore {
         mut rows: impl Iterator<Item = transaction::Result<FrozenTabletRow>>,
         old: PhysicalTablet,
         reader: Option<&transaction::Reader>,
-        layout: Option<Arc<common::row::Layout>>,
+        layout: Option<Arc<storage_row::Layout>>,
     ) -> Result<StagedFlush, Error> {
         let tablet = boundary.tablet_id();
         let lower = boundary.lower_exclusive();
