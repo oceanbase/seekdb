@@ -104,6 +104,7 @@ impl Session {
             None => self.begin_transaction(!implicit)?,
         };
         let instance = self.instance.clone();
+        let engine = instance.engine();
         let mut deadlines = WriteDeadlines {
             transaction: txn.deadline(),
             statement: self
@@ -121,12 +122,10 @@ impl Session {
                 Some((deadline, _)) => ExecContext::new(deadline, None),
                 None => ExecContext::default(),
             };
-            let statement = instance.engine()
-                .begin_statement(&txn)
+            let statement = engine.begin_statement(&txn)
                 .map_err(QueryError::Transaction)?;
             let attempt = (|| {
-                let snapshot = instance
-                    .engine().statement_snapshot(&statement)
+                let snapshot = engine.statement_snapshot(&statement)
                     .map_err(QueryError::Transaction)?;
                 let mut access = Access {
                     instance: &instance,
@@ -141,7 +140,7 @@ impl Session {
                 };
                 operation(&mut access, &mut writer, control)
             })();
-            if let Err(error) = instance.engine().end_statement(&txn, &statement, attempt.is_err()) {
+            if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
                 return match attempt {
                     Err(QueryError::Transaction(Deadlock | TimedOut)) => attempt,
@@ -192,15 +191,14 @@ impl Session {
                 result => return result,
             }
             if implicit {
-                instance
-                    .engine().refresh_retry_snapshot(&txn)
+                engine.refresh_retry_snapshot(&txn)
                     .map_err(QueryError::Transaction)?;
             }
         })();
 
         if implicit && result.is_ok() {
-            if let Err(error) = instance.engine().commit(&txn) {
-                let _ = instance.engine().abort(&txn);
+            if let Err(error) = engine.commit(&txn) {
+                let _ = engine.abort(&txn);
                 return Err(QueryError::storage(error));
             }
         } else if implicit
@@ -216,7 +214,7 @@ impl Session {
                 ) | QueryError::Output(_))
             )
         {
-            if let Err(error) = instance.engine().abort(&txn) {
+            if let Err(error) = engine.abort(&txn) {
                 if !implicit {
                     self.active = Some(txn);
                 }

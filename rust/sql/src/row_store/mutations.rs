@@ -122,7 +122,7 @@ fn index_keys<'a>(
 }
 
 impl RowStore {
-    pub fn insert(
+    pub(crate) fn insert(
         &self,
         tx: &Transaction,
         statement: &Statement,
@@ -143,7 +143,7 @@ impl RowStore {
         )
     }
 
-    pub fn delete(
+    pub(crate) fn delete(
         &self,
         tx: &Transaction,
         statement: &Statement,
@@ -164,7 +164,7 @@ impl RowStore {
         )
     }
 
-    pub fn update(
+    pub(crate) fn update(
         &self,
         tx: &Transaction,
         statement: &Statement,
