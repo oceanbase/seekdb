@@ -25,8 +25,8 @@ use fulltext::{
 };
 use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{OwnedRow, Row, RowLayout, Value};
-use sql::{PinnedTable, RowStore, Table};
-use sql::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
+use crate::{PinnedTable, RowStore, Table};
+use crate::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
 use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use engine::{Snapshot, TabletId, Transaction};
@@ -34,15 +34,15 @@ use engine::{Snapshot, TabletId, Transaction};
 use crate::session::QueryError;
 use native_catalog::Catalog;
 
-impl From<sql::RowStoreError> for QueryError {
-    fn from(error: sql::RowStoreError) -> Self {
+impl From<crate::RowStoreError> for QueryError {
+    fn from(error: crate::RowStoreError) -> Self {
         match error {
-            sql::RowStoreError::Unsupported => Self::Unsupported,
-            sql::RowStoreError::InvalidRow => Self::InvalidRow,
-            sql::RowStoreError::RowTooLarge => Self::RowTooLarge,
-            sql::RowStoreError::Tablet(error) => Self::tablet(error),
-            sql::RowStoreError::Transaction(error) => Self::Transaction(error),
-            sql::RowStoreError::RowConflict(release) => Self::RowConflict(release),
+            crate::RowStoreError::Unsupported => Self::Unsupported,
+            crate::RowStoreError::InvalidRow => Self::InvalidRow,
+            crate::RowStoreError::RowTooLarge => Self::RowTooLarge,
+            crate::RowStoreError::Tablet(error) => Self::tablet(error),
+            crate::RowStoreError::Transaction(error) => Self::Transaction(error),
+            crate::RowStoreError::RowConflict(release) => Self::RowConflict(release),
         }
     }
 }
@@ -89,16 +89,16 @@ pub(crate) fn table_columns(definition: &[u8]) -> Result<VersionedColumns, Query
 
 // Instances created before typed definitions stored their CREATE TABLE SQL.
 fn legacy_columns(definition: &[u8]) -> Result<Vec<ColumnDefinition>, QueryError> {
-    let parsed = sql::parse_statement(
+    let parsed = crate::parse_statement(
         definition,
-        sql::StackBounds {
+        crate::StackBounds {
             low: 0,
             high: usize::MAX,
         },
         Default::default(),
     )
     .map_err(|_| QueryError::Unsupported)?;
-    let sql::Statement::Ddl(sql::DdlStatement::CreateTable(create)) = parsed
+    let crate::Statement::Ddl(crate::DdlStatement::CreateTable(create)) = parsed
         .classify::<()>()
         .map_err(|_| QueryError::InvalidRow)?
     else {
@@ -190,10 +190,10 @@ impl ReadCatalog for Access<'_> {
     fn lookup_table(
         &mut self,
         source: TableReference<'_>,
-    ) -> Result<ReadTable<Table>, sql::StatementError<QueryError>> {
+    ) -> Result<ReadTable<Table>, crate::StatementError<QueryError>> {
         let table = self
             .table(source)
-            .map_err(sql::StatementError::Catalog)?;
+            .map_err(crate::StatementError::Catalog)?;
         Ok(ReadTable {
             database: source.database.unwrap_or(self.database).to_vec(),
             name: source.name.to_vec(),
@@ -235,7 +235,7 @@ impl ReadCatalog for Access<'_> {
 fn scan(
     table: &PinnedTable,
     selection: ScanBounds,
-) -> Result<sql::RowCursor<'_>, QueryError> {
+) -> Result<crate::RowCursor<'_>, QueryError> {
     let (first, last) = match selection {
         ScanBounds::Full => (None, None),
         ScanBounds::PrimaryKey(key) => (Some(key), Some(key)),
@@ -244,7 +244,7 @@ fn scan(
     Ok(table.scan(first, last)?)
 }
 
-pub(crate) struct QueryCursor<'a>(sql::RowCursor<'a>);
+pub(crate) struct QueryCursor<'a>(crate::RowCursor<'a>);
 
 impl Cursor for QueryCursor<'_> {
     type Error = QueryError;

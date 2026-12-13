@@ -64,7 +64,7 @@ impl Session {
     pub(super) fn write(
         &mut self,
         database: &[u8],
-        write: sql::WriteSource<'_>,
+        write: crate::WriteSource<'_>,
         parameters: Option<&[Value]>,
         dependencies: &[RelationDependency],
     ) -> Result<Reply, QueryError> {
@@ -79,9 +79,9 @@ impl Session {
             let (_, changed) =
                 plan.execute(writer, &storage, parameters, Default::default(), control)?;
             let tag = match plan.kind {
-                sql::WriteKind::Insert => "INSERT",
-                sql::WriteKind::Update => "UPDATE",
-                sql::WriteKind::Delete => "DELETE",
+                crate::WriteKind::Insert => "INSERT",
+                crate::WriteKind::Update => "UPDATE",
+                crate::WriteKind::Delete => "DELETE",
             };
             Ok(Reply::Command(tag, Some(changed)))
         })
@@ -166,7 +166,7 @@ impl Session {
                         // enclosing transaction and release it before the next attempt.
                         loop {
                             // The condition variable wakes on lock release. Only
-                            // socket EOF and process shutdown need periodic checks.
+                            // client disconnects and shutdown need periodic checks.
                             let check_client = Duration::from_millis(50);
                             let wait = self.check_write(&deadlines)?.map_or(
                                 check_client,
@@ -185,10 +185,7 @@ impl Session {
                 Err(QueryError::Transaction(StaleWrite))
                     if implicit || txn.isolation() == Isolation::ReadCommitted => {}
                 Err(QueryError::Transaction(StaleSchema)) if implicit => {}
-                Err(QueryError::Evaluation(scalar::Error::Interrupted(
-                    scalar::ExecutionInterruption::TimedOut
-                    | scalar::ExecutionInterruption::TransactionTimedOut,
-                ))) => {
+                Err(QueryError::StatementTimeout | QueryError::TransactionTimeout) => {
                     self.check_write(&deadlines)?;
                     return Err(executor::ReadInterruption::TimedOut.into());
                 }
@@ -245,7 +242,7 @@ impl Session {
         &self,
         deadlines: &WriteDeadlines,
     ) -> Result<Option<(Instant, WriteTimeout)>, QueryError> {
-        if crate::shutdown::requested() || crate::postgres::closed(&self.socket) {
+        if (self.disconnected)() {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "connection closed during write",

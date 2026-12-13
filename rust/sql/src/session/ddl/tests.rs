@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use super::{Catalog, Ddl, QueryError};
-use crate::instance::Instance;
-use sql::RowStore;
+use crate::session::tests::Instance;
+use crate::RowStore;
 use std::time::{Duration, Instant};
 use engine::{Isolation, Mutation, TabletId};
 

@@ -17,13 +17,12 @@ use variables::instance::{Config, Input};
 use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use row_data::Value;
 use std::cell::RefCell;
-use std::net::TcpStream;
 use std::time::Instant;
 use std::{io, num::NonZeroUsize, sync::Arc};
 
 use native_catalog::Catalog;
-use sql::{PointRead, RowStore, Table};
-use sql::{
+use crate::{PointRead, RowStore, Table};
+use crate::{
     DdlStatement, SavepointCommand, SessionCommand, Statement,
     TransactionAccess, TransactionCommand, TransactionIsolation, TransactionSetting,
     SessionValue, VariableAssignment, VariableProjection, VariableScope, VariableValue,
@@ -35,11 +34,13 @@ use crate::system_view;
 mod ddl;
 mod point_reads;
 mod write;
+#[cfg(test)]
+mod tests;
 
 use point_reads::PointReads;
 
 #[derive(Debug, Clone)]
-pub(crate) enum QueryError {
+pub enum QueryError {
     Syntax,
     InvalidParameters,
     ChangedResultType,
@@ -59,20 +60,39 @@ pub(crate) enum QueryError {
     Configuration(Arc<io::Error>),
     ActiveTransaction,
     Output(Arc<io::Error>),
-    Evaluation(scalar::Error),
+    StatementTimeout,
+    TransactionTimeout,
+    Cancelled,
+    DivisionByZero,
+    NumericOverflow,
+    Evaluation(String),
     Transaction(engine::TransactionError),
     RowConflict(Option<engine::LockRelease>),
 }
 
 impl From<scalar::Error> for QueryError {
     fn from(error: scalar::Error) -> Self {
-        Self::Evaluation(error)
+        use scalar::{Error as Eval, ExecutionInterruption};
+        match error {
+            Eval::Interrupted(ExecutionInterruption::TransactionTimedOut) => Self::TransactionTimeout,
+            Eval::Interrupted(ExecutionInterruption::TimedOut) => Self::StatementTimeout,
+            Eval::Interrupted(_) => Self::Cancelled,
+            Eval::DivisionByZero => Self::DivisionByZero,
+            Eval::Overflow { .. }
+            | Eval::UnsignedOverflow { .. }
+            | Eval::NegationOverflow
+            | Eval::NumericFunctionOverflow
+            | Eval::FloatingOverflow { .. }
+            | Eval::SignedSubtractOverflow { .. }
+            | Eval::MixedIntegerOverflow { .. } => Self::NumericOverflow,
+            other => Self::Evaluation(format!("{other:?}")),
+        }
     }
 }
 
 impl From<executor::ReadInterruption> for QueryError {
     fn from(error: executor::ReadInterruption) -> Self {
-        Self::Evaluation(scalar::Error::Interrupted(error))
+        scalar::Error::Interrupted(error).into()
     }
 }
 
@@ -82,12 +102,12 @@ impl From<executor::MemoryLimit> for QueryError {
     }
 }
 
-pub(crate) enum Reply {
+pub enum Reply {
     Command(&'static str, Option<u64>),
     Rows,
 }
 
-pub(crate) type QueryRows = (Vec<sql::SelectColumn>, Vec<Vec<Value>>);
+pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<Value>>);
 
 impl From<io::Error> for QueryError {
     fn from(error: io::Error) -> Self {
@@ -118,12 +138,12 @@ impl QueryError {
         }
     }
 
-    pub(crate) fn plan(error: sql::StatementError<Self>) -> Self {
+    pub(crate) fn plan(error: crate::StatementError<Self>) -> Self {
         match error {
-            sql::StatementError::Catalog(error) => error,
-            sql::StatementError::Evaluation(error) => Self::Evaluation(error),
-            sql::StatementError::Syntax => Self::Syntax,
-            sql::StatementError::UnknownColumn => Self::UnknownColumn,
+            crate::StatementError::Catalog(error) => error,
+            crate::StatementError::Evaluation(error) => error.into(),
+            crate::StatementError::Syntax => Self::Syntax,
+            crate::StatementError::UnknownColumn => Self::UnknownColumn,
             _ => Self::Unsupported,
         }
     }
@@ -131,22 +151,22 @@ impl QueryError {
 }
 
 #[derive(Clone)]
-pub(crate) struct PreparedMetadata {
-    pub database: String,
-    pub dependencies: Vec<RelationDependency>,
+pub struct PreparedMetadata {
+    database: String,
+    dependencies: Vec<RelationDependency>,
     pub parameters: Vec<Option<sql_types::SqlType>>,
-    pub columns: Vec<sql::SelectColumn>,
+    pub columns: Vec<crate::SelectColumn>,
 }
 
-fn parse(source: &[u8], settings: sql::CompileSettings) -> Result<sql::ParsedStatement<'_>, QueryError> {
-    sql::parse_statement(
+fn parse(source: &[u8], settings: crate::CompileSettings) -> Result<crate::ParsedStatement<'_>, QueryError> {
+    crate::parse_statement(
         source,
-        sql::StackBounds { low: 0, high: usize::MAX },
+        crate::StackBounds { low: 0, high: usize::MAX },
         settings,
     ).map_err(|_| QueryError::Syntax)
 }
 
-type ReadPlan = sql::CompiledQuery<Table, engine::TabletId>;
+type ReadPlan = crate::CompiledQuery<Table, engine::TabletId>;
 
 enum ReadExecution {
     Ordinary(ReadPlan, Vec<Value>),
@@ -162,10 +182,10 @@ impl ReadExecution {
     }
 }
 
-fn compile_read(access: &Access<'_>, query: sql::QuerySource<'_>, parameters: bool)
+fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: bool)
     -> Result<ReadPlan, QueryError>
 {
-    sql::prepare_select(access.database, query, parameters, || Ok(Access {
+    crate::prepare_select(access.database, query, parameters, || Ok(Access {
         instance: access.instance,
         snapshot: access.snapshot.clone(),
         database: access.database,
@@ -173,17 +193,17 @@ fn compile_read(access: &Access<'_>, query: sql::QuerySource<'_>, parameters: bo
     })).map_err(QueryError::plan)
 }
 
-fn compile_write(access: &Access<'_>, source: sql::WriteSource<'_>, parameters: bool)
-    -> Result<sql::CompiledWrite<Table>, QueryError>
+fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: bool)
+    -> Result<crate::CompiledWrite<Table>, QueryError>
 {
-    sql::prepare_write(source, parameters, |table, _| {
-        access.write_table(table).map_err(sql::StatementError::Catalog)
+    crate::prepare_write(source, parameters, |table, _| {
+        access.write_table(table).map_err(crate::StatementError::Catalog)
     }).map_err(QueryError::plan)
 }
 
-pub(crate) struct Session {
+pub struct Session {
     instance: RowStore,
-    socket: TcpStream,
+    disconnected: Box<dyn Fn() -> bool + Send + Sync>,
     client_id: u32,
     database: String,
     started: bool,
@@ -200,12 +220,26 @@ struct TransactionOverrides {
     read_only: Option<bool>,
 }
 
+impl RowStore {
+    pub fn database_exists(&self, database: &str) -> Result<bool, QueryError> {
+        let snapshot = self.engine().snapshot(None).map_err(QueryError::Transaction)?;
+        Catalog::new(self.engine())
+            .database_exists(&snapshot, database)
+            .map_err(QueryError::catalog)
+    }
+}
+
 impl Session {
-    pub(crate) fn new(instance: RowStore, config: Arc<Config>, socket: TcpStream, client_id: u32) -> Self {
+    pub fn new(
+        instance: RowStore,
+        config: Arc<Config>,
+        disconnected: impl Fn() -> bool + Send + Sync + 'static,
+        client_id: u32,
+    ) -> Self {
         let snapshot = config.snapshot();
         Self {
             instance,
-            socket,
+            disconnected: Box::new(disconnected),
             client_id,
             database: native_catalog::DEFAULT_DATABASE.to_owned(),
             started: false,
@@ -217,7 +251,7 @@ impl Session {
         }
     }
 
-    pub(crate) fn start(&mut self, database: Option<&str>) -> Result<(), QueryError> {
+    pub fn start(&mut self, database: Option<&str>) -> Result<(), QueryError> {
         if !self.started {
             if let Some(database) = database {
                 self.select_database(database.as_bytes())?;
@@ -229,36 +263,29 @@ impl Session {
 
     fn select_database(&mut self, database: &[u8]) -> Result<(), QueryError> {
         let database = std::str::from_utf8(database).map_err(|_| QueryError::Syntax)?;
-        let snapshot = self
-            .instance
-            .snapshot(None)
-            .map_err(QueryError::Transaction)?;
-        if !Catalog::new(&self.instance)
-            .database_exists(&snapshot, database)
-            .map_err(QueryError::catalog)?
-        {
+        if !self.instance.database_exists(database)? {
             return Err(QueryError::catalog(native_catalog::Error::DatabaseNotFound));
         }
         self.database = database.to_owned();
         Ok(())
     }
 
-    fn compile_settings(&self) -> sql::CompileSettings {
-        sql::CompileSettings::default()
+    fn compile_settings(&self) -> crate::CompileSettings {
+        crate::CompileSettings::default()
     }
 
-    pub(crate) fn rolls_back_to_savepoint(&self, sql: &[u8]) -> bool {
+    pub fn rolls_back_to_savepoint(&self, sql: &[u8]) -> bool {
         parse(sql, self.compile_settings()).is_ok_and(|statement| {
             matches!(statement.classify::<QueryError>(),
                 Ok(Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_)))))
         })
     }
 
-    pub(crate) fn describe_prepared(&self, source: &[u8]) -> Result<PreparedMetadata, QueryError> {
+    pub fn describe_prepared(&self, source: &[u8]) -> Result<PreparedMetadata, QueryError> {
         let parsed = parse(source, self.compile_settings())?;
         let count = usize::from(parsed.parameter_count().map_err(|error| match error {
-            sql::PrepareError::Unsupported => QueryError::Unsupported,
-            sql::PrepareError::TooManyParameters => QueryError::TooManyParameters,
+            crate::PrepareError::Unsupported => QueryError::Unsupported,
+            crate::PrepareError::TooManyParameters => QueryError::TooManyParameters,
         })?);
         let statement = parsed.classify::<QueryError>().map_err(QueryError::plan)?;
         let dependencies = RefCell::new(Vec::new());
@@ -308,13 +335,13 @@ impl Session {
         Ok(Access { instance: &self.instance, snapshot, database, dependencies })
     }
 
-    pub(crate) fn query(
+    pub fn query(
         &mut self,
         query: &[u8],
         prepared: Option<(&PreparedMetadata, &[Value])>,
         failed_transaction: bool,
         mut emit: impl FnMut(
-            &[sql::SelectColumn],
+            &[crate::SelectColumn],
             Vec<Vec<Value>>,
         ) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
@@ -417,12 +444,12 @@ impl Session {
     fn read(
         &mut self,
         database: &[u8],
-        query: sql::QuerySource<'_>,
+        query: crate::QuerySource<'_>,
         parameters: Option<&[Value]>,
         dependencies: &[RelationDependency],
         point: Option<PointRead<'_>>,
         emit: &mut impl FnMut(
-            &[sql::SelectColumn],
+            &[crate::SelectColumn],
             Vec<Vec<Value>>,
         ) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
@@ -454,7 +481,7 @@ impl Session {
         &mut self,
         database: &[u8],
         emit: &mut impl FnMut(
-            &[sql::SelectColumn],
+            &[crate::SelectColumn],
             Vec<Vec<Value>>,
         ) -> Result<(), QueryError>,
         compile: impl FnOnce(&Access<'_>, &mut PointReads) -> Result<ReadExecution, QueryError>,
@@ -554,7 +581,7 @@ impl Session {
     fn emit_rows(
         &self,
         (columns, rows): QueryRows,
-        emit: &mut impl FnMut(&[sql::SelectColumn], Vec<Vec<Value>>) -> Result<(), QueryError>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<Value>>) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
         emit(&columns, rows)?;
         Ok(Reply::Rows)

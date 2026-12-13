@@ -15,8 +15,8 @@
 use std::num::NonZeroU64;
 
 use native_catalog::{Catalog, CatalogEdit, Index, RelationId, TableName};
-use sql::{DdlStatement, TransactionCommand};
-use sql::{RowStore, Table};
+use crate::{DdlStatement, TransactionCommand};
+use crate::{RowStore, Table};
 use engine::{Isolation, TabletId, Transaction};
 
 use crate::rows::{table_name, Access};
@@ -108,7 +108,7 @@ impl Session {
                     database: self.database.as_bytes(),
                     dependencies: None,
                 };
-                let reference = sql::TableReference {
+                let reference = crate::TableReference {
                     database: index.database,
                     name: index.table,
                 };

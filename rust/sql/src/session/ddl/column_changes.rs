@@ -14,10 +14,10 @@
 
 use catalog_metadata::native_table::{ColumnLifetime, VersionedColumn};
 use native_catalog::Catalog;
-use sql::{ColumnChange, TableReference};
+use crate::{ColumnChange, TableReference};
 
 use crate::rows::{table_columns, table_name};
-use sql::Table;
+use crate::Table;
 
 use super::{Ddl, QueryError, Session};
 
@@ -91,11 +91,10 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{TcpListener, TcpStream};
     use std::num::NonZeroUsize;
     use std::sync::Arc;
 
-    use crate::instance::Instance;
+    use crate::session::tests::Instance;
     use row_data::Value;
     use variables::instance::Config;
 
@@ -119,10 +118,7 @@ mod tests {
         let config_path = dir.path().join("etc/test.conf");
         Config::install(&config_path, Default::default()).unwrap();
         let config = Arc::new(Config::open(&config_path, Default::default()).unwrap());
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (socket, _) = listener.accept().unwrap();
-        let mut session = Session::new(main.clone(), config, socket, 1);
+        let mut session = Session::new(main.clone(), config, || false, 1);
         query(&mut session, "CREATE TABLE people(id BIGINT PRIMARY KEY, city BIGINT, age BIGINT)");
         query(&mut session, "INSERT INTO people VALUES(1, 10, 20)");
         main.checkpoint().unwrap();
@@ -184,10 +180,7 @@ mod tests {
         let config_path = dir.path().join("etc/test.conf");
         Config::install(&config_path, Default::default()).unwrap();
         let config = Arc::new(Config::open(&config_path, Default::default()).unwrap());
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (socket, _) = listener.accept().unwrap();
-        let mut session = Session::new(instance.clone(), config, socket, 1);
+        let mut session = Session::new(instance.clone(), config, || false, 1);
 
         query(
             &mut session,

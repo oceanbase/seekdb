@@ -13,10 +13,9 @@
 // limitations under the License.
 use native_catalog::Error as Catalog;
 use pgwire::error::{ErrorInfo, PgWireError};
-use scalar::{Error as Eval, ExecutionInterruption};
 use engine::TransactionError as Tx;
 
-use crate::session::QueryError;
+use sql::QueryError;
 
 pub(super) fn error(code: &str, message: impl Into<String>) -> PgWireError {
     PgWireError::UserError(Box::new(ErrorInfo::new(
@@ -67,23 +66,11 @@ pub(super) fn query_error(query: QueryError) -> PgWireError {
             ("40001", "transaction snapshot was invalidated")
         }
         QueryError::Transaction(Tx::Deadlock) => ("40P01", "deadlock detected"),
-        QueryError::Evaluation(Eval::Interrupted(ExecutionInterruption::TransactionTimedOut)) => {
-            ("57014", "transaction timeout")
-        }
-        QueryError::Evaluation(Eval::Interrupted(ExecutionInterruption::TimedOut)) => {
-            ("57014", "statement timeout")
-        }
-        QueryError::Evaluation(Eval::Interrupted(_)) => ("57014", "query canceled"),
-        QueryError::Evaluation(Eval::DivisionByZero) => ("22012", "division by zero"),
-        QueryError::Evaluation(
-            Eval::Overflow { .. }
-            | Eval::UnsignedOverflow { .. }
-            | Eval::NegationOverflow
-            | Eval::NumericFunctionOverflow
-            | Eval::FloatingOverflow { .. }
-            | Eval::SignedSubtractOverflow { .. }
-            | Eval::MixedIntegerOverflow { .. },
-        ) => ("22003", "numeric value out of range"),
+        QueryError::TransactionTimeout => ("57014", "transaction timeout"),
+        QueryError::StatementTimeout => ("57014", "statement timeout"),
+        QueryError::Cancelled => ("57014", "query canceled"),
+        QueryError::DivisionByZero => ("22012", "division by zero"),
+        QueryError::NumericOverflow => ("22003", "numeric value out of range"),
         QueryError::Configuration(failure) => return error("22023", failure.to_string()),
         QueryError::Output(failure) => {
             return PgWireError::IoError(std::io::Error::new(failure.kind(), failure))

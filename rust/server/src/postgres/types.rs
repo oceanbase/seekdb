@@ -23,7 +23,7 @@ use sql_types::{
     TextType,
 };
 
-use crate::session::QueryError;
+use sql::QueryError;
 
 use super::errors::error;
 use super::numeric::Numeric;
@@ -213,7 +213,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                         Some(Value::Unsigned(value))
                     } else {
                         Some(Value::Decimal(
-                            scalar::Decimal::from_sql_text(bytes)
+                            sql_decimal::Decimal::from_sql_text(bytes)
                                 .map_err(|_| error("22P02", "invalid numeric parameter"))?
                                 .into(),
                         ))

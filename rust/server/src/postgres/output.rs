@@ -25,7 +25,7 @@ use pgwire::messages::Message;
 use row_data::Value;
 use sql::SelectColumn;
 
-use crate::session::QueryError;
+use sql::QueryError;
 
 use super::types;
 

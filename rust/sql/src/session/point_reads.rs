@@ -16,7 +16,7 @@ use std::{collections::VecDeque, sync::Arc};
 
 use native_catalog::{Catalog, TableName};
 use row_data::Value;
-use sql::{CompileSettings, PointRead, QuerySource, Statement};
+use crate::{CompileSettings, PointRead, QuerySource, Statement};
 use sql_types::{IntegerType, SqlType};
 
 use super::{compile_read, parse, QueryError, ReadExecution, ReadPlan};
@@ -205,7 +205,7 @@ mod tests {
         use super::super::ddl::Ddl;
 
         let directory = tempfile::tempdir().unwrap();
-        let instance = crate::instance::Instance::open(directory.path()).unwrap().main;
+        let instance = crate::session::tests::Instance::open(directory.path()).unwrap().main;
         let tablet = Ddl::new(&instance)
             .create_table(
                 "items",

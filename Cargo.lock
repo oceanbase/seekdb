@@ -1207,10 +1207,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
- "catalog-metadata",
  "engine",
- "executor",
- "fulltext",
  "futures-util",
  "kv",
  "libc",
@@ -1220,13 +1217,12 @@ dependencies = [
  "rand",
  "refpact",
  "row-data",
- "scalar",
  "sql",
+ "sql-decimal",
  "sql-types",
  "tempfile",
  "tokio",
  "variables",
- "wal",
 ]
 
 [[package]]
@@ -1322,12 +1318,16 @@ dependencies = [
  "engine",
  "executor",
  "fulltext",
+ "kv",
  "native-catalog",
  "parser",
  "row-data",
  "scalar",
  "sql-types",
  "storage-row",
+ "tempfile",
+ "variables",
+ "wal",
 ]
 
 [[package]]

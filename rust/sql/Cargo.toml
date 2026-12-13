@@ -15,6 +15,10 @@ parser = { workspace = true }
 row-data = { workspace = true }
 scalar = { workspace = true }
 sql-types = { workspace = true }
+variables = { workspace = true }
+fulltext = { workspace = true }
 
 [dev-dependencies]
-fulltext = { workspace = true }
+tempfile = "3"
+kv = { workspace = true }
+wal = { workspace = true }

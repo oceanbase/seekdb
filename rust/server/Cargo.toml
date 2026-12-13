@@ -22,16 +22,12 @@ postgres-types = "0.2"
 rand = "0.10"
 tokio = { version = "1", features = ["net", "rt", "time"] }
 sql = { workspace = true }
-catalog-metadata = { workspace = true }
-executor = { workspace = true }
-fulltext = { workspace = true }
 row-data = { workspace = true }
-scalar = { workspace = true }
+sql-decimal = { workspace = true }
 sql-types = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
-wal = { workspace = true }
 
 [build-dependencies]
 refpact = "=0.9.0"

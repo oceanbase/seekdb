@@ -25,7 +25,7 @@ use executor::{
 };
 use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
-use sql::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
+use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, IntegerWidth, SqlType};
 use variables::{instance::Snapshot, Key};
 
@@ -176,8 +176,8 @@ pub(crate) fn select_plan(
     query: QuerySource<'_>,
     relation: Relation,
     parameters: bool,
-) -> Result<sql::CompiledQuery<Relation, ()>, QueryError> {
-    sql::prepare_select(relation.schema(), query, parameters, || {
+) -> Result<crate::CompiledQuery<Relation, ()>, QueryError> {
+    crate::prepare_select(relation.schema(), query, parameters, || {
         Ok(View {
             relation,
             rows: Vec::new(),
@@ -264,9 +264,9 @@ impl ReadCatalog for View {
     fn lookup_table(
         &mut self,
         source: TableReference<'_>,
-    ) -> Result<ReadTable<Relation>, sql::StatementError<QueryError>> {
+    ) -> Result<ReadTable<Relation>, crate::StatementError<QueryError>> {
         if resolve(source) != Some(self.relation) {
-            return Err(sql::StatementError::Catalog(
+            return Err(crate::StatementError::Catalog(
                 QueryError::UnknownTable,
             ));
         }

@@ -22,7 +22,6 @@ use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use native_catalog::Catalog;
 use sql::RowStore;
 use futures_util::SinkExt;
 use pgwire::api::auth::sasl::scram::{gen_salted_password, ScramAuth, SCRAM_ITERATIONS};
@@ -46,7 +45,7 @@ use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
 use row_data::Value;
 use variables::instance::Config;
 
-use crate::session::{PreparedMetadata, Reply, Session};
+use sql::{PreparedMetadata, Reply, Session};
 
 pub(crate) enum Authentication {
     Local(RowStore),
@@ -111,13 +110,7 @@ fn validate_account(
         return Err(PgWireError::InvalidPassword(user.unwrap_or("").to_owned()));
     }
     let database = database.unwrap_or(native_catalog::DEFAULT_DATABASE);
-    let snapshot = instance
-        .snapshot(None)
-        .map_err(|e| errors::query_error(crate::session::QueryError::Transaction(e)))?;
-    if !Catalog::new(instance)
-        .database_exists(&snapshot, database)
-        .map_err(|e| errors::query_error(crate::session::QueryError::catalog(e)))?
-    {
+    if !instance.database_exists(database).map_err(errors::query_error)? {
         return Err(PgWireError::UserError(Box::new(
             pgwire::error::ErrorInfo::new(
                 "FATAL".into(),
@@ -159,11 +152,12 @@ pub(crate) fn serve(
 ) -> io::Result<()> {
     stream.set_nonblocking(true)?;
     stream.set_nodelay(true)?;
+    let peer = stream.try_clone()?;
     let query = Arc::new(QueryHandler {
         session: Arc::new(Mutex::new(Session::new(
             instance,
             config,
-            stream.try_clone()?,
+            move || crate::shutdown::requested() || closed(&peer),
             id,
         ))),
         output: Arc::new(stream.try_clone()?),
@@ -433,7 +427,7 @@ impl ExtendedQueryHandler for QueryHandler {
 }
 
 /// Peek without consuming the next command or changing socket configuration.
-pub(crate) fn closed(stream: &TcpStream) -> bool {
+fn closed(stream: &TcpStream) -> bool {
     // Observe a FIN even if the receive queue still holds another command.
     #[cfg(target_os = "linux")]
     let event = libc::POLLRDHUP;

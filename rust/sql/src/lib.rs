@@ -12,7 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! SQL statement planning and execution over caller-provided catalog and transaction access.
+//! SQL sessions, planning and execution over the storage engine.
+
+mod session;
+mod rows;
+mod system_view;
+pub use session::{PreparedMetadata, QueryError, Reply, Session};
 
 mod catalog;
 mod codegen;
@@ -30,8 +35,6 @@ mod temporal;
 mod statement;
 pub use settings::{CompileSettings, SqlMode, SqlModeError};
 mod write;
-mod transaction;
-pub use transaction::{run_retryable_statement, run_statement, StatementAttempt, StatementHost};
 pub use ddl::{ColumnChange, CreateIndex, CreateTable, CreateTableElements, DdlStatement, InlineIndex};
 pub use select::{prepare_select, QueryBatches, ReadCatalog, ReadTable, SelectColumn, SelectExplanation, CompiledQuery};
 pub use statement::{parse_statement, ParsedStatement,
