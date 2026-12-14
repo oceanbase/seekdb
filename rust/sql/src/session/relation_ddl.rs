@@ -215,7 +215,11 @@ impl RowStore {
             for row in rows {
                 let (key, row) = row.map_err(Error::Tablet)?;
                 if !DefinitionKind::matches(&row.value) {
-                    tablets.extend(Table::decode(&row.value)?.tablets());
+                    let table = Table::decode(&row.value)?;
+                    if !table.schema.is_empty() {
+                        self.engine().stage_layout(&tx, table.tablet, None).map_err(Error::Storage)?;
+                    }
+                    tablets.extend(table.tablets());
                 }
                 tables.push((key, row.value));
             }
@@ -509,6 +513,13 @@ impl RowStore {
                     let partitions = table.additional_tablets.len() + 1;
                     let tablets = self.engine().stage_create_tablets(tx, old.len() - 1).map_err(Error::Storage)?;
                     let tablet = tablets[0];
+                    if !table.schema.is_empty() {
+                        let schema = catalog_metadata::native_table::VersionedColumns::decode(&table.schema)
+                            .map_err(|_| Error::InvalidCatalog)?;
+                        let layout = crate::Table::physical_layout(&schema).map_err(|_| Error::InvalidCatalog)?;
+                        self.engine().stage_layout(tx, table.tablet, None).map_err(Error::Storage)?;
+                        self.engine().stage_layout(tx, tablet, Some(&layout)).map_err(Error::Storage)?;
+                    }
                     let mut groups = tablets.chunks_exact(partitions);
                     let data = groups.next().ok_or(Error::InvalidCatalog)?;
                     for (index, group) in indexes.iter_mut().zip(groups) {

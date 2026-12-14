@@ -19,7 +19,9 @@ use std::num::{NonZeroU32, NonZeroU64};
 const TABLE_FORMAT: &[u8; 4] = b"STB3";
 const PARTITIONED_TABLE_FORMAT: &[u8; 4] = b"STB4";
 const POSTGRES_TABLE_FORMAT: &[u8; 4] = b"STB5";
-pub const ROLE_PREFIX: u8 = 3;
+// The bare [2] key is the OID counter. Roles always append a nonempty name
+// and must sort before the storage layout keys at [3].
+pub(super) const ROLE_PREFIX: u8 = 2;
 // Views share the relation namespace but own no storage tablets.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DefinitionKind {
