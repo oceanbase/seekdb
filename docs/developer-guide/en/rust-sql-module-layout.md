@@ -16,7 +16,7 @@ The following dependencies are direct dependencies within the SQL pipeline. Shar
 - `parser` owns the AST and the source ranges. It has no dependency on another SQL crate.
 - `bound-statement` owns the typed query and write descriptions. `BoundQuery` and `BoundWrite` contain resolved identifiers and operands. The model uses resolved facts and source ranges for diagnostics.
 - `binding` depends on `parser` and `bound-statement`. It resolves names, types, expressions, and statement-specific syntax.
-- `scalar` owns the scalar program, its evaluator, and `EvalContext`. Codegen builds programs. The executor and PL runtime supply the statement clock and time zone when they evaluate a program.
+- `scalar` owns the scalar program, its evaluator, and `EvalContext`. Codegen builds programs. The executor supplies the statement clock and time zone when it evaluates a program.
 - `physical-plan` depends on `scalar`. It owns physical plan descriptions. A read root connects scans, row operators, blocking operators, and joins through child plans.
 - `rewrite` normalizes predicates in bound query blocks. It depends on `bound-statement`.
 - `logical-plan` defines relational operators over bound expressions and relation IDs.
@@ -24,7 +24,6 @@ The following dependencies are direct dependencies within the SQL pipeline. Shar
 - `codegen` lowers that tree to a `PhysicalPlan` containing the operator root and output layout. It selects access paths and join implementations, assigns physical slots and identifies shared expressions within projections.
 - `executor` depends on `physical-plan` and `scalar`. It creates cursors, buffers, and partition workers on a statement snapshot. Consumers pull typed batches with a result layout. Adjacent row operators borrow storage input and produce owned values when a batch crosses the executor boundary.
 - `row-store` opens the main storage engine and uses resolved table descriptors to encode and decode rows, scan primary and secondary keys, and stage row and index mutations in the same statement.
-- `pl-runtime` depends on `parser` and `scalar`. SQL binding and PL share declaration rules in `sql-types`.
 - `sql-engine` composes parsing, binding, planning, and execution. It owns compiled query and write plans and translates errors before they reach the caller.
 
 Each crate manifest declares its direct dependencies. The [workspace manifest](../../../Cargo.toml) defines local dependency paths under `[workspace.dependencies]`. Look there to find a package's source directory by name. The approved direct dependencies are listed in [the dependency policy](../../../rust/dependencies.txt).
@@ -79,7 +78,7 @@ active holds come from the engine's current state.
 ## Where to make a change
 
 - Add grammar and syntax details in `parser`. Return written facts through the existing AST accessors.
-- Resolve business rules in the binding code or the command that owns them. Put declaration validation shared with PL in `sql-types`.
+- Resolve business rules in the binding code or the command that owns them. Put shared declaration validation in `sql-types`.
 - Normalize bound predicates in `rewrite`. Construct relational operators in `optimizer`. Select access paths and compile physical operators in `codegen`.
 - Change row processing in `executor` and scalar evaluation in `scalar`. Keep filtering and projection incremental.
 - Change PostgreSQL authentication, prepared statement handling, and result encoding in the `server/src/postgres.rs` module.

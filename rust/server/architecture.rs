@@ -22,7 +22,6 @@ const SQL: &[&str] = &[
     "binding",
     "executor",
     "scalar",
-    "pl_runtime",
 ];
 const CATALOG: &[&str] = &["native_catalog", "catalog_metadata"];
 const SQL_DATA: &[&str] = &["sql_types", "sql_decimal", "row_data"];
@@ -70,7 +69,7 @@ pub fn check(workspace: &Workspace, root: &Path) {
     forbid_dependency("engine uses the KV contract", &["engine"], &["kv"]);
     forbid_dependency(
         "SQL processing uses caller-provided catalog and row access",
-        &["parser", "binding", "executor", "scalar", "pl_runtime"],
+        &["parser", "binding", "executor", "scalar"],
         &[ENGINE, &["native_catalog", "local"]].concat(),
     );
     forbid_dependency(
@@ -104,7 +103,6 @@ pub fn check(workspace: &Workspace, root: &Path) {
             "scalar",
             "catalog_metadata",
             "fulltext",
-            "pl_runtime",
         ],
     );
 

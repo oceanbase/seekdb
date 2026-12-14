@@ -20,7 +20,6 @@ members = [
     "rust/parser",
     "rust/path-utils",
     "rust/physical-types",
-    "rust/pl-runtime",
     "rust/row-data",
     "rust/scalar",
     "rust/server",

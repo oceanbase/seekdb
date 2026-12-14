@@ -46,7 +46,6 @@ load("//bazel:defs.bzl", "cc_library")
         "native_sql_headers",
         "number_parser",
         "path_utils",
-        "pl_runtime_headers",
         "regex_engine_headers",
         "spatial_covering",
         "spatial_covering_headers",
