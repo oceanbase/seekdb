@@ -4,7 +4,7 @@ on:
   workflow_call:
   workflow_dispatch:
   pull_request:
-    branches: [master, 'release/**']
+    branches: [master, seekrust, 'release/**']
     types: [opened, reopened, synchronize, ready_for_review]
   schedule:
     - cron: '30 9 * * *'
@@ -150,13 +150,14 @@ jobs:
           export FORWARDING_HOST="${{ vars.FORWARDING_HOST || '' }}"
           .github/script/seekdb/compile.sh
 
-      - name: Test
-        id: test
+      - name: Test engine recovery and SQL sessions
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: cargo test --locked --offline -p engine -p sql --lib --test lifecycle
+
+      - name: Run pgtest
         shell: bash
         run: |
           set -euo pipefail
-          RUN_DIR=$(mktemp -d "${RUNNER_TEMP:?}/native-postgres.XXXXXX")
-          python3 -m pip install --target "$RUN_DIR/client" 'psycopg[binary]==3.2.10'
-          cd "$GITHUB_WORKSPACE"
-          PYTHONPATH="$RUN_DIR/client" python3 tests/recovery/native_server.py "$SEEKDB_BINARY_PATH" \
+          tools/sqltest/bin/linux-amd64/sqltest -j 24 --test-root tests/pgtest --seekdb "$SEEKDB_BINARY_PATH" \
             | tee -a "$GITHUB_STEP_SUMMARY"
