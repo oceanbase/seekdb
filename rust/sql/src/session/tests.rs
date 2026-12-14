@@ -136,3 +136,27 @@ fn index_snapshot_survives_main_wal_recycling() {
     let rows = query(&mut reader, "SELECT data FROM payloads WHERE id=20").unwrap();
     assert!(rows == [vec![payload]]);
 }
+
+#[test]
+fn sql_diagnostics_preserve_commit_uncertainty_and_hide_storage_details() {
+    use engine::{TransactionError, WalError};
+    use sql_error::SqlState;
+    use std::io;
+
+    let wal_full = Error::Transaction(TransactionError::Wal(WalError::NoSpace));
+    let error = QueryError::storage(wal_full).into_diagnostic().unwrap();
+    assert_eq!(error.state, SqlState::DISK_FULL);
+
+    let published = Error::CommitUnknown(Box::new(Error::Io(io::ErrorKind::StorageFull.into())));
+    let error = QueryError::storage(published).into_diagnostic().unwrap();
+    assert_eq!(error.state, SqlState::STATEMENT_COMPLETION_UNKNOWN);
+
+    let private = Error::Io(io::Error::other("/private/path"));
+    let error = QueryError::storage(private).into_diagnostic().unwrap();
+    assert_eq!(error.state, SqlState::INTERNAL_ERROR);
+    assert!(!error.message.contains("/private/path"));
+    assert!(error.detail.is_none());
+
+    let output = QueryError::from(io::Error::from(io::ErrorKind::BrokenPipe));
+    assert_eq!(output.into_diagnostic().unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+}

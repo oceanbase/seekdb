@@ -41,7 +41,7 @@ pub use tablet_lifecycle::{StagedTablet, METADATA_TABLET};
 pub use maintenance::{MaintenanceReport, DEFAULT_MAINTENANCE_INTERVAL};
 pub use startup::{StorageDirectory, StorageOptions};
 pub use file_io::DirectoryDurability;
-pub use wal::SegmentSize;
+pub use wal::{Error as WalError, SegmentSize};
 
 use std::io;
 use std::sync::{Arc, Mutex};
