@@ -22,7 +22,7 @@ fn emit() {
 
 #[test]
 fn reload_rotate_and_drain() {
-    for invalid in ["", "bogus", "info,wal=", "info,=debug"] {
+    for invalid in ["", "bogus", "1", "info,wal=debug"] {
         assert!(invalid.parse::<logger::Filter>().is_err());
     }
     let dir = tempfile::tempdir().unwrap();
@@ -30,7 +30,8 @@ fn reload_rotate_and_drain() {
     fs::write(path.join("seekdb.log.keep"), "unrelated").unwrap();
     let logger = Logger::start(path, "info".parse().unwrap(), 200, 2).unwrap();
     emit();
-    logger.set_filter("info,logging=debug".parse().unwrap());
+    let filter = "info".parse::<logger::Filter>().unwrap();
+    logger.set_filter(filter.with_target("logging", tracing::Level::DEBUG));
     for _ in 0..12 {
         tracing::info!("rotate");
     }

@@ -14,7 +14,7 @@
 
 use error::transaction::Failure as TxFailure;
 use crate::rows::{Access, RelationDependency};
-use variables::instance::{Change, Config, Input, Scope};
+use variables::instance::{Change, Config, Input};
 use variables::{Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use row_data::Value;
 use std::cell::RefCell;
@@ -289,7 +289,7 @@ impl Session {
                 self.set_session(variable).map(|()| Reply::Command("SET", None))
             }
             Statement::Session(SessionCommand::SetGlobalVariables(variables)) => {
-                self.set_globals(variables.into_iter().map(|variable| (Scope::Both, variable)))?;
+                self.set_globals(variables)?;
                 Ok(Reply::Command("SET", None))
             }
             Statement::Session(SessionCommand::AlterSystem(changes)) => {
@@ -432,14 +432,12 @@ impl Session {
         }
     }
 
-    fn set_globals<'a>(&self, assignments: impl IntoIterator<Item = (Scope, VariableAssignment<'a>)>)
-        -> error::Result<()>
-    {
+    fn set_globals(&self, assignments: Vec<VariableAssignment<'_>>) -> error::Result<()> {
         let snapshot = self.config.snapshot();
-        let changes = assignments.into_iter().map(|(scope, assignment)| {
+        let changes = assignments.into_iter().map(|assignment| {
             let key = Key::named(assignment.name).ok_or_else(crate::diagnostic::unknown_variable)?;
             let value = self.setting_input(assignment.value, &snapshot.effective)?;
-            Ok(Change { key, value, scope })
+            Ok(Change::new(key, value))
         }).collect::<error::Result<Vec<_>>>()?;
         self.update_global(&changes)
     }
@@ -592,10 +590,10 @@ impl Session {
             VariableScope::Global => {
                 let mut changes = Vec::new();
                 if let Some(isolation) = isolation {
-                    changes.push(Change::both(Key::TransactionIsolation, Some(Input::Text(config_isolation(isolation).name().to_owned()))));
+                    changes.push(Change::new(Key::TransactionIsolation, Some(Input::Text(config_isolation(isolation).name().to_owned()))));
                 }
                 if let Some(read_only) = read_only {
-                    changes.push(Change::both(Key::TransactionReadOnly, Some(Input::Text(read_only.to_string()))));
+                    changes.push(Change::new(Key::TransactionReadOnly, Some(Input::Text(read_only.to_string()))));
                 }
                 self.update_global(&changes)?;
             }

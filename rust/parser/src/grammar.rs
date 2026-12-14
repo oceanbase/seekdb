@@ -2178,13 +2178,12 @@ peg::parser! {
                 column:(value:(string() / name:ident() { Node::new(Kind::String,vec![]).text(name.text) }) {
                     Node::new(Kind::LikeClause,vec![value,Node::new(Kind::String,vec![]).text("\\".into())])
                 })? {? Ok(Node::new(Kind::ShowColumns,vec![Node::new(Kind::Int,vec![]),Node::relation(table)?,Node::missing(),Node::optional(column)])) }
-        rule config_scope() -> u64 = kw("scope") "=" _ value:(kw("memory") { 0 } / kw("spfile") { 1 } / kw("both") { 2 }) { value }
         rule config_value() -> Node = kw("default") { Node::new(Kind::Default,vec![]) }
             / string() / temporal_literal() / bool_null() / system_variable() / number()
             / start:position!() "-" _ value:number() {? Node::unary("-",value,start) }
         rule config_assignment() -> Node = name:ident() "=" _ value:config_value()
-            comment:(kw("comment") value:string() { value })? scope:config_scope()? {
-                Node::new(Kind::ConfigAction,vec![Node::name(name),value,Node::optional(comment),Node::missing()]).value(scope.unwrap_or(2))
+            comment:(kw("comment") value:string() { value })? {
+                Node::new(Kind::ConfigAction,vec![Node::name(name),value,Node::optional(comment)])
             }
         rule tracepoint_option() -> Node
             = kw("tp_name") ("=" _)? name:(string() / name:ident() { Node::name(name) }) { Node::new(Kind::TracepointName,vec![name]) }
@@ -2231,7 +2230,7 @@ peg::parser! {
             }
             / kw("checkpoint") { Node::new(Kind::Freeze,vec![Node::new(Kind::HiddenInt,vec![]).value(1),Node::missing(),Node::missing()]) }
             / kw("set_tp") ("," _ &tracepoint_option())? options:(tracepoint_option() ** ("," _)) { Node::new(Kind::SetTracepoint,vec![Node::list(Kind::TracepointOptions,options),Node::missing()]) }
-            / kw("reset") actions:((name:ident() scope:config_scope()? { Node::new(Kind::ConfigAction,vec![Node::name(name)]).value(scope.unwrap_or(2)) }) ++ ("," _)) {
+            / kw("reset") actions:((name:ident() { Node::new(Kind::ConfigAction,vec![Node::name(name)]) }) ++ ("," _)) {
                 Node::new(Kind::ResetConfig,vec![Node::new(Kind::ConfigList,actions)])
             }
             / kw("set")? actions:(config_assignment() ++ ("," _)) { Node::new(Kind::SetConfig,vec![Node::new(Kind::ConfigList,actions)]) }

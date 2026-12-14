@@ -15,7 +15,6 @@
 use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, RoleSelection, UnaryOperand, VariableScope};
 
 use crate::{ddl, CompileSettings, DdlStatement};
-use variables::instance::Scope;
 
 pub struct StackBounds {
     pub low: usize,
@@ -190,7 +189,7 @@ pub enum SessionCommand<'sql> {
     SetTransaction(parser::TransactionSetting),
     Savepoint(SavepointCommand<'sql>),
     SetGlobalVariables(Vec<VariableAssignment<'sql>>),
-    AlterSystem(Vec<(Scope, VariableAssignment<'sql>)>),
+    AlterSystem(Vec<VariableAssignment<'sql>>),
     ShowVariables { scope: VariableScope, like: Option<(&'sql [u8], &'sql [u8])> },
     SetRole(RoleActivation),
     SetNames { charset: &'sql [u8], collation: Option<&'sql [u8]> },
@@ -252,16 +251,11 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     }
     if let Some(assignments) = root.configuration() {
         let changes = assignments.map(|assignment| {
-            let scope = match assignment.scope {
-                parser::ConfigurationScope::Memory => Scope::Memory,
-                parser::ConfigurationScope::Spfile => Scope::File,
-                parser::ConfigurationScope::Both => Scope::Both,
-            };
             let value = match assignment.action {
                 parser::ConfigurationAction::Reset => VariableValue::Default,
                 parser::ConfigurationAction::Set { value, .. } => variable_value(value),
             };
-            (scope, VariableAssignment { name: assignment.name, value })
+            VariableAssignment { name: assignment.name, value }
         });
         return Some(SessionCommand::AlterSystem(changes.collect()));
     }

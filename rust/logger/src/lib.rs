@@ -57,30 +57,22 @@ pub struct Filter(Targets);
 impl FromStr for Filter {
     type Err = io::Error;
 
-    // Accept a default level followed by optional module overrides. Targets
-    // alone would silently treat a misspelled level as a new module name.
     fn from_str(text: &str) -> io::Result<Self> {
-        let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid log filter");
-        let level = |s: &str| {
-            let name = s.trim();
-            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphabetic()) {
-                return Err(invalid());
-            }
-            name.parse::<LevelFilter>().map_err(|_| invalid())
-        };
-        let mut parts = text.split(',');
-        let mut targets = Targets::new().with_default(level(parts.next().unwrap())?);
-        for part in parts {
-            let (module, directive) = part.split_once('=').ok_or_else(invalid)?;
-            let module = module.trim();
-            if !module.split("::").all(|name| {
-                !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            }) {
-                return Err(invalid());
-            }
-            targets = targets.with_target(module, level(directive)?);
+        let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid log level");
+        let name = text.trim();
+        // LevelFilter also accepts numeric aliases and an empty string.
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return Err(invalid());
         }
-        Ok(Self(targets))
+        let level = name.parse::<LevelFilter>().map_err(|_| invalid())?;
+        Ok(Self(Targets::new().with_default(level)))
+    }
+}
+
+impl Filter {
+    /// Module paths are available to Rust callers only.
+    pub fn with_target(self, target: &str, level: tracing::Level) -> Self {
+        Self(self.0.with_target(target, level))
     }
 }
 
