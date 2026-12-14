@@ -1,6 +1,6 @@
 """Shared settings for the seekdb Bazel build."""
 
-VERSION = "1.5.0"
+VERSION = "2.0.0"
 DEFAULT_LOG_FILE_SIZE_MB = 256
 RPM_LOG_FILE_SIZE_MB = 16
 
