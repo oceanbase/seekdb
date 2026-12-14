@@ -103,27 +103,6 @@ impl LogicalTypeId {
             _ => return None,
         })
     }
-
-    pub const fn physical_type(self) -> PhysicalType {
-        use LogicalTypeId::*;
-        match self {
-            Null => PhysicalType::Null,
-            TinyInt | SmallInt | MediumInt | Integer | BigInt => PhysicalType::I64,
-            UnsignedTinyInt | UnsignedSmallInt | UnsignedMediumInt | UnsignedInteger
-            | UnsignedBigInt | Bit => PhysicalType::U64,
-            Float | UnsignedFloat => PhysicalType::F32,
-            Double | UnsignedDouble => PhysicalType::F64,
-            Decimal => PhysicalType::BigDecimal,
-            // Native date offsets count days, times and timestamps use microseconds.
-            Date => PhysicalType::I32,
-            DateTime | Time | Timestamp => PhysicalType::I64,
-            Year | Enum => PhysicalType::U16,
-            Set => PhysicalType::U64,
-            Char | Varchar | TinyText | Text | MediumText | LongText
-            | Binary | Varbinary | TinyBlob | Blob | MediumBlob | LongBlob
-            | Json | Geometry => PhysicalType::Bytes,
-        }
-    }
 }
 
 mod definition;
@@ -191,7 +170,30 @@ impl LogicalType {
     }
 
     pub const fn physical_type(&self) -> PhysicalType {
-        self.id().physical_type()
+        use LogicalTypeId::*;
+        match self.id() {
+            Null => PhysicalType::Null,
+            TinyInt | SmallInt | MediumInt | Integer | BigInt => PhysicalType::I64,
+            UnsignedTinyInt | UnsignedSmallInt | UnsignedMediumInt | UnsignedInteger
+            | UnsignedBigInt | Bit => PhysicalType::U64,
+            Float | UnsignedFloat => PhysicalType::F32,
+            Double | UnsignedDouble => PhysicalType::F64,
+            // Choose a signed coefficient that holds every value of this declaration.
+            Decimal => match self.as_decimal().expect("DECIMAL has a declaration").precision() {
+                1..=9 => PhysicalType::I32,
+                10..=18 => PhysicalType::I64,
+                19..=38 => PhysicalType::I128,
+                _ => PhysicalType::I256,
+            },
+            // Native date offsets count days, times and timestamps use microseconds.
+            Date => PhysicalType::I32,
+            DateTime | Time | Timestamp => PhysicalType::I64,
+            Year | Enum => PhysicalType::U16,
+            Set => PhysicalType::U64,
+            Char | Varchar | TinyText | Text | MediumText | LongText
+            | Binary | Varbinary | TinyBlob | Blob | MediumBlob | LongBlob
+            | Json | Geometry => PhysicalType::Bytes,
+        }
     }
 
     pub const fn is_integer(&self) -> bool {

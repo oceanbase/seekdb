@@ -109,7 +109,7 @@ impl DecimalType {
         Self::new(self.precision + rhs.precision, self.scale + rhs.scale)
     }
 
-    pub fn precision(self) -> u8 {
+    pub const fn precision(self) -> u8 {
         self.precision
     }
 

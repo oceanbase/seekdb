@@ -79,6 +79,16 @@ fn numeric_functions_reject_non_numeric_results_with_the_same_payload_width() {
     assert_eq!(absolute(Value::Unsigned(u64::MAX), LogicalType::UNSIGNED_BIGINT), Ok(Value::Unsigned(u64::MAX)));
     assert_eq!(absolute(Value::Signed(-3), time), Err(Error::TypeMismatch));
     assert_eq!(absolute(Value::Unsigned(1), bit), Err(Error::TypeMismatch));
+    for precision in [9, 18, 38, 65] {
+        let decimal = DecimalType::new(precision, 2).unwrap();
+        let target = LogicalType::decimal(decimal);
+        let kind = Node::assignment(0, &target, OverflowPolicy::Error).unwrap();
+        assert!(matches!(kind, Node::AssignDecimal { target, .. } if target == decimal));
+        assert_eq!(absolute(Value::Signed(-3), target.clone()), Err(Error::TypeMismatch));
+        let input = Value::Decimal(Arc::new(Decimal::from_sql_text(b"-3.25").unwrap()));
+        let expected = Value::Decimal(Arc::new(Decimal::from_sql_text(b"3.25").unwrap()));
+        assert_eq!(absolute(input, target), Ok(expected));
+    }
 }
 
 #[test]

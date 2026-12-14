@@ -16,7 +16,7 @@ use super::numeric::Numbers;
 use super::{Batch, ColumnData, ColumnReader};
 use crate::{Error, Value};
 use arrow_buffer::NullBufferBuilder;
-use sql_types::{LogicalType, LogicalTypeId};
+use sql_types::LogicalType;
 
 /// A column is private until every logical row has a value and the batch is sealed.
 pub struct BatchWriter {
@@ -35,7 +35,7 @@ pub struct ColumnWriter {
 }
 
 enum Values {
-    Nulls(usize, Option<LogicalTypeId>),
+    Nulls(usize, Option<LogicalType>),
     Numeric(Numbers, NullBufferBuilder),
     Other(Vec<Value>),
 }
@@ -62,7 +62,7 @@ impl BatchWriter {
         Self::with_types(rows, std::iter::repeat_n(None, width))
     }
 
-    /// Keep just the SQL id until the first non-null write. Forwarded,
+    /// Keep the one-word declaration until the first non-null write. Forwarded,
     /// constant and all-null columns never allocate a payload buffer.
     pub fn with_types<'a>(
         rows: usize,
@@ -72,7 +72,7 @@ impl BatchWriter {
             .map(|logical_type| {
                 Output::Write(ColumnWriter {
                     rows,
-                    values: Values::Nulls(0, logical_type.map(LogicalType::id)),
+                    values: Values::Nulls(0, logical_type.cloned()),
                 })
             })
             .collect();
@@ -129,7 +129,7 @@ macro_rules! numeric_output {
         /// Borrow an exclusive initialized output. The kernel marks SQL NULLs with set_valid.
         pub fn $method(&mut self) -> Option<NumericOutput<'_, $native_type>> {
             let mut numbers = match self.values {
-                Values::Nulls(0, Some(id)) => Numbers::for_type(id)?,
+                Values::Nulls(0, Some(ref declaration)) => Numbers::for_type(declaration)?,
                 Values::Nulls(0, None) => Numbers::$kind(Vec::new()),
                 _ => return None,
             };
@@ -163,9 +163,9 @@ impl ColumnWriter {
         }
         match (&mut self.values, value) {
             (Values::Nulls(n, _), Value::Null) => *n += 1,
-            (Values::Nulls(n, id), value) => {
+            (Values::Nulls(n, declaration), value) => {
                 let capacity = self.rows.min(64).max(*n + 1);
-                if let Some(data) = Numbers::start(*id, &value, *n, capacity) {
+                if let Some(data) = Numbers::start(declaration.as_ref(), &value, *n, capacity) {
                     let mut validity = NullBufferBuilder::new(capacity);
                     validity.append_n_nulls(*n);
                     validity.append_non_null();

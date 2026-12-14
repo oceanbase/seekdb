@@ -761,13 +761,13 @@ fn numeric_function(value: Value, result: &LogicalType, places: Option<i64>) -> 
         return Err(Error::TypeMismatch);
     }
     match (result.physical_type(), value) {
-        (PhysicalType::I64, Value::Signed(value)) => {
+        (PhysicalType::I64, Value::Signed(value)) if result.id().is_signed_integer() => {
             let magnitude = i128::from(rounded(value.unsigned_abs())?);
             let value = if places.is_some() && value < 0 { -magnitude } else { magnitude };
             Ok(Value::Signed(i64::try_from(value).map_err(|_| Error::NumericFunctionOverflow)?))
         }
         (PhysicalType::U64, Value::Unsigned(value)) => Ok(Value::Unsigned(rounded(value)?)),
-        (PhysicalType::BigDecimal, Value::Decimal(value)) => {
+        (_, Value::Decimal(value)) => {
             let result_type = result.as_decimal().ok_or(Error::TypeMismatch)?;
             let result = match places {
                 Some(places) => value.round(places, result_type),
@@ -1258,12 +1258,14 @@ impl<T> PhysicalExprKind<T> {
         Some(match target.physical_type() {
             I64 | U64 if let Some(target) = target.as_integer() => Self::CastInteger { input, target, overflow },
             U64 => Self::CastBit { input, target: target.as_bit()?, overflow },
+            I32 | I64 | I128 | I256 if let Some(target) = target.as_decimal() => {
+                Self::AssignDecimal { input, target, overflow }
+            }
             I32 | I64 | U16 => Self::AssignTemporal {
                 input, target: target.as_temporal()?, mode: FractionalSecondsMode::Round,
                 dates: DateRepresentation::Epoch, overflow,
             },
             F32 | F64 => Self::AssignFloating { input, target: target.as_floating()?, overflow },
-            BigDecimal => Self::AssignDecimal { input, target: target.as_decimal()?, overflow },
             Bytes if let Some(character) = target.as_character() => Self::AssignCharacter {
                 input, target: character, overflow,
                 assignment: if target.id() == LogicalTypeId::Char {
@@ -1282,7 +1284,7 @@ impl<T> PhysicalExprKind<T> {
                     Self::AssignBinary { input, max_bytes, overflow }
                 }
             },
-            Null => return None,
+            Null | I128 | I256 => return None,
         })
     }
 }

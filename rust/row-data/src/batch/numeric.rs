@@ -17,7 +17,7 @@ use arrow_array::{
     Array, Float32Array, Float64Array, Int32Array, Int64Array, UInt16Array, UInt64Array,
 };
 use arrow_buffer::NullBuffer;
-use sql_types::{LogicalTypeId as Id, PhysicalType};
+use sql_types::{LogicalType, LogicalTypeId as Id, PhysicalType};
 
 fn buffer<T: Default + Clone>(nulls: usize, capacity: usize) -> Vec<T> {
     let mut values = Vec::with_capacity(capacity);
@@ -28,8 +28,12 @@ fn buffer<T: Default + Clone>(nulls: usize, capacity: usize) -> Vec<T> {
 impl Numbers {
     // Select the native buffer once per column. Retain the SQL payload tag
     // when several operations share a width (e.g. TIME and signed arithmetic).
-    pub(super) fn for_type(id: Id) -> Option<Self> {
-        Some(match id.physical_type() {
+    pub(super) fn for_type(declaration: &LogicalType) -> Option<Self> {
+        let id = declaration.id();
+        if id == Id::Decimal {
+            return None;
+        }
+        Some(match declaration.physical_type() {
             PhysicalType::I32 => Self::Date(Vec::new()),
             PhysicalType::I64 => {
                 let values = Vec::new();
@@ -57,9 +61,7 @@ impl Numbers {
             }
             PhysicalType::F32 => Self::Float32(Vec::new()),
             PhysicalType::F64 => Self::Float64(Vec::new()),
-            PhysicalType::Null
-            | PhysicalType::Bytes
-            | PhysicalType::BigDecimal => return None,
+            PhysicalType::Null | PhysicalType::Bytes | PhysicalType::I128 | PhysicalType::I256 => return None,
         })
     }
 }
@@ -73,9 +75,9 @@ macro_rules! numeric_columns {
         pub(super) enum NumberArray { $( $kind($array), )+ }
 
         impl Numbers {
-            pub(super) fn start(id: Option<Id>, value: &Value, nulls: usize, capacity: usize) -> Option<Self> {
-                if let Some(id) = id {
-                    let mut data = Self::for_type(id)?;
+            pub(super) fn start(declaration: Option<&LogicalType>, value: &Value, nulls: usize, capacity: usize) -> Option<Self> {
+                if let Some(declaration) = declaration {
+                    let mut data = Self::for_type(declaration)?;
                     match &mut data {
                         $( Self::$kind(values) => *values = buffer(nulls, capacity), )+
                     }

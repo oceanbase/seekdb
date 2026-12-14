@@ -25,10 +25,10 @@ pub enum PhysicalType {
     I32,
     I64,
     U64,
+    I128,
+    I256,
     F32,
     F64,
-    /// Arbitrary-precision signed coefficient and base-ten scale.
-    BigDecimal,
     /// Variable-length bytes. Encoding and collation are column properties.
     Bytes,
 }
@@ -42,9 +42,11 @@ impl PhysicalType {
             Self::I32 => Some(size_of::<i32>()),
             Self::I64 => Some(size_of::<i64>()),
             Self::U64 => Some(size_of::<u64>()),
+            Self::I128 => Some(size_of::<i128>()),
+            Self::I256 => Some(32),
             Self::F32 => Some(size_of::<f32>()),
             Self::F64 => Some(size_of::<f64>()),
-            Self::BigDecimal | Self::Bytes => None,
+            Self::Bytes => None,
         }
     }
 }

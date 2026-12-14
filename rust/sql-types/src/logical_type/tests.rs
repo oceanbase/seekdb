@@ -43,9 +43,6 @@ fn payload_width_excludes_null_bits_and_logical_parameters() {
     assert_eq!(LogicalType::DATE.physical_type().fixed_width(), Some(4));
     assert_eq!(LogicalType::YEAR.physical_type().fixed_width(), Some(2));
     assert_eq!(LogicalType::BIGINT.physical_type().fixed_width(), Some(8));
-    let decimal = LogicalType::decimal(DecimalType::declare(65, 9).unwrap());
-    assert_eq!(decimal.physical_type(), PhysicalType::BigDecimal);
-    assert_eq!(decimal.physical_type().fixed_width(), None);
     let character = CharacterType {
         max_chars: 10,
         text: TEXT,
@@ -56,6 +53,24 @@ fn payload_width_excludes_null_bits_and_logical_parameters() {
     ] {
         assert_eq!(text.physical_type(), PhysicalType::Bytes);
         assert_eq!(text.physical_type().fixed_width(), None);
+    }
+}
+
+#[test]
+fn decimal_precision_selects_the_smallest_safe_signed_coefficient() {
+    for (range, physical, bytes) in [
+        (1..=9, PhysicalType::I32, 4),
+        (10..=18, PhysicalType::I64, 8),
+        (19..=38, PhysicalType::I128, 16),
+        (39..=65, PhysicalType::I256, 32),
+    ] {
+        for precision in range {
+            for scale in [0, precision.min(30)] {
+                let decimal = LogicalType::decimal(DecimalType::new(precision, scale).unwrap());
+                assert_eq!(decimal.physical_type(), physical);
+                assert_eq!(physical.fixed_width(), Some(bytes));
+            }
+        }
     }
 }
 
