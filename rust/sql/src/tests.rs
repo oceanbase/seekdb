@@ -255,6 +255,28 @@ fn denied_table_hides_column_names_and_cte_references_use_their_own_scope() {
 }
 
 #[test]
+fn routine_syntax_parses_without_preparing_the_body_for_execution() {
+    for source in [
+        "CREATE PROCEDURE p() BEGIN INSERT INTO sample VALUES (1); END",
+        "CREATE FUNCTION f() RETURNS INT RETURN 1",
+        "CALL p()",
+        "DO 1",
+        "SIGNAL SQLSTATE '45000'",
+    ] {
+        let parsed = parse_statement(source.as_bytes(), StackBounds { low: 0, high: usize::MAX }, Default::default())
+            .unwrap_or_else(|_| panic!("failed to parse {source}"));
+        let result = match parsed.classify::<StorageError>() {
+            Ok(Statement::Write(write)) => crate::prepare_write::<(), _>(write, false, |_, _| {
+                panic!("unexpected table lookup for {source}")
+            }),
+            Err(error) => Err(error),
+            _ => panic!("unexpected executable statement for {source}"),
+        };
+        assert!(matches!(result, Err(StatementError::Unsupported)), "{source}");
+    }
+}
+
+#[test]
 fn reject_unsupported_results_before_running_native_expressions() {
     for source in [
         b"SELECT ABS('123')".as_slice(),
