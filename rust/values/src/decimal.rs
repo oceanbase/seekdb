@@ -53,14 +53,6 @@ pub struct Assignment {
     pub warning: Option<AssignmentWarning>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum DecimalDisplay {
-    #[default]
-    Inferred,
-    UnknownScale,
-    FixedScale(u8),
-}
-
 fn limits(target: &LogicalType) -> Result<(u8, u8), DecimalError> {
     target.decimal_parts().ok_or(DecimalError::InvalidType)
 }
@@ -71,7 +63,6 @@ fn limits(target: &LogicalType) -> Result<(u8, u8), DecimalError> {
 pub struct Decimal {
     coefficient: BigInt,
     scale: u8,
-    display: DecimalDisplay,
 }
 
 impl Decimal {
@@ -120,7 +111,6 @@ impl Decimal {
         Ok(Self {
             coefficient,
             scale,
-            display: DecimalDisplay::Inferred,
         })
     }
 
@@ -177,7 +167,7 @@ impl Decimal {
     }
 
     pub fn from_integer(value: i128) -> Self {
-        Self { coefficient: BigInt::from(value), scale: 0, display: DecimalDisplay::Inferred }
+        Self { coefficient: BigInt::from(value), scale: 0 }
     }
 
     pub fn required_precision(&self) -> u8 {
@@ -202,7 +192,6 @@ impl Decimal {
         Self {
             coefficient: BigInt::from_signed_bytes_le(bytes),
             scale,
-            display: DecimalDisplay::Inferred,
         }
     }
 
@@ -216,17 +205,6 @@ impl Decimal {
 
     pub fn scale(&self) -> u8 {
         self.scale
-    }
-
-    /// The producing SQL operation can specify display precision independently
-    /// of the exact coefficient used in arithmetic and comparisons.
-    pub fn with_display(mut self, display: DecimalDisplay) -> Self {
-        self.display = display;
-        self
-    }
-
-    pub fn display(&self) -> DecimalDisplay {
-        self.display
     }
 
     pub fn is_zero(&self) -> bool {

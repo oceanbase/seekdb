@@ -55,7 +55,6 @@ enum ColumnData {
     Numeric(NumberArray),
     Bytes(ByteKind, BinaryArray),
     Constant(ScalarValue),
-    Decimal(Box<[Option<crate::decimal::Decimal>]>),
 }
 
 pub type I64View<'a> = NumericView<'a, i64>;
@@ -144,16 +143,6 @@ impl Vector {
             ColumnData::Bytes(_, a) if a.is_null(i) => ScalarValueView::Null(&self.logical_type),
             ColumnData::Bytes(_, a) => ScalarValueView::from_bytes(&self.logical_type, a.value(i)),
             ColumnData::Constant(value) => value.view(),
-            ColumnData::Decimal(values) => {
-                values[i]
-                    .as_ref()
-                    .map_or(ScalarValueView::Null(&self.logical_type), |v| {
-                        ScalarValueView::Decimal {
-                            value: DecimalRef::Scalar(v),
-                            declaration: &self.logical_type,
-                        }
-                    })
-            }
         })
     }
 

@@ -14,7 +14,7 @@
 
 //! Exact decimal arithmetic and, with runtime, SQL scalars, rows and columnar batches.
 pub mod decimal;
-pub use decimal::{Decimal, DecimalDisplay, DecimalError};
+pub use decimal::{Decimal, DecimalError};
 
 #[cfg(feature = "runtime")]
 mod batch;

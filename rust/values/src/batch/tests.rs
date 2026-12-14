@@ -615,54 +615,64 @@ fn decimal_selection_preserves_the_buffer_and_logical_row_order() {
 
 #[test]
 fn packing_a_decimal_column_never_rounds_or_truncates_an_input() {
-    use crate::decimal::{Decimal, DecimalDisplay};
+    use crate::decimal::Decimal;
     // Coefficients too wide for any SQL declaration fail before column packing.
     for bytes in [29, 33, 120] {
         assert!(
             ScalarValue::decimal(Decimal::from_storage_coefficient(&vec![0x7f; bytes], 2)).is_err()
         );
     }
-    let displayed = Decimal::from_sql_text(b"3.50")
-        .unwrap()
-        .with_display(DecimalDisplay::FixedScale(1));
-    for (precision, exceptional) in [
-        (9, decimal_value("10000000.00")), // Fits i32 but exceeds the declaration.
-        (9, decimal_value("-999999999.99")),
-        (18, decimal_value("1.230")),
-        (38, ScalarValue::decimal(displayed).unwrap()),
-        (12, ScalarValue::bigint(125)),
+    let declaration = LogicalType::decimal(9, 2).unwrap();
+    let valid = decimal_value("3.50").with_type(&declaration).unwrap();
+    for invalid in [
+        decimal_value("10000000.00"),
+        decimal_value("-999999999.99"),
+        decimal_value("1.230"),
+        ScalarValue::bigint(125),
     ] {
-        let values = [
-            ScalarValue::NULL,
-            decimal_value("-1.25"),
-            exceptional,
-            ScalarValue::NULL,
-        ];
-        let t = LogicalType::decimal(precision, 2).unwrap();
-        if precision == 38 {
-            let batch = decimal_column(precision, 2, &values);
-            assert!(batch.column(0).unwrap().decimal_view().is_none());
-            for (i, value) in values.iter().enumerate() {
-                assert_eq!(
-                    batch.column(0).unwrap().get_value(i).unwrap(),
-                    value.clone().with_type(&t).unwrap()
-                );
+        let mut batch = ColumnarBatchWriter::with_types(1024, std::iter::once(Some(&declaration)));
+        let writer = batch.column(0).unwrap();
+        for row_index in 0..1023 {
+            if row_index == 1 {
+                writer.set_null(row_index).unwrap();
+            } else {
+                writer.set_view(row_index, valid.view()).unwrap();
             }
-        } else {
-            let mut out = ColumnarBatchWriter::with_types(4, std::iter::once(Some(&t)));
-            let column = out.column(0).unwrap();
-            column.set_null(0).unwrap();
-            column.set(1, values[1].clone()).unwrap();
-            assert_eq!(column.set(2, values[2].clone()), Err(Error::TypeMismatch));
-            assert_eq!(
-                out.finish_rows(2)
-                    .unwrap()
-                    .column(0)
-                    .unwrap()
-                    .get_value(1)
-                    .unwrap(),
-                values[1].clone().with_type(&t).unwrap()
-            );
+        }
+        assert_eq!(writer.set(1023, invalid), Err(Error::TypeMismatch));
+        let prefix = batch.finish_rows(1023).unwrap();
+        let column = prefix.column(0).unwrap();
+        let Some(DecimalView::I32(NumericView::Dense { values, validity: Some(mask) }, 2)) =
+            column.decimal_view()
+        else {
+            panic!("expected a fixed-width decimal prefix")
+        };
+        assert_eq!(values.len(), 1023);
+        assert_eq!(mask.null_count(), 1);
+        assert!(!mask.is_valid(1));
+        assert_eq!((values[0], values[1022]), (350, 350));
+    }
+}
+
+#[test]
+fn extreme_decimal_coefficients_use_the_declared_scale() {
+    for precision in [1u8, 9, 10, 18, 19, 38, 39, 65] {
+        for scale in [0, precision.min(30)] {
+            let mut magnitude = "9".repeat(usize::from(precision));
+            if scale > 0 {
+                magnitude.insert(usize::from(precision - scale), '.');
+                if precision == scale {
+                    magnitude.insert(0, '0');
+                }
+            }
+            let zero = magnitude.replace('9', "0");
+            let values = [decimal_value(&format!("-{magnitude}")), decimal_value(&zero), decimal_value(&magnitude)];
+            let batch = decimal_column(precision, scale, &values);
+            let column = batch.column(0).unwrap();
+            assert!(column.decimal_view().is_some());
+            for (row_index, value) in values.into_iter().enumerate() {
+                assert_eq!(column.get_value(row_index).unwrap(), value.with_type(column.logical_type()).unwrap());
+            }
         }
     }
 }

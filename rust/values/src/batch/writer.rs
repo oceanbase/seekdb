@@ -71,7 +71,6 @@ enum Values {
     // Keep the offsets builder out of every numeric and still-empty writer.
     Bytes(ByteKind, Box<BinaryBuilder>),
     Single(ScalarValue),
-    Decimal(Vec<Option<crate::decimal::Decimal>>),
 }
 
 pub type I64Output<'a> = NumericOutput<'a, i64>;
@@ -206,7 +205,6 @@ impl VectorWriter {
             Values::Numeric(numbers, _) => numbers.len(),
             Values::Bytes(_, data) => data.len(),
             Values::Single(_) => 1,
-            Values::Decimal(v) => v.len(),
         }
     }
 
@@ -274,39 +272,13 @@ impl VectorWriter {
                     validity.append(row, !v.is_null());
                     return Ok(());
                 }
-                if !matches!(v, ScalarValueView::Decimal { .. }) {
-                    return Err(Error::TypeMismatch);
-                }
-                let Values::Numeric(data, validity) =
-                    std::mem::replace(&mut self.values, Values::Nulls(0))
-                else {
-                    unreachable!()
-                };
-                let packed = data.finish(validity.build());
-                self.values = match v {
-                    ScalarValueView::Decimal { value: x, .. } => {
-                        let mut items = Vec::with_capacity(row + 1);
-                        items.extend((0..row).map(|i| match packed.get(i, declaration) {
-                            ScalarValueView::Decimal { value: x, .. } => {
-                                Some(x.as_decimal().into_owned())
-                            }
-                            _ => None,
-                        }));
-                        items.push(Some(x.as_decimal().into_owned()));
-                        Values::Decimal(items)
-                    }
-                    _ => unreachable!(),
-                };
+                return Err(Error::TypeMismatch);
             }
             (Values::Bytes(kind, data), v) => {
                 if !kind.push(data, v) {
                     return Err(Error::TypeMismatch);
                 }
             }
-            (Values::Decimal(items), ScalarValueView::Decimal { value: v, .. }) => {
-                items.push(Some(v.as_decimal().into_owned()))
-            }
-            (Values::Decimal(items), ScalarValueView::Null(_)) => items.push(None),
             _ => return Err(Error::TypeMismatch),
         }
         Ok(())
@@ -346,7 +318,6 @@ impl VectorWriter {
             }
             Values::Bytes(kind, mut data) => ColumnData::Bytes(kind, data.finish()),
             Values::Single(value) => ColumnData::Constant(value),
-            Values::Decimal(values) => ColumnData::Decimal(values.into_boxed_slice()),
         };
         Ok(Vector::new(data, self.row_count, declaration))
     }

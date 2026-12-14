@@ -31,7 +31,7 @@ mod control;
 pub use control::{ExecControl, ExecutionInterruption};
 pub use values::{NullOrder, OverflowPolicy, Row, RowAccess, Temporal, TimestampTimeZone, Truth, ScalarValue, ScalarValueView};
 pub use types::{ColumnDesc, RowLayout};
-pub use values::{Decimal, DecimalDisplay, DecimalError};
+pub use values::{Decimal, DecimalError};
 pub use types::{CollationCoercibility, FloatingDeclarationError, LogicalType, LogicalTypeId, PhysicalType};
 pub use charset::TextCollation;
 

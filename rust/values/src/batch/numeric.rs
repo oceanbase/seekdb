@@ -22,7 +22,7 @@ use arrow_array::{
     UInt64Array,
 };
 use arrow_buffer::{i256, NullBuffer};
-use crate::decimal::{Decimal, DecimalDisplay};
+use crate::decimal::Decimal;
 
 use types::{LogicalType, LogicalTypeId as Id, PhysicalType};
 
@@ -121,7 +121,7 @@ macro_rules! numeric_columns {
                             && <$arrow_type>::is_valid_decimal_precision(*n, declaration.0) => data.push(*n),
                        (Self::$width(data, declaration), ScalarValueView::Decimal { value, .. }) => {
                             let value = value.as_decimal();
-                            if value.scale() != declaration.1 || value.display() != DecimalDisplay::Inferred {
+                            if value.scale() != declaration.1 {
                                 return false;
                             }
                             let Some(n) = ($coefficient)(&value) else { return false };

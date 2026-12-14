@@ -194,6 +194,10 @@ def run_error_fields(binary, work):
             cursor.execute("SELECT TIME '24:00:00' IS NULL, TIMESTAMP 'infinity' IS NULL,"
                            " UNIX_TIMESTAMP(TIMESTAMP '1999-12-31 23:59:59')")
             assert cursor.fetchall() == [(0, 0, 946684799)]
+            for binary in (False, True):
+                with client.cursor(binary=binary) as numeric:
+                    numeric.execute("SELECT 3.50, -3.50, 0.00")
+                    assert [str(v) for v in numeric.fetchone()] == ["3.50", "-3.50", "0.00"]
             query = "   SELECT '测试', )"
             diag = expect_error(cursor, query, "42601")
             assert diag.statement_position == str(query.index(")") + 1)

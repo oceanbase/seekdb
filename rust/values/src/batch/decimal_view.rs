@@ -65,7 +65,7 @@ impl<'a> DecimalRef<'a> {
 
 impl PartialEq for DecimalRef<'_> {
     fn eq(&self, other: &Self) -> bool {
-        // Structural equality also compares display and scale, unlike SQL comparison.
+        // Structural equality also compares scale, unlike SQL comparison.
         self.as_decimal() == other.as_decimal()
     }
 }
