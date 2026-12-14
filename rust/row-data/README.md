@@ -1,5 +1,7 @@
 # Values and columnar batches
 
+For the declaration API and migration table see [SQL declarations](../sql-types/README.md).
+
 Use a [`TypedValue`](src/typed_value.rs) for a value that must outlive its
 source. It preserves its SQL declaration, including the type of a null,
 integer width, decimal precision and scale, text collation or ordered labels.
