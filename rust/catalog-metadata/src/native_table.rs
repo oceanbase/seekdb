@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{IntegerWidth, LobKind, TextCollation};
+use sql_types::{LobKind, TextCollation};
 
 use crate::column_history::{ColumnDefinition, ColumnKind};
 
@@ -302,7 +302,7 @@ fn decode_columns(
 
 fn encode_kind(kind: ColumnKind) -> Result<u8, InvalidDefinition> {
     Ok(match kind {
-        ColumnKind::Signed(width) => width as u8,
+        ColumnKind::Signed(width) => width.integer_bits().filter(|_| width.is_signed_integer()).ok_or(InvalidDefinition)?,
         ColumnKind::Varbinary => 1,
         ColumnKind::Utf8mb4(_) => 2,
         ColumnKind::Utf8mb4Char(_) => 3,
@@ -322,7 +322,7 @@ fn decode_kind(
         3 => ColumnKind::Utf8mb4Char(collation()?),
         40..=43 => ColumnKind::Text(lob_kind(code - 40)?, collation()?),
         44..=47 => ColumnKind::Blob(lob_kind(code - 44)?),
-        _ => ColumnKind::Signed(IntegerWidth::from_bits(code).ok_or(InvalidDefinition)?),
+        _ => ColumnKind::Signed(sql_types::LogicalTypeId::from_integer_bits(code, false).ok_or(InvalidDefinition)?),
     })
 }
 

@@ -35,8 +35,8 @@ pub use row_data::{
 };
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
-    BinaryStringType, BitType, CharacterType, CollationCoercibility, EnumSetKind, EnumSetType, FloatingDeclarationError,
-    FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth,
+    BinaryStringType, CharacterType, CollationCoercibility, EnumSetKind, EnumSetType, FloatingDeclarationError,
+    FloatingType, FloatingWidth, FractionalSecondsPrecision,
     LogicalType, LogicalTypeId, PhysicalType, TemporalType, TextCollation, LobKind, TextLobType, TextType,
 };
 
@@ -226,11 +226,11 @@ pub enum Error {
     IntegerDomainOutOfRange,
     Decimal(DecimalError),
     SignedOutOfRange {
-        width: IntegerWidth,
+        width: LogicalTypeId,
         value: i64,
     },
     UnsignedOutOfRange {
-        width: IntegerWidth,
+        width: LogicalTypeId,
         value: u64,
     },
 }
@@ -249,21 +249,22 @@ impl From<row_data::Error> for Error {
     }
 }
 
-pub fn cast_integer(target: IntegerType, value: &TypedValue, overflow: OverflowPolicy) -> Result<TypedValue, Error> {
+pub fn cast_integer(target: LogicalTypeId, value: &TypedValue, overflow: OverflowPolicy) -> Result<TypedValue, Error> {
+    if target.integer_bits().is_none() { return Err(Error::TypeMismatch); }
     match &value.view() {
         ScalarView::Null(_) => Ok(TypedValue::NULL),
         ScalarView::Signed(value, _) => exact_to_integer(target, i128::from(*value), overflow),
         ScalarView::Unsigned(value, _) => exact_to_integer(target, i128::from(*value), overflow),
         ScalarView::Bit(value, _) => {
             let value = match target {
-                IntegerType::Signed(_) => i128::from(*value as i64),
-                IntegerType::Unsigned(_) => i128::from(*value),
+                id if id.is_signed_integer() => i128::from(*value as i64),
+                _ => i128::from(*value),
             };
             exact_to_integer(target, value, overflow)
         }
         ScalarView::Decimal(value, _) => {
             let value=value.as_decimal();
-            let rounded = if matches!(target, IntegerType::Unsigned(_)) && value.is_negative() {
+            let rounded = if target.is_unsigned_integer() && value.is_negative() {
                 // A negative DECIMAL is outside the unsigned domain even when it rounds to zero.
                 -1
             } else {
@@ -277,19 +278,19 @@ pub fn cast_integer(target: IntegerType, value: &TypedValue, overflow: OverflowP
     }
 }
 
-fn cast_bit(target: BitType, value: &TypedValue, overflow: OverflowPolicy) -> Result<TypedValue, Error> {
+fn cast_bit(target: u8, value: &TypedValue, overflow: OverflowPolicy) -> Result<TypedValue, Error> {
     let bits = match &value.view() {
         ScalarView::Null(_) => return Ok(TypedValue::NULL),
         ScalarView::Binary(bytes, _) if bytes.len() <= 8 => {
             bytes.iter().fold(0, |bits, &byte| (bits << 8) | u64::from(byte))
         }
         ScalarView::Decimal(_, _) => {
-            cast_integer(IntegerType::Unsigned(IntegerWidth::Bits64), value, overflow)?
+            cast_integer(LogicalTypeId::U64, value, overflow)?
                 .view().integer_bits()?
         }
         _ => value.view().integer_bits()?,
     };
-    let max = target.max_value();
+    let max = LogicalType::bit_max(target).ok_or(Error::TypeMismatch)?;
     if bits > max && overflow == OverflowPolicy::Error {
         return Err(Error::ValueTooLong);
     }
@@ -297,14 +298,14 @@ fn cast_bit(target: BitType, value: &TypedValue, overflow: OverflowPolicy) -> Re
 }
 
 fn exact_to_integer(
-    target: IntegerType,
+    target: LogicalTypeId,
     value: i128,
     overflow: OverflowPolicy,
 ) -> Result<TypedValue, Error> {
     match target {
-        IntegerType::Signed(width) => {
-            let max = i128::from(width.unsigned_max() >> 1);
-            let clamped = value.clamp(-max - 1, max);
+        width if width.is_signed_integer() => {
+            let (min, max) = width.integer_bounds().ok_or(Error::TypeMismatch)?;
+            let clamped = value.clamp(min, max);
             if clamped != value && overflow == OverflowPolicy::Error {
                 return Err(i64::try_from(value).map_or(
                     Error::IntegerDomainOutOfRange,
@@ -313,8 +314,8 @@ fn exact_to_integer(
             }
             Ok(TypedValue::bigint(clamped as i64))
         }
-        IntegerType::Unsigned(width) => {
-            let clamped = value.clamp(0, i128::from(width.unsigned_max()));
+        width => {
+            let clamped = value.clamp(0, width.integer_bounds().ok_or(Error::TypeMismatch)?.1);
             if clamped != value && overflow == OverflowPolicy::Error {
                 return Err(u64::try_from(value).map_or(
                     Error::IntegerDomainOutOfRange,
@@ -327,7 +328,7 @@ fn exact_to_integer(
 }
 
 fn floating_to_integer(
-    target: IntegerType,
+    target: LogicalTypeId,
     value: f64,
     overflow: OverflowPolicy,
 ) -> Result<TypedValue, Error> {
@@ -335,11 +336,11 @@ fn floating_to_integer(
     const U64_BOUND: f64 = 18_446_744_073_709_551_616.0;
     let rounded = value.round_ties_even();
     let (value, in_range) = match target {
-        IntegerType::Signed(_) => {
+        id if id.is_signed_integer() => {
             // A floating-point representation of INT64_MAX is exactly 2^63.
             (TypedValue::bigint(rounded as i64), (-I64_BOUND..=I64_BOUND).contains(&rounded))
         }
-        IntegerType::Unsigned(_) => {
+        _ => {
             (TypedValue::unsigned(rounded as u64), (0.0..U64_BOUND).contains(&rounded))
         }
     };
@@ -961,12 +962,12 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     CastDateTime { input: T, precision: FractionalSecondsPrecision },
     CastInteger {
         input: T,
-        target: IntegerType,
+        target: LogicalTypeId,
         overflow: OverflowPolicy,
     },
     CastBit {
         input: T,
-        target: BitType,
+        target: u8,
         overflow: OverflowPolicy,
     },
     AssignTemporal {
@@ -1258,8 +1259,8 @@ impl<T> PhysicalExprKind<T> {
     pub fn assignment(input: T, target: &LogicalType, overflow: OverflowPolicy) -> Option<Self> {
         use PhysicalType::*;
         Some(match target.physical_type() {
-            I64 | U64 if let Some(target) = target.as_integer() => Self::CastInteger { input, target, overflow },
-            U64 => Self::CastBit { input, target: target.as_bit()?, overflow },
+            I64 | U64 if let Some(target) = target.integer_id() => Self::CastInteger { input, target, overflow },
+            U64 => Self::CastBit { input, target: target.bit_width()?, overflow },
             I32 | I64 | I128 | I256 if target.decimal_parts().is_some() => {
                 Self::AssignDecimal { input, target: target.clone(), overflow }
             }

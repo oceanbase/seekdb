@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{IntegerType::Signed};
+
 use parser::BinaryOperator;
 
 use crate::types::{ExpressionType, LogicalTypeId};
@@ -132,8 +132,8 @@ fn exact_result(
         _ => left.signed || right.signed,
     };
     let scalar = match (integer, signed) {
-        (true, true) => LogicalTypeId::BigInt,
-        (true, false) => LogicalTypeId::UnsignedBigInt,
+        (true, true) => LogicalTypeId::I64,
+        (true, false) => LogicalTypeId::U64,
         (false, _) => LogicalTypeId::Decimal,
     };
     let scale = match operator {
@@ -183,7 +183,7 @@ impl ArithmeticOperand {
                 nullable: true,
             });
         };
-        let integer = operand_type.logical_type.as_integer().map(|integer_type| matches!(integer_type, Signed(_)));
+        let integer = operand_type.logical_type.integer_id().map(|integer_type| integer_type.is_signed_integer());
         let exact = integer
             .or(match operand_type.id() {
                 LogicalTypeId::Decimal => Some(true),

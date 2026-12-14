@@ -16,8 +16,7 @@
 //! inline scalar or a native vector without allocating another owned value.
 
 use crate::{BinaryKind, DecimalRef, Error, Temporal, TextKind, TypedValue};
-use sql_types::{
-    BitType, CharacterType, FloatingType, IntegerType, IntegerWidth, LogicalType,
+use sql_types::{CharacterType, FloatingType, LogicalType,
     LogicalTypeId as Id, PhysicalType, TemporalType, TextLobType, TextType,
 };
 use std::cmp::Ordering;
@@ -25,9 +24,9 @@ use std::cmp::Ordering;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScalarView<'a> {
     Null(&'a LogicalType),
-    Signed(i64, IntegerWidth),
-    Unsigned(u64, IntegerWidth),
-    Bit(u64, BitType),
+    Signed(i64, sql_types::LogicalTypeId),
+    Unsigned(u64, sql_types::LogicalTypeId),
+    Bit(u64, u8),
     Float32(f32, FloatingType),
     Float64(f64, FloatingType),
     Temporal(Temporal, TemporalType),
@@ -52,9 +51,9 @@ impl<'a> ScalarView<'a> {
         Ok(Self::from_bytes(declaration, bytes))
     }
 
-    pub fn signed_integer(width: IntegerWidth, value: i64) -> Result<Self, Error> {
-        let shift = 64 - width as u32;
-        if (value << shift) >> shift != value {
+    pub fn signed_integer(width: sql_types::LogicalTypeId, value: i64) -> Result<Self, Error> {
+        let (min, max) = width.integer_bounds().ok_or(Error::TypeMismatch)?;
+        if !width.is_signed_integer() || !(min..=max).contains(&i128::from(value)) {
             return Err(Error::TypeMismatch);
         }
         Ok(Self::Signed(value, width))
@@ -98,12 +97,12 @@ impl<'a> ScalarView<'a> {
     pub fn logical_type(self) -> LogicalType {
         match self {
             Self::Null(t) | Self::Enum(_, t) | Self::Set(_, t) => t.clone(),
-            Self::Signed(_, w) => LogicalType::integer(IntegerType::Signed(w)),
-            Self::Unsigned(_, w) => LogicalType::integer(IntegerType::Unsigned(w)),
+            Self::Signed(_, w) => LogicalType::integer(w).expect("signed integer"),
+            Self::Unsigned(_, w) => LogicalType::integer(w).expect("unsigned integer"),
             Self::Float32(_, t) | Self::Float64(_, t) => LogicalType::floating(t),
             Self::Temporal(_, t) => LogicalType::temporal(t),
             Self::Decimal(_, t) => t.clone(),
-            Self::Bit(_, t) => LogicalType::bit(t),
+            Self::Bit(_, t) => LogicalType::bit(t).expect("BIT width"),
             Self::Text(_, text, TextKind::Char(max_chars)) => {
                 LogicalType::char(CharacterType { max_chars, text })
             }

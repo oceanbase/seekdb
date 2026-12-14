@@ -23,25 +23,23 @@ use sql_types::cast::{CastDeclaration, StringCastKind, TemporalCastKind};
 use sql_types::declaration::{
     FloatingDeclaration, IntegerDeclarationInput, StringDeclarationInput,
 };
-use sql_types::{FloatingWidth, IntegerType, IntegerWidth};
+use sql_types::{FloatingWidth, };
 
 impl<'a> TypeSyntax<'a> {
     /// Read the declared integer type independently of its display width.
-    pub fn integer_type(&self) -> Option<IntegerType> {
-        use IntegerWidth::*;
+    pub fn integer_type(&self) -> Option<sql_types::LogicalTypeId> {
         let width = match self.name {
-            TypeName::TinyInteger | TypeName::Boolean => Bits8,
-            TypeName::SmallInteger => Bits16,
-            TypeName::MediumInteger => Bits24,
-            TypeName::Integer => Bits32,
-            TypeName::BigInteger | TypeName::Signed | TypeName::Unsigned => Bits64,
+            TypeName::TinyInteger | TypeName::Boolean => 8,
+            TypeName::SmallInteger => 16,
+            TypeName::MediumInteger => 24,
+            TypeName::Integer => 32,
+            TypeName::BigInteger | TypeName::Signed | TypeName::Unsigned => 64,
             _ => return None,
         };
-        Some(IntegerType::declared(
+        sql_types::LogicalTypeId::from_integer_bits(
             width,
-            self.is_unsigned || self.name == TypeName::Unsigned,
-            self.zerofill,
-        ))
+            self.is_unsigned || self.name == TypeName::Unsigned || self.zerofill,
+        )
     }
 
     pub fn integer_declaration(
@@ -126,7 +124,6 @@ impl<'a> TypeSyntax<'a> {
     }
 
     fn scalar_cast_declaration(&self) -> Option<(CastDeclaration, &'a [u8])> {
-        use IntegerWidth::Bits64;
         if matches!(
             self.name,
             TypeName::Char | TypeName::Binary | TypeName::VarBinary
@@ -170,8 +167,8 @@ impl<'a> TypeSyntax<'a> {
         }
         let temporal = |kind, scale| CastDeclaration::Temporal { kind, scale };
         let target = match self.name {
-            TypeName::Signed => CastDeclaration::Integer(IntegerType::Signed(Bits64)),
-            TypeName::Unsigned => CastDeclaration::Integer(IntegerType::Unsigned(Bits64)),
+            TypeName::Signed => CastDeclaration::Integer(sql_types::LogicalTypeId::I64),
+            TypeName::Unsigned => CastDeclaration::Integer(sql_types::LogicalTypeId::U64),
             TypeName::Decimal => CastDeclaration::Decimal {
                 precision: self.has_precision.then_some(self.precision),
                 scale: self.has_scale.then_some(self.scale),

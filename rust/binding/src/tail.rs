@@ -193,7 +193,7 @@ impl<'sql> TailInput<'sql> {
                             let cast_signed = expression
                                 .expression_type()
                                 .is_none_or(|column_type| {
-                                    !matches!(column_type.logical_type.as_integer(), Some(sql_types::IntegerType::Signed(_)))
+                                    !matches!(column_type.logical_type.integer_id(), Some(id) if id.is_signed_integer())
                                 });
                             LimitValue {
                                 expression,

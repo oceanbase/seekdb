@@ -20,7 +20,7 @@ use std::sync::Arc;
 use scalar::{
     BinaryOp, Comparison, Decimal, DivisionByZero, PhysicalExpr, PhysicalExprKind, OverflowPolicy, Truth, TypedValue,
 };
-use sql_types::{CollationCoercibility, IntegerType, LogicalType, LogicalTypeId, TextType};
+use sql_types::{CollationCoercibility, LogicalType, LogicalTypeId, TextType};
 
 use binding::bound::{
     ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison, ComparisonType, ConcatSyntax, BoundExpr, BoundExprType, LiteralForm, LogicalOperator,
@@ -136,7 +136,7 @@ impl<'a> Lowering<'a> {
             }
             BoundExpr::Arithmetic(operation)
                 if operation.result_column_type.as_ref().is_some_and(|column_type| {
-                    matches!(column_type.logical_type.as_integer(), Some(IntegerType::Signed(_)))
+                    matches!(column_type.logical_type.integer_id(), Some(id) if id.is_signed_integer())
                 }) =>
             {
                 let operator = match operation.operator {
@@ -251,7 +251,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn integer_operand(&mut self, operand: &BoundExpr) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        self.assignment(operand, LogicalType::BIGINT)
+        self.assignment(operand, LogicalType::I64)
     }
 
     fn string_operand(

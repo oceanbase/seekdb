@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::scalar::ExpressionScope;
-use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
+
 use parser::{AggregateQuantifier, Node, NodeKind};
 use parser::query::{NullPlacement, SortDirection};
 
@@ -186,8 +186,8 @@ pub(crate) fn result_type(
 ) -> Option<ExpressionType> {
     use AggregateFunction::{Avg, Count, Max, Min, Sum};
     let integer = match function {
-        Count => Some(Signed(Bits64)),
-        AggregateFunction::BitAnd | AggregateFunction::BitOr | AggregateFunction::BitXor => Some(Unsigned(Bits64)),
+        Count => Some(sql_types::LogicalTypeId::I64),
+        AggregateFunction::BitAnd | AggregateFunction::BitOr | AggregateFunction::BitXor => Some(sql_types::LogicalTypeId::U64),
         _ => None,
     };
     if let Some(integer) = integer {
@@ -238,7 +238,7 @@ fn numeric_result(input: ExpressionType, average: bool, div_precision_increment:
     let precision = if average {
         input.precision().saturating_add(increment)
     } else {
-        let width = input.logical_type.as_integer().map_or(input.precision(), crate::types::integer_display_precision);
+        let width = input.logical_type.integer_id().map_or(input.precision(), crate::types::integer_display_precision);
         input.precision().max(width).saturating_add(22).min(65)
     };
     let scale = input.scale().max(0).saturating_add(increment).min(30);

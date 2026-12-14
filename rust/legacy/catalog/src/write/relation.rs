@@ -18,7 +18,7 @@ use std::borrow::Cow;
 
 use catalog_metadata::change::{RelationDefinition, RelationRemoval};
 use catalog_metadata::column_history::ColumnKind;
-use sql_types::IntegerWidth;
+
 use table_access::catalog::{
     append_ddl_operations, append_tablet_tombstones, delete_tablet_mappings,
     timestamp_micros, DdlOperation,
@@ -47,11 +47,11 @@ fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
     Ok(match kind {
         ColumnKind::Signed(width) => {
             let kind = match width {
-                IntegerWidth::Bits8 => 1,
-                IntegerWidth::Bits16 => 2,
-                IntegerWidth::Bits24 => 3,
-                IntegerWidth::Bits32 => 4,
-                IntegerWidth::Bits64 => 5,
+                sql_types::LogicalTypeId::I8 => 1,
+                sql_types::LogicalTypeId::I16 => 2,
+                sql_types::LogicalTypeId::I24 => 3,
+                sql_types::LogicalTypeId::I32 => 4,
+                sql_types::LogicalTypeId::I64 => 5,
             };
             (kind, BINARY)
         }

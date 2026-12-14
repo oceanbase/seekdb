@@ -62,7 +62,7 @@ pub(super) fn apply(
 ) -> Result<TypedValue, Error> {
     match value.view() {
         ScalarView::Null(_) => Ok(TypedValue::NULL),
-        _ if let Some(target) = target_type.as_integer() => apply_policy(
+        _ if let Some(target) = target_type.integer_id() => apply_policy(
             context,
             AssignmentIssue::OutOfRange,
             |error| {

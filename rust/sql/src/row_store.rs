@@ -163,7 +163,7 @@ impl PinnedTable {
 static INDEX_LAYOUT: std::sync::LazyLock<RowLayout> = std::sync::LazyLock::new(|| {
     RowLayout::new(vec![
         ColumnDesc {
-            logical_type: LogicalType::BIGINT,
+            logical_type: LogicalType::I64,
             nullable: false,
         };
         2

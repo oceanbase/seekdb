@@ -18,8 +18,8 @@
 use crate::{CalendarDate, CalendarDateTime, DecimalRef, Error, ScalarView, Temporal, Truth};
 use sql_decimal::Decimal;
 use sql_types::{
-    BinaryStringType, BitType, CharacterType, CollationCoercibility, FloatingType, FloatingWidth,
-    FractionalSecondsPrecision, IntegerType, IntegerWidth, LobKind, LogicalType,
+    BinaryStringType, CharacterType, CollationCoercibility, FloatingType, FloatingWidth,
+    FractionalSecondsPrecision, LobKind, LogicalType,
     LogicalTypeId as Id, PhysicalType, TemporalType, TextType,
 };
 use std::sync::Arc;
@@ -31,11 +31,11 @@ pub struct TypedValue(Repr);
 #[repr(u8)]
 enum Repr {
     Null(LogicalType),
-    Signed(IntegerWidth, i64),
-    Unsigned(IntegerWidth, u64),
+    Signed(sql_types::LogicalTypeId, i64),
+    Unsigned(sql_types::LogicalTypeId, u64),
     Float32(FloatingType, f32),
     Float64(FloatingType, f64),
-    Bit(BitType, u64),
+    Bit(u8, u64),
     Date(Option<i32>),
     Year(u16),
     CalendarDate(CalendarDate),
@@ -94,16 +94,16 @@ impl TypedValue {
         Self(Repr::Null(declaration))
     }
     pub const fn smallint(n: i16) -> Self {
-        Self(Repr::Signed(IntegerWidth::Bits16, n as i64))
+        Self(Repr::Signed(sql_types::LogicalTypeId::I16, n as i64))
     }
     pub const fn integer(n: i32) -> Self {
-        Self(Repr::Signed(IntegerWidth::Bits32, n as i64))
+        Self(Repr::Signed(sql_types::LogicalTypeId::I32, n as i64))
     }
     pub const fn bigint(n: i64) -> Self {
-        Self(Repr::Signed(IntegerWidth::Bits64, n))
+        Self(Repr::Signed(sql_types::LogicalTypeId::I64, n))
     }
     pub const fn unsigned(n: u64) -> Self {
-        Self(Repr::Unsigned(IntegerWidth::Bits64, n))
+        Self(Repr::Unsigned(sql_types::LogicalTypeId::U64, n))
     }
     pub const fn float(n: f32) -> Self {
         Self(Repr::Float32(FloatingType::SINGLE, n))
@@ -112,19 +112,19 @@ impl TypedValue {
         Self(Repr::Float64(FloatingType::DOUBLE, n))
     }
 
-    pub fn signed_integer(width: IntegerWidth, n: i64) -> Result<Self, Error> {
+    pub fn signed_integer(width: sql_types::LogicalTypeId, n: i64) -> Result<Self, Error> {
         Ok(ScalarView::signed_integer(width, n)?.into_owned())
     }
 
-    pub fn unsigned_integer(width: IntegerWidth, n: u64) -> Result<Self, Error> {
-        if n > width.unsigned_max() {
+    pub fn unsigned_integer(width: sql_types::LogicalTypeId, n: u64) -> Result<Self, Error> {
+        if !width.is_unsigned_integer() || i128::from(n) > width.integer_bounds().ok_or(Error::TypeMismatch)?.1 {
             return Err(Error::TypeMismatch);
         }
         Ok(Self(Repr::Unsigned(width, n)))
     }
 
-    pub fn bit_value(width: BitType, n: u64) -> Result<Self, Error> {
-        if n > width.max_value() {
+    pub fn bit_value(width: u8, n: u64) -> Result<Self, Error> {
+        if n > LogicalType::bit_max(width).ok_or(Error::TypeMismatch)? {
             return Err(Error::TypeMismatch);
         }
         Ok(Self(Repr::Bit(width, n)))
@@ -480,9 +480,9 @@ pub enum TextKind {
 impl ScalarView<'_> {
     pub(crate) fn matches_declaration(self, t: &LogicalType) -> bool {
         match self {
-            Self::Signed(_, w) => t.as_integer() == Some(IntegerType::Signed(w)),
-            Self::Unsigned(_, w) => t.as_integer() == Some(IntegerType::Unsigned(w)),
-            Self::Bit(_, b) => t.as_bit() == Some(b),
+            Self::Signed(_, w) => t.id() == w && w.is_signed_integer(),
+            Self::Unsigned(_, w) => t.id() == w && w.is_unsigned_integer(),
+            Self::Bit(_, b) => t.bit_width() == Some(b),
             Self::Float32(_, f) | Self::Float64(_, f) => t.as_floating() == Some(f),
             Self::Temporal(_, dt) => t.as_temporal() == Some(dt),
             Self::Decimal(_, d) => t == d,
@@ -575,16 +575,16 @@ impl TypedValue {
         let mismatch = Error::TypeMismatch;
         match self.view() {
             ScalarView::Signed(n, _)
-                if let Some(IntegerType::Signed(width)) = target.as_integer() =>
+                if let Some(width) = target.integer_id().filter(|id| id.is_signed_integer()) =>
             {
                 Self::signed_integer(width, n)
             }
             ScalarView::Unsigned(n, _)
-                if let Some(IntegerType::Unsigned(width)) = target.as_integer() =>
+                if let Some(width) = target.integer_id().filter(|id| id.is_unsigned_integer()) =>
             {
                 Self::unsigned_integer(width, n)
             }
-            ScalarView::Bit(n, _) => Self::bit_value(target.as_bit().ok_or(mismatch)?, n),
+            ScalarView::Bit(n, _) => Self::bit_value(target.bit_width().ok_or(mismatch)?, n),
             ScalarView::Float32(n, _)
                 if let Some(t) = target.as_floating()
                     && t.width == FloatingWidth::Single

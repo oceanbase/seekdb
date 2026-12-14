@@ -15,9 +15,8 @@
 //! A SQL kind for dispatch and a complete, owned type for expressions.
 
 use crate::{
-    BinaryStringType, BitType, CharacterType, EnumSetKind, EnumSetType,
-    FloatingAccuracy, FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType,
-    IntegerWidth, LobKind, TemporalType, TextLobType, TextType,
+    BinaryStringType, CharacterType, EnumSetKind, EnumSetType,
+    FloatingAccuracy, FloatingType, FloatingWidth, FractionalSecondsPrecision, LobKind, TemporalType, TextLobType, TextType,
 };
 
 /// SQL identity, independent of a plan's type table and of the execution layout.
@@ -26,16 +25,16 @@ use crate::{
 #[repr(u8)]
 pub enum LogicalTypeId {
     Null,
-    TinyInt,
-    SmallInt,
-    MediumInt,
-    Integer,
-    BigInt,
-    UnsignedTinyInt,
-    UnsignedSmallInt,
-    UnsignedMediumInt,
-    UnsignedInteger,
-    UnsignedBigInt,
+    I8,
+    I16,
+    I24,
+    I32,
+    I64,
+    U8,
+    U16,
+    U24,
+    U32,
+    U64,
     Bit,
     Decimal,
     Float,
@@ -74,34 +73,53 @@ impl LogicalTypeId {
     }
 
     pub const fn is_numeric(self) -> bool {
-        self.integer().is_some()
+        self.integer_id().is_some()
             || matches!(self, Id::Float | Id::Double | Id::UnsignedFloat | Id::UnsignedDouble | Id::Decimal)
     }
 
     pub const fn is_signed_integer(self) -> bool {
-        matches!(self.integer(), Some(IntegerType::Signed(_)))
+        matches!(self, Id::I8 | Id::I16 | Id::I24 | Id::I32 | Id::I64)
     }
 
     pub const fn is_unsigned_integer(self) -> bool {
-        matches!(self.integer(), Some(IntegerType::Unsigned(_)))
+        matches!(self, Id::U8 | Id::U16 | Id::U24 | Id::U32 | Id::U64)
     }
 
-    pub const fn integer(self) -> Option<IntegerType> {
-        use IntegerType::{Signed, Unsigned};
-        use IntegerWidth::*;
+    pub const fn integer_bits(self) -> Option<u8> {
         Some(match self {
-            Id::TinyInt => Signed(Bits8),
-            Id::SmallInt => Signed(Bits16),
-            Id::MediumInt => Signed(Bits24),
-            Id::Integer => Signed(Bits32),
-            Id::BigInt => Signed(Bits64),
-            Id::UnsignedTinyInt => Unsigned(Bits8),
-            Id::UnsignedSmallInt => Unsigned(Bits16),
-            Id::UnsignedMediumInt => Unsigned(Bits24),
-            Id::UnsignedInteger => Unsigned(Bits32),
-            Id::UnsignedBigInt => Unsigned(Bits64),
+            Self::I8 | Self::U8 => 8,
+            Self::I16 | Self::U16 => 16,
+            Self::I24 | Self::U24 => 24,
+            Self::I32 | Self::U32 => 32,
+            Self::I64 | Self::U64 => 64,
             _ => return None,
         })
+    }
+
+    pub const fn from_integer_bits(bits: u8, unsigned: bool) -> Option<Self> {
+        Some(match (bits, unsigned) {
+            (8, false) => Self::I8,
+            (16, false) => Self::I16,
+            (24, false) => Self::I24,
+            (32, false) => Self::I32,
+            (64, false) => Self::I64,
+            (8, true) => Self::U8,
+            (16, true) => Self::U16,
+            (24, true) => Self::U24,
+            (32, true) => Self::U32,
+            (64, true) => Self::U64,
+            _ => return None,
+        })
+    }
+
+    pub const fn integer_bounds(self) -> Option<(i128, i128)> {
+        let Some(bits) = self.integer_bits() else { return None };
+        let limit = 1_i128 << bits;
+        Some(if self.is_signed_integer() { (-limit / 2, limit / 2 - 1) } else { (0, limit - 1) })
+    }
+
+    pub const fn integer_id(self) -> Option<Self> {
+        if self.integer_bits().is_some() { Some(self) } else { None }
     }
 }
 
@@ -113,7 +131,7 @@ use definition::{Definition, TypeRef};
 #[derive(Debug, Eq, PartialEq)]
 enum LogicalTypeInfo {
     None,
-    Bit(BitType),
+    Bit { width: u8 },
     Decimal { precision: u8, scale: u8 },
     Floating(FloatingAccuracy),
     Fraction(FractionalSecondsPrecision),
@@ -152,16 +170,16 @@ impl LogicalType {
     pub const MAX_DECIMAL_SCALE: u8 = 30;
 
     pub const NULL: Self = builtin!(Null);
-    pub const TINYINT: Self = builtin!(TinyInt);
-    pub const SMALLINT: Self = builtin!(SmallInt);
-    pub const MEDIUMINT: Self = builtin!(MediumInt);
-    pub const INTEGER: Self = builtin!(Integer);
-    pub const BIGINT: Self = builtin!(BigInt);
-    pub const UNSIGNED_TINYINT: Self = builtin!(UnsignedTinyInt);
-    pub const UNSIGNED_SMALLINT: Self = builtin!(UnsignedSmallInt);
-    pub const UNSIGNED_MEDIUMINT: Self = builtin!(UnsignedMediumInt);
-    pub const UNSIGNED_INTEGER: Self = builtin!(UnsignedInteger);
-    pub const UNSIGNED_BIGINT: Self = builtin!(UnsignedBigInt);
+    pub const I8: Self = builtin!(I8);
+    pub const I16: Self = builtin!(I16);
+    pub const I24: Self = builtin!(I24);
+    pub const I32: Self = builtin!(I32);
+    pub const I64: Self = builtin!(I64);
+    pub const U8: Self = builtin!(U8);
+    pub const U16: Self = builtin!(U16);
+    pub const U24: Self = builtin!(U24);
+    pub const U32: Self = builtin!(U32);
+    pub const U64: Self = builtin!(U64);
     pub const FLOAT: Self = builtin!(Float);
     pub const DOUBLE: Self = builtin!(Double);
     pub const DATE: Self = builtin!(Date);
@@ -194,9 +212,9 @@ impl LogicalType {
         use LogicalTypeId::*;
         match self.id() {
             Null => PhysicalType::Null,
-            TinyInt | SmallInt | MediumInt | Integer | BigInt => PhysicalType::I64,
-            UnsignedTinyInt | UnsignedSmallInt | UnsignedMediumInt | UnsignedInteger
-            | UnsignedBigInt | Bit => PhysicalType::U64,
+            I8 | I16 | I24 | I32 | I64 => PhysicalType::I64,
+            U8 | U16 | U24 | U32
+            | U64 | Bit => PhysicalType::U64,
             Float | UnsignedFloat => PhysicalType::F32,
             Double | UnsignedDouble => PhysicalType::F64,
             Decimal => Self::decimal_physical_type(self.decimal_precision().expect("DECIMAL has a declaration")),
@@ -212,7 +230,7 @@ impl LogicalType {
     }
 
     pub const fn is_integer(&self) -> bool {
-        self.as_integer().is_some()
+        self.integer_id().is_some()
     }
 
     pub const fn is_floating(&self) -> bool {
@@ -264,34 +282,45 @@ impl LogicalType {
         self.as_binary().is_some() || self.as_blob().is_some()
     }
 
-    pub const fn integer(integer_type: IntegerType) -> Self {
-        use IntegerType::{Signed, Unsigned};
-        use IntegerWidth::*;
-        match integer_type {
-            Signed(Bits8) => Self::TINYINT,
-            Signed(Bits16) => Self::SMALLINT,
-            Signed(Bits24) => Self::MEDIUMINT,
-            Signed(Bits32) => Self::INTEGER,
-            Signed(Bits64) => Self::BIGINT,
-            Unsigned(Bits8) => Self::UNSIGNED_TINYINT,
-            Unsigned(Bits16) => Self::UNSIGNED_SMALLINT,
-            Unsigned(Bits24) => Self::UNSIGNED_MEDIUMINT,
-            Unsigned(Bits32) => Self::UNSIGNED_INTEGER,
-            Unsigned(Bits64) => Self::UNSIGNED_BIGINT,
-        }
+    pub const fn integer_bits(&self) -> Option<u8> { self.id().integer_bits() }
+    pub const fn integer_bounds(&self) -> Option<(i128, i128)> { self.id().integer_bounds() }
+
+    pub const fn integer(id: LogicalTypeId) -> Option<Self> {
+        Some(match id {
+            Id::I8 => Self::I8,
+            Id::I16 => Self::I16,
+            Id::I24 => Self::I24,
+            Id::I32 => Self::I32,
+            Id::I64 => Self::I64,
+            Id::U8 => Self::U8,
+            Id::U16 => Self::U16,
+            Id::U24 => Self::U24,
+            Id::U32 => Self::U32,
+            Id::U64 => Self::U64,
+            _ => return None,
+        })
     }
 
-    pub const fn as_integer(&self) -> Option<IntegerType> {
-        self.id().integer()
+    pub const fn integer_id(&self) -> Option<LogicalTypeId> {
+        self.id().integer_id()
     }
 
-    pub fn bit(bit_type: BitType) -> Self {
-        Self::with_info(Id::Bit, LogicalTypeInfo::Bit(bit_type))
+    pub fn bit(width: u8) -> Option<Self> {
+        Self::bit_max(width)?;
+        Some(Self::with_info(Id::Bit, LogicalTypeInfo::Bit { width }))
     }
 
-    pub const fn as_bit(&self) -> Option<BitType> {
+    pub fn declare_bit(width: u64) -> Option<Self> {
+        Self::bit(u8::try_from(width.max(1)).ok()?)
+    }
+
+    pub const fn bit_max(width: u8) -> Option<u64> {
+        if width == 0 || width > 64 { None } else { Some(u64::MAX >> (64 - width)) }
+    }
+
+    pub const fn bit_width(&self) -> Option<u8> {
         match self.definition.get().info {
-            LogicalTypeInfo::Bit(bit_type) => Some(bit_type),
+            LogicalTypeInfo::Bit { width } => Some(width),
             _ => None,
         }
     }

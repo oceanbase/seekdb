@@ -138,7 +138,7 @@ pub(crate) fn bind_projection_parameter(expression: &mut BoundExpr) {
 }
 
 pub(crate) fn bind_integer_parameter(expression: &mut BoundExpr) {
-    constrain_parameter(expression, Some(LogicalType::BIGINT));
+    constrain_parameter(expression, Some(LogicalType::I64));
 }
 
 pub(crate) fn string_parameter_type(collation: u16) -> Option<ExpressionType> {

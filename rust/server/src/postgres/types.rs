@@ -19,7 +19,7 @@ use pgwire::messages::data::DataRow;
 use row_data::{RowView, ScalarView, TypedValue};
 use sql::SelectColumn;
 use sql_types::{
-    CollationCoercibility, IntegerType, LogicalType, LogicalTypeId, TextCollation, TextType,
+    CollationCoercibility, LogicalType, LogicalTypeId, TextCollation, TextType,
 };
 
 use sql::QueryError;
@@ -35,10 +35,10 @@ pub(super) fn parameter_type(logical_type: Option<&LogicalType>) -> Type {
 fn data_type(logical_type: &LogicalType) -> Option<Type> {
     use LogicalTypeId::*;
     Some(match logical_type.id() {
-        TinyInt | SmallInt | UnsignedTinyInt => Type::INT2,
-        MediumInt | Integer | UnsignedSmallInt | UnsignedMediumInt => Type::INT4,
-        BigInt | UnsignedInteger => Type::INT8,
-        UnsignedBigInt | Decimal => Type::NUMERIC,
+        I8 | I16 | U8 => Type::INT2,
+        I24 | I32 | U16 | U24 => Type::INT4,
+        I64 | U32 => Type::INT8,
+        U64 | Decimal => Type::NUMERIC,
         Float | UnsignedFloat => Type::FLOAT4,
         Double | UnsignedDouble => Type::FLOAT8,
         Null | Varchar | Char | TinyText | Text | MediumText | LongText => Type::TEXT,
@@ -140,9 +140,9 @@ fn encode_integer(
 
 fn wire_declaration(pg_type: &Type) -> LogicalType {
     match *pg_type {
-        Type::INT2 => LogicalType::SMALLINT,
-        Type::INT4 => LogicalType::INTEGER,
-        Type::INT8 | Type::BOOL => LogicalType::BIGINT,
+        Type::INT2 => LogicalType::I16,
+        Type::INT4 => LogicalType::I32,
+        Type::INT8 | Type::BOOL => LogicalType::I64,
         Type::FLOAT4 => LogicalType::FLOAT,
         Type::FLOAT8 => LogicalType::DOUBLE,
         Type::BYTEA => LogicalType::varbinary(sql_types::BinaryStringType {
@@ -236,8 +236,8 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<TypedVal
                         bytes.as_ref()
                     };
                     if matches!(
-                        expected_type.as_ref().and_then(LogicalType::as_integer),
-                        Some(IntegerType::Unsigned(_))
+                        expected_type.as_ref().and_then(LogicalType::integer_id),
+                        Some(id) if id.is_unsigned_integer()
                     ) {
                         let value = std::str::from_utf8(bytes)
                             .ok()

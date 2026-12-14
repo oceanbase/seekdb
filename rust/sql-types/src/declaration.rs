@@ -16,7 +16,6 @@
 
 use crate::{
     BinaryStringType, CharacterType, FloatingDeclarationError, FloatingType, FloatingWidth,
-    IntegerType, IntegerWidth,
 };
 
 pub const INTEGER_DISPLAY_WIDTH_LIMIT: i16 = 255;
@@ -35,25 +34,15 @@ pub enum TemporalDeclarationError<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IntegerDeclaration {
-    pub integer_type: IntegerType,
+    pub integer_type: crate::LogicalTypeId,
     pub declared_display_width: Option<i16>,
 }
 
 #[derive(Clone, Copy)]
 pub struct IntegerDeclarationInput {
-    pub integer_type: IntegerType,
+    pub integer_type: crate::LogicalTypeId,
     pub length: u64,
     pub boolean: bool,
-}
-
-impl IntegerType {
-    pub fn declared(width: IntegerWidth, unsigned: bool, zerofill: bool) -> Self {
-        if unsigned || zerofill {
-            Self::Unsigned(width)
-        } else {
-            Self::Signed(width)
-        }
-    }
 }
 
 impl IntegerDeclarationInput {

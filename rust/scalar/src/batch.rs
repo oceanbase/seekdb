@@ -125,7 +125,7 @@ fn double_vector(
     };
     if !output
         .logical_type()
-        .is_some_and(|t| *t == crate::LogicalType::BIGINT)
+        .is_some_and(|t| *t == crate::LogicalType::I64)
     {
         return Ok(false);
     }

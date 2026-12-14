@@ -17,7 +17,7 @@ use std::{collections::VecDeque, sync::Arc};
 use native_catalog::{Catalog, TableName};
 use row_data::TypedValue;
 use crate::{CompileSettings, PointRead, QuerySource, Statement};
-use sql_types::{IntegerType, LogicalType};
+use sql_types::{LogicalType};
 
 use super::{compile_read, parse, QueryError, ReadExecution, ReadPlan};
 use crate::rows::Access;
@@ -127,12 +127,12 @@ fn compile_template(
     };
     let plan = compile_read(access, query, true).ok()?;
     let table = plan.primary_point_table()?;
-    let Some(IntegerType::Signed(width)) =
-        plan.parameter_types(1).into_iter().next().flatten().as_ref().and_then(LogicalType::as_integer)
+    let Some(width) =
+        plan.parameter_types(1).into_iter().next().flatten().as_ref().and_then(LogicalType::integer_id).filter(|id| id.is_signed_integer())
     else {
         return None;
     };
-    let max_key = (width.unsigned_max() >> 1).min(table.max_primary_key()?);
+    let max_key = (width.integer_bounds()?.1 as u64).min(table.max_primary_key()?);
     if point.value() as u64 > max_key {
         return None;
     }

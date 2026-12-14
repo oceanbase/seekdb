@@ -15,7 +15,7 @@
 //! Bind the table and index syntax accepted by the native SQL service.
 
 use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node, NodeKind, TypeName};
-use sql_types::{declaration::IntegerDeclarationInput, BinaryStringType, CharacterType, FractionalSecondsPrecision, IntegerType, LobKind, TemporalDeclaration, TextCollation};
+use sql_types::{declaration::IntegerDeclarationInput, BinaryStringType, CharacterType, FractionalSecondsPrecision, LobKind, TemporalDeclaration, TextCollation};
 use catalog_metadata::change::FIRST_USER_COLUMN_ID;
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
@@ -204,7 +204,8 @@ fn bind_column_definitions<'a>(
         let lob = allow_lobs.then(|| lob_kind(&syntax, text, binary)).flatten();
         let (kind, size) = match (integer, temporal, lob) {
             (Some(integer), _, _) => {
-                let IntegerType::Signed(width) = integer.integer_type else { return Err(ColumnError::Unsupported); };
+                let width = integer.integer_type;
+                if !width.is_signed_integer() { return Err(ColumnError::Unsupported); }
                 let kind = ColumnKind::Signed(width);
                 let size = sql_types::column::integer_display_precision(integer.integer_type) as u32;
                 (kind, integer.declared_display_width.map_or(size, |width| width as u32))
@@ -367,7 +368,7 @@ fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u
         }
         _ => return Err(ColumnError::Unsupported),
     };
-    let IntegerDefault::Signed(value) = decode_integer(IntegerType::Signed(width), text.as_bytes())
+    let IntegerDefault::Signed(value) = decode_integer(width, text.as_bytes())
         .map_err(|_| ColumnError::Unsupported)? else {
             return Err(ColumnError::Unsupported);
         };

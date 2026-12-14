@@ -12,10 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{
-    IntegerType::{Signed, Unsigned},
-    IntegerWidth::{Bits8, Bits24, Bits64},
-};
+
 use super::*;
 use crate::catalog::{Column, Table};
 use crate::types::LogicalTypeId;
@@ -201,7 +198,7 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
     assert_eq!(binary.logical_type.as_binary().unwrap().max_bytes, 20);
     assert!(binary.logical_type.text_type().is_none());
     let decimal = LogicalType::decimal(14, 3).unwrap();
-    let mut columns = vec![LogicalType::BIGINT, decimal, LogicalType::blob(LobKind::Regular)];
+    let mut columns = vec![LogicalType::I64, decimal, LogicalType::blob(LobKind::Regular)];
     columns.extend([varchar.logical_type, binary.logical_type]);
     for logical_type in columns {
         let mut column = BoundColumnRef::Column(ColumnRef {
@@ -892,7 +889,7 @@ fn json_table_exposes_ordinality_and_value_columns_in_the_query_scope() {
     assert_eq!(source.name, b"j");
     assert_eq!(source.columns.len(), 3);
     assert!(matches!(query.projection[0].expression.expression_type().unwrap().id(),
-        LogicalTypeId::BigInt));
+        LogicalTypeId::I64));
     let BoundExpr::Arithmetic(expression) = &query.projection[1].expression else {
         panic!("expected a bound expression over a JSON_TABLE column");
     };
@@ -918,7 +915,7 @@ fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
     ]);
     assert_eq!(&sql[columns[1].source.clone()], b"'$'");
     assert!(columns[1].column_type.is_none());
-    assert!(matches!(columns[2].column_type.as_ref().unwrap().id(), LogicalTypeId::Integer));
+    assert!(matches!(columns[2].column_type.as_ref().unwrap().id(), LogicalTypeId::I32));
 }
 
 #[test]
@@ -1061,10 +1058,10 @@ impl ParameterFacts for TestCatalog {
 fn test_table(name: TableName<'_>) -> RelationLookup {
     if name.database == b"db" && name.name == b"integer_types" {
         let types = [
-            ("tiny", Signed(Bits8), 4, false),
-            ("medium_unsigned", Unsigned(Bits24), 8, false),
-            ("big_signed", Signed(Bits64), 20, true),
-            ("big_unsigned", Unsigned(Bits64), 20, false),
+            ("tiny", sql_types::LogicalTypeId::I8, 4, false),
+            ("medium_unsigned", sql_types::LogicalTypeId::U24, 8, false),
+            ("big_signed", sql_types::LogicalTypeId::I64, 20, true),
+            ("big_unsigned", sql_types::LogicalTypeId::U64, 20, false),
         ];
         RelationLookup::Table(Table {
             id: 911,
@@ -1116,7 +1113,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: false,
                     auto_increment: false,
                     generated: false,
-                    column_type: ExpressionType::new(sql_types::LogicalType::INTEGER, true).with_display(11, 4),
+                    column_type: ExpressionType::new(sql_types::LogicalType::I32, true).with_display(11, 4),
                 },
                 Column {
                     id: 20,
@@ -1125,7 +1122,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: true,
                     auto_increment: false,
                     generated: true,
-                    column_type: ExpressionType::new(sql_types::LogicalType::BIGINT, false).with_display(20, 8),
+                    column_type: ExpressionType::new(sql_types::LogicalType::I64, false).with_display(20, 8),
                 },
             ],
         })
@@ -1179,10 +1176,10 @@ fn case_promotes_integer_results_without_changing_source_types() {
         .unwrap()
         .unwrap();
     let expected = [
-        (LogicalTypeId::TinyInt, 4, false),
-        (LogicalTypeId::UnsignedMediumInt, 8, false),
-        (LogicalTypeId::Integer, 4, true),
-        (LogicalTypeId::UnsignedInteger, 8, false),
+        (LogicalTypeId::I8, 4, false),
+        (LogicalTypeId::U24, 8, false),
+        (LogicalTypeId::I32, 4, true),
+        (LogicalTypeId::U32, 8, false),
         (LogicalTypeId::Decimal, 20, true),
     ];
     assert_eq!(query.projection.len(), expected.len());
@@ -1203,15 +1200,15 @@ fn integer_cast_keeps_operand_display_precision_and_nullability() {
         .unwrap()
         .unwrap();
     let expected = [
-        (Signed(Bits64), 2, false),
-        (Unsigned(Bits64), 4, false),
-        (Signed(Bits64), 0, true),
-        (Signed(Bits64), 5, false),
+        (sql_types::LogicalTypeId::I64, 2, false),
+        (sql_types::LogicalTypeId::U64, 4, false),
+        (sql_types::LogicalTypeId::I64, 0, true),
+        (sql_types::LogicalTypeId::I64, 5, false),
     ];
     assert_eq!(query.projection.len(), expected.len());
     for (field, (integer, precision, nullable)) in query.projection.iter().zip(expected) {
         let column_type = field.expression.expression_type().unwrap();
-        assert_eq!(column_type.logical_type.as_integer(), Some(integer));
+        assert_eq!(column_type.logical_type.integer_id(), Some(integer));
         assert_eq!((column_type.precision(), column_type.scale(), column_type.nullable), (precision, 0, nullable));
     }
 }
@@ -1254,7 +1251,7 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
     ));
     assert!(matches!(
         window.result_column_type(),
-        Some(result) if result.id() == LogicalTypeId::UnsignedBigInt && !result.nullable
+        Some(result) if result.id() == LogicalTypeId::U64 && !result.nullable
     ));
 
     let sql = b"SELECT ROW_NUMBER() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab";
@@ -1274,7 +1271,7 @@ fn ntile_produces_a_nullable_signed_column_in_a_derived_table() {
         .unwrap();
     assert!(matches!(
         query.projection[0].expression.expression_type(),
-        Some(result) if result.id() == LogicalTypeId::BigInt && result.nullable
+        Some(result) if result.id() == LogicalTypeId::I64 && result.nullable
     ));
 }
 
@@ -1288,7 +1285,7 @@ fn nth_value_preserves_its_input_type_and_extends_nullability() {
         .unwrap();
     assert!(matches!(
         query.projection[0].expression.expression_type(),
-        Some(result) if result.id() == LogicalTypeId::BigInt && result.nullable
+        Some(result) if result.id() == LogicalTypeId::I64 && result.nullable
     ));
 }
 
@@ -1359,7 +1356,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
             identity: ColumnIdentity::Catalog(CatalogColumnId(19)),
             ref column_type,
             ..
-        })) if column_type.id() == LogicalTypeId::Integer && column_type.nullable && column_type.precision() == 11
+        })) if column_type.id() == LogicalTypeId::I32 && column_type.nullable && column_type.precision() == 11
     ));
 }
 
@@ -2019,7 +2016,7 @@ fn binds_native_literals_and_parameters_in_predicates() {
                 operand: BoundExpr::Null,
                 negated: false
             },
-        ] if expected == &sql_types::LogicalType::INTEGER
+        ] if expected == &sql_types::LogicalType::I32
     ));
 }
 
@@ -2047,7 +2044,7 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
                 BoundExpr::Parameter(BoundParameter::Prepare {
                     index,
                     expected: Some(expected),
-                }) if *index == slot && expected == &sql_types::LogicalType::INTEGER
+                }) if *index == slot && expected == &sql_types::LogicalType::I32
             ));
         }
     }
@@ -2141,7 +2138,7 @@ fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
     assert!(matches!(outer.operator, ArithmeticOperator::Multiply));
     assert!(matches!(outer.left, BoundExpr::Arithmetic(_)));
     let column_type = outer.result_column_type.as_ref().expect("query arithmetic has an inferred type");
-    assert!(matches!(column_type.id(), LogicalTypeId::BigInt));
+    assert!(matches!(column_type.id(), LogicalTypeId::I64));
     assert!(column_type.nullable);
     assert_eq!(column_type.precision(), 13);
     assert!(matches!(
@@ -2158,8 +2155,8 @@ fn arithmetic_uses_unsigned_subtraction_mode() {
     let sql = b"SELECT 1 - 9223372036854775808";
     let parsed = parse_query(sql);
     for (mode, expected) in [
-        (false, LogicalTypeId::UnsignedBigInt),
-        (true, LogicalTypeId::BigInt),
+        (false, LogicalTypeId::U64),
+        (true, LogicalTypeId::I64),
     ] {
         let query = bind_query(
             parsed.root(),
@@ -2196,7 +2193,7 @@ fn division_uses_session_precision_and_can_return_null() {
     assert_eq!(types[0].precision(), 13);
     assert!(types[1..3]
         .iter()
-        .all(|column_type| column_type.id() == LogicalTypeId::BigInt && column_type.scale() == 0));
+        .all(|column_type| column_type.id() == LogicalTypeId::I64 && column_type.scale() == 0));
     assert!(types[3].id() == LogicalTypeId::Decimal && types[3].scale() == 2);
     assert!(types.iter().all(|column_type| column_type.nullable));
 }
@@ -2353,7 +2350,7 @@ fn checks_group_positions_and_having_visibility() {
 
 #[test]
 fn bitwise_aggregates_bind_unsigned_results_in_groups_and_windows() {
-    let unsigned = LogicalTypeId::UnsignedBigInt;
+    let unsigned = LogicalTypeId::U64;
     for sql in [
         &b"SELECT BIT_OR(Id), BIT_AND(Id), BIT_XOR(Id) FROM db.tab"[..],
         &b"SELECT BIT_XOR(Id) OVER (ORDER BY Id) FROM db.tab"[..],
@@ -2601,7 +2598,7 @@ fn binds_set_branches_with_common_tables_and_orders_by_the_first_output() {
     assert!(matches!(
         &bound.order[0].expression,
         BoundExpr::OutputColumn { index: OutputOrdinal(0), result_column_type: Some(column_type) }
-            if column_type.id() == LogicalTypeId::Integer && column_type.nullable
+            if column_type.id() == LogicalTypeId::I32 && column_type.nullable
     ));
     assert!(bound.order[0].descending);
     assert!(bound.limit.is_some());
@@ -2725,7 +2722,7 @@ fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
     assert!(matches!(
         &bound.projection[0].expression,
         BoundExpr::Column(BoundColumnRef::Column(ColumnRef { column_type, .. }))
-            if column_type.id() == LogicalTypeId::Integer && column_type.nullable
+            if column_type.id() == LogicalTypeId::I32 && column_type.nullable
     ));
 }
 

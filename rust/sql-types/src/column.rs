@@ -18,8 +18,6 @@ pub use crate::LogicalTypeId;
 use crate::{
     BinaryStringType, CharacterType, CollationCoercibility, FloatingType, FloatingWidth,
     FractionalSecondsPrecision,
-    IntegerType::{self, Signed, Unsigned},
-    IntegerWidth::{Bits16, Bits24, Bits32, Bits64, Bits8},
     LobKind, LogicalType, TemporalType, TextCollation, TextLobType, TextType,
 };
 
@@ -48,7 +46,7 @@ pub struct ExpressionType {
 
 impl ExpressionType {
     pub fn new(logical_type: LogicalType, nullable: bool) -> Self {
-        let display_precision = logical_type.as_integer().map_or(-1, integer_display_precision);
+        let display_precision = logical_type.integer_id().map_or(-1, integer_display_precision);
         Self {
             logical_type,
             nullable,
@@ -92,8 +90,8 @@ impl ExpressionType {
             temporal.fractional_seconds().map_or(0, |p| i16::from(p.digits()))
         } else if let Some(floating) = self.logical_type.as_floating() {
             floating.scale().map_or(-1, i16::from)
-        } else if let Some(bit) = self.logical_type.as_bit() {
-            i16::from(bit.width())
+        } else if let Some(bit) = self.logical_type.bit_width() {
+            i16::from(bit)
         } else if self.logical_type.is_integer() {
             0
         } else {
@@ -133,8 +131,8 @@ impl ExpressionType {
             .map_or(BINARY_COLLATION, TextCollation::catalog_id)
     }
 
-    pub fn integer(integer: IntegerType, precision: i16, nullable: bool) -> Self {
-        Self::new(LogicalType::integer(integer), nullable).with_display(precision, i32::from(precision))
+    pub fn integer(integer: crate::LogicalTypeId, precision: i16, nullable: bool) -> Self {
+        Self::new(LogicalType::integer(integer).expect("integer declaration"), nullable).with_display(precision, i32::from(precision))
     }
 
     pub fn number(id: LogicalTypeId, precision: i16, scale: i16, nullable: bool) -> Option<Self> {
@@ -156,7 +154,7 @@ impl ExpressionType {
                 floating.unsigned = matches!(id, UnsignedFloat | UnsignedDouble);
                 LogicalType::floating(floating)
             }
-            _ => return Some(Self::integer(id.integer()?, precision, nullable)),
+            _ => return Some(Self::integer(id.integer_id()?, precision, nullable)),
         };
         Some(Self::new(logical_type, nullable).with_display(precision, i32::from(precision)))
     }
@@ -250,16 +248,17 @@ impl ExpressionType {
     }
 }
 
-pub fn integer_display_precision(integer: IntegerType) -> i16 {
+pub fn integer_display_precision(integer: crate::LogicalTypeId) -> i16 {
     match integer {
-        Signed(Bits8) => 4,
-        Signed(Bits16) => 6,
-        Signed(Bits24) => 9,
-        Signed(Bits32) => 11,
-        Signed(Bits64) | Unsigned(Bits64) => 20,
-        Unsigned(Bits8) => 3,
-        Unsigned(Bits16) => 5,
-        Unsigned(Bits24) => 8,
-        Unsigned(Bits32) => 10,
+        crate::LogicalTypeId::I8 => 4,
+        crate::LogicalTypeId::I16 => 6,
+        crate::LogicalTypeId::I24 => 9,
+        crate::LogicalTypeId::I32 => 11,
+        crate::LogicalTypeId::I64 | crate::LogicalTypeId::U64 => 20,
+        crate::LogicalTypeId::U8 => 3,
+        crate::LogicalTypeId::U16 => 5,
+        crate::LogicalTypeId::U24 => 8,
+        crate::LogicalTypeId::U32 => 10,
+        _ => -1,
     }
 }

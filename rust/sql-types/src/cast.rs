@@ -14,7 +14,7 @@
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CastTarget {
-    Integer(crate::IntegerType),
+    Integer(crate::LogicalTypeId),
     Decimal { precision: u8, scale: u8, zero_precision: bool },
     Float { precision: u8 },
     Double,
@@ -41,7 +41,7 @@ pub enum TemporalCastKind {
 /// The explicitly supplied arguments of a scalar CAST target.
 #[derive(Clone, Copy)]
 pub enum CastDeclaration {
-    Integer(crate::IntegerType),
+    Integer(crate::LogicalTypeId),
     Decimal { precision: Option<u64>, scale: Option<u64> },
     Float { precision: u64 },
     Double,

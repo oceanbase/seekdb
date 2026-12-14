@@ -17,7 +17,7 @@ use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_metadata::native_table::VersionedColumns;
 use catalog_metadata::{Column, ExpressionType, ColumnVisibility};
 use row_data::{ColumnDesc, Row, RowLayout, TypedValue, ScalarView};
-use sql_types::{CollationCoercibility, IntegerType, LobKind, LogicalType, LogicalTypeId, PhysicalType};
+use sql_types::{CollationCoercibility, LobKind, LogicalType, LogicalTypeId, PhysicalType};
 use storage_row::{Encoder, Layout, Selection};
 use engine::TabletId;
 
@@ -95,8 +95,8 @@ impl Table {
     }
 
     pub fn max_primary_key(&self) -> Option<u64> {
-        match self.layout.column(0)?.logical_type.as_integer()? {
-            IntegerType::Signed(width) => Some(width.unsigned_max() >> 1),
+        match self.layout.column(0)?.logical_type.integer_id()? {
+            id if id.is_signed_integer() => Some(id.integer_bounds()?.1 as u64),
             _ => None,
         }
     }
@@ -125,7 +125,7 @@ impl Table {
             let length = i32::try_from(c.size).map_err(|_| Error::Unsupported)?;
             let text = |collation| sql_types::TextType::utf8mb4(collation, CollationCoercibility::Implicit);
             let logical_type = match c.data_type {
-                ColumnKind::Signed(width) => LogicalType::integer(IntegerType::Signed(width)),
+                ColumnKind::Signed(id) if id.is_signed_integer() => LogicalType::integer(id).ok_or(Error::Unsupported)?,
                 ColumnKind::Utf8mb4(rule) | ColumnKind::Utf8mb4Char(rule) if slot != 0 => {
                     let character = sql_types::CharacterType {
                         max_chars: length.try_into().map_err(|_| Error::Unsupported)?,
@@ -151,7 +151,7 @@ impl Table {
             let default = if c.storage.has_current_default {
                 let raw = &c.storage.current_default;
                 let value = match &logical_type {
-                    default_type if let Some(kind) = default_type.as_integer() => match decode_integer(kind, raw) {
+                    default_type if let Some(kind) = default_type.integer_id() => match decode_integer(kind, raw) {
                         Ok(IntegerDefault::Signed(value)) => TypedValue::bigint(value),
                         _ => return Err(Error::Unsupported),
                     },
@@ -202,8 +202,8 @@ impl Table {
         for (slot, column) in self.columns.iter().enumerate().skip(1) {
             if catalog_metadata::name_matches(false, &column.name, name)
                 && matches!(
-                    self.layout.column(slot).and_then(|column| column.logical_type.as_integer()),
-                    Some(IntegerType::Signed(_))
+                    self.layout.column(slot).and_then(|column| column.logical_type.integer_id()),
+                    Some(id) if id.is_signed_integer()
                 )
             {
                 return Ok(column.id);
@@ -281,9 +281,9 @@ impl Table {
             let bytes: Option<&[u8]> = match (logical_type.physical_type(), value.view()) {
                 (_, ScalarView::Null(_)) if column.nullable => None,
                 (PhysicalType::I64, ScalarView::Signed(value, _))
-                    if let Some(IntegerType::Signed(width)) = logical_type.as_integer() =>
+                    if let Some(width) = logical_type.integer_id().filter(|id| id.is_signed_integer()) =>
                 {
-                    let shift = 64 - width as u32;
+                    let shift = 64 - u32::from(width.integer_bits().expect("signed integer"));
                     if (value << shift) >> shift != value {
                         return Err(Error::InvalidRow);
                     }
@@ -453,7 +453,7 @@ impl Table {
             } else {
                 let raw = &storage.original_default;
                 Some(match &descriptor.logical_type {
-                    logical_type if let Some(kind) = logical_type.as_integer() => match decode_integer(kind, raw) {
+                    logical_type if let Some(kind) = logical_type.integer_id() => match decode_integer(kind, raw) {
                         Ok(IntegerDefault::Signed(v)) => v.to_le_bytes().to_vec(),
                         _ => return Err(Error::Unsupported),
                     },
@@ -522,7 +522,7 @@ fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &'a ColumnDesc) -> Option<S
     match (bytes, declaration.physical_type()) {
         (None, _) if column.nullable => Some(ScalarView::Null(declaration)),
         (Some(bytes), PhysicalType::I64)
-            if let Some(IntegerType::Signed(width)) = declaration.as_integer() =>
+            if let Some(width) = declaration.integer_id().filter(|id| id.is_signed_integer()) =>
         {
             ScalarView::signed_integer(width, i64::from_le_bytes(bytes.try_into().ok()?)).ok()
         }
@@ -552,7 +552,7 @@ pub(super) fn row_key(row: &[TypedValue]) -> Result<[u8; 8], Error> {
 mod tests {
     use super::*;
     use catalog_metadata::native_table::{ColumnLifetime, VersionedColumn};
-    use sql_types::IntegerWidth;
+
 
     #[test]
     fn default_changes_do_not_reinterpret_older_images() {
@@ -560,7 +560,7 @@ mod tests {
             ColumnDefinition::for_create(
                 id,
                 vec![b'x'],
-                ColumnKind::Signed(IntegerWidth::Bits64),
+                ColumnKind::Signed(sql_types::LogicalTypeId::I64),
                 8,
                 key,
                 key == 0,
@@ -614,7 +614,7 @@ mod tests {
             let column = ColumnDefinition::for_create(
                 id,
                 vec![b'k'],
-                ColumnKind::Signed(IntegerWidth::Bits64),
+                ColumnKind::Signed(sql_types::LogicalTypeId::I64),
                 8,
                 1,
                 false,

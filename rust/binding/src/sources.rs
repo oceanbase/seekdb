@@ -582,7 +582,7 @@ impl<'sql> SourceInput<'sql> {
                             id: 0, name: b"COLUMN_VALUE".to_vec(), visibility: ColumnVisibility::Visible,
                             generated: false, not_null_for_read: false,
                             auto_increment: false,
-                            column_type: ExpressionType::new(sql_types::LogicalType::BIGINT, true).with_display(20, 0),
+                            column_type: ExpressionType::new(sql_types::LogicalType::I64, true).with_display(20, 0),
                         }],
                         has_triggers: false, null_extended: false,
                     });
@@ -946,21 +946,21 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
 
 fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> ExpressionType {
     use parser::{JsonColumnKind, TypeName};
-    use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::*};
+
 
     if kind == JsonColumnKind::Ordinality {
-        return ExpressionType::integer(Signed(Bits64), crate::types::integer_display_precision(Signed(Bits32)), true);
+        return ExpressionType::integer(sql_types::LogicalTypeId::I64, crate::types::integer_display_precision(sql_types::LogicalTypeId::I32), true);
     }
     let syntax = parser::expression::type_syntax(parser::expression::json_column_type(node));
     let width = match syntax.name {
-        TypeName::TinyInteger | TypeName::Boolean => Bits8,
-        TypeName::SmallInteger => Bits16,
-        TypeName::MediumInteger => Bits24,
-        TypeName::Integer => Bits32,
-        TypeName::BigInteger => Bits64,
+        TypeName::TinyInteger | TypeName::Boolean => 8,
+        TypeName::SmallInteger => 16,
+        TypeName::MediumInteger => 24,
+        TypeName::Integer => 32,
+        TypeName::BigInteger => 64,
         _ => return ExpressionType::new(sql_types::LogicalType::NULL, true),
     };
-    let integer = if syntax.is_unsigned || syntax.zerofill { Unsigned(width) } else { Signed(width) };
+    let integer = sql_types::LogicalTypeId::from_integer_bits(width, syntax.is_unsigned || syntax.zerofill).expect("SQL integer width");
     let precision = if syntax.name == TypeName::Boolean {
         1
     } else if syntax.has_length && (1..=255).contains(&syntax.length) {

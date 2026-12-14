@@ -77,7 +77,7 @@ fn compose_selections_and_align_a_new_dense_column_by_logical_row() {
     assert_eq!(
         restored,
         [
-            vec![TypedValue::null(LogicalType::BIGINT), TypedValue::bigint(1)],
+            vec![TypedValue::null(LogicalType::I64), TypedValue::bigint(1)],
             vec![TypedValue::bigint(30), TypedValue::bigint(2)],
             vec![TypedValue::bigint(30), TypedValue::bigint(3)]
         ]
@@ -109,9 +109,9 @@ fn writer_rejects_incomplete_columns_and_distinguishes_null_from_missing() {
 #[test]
 fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
     let value = TypedValue::bigint(-7);
-    assert_eq!(value.logical_type(), LogicalType::BIGINT);
+    assert_eq!(value.logical_type(), LogicalType::I64);
     assert_eq!(value.as_i64(), Ok(Some(-7)));
-    let null = TypedValue::null(LogicalType::BIGINT);
+    let null = TypedValue::null(LogicalType::I64);
     assert_eq!(null.logical_type(), value.logical_type());
     assert_eq!(null.as_i64(), Ok(None));
     #[cfg(target_pointer_width = "64")]
@@ -137,14 +137,14 @@ fn arrow_schema_preserves_integer_width_and_rejects_lossy_float_declarations() {
         .arrow_schema(&["n"])
     };
     for (logical_type, expected, bits) in [
-        (LogicalType::MEDIUMINT, DataType::Int32, Some("24")),
-        (LogicalType::INTEGER, DataType::Int32, None),
+        (LogicalType::I24, DataType::Int32, Some("24")),
+        (LogicalType::I32, DataType::Int32, None),
         (
-            LogicalType::UNSIGNED_MEDIUMINT,
+            LogicalType::U24,
             DataType::UInt32,
             Some("24"),
         ),
-        (LogicalType::UNSIGNED_INTEGER, DataType::UInt32, None),
+        (LogicalType::U32, DataType::UInt32, None),
         (LogicalType::FLOAT, DataType::Float32, None),
         (LogicalType::DOUBLE, DataType::Float64, None),
     ] {
@@ -467,21 +467,21 @@ fn calendar_and_out_of_range_values_survive_fallback_from_packed_columns() {
 
 #[test]
 fn equal_widths_do_not_turn_bit_enum_and_set_into_integer_columns() {
-    use sql_types::{BitType, EnumSetKind, EnumSetType, TextCollation};
+    use sql_types::{EnumSetKind, EnumSetType, TextCollation};
     let labeled = |kind| {
         LogicalType::enum_set(
             EnumSetType::new(kind, vec![Arc::from(&b"x"[..])], TextCollation::DEFAULT).unwrap(),
         )
     };
     let types = [
-        LogicalType::bit(BitType::declare(1).unwrap()),
+        LogicalType::bit(1).unwrap(),
         labeled(EnumSetKind::Enum),
         labeled(EnumSetKind::Set),
-        LogicalType::UNSIGNED_BIGINT,
+        LogicalType::U64,
     ];
     let mut writer = ColumnarBatchWriter::with_types(2, types.iter().map(Some));
     let values = [
-        TypedValue::bit_value(types[0].as_bit().unwrap(), 1).unwrap(),
+        TypedValue::bit_value(types[0].bit_width().unwrap(), 1).unwrap(),
         TypedValue::enumeration(&types[1], 1).unwrap(),
         TypedValue::set(&types[2], 1).unwrap(),
         TypedValue::unsigned(u64::MAX),
@@ -817,7 +817,7 @@ fn declarations_and_cells_survive_the_original_batch() {
         });
         let mut out = ColumnarBatchWriter::with_types(
             2,
-            [&LogicalType::INTEGER, &varchar, &domain, &varchar]
+            [&LogicalType::I32, &varchar, &domain, &varchar]
                 .into_iter()
                 .map(Some),
         );
@@ -878,17 +878,17 @@ fn empty_and_null_vectors_check_their_declared_types() {
             .finish()
             .unwrap()
     };
-    let ints = empty(&LogicalType::INTEGER);
+    let ints = empty(&LogicalType::I32);
     assert_eq!(
         ints.column(0).unwrap().logical_type(),
-        &LogicalType::INTEGER
+        &LogicalType::I32
     );
-    assert!(ColumnarBatch::concat(vec![ints, empty(&LogicalType::BIGINT)]).is_err());
-    let mut out = ColumnarBatchWriter::with_types(1, std::iter::once(Some(&LogicalType::TINYINT)));
+    assert!(ColumnarBatch::concat(vec![ints, empty(&LogicalType::I64)]).is_err());
+    let mut out = ColumnarBatchWriter::with_types(1, std::iter::once(Some(&LogicalType::I8)));
     assert!(out
         .attach(
             0,
-            Vector::constant(TypedValue::null(LogicalType::BIGINT), 1)
+            Vector::constant(TypedValue::null(LogicalType::I64), 1)
         )
         .is_err());
     assert_eq!(
@@ -902,7 +902,7 @@ fn empty_and_null_vectors_check_their_declared_types() {
     assert_eq!(column.read_bytes(0), Err(Error::TypeMismatch));
     assert_eq!(
         column.get_value(0).unwrap().logical_type(),
-        LogicalType::TINYINT
+        LogicalType::I8
     );
 }
 
@@ -947,7 +947,7 @@ fn concatenation_preserves_constants_signed_zero_and_sparse_validity() {
 
 #[test]
 fn checked_construction_rejects_wrong_ranges_and_label_domains() {
-    use sql_types::{BitType, EnumSetKind, EnumSetType, IntegerWidth, TextCollation};
+    use sql_types::{EnumSetKind, EnumSetType, TextCollation};
     let domain = |labels: [&[u8]; 2]| {
         LogicalType::enum_set(
             EnumSetType::new(
@@ -964,14 +964,14 @@ fn checked_construction_rejects_wrong_ranges_and_label_domains() {
     assert_ne!(value, TypedValue::enumeration(&reverse, 2).unwrap());
     assert_eq!(value.with_type(&reverse), Err(Error::TypeMismatch));
     assert!(TypedValue::enumeration(&first, 3).is_err());
-    assert!(TypedValue::bit_value(BitType::declare(3).unwrap(), 8).is_err());
-    assert!(TypedValue::unsigned_integer(IntegerWidth::Bits8, 256).is_err());
+    assert!(TypedValue::bit_value(LogicalType::declare_bit(3).unwrap().bit_width().unwrap(), 8).is_err());
+    assert!(TypedValue::unsigned_integer(sql_types::LogicalTypeId::U8, 256).is_err());
     assert_eq!(
         TypedValue::unsigned(u64::MAX).view().integer_bits(),
         Ok(u64::MAX)
     );
     assert_ne!(TypedValue::integer(7), TypedValue::bigint(7));
-    let mut out = ColumnarBatchWriter::with_types(1, std::iter::once(Some(&LogicalType::TINYINT)));
+    let mut out = ColumnarBatchWriter::with_types(1, std::iter::once(Some(&LogicalType::I8)));
     assert!(out.column(0).unwrap().i64_output().is_none());
 }
 

@@ -74,9 +74,9 @@ fn numeric_functions_reject_non_numeric_results_with_the_same_payload_width() {
         expr.evaluate(&[])
     };
     let time = LogicalType::temporal(TemporalType::Time(FractionalSecondsPrecision::new(6).unwrap()));
-    let bit = LogicalType::bit(BitType::declare(8).unwrap());
-    assert_eq!(absolute(TypedValue::bigint(-3), LogicalType::INTEGER), Ok(TypedValue::bigint(3)));
-    assert_eq!(absolute(TypedValue::unsigned(u64::MAX), LogicalType::UNSIGNED_BIGINT), Ok(TypedValue::unsigned(u64::MAX)));
+    let bit = LogicalType::bit(8).unwrap();
+    assert_eq!(absolute(TypedValue::bigint(-3), LogicalType::I32), Ok(TypedValue::bigint(3)));
+    assert_eq!(absolute(TypedValue::unsigned(u64::MAX), LogicalType::U64), Ok(TypedValue::unsigned(u64::MAX)));
     assert_eq!(absolute(TypedValue::bigint(-3), time), Err(Error::TypeMismatch));
     assert_eq!(absolute(TypedValue::unsigned(1), bit), Err(Error::TypeMismatch));
     for precision in [9, 18, 38, 65] {
@@ -101,7 +101,7 @@ fn assignments_preserve_time_units_bit_limits_and_enum_domains() {
     let time = LogicalType::temporal(TemporalType::Time(FractionalSecondsPrecision::new(3).unwrap()));
     assert_eq!(assign(TypedValue::temporal(Temporal::Time(123_600)), time), Ok(TypedValue::temporal(Temporal::Time(124_000))));
     assert_eq!(assign(TypedValue::temporal(Temporal::Year(2026)), LogicalType::YEAR), Ok(TypedValue::temporal(Temporal::Year(2026))));
-    let bit = LogicalType::bit(BitType::declare(2).unwrap());
+    let bit = LogicalType::bit(2).unwrap();
     assert_eq!(assign(TypedValue::unsigned(4), bit), Err(Error::ValueTooLong));
     for kind in [EnumSetKind::Enum, EnumSetKind::Set] {
         let domain = EnumSetType::new(kind, vec![Arc::from(&b"x"[..])], TextCollation::DEFAULT).unwrap();
@@ -333,7 +333,7 @@ fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
 
 #[test]
 fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
-    assert_eq!(ScalarView::Bit(0x101,BitType::declare(9).unwrap()).compare(ScalarView::Bit(1,BitType::declare(9).unwrap())), Ok(Ordering::Greater));
+    assert_eq!(ScalarView::Bit(0x101,9).compare(ScalarView::Bit(1,9)), Ok(Ordering::Greater));
     let program = prepare_expressions(vec![
         signed(-1),
         signed(i64::MAX),
@@ -474,8 +474,8 @@ fn decimal_cast_checks_rounding_overflow_and_preserves_sign_at_the_boundary() {
 
 #[test]
 fn signed_casts_use_the_resolved_width_and_overflow_policy() {
-    let width = IntegerWidth::Bits8;
-    let target = IntegerType::Signed(width);
+    let width = sql_types::LogicalTypeId::I8;
+    let target = width;
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::CastInteger {
@@ -511,8 +511,8 @@ fn signed_casts_use_the_resolved_width_and_overflow_policy() {
 
 #[test]
 fn unsigned_casts_use_the_resolved_width_and_preserve_u64_values() {
-    let width = IntegerWidth::Bits24;
-    let narrow = IntegerType::Unsigned(width);
+    let width = sql_types::LogicalTypeId::U24;
+    let narrow = width;
     let full_range = TypedValue::unsigned(u64::MAX);
     assert_eq!(
         cast_integer(narrow, &full_range, OverflowPolicy::Error),
@@ -523,15 +523,15 @@ fn unsigned_casts_use_the_resolved_width_and_preserve_u64_values() {
         Ok(TypedValue::unsigned(16_777_215))
     );
     assert_eq!(
-        cast_integer(IntegerType::Unsigned(IntegerWidth::Bits64), &full_range, OverflowPolicy::Error),
+        cast_integer(sql_types::LogicalTypeId::U64, &full_range, OverflowPolicy::Error),
         Ok(full_range)
     );
 }
 
 #[test]
 fn exact_numeric_casts_round_before_checking_width_and_preserve_unsigned_magnitude() {
-    let signed = IntegerType::Signed(IntegerWidth::Bits8);
-    let unsigned = IntegerType::Unsigned(IntegerWidth::Bits64);
+    let signed = sql_types::LogicalTypeId::I8;
+    let unsigned = sql_types::LogicalTypeId::U64;
     let decimal = |text: &str| TypedValue::decimal(Decimal::from_sql_text(text.as_bytes()).unwrap()).unwrap();
     let strict = OverflowPolicy::Error;
     let loose = OverflowPolicy::Clamp;
@@ -540,7 +540,7 @@ fn exact_numeric_casts_round_before_checking_width_and_preserve_unsigned_magnitu
     assert_eq!(cast_integer(signed, &decimal("127.49"), strict), Ok(TypedValue::bigint(127)));
     assert_eq!(
         cast_integer(signed, &decimal("127.5"), strict),
-        Err(Error::SignedOutOfRange { width: IntegerWidth::Bits8, value: 128 }),
+        Err(Error::SignedOutOfRange { width: sql_types::LogicalTypeId::I8, value: 128 }),
     );
     assert_eq!(cast_integer(unsigned, &decimal("-0.4"), strict), Err(Error::IntegerDomainOutOfRange));
     assert_eq!(cast_integer(unsigned, &decimal("-0.4"), loose), Ok(TypedValue::unsigned(0)));
@@ -564,17 +564,17 @@ fn exact_numeric_casts_round_before_checking_width_and_preserve_unsigned_magnitu
 fn bit_assignment_preserves_full_width_and_checks_narrow_targets() {
     let strict = OverflowPolicy::Error;
     let loose = OverflowPolicy::Clamp;
-    let full = BitType::declare(64).unwrap();
-    let narrow = BitType::declare(9).unwrap();
-    let default_width = BitType::declare(0).unwrap();
-    assert_eq!(BitType::declare(65), None);
+    let full = LogicalType::declare_bit(64).unwrap().bit_width().unwrap();
+    let narrow = 9;
+    let default_width = LogicalType::declare_bit(0).unwrap().bit_width().unwrap();
+    assert_eq!(LogicalType::declare_bit(65), None);
     assert_eq!(cast_bit(full, &TypedValue::bigint(-1), strict), Ok(TypedValue::bit_value(full,u64::MAX).unwrap()));
     assert_eq!(cast_bit(narrow, &TypedValue::bigint(-1), strict), Err(Error::ValueTooLong));
     assert_eq!(cast_bit(narrow, &TypedValue::bigint(-1), loose), Ok(TypedValue::bit_value(narrow,511).unwrap()));
     assert_eq!(cast_bit(default_width, &TypedValue::unsigned(2), strict), Err(Error::ValueTooLong));
     assert_eq!(cast_bit(narrow, &TypedValue::binary(Arc::from([1, 1])), strict), Ok(TypedValue::bit_value(narrow,257).unwrap()));
     assert_eq!(
-        cast_integer(IntegerType::Signed(IntegerWidth::Bits64), &TypedValue::bit_value(full,u64::MAX).unwrap(), strict),
+        cast_integer(sql_types::LogicalTypeId::I64, &TypedValue::bit_value(full,u64::MAX).unwrap(), strict),
         Ok(TypedValue::bigint(-1)),
     );
 }
@@ -648,9 +648,9 @@ fn fixed_real_assignment_uses_the_target_width_and_rounds_midpoints_to_even() {
 
 #[test]
 fn real_integer_assignment_rounds_before_checking_the_destination() {
-    let signed = LogicalType::BIGINT;
-    let unsigned = LogicalType::UNSIGNED_BIGINT;
-    let tiny = LogicalType::TINYINT;
+    let signed = LogicalType::I64;
+    let unsigned = LogicalType::U64;
+    let tiny = LogicalType::I8;
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &signed, OverflowPolicy::Error).unwrap(),
@@ -678,7 +678,7 @@ fn set_mask_to_signed_bigint_checks_the_rounded_double() {
         )
         .unwrap(),
     );
-    let target = LogicalType::BIGINT;
+    let target = LogicalType::I64;
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::ToDouble(0),
@@ -934,7 +934,7 @@ mod rows {
     fn bound_input_reads_only_referenced_slots() {
         let layout = RowLayout::new(vec![
             ColumnDesc {
-                logical_type: LogicalType::SMALLINT,
+                logical_type: LogicalType::I16,
                 nullable: true,
             },
             ColumnDesc {

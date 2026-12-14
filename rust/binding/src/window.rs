@@ -99,7 +99,7 @@ impl WindowResultType for WindowFunction {
     ) -> Option<ExpressionType> {
         let (logical_type, nullable) = match self {
             Self::PercentRank | Self::CumeDist => (sql_types::LogicalType::DOUBLE, false),
-            Self::Ntile => (sql_types::LogicalType::BIGINT, true),
+            Self::Ntile => (sql_types::LogicalType::I64, true),
             Self::FirstValue | Self::LastValue | Self::NthValue | Self::Lead | Self::Lag => {
                 let mut result_column_type = arguments.first()?.expression_type()?;
                 result_column_type.nullable = true;
@@ -109,7 +109,7 @@ impl WindowResultType for WindowFunction {
                 return aggregate::result_type(function, arguments.first(), context);
             }
             Self::RowNumber | Self::Rank | Self::DenseRank => {
-                (sql_types::LogicalType::UNSIGNED_BIGINT, false)
+                (sql_types::LogicalType::U64, false)
             }
         };
         Some(ExpressionType::new(logical_type, nullable))
@@ -356,7 +356,7 @@ fn offset_value_type(
         !matches!(
             column_type.id(),
             LogicalTypeId::Decimal
-        ) && column_type.logical_type.as_integer().is_none()
+        ) && column_type.logical_type.integer_id().is_none()
     }) {
         return None;
     }

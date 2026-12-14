@@ -342,8 +342,8 @@ impl VectorWriter {
         self.set_view(row, ScalarView::from_bytes(&t, value))
     }
 
-    numeric_output!(i64_output, i64, Signed, BIGINT);
-    numeric_output!(u64_output, u64, Unsigned, UNSIGNED_BIGINT);
+    numeric_output!(i64_output, i64, Signed, I64);
+    numeric_output!(u64_output, u64, Unsigned, U64);
     numeric_output!(f32_output, f32, Float32, FLOAT);
     numeric_output!(f64_output, f64, Float64, DOUBLE);
 

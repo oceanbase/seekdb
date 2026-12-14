@@ -16,7 +16,7 @@ use super::{Error, Op, PartitionStep, SchemaCastType};
 use parser::expression;
 use sql_types::cast::{CastTarget, StringCastKind, TemporalCastKind};
 use parser::{Node, NodeKind};
-use sql_types::IntegerType;
+
 
 pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>), Error>> {
     let mut cast = SchemaCastType::default();
@@ -39,8 +39,8 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
         };
         let Some(target) = declaration.bind() else { return Some(Err(Error::InvalidExpression)) };
         let operation = match target {
-            CastTarget::Integer(IntegerType::Signed(_)) => Op::CastSigned,
-            CastTarget::Integer(IntegerType::Unsigned(_)) => Op::CastUnsigned,
+            CastTarget::Integer(id) if id.is_signed_integer() => Op::CastSigned,
+            CastTarget::Integer(_) => Op::CastUnsigned,
             CastTarget::Decimal { precision, scale, .. } => {
                 cast.precision = i16::from(precision);
                 cast.scale = i16::from(scale);

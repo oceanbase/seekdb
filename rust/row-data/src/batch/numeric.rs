@@ -23,7 +23,7 @@ use arrow_array::{
 };
 use arrow_buffer::{i256, NullBuffer};
 use sql_decimal::{Decimal, DecimalDisplay};
-use sql_types::{IntegerType, IntegerWidth};
+
 use sql_types::{LogicalType, LogicalTypeId as Id, PhysicalType};
 
 fn buffer<T: Default + Clone>(nulls: usize, capacity: usize) -> Vec<T> {
@@ -169,10 +169,8 @@ macro_rules! numeric_columns {
 // MIN lies outside the SQL epoch range and denotes a non-null zero date.
 // A raw MIN supplied by a caller, or a calendar value with zero components,
 // stays lossless in the calendar column. SQL NULL uses only the bitmap.
-fn integer_width(t: &LogicalType) -> IntegerWidth {
-    match t.as_integer().unwrap() {
-        IntegerType::Signed(w) | IntegerType::Unsigned(w) => w,
-    }
+fn integer_width(t: &LogicalType) -> sql_types::LogicalTypeId {
+    t.id()
 }
 
 numeric_columns! {
@@ -194,7 +192,7 @@ numeric_columns! {
     }
     Bit(u64, UInt64Array) {
         ScalarView::Bit(x, _) => x,
-        |x, t| ScalarView::Bit(x, t.as_bit().unwrap())
+        |x, t| ScalarView::Bit(x, t.bit_width().unwrap())
     }
     Enum(u16, UInt16Array) {
         ScalarView::Enum(x, _) => x,

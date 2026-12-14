@@ -674,7 +674,7 @@ impl BoundExpr {
                     operand.result_type()
                 }
                 _ => Resolved {
-                    logical_type: LogicalType::BIGINT,
+                    logical_type: LogicalType::I64,
                     nullable: operand.expression_type().is_none_or(|operand_type| operand_type.nullable),
                 },
             },
@@ -722,10 +722,10 @@ impl BoundExpr {
             }
             Self::SignedInteger {
                 length, precision, ..
-            } => (LogicalType::BIGINT, *length, *precision),
+            } => (LogicalType::I64, *length, *precision),
             Self::UnsignedInteger {
                 length, precision, ..
-            } => (LogicalType::UNSIGNED_BIGINT, *length, *precision),
+            } => (LogicalType::U64, *length, *precision),
             Self::Arithmetic(expression) => return expression.result_column_type.clone(),
             Self::Cast { output, .. } => return output.expression_type(),
             Self::Collate { result_column_type, .. } => return result_column_type.clone(),
@@ -755,7 +755,7 @@ impl BoundExpr {
             Self::FromUnixTime { precision, .. } => return Some(ExpressionType::new(LogicalType::temporal(sql_types::TemporalType::DateTime(*precision)), true)),
             Self::UnixTimestamp { local, decimal } => return Some(match decimal {
                 Some(decimal) => ExpressionType::new(decimal.clone(), true),
-                None => ExpressionType::new(LogicalType::BIGINT, true)
+                None => ExpressionType::new(LogicalType::I64, true)
                     .with_display(if local.is_some() { 12 } else { 20 }, -1),
             }),
             Self::Aggregate(aggregate) => return aggregate.result_column_type.clone(),
@@ -764,7 +764,7 @@ impl BoundExpr {
             | Self::OuterOutput { result_column_type, .. }
             | Self::Subquery { result_column_type, .. } => return result_column_type.clone(),
             Self::Predicate(predicate) => return Some(predicate.column_type()),
-            Self::Boolean(_) => (LogicalType::TINYINT, 1, 1),
+            Self::Boolean(_) => (LogicalType::I8, 1, 1),
             Self::Null
             | Self::Negate(_)
             | Self::DateUnit(_)
@@ -806,7 +806,7 @@ impl BoundPredicate {
 
     pub fn column_type(&self) -> ExpressionType {
         if let Self::Like([subject, pattern, _]) = self {
-            return ExpressionType::new(LogicalType::BIGINT, [subject, pattern].iter()
+            return ExpressionType::new(LogicalType::I64, [subject, pattern].iter()
                 .any(|value| value.expression_type().is_none_or(|column_type| column_type.nullable)))
                 .with_display(1, 1);
         }
@@ -824,7 +824,7 @@ impl BoundPredicate {
                 }
         ) && self
             .any_operand(|value| value.expression_type().is_none_or(|column_type| column_type.nullable));
-        ExpressionType::new(LogicalType::INTEGER, nullable).with_display(1, 1)
+        ExpressionType::new(LogicalType::I32, nullable).with_display(1, 1)
     }
 }
 

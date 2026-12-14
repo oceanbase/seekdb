@@ -87,7 +87,7 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                 nullable[index] = true;
             } else {
                 let Some(column_type) = value.expression_type() else { return Ok(None) };
-                if !matches!(column_type.logical_type.as_integer(), Some(sql_types::IntegerType::Signed(_)))
+                if !matches!(column_type.logical_type.integer_id(), Some(id) if id.is_signed_integer())
                     && !(column_type.id() == LogicalTypeId::Varchar && matches!(value, BoundExpr::Literal(_)))
                 {
                     return Ok(None);

@@ -27,7 +27,7 @@ fn double(reversed: bool) -> Projection {
     Projection::bind(
         vec![e],
         &[ColumnDesc {
-            logical_type: LogicalType::BIGINT,
+            logical_type: LogicalType::I64,
             nullable: true,
         }],
         0,
@@ -73,7 +73,7 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
                 .into_rows(),
             [
                 vec![TypedValue::bigint(-6)],
-                vec![TypedValue::null(scalar::LogicalType::BIGINT)]
+                vec![TypedValue::null(scalar::LogicalType::I64)]
             ]
         );
     }
@@ -84,7 +84,7 @@ fn reselecting_mixed_projected_columns_preserves_logical_order() {
     let input = ColumnarBatch::from_rows(vec![
         vec![TypedValue::bigint(1), TypedValue::bigint(10)],
         vec![TypedValue::bigint(2), TypedValue::bigint(i64::MAX)],
-        vec![TypedValue::bigint(3), TypedValue::null(LogicalType::BIGINT)],
+        vec![TypedValue::bigint(3), TypedValue::null(LogicalType::I64)],
         vec![TypedValue::bigint(4), TypedValue::bigint(30)],
     ])
     .unwrap();
@@ -101,7 +101,7 @@ fn reselecting_mixed_projected_columns_preserves_logical_order() {
             PhysicalExpr::constant(TypedValue::bigint(100)),
         ],
         &[false, true, false].map(|nullable| ColumnDesc {
-            logical_type: LogicalType::BIGINT,
+            logical_type: LogicalType::I64,
             nullable,
         }),
         0,
@@ -136,7 +136,7 @@ fn reselecting_mixed_projected_columns_preserves_logical_order() {
     for column in 0..3 {
         assert_eq!(
             empty.column(column).unwrap().logical_type(),
-            &LogicalType::BIGINT
+            &LogicalType::I64
         );
     }
 }

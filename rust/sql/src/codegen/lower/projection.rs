@@ -19,7 +19,7 @@ use std::sync::Arc;
 use executor::plan::Projection;
 use scalar::{BinaryOp, Error, InputSlot, PhysicalExpr, PhysicalExprKind};
 use row_data::ScalarView;
-use sql_types::{IntegerType, TextType};
+use sql_types::{TextType};
 
 /// Each child was already interned using its own operation and inputs.
 #[derive(Eq, Hash, PartialEq)]
@@ -32,7 +32,7 @@ enum Key {
     BinaryLiteral(Arc<[u8]>),
     TextLiteral(Arc<[u8]>, TextType),
     Binary(BinaryOp, usize, usize),
-    AbsoluteInteger(usize, IntegerType),
+    AbsoluteInteger(usize, sql_types::LogicalTypeId),
     AbsoluteDecimal(usize, (u8, u8)),
     ToUtf8Text(usize, TextType),
     ConvertUtf8(usize, TextType),
@@ -58,7 +58,7 @@ impl Key {
                 _ => return None,
             },
             Binary(op, left, right) => Self::Binary(op.clone(), identity(left), identity(right)),
-            Absolute { input, result } if let Some(integer_type) = result.as_integer() => {
+            Absolute { input, result } if let Some(integer_type) = result.integer_id() => {
                 Self::AbsoluteInteger(identity(input), integer_type)
             }
             Absolute { input, result } if let Some(decimal_type) = result.decimal_parts() => {

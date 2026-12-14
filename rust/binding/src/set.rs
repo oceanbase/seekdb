@@ -17,10 +17,7 @@ use parser::{
     query::{Query, SetQuery},
 };
 
-use sql_types::{
-    IntegerType::{self, Signed, Unsigned},
-    IntegerWidth::{Bits32, Bits64},
-};
+
 
 use crate::{
     BindError, BindingCatalog, BoundQuery, ExpressionType, BoundExpr, OutputColumn,
@@ -309,8 +306,8 @@ pub(crate) fn merge_types(
         left.widen_display(&right);
         return Some(Some(left));
     }
-    let a = left.logical_type.as_integer();
-    let b = right.logical_type.as_integer();
+    let a = left.logical_type.integer_id();
+    let b = right.logical_type.integer_id();
     if let (Some(a), Some(b)) = (a, b) {
         let precision = numeric_accuracy(&left).0.max(numeric_accuracy(&right).0);
         let merged = ExpressionType::number(merge_integers(a, b), precision, 0, nullable)?;
@@ -338,7 +335,7 @@ pub(crate) fn merge_types(
 }
 
 pub(crate) fn numeric_accuracy(column_type: &ExpressionType) -> (i16, i16) {
-    match column_type.logical_type.as_integer() {
+    match column_type.logical_type.integer_id() {
         Some(integer) => (column_type.precision().max(crate::types::integer_display_precision(integer)), 0),
         None => (column_type.precision() - column_type.scale(), column_type.scale()),
     }
@@ -347,26 +344,25 @@ pub(crate) fn numeric_accuracy(column_type: &ExpressionType) -> (i16, i16) {
 pub(crate) fn promote_small_integer(column_type: &mut ExpressionType) {
     use LogicalTypeId::*;
     match column_type.id() {
-        TinyInt | SmallInt | MediumInt => column_type.logical_type = sql_types::LogicalType::INTEGER,
-        UnsignedTinyInt | UnsignedSmallInt | UnsignedMediumInt => column_type.logical_type = sql_types::LogicalType::UNSIGNED_INTEGER,
+        I8 | I16 | I24 => column_type.logical_type = sql_types::LogicalType::I32,
+        U8 | U16 | U24 => column_type.logical_type = sql_types::LogicalType::U32,
         _ => {}
     }
 }
 
-fn merge_integers(left: IntegerType, right: IntegerType) -> LogicalTypeId {
+fn merge_integers(left: sql_types::LogicalTypeId, right: sql_types::LogicalTypeId) -> LogicalTypeId {
     use LogicalTypeId::*;
-    if left == right {
-        return sql_types::LogicalType::integer(left).id();
-    }
-    match (left, right) {
-        (Signed(Bits64), Signed(_)) | (Signed(_), Signed(Bits64)) => LogicalTypeId::BigInt,
-        (Signed(_), Signed(_)) => LogicalTypeId::Integer,
-        (Unsigned(Bits64), Unsigned(_)) | (Unsigned(_), Unsigned(Bits64)) => LogicalTypeId::UnsignedBigInt,
-        (Unsigned(_), Unsigned(_)) => LogicalTypeId::UnsignedInteger,
-        (Unsigned(Bits64), _) | (_, Unsigned(Bits64)) => Decimal,
-        (Signed(Bits64) | Unsigned(Bits32), _) | (_, Signed(Bits64) | Unsigned(Bits32)) => {
-            LogicalTypeId::BigInt
-        }
-        _ => LogicalTypeId::Integer,
+    if left == right { return left; }
+    let has = |id| left == id || right == id;
+    if left.is_signed_integer() && right.is_signed_integer() {
+        if has(I64) { I64 } else { I32 }
+    } else if left.is_unsigned_integer() && right.is_unsigned_integer() {
+        if has(U64) { U64 } else { U32 }
+    } else if has(U64) {
+        Decimal
+    } else if has(I64) || has(U32) {
+        I64
+    } else {
+        I32
     }
 }

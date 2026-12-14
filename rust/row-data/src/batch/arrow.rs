@@ -127,19 +127,19 @@ impl RowLayout {
                 let desc = self.column(i).unwrap();
                 let mut metadata = std::collections::HashMap::new();
                 use LogicalTypeId::*;
-                if matches!(desc.logical_type.id(), MediumInt | UnsignedMediumInt) {
+                if matches!(desc.logical_type.id(), I24 | U24) {
                     metadata.insert("seekdb.sql.integer_bits".into(), "24".into());
                 }
                 let arrow_type = match desc.logical_type.id() {
                     Null => DataType::Null,
-                    TinyInt => DataType::Int8,
-                    SmallInt => DataType::Int16,
-                    MediumInt | Integer => DataType::Int32,
-                    BigInt => DataType::Int64,
-                    UnsignedTinyInt => DataType::UInt8,
-                    UnsignedSmallInt => DataType::UInt16,
-                    UnsignedMediumInt | UnsignedInteger => DataType::UInt32,
-                    UnsignedBigInt => DataType::UInt64,
+                    I8 => DataType::Int8,
+                    I16 => DataType::Int16,
+                    I24 | I32 => DataType::Int32,
+                    I64 => DataType::Int64,
+                    U8 => DataType::UInt8,
+                    U16 => DataType::UInt16,
+                    U24 | U32 => DataType::UInt32,
+                    U64 => DataType::UInt64,
                     Float if desc.logical_type == LogicalType::FLOAT => DataType::Float32,
                     Double if desc.logical_type == LogicalType::DOUBLE => DataType::Float64,
                     Binary | Varbinary if let Some(b) = desc.logical_type.as_binary() => {
@@ -422,16 +422,16 @@ impl Vector {
         let medium = field.metadata().contains_key("seekdb.sql.integer_bits");
         let declaration = match array.data_type() {
             DataType::Null => LogicalType::NULL,
-            DataType::Int8 => LogicalType::TINYINT,
-            DataType::Int16 => LogicalType::SMALLINT,
-            DataType::Int32 if medium => LogicalType::MEDIUMINT,
-            DataType::Int32 => LogicalType::INTEGER,
-            DataType::Int64 => LogicalType::BIGINT,
-            DataType::UInt8 => LogicalType::UNSIGNED_TINYINT,
-            DataType::UInt16 => LogicalType::UNSIGNED_SMALLINT,
-            DataType::UInt32 if medium => LogicalType::UNSIGNED_MEDIUMINT,
-            DataType::UInt32 => LogicalType::UNSIGNED_INTEGER,
-            DataType::UInt64 => LogicalType::UNSIGNED_BIGINT,
+            DataType::Int8 => LogicalType::I8,
+            DataType::Int16 => LogicalType::I16,
+            DataType::Int32 if medium => LogicalType::I24,
+            DataType::Int32 => LogicalType::I32,
+            DataType::Int64 => LogicalType::I64,
+            DataType::UInt8 => LogicalType::U8,
+            DataType::UInt16 => LogicalType::U16,
+            DataType::UInt32 if medium => LogicalType::U24,
+            DataType::UInt32 => LogicalType::U32,
+            DataType::UInt64 => LogicalType::U64,
             DataType::Float32 => LogicalType::FLOAT,
             DataType::Float64 => LogicalType::DOUBLE,
             DataType::Binary => {

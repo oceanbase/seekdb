@@ -78,7 +78,7 @@ impl Relation {
     fn field_type(self, slot: usize) -> ExpressionType {
         match (self, slot) {
             (Self::InstanceSettings, 4) | (Self::Class, 0 | 2) | (Self::Namespace, 0) => {
-                ExpressionType::new(LogicalType::BIGINT, false)
+                ExpressionType::new(LogicalType::I64, false)
             }
             (Self::InstanceSettings, 2) => text_type(true),
             _ => text_type(false),

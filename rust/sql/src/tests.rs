@@ -76,7 +76,7 @@ impl ReadCatalog for LocalCatalog {
                     not_null_for_read: true,
                     auto_increment: false,
                     generated: false,
-                    column_type: ExpressionType::new(LogicalType::INTEGER, false),
+                    column_type: ExpressionType::new(LogicalType::I32, false),
                 }],
             },
             slots: vec![16],
@@ -140,7 +140,7 @@ impl ScanReader for PointReader {
 
     fn prepare(&self, _: &()) -> Result<RowLayout, StorageError> {
         Ok(RowLayout::new(vec![ColumnDesc {
-            logical_type: LogicalType::INTEGER, nullable: false,
+            logical_type: LogicalType::I32, nullable: false,
         }]))
     }
 
@@ -337,7 +337,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     };
 
     let ordered = compile(b"SELECT DISTINCT id FROM sample WHERE id BETWEEN ? AND ? ORDER BY id DESC".to_vec());
-    let key_type = LogicalType::INTEGER;
+    let key_type = LogicalType::I32;
     assert_eq!(ordered.parameter_types(2), [Some(key_type.clone()), Some(key_type)]);
     assert_eq!(
         run(&ordered, [TypedValue::bigint(1), TypedValue::bigint(3)]),
@@ -569,8 +569,8 @@ fn membership_uses_three_valued_logic_for_lists() {
         .unwrap_or_else(|_| panic!("expected an executable membership plan"));
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![
-            TypedValue::integer(1), TypedValue::null(LogicalType::INTEGER), TypedValue::integer(0), TypedValue::integer(1),
-            TypedValue::null(LogicalType::INTEGER), TypedValue::integer(1),
+            TypedValue::integer(1), TypedValue::null(LogicalType::I32), TypedValue::integer(0), TypedValue::integer(1),
+            TypedValue::null(LogicalType::I32), TypedValue::integer(1),
         ]]));
         Ok(())
     }).unwrap();
@@ -588,7 +588,7 @@ fn searched_case_converts_only_the_selected_result() {
     };
     let plan = compile(b"SELECT CASE WHEN 1 = 1 THEN 7 ELSE 9223372036854775807 + 1 END, CASE WHEN NULL THEN 3 END");
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
-        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![TypedValue::bigint(7), TypedValue::null(LogicalType::BIGINT)]]);
+        assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![TypedValue::bigint(7), TypedValue::null(LogicalType::I64)]]);
         Ok(())
     }).unwrap();
     let overflow = compile(b"SELECT CASE WHEN 1 = 0 THEN 7 ELSE 9223372036854775807 + 1 END");
@@ -765,7 +765,7 @@ fn scalar_subquery_enforces_cardinality_when_pulled() {
         Ok::<_, StorageError>(output)
     };
     assert_eq!(run(b"SELECT (SELECT 42)", false).unwrap(), Some(vec![vec![TypedValue::bigint(42)]]));
-    assert_eq!(run(b"SELECT (SELECT 42 WHERE 1 = 0)", true).unwrap(), Some(vec![vec![TypedValue::null(LogicalType::BIGINT)]]));
+    assert_eq!(run(b"SELECT (SELECT 42 WHERE 1 = 0)", true).unwrap(), Some(vec![vec![TypedValue::null(LogicalType::I64)]]));
     assert!(run(b"SELECT (SELECT 42 UNION ALL SELECT 43)", true).is_err());
     assert!(run(b"SELECT (SELECT 42 UNION ALL SELECT 43) LIMIT 0", true).unwrap().is_none());
 }
@@ -811,7 +811,7 @@ fn literal_union_respects_duplicates_nulls_and_global_order() {
         rows
     };
     assert_eq!(run(b"SELECT 7 AS n UNION ALL SELECT NULL UNION ALL SELECT 7 ORDER BY n DESC"), [
-        vec![TypedValue::bigint(7)], vec![TypedValue::bigint(7)], vec![TypedValue::null(LogicalType::BIGINT)],
+        vec![TypedValue::bigint(7)], vec![TypedValue::bigint(7)], vec![TypedValue::null(LogicalType::I64)],
     ]);
     assert_eq!(run(b"SELECT 2 AS n UNION SELECT 2 UNION SELECT 1 ORDER BY n LIMIT 1"), [vec![TypedValue::bigint(1)]]);
     assert_eq!(run(b"SELECT NULL UNION SELECT NULL"), [vec![TypedValue::NULL]]);
@@ -864,7 +864,7 @@ fn composed_projections_evaluate_the_child_output() {
     use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind};
 
     let layout = RowLayout::new(vec![ColumnDesc {
-        logical_type: LogicalType::BIGINT,
+        logical_type: LogicalType::I64,
         nullable: false,
     }]);
     let project = |input, expression| PhysicalNode::Projection {
@@ -966,7 +966,7 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     use scalar::{BinaryOp, CollationCoercibility, InputSlot, PhysicalExpr, PhysicalExprKind as Kind, TextCollation, TextType};
     let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Coercible);
     let int = ColumnDesc {
-        logical_type: LogicalType::BIGINT,
+        logical_type: LogicalType::I64,
         nullable: false,
     };
     let string = ColumnDesc {
@@ -1142,7 +1142,7 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
         };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable length projection"));
-    let bigint = LogicalType::BIGINT;
+    let bigint = LogicalType::I64;
     let mut values = Vec::new();
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(plan.columns()[8].descriptor, ColumnDesc { logical_type: bigint.clone(), nullable: true });
@@ -1155,7 +1155,7 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
     assert_eq!(values, [vec![
         TypedValue::bigint(3), TypedValue::bigint(1), TypedValue::bigint(3), TypedValue::bigint(3),
         TypedValue::bigint(0), TypedValue::bigint(4), TypedValue::bigint(6), TypedValue::bigint(4),
-        TypedValue::null(LogicalType::BIGINT), TypedValue::NULL,
+        TypedValue::null(LogicalType::I64), TypedValue::NULL,
     ]]);
 }
 
@@ -1171,7 +1171,7 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
         };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected predicate projection"));
-    let logical_type = LogicalType::INTEGER;
+    let logical_type = LogicalType::I32;
     let expected = [false, false, false, true].map(|nullable| ColumnDesc { logical_type: logical_type.clone(), nullable });
     let mut values = Vec::new();
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
@@ -1181,5 +1181,5 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
         }
         Ok(())
     }).unwrap();
-    assert_eq!(values, [vec![TypedValue::integer(1), TypedValue::integer(0), TypedValue::integer(0), TypedValue::null(LogicalType::INTEGER)]]);
+    assert_eq!(values, [vec![TypedValue::integer(1), TypedValue::integer(0), TypedValue::integer(0), TypedValue::null(LogicalType::I32)]]);
 }

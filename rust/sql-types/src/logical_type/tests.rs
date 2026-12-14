@@ -41,7 +41,7 @@ fn payload_width_excludes_null_bits_and_logical_parameters() {
     assert_eq!(LogicalType::NULL.physical_type(), PhysicalType::Null);
     assert_eq!(LogicalType::DATE.physical_type().fixed_width(), Some(4));
     assert_eq!(LogicalType::YEAR.physical_type().fixed_width(), Some(2));
-    assert_eq!(LogicalType::BIGINT.physical_type().fixed_width(), Some(8));
+    assert_eq!(LogicalType::I64.physical_type().fixed_width(), Some(8));
     let character = CharacterType {
         max_chars: 10,
         text: TEXT,
@@ -75,29 +75,28 @@ fn decimal_precision_selects_the_smallest_safe_signed_coefficient() {
 
 #[test]
 fn integer_identity_is_independent_of_execution_width() {
-    use IntegerWidth::*;
     for (width, signed, unsigned) in [
-        (Bits8, Id::TinyInt, Id::UnsignedTinyInt),
-        (Bits16, Id::SmallInt, Id::UnsignedSmallInt),
-        (Bits24, Id::MediumInt, Id::UnsignedMediumInt),
-        (Bits32, Id::Integer, Id::UnsignedInteger),
-        (Bits64, Id::BigInt, Id::UnsignedBigInt),
+        (8, Id::I8, Id::U8),
+        (16, Id::I16, Id::U16),
+        (24, Id::I24, Id::U24),
+        (32, Id::I32, Id::U32),
+        (64, Id::I64, Id::U64),
     ] {
         for (integer_type, id, layout) in [
-            (IntegerType::Signed(width), signed, PhysicalType::I64),
-            (IntegerType::Unsigned(width), unsigned, PhysicalType::U64),
+            (Id::from_integer_bits(width, false).unwrap(), signed, PhysicalType::I64),
+            (Id::from_integer_bits(width, true).unwrap(), unsigned, PhysicalType::U64),
         ] {
-            let logical = LogicalType::integer(integer_type);
+            let logical = LogicalType::integer(integer_type).unwrap();
             assert_eq!(logical.id(), id);
-            assert_eq!(logical.as_integer(), Some(integer_type));
+            assert_eq!(logical.integer_id(), Some(integer_type));
             assert_eq!(logical.physical_type(), layout);
         }
     }
-    let width = BitType::declare(64).unwrap();
-    let bit = LogicalType::bit(width);
+    let width = LogicalType::declare_bit(64).unwrap().bit_width().unwrap();
+    let bit = LogicalType::bit(width).unwrap();
     assert_eq!(bit.id(), Id::Bit);
     assert_eq!(bit.physical_type(), PhysicalType::U64);
-    assert_eq!(bit.as_bit(), Some(width));
+    assert_eq!(bit.bit_width(), Some(width));
     assert!(!bit.is_integer());
 }
 
@@ -322,4 +321,24 @@ fn validates_declarations_in_sql_diagnostic_order() {
         LogicalType::declare_decimal(5, 6),
         Err(DecimalDeclarationError::ScaleExceedsPrecision)
     );
+}
+
+#[test]
+fn integer_and_bit_domains_include_the_full_unsigned_word() {
+    for width in [8,16,24,32,64] {
+        for unsigned in [false, true] {
+            let id = Id::from_integer_bits(width, unsigned).unwrap();
+            let t = LogicalType::integer(id).unwrap();
+            let limit = 1_i128 << width;
+            assert_eq!(t.integer_bits(), Some(width));
+            assert_eq!(t.integer_bounds(), Some(if unsigned { (0,limit-1) } else { (-limit/2, limit/2-1) }));
+        }
+    }
+    assert_eq!(LogicalType::I24.integer_bounds(), Some((-8_388_608, 8_388_607)));
+    assert_eq!(LogicalType::U24.integer_bounds(), Some((0,16_777_215)));
+    assert_eq!(LogicalType::DATE.integer_bounds(), None);
+    assert_eq!(LogicalType::declare_bit(0), LogicalType::bit(1));
+    assert!(LogicalType::bit(0).is_none());
+    assert!(LogicalType::bit(65).is_none());
+    assert_eq!(LogicalType::bit_max(64), Some(u64::MAX));
 }

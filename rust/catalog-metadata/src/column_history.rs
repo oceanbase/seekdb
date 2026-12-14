@@ -15,7 +15,7 @@
 /// The stored column type and collation numbers come from the catalog schema.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ColumnKind {
-    Signed(sql_types::IntegerWidth),
+    Signed(sql_types::LogicalTypeId),
     Varbinary,
     Utf8mb4(sql_types::TextCollation),
     Utf8mb4Char(sql_types::TextCollation),
@@ -36,7 +36,7 @@ impl ColumnKind {
 }
 
 pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
-    if let Some(sql_types::IntegerType::Signed(width)) = catalog_integer_type(column_type) {
+    if let Some(width) = catalog_integer_type(column_type).filter(|id| id.is_signed_integer()) {
         return ColumnKind::Signed(width);
     }
     match (column_type, collation) {
@@ -53,20 +53,20 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
     }
 }
 
-pub fn catalog_integer_type(physical_id: i64) -> Option<sql_types::IntegerType> {
-    use sql_types::{IntegerType::*, IntegerWidth::*};
+pub fn catalog_integer_type(physical_id: i64) -> Option<sql_types::LogicalTypeId> {
+
 
     Some(match physical_id {
-        1 => Signed(Bits8),
-        2 => Signed(Bits16),
-        3 => Signed(Bits24),
-        4 => Signed(Bits32),
-        5 => Signed(Bits64),
-        6 => Unsigned(Bits8),
-        7 => Unsigned(Bits16),
-        8 => Unsigned(Bits24),
-        9 => Unsigned(Bits32),
-        10 => Unsigned(Bits64),
+        1 => sql_types::LogicalTypeId::I8,
+        2 => sql_types::LogicalTypeId::I16,
+        3 => sql_types::LogicalTypeId::I24,
+        4 => sql_types::LogicalTypeId::I32,
+        5 => sql_types::LogicalTypeId::I64,
+        6 => sql_types::LogicalTypeId::U8,
+        7 => sql_types::LogicalTypeId::U16,
+        8 => sql_types::LogicalTypeId::U24,
+        9 => sql_types::LogicalTypeId::U32,
+        10 => sql_types::LogicalTypeId::U64,
         _ => return None,
     })
 }
