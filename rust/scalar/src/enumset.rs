@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{EnumSetInner, Error, OverflowPolicy, TextType, Value, ValueRef};
+use crate::{Error, OverflowPolicy, TextType, Value, ValueRef};
 use sql_types::{EnumSetKind, EnumSetType};
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -36,21 +36,10 @@ pub(crate) fn to_text(definition: &EnumSetType, value: ValueRef<'_>, text_type: 
     let bytes = match (definition.kind(), value) {
         (_, ValueRef::Null) => return Ok(Value::Null),
         (EnumSetKind::Enum, ValueRef::Enum(index)) => enum_label(definition, index)?,
-        (EnumSetKind::Set, ValueRef::Set(mask)) => set_labels(definition, mask, false)?,
+        (EnumSetKind::Set, ValueRef::Set(mask)) => set_labels(definition, mask)?,
         _ => return Err(Error::TypeMismatch),
     };
     Ok(Value::Text(bytes, text_type))
-}
-
-/// Preserve both representations so the consuming SQL target can select its coercion.
-pub(crate) fn to_inner(definition: &EnumSetType, value: ValueRef<'_>) -> Result<Value, Error> {
-    let (numeric, label) = match (definition.kind(), value) {
-        (_, ValueRef::Null) => return Ok(Value::Null),
-        (EnumSetKind::Enum, ValueRef::Enum(index)) => (u64::from(index), enum_label(definition, index)?),
-        (EnumSetKind::Set, ValueRef::Set(mask)) => (mask, set_labels(definition, mask, true)?),
-        _ => return Err(Error::TypeMismatch),
-    };
-    Ok(Value::EnumSetInner(Arc::new(EnumSetInner { kind: definition.kind(), numeric, label })))
 }
 
 fn enum_label(definition: &EnumSetType, index: u16) -> Result<Arc<[u8]>, Error> {
@@ -60,7 +49,7 @@ fn enum_label(definition: &EnumSetType, index: u16) -> Result<Arc<[u8]>, Error> 
     }
 }
 
-fn set_labels(definition: &EnumSetType, mask: u64, for_inner_value: bool) -> Result<Arc<[u8]>, Error> {
+fn set_labels(definition: &EnumSetType, mask: u64) -> Result<Arc<[u8]>, Error> {
     if mask > mask_limit(definition) {
         return Err(Error::DataTruncated);
     }
@@ -68,14 +57,9 @@ fn set_labels(definition: &EnumSetType, mask: u64, for_inner_value: bool) -> Res
     let count = definition.labels().len().min(u64::BITS as usize);
     for (index, label) in definition.labels().iter().take(count).enumerate() {
         let bit = 1_u64 << index;
-        if mask & bit != 0 && (for_inner_value || !label.is_empty()) {
+        if mask & bit != 0 && !label.is_empty() {
             bytes.extend_from_slice(label);
-            let separator = if for_inner_value {
-                mask >= bit << 1
-            } else {
-                index + 1 < count && mask >= bit << 1
-            };
-            if separator {
+            if index + 1 < count && mask >= bit << 1 {
                 bytes.push(b',');
             }
         }

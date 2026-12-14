@@ -140,7 +140,6 @@ fn char_and_varchar_preserve_kind_length_and_collation() {
             assert_eq!(logical_type.id(), id);
             assert_eq!(logical_type.as_character(), Some(declaration));
             assert_eq!(logical_type.text_type(), Some(TEXT));
-            assert!(logical_type.as_enum_set_inner().is_none());
         }
     }
 }
@@ -245,10 +244,7 @@ fn byte_layout_keeps_distinct_sql_kinds_and_limits() {
 
 #[test]
 fn enum_set_types_preserve_labels_beyond_their_original_plan() {
-    for (kind, id, inner) in [
-        (EnumSetKind::Enum, Id::Enum, Id::EnumInner),
-        (EnumSetKind::Set, Id::Set, Id::SetInner),
-    ] {
+    for (kind, id) in [(EnumSetKind::Enum, Id::Enum), (EnumSetKind::Set, Id::Set)] {
         let retained = {
             let mut table = TypeTable::default();
             let declaration = domain(kind, [b"z", b"a"], TEXT.collation);
@@ -272,13 +268,6 @@ fn enum_set_types_preserve_labels_beyond_their_original_plan() {
         .join()
         .unwrap();
         assert!(first_label.upgrade().is_none());
-
-        let value = LogicalType::enum_set_inner(kind, TEXT);
-        assert_eq!(value.id(), inner);
-        assert_eq!(value.physical_type(), PhysicalType::LabeledU64);
-        assert_eq!(value.as_enum_set_inner(), Some((kind, TEXT)));
-        assert!(value.as_enum_set().is_none());
-        assert!(value.text_type().is_none());
     }
 }
 

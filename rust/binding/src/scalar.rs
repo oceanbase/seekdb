@@ -859,23 +859,6 @@ impl<'sql> OperandInput<'sql> {
                     match operand.bind(scope, context, location, parameters) {
                         Ok(Some(value)) => values.push(value),
                         Ok(None) => return Ok(None),
-                        Err(BindError::UnknownColumn(ref name, _))
-                            if matches!(self, Self::JsonDocument(
-                                JsonDocumentFunction::Contains | JsonDocumentFunction::ContainsPath
-                                | JsonDocumentFunction::Keys | JsonDocumentFunction::Overlaps
-                                | JsonDocumentFunction::MemberOf | JsonDocumentFunction::Array
-                                | JsonDocumentFunction::Object | JsonDocumentFunction::ArrayAppend
-                                | JsonDocumentFunction::ArrayInsert | JsonDocumentFunction::Depth
-                                | JsonDocumentFunction::StorageSize | JsonDocumentFunction::StorageFree
-                                | JsonDocumentFunction::Pretty | JsonDocumentFunction::Quote
-                                | JsonDocumentFunction::Merge | JsonDocumentFunction::MergePatch
-                                | JsonDocumentFunction::MergePreserve | JsonDocumentFunction::Search
-                                | JsonDocumentFunction::Query(_) | JsonDocumentFunction::Value(_), ..))
-                                && parameters.has_stored_function(context.default_database, name) =>
-                        {
-                            // The compatibility resolver can bind a stored function used without parentheses.
-                            return Ok(None);
-                        }
                         Err(error) => return Err(error),
                     }
                 }

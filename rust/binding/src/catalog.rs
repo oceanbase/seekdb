@@ -58,9 +58,4 @@ pub trait CatalogSnapshot {
     fn read_partition_ids(&self, _table: u64, _name: &[u8]) -> Option<Vec<u64>> {
         None
     }
-
-    /// Checks the persistent function namespace after column lookup has failed.
-    fn has_stored_function(&self, _database: &[u8], _name: &[u8]) -> bool {
-        false
-    }
 }

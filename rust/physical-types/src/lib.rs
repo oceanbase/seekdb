@@ -32,8 +32,6 @@ pub enum PhysicalType {
     /// UTF-8 encoded bytes. Length limits and collation belong to SQL.
     Utf8,
     Bytes,
-    /// Ordinal or mask together with its byte label for embedded SQL.
-    LabeledU64,
 }
 
 impl PhysicalType {
@@ -47,7 +45,7 @@ impl PhysicalType {
             Self::U64 => Some(size_of::<u64>()),
             Self::F32 => Some(size_of::<f32>()),
             Self::F64 => Some(size_of::<f64>()),
-            Self::BigDecimal | Self::Utf8 | Self::Bytes | Self::LabeledU64 => None,
+            Self::BigDecimal | Self::Utf8 | Self::Bytes => None,
         }
     }
 }

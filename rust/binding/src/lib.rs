@@ -82,7 +82,7 @@ pub use load::{
 pub use load_source::{BoundLoadSource, LoadPaths, LoadSourceError};
 pub use lock::QueryLock;
 pub use partition::PartitionSelection;
-pub use output::{FileField, FileFieldKind, FileOutput, IntoVariableError, OutputTarget};
+pub use output::{FileField, FileFieldKind, FileOutput, OutputTarget};
 pub use options::{SelectOptionError, SelectOptions, bind_select_options};
 use namespace::Namespace;
 pub use parameters::{
@@ -144,7 +144,6 @@ pub struct BindingContext<'a> {
     pub(crate) default_column_scope: scalar::DefaultColumnScope<'a>,
     pub allow_into: bool,
     pub(crate) into_restriction: IntoRestriction,
-    pub(crate) into_variables: output::IntoVariables,
     pub allow_found_rows: bool,
     /// The query is defining a view and uses view expression rules.
     pub view_definition: bool,
@@ -196,7 +195,6 @@ impl Default for BindingContext<'_> {
             default_column_scope: scalar::DefaultColumnScope::Disabled,
             allow_into: true,
             into_restriction: IntoRestriction::None,
-            into_variables: output::IntoVariables::default(),
             allow_found_rows: true,
             view_definition: false,
             system_view: false,
@@ -258,8 +256,6 @@ pub enum BindError<CatalogError> {
     MissingParameter,
     ViewVariable,
     JsonValueDefaultNull,
-    UndeclaredIntoVariable(Vec<u8>),
-    UnsupportedPreparedIntoVariable,
     InappropriateInto,
     ViewInto,
     NoDatabase,
@@ -471,9 +467,6 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     };
     if let Some(set) = query.set_query() {
         if let Some(error) = placement_error {
-            return Err(error);
-        }
-        if let Some(error) = output_target.as_ref().and_then(output::variable_error) {
             return Err(error);
         }
         // Set statements validate the file target before resolving their branches.

@@ -27,7 +27,7 @@ pub use temporal::{
     CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsMode, Temporal,
     TemporalInputs, TimestampTimeZone,
 };
-pub use value::{EnumSetInner, NullOrder, Truth, Value, ValueRef};
+pub use value::{NullOrder, Truth, Value, ValueRef};
 
 use sql_types::LogicalType;
 

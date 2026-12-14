@@ -195,15 +195,6 @@ fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
         crate::enumset::to_text(&set, ValueRef::Set(9), text_type),
         Ok(Value::Text(Arc::from(&b"z,"[..]), text_type))
     );
-    let set_with_empty_label = definition(EnumSetKind::Set, &[b"", b"z"]);
-    assert_eq!(
-        crate::enumset::to_inner(&set_with_empty_label, ValueRef::Set(3)),
-        Ok(Value::EnumSetInner(Arc::new(EnumSetInner {
-            kind: EnumSetKind::Set,
-            numeric: 3,
-            label: Arc::from(&b",z"[..]),
-        })))
-    );
 }
 
 #[test]
@@ -841,18 +832,6 @@ fn geometry_assignment_preserves_srid_and_wkb() {
     assert_eq!(program[1].evaluate(std::slice::from_ref(&shape)), Ok(shape.clone()));
     assert_eq!(program[1].evaluate(&[Value::Null]), Ok(Value::Null));
     assert_eq!(program[1].evaluate(&[Value::Binary(bytes)]), Err(Error::TypeMismatch));
-}
-
-#[test]
-fn procedural_when_evaluates_a_reached_candidate_with_null_selector() {
-    let program = prepare_expressions(vec![
-        Node::Constant(Value::Null),
-        signed(1),
-        signed(0),
-        Node::Binary(BinaryOp::DivSigned(DivisionByZero::Error), 1, 2),
-        Node::CaseWhenEqual { selector: 0, candidate: 3, operator: BinaryOp::Compare(Comparison::Eq) },
-    ]).unwrap();
-    assert_eq!(program[4].evaluate(&[]), Err(Error::DivisionByZero));
 }
 
 #[test]

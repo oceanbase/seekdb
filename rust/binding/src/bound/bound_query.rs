@@ -222,13 +222,6 @@ pub struct BoundJsonTable<'sql> {
 pub enum OutputTarget<'sql> {
     Variables(Vec<Vec<u8>>),
     File(Box<FileOutput<'sql>>),
-    InvalidVariable(IntoVariableError<'sql>),
-}
-
-#[derive(Clone, Copy)]
-pub enum IntoVariableError<'sql> {
-    Undeclared(&'sql [u8]),
-    UnsupportedPrepared,
 }
 
 pub struct FileOutput<'sql> {

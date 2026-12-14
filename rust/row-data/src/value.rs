@@ -16,16 +16,9 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use sql_decimal::Decimal;
-use sql_types::{EnumSetKind, TextType};
+use sql_types::TextType;
 
 use crate::{Error, Temporal};
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EnumSetInner {
-    pub kind: EnumSetKind,
-    pub numeric: u64,
-    pub label: Arc<[u8]>,
-}
 
 /// An owned scalar payload for evaluation or as input to a typed write.
 /// The slot's logical type carries width and nullability, even for NULL.
@@ -41,7 +34,6 @@ pub enum Value {
     Decimal(Arc<Decimal>),
     Enum(u16),
     Set(u64),
-    EnumSetInner(Arc<EnumSetInner>),
     Binary(Arc<[u8]>),
     Text(Arc<[u8]>, TextType),
     /// A document in SeekDB's binary JSON format.
@@ -63,7 +55,6 @@ impl Value {
             Self::Decimal(value) => ValueRef::Decimal(value),
             Self::Enum(value) => ValueRef::Enum(*value),
             Self::Set(value) => ValueRef::Set(*value),
-            Self::EnumSetInner(value) => ValueRef::EnumSetInner(value),
             Self::Binary(value) => ValueRef::Binary(value),
             Self::Text(value, collation) => ValueRef::Text(value, *collation),
             Self::Json(value) => ValueRef::Json(value),
@@ -94,7 +85,6 @@ pub enum ValueRef<'a> {
     Decimal(&'a Decimal),
     Enum(u16),
     Set(u64),
-    EnumSetInner(&'a EnumSetInner),
     Binary(&'a [u8]),
     Text(&'a [u8], TextType),
     Json(&'a [u8]),
@@ -124,7 +114,6 @@ impl ValueRef<'_> {
             Self::Decimal(value) => Value::Decimal(Arc::new(value.clone())),
             Self::Enum(value) => Value::Enum(value),
             Self::Set(value) => Value::Set(value),
-            Self::EnumSetInner(value) => Value::EnumSetInner(Arc::new(value.clone())),
             Self::Binary(value) => Value::Binary(Arc::from(value)),
             Self::Text(value, collation) => Value::Text(Arc::from(value), collation),
             Self::Json(value) => Value::Json(Arc::from(value)),

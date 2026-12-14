@@ -73,7 +73,6 @@ pub(super) fn row_bytes(row: &Vec<Value>) -> usize {
             Value::Text(value, _) | Value::Binary(value) | Value::Json(value) | Value::Geometry(value) => value.len(),
             // SQL decimals have at most 65 digits. Charge space for the coefficient allocation.
             Value::Decimal(_) => size_of::<scalar::Decimal>() + 64,
-            Value::EnumSetInner(value) => size_of::<row_data::EnumSetInner>() + value.label.len(),
             _ => 0,
         };
         bytes.saturating_add(payload)

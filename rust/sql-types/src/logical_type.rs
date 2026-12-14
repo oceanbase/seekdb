@@ -63,9 +63,6 @@ pub enum LogicalTypeId {
     Geometry,
     Enum,
     Set,
-    /// Internal ordinal and mask values passed to embedded SQL.
-    EnumInner,
-    SetInner,
 }
 
 use LogicalTypeId as Id;
@@ -122,7 +119,6 @@ impl LogicalTypeId {
             DateTime | Time | Timestamp => PhysicalType::I64,
             Year | Enum => PhysicalType::U16,
             Set => PhysicalType::U64,
-            EnumInner | SetInner => PhysicalType::LabeledU64,
             Char | Varchar | TinyText | Text | MediumText | LongText => PhysicalType::Utf8,
             Binary | Varbinary | TinyBlob | Blob | MediumBlob | LongBlob
             | Json | Geometry => PhysicalType::Bytes,
@@ -441,22 +437,6 @@ impl LogicalType {
     pub const fn as_enum_set(&self) -> Option<&EnumSetType> {
         match &self.definition.get().info {
             LogicalTypeInfo::EnumSet(domain) => Some(domain),
-            _ => None,
-        }
-    }
-
-    pub fn enum_set_inner(kind: EnumSetKind, text: TextType) -> Self {
-        let id = match kind {
-            EnumSetKind::Enum => Id::EnumInner,
-            EnumSetKind::Set => Id::SetInner,
-        };
-        Self::with_info(id, LogicalTypeInfo::Text(text))
-    }
-
-    pub const fn as_enum_set_inner(&self) -> Option<(EnumSetKind, TextType)> {
-        match (self.id(), &self.definition.get().info) {
-            (Id::EnumInner, LogicalTypeInfo::Text(text)) => Some((EnumSetKind::Enum, *text)),
-            (Id::SetInner, LogicalTypeInfo::Text(text)) => Some((EnumSetKind::Set, *text)),
             _ => None,
         }
     }

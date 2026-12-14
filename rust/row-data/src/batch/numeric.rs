@@ -60,8 +60,7 @@ impl Numbers {
             PhysicalType::Null
             | PhysicalType::Bytes
             | PhysicalType::Utf8
-            | PhysicalType::BigDecimal
-            | PhysicalType::LabeledU64 => return None,
+            | PhysicalType::BigDecimal => return None,
         })
     }
 }

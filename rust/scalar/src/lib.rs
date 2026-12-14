@@ -28,7 +28,7 @@ mod enumset;
 mod control;
 pub use control::{ExecControl, ExecutionInterruption};
 pub use row_data::{
-    CalendarDate, CalendarDateTime, ColumnDesc, DateRepresentation, EnumSetInner, FractionalSecondsMode,
+    CalendarDate, CalendarDateTime, ColumnDesc, DateRepresentation, FractionalSecondsMode,
     NullOrder, OverflowPolicy, OwnedRow, Row, RowLayout, Temporal, TimestampTimeZone,
     Truth, TypedValue, Value, ValueRef,
 };
@@ -879,12 +879,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     FromUnixTime { seconds: T, precision: FractionalSecondsPrecision },
     UnixTimestamp { local: Option<T>, decimal: Option<DecimalType> },
     Binary(BinaryOp, T, T),
-    /// A reached procedural WHEN evaluates its expression even for a NULL selector.
-    CaseWhenEqual {
-        selector: T,
-        candidate: T,
-        operator: BinaryOp,
-    },
     And(Vec<T>),
     Or(Vec<T>),
     Xor(Vec<T>),
@@ -1004,10 +998,6 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         source: EnumSetType,
         text_type: TextType,
     },
-    EnumSetToInner {
-        input: T,
-        source: EnumSetType,
-    },
     Case {
         selector: Option<CaseSelector<T>>,
         arms: Vec<(T, T)>,
@@ -1037,11 +1027,6 @@ impl<T> PhysicalExprKind<T> {
                 decimal,
             },
             Self::Binary(op, left, right) => PhysicalExprKind::Binary(op, map(left)?, map(right)?),
-            Self::CaseWhenEqual { selector, candidate, operator } => PhysicalExprKind::CaseWhenEqual {
-                selector: map(selector)?,
-                candidate: map(candidate)?,
-                operator,
-            },
             Self::And(value) => PhysicalExprKind::And(value.into_iter().map(&mut map).collect::<Result<_, _>>()?),
             Self::Or(value) => PhysicalExprKind::Or(value.into_iter().map(&mut map).collect::<Result<_, _>>()?),
             Self::Xor(value) => PhysicalExprKind::Xor(value.into_iter().map(&mut map).collect::<Result<_, _>>()?),
@@ -1163,7 +1148,6 @@ impl<T> PhysicalExprKind<T> {
                 source,
                 text_type,
             },
-            Self::EnumSetToInner { input, source } => PhysicalExprKind::EnumSetToInner { input: map(input)?, source },
             Self::Case { selector, arms, otherwise, text_type, fixed_scales } => PhysicalExprKind::Case {
                 selector: selector.map(|selector| Ok(CaseSelector { input: map(selector.input)?, collation: selector.collation })).transpose()?,
                 arms: arms.into_iter().map(|(condition, value)| Ok((map(condition)?, map(value)?))).collect::<Result<_, _>>()?,
@@ -1188,10 +1172,6 @@ impl<T> PhysicalExprKind<T> {
             Self::Binary(_, left, right) => {
                 visit(left);
                 visit(right);
-            }
-            Self::CaseWhenEqual { selector, candidate, .. } => {
-                visit(selector);
-                visit(candidate);
             }
             Self::And(value)
             | Self::Or(value)
@@ -1235,8 +1215,7 @@ impl<T> PhysicalExprKind<T> {
             | Self::ReinterpretInteger { input, .. }
             | Self::AssignDecimal { input, .. }
             | Self::CastEnumSet { input, .. }
-            | Self::EnumSetToText { input, .. }
-            | Self::EnumSetToInner { input, .. } => {
+            | Self::EnumSetToText { input, .. } => {
                 visit(input);
             }
             Self::Between { input, lower, upper, .. } => {
@@ -1303,7 +1282,7 @@ impl<T> PhysicalExprKind<T> {
                     Self::AssignBinary { input, max_bytes, overflow }
                 }
             },
-            Null | LabeledU64 => return None,
+            Null => return None,
         })
     }
 }
@@ -1601,9 +1580,6 @@ impl PhysicalExpr {
                     _ => *op,
                 };
                 operator.apply(&left, &child(right)?)
-            }
-            PhysicalExprKind::CaseWhenEqual { selector, candidate, operator } => {
-                operator.apply(&child(selector)?, &child(candidate)?)
             }
             PhysicalExprKind::And(children) | PhysicalExprKind::Or(children) => {
                 let conjunction = matches!(kind, PhysicalExprKind::And(_));
@@ -1976,7 +1952,6 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::CastEnumSet { input, target, overflow } => enumset::cast(target, child(input)?.as_ref(), *overflow),
             PhysicalExprKind::EnumSetToText { input, source, text_type } => enumset::to_text(source, child(input)?.as_ref(), *text_type),
-            PhysicalExprKind::EnumSetToInner { input, source } => enumset::to_inner(source, child(input)?.as_ref()),
             PhysicalExprKind::Case { selector, arms, otherwise, text_type, fixed_scales } => {
                 let selector = selector.as_ref().map(|selector| {
                     operand(&selector.input).map(|value| (value, selector.collation))

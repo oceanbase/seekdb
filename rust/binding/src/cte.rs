@@ -165,9 +165,6 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             return Ok(None);
         };
         defer_host_group_checks(&query, frame.deferred_child_checks);
-        if let Some(error) = query.output_target.as_ref().and_then(crate::output::variable_error) {
-            return Err(error);
-        }
         if matches!(query.output_target, Some(OutputTarget::File(_))) {
             // File destination validation can precede diagnostics in the outer query.
             frame.deferred_child_checks.set(true);
@@ -403,9 +400,6 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     }
     if working_columns.len() != step.projection.len() {
         return Err(BindError::SetColumnCount);
-    }
-    if let Some(error) = output.as_ref().and_then(crate::output::variable_error) {
-        return Err(error);
     }
     if matches!(output, Some(OutputTarget::File(_))) {
         frame.deferred_child_checks.set(true);

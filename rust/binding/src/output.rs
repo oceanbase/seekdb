@@ -30,19 +30,7 @@ pub(crate) fn into_placement_error<E>(nested: bool, view_definition: bool) -> Op
     }
 }
 
-pub use crate::bound::{OutputTarget, IntoVariableError, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
-
-pub(crate) fn variable_error<E>(target: &OutputTarget<'_>) -> Option<BindError<E>> {
-    match target {
-        OutputTarget::InvalidVariable(IntoVariableError::Undeclared(name)) => {
-            Some(BindError::UndeclaredIntoVariable(name.to_vec()))
-        }
-        OutputTarget::InvalidVariable(IntoVariableError::UnsupportedPrepared) => {
-            Some(BindError::UnsupportedPreparedIntoVariable)
-        }
-        _ => None,
-    }
-}
+pub use crate::bound::{OutputTarget, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
 
 pub(crate) fn variable_projection_type(column_type: ExpressionType, collation: u16) -> ExpressionType {
     if !matches!(
@@ -54,14 +42,6 @@ pub(crate) fn variable_projection_type(column_type: ExpressionType, collation: u
     }
     // Match the implicit temporal cast applied while materializing INTO.
     ExpressionType::string(LogicalTypeId::Varchar, 64, collation, column_type.nullable).expect("validated connection collation")
-}
-
-#[derive(Clone, Copy, Default)]
-pub(crate) enum IntoVariables {
-    #[default]
-    Procedural,
-    Text,
-    Prepared,
 }
 
 pub(crate) fn bind_target<'sql>(
@@ -76,15 +56,6 @@ pub(crate) fn bind_target<'sql>(
         for variable in variables {
             if variable.kind() == NodeKind::UserVariable {
                 names.push((context.fold_identifier)(variable.as_text()));
-            } else if variable.kind() == NodeKind::Ident {
-                return match context.into_variables {
-                    IntoVariables::Procedural => None,
-                    mode => Some(Some(OutputTarget::InvalidVariable(if matches!(mode, IntoVariables::Prepared) {
-                        IntoVariableError::UnsupportedPrepared
-                    } else {
-                        IntoVariableError::Undeclared(variable.as_text())
-                    }))),
-                };
             } else {
                 return None;
             }
