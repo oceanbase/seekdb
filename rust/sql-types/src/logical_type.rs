@@ -102,10 +102,10 @@ impl LogicalTypeId {
     }
 }
 
-/// The parameters that fit alongside the kind and the 32-bit length or
-/// definition index. Only constructors below can pair them with a kind.
+/// Inline SQL type parameters such as decimal precision and scale or text collation.
+/// `LogicalType` stores the string length or definition index separately.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Parameters {
+enum LogicalTypeParameters {
     None,
     Bit(BitType),
     Decimal(DecimalType),
@@ -121,7 +121,7 @@ enum Parameters {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LogicalType {
     id: LogicalTypeId,
-    parameters: Parameters,
+    parameters: LogicalTypeParameters,
     length_or_index: u32,
 }
 
@@ -145,10 +145,10 @@ impl LogicalType {
     pub const GEOMETRY: Self = Self::plain(Id::Geometry);
 
     const fn plain(id: Id) -> Self {
-        Self::new(id, Parameters::None, 0)
+        Self::new(id, LogicalTypeParameters::None, 0)
     }
 
-    const fn new(id: Id, parameters: Parameters, length_or_index: u32) -> Self {
+    const fn new(id: Id, parameters: LogicalTypeParameters, length_or_index: u32) -> Self {
         Self {
             id,
             parameters,
@@ -237,23 +237,23 @@ impl LogicalType {
     }
 
     pub const fn bit(ty: BitType) -> Self {
-        Self::new(Id::Bit, Parameters::Bit(ty), 0)
+        Self::new(Id::Bit, LogicalTypeParameters::Bit(ty), 0)
     }
 
     pub const fn as_bit(self) -> Option<BitType> {
         match self.parameters {
-            Parameters::Bit(ty) => Some(ty),
+            LogicalTypeParameters::Bit(ty) => Some(ty),
             _ => None,
         }
     }
 
     pub const fn decimal(ty: DecimalType) -> Self {
-        Self::new(Id::Decimal, Parameters::Decimal(ty), 0)
+        Self::new(Id::Decimal, LogicalTypeParameters::Decimal(ty), 0)
     }
 
     pub const fn as_decimal(self) -> Option<DecimalType> {
         match self.parameters {
-            Parameters::Decimal(ty) => Some(ty),
+            LogicalTypeParameters::Decimal(ty) => Some(ty),
             _ => None,
         }
     }
@@ -265,11 +265,11 @@ impl LogicalType {
             (FloatingWidth::Double, false) => Id::Double,
             (FloatingWidth::Double, true) => Id::UnsignedDouble,
         };
-        Self::new(id, Parameters::Floating(ty.accuracy), 0)
+        Self::new(id, LogicalTypeParameters::Floating(ty.accuracy), 0)
     }
 
     pub const fn as_floating(self) -> Option<FloatingType> {
-        let Parameters::Floating(accuracy) = self.parameters else {
+        let LogicalTypeParameters::Floating(accuracy) = self.parameters else {
             return None;
         };
         let (width, unsigned) = match self.id {
@@ -290,9 +290,13 @@ impl LogicalType {
         match ty {
             TemporalType::Date => Self::DATE,
             TemporalType::Year => Self::YEAR,
-            TemporalType::DateTime(p) => Self::new(Id::DateTime, Parameters::Fraction(p), 0),
-            TemporalType::Time(p) => Self::new(Id::Time, Parameters::Fraction(p), 0),
-            TemporalType::Timestamp(p) => Self::new(Id::Timestamp, Parameters::Fraction(p), 0),
+            TemporalType::DateTime(p) => {
+                Self::new(Id::DateTime, LogicalTypeParameters::Fraction(p), 0)
+            }
+            TemporalType::Time(p) => Self::new(Id::Time, LogicalTypeParameters::Fraction(p), 0),
+            TemporalType::Timestamp(p) => {
+                Self::new(Id::Timestamp, LogicalTypeParameters::Fraction(p), 0)
+            }
         }
     }
 
@@ -300,24 +304,28 @@ impl LogicalType {
         Some(match (self.id, self.parameters) {
             (Id::Date, _) => TemporalType::Date,
             (Id::Year, _) => TemporalType::Year,
-            (Id::DateTime, Parameters::Fraction(p)) => TemporalType::DateTime(p),
-            (Id::Time, Parameters::Fraction(p)) => TemporalType::Time(p),
-            (Id::Timestamp, Parameters::Fraction(p)) => TemporalType::Timestamp(p),
+            (Id::DateTime, LogicalTypeParameters::Fraction(p)) => TemporalType::DateTime(p),
+            (Id::Time, LogicalTypeParameters::Fraction(p)) => TemporalType::Time(p),
+            (Id::Timestamp, LogicalTypeParameters::Fraction(p)) => TemporalType::Timestamp(p),
             _ => return None,
         })
     }
 
     pub const fn char(ty: CharacterType) -> Self {
-        Self::new(Id::Char, Parameters::Text(ty.text), ty.max_chars)
+        Self::new(Id::Char, LogicalTypeParameters::Text(ty.text), ty.max_chars)
     }
 
     pub const fn varchar(ty: CharacterType) -> Self {
-        Self::new(Id::Varchar, Parameters::Text(ty.text), ty.max_chars)
+        Self::new(
+            Id::Varchar,
+            LogicalTypeParameters::Text(ty.text),
+            ty.max_chars,
+        )
     }
 
     pub const fn as_character(self) -> Option<CharacterType> {
         match (self.id, self.parameters) {
-            (Id::Char | Id::Varchar, Parameters::Text(text)) => Some(CharacterType {
+            (Id::Char | Id::Varchar, LogicalTypeParameters::Text(text)) => Some(CharacterType {
                 max_chars: self.length_or_index,
                 text,
             }),
@@ -328,7 +336,7 @@ impl LogicalType {
     pub const fn binary(ty: BinaryStringType) -> Self {
         Self::new(
             Id::Binary,
-            Parameters::Binary(ty.coercibility),
+            LogicalTypeParameters::Binary(ty.coercibility),
             ty.max_bytes,
         )
     }
@@ -336,14 +344,14 @@ impl LogicalType {
     pub const fn varbinary(ty: BinaryStringType) -> Self {
         Self::new(
             Id::Varbinary,
-            Parameters::Binary(ty.coercibility),
+            LogicalTypeParameters::Binary(ty.coercibility),
             ty.max_bytes,
         )
     }
 
     pub const fn as_binary(self) -> Option<BinaryStringType> {
         match self.parameters {
-            Parameters::Binary(coercibility) => Some(BinaryStringType {
+            LogicalTypeParameters::Binary(coercibility) => Some(BinaryStringType {
                 max_bytes: self.length_or_index,
                 coercibility,
             }),
@@ -358,11 +366,11 @@ impl LogicalType {
             LobKind::Medium => Id::MediumText,
             LobKind::Long => Id::LongText,
         };
-        Self::new(id, Parameters::Text(ty.text), 0)
+        Self::new(id, LogicalTypeParameters::Text(ty.text), 0)
     }
 
     pub const fn as_text_lob(self) -> Option<TextLobType> {
-        let Parameters::Text(text) = self.parameters else {
+        let LogicalTypeParameters::Text(text) = self.parameters else {
             return None;
         };
         let kind = match self.id {
@@ -399,7 +407,7 @@ impl LogicalType {
             EnumSetKind::Enum => Id::Enum,
             EnumSetKind::Set => Id::Set,
         };
-        Self::new(id, Parameters::None, domain.index)
+        Self::new(id, LogicalTypeParameters::None, domain.index)
     }
 
     pub const fn as_enum_set(self) -> Option<EnumSetId> {
@@ -419,13 +427,13 @@ impl LogicalType {
             EnumSetKind::Enum => Id::EnumInner,
             EnumSetKind::Set => Id::SetInner,
         };
-        Self::new(id, Parameters::Text(text), 0)
+        Self::new(id, LogicalTypeParameters::Text(text), 0)
     }
 
     pub const fn as_enum_set_inner(self) -> Option<(EnumSetKind, TextType)> {
         match (self.id, self.parameters) {
-            (Id::EnumInner, Parameters::Text(text)) => Some((EnumSetKind::Enum, text)),
-            (Id::SetInner, Parameters::Text(text)) => Some((EnumSetKind::Set, text)),
+            (Id::EnumInner, LogicalTypeParameters::Text(text)) => Some((EnumSetKind::Enum, text)),
+            (Id::SetInner, LogicalTypeParameters::Text(text)) => Some((EnumSetKind::Set, text)),
             _ => None,
         }
     }
