@@ -6,6 +6,8 @@
 ALTER SYSTEM SET syslog_level='INFO,engine=DEBUG';
 --switch observer
 --eval $log_setting
+-- Persisting an unrelated setting must not save the worker's command-line port.
+SELECT source, file_value FROM information_schema.instance_settings WHERE name='pg_port';
 
 -- A bad assignment must leave the whole batch unapplied.
 --switch default
