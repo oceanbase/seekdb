@@ -136,7 +136,7 @@ fn startup_requires_tablet_roots_to_match_installed_wal() {
     assert!(
         matches!(
             Instance::open_existing(path),
-            Err(engine::Error::TabletWalMismatch(root)) if root.tablet == tablet
+            Err(engine::Error::TabletWalMismatch { tablet: id, .. }) if id == tablet
         ),
         "startup admitted a root from beyond WAL end"
     );
@@ -152,8 +152,8 @@ fn startup_requires_tablet_roots_to_match_installed_wal() {
         assert!(
             matches!(
                 Instance::open_existing(path),
-                Err(engine::Error::TabletWalMismatch(root))
-                    if root.tablet == tablet && root.replay_lsn == lsn
+                Err(engine::Error::TabletWalMismatch { tablet: id, replay_lsn, .. })
+                    if id == tablet && replay_lsn == lsn
             ),
             "startup accepted {name} at LSN {lsn}"
         );

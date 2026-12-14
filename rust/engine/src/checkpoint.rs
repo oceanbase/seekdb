@@ -53,14 +53,14 @@ impl CheckpointStore {
         tablets: &TabletStore,
     ) -> Result<u64, Error> {
         let mut selected = self.pin_selection()?;
-        let recycle = stream.checkpoint_recycle_boundary().map_err(Error::Wal)?;
+        let recycle = stream.checkpoint_recycle_boundary().map_err(Error::wal)?;
         // Root coverage only advances. The selection guard excludes
         // retirement while a copied proof is checked and published.
-        let ids = engine.tablets_requiring_coverage().map_err(Error::Transaction)?;
+        let ids = engine.tablets_requiring_coverage().map_err(Error::transaction)?;
         let coverage = tablets.checkpoint_coverage(&ids).map_err(Error::Tablet)?;
         let records = engine
             .capture_checkpoint_records(&coverage)
-            .map_err(Error::Transaction)?;
+            .map_err(Error::transaction)?;
         tablets
             .check_checkpoint_coverage(records.required_publications())
             .map_err(Error::Tablet)?;
@@ -69,9 +69,9 @@ impl CheckpointStore {
             .map_err(Error::Tablet)?;
         engine
             .acknowledge_checkpoint_records(&records)
-            .map_err(Error::Transaction)?;
+            .map_err(Error::transaction)?;
         *selected.selected_scn = records.replay_scn();
-        recycle.advance_through(records.required_wal_lsn()).map_err(Error::Wal)
+        recycle.advance_through(records.required_wal_lsn()).map_err(Error::wal)
     }
 
     pub(super) fn reclaim_retired(
@@ -87,7 +87,7 @@ impl CheckpointStore {
         if retired_scn <= *selected.selected_scn
             && engine
                 .can_release_tablet(tablet)
-                .map_err(Error::Transaction)?
+                .map_err(Error::transaction)?
         {
             tablets
                 .remove_retired_tablet(tablet, budget)

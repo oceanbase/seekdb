@@ -56,7 +56,7 @@ fn select_inputs(view: &super::TabletView, advance: bool, sweep: bool)
     let group = size_group(tables, advance, sweep);
     for (index, table) in tables.iter().enumerate() {
         for id in table.pending_transactions() {
-            if !matches!(table.transaction_outcome(id).map_err(Error::Transaction)?, Outcome::Active) {
+            if !matches!(table.transaction_outcome(id).map_err(Error::transaction)?, Outcome::Active) {
                 return Ok(group.filter(|range| range.contains(&index)).or(Some(index..index + 1)));
             }
         }
@@ -119,7 +119,7 @@ impl TabletStore {
             Err(Error::UnregisteredTablet(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let advance = reader.oldest_readable_version().map_err(Error::Transaction)?
+        let advance = reader.oldest_readable_version().map_err(Error::transaction)?
             .min(view.published_through()) > view.history_floor;
         let Some(inputs) = select_inputs(&view, advance, sweep)? else { return Ok(None) };
         Ok(Some(HistoryPlan { view, inputs }))
@@ -149,7 +149,7 @@ impl TabletStore {
             for table in &physical.tables[inputs.clone()] {
                 let mut needs_flush = false;
                 for id in table.pending_transactions() {
-                    if matches!(table.transaction_outcome(id).map_err(Error::Transaction)?,
+                    if matches!(table.transaction_outcome(id).map_err(Error::transaction)?,
                         Outcome::Committed { version } if version > physical.published_through()) {
                         needs_flush = true;
                         break;
@@ -248,7 +248,7 @@ impl TabletStore {
         if physical.coverage.is_none() {
             return Ok(0);
         }
-        let floor = reader.oldest_readable_version().map_err(Error::Transaction)?
+        let floor = reader.oldest_readable_version().map_err(Error::transaction)?
             .min(physical.published_through())
             .max(physical.history_floor);
         let background = inputs.is_some();
@@ -260,7 +260,7 @@ impl TabletStore {
         for table in &selected.tables {
             for id in table.pending_transactions() {
                 if let std::collections::btree_map::Entry::Vacant(slot) = outcomes.entry(id) {
-                    let outcome = table.transaction_outcome(id).map_err(Error::Transaction)?;
+                    let outcome = table.transaction_outcome(id).map_err(Error::transaction)?;
                     slot.insert(matches!(outcome, Outcome::Active)
                         || matches!(outcome, Outcome::Committed { version } if version > physical.published_through()));
                 }
@@ -276,9 +276,9 @@ impl TabletStore {
         let major_baseline = baseline.unwrap_or(installed);
         let layout = selected.tables.iter().filter_map(|t| t.layout())
             .max_by_key(|schema| schema.generation()).cloned();
-        let mut writer = self.row_writer(tablet)?.with_layout(layout.clone())?;
+        let mut writer = self.row_writer(tablet)?.with_layout(layout.clone()).map_err(Error::sstable)?;
         let mut removed = 0;
-        writer.merge_ranges::<Error>(
+        writer.merge_ranges::<MergeError>(
             &selected.tables,
             physical.published_through(),
             |writer, lower, upper| {
@@ -287,7 +287,7 @@ impl TabletStore {
                 let mut major_anchor_kept = false;
                 let rows = selected.disk_rows(selected.key_range(lower, upper), false);
                 for entry in rows.sequenced() {
-                    let (sequence, row) = entry?;
+                    let (sequence, row) = entry.map_err(MergeError)?;
                     if row.version > physical.published_through() { continue; }
                     if previous.as_ref() != Some(&row.key) {
                         anchor_kept = false;
@@ -312,10 +312,10 @@ impl TabletStore {
                 }
                 Ok(())
             },
-        )?;
-        let mut replacement = writer.finish()?.map(PinnedTable::new).into_iter().collect::<Vec<_>>();
+        ).map_err(|err| err.0)?;
+        let mut replacement = writer.finish().map_err(Error::sstable)?.map(PinnedTable::new).into_iter().collect::<Vec<_>>();
         if outcomes.values().any(|&keep_pending| keep_pending) {
-            let mut pending_writer = self.row_writer(tablet)?.with_layout(layout)?;
+            let mut pending_writer = self.row_writer(tablet)?.with_layout(layout).map_err(Error::sstable)?;
             let mut streams: Vec<_> = selected.tables.iter().filter(|table| table.has_pending()).map(|table|
                 table.pending_rows().filter_map(|row| match row {
                     Ok(row) => match row.version {
@@ -333,23 +333,23 @@ impl TabletStore {
                     match stream.peek() {
                         Some(Ok((key, _))) if first.is_none_or(|(_, other)| key < other) =>
                             first = Some((index, key)),
-                        Some(Err(_)) => return Err(stream.next().unwrap().unwrap_err().into()),
+                        Some(Err(_)) => return Err(Error::sstable(stream.next().unwrap().unwrap_err())),
                         _ => (),
                     }
                 }
                 let Some((index, _)) = first else { break };
-                let (key, data) = streams[index].next().unwrap()?;
+                let (key, data) = streams[index].next().unwrap().map_err(Error::sstable)?;
                 if previous.as_ref() != Some(&key) {
                     let (row_key, transaction, Reverse(sequence)) = &key;
                     pending_writer.append_version(row_key, FrozenRowVersion::Pending {
                         transaction: *transaction, sequence: *sequence,
-                    }, &data)?;
+                    }, &data).map_err(Error::sstable)?;
                     previous = Some(key);
                 }
             }
-            if let Some(table) = pending_writer.finish()?.map(PinnedTable::new) {
+            if let Some(table) = pending_writer.finish().map_err(Error::sstable)?.map(PinnedTable::new) {
                 table.bind_decisions(|id,_| selected.tables.iter().find_map(|t| t.decision(id))
-                    .ok_or(transaction::Error::ReplayIncomplete)).map_err(Error::Transaction)?;
+                    .ok_or(transaction::Error::ReplayIncomplete)).map_err(Error::transaction)?;
                 replacement.push(table);
             }
         }
@@ -367,4 +367,13 @@ impl TabletStore {
         Ok(removed)
     }
 
+}
+
+// Range merging interleaves reads from the tablet and writes to the SSTable.
+struct MergeError(Error);
+
+impl From<storage::sstable::Error> for MergeError {
+    fn from(error: storage::sstable::Error) -> Self {
+        Self(Error::sstable(error))
+    }
 }

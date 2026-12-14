@@ -47,7 +47,7 @@ impl StagedTablet<'_> {
         statement: &Statement,
         mutation: Mutation<'_>,
     ) -> Result<(), TransactionError> {
-        if mutation.is_insert() {
+        let result = if mutation.is_insert() {
             // Check for duplicates among earlier writes in this transaction.
             self.engine.insert_statement_batch(
                 &self.tx.0,
@@ -63,7 +63,8 @@ impl StagedTablet<'_> {
             )
         } else {
             self.engine.write_statement_batch(&self.tx.0, &statement.0, self.id, &[mutation])
-        }
+        };
+        result.map_err(TransactionError::classify)
     }
 }
 
@@ -95,12 +96,12 @@ impl StorageEngine {
             let id = self
                 .engine
                 .allocate_object_id()
-                .map_err(Error::Transaction)?;
+                .map_err(Error::transaction)?;
             tablets.push(tablet_id(id.get())?);
         }
         self.engine
             .stage_tablet_creation(&tx.0, &tablets)
-            .map_err(Error::Transaction)?;
+            .map_err(Error::transaction)?;
         Ok(tablets)
     }
 
@@ -115,7 +116,7 @@ impl StorageEngine {
         }
         self.engine
             .stage_tablet_removal(&tx.0, tablets)
-            .map_err(Error::Transaction)
+            .map_err(Error::transaction)
     }
 
     /// Reserve a tablet against writers and fence older write revisions at commit.
@@ -127,12 +128,12 @@ impl StorageEngine {
     ) -> Result<(), Error> {
         self.engine
             .stage_write_schema(&tx.0, &[tablet], revision)
-            .map_err(Error::Transaction)
+            .map_err(Error::transaction)
     }
 
     /// Commit a transaction and install its durable storage effects before visibility.
     pub fn commit(&self, tx: &Transaction) -> Result<u64, Error> {
-        match self.engine.commit_with_storage(&tx.0).map_err(Error::Transaction)? {
+        match self.engine.commit_with_storage(&tx.0).map_err(Error::transaction)? {
             CommitProgress::Published(version) => Ok(version),
             CommitProgress::Install(commit) => commit
                 .install(|commit| install_effects(
@@ -142,7 +143,7 @@ impl StorageEngine {
                 .map_err(|error| {
                     let cause = match error {
                         EffectCommitError::Install(error) => error,
-                        EffectCommitError::Transaction(error) => Error::Transaction(error),
+                        EffectCommitError::Transaction(error) => Error::transaction(error),
                     };
                     Error::CommitUnknown(Box::new(cause))
                 }),

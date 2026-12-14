@@ -72,7 +72,7 @@ impl StorageEngine {
                     let floor = engine
                         .transaction_engine()
                         .snapshot(None)
-                        .map_err(Error::Transaction)?
+                        .map_err(Error::transaction)?
                         .version();
                     let report = engine
                         .maintenance

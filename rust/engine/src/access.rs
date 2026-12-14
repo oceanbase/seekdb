@@ -84,8 +84,15 @@ impl Snapshot {
         earlier: &Snapshot,
         tablet: TabletId,
     ) -> Result<impl Iterator<Item = Result<Arc<[u8]>, TransactionError>>, TransactionError> {
-        let changes = self.0.committed_rows_since(&earlier.0, tablet)?;
-        Ok(changes.map(|change| change.map(|row| row.key)))
+        let changes = self
+            .0
+            .committed_rows_since(&earlier.0, tablet)
+            .map_err(TransactionError::classify)?;
+        Ok(changes.map(|change| {
+            change
+                .map(|row| row.key)
+                .map_err(TransactionError::classify)
+        }))
     }
 }
 
@@ -102,7 +109,10 @@ impl StorageEngine {
         isolation: Isolation,
         read_only: bool,
     ) -> Result<Transaction, TransactionError> {
-        self.engine.begin(isolation.policy(), read_only).map(Transaction)
+        self.engine
+            .begin(isolation.policy(), read_only)
+            .map(Transaction)
+            .map_err(TransactionError::classify)
     }
 
     pub fn begin_client_transaction(
@@ -114,11 +124,17 @@ impl StorageEngine {
         explicit: bool,
     ) -> Result<Transaction, TransactionError> {
         match deadline {
-            Some(deadline) => self
-                .engine
-                .begin_for_client_until(isolation.policy(), read_only, deadline, client_id, explicit),
+            Some(deadline) => self.engine.begin_for_client_until(
+                isolation.policy(),
+                read_only,
+                deadline,
+                client_id,
+                explicit,
+            ),
             None => self.engine.begin(isolation.policy(), read_only),
-        }.map(Transaction)
+        }
+        .map(Transaction)
+        .map_err(TransactionError::classify)
     }
 
     pub fn update_idle_isolation(
@@ -126,7 +142,9 @@ impl StorageEngine {
         tx: &mut Transaction,
         isolation: Isolation,
     ) -> Result<(), TransactionError> {
-        self.engine.update_idle_isolation(&mut tx.0, isolation.policy())
+        self.engine
+            .update_idle_isolation(&mut tx.0, isolation.policy())
+            .map_err(TransactionError::classify)
     }
 
     /// Undo the operation on failure without ending the caller's transaction.
@@ -135,21 +153,32 @@ impl StorageEngine {
         tx: &Transaction,
         operation: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
-        let point = self.engine.savepoint(&tx.0)?;
+        let point = self
+            .engine
+            .savepoint(&tx.0)
+            .map_err(TransactionError::classify)?;
         let result = operation();
         if result.is_err() {
-            self.engine.rollback_to(&tx.0, &point)?;
+            self.engine
+                .rollback_to(&tx.0, &point)
+                .map_err(TransactionError::classify)?;
         }
-        self.engine.release_savepoint(&tx.0, &point)?;
+        self.engine
+            .release_savepoint(&tx.0, &point)
+            .map_err(TransactionError::classify)?;
         result
     }
 
     pub fn savepoint_named(&self, tx: &Transaction, name: &[u8]) -> Result<(), TransactionError> {
-        self.engine.savepoint_named(&tx.0, name)
+        self.engine
+            .savepoint_named(&tx.0, name)
+            .map_err(TransactionError::classify)
     }
 
     pub fn rollback_to_named(&self, tx: &Transaction, name: &[u8]) -> Result<(), TransactionError> {
-        self.engine.rollback_to_named(&tx.0, name)
+        self.engine
+            .rollback_to_named(&tx.0, name)
+            .map_err(TransactionError::classify)
     }
 
     pub fn release_savepoint_named(
@@ -157,19 +186,26 @@ impl StorageEngine {
         tx: &Transaction,
         name: &[u8],
     ) -> Result<(), TransactionError> {
-        self.engine.release_savepoint_named(&tx.0, name)
+        self.engine
+            .release_savepoint_named(&tx.0, name)
+            .map_err(TransactionError::classify)
     }
 
     pub fn abort(&self, tx: &Transaction) -> Result<(), TransactionError> {
-        self.engine.abort(&tx.0)
+        self.engine.abort(&tx.0).map_err(TransactionError::classify)
     }
 
     pub fn snapshot(&self, tx: Option<&Transaction>) -> Result<Snapshot, TransactionError> {
-        self.engine.snapshot(tx.map(|tx| &tx.0)).map(Snapshot)
+        self.engine
+            .snapshot(tx.map(|tx| &tx.0))
+            .map(Snapshot)
+            .map_err(TransactionError::classify)
     }
 
     pub fn allocate_object_id(&self) -> Result<std::num::NonZeroU64, TransactionError> {
-        self.engine.allocate_object_id()
+        self.engine
+            .allocate_object_id()
+            .map_err(TransactionError::classify)
     }
 
     /// Validate a catalog reference against the current physical tablet view.
@@ -190,11 +226,17 @@ impl StorageEngine {
     }
 
     pub fn begin_statement(&self, tx: &Transaction) -> Result<Statement, TransactionError> {
-        self.engine.begin_statement(&tx.0).map(Statement)
+        self.engine
+            .begin_statement(&tx.0)
+            .map(Statement)
+            .map_err(TransactionError::classify)
     }
 
     pub fn statement_snapshot(&self, statement: &Statement) -> Result<Snapshot, TransactionError> {
-        self.engine.statement_snapshot(&statement.0).map(Snapshot)
+        self.engine
+            .statement_snapshot(&statement.0)
+            .map(Snapshot)
+            .map_err(TransactionError::classify)
     }
 
     pub fn end_statement(
@@ -203,11 +245,15 @@ impl StorageEngine {
         statement: &Statement,
         rollback: bool,
     ) -> Result<(), TransactionError> {
-        self.engine.end_statement(&tx.0, &statement.0, rollback)
+        self.engine
+            .end_statement(&tx.0, &statement.0, rollback)
+            .map_err(TransactionError::classify)
     }
 
     pub fn refresh_retry_snapshot(&self, tx: &Transaction) -> Result<(), TransactionError> {
-        self.engine.refresh_retry_snapshot(&tx.0)
+        self.engine
+            .refresh_retry_snapshot(&tx.0)
+            .map_err(TransactionError::classify)
     }
 
     /// Stage one mutation without subscribing to lock release.
@@ -224,7 +270,7 @@ impl StorageEngine {
         } else {
             self.engine
                 .write_statement_batch(&tx.0, &statement.0, target, &[mutation])
-                .map_err(TabletError::Transaction)
+                .map_err(TabletError::transaction)
         }
     }
 
@@ -256,7 +302,7 @@ impl StorageEngine {
                 let release = self
                     .engine
                     .watch_statement_write_blocker(&tx.0, &statement.0, target, &[mutation.key()])
-                    .map_err(|e| WriteError::Tablet(TabletError::Transaction(e)))?;
+                    .map_err(|e| WriteError::Tablet(TabletError::transaction(e)))?;
                 Err(WriteError::Conflict(release.map(LockRelease)))
             }
             result => result.map_err(WriteError::Tablet),

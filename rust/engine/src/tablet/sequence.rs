@@ -54,7 +54,7 @@ impl crate::StorageEngine {
                 let end = start.checked_add(count.get()).ok_or(transaction::Error::InvalidBatch)?;
                 Ok((sequence_payload(tablet, end), start..end))
             })
-            .map_err(Error::Transaction)?
+            .map_err(Error::transaction)?
             .ok_or(error)
     }
 }

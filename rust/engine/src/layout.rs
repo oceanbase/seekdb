@@ -42,13 +42,13 @@ impl StorageEngine {
         let stmt = self
             .engine
             .begin_statement(&tx.0)
-            .map_err(Error::Transaction)?;
+            .map_err(Error::transaction)?;
         let written = self
             .engine
             .write_statement_batch(&tx.0, &stmt, METADATA_TABLET, &[mutation]);
         let end = self.engine.end_statement(&tx.0, &stmt, written.is_err());
-        written.map_err(Error::Transaction)?;
-        end.map_err(Error::Transaction)
+        written.map_err(Error::transaction)?;
+        end.map_err(Error::transaction)
     }
 
     /// Read with the job's pinned snapshot. The returned description owns its bytes.

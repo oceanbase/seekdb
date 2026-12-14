@@ -45,7 +45,7 @@ impl StorageDirectory {
             return Err(Error::MissingWal);
         }
         let bootstrap_metadata =
-            allow_create && Stream::is_pristine_bootstrap(&wal_path).map_err(Error::Wal)?;
+            allow_create && Stream::is_pristine_bootstrap(&wal_path).map_err(Error::wal)?;
         Ok(Self { path: directory, lock, allow_create, create_metadata: bootstrap_metadata })
     }
 
@@ -100,22 +100,22 @@ impl StorageEngine {
         if let Some(parent) = directory.parent() {
             durability.sync_directory(parent, summary).map_err(Error::DirectorySync)?;
         }
-        wal.start().map_err(Error::Wal)?;
+        wal.start().map_err(Error::wal)?;
         let stream = match wal.open() {
             Ok(stream) => stream,
             Err(wal::Error::NotFound) => {
                 if !can_bootstrap_wal {
                     return Err(Error::MissingWal);
                 }
-                wal.create_with_segment_size(BaseInfo::ORIGIN, 0, wal_segment_size).map_err(Error::Wal)?
+                wal.create_with_segment_size(BaseInfo::ORIGIN, 0, wal_segment_size).map_err(Error::wal)?
             }
-            Err(error) => return Err(Error::Wal(error)),
+            Err(error) => return Err(Error::wal(error)),
         };
         match tablets.check_root(tablet_lifecycle::METADATA_TABLET) {
             Ok(_) => {}
             Err(crate::tablet::Error::UnregisteredTablet(_))
                 if allow_create
-                    && stream.recovery_bounds().map_err(Error::Wal)?.durable_end_lsn == 0
+                    && stream.recovery_bounds().map_err(Error::wal)?.durable_end_lsn == 0
                     && tablets.is_empty().map_err(Error::Tablet)? =>
             {
                 tablets.register(tablet_lifecycle::METADATA_TABLET).map_err(Error::Tablet)?;
@@ -124,7 +124,7 @@ impl StorageEngine {
         }
         let recovery = replay(&tablets, &stream, checkpoint)?;
         let checkpoint_scn = recovery.checkpoint_scn();
-        let engine = recovery.promote().map_err(Error::Transaction)?;
+        let engine = recovery.promote().map_err(Error::transaction)?;
         Ok(Self {
             engine: Arc::new(engine),
             tablet_lifecycle: Mutex::new(()),
@@ -149,22 +149,31 @@ fn lock_instance(directory: &Path) -> io::Result<ExclusiveFile> {
     )
 }
 
+// Keep the WAL reader's error conversion local to recovery.
+struct ReplayError(Error);
+
+impl From<wal::Error> for ReplayError {
+    fn from(error: wal::Error) -> Self {
+        Self(Error::wal(error))
+    }
+}
+
 fn replay(
     tablets: &TabletStore,
     stream: &Stream,
     directory: Option<transaction::CheckpointDirectory>,
 ) -> Result<Recovery, Error> {
-    let log = RecoveryLog::open(stream)?;
+    let log = RecoveryLog::open(stream).map_err(Error::wal)?;
     let mut recovery = Recovery::open_paged(stream.clone(), directory, tablets.checkpoint_source())
-        .map_err(Error::Transaction)?;
+        .map_err(Error::transaction)?;
     let coverage = tablets.recovery_coverage(recovery.required_wal_lsn()).map_err(Error::Tablet)?;
     let publications = coverage.iter().map(|&root| (root.replay_lsn, root.through, root));
-    if let Some(root) = log.mismatched_publication(publications)? {
-        return Err(Error::TabletWalMismatch(root));
+    if let Some(root) = log.mismatched_publication(publications).map_err(Error::wal)? {
+        return Err(Error::TabletWalMismatch { tablet: root.tablet, from_exclusive: root.from_exclusive, through: root.through, replay_lsn: root.replay_lsn });
     }
     recovery
         .validate_physical_coverage(&coverage)
-        .map_err(|error| Error::Tablet(crate::tablet::Error::Transaction(error)))?;
+        .map_err(|error| Error::Tablet(crate::tablet::Error::transaction(error)))?;
     recovery.enable_history_retention();
     let end = log.replay_from(recovery.required_wal_lsn(), |entry| {
         recovery.apply_record_with_effects(entry.lsn, entry.scn, entry.payload, |pending| {
@@ -172,13 +181,13 @@ fn replay(
                 tablets, &pending.effects, pending.version, pending.lsn,
                 |tablet, lower, through| pending.stream_source_rows(tablet, lower, through),
             )
-        }).map_err(|error| match error {
+        }).map_err(|error| ReplayError(match error {
             EffectCommitError::Install(error) => error,
-            EffectCommitError::Transaction(error) => Error::Transaction(error),
-        })
-    })?;
+            EffectCommitError::Transaction(error) => Error::transaction(error),
+        }))
+    }).map_err(|err| err.0)?;
     tablets.bind_pending_transactions(recovery.reader()).map_err(Error::Tablet)?;
-    recovery.seal(end).map_err(Error::Transaction)?;
+    recovery.seal(end).map_err(Error::transaction)?;
     tablets.validate_live_tablets(&recovery).map_err(Error::Tablet)?;
     Ok(recovery)
 }

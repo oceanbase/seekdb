@@ -54,12 +54,12 @@ impl TabletStore {
             Some(deadline) => engine.begin_for_client_until(Isolation::ReadCommitted, false, deadline, 0, false),
             None => engine.begin(Isolation::ReadCommitted, false),
         }
-            .map_err(Error::Transaction)?;
+            .map_err(Error::transaction)?;
         if let Err(error) = engine.stage_storage_effect(&tx, effect) {
             let _ = engine.abort(&tx);
-            return Err(Error::Transaction(error));
+            return Err(Error::transaction(error));
         }
-        let CommitProgress::Install(commit) = engine.commit_with_storage(&tx).map_err(Error::Transaction)? else {
+        let CommitProgress::Install(commit) = engine.commit_with_storage(&tx).map_err(Error::transaction)? else {
             return Err(Error::Corrupt);
         };
         commit
@@ -71,7 +71,7 @@ impl TabletStore {
             .map_err(|error| {
                 let cause = match error {
                     EffectCommitError::Install(error) => error,
-                    EffectCommitError::Transaction(error) => Error::Transaction(error),
+                    EffectCommitError::Transaction(error) => Error::transaction(error),
                 };
                 Error::CommitUnknown(Box::new(cause))
             })

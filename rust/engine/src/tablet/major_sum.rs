@@ -162,7 +162,7 @@ impl MajorSumBuild {
                             value = Some(bytes);
                         }
                     })
-                    .map_err(Error::Transaction)?;
+                    .map_err(Error::transaction)?;
                     if let Some(bytes) = value.ok_or(Error::UnsupportedRow)? {
                         let count =
                             u64::from_ne_bytes(bytes.try_into().map_err(|_| Error::Corrupt)?);

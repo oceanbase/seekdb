@@ -40,7 +40,7 @@ impl TabletStore {
             }
         }
         let file = self.tables.data_file()?;
-        let released = file.trim_tail(reserve).map_err(storage::sstable::Error::from)?;
+        let released = file.trim_tail(reserve).map_err(storage::sstable::Error::from).map_err(Error::sstable)?;
         let Some(limit) = file.evacuation_boundary(reserve) else {
             *after = None;
             return Ok(released);
@@ -70,17 +70,17 @@ impl TabletStore {
                 Ok(Some(table)) => PinnedTable::new(table),
                 // Other writers may have claimed the holes. Retry on a later pass.
                 Ok(None) | Err(storage::sstable::Error::Block(storage::io::BlockError::Exhausted)) => break,
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(Error::sstable(e)),
             };
             replacement
                 .bind_decisions(|id,_| view.tables[index].decision(id).ok_or(transaction::Error::ReplayIncomplete))
-                .map_err(Error::Transaction)?;
+                .map_err(Error::transaction)?;
             let mut tables = view.tables.clone();
             tables[index] = replacement;
             let next = view.with_tables(tables);
             self.tables.publish(super::sstable_manifest::Change::Replace(view, next))?;
             break;
         }
-        Ok(released + file.trim_tail(reserve).map_err(storage::sstable::Error::from)?)
+        Ok(released + file.trim_tail(reserve).map_err(storage::sstable::Error::from).map_err(Error::sstable)?)
     }
 }

@@ -18,7 +18,8 @@ pub mod test_support;
 mod access;
 pub use access::{Isolation, LockRelease, Snapshot, Statement, Transaction, WriteError};
 pub use storage_row::{Mutation, ScanRange, TabletId, WriteTarget};
-pub use transaction::Error as TransactionError;
+mod error;
+pub use error::{Error, TransactionError};
 
 pub mod kv;
 mod tablet;
@@ -41,7 +42,6 @@ pub use tablet_lifecycle::{StagedTablet, METADATA_TABLET};
 pub use maintenance::{MaintenanceReport, DEFAULT_MAINTENANCE_INTERVAL};
 pub use startup::StorageDirectory;
 
-use std::io;
 use std::sync::{Arc, Mutex};
 
 use file_io::ExclusiveFile;
@@ -49,37 +49,6 @@ use transaction::Engine;
 use wal::{Env, Stream};
 
 use checkpoint::CheckpointStore;
-
-#[derive(Debug)]
-pub enum Error {
-    Io(io::Error),
-    DirectorySync(file_io::DirectorySyncError),
-    Wal(wal::Error),
-    Transaction(transaction::Error),
-    Tablet(TabletError),
-    TabletWalMismatch(transaction::TabletPublication),
-    MissingWal,
-    InvalidTabletEffect,
-    CommitUnknown(Box<Error>),
-}
-
-impl From<io::Error> for Error {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
-}
-
-impl From<wal::Error> for Error {
-    fn from(error: wal::Error) -> Self {
-        Self::Wal(error)
-    }
-}
-
-impl From<crate::kv::Error> for Error {
-    fn from(error: crate::kv::Error) -> Self {
-        Self::Tablet(error.into())
-    }
-}
 
 pub struct StorageEngine {
     engine: Arc<Engine>,
@@ -98,11 +67,11 @@ impl StorageEngine {
     }
 
     pub fn close_admission(&self) -> Result<(), TransactionError> {
-        self.engine.close_admission()
+        self.engine.close_admission().map_err(TransactionError::classify)
     }
 
     pub fn transactions_drained(&self) -> Result<bool, TransactionError> {
-        self.engine.transactions_drained()
+        self.engine.transactions_drained().map_err(TransactionError::classify)
     }
 
     fn tablets(&self) -> &TabletStore {
@@ -112,7 +81,7 @@ impl StorageEngine {
     /// Select a durable transaction checkpoint before advancing WAL retention.
     pub fn checkpoint(&self) -> Result<u64, Error> {
         maintenance::flush_applied_tablets(self, None)?;
-        self.engine.reclaim_outcomes(None).map_err(Error::Transaction)?;
+        self.engine.reclaim_outcomes(None).map_err(Error::transaction)?;
         self.publish_checkpoint()
     }
 

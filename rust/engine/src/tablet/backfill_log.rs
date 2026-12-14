@@ -87,7 +87,7 @@ fn finish_effect(
         minimum = minimum.max(attempt.base_version.get());
         payload.extend_from_slice(&attempt.encode());
     }
-    let position = engine.wait_for_applied_wal_position(minimum, deadline).map_err(Error::Transaction)?;
+    let position = engine.wait_for_applied_wal_position(minimum, deadline).map_err(Error::transaction)?;
     if position.prev_scn < minimum || position.curr_lsn == 0 {
         return Err(Error::InvalidExport);
     }
@@ -225,8 +225,8 @@ impl TabletStore {
         if let Backfill::Published { version, .. } = state {
             return if version == base_version { Ok(None) } else { Err(Error::StaleRoot) };
         }
-        let snapshot = engine.open_held_snapshot(source).map_err(Error::Transaction)?
-            .ok_or(Error::Transaction(transaction::Error::SnapshotExpired))?;
+        let snapshot = engine.open_held_snapshot(source).map_err(Error::transaction)?
+            .ok_or(Error::Transaction(crate::TransactionError::SnapshotExpired))?;
         if snapshot.version() != base_version.get() {
             return Err(Error::InvalidExport);
         }
@@ -321,7 +321,7 @@ impl BackfillWriter {
 }
 
 fn duplicate_key() -> Error {
-    Error::Transaction(transaction::Error::DuplicateKey { row: 0 })
+    Error::Transaction(crate::TransactionError::DuplicateKey { row: 0 })
 }
 
 impl Drop for BackfillWriter {

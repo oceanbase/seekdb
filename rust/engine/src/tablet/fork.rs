@@ -41,7 +41,7 @@ impl TabletStore {
             Err(error) => return Err(error),
         }
 
-        let committed = snapshot.committed_at(version).map_err(Error::Transaction)?;
+        let committed = snapshot.committed_at(version).map_err(Error::transaction)?;
         let (read, metadata) = self.pin_read_with(&committed, || {
             let pinned = self.pin(source)?;
             Ok((pinned.view, pinned.snapshot))
