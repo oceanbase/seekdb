@@ -182,19 +182,19 @@
 - {name: "block_encryption_mode", type: "enum", scope: "global_and_session", default: "aes-128-ecb", choices: ["aes-128-ecb", "aes-192-ecb", "aes-256-ecb", "aes-128-cbc", "aes-192-cbc", "aes-256-cbc", "aes-128-cfb1", "aes-192-cfb1", "aes-256-cfb1", "aes-128-cfb8", "aes-192-cfb8", "aes-256-cfb8", "aes-128-cfb128", "aes-192-cfb128", "aes-256-cfb128", "aes-128-ofb", "aes-192-ofb", "aes-256-ofb", "sm4-ecb", "sm4-cbc", "sm4-cfb", "sm4-ofb"]}
 - {name: "bulk_insert_buffer_size", type: "signed", scope: "global_and_session", default: 8388608}
 - {name: "cardinality_estimation_model", type: "enum", scope: "global_and_session", default: "PARTIAL", choices: ["INDEPENDENT", "PARTIAL", "FULL"]}
-- {name: "character_set_client", type: "charset", scope: "global_and_session", default: 45}
-- {name: "character_set_connection", type: "charset", scope: "global_and_session", default: 45}
-- {name: "character_set_database", type: "charset", scope: "global_and_session", default: 45}
-- {name: "character_set_filesystem", type: "charset", scope: "global_and_session", default: 45}
-- {name: "character_set_results", type: "charset", scope: "global_and_session", default: 45, nullable: true}
-- {name: "character_set_server", type: "charset", scope: "global_and_session", default: 45}
-- {name: "character_set_system", type: "charset", scope: "global_and_session", default: 45, access: "read_only"}
+- {name: "character_set_client", type: "charset", scope: "global_and_session", default: "utf8mb4"}
+- {name: "character_set_connection", type: "charset", scope: "global_and_session", default: "utf8mb4"}
+- {name: "character_set_database", type: "charset", scope: "global_and_session", default: "utf8mb4"}
+- {name: "character_set_filesystem", type: "charset", scope: "global_and_session", default: "utf8mb4"}
+- {name: "character_set_results", type: "charset", scope: "global_and_session", default: "utf8mb4", nullable: true}
+- {name: "character_set_server", type: "charset", scope: "global_and_session", default: "utf8mb4"}
+- {name: "character_set_system", type: "charset", scope: "global_and_session", default: "utf8mb4", access: "read_only"}
 - {name: "character_sets_dir", type: "text", scope: "global", default: "", access: "read_only"}
 - {name: "check_proxy_users", type: "boolean", scope: "global", default: false}
 - {name: "clog_sync_time_warn_threshold", type: "duration", scope: "global", default: 100000, min: 1000, max: 10000000, description: "the time given to the commit log synchronization between a leader and its followers before a \\'warning\\' message is printed in the log file.  Range: [1ms,1000ms]"}
-- {name: "collation_connection", type: "collation", scope: "global_and_session", default: 45}
-- {name: "collation_database", type: "collation", scope: "global_and_session", default: 45}
-- {name: "collation_server", type: "collation", scope: "global_and_session", default: 45}
+- {name: "collation_connection", type: "collation", scope: "global_and_session", default: "utf8mb4_general_ci"}
+- {name: "collation_database", type: "collation", scope: "global_and_session", default: "utf8mb4_general_ci"}
+- {name: "collation_server", type: "collation", scope: "global_and_session", default: "utf8mb4_general_ci"}
 - {name: "compaction_dag_cnt_limit", type: "signed", scope: "global", default: 50000, min: 10000, max: 500000, description: "the compaction dag count limit. Range: [10000,500000] in integer. default value is 50000"}
 - {name: "compaction_high_thread_score", type: "signed", scope: "global", default: 0, max: 100, min: 0, description: "the current work thread score of high priority compaction. Range: [0,100] in integer. Especially, 0 means default value"}
 - {name: "compaction_low_thread_score", type: "signed", scope: "global", default: 0, max: 100, min: 0, description: "the current work thread score of low priority compaction. Range: [0,100] in integer. Especially, 0 means default value"}
@@ -223,7 +223,7 @@
 - {name: "debug_sync", type: "text", scope: "session", default: ""}
 - {name: "debug_sync_timeout", type: "duration", scope: "global", default: 0, max: 9223372036854775807, description: "Enable the debug sync facility and optionally specify a default wait timeout in micro seconds. A zero value keeps the facility disabled, Range: [0, +∞]"}
 - {name: "default_authentication_plugin", type: "text", scope: "global_and_session", default: "mysql_native_password"}
-- {name: "default_collation_for_utf8mb4", type: "collation", scope: "global_and_session", default: 45}
+- {name: "default_collation_for_utf8mb4", type: "collation", scope: "global_and_session", default: "utf8mb4_general_ci"}
 - {name: "default_compress_func", type: "text", scope: "global", default: "zstd", description: "default compress function name for create new table, values: none, zlib_1.0, zstd"}
 - {name: "default_password_lifetime", type: "unsigned", scope: "global", default: 0, max: 65535}
 - {name: "default_progressive_merge_num", type: "signed", scope: "global", default: 0, min: 0, description: "default progressive_merge_num for a newly created table. Range:[0,)"}

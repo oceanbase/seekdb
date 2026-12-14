@@ -784,6 +784,10 @@ fn setting_input(value: VariableValue<'_>) -> Result<Option<Input>, QueryError> 
 fn sql_value(value: &Setting) -> Value {
     match value {
         Setting::Null => Value::Null,
+        Setting::Charset(charset) => {
+            Value::Signed(i64::from(charset.default_collation().catalog_id()))
+        }
+        Setting::Collation(rule) => Value::Signed(i64::from(rule.catalog_id())),
         Setting::Signed(value) => Value::Signed(*value),
         Setting::Decimal(value) => Value::Decimal(Arc::new(
             Decimal::from_sql_text(value.as_bytes()).expect("validated variable decimal"),

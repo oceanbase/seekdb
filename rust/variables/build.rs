@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_yaml_ng::Value;
 use sql_decimal::Decimal;
+use sql_types::{CharacterSet, TextCollation};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -119,15 +120,28 @@ impl Entry {
                 "Kind::Bool".to_owned(),
                 format!("Value::Bool({})", read::<bool>(default, "default")?),
             ),
-            Kind::Charset | Kind::Collation => {
-                let value = read::<u16>(default, "default")?;
-                let kind = if matches!(self.kind, Kind::Charset) {
-                    // The national character set uses zero to denote no override.
-                    format!("Kind::Charset {{ allow_zero: {} }}", value == 0)
-                } else {
-                    "Kind::Collation".to_owned()
-                };
-                (kind, format!("Value::Signed({value})"))
+            // The national character set uses zero to denote no override.
+            Kind::Charset if default.as_u64() == Some(0) => (
+                "Kind::Charset { allow_zero: true }".to_owned(),
+                "Value::Signed(0)".to_owned(),
+            ),
+            Kind::Charset => {
+                let name = read::<String>(default, "default")?;
+                let charset = CharacterSet::from_sql_name(name.as_bytes())
+                    .ok_or_else(|| format!("unknown character set {name}"))?;
+                (
+                    "Kind::Charset { allow_zero: false }".to_owned(),
+                    format!("Value::Charset(CharacterSet::{charset:?})"),
+                )
+            }
+            Kind::Collation => {
+                let name = read::<String>(default, "default")?;
+                let rule = TextCollation::from_catalog_name(name.as_bytes())
+                    .ok_or_else(|| format!("unknown collation {name}"))?;
+                (
+                    "Kind::Collation".to_owned(),
+                    format!("Value::Collation(TextCollation::{rule:?})"),
+                )
             }
             Kind::Signed => {
                 let (min, max) = self.bounds(i64::MIN, i64::MAX)?;

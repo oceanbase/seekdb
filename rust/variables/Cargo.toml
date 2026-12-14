@@ -20,3 +20,4 @@ sql-types = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_yaml_ng = "0.10.0"
 sql-decimal = { workspace = true }
+sql-types = { workspace = true }

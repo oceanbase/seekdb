@@ -158,6 +158,8 @@ impl Isolation {
 pub enum Value {
     Null,
     Bool(bool),
+    Charset(CharacterSet),
+    Collation(TextCollation),
     Signed(i64),
     Integer(u64),
     DurationMicros(u64),
@@ -171,6 +173,9 @@ impl fmt::Display for Value {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Null => formatter.write_str("NULL"),
+            // SHOW VARIABLES and the system views expose numeric catalog codes.
+            Self::Charset(charset) => charset.default_collation().catalog_id().fmt(formatter),
+            Self::Collation(rule) => rule.catalog_id().fmt(formatter),
             Self::Signed(value) => value.fmt(formatter),
             Self::Decimal(value) => formatter.write_str(value),
             Self::Bool(value) => value.fmt(formatter),
@@ -271,12 +276,12 @@ impl Kind {
             Self::Charset { .. } => {
                 let charset = CharacterSet::from_sql_name(text.as_bytes())
                     .or_else(|| CharacterSet::from_collation_id(text.parse().ok()?))?;
-                Value::Signed(i64::from(charset.default_collation().catalog_id()))
+                Value::Charset(charset)
             }
             Self::Collation => {
                 let rule = TextCollation::from_sql_name(text.as_bytes())
                     .or_else(|| TextCollation::from_catalog_id(text.parse().ok()?))?;
-                Value::Signed(i64::from(rule.catalog_id()))
+                Value::Collation(rule)
             }
             Self::Signed { min, max } => Value::Signed(
                 text.parse()
@@ -463,32 +468,32 @@ impl SessionSettings {
     }
 
     pub fn connection_collation(&self) -> TextCollation {
-        let Some(Value::Signed(id)) = self.get(Key::COLLATION_CONNECTION) else {
-            unreachable!("collation_connection requires a catalog ID")
+        let Some(Value::Collation(rule)) = self.get(Key::COLLATION_CONNECTION) else {
+            unreachable!("collation_connection requires a text collation")
         };
-        TextCollation::from_catalog_id(*id as u16).expect("validated connection collation")
+        *rule
     }
 
     pub fn set_names(&mut self, rule: TextCollation) {
-        let charset = i64::from(rule.charset().default_collation().catalog_id());
         for key in [
             Key::CHARACTER_SET_CLIENT,
             Key::CHARACTER_SET_CONNECTION,
             Key::CHARACTER_SET_RESULTS,
         ] {
-            self.overrides.set(key, Value::Signed(charset));
+            self.overrides.set(key, Value::Charset(rule.charset()));
         }
-        self.overrides.set(
-            Key::COLLATION_CONNECTION,
-            Value::Signed(i64::from(rule.catalog_id())),
-        );
+        self.overrides
+            .set(Key::COLLATION_CONNECTION, Value::Collation(rule));
     }
 
     pub fn set(&mut self, key: Key, value: Value) {
         assert!(key.session(), "{} has no session value", key.name());
-        if key == Key::CHARACTER_SET_CONNECTION {
+        if let (Key::CHARACTER_SET_CONNECTION, Value::Charset(charset)) = (key, &value) {
             // Assigning the connection character set restores its default rule.
-            self.overrides.set(Key::COLLATION_CONNECTION, value.clone());
+            self.overrides.set(
+                Key::COLLATION_CONNECTION,
+                Value::Collation(charset.default_collation()),
+            );
         }
         self.overrides.set(key, value);
     }
@@ -516,13 +521,13 @@ mod tests {
         for name in ["utf8", "utf8mb3", "UTF8MB4", "45"] {
             assert_eq!(
                 Key::CHARACTER_SET_CLIENT.parse(name).unwrap(),
-                Value::Signed(45)
+                Value::Charset(CharacterSet::Utf8mb4)
             );
         }
         for name in ["utf8mb4_unicode_ci", "utf8_unicode_ci", "224"] {
             assert_eq!(
                 Key::COLLATION_CONNECTION.parse(name).unwrap(),
-                Value::Signed(224)
+                Value::Collation(TextCollation::Utf8mb4UnicodeCi)
             );
         }
         assert_eq!(Key::CHARACTER_SET_RESULTS.null().unwrap(), Value::Null);
