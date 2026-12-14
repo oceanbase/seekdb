@@ -235,7 +235,7 @@ fn instantiate<R: StatementReader>(
                 run,
             )
         }
-        PhysicalNode::ScalarSubquery { input } => {
+        PhysicalNode::ScalarSubquery { input, result_type } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 let mut pending = true;
                 run(&mut |_| {
@@ -245,8 +245,10 @@ fn instantiate<R: StatementReader>(
                     check()?;
                     let Some(result) = child(NonZeroUsize::MIN)? else {
                         return Ok(Some(
-                            ColumnBatch::from_rows(vec![vec![TypedValue::NULL]])
-                                .map_err(Error::from)?,
+                            ColumnBatch::from_rows(vec![vec![TypedValue::null(
+                                result_type.clone(),
+                            )]])
+                            .map_err(Error::from)?,
                         ));
                     };
                     if result.column_count() != 1 {

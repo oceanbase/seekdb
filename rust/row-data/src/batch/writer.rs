@@ -180,8 +180,13 @@ macro_rules! numeric_output {
             if !matches!(self.values, Values::Nulls(0)) {
                 return None;
             }
-            let mut numbers =
-                Numbers::for_type(self.declaration.get_or_insert(LogicalType::$default))?;
+            // A raw slice cannot enforce a narrower integer or unsigned
+            // float declaration on each store. Use checked writes for those.
+            let declaration = self.declaration.get_or_insert(LogicalType::$default);
+            if declaration != &LogicalType::$default {
+                return None;
+            }
+            let mut numbers = Numbers::for_type(declaration)?;
             let Numbers::$kind(values) = &mut numbers else {
                 return None;
             };

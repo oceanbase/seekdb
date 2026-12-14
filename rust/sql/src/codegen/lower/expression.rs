@@ -110,14 +110,9 @@ impl<'a> Lowering<'a> {
             BoundExpr::Literal(literal)
                 if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
             {
-                let bytes: Arc<[u8]> = Arc::from(literal.bytes.as_ref());
-                let value = if let Some(text) = literal.column_type.logical_type.text_type() {
-                    TypedValue::text(bytes, TextType::utf8mb4(text.collation, CollationCoercibility::Coercible))
-                } else if literal.column_type.logical_type.is_binary_string() {
-                    TypedValue::binary(bytes)
-                } else {
-                    return Err(LoweringError::Unsupported);
-                };
+                let declaration=literal.column_type.logical_type.clone()
+                    .with_coercibility(CollationCoercibility::Coercible);
+                let value=TypedValue::from_bytes(&declaration,literal.bytes.as_ref()).map_err(scalar::Error::from)?;
                 PhysicalExprKind::Constant(value)
             }
             BoundExpr::Literal(literal) if literal.form == LiteralForm::Decimal => {
@@ -399,11 +394,11 @@ fn string_type(expression: &BoundExpr) -> Result<(Option<TextType>, usize), Lowe
     }
 }
 
-fn decimal_literal(literal: &BoundLiteral, negative: bool) -> Result<PhysicalExprKind, LoweringError> {
-    let Some(decimal_type) = literal
-        .column_type
-        .logical_type.as_decimal()
-    else {
+fn decimal_literal(
+    literal: &BoundLiteral,
+    negative: bool,
+) -> Result<PhysicalExprKind, LoweringError> {
+    let Some(decimal_type) = literal.column_type.logical_type.as_decimal() else {
         return Err(LoweringError::Unsupported);
     };
     let signed;
@@ -414,5 +409,7 @@ fn decimal_literal(literal: &BoundLiteral, negative: bool) -> Result<PhysicalExp
         literal.bytes.as_ref()
     };
     let value = Decimal::parse_literal(bytes, decimal_type).map_err(scalar::Error::Decimal)?;
-    Ok(PhysicalExprKind::Constant(TypedValue::decimal_with_type(decimal_type,value).map_err(scalar::Error::from)?))
+    Ok(PhysicalExprKind::Constant(
+        TypedValue::decimal_with_type(decimal_type, value).map_err(scalar::Error::from)?,
+    ))
 }

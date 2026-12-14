@@ -196,13 +196,13 @@ fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
         (&b"2"[..], TypedValue::enumeration(&enum_type,2).unwrap()),
         (&b""[..], TypedValue::enumeration(&enum_type,4).unwrap()),
     ] {
-        assert_eq!(crate::enumset::cast(&enumeration, text(input), OverflowPolicy::Error), Ok(expected));
+        assert_eq!(crate::enumset::cast(&enum_type, text(input), OverflowPolicy::Error), Ok(expected));
     }
-    assert_eq!(crate::enumset::cast(&enumeration, text(b"-0"), OverflowPolicy::Error), Err(Error::DataTruncated));
-    assert_eq!(crate::enumset::cast(&set, text(b"a,z,invalid"), OverflowPolicy::Clamp), Ok(TypedValue::set(&set_type,3).unwrap()));
-    assert_eq!(crate::enumset::cast(&set, text(b"a,z,invalid"), OverflowPolicy::Error), Err(Error::DataTruncated));
-    assert_eq!(crate::enumset::cast(&set, text(b"a ,z"), OverflowPolicy::Clamp), Ok(TypedValue::set(&set_type,1).unwrap()));
-    assert_eq!(crate::enumset::cast(&set, text(b"9"), OverflowPolicy::Error), Ok(TypedValue::set(&set_type,9).unwrap()));
+    assert_eq!(crate::enumset::cast(&enum_type, text(b"-0"), OverflowPolicy::Error), Err(Error::DataTruncated));
+    assert_eq!(crate::enumset::cast(&set_type, text(b"a,z,invalid"), OverflowPolicy::Clamp), Ok(TypedValue::set(&set_type,3).unwrap()));
+    assert_eq!(crate::enumset::cast(&set_type, text(b"a,z,invalid"), OverflowPolicy::Error), Err(Error::DataTruncated));
+    assert_eq!(crate::enumset::cast(&set_type, text(b"a ,z"), OverflowPolicy::Clamp), Ok(TypedValue::set(&set_type,1).unwrap()));
+    assert_eq!(crate::enumset::cast(&set_type, text(b"9"), OverflowPolicy::Error), Ok(TypedValue::set(&set_type,9).unwrap()));
     assert_eq!(
         crate::enumset::to_text(&set, ScalarView::Set(9,&set_type), text_type),
         Ok(TypedValue::text(Arc::from(&b"z,"[..]), text_type))
@@ -693,27 +693,55 @@ fn real_integer_assignment_rounds_before_checking_the_destination() {
 
 #[test]
 fn set_mask_to_signed_bigint_checks_the_rounded_double() {
-    let set_type=LogicalType::enum_set(EnumSetType::new(EnumSetKind::Set,(0..64).map(|n|Arc::from(n.to_string().into_bytes())).collect(),TextCollation::DEFAULT).unwrap());
+    let set_type = LogicalType::enum_set(
+        EnumSetType::new(
+            EnumSetKind::Set,
+            (0..64)
+                .map(|n| Arc::from(n.to_string().into_bytes()))
+                .collect(),
+            TextCollation::DEFAULT,
+        )
+        .unwrap(),
+    );
     let target = LogicalType::BIGINT;
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::ToDouble(0),
         Node::assignment(1, &target, OverflowPolicy::Error).unwrap(),
         Node::assignment(1, &target, OverflowPolicy::Clamp).unwrap(),
-    ]).unwrap();
+    ])
+    .unwrap();
     let high = 1_u64 << 63;
     for (input, expected) in [
         (TypedValue::NULL, TypedValue::NULL),
-        (TypedValue::set(&set_type,high - 1024).unwrap(), TypedValue::bigint(i64::MAX - 1023)),
-        (TypedValue::set(&set_type,high - 1).unwrap(), TypedValue::bigint(i64::MAX)),
-        (TypedValue::set(&set_type,high).unwrap(), TypedValue::bigint(i64::MAX)),
-        (TypedValue::set(&set_type,high + 1).unwrap(), TypedValue::bigint(i64::MAX)),
+        (
+            TypedValue::set(&set_type, high - 1024).unwrap(),
+            TypedValue::bigint(i64::MAX - 1023),
+        ),
+        (
+            TypedValue::set(&set_type, high - 1).unwrap(),
+            TypedValue::bigint(i64::MAX),
+        ),
+        (
+            TypedValue::set(&set_type, high).unwrap(),
+            TypedValue::bigint(i64::MAX),
+        ),
+        (
+            TypedValue::set(&set_type, high + 1).unwrap(),
+            TypedValue::bigint(i64::MAX),
+        ),
     ] {
         assert_eq!(program[2].evaluate(&[input]), Ok(expected));
     }
     for mask in [high + 4096, u64::MAX] {
-        assert_eq!(program[2].evaluate(&[TypedValue::set(&set_type,mask).unwrap()]), Err(Error::FloatOutOfRange));
-        assert_eq!(program[3].evaluate(&[TypedValue::set(&set_type,mask).unwrap()]), Ok(TypedValue::bigint(i64::MAX)));
+        assert_eq!(
+            program[2].evaluate(&[TypedValue::set(&set_type, mask).unwrap()]),
+            Err(Error::FloatOutOfRange)
+        );
+        assert_eq!(
+            program[3].evaluate(&[TypedValue::set(&set_type, mask).unwrap()]),
+            Ok(TypedValue::bigint(i64::MAX))
+        );
     }
 }
 

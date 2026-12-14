@@ -72,7 +72,7 @@ pub(super) fn generate_scalar_subquery<'sql, T, I>(
         source = input;
     }
     let nullable = value.nullable || !matches!(source, PhysicalNode::OneRow);
-    let mut plan = PhysicalNode::ScalarSubquery { input: Box::new(child.plan.root) };
+    let mut plan = PhysicalNode::ScalarSubquery { input: Box::new(child.plan.root), result_type:value.logical_type.clone() };
     if count == 0 {
         plan = PhysicalNode::Limit { input: Box::new(plan), count };
     }

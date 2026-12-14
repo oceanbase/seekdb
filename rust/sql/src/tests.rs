@@ -765,7 +765,7 @@ fn scalar_subquery_enforces_cardinality_when_pulled() {
         Ok::<_, StorageError>(output)
     };
     assert_eq!(run(b"SELECT (SELECT 42)", false).unwrap(), Some(vec![vec![TypedValue::bigint(42)]]));
-    assert_eq!(run(b"SELECT (SELECT 42 WHERE 1 = 0)", true).unwrap(), Some(vec![vec![TypedValue::NULL]]));
+    assert_eq!(run(b"SELECT (SELECT 42 WHERE 1 = 0)", true).unwrap(), Some(vec![vec![TypedValue::null(LogicalType::BIGINT)]]));
     assert!(run(b"SELECT (SELECT 42 UNION ALL SELECT 43)", true).is_err());
     assert!(run(b"SELECT (SELECT 42 UNION ALL SELECT 43) LIMIT 0", true).unwrap().is_none());
 }

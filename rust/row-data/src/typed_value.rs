@@ -333,6 +333,22 @@ impl TypedValue {
         self
     }
 
+    /// Conservative retained heap charge for blocking operators. Shared
+    /// buffers are charged per retained value. Inline payloads cost no extra.
+    pub fn retained_payload_bytes(&self) -> usize {
+        const HEADER: usize = 2 * size_of::<usize>();
+        match &self.0 {
+            Repr::Long(data) => data
+                .1
+                .len()
+                .saturating_add(2 * HEADER + size_of::<(LogicalType, Arc<[u8]>)>()),
+            Repr::Set(_) => HEADER + size_of::<(LogicalType, u64)>(),
+            // The magnitude allocation represents at most 65 SQL digits.
+            Repr::Decimal(_) => HEADER + size_of::<(DecimalType, Decimal)>() + 64,
+            _ => 0,
+        }
+    }
+
     pub fn is_null(&self) -> bool {
         matches!(self.0, Repr::Null(_))
     }

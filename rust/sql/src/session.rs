@@ -107,33 +107,47 @@ pub enum Reply {
     Rows,
 }
 
-fn result_writer(columns:&[crate::SelectColumn], rows:usize)->ColumnBatchWriter {
-    ColumnBatchWriter::with_types(rows,columns.iter().map(|c| Some(&c.descriptor.logical_type)))
+fn result_writer(columns: &[crate::SelectColumn], rows: usize) -> ColumnBatchWriter {
+    ColumnBatchWriter::with_types(
+        rows,
+        columns.iter().map(|c| Some(&c.descriptor.logical_type)),
+    )
 }
 
 // Limit read-ahead before the next socket write. Budget input and result
 // payloads together, with room for validity and a selection index. Large or
 // unknown widths and operations with ordered diagnostics stay row-at-a-time.
-fn output_batch_size(plan:&ReadPlan)->NonZeroUsize {
-    const MAX_ROWS:usize=1024;
-    const PAYLOAD_BUDGET:usize=64*1024;
-    let Some(table)=plan.streaming_scan() else {return NonZeroUsize::MIN};
-    let layout=table.layout();
-    let inputs=(0..layout.len()).filter_map(|slot| layout.column(slot));
-    let mut row_bytes=size_of::<usize>();
-    for column in inputs.chain(plan.columns().iter().map(|c|&c.descriptor)){
+fn output_batch_size(plan: &ReadPlan) -> NonZeroUsize {
+    const MAX_ROWS: usize = 1024;
+    const PAYLOAD_BUDGET: usize = 64 * 1024;
+    let Some(table) = plan.streaming_scan() else {
+        return NonZeroUsize::MIN;
+    };
+    let layout = table.layout();
+    let inputs = (0..layout.len()).filter_map(|slot| layout.column(slot));
+    let mut row_bytes = size_of::<usize>();
+    for column in inputs.chain(plan.columns().iter().map(|c| &c.descriptor)) {
         use sql_types::PhysicalType::*;
-        let width=match column.logical_type.physical_type(){
-            Null=>0, U16=>2, I32|F32=>4, I64|U64|F64=>8,I128=>16,I256=>32,
-            Bytes=>{
-                if let Some(c)=column.logical_type.as_character(){(c.max_chars as usize).saturating_mul(4).saturating_add(4)}
-                else if let Some(b)=column.logical_type.as_binary(){(b.max_bytes as usize).saturating_add(4)}
-                else{return NonZeroUsize::MIN}
+        let width = match column.logical_type.physical_type() {
+            Null => 0,
+            U16 => 2,
+            I32 | F32 => 4,
+            I64 | U64 | F64 => 8,
+            I128 => 16,
+            I256 => 32,
+            Bytes => {
+                if let Some(c) = column.logical_type.as_character() {
+                    (c.max_chars as usize).saturating_mul(4).saturating_add(4)
+                } else if let Some(b) = column.logical_type.as_binary() {
+                    (b.max_bytes as usize).saturating_add(4)
+                } else {
+                    return NonZeroUsize::MIN;
+                }
             }
         };
-        row_bytes=row_bytes.saturating_add(width).saturating_add(1);
+        row_bytes = row_bytes.saturating_add(width).saturating_add(1);
     }
-    NonZeroUsize::new((PAYLOAD_BUDGET/row_bytes).min(MAX_ROWS)).unwrap_or(NonZeroUsize::MIN)
+    NonZeroUsize::new((PAYLOAD_BUDGET / row_bytes).min(MAX_ROWS)).unwrap_or(NonZeroUsize::MIN)
 }
 
 pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<TypedValue>>);
@@ -509,10 +523,7 @@ impl Session {
     fn execute_read(
         &mut self,
         database: &[u8],
-        emit: &mut impl FnMut(
-            &[crate::SelectColumn],
-            ColumnBatch,
-        ) -> Result<(), QueryError>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], ColumnBatch) -> Result<(), QueryError>,
         compile: impl FnOnce(&Access<'_>, &mut PointReads) -> Result<ReadExecution, QueryError>,
     ) -> Result<Reply, QueryError> {
         let columns = self.with_read_access(database, |access, cache| {
@@ -521,16 +532,27 @@ impl Session {
             // A single row can contain a large LOB. Let socket backpressure
             // suspend the scan before the executor materializes the next row.
             let columns = plan.columns();
-            plan.execute(parameters, access, Default::default(), Default::default(), |mut batches| {
-                let limit=output_batch_size(plan);
-                while let Some(batch) = batches.next_columns(limit)? {
-                    emit(columns, batch)?;
-                }
-                Ok(())
-            })?;
+            plan.execute(
+                parameters,
+                access,
+                Default::default(),
+                Default::default(),
+                |mut batches| {
+                    let limit = output_batch_size(plan);
+                    while let Some(batch) = batches.next_columns(limit)? {
+                        emit(columns, batch)?;
+                    }
+                    Ok(())
+                },
+            )?;
             Ok(columns.to_vec())
         })?;
-        emit(&columns, result_writer(&columns,0).finish().map_err(|_|QueryError::InvalidRow)?)?;
+        emit(
+            &columns,
+            result_writer(&columns, 0)
+                .finish()
+                .map_err(|_| QueryError::InvalidRow)?,
+        )?;
         Ok(Reply::Rows)
     }
 
@@ -613,14 +635,22 @@ impl Session {
         (columns, rows): QueryRows,
         emit: &mut impl FnMut(&[crate::SelectColumn], ColumnBatch) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
-        let mut batch=result_writer(&columns,rows.len());
-        for (row_index,row) in rows.into_iter().enumerate(){
-            if row.len()!=columns.len(){return Err(QueryError::InvalidRow)}
-            for (slot,value) in row.into_iter().enumerate(){
-                batch.column(slot).and_then(|column|column.set(row_index,value)).map_err(|_|QueryError::InvalidRow)?;
+        let mut batch = result_writer(&columns, rows.len());
+        for (row_index, row) in rows.into_iter().enumerate() {
+            if row.len() != columns.len() {
+                return Err(QueryError::InvalidRow);
+            }
+            for (slot, value) in row.into_iter().enumerate() {
+                batch
+                    .column(slot)
+                    .and_then(|column| column.set(row_index, value))
+                    .map_err(|_| QueryError::InvalidRow)?;
             }
         }
-        emit(&columns, batch.finish().map_err(|_|QueryError::InvalidRow)?)?;
+        emit(
+            &columns,
+            batch.finish().map_err(|_| QueryError::InvalidRow)?,
+        )?;
         Ok(Reply::Rows)
     }
 

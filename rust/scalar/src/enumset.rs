@@ -12,31 +12,42 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Error, OverflowPolicy, TextType, TypedValue, ScalarView};
-use sql_types::{EnumSetKind, EnumSetType};
+use crate::{Error, OverflowPolicy, ScalarView, TextType, TypedValue};
+use sql_types::{EnumSetKind, EnumSetType, LogicalType};
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-pub(crate) fn cast(definition: &EnumSetType, value: ScalarView<'_>, policy: OverflowPolicy) -> Result<TypedValue, Error> {
+pub(crate) fn cast(
+    declaration: &LogicalType,
+    value: ScalarView<'_>,
+    policy: OverflowPolicy,
+) -> Result<TypedValue, Error> {
+    let definition = declaration.as_enum_set().ok_or(Error::TypeMismatch)?;
     match value {
-        ScalarView::Null(_) => Ok(TypedValue::NULL),
-        ScalarView::Signed(value, _) => cast_integer(definition, value as u64, policy),
-        ScalarView::Unsigned(value, _) => cast_integer(definition, value, policy),
-        ScalarView::Text(bytes, _, _) => {
-            match definition.kind() {
-                EnumSetKind::Enum => parse_enum(definition, bytes, policy),
-                EnumSetKind::Set => parse_set(definition, bytes, policy),
-            }
-        }
+        ScalarView::Null(_) => Ok(TypedValue::null(declaration.clone())),
+        ScalarView::Signed(value, _) => cast_integer(declaration, definition, value as u64, policy),
+        ScalarView::Unsigned(value, _) => cast_integer(declaration, definition, value, policy),
+        ScalarView::Text(bytes, _, _) => match definition.kind() {
+            EnumSetKind::Enum => parse_enum(declaration, definition, bytes, policy),
+            EnumSetKind::Set => parse_set(declaration, definition, bytes, policy),
+        },
         _ => Err(Error::TypeMismatch),
     }
 }
 
-pub(crate) fn to_text(definition: &EnumSetType, value: ScalarView<'_>, text_type: TextType) -> Result<TypedValue, Error> {
+pub(crate) fn to_text(
+    definition: &EnumSetType,
+    value: ScalarView<'_>,
+    text_type: TextType,
+) -> Result<TypedValue, Error> {
     let bytes = match (definition.kind(), value) {
         (_, ScalarView::Null(_)) => return Ok(TypedValue::NULL),
-        (EnumSetKind::Enum, ScalarView::Enum(index, _)) => enum_label(definition, index)?,
-        (EnumSetKind::Set, ScalarView::Set(mask, _)) => set_labels(definition, mask)?,
+        (EnumSetKind::Enum, ScalarView::Enum(index, t)) if t.as_enum_set() == Some(definition) => {
+            enum_label(definition, index)?
+        }
+        (EnumSetKind::Set, ScalarView::Set(mask, t)) if t.as_enum_set() == Some(definition) => {
+            set_labels(definition, mask)?
+        }
         _ => return Err(Error::TypeMismatch),
     };
     Ok(TypedValue::text(bytes, text_type))
@@ -45,7 +56,11 @@ pub(crate) fn to_text(definition: &EnumSetType, value: ScalarView<'_>, text_type
 fn enum_label(definition: &EnumSetType, index: u16) -> Result<Arc<[u8]>, Error> {
     match index.checked_sub(1) {
         None => Ok(Arc::from([])),
-        Some(index) => definition.labels().get(usize::from(index)).cloned().ok_or(Error::DataTruncated),
+        Some(index) => definition
+            .labels()
+            .get(usize::from(index))
+            .cloned()
+            .ok_or(Error::DataTruncated),
     }
 }
 
@@ -67,30 +82,52 @@ fn set_labels(definition: &EnumSetType, mask: u64) -> Result<Arc<[u8]>, Error> {
     Ok(Arc::from(bytes))
 }
 
-fn cast_integer(definition: &EnumSetType, value: u64, policy: OverflowPolicy) -> Result<TypedValue, Error> {
+fn cast_integer(
+    declaration: &LogicalType,
+    definition: &EnumSetType,
+    value: u64,
+    policy: OverflowPolicy,
+) -> Result<TypedValue, Error> {
     match definition.kind() {
         EnumSetKind::Enum if value != 0 && value <= definition.labels().len() as u64 => {
-            Ok(TypedValue::enumeration(&sql_types::LogicalType::enum_set(definition.clone()),value as u16)?)
+            Ok(TypedValue::enumeration(declaration, value as u16)?)
         }
-        EnumSetKind::Enum => truncated(TypedValue::enumeration(&sql_types::LogicalType::enum_set(definition.clone()),0)?, policy),
-        EnumSetKind::Set if value <= mask_limit(definition) => Ok(TypedValue::set(&sql_types::LogicalType::enum_set(definition.clone()),value)?),
-        EnumSetKind::Set => truncated(TypedValue::set(&sql_types::LogicalType::enum_set(definition.clone()),value & mask_limit(definition))?, policy),
+        EnumSetKind::Enum => truncated(TypedValue::enumeration(declaration, 0)?, policy),
+        EnumSetKind::Set if value <= mask_limit(definition) => {
+            Ok(TypedValue::set(declaration, value)?)
+        }
+        EnumSetKind::Set => truncated(
+            TypedValue::set(declaration, value & mask_limit(definition))?,
+            policy,
+        ),
     }
 }
 
-fn parse_enum(definition: &EnumSetType, bytes: &[u8], policy: OverflowPolicy) -> Result<TypedValue, Error> {
+fn parse_enum(
+    declaration: &LogicalType,
+    definition: &EnumSetType,
+    bytes: &[u8],
+    policy: OverflowPolicy,
+) -> Result<TypedValue, Error> {
     if let Some(index) = find_label(definition, trim_spaces(bytes)) {
-        Ok(TypedValue::enumeration(&sql_types::LogicalType::enum_set(definition.clone()),(index + 1) as u16)?)
-    } else if let Some(value) = parse_unsigned(bytes).filter(|&n| n <= definition.labels().len() as u64) {
-        Ok(TypedValue::enumeration(&sql_types::LogicalType::enum_set(definition.clone()),value as u16)?)
+        Ok(TypedValue::enumeration(declaration, (index + 1) as u16)?)
+    } else if let Some(value) =
+        parse_unsigned(bytes).filter(|&n| n <= definition.labels().len() as u64)
+    {
+        Ok(TypedValue::enumeration(declaration, value as u16)?)
     } else {
-        truncated(TypedValue::enumeration(&sql_types::LogicalType::enum_set(definition.clone()),0)?, policy)
+        truncated(TypedValue::enumeration(declaration, 0)?, policy)
     }
 }
 
-fn parse_set(definition: &EnumSetType, bytes: &[u8], policy: OverflowPolicy) -> Result<TypedValue, Error> {
+fn parse_set(
+    declaration: &LogicalType,
+    definition: &EnumSetType,
+    bytes: &[u8],
+    policy: OverflowPolicy,
+) -> Result<TypedValue, Error> {
     if bytes.is_empty() {
-        return Ok(TypedValue::set(&sql_types::LogicalType::enum_set(definition.clone()),0)?);
+        return Ok(TypedValue::set(declaration, 0)?);
     }
     let mut mask = 0;
     let mut unmatched = false;
@@ -102,28 +139,36 @@ fn parse_set(definition: &EnumSetType, bytes: &[u8], policy: OverflowPolicy) -> 
         }
     }
     if !unmatched {
-        Ok(TypedValue::set(&sql_types::LogicalType::enum_set(definition.clone()),mask)?)
+        Ok(TypedValue::set(declaration, mask)?)
     } else if let Some(value) = parse_unsigned(bytes) {
         if value <= mask_limit(definition) {
-            Ok(TypedValue::set(&sql_types::LogicalType::enum_set(definition.clone()),value)?)
+            Ok(TypedValue::set(declaration, value)?)
         } else {
-            truncated(TypedValue::set(&sql_types::LogicalType::enum_set(definition.clone()),0)?, policy)
+            truncated(TypedValue::set(declaration, 0)?, policy)
         }
     } else {
-        truncated(TypedValue::set(&sql_types::LogicalType::enum_set(definition.clone()),mask)?, policy)
+        truncated(TypedValue::set(declaration, mask)?, policy)
     }
 }
 
 fn mask_limit(definition: &EnumSetType) -> u64 {
-    1_u64.checked_shl(definition.labels().len() as u32).map_or(u64::MAX, |limit| limit - 1)
+    1_u64
+        .checked_shl(definition.labels().len() as u32)
+        .map_or(u64::MAX, |limit| limit - 1)
 }
 
 fn find_label(definition: &EnumSetType, bytes: &[u8]) -> Option<usize> {
-    definition.labels().iter().position(|label| definition.collation().compare_no_pad(bytes, label) == Ordering::Equal)
+    definition
+        .labels()
+        .iter()
+        .position(|label| definition.collation().compare_no_pad(bytes, label) == Ordering::Equal)
 }
 
 fn trim_spaces(bytes: &[u8]) -> &[u8] {
-    let end = bytes.iter().rposition(|&byte| byte != b' ').map_or(0, |index| index + 1);
+    let end = bytes
+        .iter()
+        .rposition(|&byte| byte != b' ')
+        .map_or(0, |index| index + 1);
     &bytes[..end]
 }
 

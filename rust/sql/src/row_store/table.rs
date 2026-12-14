@@ -349,50 +349,87 @@ impl Table {
         }
     }
 
-    pub(super) fn decode(&self, key: &[u8], row: &[u8], selected: Option<&[u32]>) -> Result<Row, Error> {
+    pub(super) fn decode(
+        &self,
+        key: &[u8],
+        row: &[u8],
+        selected: Option<&[u32]>,
+    ) -> Result<Row, Error> {
         let primary = u64::from_be_bytes(key.try_into().map_err(|_| Error::InvalidRow)?);
         let mut values = Row::nulls(&self.layout);
-        values.set(0, TypedValue::bigint((primary ^ (1 << 63)) as i64)).map_err(|_| Error::InvalidRow)?;
-        self.visit_values(row,selected,|slot,column,bytes| {
-            values.set(slot,decode_value(bytes,column)?.into_owned()).ok()
+        values
+            .set(0, TypedValue::bigint((primary ^ (1 << 63)) as i64))
+            .map_err(|_| Error::InvalidRow)?;
+        self.visit_values(row, selected, |slot, column, bytes| {
+            values
+                .set(slot, decode_value(bytes, column)?.into_owned())
+                .ok()
         })?;
         Ok(values)
     }
 
     /// The storage row is borrowed until this call returns. Missing projected
     /// slots keep their positions for expressions, without visiting their data.
-    pub(super) fn decode_into(&self,key:&[u8],row:&[u8],selected:Option<&[u32]>,
-        output:&mut row_data::ColumnBatchWriter,row_index:usize)->Result<(),Error>{
-        if output.column_count()!=self.layout.len(){return Err(Error::InvalidRow)}
-        let primary=u64::from_be_bytes(key.try_into().map_err(|_|Error::InvalidRow)?);
-        output.column(0).and_then(|c|c.set_i64(row_index,(primary^(1<<63)) as i64)).map_err(|_|Error::InvalidRow)?;
-        let mut next=1;
-        self.visit_values(row,selected,|slot,column,bytes|{
+    pub(super) fn decode_into(
+        &self,
+        key: &[u8],
+        row: &[u8],
+        selected: Option<&[u32]>,
+        output: &mut row_data::ColumnBatchWriter,
+        row_index: usize,
+    ) -> Result<(), Error> {
+        if output.column_count() != self.layout.len() {
+            return Err(Error::InvalidRow);
+        }
+        let primary = u64::from_be_bytes(key.try_into().map_err(|_| Error::InvalidRow)?);
+        output
+            .column(0)
+            .and_then(|c| c.set_i64(row_index, (primary ^ (1 << 63)) as i64))
+            .map_err(|_| Error::InvalidRow)?;
+        let mut next = 1;
+        self.visit_values(row, selected, |slot, column, bytes| {
             for missing in next..slot {
                 output.column(missing).ok()?.set_null(row_index).ok()?;
             }
-            next=slot+1;
-            output.column(slot).ok()?.set_view(row_index,decode_value(bytes,column)?).ok()
+            next = slot + 1;
+            output
+                .column(slot)
+                .ok()?
+                .set_view(row_index, decode_value(bytes, column)?)
+                .ok()
         })?;
-        for missing in next..self.layout.len(){
-            output.column(missing).and_then(|c|c.set_null(row_index)).map_err(|_|Error::InvalidRow)?;
+        for missing in next..self.layout.len() {
+            output
+                .column(missing)
+                .and_then(|c| c.set_null(row_index))
+                .map_err(|_| Error::InvalidRow)?;
         }
         Ok(())
     }
 
-    fn visit_values(&self,row:&[u8],selected:Option<&[u32]>,mut write:impl FnMut(usize,&ColumnDesc,Option<&[u8]>)->Option<()>)->Result<(),Error>{
-        let mut slot=1;
-        let emit=|id:u32,bytes:Option<&[u8]>|{
-            while self.columns.get(slot)?.id<u64::from(id){slot+=1;}
-            if self.columns.get(slot)?.id!=u64::from(id){return None}
-            write(slot,self.layout.column(slot)?,bytes)?;
-            slot+=1;
+    fn visit_values(
+        &self,
+        row: &[u8],
+        selected: Option<&[u32]>,
+        mut write: impl FnMut(usize, &ColumnDesc, Option<&[u8]>) -> Option<()>,
+    ) -> Result<(), Error> {
+        let mut slot = 1;
+        let emit = |id: u32, bytes: Option<&[u8]>| {
+            while self.columns.get(slot)?.id < u64::from(id) {
+                slot += 1;
+            }
+            if self.columns.get(slot)?.id != u64::from(id) {
+                return None;
+            }
+            write(slot, self.layout.column(slot)?, bytes)?;
+            slot += 1;
             Some(())
         };
         match selected {
-            Some(ids)=>self.physical.visit_projected(row,ids,emit),
-            None=>self.physical.visit(row,Selection::All,emit),
-        }.ok_or(Error::InvalidRow)
+            Some(ids) => self.physical.visit_projected(row, ids, emit),
+            None => self.physical.visit(row, Selection::All, emit),
+        }
+        .ok_or(Error::InvalidRow)
     }
 
     /// Convert the supported native physical representations at the DDL boundary.
@@ -480,15 +517,23 @@ impl Table {
     }
 }
 
-fn decode_value<'a>(bytes:Option<&'a [u8]>,column:&'a ColumnDesc)->Option<ScalarView<'a>>{
-    let declaration=&column.logical_type;
-    match (bytes,declaration.physical_type()) {
-        (None,_) if column.nullable=>Some(ScalarView::Null(declaration)),
-        (Some(bytes),PhysicalType::I64) if let Some(IntegerType::Signed(width))=declaration.as_integer()=>
-            ScalarView::signed_integer(width,i64::from_le_bytes(bytes.try_into().ok()?)).ok(),
-        (Some(bytes),PhysicalType::Bytes) if declaration.text_type().is_some() || declaration.as_blob().is_some() || declaration.id()==LogicalTypeId::Varbinary=>
-            ScalarView::try_bytes(declaration,bytes).ok(),
-        _=>None,
+fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &'a ColumnDesc) -> Option<ScalarView<'a>> {
+    let declaration = &column.logical_type;
+    match (bytes, declaration.physical_type()) {
+        (None, _) if column.nullable => Some(ScalarView::Null(declaration)),
+        (Some(bytes), PhysicalType::I64)
+            if let Some(IntegerType::Signed(width)) = declaration.as_integer() =>
+        {
+            ScalarView::signed_integer(width, i64::from_le_bytes(bytes.try_into().ok()?)).ok()
+        }
+        (Some(bytes), PhysicalType::Bytes)
+            if declaration.text_type().is_some()
+                || declaration.as_blob().is_some()
+                || declaration.id() == LogicalTypeId::Varbinary =>
+        {
+            ScalarView::try_bytes(declaration, bytes).ok()
+        }
+        _ => None,
     }
 }
 

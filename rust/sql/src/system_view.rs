@@ -133,7 +133,11 @@ pub(crate) fn text(value: impl AsRef<[u8]>) -> TypedValue {
 }
 
 pub(crate) fn column(name: &[u8], value: &TypedValue) -> SelectColumn {
-    let logical_type=if value.is_null() || value.logical_type().text_type().is_some(){text_type(false).logical_type}else{value.logical_type()};
+    let logical_type = if value.is_null() || value.logical_type().text_type().is_some() {
+        text_type(false).logical_type
+    } else {
+        value.logical_type()
+    };
     SelectColumn {
         display_length: None,
         computed: true,

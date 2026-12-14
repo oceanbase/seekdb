@@ -113,7 +113,9 @@ impl<T, I> CompiledQuery<T, I> {
         Some(SelectExplanation { table, access, key })
     }
 
-    pub(crate) fn streaming_scan(&self)->Option<&T>{self.plan.streaming_scan()}
+    pub(crate) fn streaming_scan(&self) -> Option<&T> {
+        self.plan.streaming_scan()
+    }
 
     pub fn primary_point_table(&self) -> Option<&T> {
         let (table, access) = self.scan()?;

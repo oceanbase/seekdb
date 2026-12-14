@@ -324,27 +324,55 @@ impl ColumnBatch {
             .iter()
             .try_fold(0usize, |n, b| n.checked_add(b.rows))
             .ok_or(Error::InvalidRow)?;
-        let types = batches
-            .first()
-            .into_iter()
-            .flat_map(|b| b.columns.iter().map(|v| Some(v.logical_type())));
-        let mut out = ColumnBatchWriter::with_types(rows, types);
-        let mut offset = 0;
-        for batch in batches {
+        let Some(first) = batches.first() else {
+            return Ok(Self::empty_columns(0));
+        };
+        for batch in &batches[1..] {
             if batch.column_count() != width {
                 return Err(Error::InvalidRow);
             }
-            for (slot, col) in batch.columns.iter().enumerate() {
-                let dst = out.column(slot)?;
-                if dst.logical_type() != Some(col.logical_type()) {
-                    return Err(Error::TypeMismatch);
-                }
-                for i in 0..batch.rows {
-                    dst.set_view(offset + i, col.get(i)?)?;
+            if batch
+                .columns
+                .iter()
+                .zip(&first.columns)
+                .any(|(a, b)| a.logical_type() != b.logical_type())
+            {
+                return Err(Error::TypeMismatch);
+            }
+        }
+        let mut out = ColumnBatchWriter::with_types(
+            rows,
+            first.columns.iter().map(|v| Some(v.logical_type())),
+        );
+        for (slot, column) in first.columns.iter().enumerate() {
+            if let ColumnData::Constant(value) = column.data.as_ref() {
+                if batches[1..].iter().all(|batch| {
+                    matches!(batch.columns[slot].data.as_ref(),
+                    ColumnData::Constant(other) if identical_constant(value,other))
+                }) {
+                    out.attach(slot, Vector::constant(value.clone(), rows))?;
+                    continue;
                 }
             }
-            offset += batch.rows;
+            let dst = out.column(slot)?;
+            let mut offset = 0;
+            for batch in &batches {
+                let src = &batch.columns[slot];
+                for row in 0..batch.row_count() {
+                    dst.set_view(offset + row, src.get(row)?)?;
+                }
+                offset += batch.row_count();
+            }
         }
         out.finish()
+    }
+}
+
+// SQL equality would collapse distinct payloads such as -0.0 and +0.0.
+fn identical_constant(left: &TypedValue, right: &TypedValue) -> bool {
+    match (left.view(), right.view()) {
+        (ScalarView::Float32(x, _), ScalarView::Float32(y, _)) => x.to_bits() == y.to_bits(),
+        (ScalarView::Float64(x, _), ScalarView::Float64(y, _)) => x.to_bits() == y.to_bits(),
+        _ => left == right,
     }
 }

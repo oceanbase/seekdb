@@ -104,19 +104,34 @@ pub enum ProjectionItem {
 }
 
 impl Projection {
-    pub fn bind(expressions: Vec<Arc<PhysicalExpr>>, columns: &[ColumnDesc], memo_slots: usize)
-        -> Result<Self, scalar::Error>
-    {
-        if expressions.len() != columns.len() { return Err(scalar::Error::InvalidRow); }
-        let items = expressions.into_iter().zip(columns).map(|(expr, column)| {
-            if let Some(slot) = expr.input_slot() { return Ok(ProjectionItem::Forward(slot)); }
-            let result_type = column.logical_type.clone();
-            Ok(match expr.kind() {
-                scalar::PhysicalExprKind::Constant(value) =>
-                    ProjectionItem::Constant(value.clone().with_type(&result_type)?),
-                _ => ProjectionItem::Compute { expr, result_type, nullable: column.nullable },
+    pub fn bind(
+        expressions: Vec<Arc<PhysicalExpr>>,
+        columns: &[ColumnDesc],
+        memo_slots: usize,
+    ) -> Result<Self, scalar::Error> {
+        if expressions.len() != columns.len() {
+            return Err(scalar::Error::InvalidRow);
+        }
+        let items = expressions
+            .into_iter()
+            .zip(columns)
+            .map(|(expr, column)| {
+                if let Some(slot) = expr.input_slot() {
+                    return Ok(ProjectionItem::Forward(slot));
+                }
+                let result_type = column.logical_type.clone();
+                Ok(match expr.kind() {
+                    scalar::PhysicalExprKind::Constant(value) => {
+                        ProjectionItem::Constant(value.clone().with_type(&result_type)?)
+                    }
+                    _ => ProjectionItem::Compute {
+                        expr,
+                        result_type,
+                        nullable: column.nullable,
+                    },
+                })
             })
-        }).collect::<Result<_, scalar::Error>>()?;
+            .collect::<Result<_, scalar::Error>>()?;
         Ok(Self::Expressions { items, memo_slots })
     }
 }
@@ -126,24 +141,34 @@ pub struct PhysicalPlan<T, I> {
     pub output: RowLayout,
 }
 
-impl<T,I> PhysicalPlan<T,I> {
+impl<T, I> PhysicalPlan<T, I> {
     /// Only read ahead on a streaming range scan. A limit, point lookup,
     /// ordered diagnostic stage or blocking operator keeps control of pulls.
-    pub fn streaming_scan(&self)->Option<&T>{
-        let mut node=&self.root;
+    pub fn streaming_scan(&self) -> Option<&T> {
+        let mut node = &self.root;
         loop {
             match node {
-                PhysicalNode::Scan{table,access:ScanAccess::Table(PrimaryScan::Serial(
-                    PrimaryKeySelection::Full | PrimaryKeySelection::Range{..}
-                ))}=>return Some(table),
-                PhysicalNode::Projection{input,expressions}=>{
-                    if let Projection::Expressions{items,..}=expressions {
+                PhysicalNode::Scan {
+                    table,
+                    access:
+                        ScanAccess::Table(PrimaryScan::Serial(
+                            PrimaryKeySelection::Full | PrimaryKeySelection::Range { .. },
+                        )),
+                } => return Some(table),
+                PhysicalNode::Projection { input, expressions } => {
+                    if let Projection::Expressions { items, .. } = expressions {
                         if items.iter().any(|item|matches!(item,ProjectionItem::Compute{expr,..} if !expr.has_batch_kernel())){return None}
                     }
-                    node=input;
+                    node = input;
                 }
-                PhysicalNode::Filter{input,predicates} if predicates.iter().all(|p|crate::projection::simple_predicate(p))=>node=input,
-                _=>return None,
+                PhysicalNode::Filter { input, predicates }
+                    if predicates
+                        .iter()
+                        .all(|p| crate::projection::simple_predicate(p)) =>
+                {
+                    node = input
+                }
+                _ => return None,
             }
         }
     }
@@ -152,7 +177,7 @@ impl<T,I> PhysicalPlan<T,I> {
 pub enum PhysicalNode<T, I> {
     OneRow,
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
-    ScalarSubquery { input: Box<Self> },
+    ScalarSubquery { input: Box<Self>, result_type: LogicalType },
     Scan { table: T, access: ScanAccess<I> },
     Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
     Projection { input: Box<Self>, expressions: Projection },
@@ -169,7 +194,7 @@ impl<T, I> PhysicalNode<T, I> {
         match self {
             Self::Filter { input, .. } | Self::Projection { input, .. } |
             Self::Sort { input, .. } | Self::Distinct { input, .. } |
-            Self::Aggregate { input, .. } | Self::Limit { input, .. } | Self::ScalarSubquery { input }
+            Self::Aggregate { input, .. } | Self::Limit { input, .. } | Self::ScalarSubquery { input, .. }
             | Self::RowNumber { input, .. } => Some(input),
             Self::OneRow | Self::Values { .. } | Self::Scan { .. } | Self::IndexNestedLoopJoin(_) => None,
         }

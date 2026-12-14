@@ -49,17 +49,28 @@ impl SortRow {
     }
 
     pub(super) fn spill(&mut self, file: &mut Spill, keys: &[SortKey]) -> Result<(), Error> {
-        let count = self.values.iter().enumerate()
-            .filter(|(slot, value)| eligible(*slot, value, keys)).count();
-        self.payloads.try_reserve_exact(count).map_err(|_| Error::SpillMemory)?;
+        let count = self
+            .values
+            .iter()
+            .enumerate()
+            .filter(|(slot, value)| eligible(*slot, value, keys))
+            .count();
+        self.payloads
+            .try_reserve_exact(count)
+            .map_err(|_| Error::SpillMemory)?;
         for (slot, value) in self.values.iter_mut().enumerate() {
             if !eligible(slot, value, keys) {
                 continue;
             }
-            let declaration=value.logical_type();
-            let bytes=value.as_bytes()?.ok_or(Error::InvalidRow)?;
+            let declaration = value.logical_type();
+            let bytes = value.as_bytes()?.ok_or(Error::InvalidRow)?;
             let offset = file.append(bytes)?;
-            self.payloads.push(Payload { slot, offset, len: bytes.len(), declaration });
+            self.payloads.push(Payload {
+                slot,
+                offset,
+                len: bytes.len(),
+                declaration,
+            });
             // Only entries in payloads are restored. SQL NULL has no spill record.
             *value = TypedValue::NULL;
         }
@@ -77,7 +88,7 @@ impl SortRow {
         let file = file.ok_or(Error::InvalidRow)?;
         for payload in self.payloads {
             let bytes = file.read(payload.offset, payload.len)?;
-            self.values[payload.slot]=TypedValue::bytes(&payload.declaration,bytes.into())?;
+            self.values[payload.slot] = TypedValue::bytes(&payload.declaration, bytes.into())?;
         }
         Ok(self.values)
     }
@@ -176,5 +187,37 @@ impl Drop for Spill<'_> {
             let _ = std::fs::remove_file(path);
         }
         self.budget.release(self.length);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scalar::{CharacterType,CollationCoercibility,TextType,TextCollation,LobKind};
+
+    #[test]
+    fn restore_keeps_declarations_nulls_order_and_arbitrary_bytes() {
+        let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit);
+        let t = LogicalType::varchar(CharacterType {
+            max_chars: 512,
+            text,
+        });
+        let b = LogicalType::blob(LobKind::Long);
+        let values = vec![
+            TypedValue::from_bytes(&t, "世界  ".repeat(24).as_bytes()).unwrap(),
+            TypedValue::null(t.clone()),
+            TypedValue::from_bytes(&b, &[0, 255].repeat(128)).unwrap(),
+            TypedValue::null(b),
+        ];
+        let mut row = SortRow::new(values.clone(), 73);
+        let before = row.retained_bytes();
+        let budget = SpillBudget::new(1024);
+        let mut file = Spill::create(&budget).unwrap();
+        row.spill(&mut file, &[]).unwrap();
+        assert!(row.retained_bytes() < before);
+        assert_eq!(row.ordinal, 73);
+        assert_eq!(row.restore(Some(&mut file)).unwrap(), values);
+        drop(file);
+        assert_eq!(budget.used.get(), 0);
     }
 }

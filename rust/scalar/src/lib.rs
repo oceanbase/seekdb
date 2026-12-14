@@ -992,7 +992,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     },
     CastEnumSet {
         input: T,
-        target: EnumSetType,
+        target: LogicalType,
         overflow: OverflowPolicy,
     },
     EnumSetToText {

@@ -909,3 +909,107 @@ fn empty_and_null_vectors_check_their_declared_types() {
         LogicalType::TINYINT
     );
 }
+
+#[test]
+fn concatenation_preserves_constants_signed_zero_and_sparse_validity() {
+    fn batch(n: usize, sign: f64) -> ColumnBatch {
+        let mut out = ColumnBatchWriter::new(n, 3);
+        out.attach(0, Vector::constant(TypedValue::bigint(100), n))
+            .unwrap();
+        out.attach(1, Vector::constant(TypedValue::double(sign), n))
+            .unwrap();
+        let mut dst = out.column(2).unwrap().i64_output().unwrap();
+        for i in 0..n {
+            dst.values[i] = i as i64;
+            if i % 7 == 3 {
+                dst.set_valid(i, false).unwrap();
+            }
+        }
+        out.finish().unwrap()
+    }
+    for n in [0, 1, 63, 64, 65, 1024, 1025] {
+        let first = batch(n + 4, -0.0).select((3..n + 3).collect()).unwrap();
+        let second = batch(1, 0.0);
+        let joined = ColumnBatch::concat(vec![first, second]).unwrap();
+        assert!(matches!(
+            joined.column(0).unwrap().i64_view(),
+            Some(I64View::Constant(Some(100)))
+        ));
+        let Some(NumericView::Dense { values, .. }) = joined.column(1).unwrap().f64_view() else {
+            panic!()
+        };
+        assert!(values[..n].iter().all(|x| x.is_sign_negative()));
+        assert!(values[n].is_sign_positive());
+        for i in 0..n {
+            assert_eq!(
+                joined.column(2).unwrap().read_i64(i),
+                Ok((i % 7 != 0).then_some((i + 3) as i64))
+            );
+        }
+    }
+}
+
+#[test]
+fn checked_construction_rejects_wrong_ranges_and_label_domains() {
+    use sql_types::{BitType, EnumSetKind, EnumSetType, IntegerWidth, TextCollation};
+    let domain = |labels: [&[u8]; 2]| {
+        LogicalType::enum_set(
+            EnumSetType::new(
+                EnumSetKind::Enum,
+                labels.into_iter().map(Arc::from).collect(),
+                TextCollation::DEFAULT,
+            )
+            .unwrap(),
+        )
+    };
+    let first = domain([b"a", b"b"]);
+    let reverse = domain([b"b", b"a"]);
+    let value = TypedValue::enumeration(&first, 2).unwrap();
+    assert_ne!(value, TypedValue::enumeration(&reverse, 2).unwrap());
+    assert_eq!(value.with_type(&reverse), Err(Error::TypeMismatch));
+    assert!(TypedValue::enumeration(&first, 3).is_err());
+    assert!(TypedValue::bit_value(BitType::declare(3).unwrap(), 8).is_err());
+    assert!(TypedValue::unsigned_integer(IntegerWidth::Bits8, 256).is_err());
+    assert_eq!(
+        TypedValue::unsigned(u64::MAX).view().integer_bits(),
+        Ok(u64::MAX)
+    );
+    assert_ne!(TypedValue::integer(7), TypedValue::bigint(7));
+    let mut out = ColumnBatchWriter::with_types(1, std::iter::once(Some(&LogicalType::TINYINT)));
+    assert!(out.column(0).unwrap().i64_output().is_none());
+}
+
+#[test]
+fn byte_boundary_roundtrips_keep_limits_and_collation() {
+    use sql_types::{
+        BinaryStringType, CharacterType, CollationCoercibility, LobKind, TextCollation, TextType,
+    };
+    let coercibility = CollationCoercibility::Explicit;
+    let text = TextType::utf8mb4(TextCollation::Utf8mb4UnicodeCi, coercibility);
+    for (t, limit) in [
+        (
+            LogicalType::varchar(CharacterType {
+                max_chars: 20,
+                text,
+            }),
+            8,
+        ),
+        (
+            LogicalType::varbinary(BinaryStringType {
+                max_bytes: 32,
+                coercibility,
+            }),
+            10,
+        ),
+        (LogicalType::blob(LobKind::Regular), 12),
+    ] {
+        for len in [limit - 1, limit, limit + 1] {
+            let bytes = vec![b'x'; len];
+            let v = TypedValue::from_bytes(&t, &bytes).unwrap();
+            assert_eq!(v.logical_type(), t);
+            assert_eq!(v.as_bytes(), Ok(Some(bytes.as_slice())));
+            assert_eq!(v.retained_payload_bytes() == 0, len <= limit);
+            assert_eq!(v.view().into_owned(), v);
+        }
+    }
+}

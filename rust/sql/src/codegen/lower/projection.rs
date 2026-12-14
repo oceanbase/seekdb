@@ -49,13 +49,13 @@ impl Key {
         Some(match kind {
             Input(slot) => Self::Input(slot.0),
             Parameter { slot, .. } => Self::Parameter(*slot),
-            Constant(value)=>match value.view(){
-                ScalarView::Null(_)=>Self::Null,
-                ScalarView::Signed(n,_)=>Self::Signed(n),
-                ScalarView::Unsigned(n,_)=>Self::Unsigned(n),
-                ScalarView::Binary(bytes,_)=>Self::BinaryLiteral(bytes.into()),
-                ScalarView::Text(bytes,text,_)=>Self::TextLiteral(bytes.into(),text),
-                _=>return None,
+            Constant(value) => match value.view() {
+                ScalarView::Null(_) => Self::Null,
+                ScalarView::Signed(n, _) => Self::Signed(n),
+                ScalarView::Unsigned(n, _) => Self::Unsigned(n),
+                ScalarView::Binary(bytes, _) => Self::BinaryLiteral(bytes.into()),
+                ScalarView::Text(bytes, text, _) => Self::TextLiteral(bytes.into(), text),
+                _ => return None,
             },
             Binary(op, left, right) => Self::Binary(*op, identity(left), identity(right)),
             Absolute { input, result } if let Some(integer_type) = result.as_integer() => {
@@ -70,8 +70,15 @@ impl Key {
             ToBinary(input) => Self::ToBinary(identity(input)),
             ByteLength(input) => Self::ByteLength(identity(input)),
             CharacterLength(input) => Self::CharacterLength(identity(input)),
-            Concat { inputs, text_type, max_bytes } =>
-                Self::Concat(inputs.iter().map(identity).collect(), *text_type, *max_bytes),
+            Concat {
+                inputs,
+                text_type,
+                max_bytes,
+            } => Self::Concat(
+                inputs.iter().map(identity).collect(),
+                *text_type,
+                *max_bytes,
+            ),
             _ => return None,
         })
     }

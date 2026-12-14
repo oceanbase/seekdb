@@ -149,8 +149,16 @@ fn selected_columns_reach_the_session_as_a_single_borrowable_batch() {
     Config::install(&path, Default::default()).unwrap();
     let config = Arc::new(Config::open(&path, Default::default()).unwrap());
     let mut session = Session::new(instance.main, config, || false, 1);
-    query(&mut session, "CREATE TABLE t(id BIGINT PRIMARY KEY,amount BIGINT,enabled BIGINT)").unwrap();
-    query(&mut session, "INSERT INTO t VALUES(1,10,1),(2,9223372036854775807,0),(3,NULL,1),(4,30,1)").unwrap();
+    query(
+        &mut session,
+        "CREATE TABLE t(id BIGINT PRIMARY KEY,amount BIGINT,enabled BIGINT)",
+    )
+    .unwrap();
+    query(
+        &mut session,
+        "INSERT INTO t VALUES(1,10,1),(2,9223372036854775807,0),(3,NULL,1),(4,30,1)",
+    )
+    .unwrap();
 
     let mut sizes = Vec::new();
     session.query(b"SELECT id,amount*2 AS total,100 AS marker FROM t WHERE enabled=1",None,false,|columns,batch|{
@@ -173,12 +181,22 @@ fn selected_columns_reach_the_session_as_a_single_borrowable_batch() {
         }
         Ok(())
     }).unwrap();
-    assert_eq!(sizes,[3,0]);
-    let mut calls=0;
-    session.query(b"SELECT id,amount FROM t WHERE enabled=9",None,false,|columns,batch|{
-        assert_eq!((columns.len(),batch.column_count(),batch.row_count()),(2,2,0));
-        calls+=1;
-        Ok(())
-    }).unwrap();
-    assert_eq!(calls,1);
+    assert_eq!(sizes, [3, 0]);
+    let mut calls = 0;
+    session
+        .query(
+            b"SELECT id,amount FROM t WHERE enabled=9",
+            None,
+            false,
+            |columns, batch| {
+                assert_eq!(
+                    (columns.len(), batch.column_count(), batch.row_count()),
+                    (2, 2, 0)
+                );
+                calls += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(calls, 1);
 }

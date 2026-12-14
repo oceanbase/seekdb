@@ -77,7 +77,7 @@ pub(super) fn apply(
             |overflow| cast_integer(target, &value, overflow),
         ),
         ScalarView::Text(..) if let Some(target) = target_type.as_character() => {
-            let bytes=value.into_bytes()?;
+            let bytes = value.into_bytes()?;
             let assignment = if target_type.id() == LogicalTypeId::Char {
                 CharacterAssignment::Fixed { pad: false }
             } else {
@@ -93,7 +93,7 @@ pub(super) fn apply(
         ScalarView::Binary(bytes, _) if target_type.id() == LogicalTypeId::Varbinary => {
             let target = target_type.as_binary().ok_or(Error::TypeMismatch)?;
             if bytes.len() <= target.max_bytes as usize {
-                return Ok(TypedValue::from_bytes(target_type,bytes)?);
+                return Ok(TypedValue::from_bytes(target_type, bytes)?);
             }
             apply_policy(
                 context,
@@ -103,23 +103,29 @@ pub(super) fn apply(
                     if overflow == OverflowPolicy::Error {
                         Err(Error::ValueTooLong)
                     } else {
-                        Ok(TypedValue::binary(bytes[..target.max_bytes as usize].into()))
+                        Ok(TypedValue::binary(
+                            bytes[..target.max_bytes as usize].into(),
+                        ))
                     }
                 },
             )
         }
-        value if let Some(target) = target_type.as_temporal() => assign_temporal(value, target, context)
-            .map_err(|error| match (error, context.assignment_site) {
-                (Error::InvalidTemporal | Error::UnexpectedTimeZoneTransition, Some(site)) => {
-                    Error::Assignment(AssignmentDiagnostic {
-                        site,
-                        issue: AssignmentIssue::InvalidDateTime,
-                    })
+        value if let Some(target) = target_type.as_temporal() => {
+            assign_temporal(value, target, context).map_err(|error| {
+                match (error, context.assignment_site) {
+                    (Error::InvalidTemporal | Error::UnexpectedTimeZoneTransition, Some(site)) => {
+                        Error::Assignment(AssignmentDiagnostic {
+                            site,
+                            issue: AssignmentIssue::InvalidDateTime,
+                        })
+                    }
+                    _ => error,
                 }
-                _ => error,
-            }),
+            })
+        }
         _ => Err(Error::TypeMismatch),
-    }.and_then(|v|Ok(v.with_type(target_type)?))
+    }
+    .and_then(|v| Ok(v.with_type(target_type)?))
 }
 
 fn apply_policy(
