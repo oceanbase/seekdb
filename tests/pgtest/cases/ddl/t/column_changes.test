@@ -1,0 +1,49 @@
+CREATE TABLE public.events (id BIGINT PRIMARY KEY, payload VARCHAR(30) NOT NULL);
+INSERT INTO public.events VALUES (1, 'old');
+SELECT payload FROM events WHERE id=1;
+--connect old
+SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ;
+START TRANSACTION;
+SELECT * FROM public.events;
+--switch default
+ALTER TABLE public.events ADD COLUMN score BIGINT NOT NULL DEFAULT 7;
+SELECT id, payload, score FROM public.events ORDER BY id;
+INSERT INTO public.events VALUES (2, 'new', 19);
+INSERT INTO public.events (id, payload) VALUES (3, 'default');
+SELECT id, payload, score FROM public.events ORDER BY id;
+CREATE INDEX by_score ON public.events(score);
+--error 42701
+ALTER TABLE public.events ADD COLUMN score BIGINT;
+--error 42703
+ALTER TABLE public.events DROP COLUMN missing;
+--error 0A000
+ALTER TABLE public.events DROP COLUMN id;
+--error 0A000
+ALTER TABLE public.events ADD COLUMN invalid BIGINT NOT NULL;
+ALTER TABLE public.events ADD COLUMN indexed BIGINT DEFAULT 12;
+CREATE INDEX by_indexed ON public.events(indexed);
+ALTER TABLE public.events DROP COLUMN indexed;
+--error 42704
+DROP INDEX by_indexed ON public.events;
+ALTER TABLE public.events DROP COLUMN payload;
+SELECT * FROM public.events ORDER BY id;
+--error 42703
+SELECT payload FROM events WHERE id=1;
+ALTER TABLE public.events ADD COLUMN payload BIGINT;
+INSERT INTO public.events VALUES (4, 8, 44);
+UPDATE public.events SET score = 9 WHERE id = 1;
+
+-- The snapshot still resolves the original VARCHAR column.
+--switch old
+SELECT payload FROM events WHERE id=1;
+ROLLBACK;
+--disconnect old
+--switch default
+SELECT payload FROM events WHERE id=1;
+SELECT id FROM public.events WHERE score = 19;
+SELECT id, payload, score FROM public.events ORDER BY id;
+--kill
+--start
+SELECT id, payload, score FROM public.events ORDER BY id;
+DELETE FROM public.events WHERE id = 2;
+SELECT id FROM public.events WHERE score = 19;

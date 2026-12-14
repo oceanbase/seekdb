@@ -1,0 +1,49 @@
+CREATE DATABASE app;
+CREATE DATABASE app_next;
+--error 42P04
+CREATE DATABASE app;
+CREATE DATABASE IF NOT EXISTS app;
+CREATE TABLE app.events(id BIGINT PRIMARY KEY, value BIGINT);
+CREATE TABLE app.archive(id BIGINT PRIMARY KEY);
+CREATE TABLE app_next.events(id BIGINT PRIMARY KEY, value BIGINT);
+CREATE UNIQUE INDEX event_value ON app.events(value);
+INSERT INTO app_next.events VALUES (1, 20);
+USE app;
+INSERT INTO events VALUES (1, 10);
+INSERT INTO archive VALUES (7);
+--connect reader
+USE app;
+SELECT value FROM events WHERE id=1;
+USE app_next;
+SELECT value FROM events WHERE id=1;
+USE app;
+START TRANSACTION;
+UPDATE events SET value=11 WHERE id=1;
+--switch default
+--error 55P03
+DROP DATABASE app;
+--switch reader
+ROLLBACK;
+START TRANSACTION;
+SELECT id FROM events WHERE value=10;
+--switch default
+DROP DATABASE app;
+--error 3D000
+USE app;
+--switch reader
+SELECT id FROM archive WHERE id=7;
+SELECT id FROM events WHERE value=10;
+ROLLBACK;
+--error 3D000
+SELECT id FROM events;
+--kill
+--start
+USE app_next;
+SELECT value FROM events WHERE id=1;
+CREATE DATABASE app;
+USE app;
+--error 42P01
+SELECT id FROM events;
+CREATE TABLE events(id BIGINT PRIMARY KEY);
+INSERT INTO events VALUES (1);
+SELECT id FROM events;

@@ -1,0 +1,39 @@
+CREATE TABLE locked_rows(id BIGINT PRIMARY KEY, value BIGINT);
+INSERT INTO locked_rows VALUES (1,10),(2,20);
+--connect waiter
+SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;
+--switch default
+BEGIN;
+UPDATE locked_rows SET value=15 WHERE id=1;
+--switch waiter
+BEGIN;
+UPDATE locked_rows SET value=25 WHERE id=2;
+--send
+UPDATE locked_rows SET value=value+1 WHERE id=1;
+--switch default
+COMMIT;
+--switch waiter
+--reap
+--connect observer
+SELECT value FROM locked_rows ORDER BY id;
+--switch waiter
+SELECT value FROM locked_rows ORDER BY id;
+COMMIT;
+--switch observer
+SELECT value FROM locked_rows ORDER BY id;
+--disconnect observer
+
+-- An asynchronous failure is checked when its connection is reaped.
+--switch default
+CREATE UNIQUE INDEX by_value ON locked_rows(value);
+BEGIN;
+INSERT INTO locked_rows VALUES (3,30);
+--switch waiter
+--error 23505
+--send
+INSERT INTO locked_rows VALUES (4,40),(5,30);
+--switch default
+COMMIT;
+--switch waiter
+--reap
+SELECT id FROM locked_rows ORDER BY id;

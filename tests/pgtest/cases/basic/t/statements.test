@@ -1,0 +1,12 @@
+-- A semicolon inside a value, identifier or comment is not a terminator.
+CREATE TABLE sentences (
+    id BIGINT PRIMARY KEY, /* ; */
+    `my_text` VARCHAR(40) NOT NULL
+);
+INSERT INTO sentences VALUES (1, 'one; two');
+INSERT INTO sentences VALUES (2, 'it''s; ok'); -- ;
+/* Ignore control lines inside a block comment.
+--kill
+*/
+SELECT id, `my_text` AS sentence
+FROM sentences ORDER BY id; SELECT 3 AS `n;x`;
