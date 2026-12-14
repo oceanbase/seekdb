@@ -25,6 +25,29 @@ pub const PATH: &str = "etc/seekdb.conf";
 pub type Values = BTreeMap<Key, String>;
 type FileValues = BTreeMap<Key, Value>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Memory,
+    File,
+    Both,
+}
+
+pub struct Change {
+    pub key: Key,
+    pub value: Option<Input>,
+    pub scope: Scope,
+}
+
+impl Change {
+    pub fn both(key: Key, value: Option<Input>) -> Self {
+        Self {
+            key,
+            value,
+            scope: Scope::Both,
+        }
+    }
+}
+
 pub enum Input {
     Text(String),
     Null,
@@ -54,6 +77,8 @@ pub struct Snapshot {
     file: FileValues,
     overrides: FileValues,
     startup_file: BTreeSet<Key>,
+    // Dynamic keys whose live values must survive unrelated file updates.
+    memory: BTreeSet<Key>,
 }
 
 impl Snapshot {
@@ -64,6 +89,8 @@ impl Snapshot {
     pub fn source(&self, key: Key) -> &'static str {
         if self.overrides.contains_key(&key) {
             "COMMAND_LINE"
+        } else if self.memory.contains(&key) {
+            "MEMORY"
         } else if if key.restart() {
             self.startup_file.contains(&key)
         } else {
@@ -76,8 +103,7 @@ impl Snapshot {
     }
 
     pub fn pending_restart(&self, key: Key) -> bool {
-        (key.restart() || self.overrides.contains_key(&key))
-            && self.effective.get(key) != self.file.get(&key).unwrap_or_else(|| key.default_value())
+        self.effective.get(key) != self.file.get(&key).unwrap_or_else(|| key.default_value())
     }
 }
 
@@ -126,6 +152,7 @@ impl Config {
                 file,
                 overrides,
                 startup_file,
+                memory: BTreeSet::new(),
             })),
         })
     }
@@ -139,32 +166,73 @@ impl Config {
         Arc::clone(&self.snapshot.read().expect("configuration snapshot lock"))
     }
 
-    pub fn update(&self, changes: &[(Key, Option<Input>)]) -> io::Result<()> {
+    pub fn update(&self, changes: &[Change]) -> io::Result<()> {
         let _writer = self.writer.lock().expect("configuration writer lock");
         let current = self.snapshot();
-        // Retain changes an administrator made to unrelated entries on disk.
-        let mut file = parse(&fs::read_to_string(&self.path)?)?;
-        for (key, value) in changes {
-            key.require_writable(false)?;
-            if let Some(value) = value {
-                file.insert(*key, value.parse(*key)?);
-            } else {
-                file.remove(key);
-            }
-        }
+        let write_file = changes.iter().any(|change| change.scope != Scope::Memory);
+        // Keep external edits to unrelated entries when replacing the file.
+        let mut file = if write_file {
+            parse(&fs::read_to_string(&self.path)?)?
+        } else {
+            current.file.clone()
+        };
+        let pinned = |key: Key| key.restart() || current.overrides.contains_key(&key);
+        let mut memory = current.memory.clone();
         let mut effective = Settings::from_values(file.clone());
-        // Startup-only and command-line values stay pinned for this process.
-        for key in Key::all().filter(|key| key.global()) {
-            if key.restart() || current.overrides.contains_key(&key) {
-                effective.set(key, current.effective.get(key).clone());
+        // Start scoped changes from the live value, even if the file was edited.
+        let retained = Key::all().filter(|key| pinned(*key) || memory.contains(key));
+        for key in retained.chain(changes.iter().map(|change| change.key)) {
+            effective.set(key, current.effective.get(key).clone());
+        }
+        for &Change {
+            key,
+            ref value,
+            scope,
+        } in changes
+        {
+            key.require_writable(false)?;
+            if scope == Scope::Memory && pinned(key) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{} cannot be changed in memory", key.name()),
+                ));
+            }
+            let value = value.as_ref().map(|input| input.parse(key)).transpose()?;
+            if !pinned(key) {
+                if scope != Scope::File {
+                    effective.set(
+                        key,
+                        value
+                            .as_ref()
+                            .unwrap_or_else(|| key.default_value())
+                            .clone(),
+                    );
+                }
+                if scope == Scope::Both {
+                    memory.remove(&key);
+                } else {
+                    memory.insert(key);
+                }
+            }
+            if scope != Scope::Memory {
+                if let Some(value) = value {
+                    file.insert(key, value);
+                } else {
+                    file.remove(&key);
+                }
             }
         }
-        let durability = persist(&self.path, &file, false)?;
+        let durability = if write_file {
+            persist(&self.path, &file, false)?
+        } else {
+            Ok(())
+        };
         *self.snapshot.write().expect("configuration snapshot lock") = Arc::new(Snapshot {
             effective: Arc::new(effective),
             file,
             overrides: current.overrides.clone(),
             startup_file: current.startup_file.clone(),
+            memory,
         });
         if let Some(on_change) = &self.on_change {
             on_change(&current.effective, &self.snapshot().effective);
@@ -337,12 +405,42 @@ mod tests {
         let config = Config::open(&path, Values::new()).unwrap();
 
         let changes = [
-            (Key::AUTOCOMMIT, Some(Input::Text("off".to_owned()))),
-            (Key::PG_PORT, Some(Input::Text("70000".to_owned()))),
+            Change::both(Key::AUTOCOMMIT, Some(Input::Text("off".to_owned()))),
+            Change::both(Key::PG_PORT, Some(Input::Text("70000".to_owned()))),
         ];
         assert!(config.update(&changes).is_err());
         assert!(config.snapshot().effective.boolean(Key::AUTOCOMMIT));
         assert!(fs::read_to_string(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn scoped_updates_keep_live_and_saved_values_independent() {
+        let directory = Directory::new();
+        let path = directory.0.join(PATH);
+        let key = Key::SYSLOG_LEVEL;
+        Config::install(&path, Values::new()).unwrap();
+        let config = Config::open(&path, Values::new()).unwrap();
+        let change = |scope, level: &str| Change {
+            key,
+            value: Some(Input::Text(level.to_owned())),
+            scope,
+        };
+        config.update(&[change(Scope::Memory, "DEBUG")]).unwrap();
+        assert_eq!(config.snapshot().effective.text(key), "DEBUG");
+        assert!(fs::read(&path).unwrap().is_empty());
+
+        // A mixed batch must neither persist the live override nor activate
+        // the saved value, even when a later write reloads the file.
+        config
+            .update(&[
+                change(Scope::File, "WARN"),
+                change(Scope::Memory, "TRACE"),
+            ])
+            .unwrap();
+        config.update(&[Change::both(Key::AUTOCOMMIT, None)]).unwrap();
+        assert_eq!(config.snapshot().effective.text(key), "TRACE");
+        let reopened = Config::open(&path, Values::new()).unwrap();
+        assert_eq!(reopened.snapshot().effective.text(key), "WARN");
     }
 
     #[test]
@@ -354,7 +452,10 @@ mod tests {
             Config::open(&path, Values::from([(Key::PG_PORT, "2882".to_owned())])).unwrap();
 
         config
-            .update(&[(Key::PG_PORT, Some(Input::Text("2883".to_owned())))])
+            .update(&[Change::both(
+                Key::PG_PORT,
+                Some(Input::Text("2883".to_owned())),
+            )])
             .unwrap();
         let current = config.snapshot();
         assert_eq!(current.effective.port(), 2882);
@@ -377,7 +478,7 @@ mod tests {
         Config::install(&path, Values::new()).unwrap();
         let config = Config::open(&path, Values::new()).unwrap();
         config
-            .update(&[(key, Some(Input::Text("NULL".to_owned())))])
+            .update(&[Change::both(key, Some(Input::Text("NULL".to_owned())))])
             .unwrap();
         let reopened = Config::open(&path, Values::new()).unwrap();
         assert_eq!(
@@ -385,11 +486,13 @@ mod tests {
             &Value::Text("NULL".into())
         );
 
-        config.update(&[(key, Some(Input::Null))]).unwrap();
+        config
+            .update(&[Change::both(key, Some(Input::Null))])
+            .unwrap();
         let reopened = Config::open(&path, Values::new()).unwrap();
         assert_eq!(reopened.snapshot().effective.get(key), &Value::Null);
 
-        config.update(&[(key, None)]).unwrap();
+        config.update(&[Change::both(key, None)]).unwrap();
         let reopened = Config::open(&path, Values::new()).unwrap();
         assert_eq!(
             reopened.snapshot().effective.get(key),
@@ -406,7 +509,7 @@ mod tests {
         let key = Key::named(b"sql_mode").unwrap();
         let value = r#" a #"b"\c "#;
         config
-            .update(&[(key, Some(Input::Text(value.to_owned())))])
+            .update(&[Change::both(key, Some(Input::Text(value.to_owned())))])
             .unwrap();
         let reopened = Config::open(&path, Values::new()).unwrap();
         assert_eq!(reopened.snapshot().effective.get(key).to_string(), value);

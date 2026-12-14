@@ -30,6 +30,30 @@ the runtime dependencies with `cargo tree --locked -p server -e normal`.
 The `legacy/` directory holds inactive packages and C++ adapters for
 reference. Cargo excludes it from the workspace.
 
+## Instance settings
+
+Use `ALTER SYSTEM SET` to update one or more global settings. The server
+validates the entire statement before publishing any change. The default
+`SCOPE=BOTH` persists the values in `etc/seekdb.conf` and applies dynamic
+settings immediately. Startup settings and command-line overrides keep
+their current values until a restart without the override.
+
+`SCOPE=MEMORY` changes only the running instance and rejects settings
+pinned at startup. `SCOPE=SPFILE` changes only the file. Specify the scope
+on each assignment. `RESET` restores the default in the selected scope.
+
+```sql
+ALTER SYSTEM SET syslog_level = 'DEBUG' SCOPE=MEMORY;
+ALTER SYSTEM SET pg_port = 5433 SCOPE=SPFILE;
+SELECT current_value, file_value, source, pending_restart
+FROM information_schema.instance_settings WHERE name = 'pg_port';
+ALTER SYSTEM RESET syslog_level;
+```
+
+`SET GLOBAL` uses the same validation and persistence as `SCOPE=BOTH`.
+For variables with session values, new connections inherit the global
+default. Existing connections keep their session values.
+
 ## Server logging
 
 The server appends to `log/seekdb.log` under the instance directory. The
@@ -37,8 +61,8 @@ default level is `INFO`. To trace a module in a running server, use its
 Rust module path. The setting persists across restarts.
 
 ```sql
-SET GLOBAL syslog_level = 'INFO,engine::tablet=DEBUG,transaction=DEBUG';
-SET GLOBAL syslog_level = 'INFO';
+ALTER SYSTEM SET syslog_level = 'INFO,engine::tablet=DEBUG,transaction=DEBUG';
+ALTER SYSTEM RESET syslog_level;
 ```
 
 A command-line override stays in effect until restart. File rotation uses

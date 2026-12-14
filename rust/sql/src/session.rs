@@ -14,7 +14,7 @@
 
 use error::transaction::Failure as TxFailure;
 use crate::rows::{Access, RelationDependency};
-use variables::instance::{Config, Input};
+use variables::instance::{Change, Config, Input, Scope};
 use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
 use row_data::Value;
 use std::cell::RefCell;
@@ -289,11 +289,12 @@ impl Session {
                 self.set_session(variable).map(|()| Reply::Command("SET", None))
             }
             Statement::Session(SessionCommand::SetGlobalVariables(variables)) => {
-                let changes = variables.into_iter().map(|variable| {
-                    let key = Key::named(variable.name).ok_or_else(crate::diagnostic::unknown_variable)?;
-                    Ok((key, setting_input(variable.value)?))
-                }).collect::<error::Result<Vec<_>>>()?;
-                self.update_global(&changes).map(|()| Reply::Command("SET", None))
+                self.set_globals(variables.into_iter().map(|variable| (Scope::Both, variable)))?;
+                Ok(Reply::Command("SET", None))
+            }
+            Statement::Session(SessionCommand::AlterSystem(changes)) => {
+                self.set_globals(changes)?;
+                Ok(Reply::Command("ALTER SYSTEM", None))
             }
             Statement::Session(SessionCommand::ReadVariables { projections, has_row }) => {
                 let rows = self.read_variables(projections, has_row.ok_or_else(sql_error::unsupported)?)?;
@@ -431,16 +432,63 @@ impl Session {
         }
     }
 
-    fn update_global(&self, changes: &[(Key, Option<Input>)]) -> error::Result<()> {
+    fn set_globals<'a>(&self, assignments: impl IntoIterator<Item = (Scope, VariableAssignment<'a>)>)
+        -> error::Result<()>
+    {
+        let snapshot = self.config.snapshot();
+        let changes = assignments.into_iter().map(|(scope, assignment)| {
+            let key = Key::named(assignment.name).ok_or_else(crate::diagnostic::unknown_variable)?;
+            let value = self.setting_input(assignment.value, &snapshot.effective)?;
+            Ok(Change { key, value, scope })
+        }).collect::<error::Result<Vec<_>>>()?;
+        self.update_global(&changes)
+    }
+
+    fn update_global(&self, changes: &[Change]) -> error::Result<()> {
         self.config.update(changes).map_err(crate::diagnostic::configuration)
+    }
+
+    fn variable<'a>(&'a self, name: &[u8], scope: VariableScope, global: &'a variables::Settings)
+        -> error::Result<&'a Setting>
+    {
+        let key = Key::named(name).ok_or_else(crate::diagnostic::unknown_variable)?;
+        match scope {
+            VariableScope::Global if key.global() => Ok(global.get(key)),
+            VariableScope::Global => Err(crate::diagnostic::unknown_variable()),
+            VariableScope::Session => self.settings.get(key).ok_or_else(crate::diagnostic::unknown_variable),
+            VariableScope::Default => Ok(self.settings.get(key).unwrap_or_else(|| global.get(key))),
+        }
+    }
+
+    fn setting_input(&self, value: VariableValue<'_>, global: &variables::Settings) -> error::Result<Option<Input>> {
+        let text = match value {
+            VariableValue::Reference(name, scope) => {
+                match self.variable(name, scope, global)? {
+                    Setting::Null => return Ok(Some(Input::Null)),
+                    value => value.to_string(),
+                }
+            }
+            VariableValue::Default => return Ok(None),
+            VariableValue::Null => return Ok(Some(Input::Null)),
+            VariableValue::Integer(value) => value.to_string(),
+            VariableValue::Text(value) => std::str::from_utf8(value)
+                .map_err(|_| sql_error::unsupported())?.to_owned(),
+            VariableValue::Decimal { text, negative } => {
+                let text = std::str::from_utf8(text).map_err(|_| sql_error::unsupported())?;
+                if negative { format!("-{text}") } else { text.to_owned() }
+            }
+            VariableValue::Invalid => return Err(sql_error::unsupported()),
+        };
+        Ok(Some(Input::Text(text)))
     }
 
     fn set_session(&mut self, variable: VariableAssignment<'_>) -> error::Result<()> {
         let key = Key::named(variable.name).filter(|key| key.session()).ok_or_else(crate::diagnostic::unknown_variable)?;
         key.require_writable(true).map_err(crate::diagnostic::configuration)?;
-        let value = match setting_input(variable.value)? {
+        let snapshot = self.config.snapshot();
+        let value = match self.setting_input(variable.value, &snapshot.effective)? {
             Some(input) => input.parse(key).map_err(crate::diagnostic::configuration)?,
-            None => self.config.snapshot().effective.get(key).clone(),
+            None => snapshot.effective.get(key).clone(),
         };
         self.set_session_value(key, value)
     }
@@ -489,17 +537,7 @@ impl Session {
             let value = match projection.value.ok_or_else(sql_error::unsupported)? {
                 SessionValue::Version => sql_value(snapshot.effective.get(Key::VERSION)),
                 SessionValue::VersionComment => sql_value(snapshot.effective.get(Key::VERSION_COMMENT)),
-                SessionValue::GlobalVariable(name) => {
-                    sql_value(snapshot.effective.get(Key::named(name).filter(|key| key.global()).ok_or_else(crate::diagnostic::unknown_variable)?))
-                }
-                SessionValue::Variable(name, scope) => {
-                    let key = Key::named(name).ok_or_else(crate::diagnostic::unknown_variable)?;
-                    match self.settings.get(key) {
-                        Some(value) => sql_value(value),
-                        None if scope == VariableScope::Session => return Err(crate::diagnostic::unknown_variable()),
-                        None => sql_value(snapshot.effective.get(key)),
-                    }
-                },
+                SessionValue::Variable(name, scope) => sql_value(self.variable(name, scope, &snapshot.effective)?),
             };
             columns.push(system_view::column(projection.name.ok_or_else(sql_error::unsupported)?, &value));
             row.push(value);
@@ -561,10 +599,10 @@ impl Session {
             VariableScope::Global => {
                 let mut changes = Vec::new();
                 if let Some(isolation) = isolation {
-                    changes.push((Key::TRANSACTION_ISOLATION, Some(Input::Text(config_isolation(isolation).name().to_owned()))));
+                    changes.push(Change::both(Key::TRANSACTION_ISOLATION, Some(Input::Text(config_isolation(isolation).name().to_owned()))));
                 }
                 if let Some(read_only) = read_only {
-                    changes.push((Key::TRANSACTION_READ_ONLY, Some(Input::Text(read_only.to_string()))));
+                    changes.push(Change::both(Key::TRANSACTION_READ_ONLY, Some(Input::Text(read_only.to_string()))));
                 }
                 self.update_global(&changes)?;
             }
@@ -652,22 +690,6 @@ fn config_isolation(isolation: Isolation) -> ConfigIsolation {
         Isolation::ReadCommitted => ConfigIsolation::ReadCommitted,
         Isolation::RepeatableRead => ConfigIsolation::RepeatableRead,
     }
-}
-
-fn setting_input(value: VariableValue<'_>) -> error::Result<Option<Input>> {
-    let text = match value {
-        VariableValue::Default => return Ok(None),
-        VariableValue::Null => return Ok(Some(Input::Null)),
-        VariableValue::Integer(value) => value.to_string(),
-        VariableValue::Text(value) => std::str::from_utf8(value)
-            .map_err(|_| sql_error::unsupported())?.to_owned(),
-        VariableValue::Decimal { text, negative } => {
-            let text = std::str::from_utf8(text).map_err(|_| sql_error::unsupported())?;
-            if negative { format!("-{text}") } else { text.to_owned() }
-        }
-        VariableValue::Invalid => return Err(sql_error::unsupported()),
-    };
-    Ok(Some(Input::Text(text)))
 }
 
 fn sql_value(value: &Setting) -> Value {
