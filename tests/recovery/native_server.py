@@ -1065,6 +1065,15 @@ def run_heap_rows(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "heap-rows", password, work / "heap-rows.log") as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
+            cursor.execute("BEGIN")
+            cursor.execute("CREATE TABLE pending_rows(v INTEGER)")
+            cursor.execute("INSERT INTO pending_rows VALUES (1), (1)")
+            cursor.execute("INSERT INTO pending_rows VALUES (2)")
+            cursor.execute("COMMIT")
+            cursor.execute("INSERT INTO pending_rows VALUES (3)")
+            cursor.execute("SELECT v FROM pending_rows ORDER BY v")
+            assert cursor.fetchall() == [(1,), (1,), (2,), (3,)]
+
             cursor.execute("CREATE TABLE samples(v INTEGER)")
             cursor.execute("INSERT INTO samples VALUES (7), (7), (NULL)")
             cursor.execute("SELECT * FROM samples")
