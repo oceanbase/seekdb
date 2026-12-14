@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{QueryError, RowStore, Session};
+use crate::{OutputError, QueryError, RowStore, Session};
 use engine::{kv::Store, Error, StorageDirectory, StorageEngine};
 use kv::KVStore;
 use row_data::Value;
@@ -55,6 +55,27 @@ fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<Value>>, QueryError
         Ok(())
     })?;
     Ok(rows)
+}
+
+#[test]
+fn query_distinguishes_invalid_results_from_disconnected_clients() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let path = dir.path().join("etc/test.conf");
+    Config::install(&path, Default::default()).unwrap();
+    let config = Arc::new(Config::open(&path, Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+
+    let invalid = session.query(b"SELECT 1", None, false, |_, _| Err(OutputError::InvalidRow));
+    assert!(matches!(invalid, Err(QueryError::Diagnostic { code: "22000", .. })));
+
+    let disconnected = session.query(b"SELECT 1", None, false, |_, _| {
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into())
+    });
+    assert!(matches!(
+        disconnected,
+        Err(QueryError::Output(error)) if error.kind() == std::io::ErrorKind::BrokenPipe
+    ));
 }
 
 #[test]
