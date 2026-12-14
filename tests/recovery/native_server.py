@@ -68,6 +68,44 @@ def connect(port, password, database=None):
                            autocommit=True, connect_timeout=3, prepare_threshold=None)
 
 
+def run_cli(binary, work):
+    directory = work / "cli"
+    directory.mkdir()
+
+    def invoke(*args):
+        result = subprocess.run([binary, *args], cwd=directory, capture_output=True,
+                                text=True, timeout=10)
+        assert result.returncode == 0 and not result.stdout, result
+        return result.stderr
+
+    version = invoke("--version")
+    assert version == invoke("-V") == invoke("--data-dir", "unused", "-V")
+    assert re.fullmatch(
+        r"Starting seekdb \(OceanBase seekdb (\d+\.\d+\.\d+)\) source revision (1-(?:[a-f0-9]{40}|unknown))\.\n"
+        + re.escape(binary.name) + r" \(OceanBase seekdb \1\)\n\n"
+        r"REVISION: \2\nBUILD_BRANCH: [^\n]+\nBUILD_TIME: [^\n]+\n"
+        r"BUILD_FLAGS: [^\n]+\nBUILD_INFO: [^\n]*\n\n"
+        r"Copyright \(c\) 2011-present OceanBase Inc\.\n\n", version
+    ), version
+    help_text = invoke("--help")
+    assert help_text == invoke("-h") == invoke("-Vh") == invoke("--version", "--help")
+    for text in (f"Usage: {binary.name} [OPTIONS]", "--version, -V", "--help, -h",
+                 "--pg-port", "--listen-address", "--data-dir"):
+        assert text in help_text, help_text
+    for args in (("--version=1",), ("--version", "--bad-option"), ("-x",)):
+        result = subprocess.run([binary, *args], cwd=directory, capture_output=True,
+                                text=True, timeout=10)
+        assert result.returncode and "usage:" in result.stderr, result
+    assert not list(directory.iterdir())
+
+    # Neither command should need an instance lock or even a readable configuration.
+    (directory / "etc").mkdir()
+    (directory / "etc/seekdb.conf").write_text("invalid configuration")
+    assert invoke("-V") == version
+    assert invoke("-h") == help_text
+    assert not (directory / "run").exists()
+
+
 def run_instance_lock(binary, work):
     directory = work / "instance-lock"
     log = work / "instance-lock.log"
@@ -628,6 +666,7 @@ def main():
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
         binary = options.binary.resolve(strict=True)
+        run_cli(binary, Path(directory))
         run_instance_lock(binary, Path(directory))
         run_data_directory(binary, Path(directory))
         run_local_login(binary, Path(directory))

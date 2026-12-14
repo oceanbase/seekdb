@@ -24,6 +24,11 @@ Cargo writes the executable to `target/release/seekdb`. Set `CARGO_TARGET_DIR`
 or use `--target-dir` to select a different output directory. After populating
 the registry cache, add `--offline` for a local build.
 
+Run `target/release/seekdb --version` (or `-V`) for the product version,
+source revision, branch, UTC build time, build profile and target.
+Use `--help` (or `-h`) to list supported options and their defaults.
+Both commands write to standard error and exit without opening an instance.
+
 ## Rust build declarations
 
 Declare server dependencies in `rust/server/Cargo.toml` and update

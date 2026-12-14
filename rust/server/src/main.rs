@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod cli;
 mod instance;
 mod postgres;
 mod shutdown;
@@ -23,7 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use variables::{instance::{Config, Values}, Key};
+use variables::{instance::Config, Key};
 use native_catalog::Catalog;
 use instance::{Instance, InstanceLock};
 use sql::RowStore;
@@ -31,8 +32,9 @@ use sql::RowStore;
 const MAX_CONNECTIONS: usize = 128;
 
 fn main() -> io::Result<()> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let values = parse_options(&args)?;
+    let Some(values) = cli::startup_options()? else {
+        return Ok(());
+    };
     let _lock = InstanceLock::acquire()
         .map_err(|error| io::Error::other(format!("lock run/instance.lock: {error}")))?;
     let configuration = Path::new(variables::instance::PATH);
@@ -124,27 +126,6 @@ fn run(config: Arc<Config>) -> io::Result<()> {
         return Err(io::Error::other("transaction engine did not drain"));
     }
     Ok(())
-}
-
-fn parse_options(args: &[std::ffi::OsString]) -> io::Result<Values> {
-    let mut values = Values::new();
-    let mut args = args.iter();
-    while let Some(argument) = args.next() {
-        let option = argument.to_str().and_then(|text| text.strip_prefix("--")).ok_or_else(usage)?;
-        let (name, value) = match option.split_once('=') {
-            Some(pair) => pair,
-            None => (option, args.next().and_then(|value| value.to_str()).ok_or_else(usage)?),
-        };
-        let key = Key::named(name.replace('-', "_").as_bytes()).ok_or_else(usage)?;
-        if values.insert(key, value.to_owned()).is_some() {
-            return Err(io::Error::other(format!("duplicate option --{name}")));
-        }
-    }
-    Ok(values)
-}
-
-fn usage() -> io::Error {
-    io::Error::other("usage: seekdb [--pg-port PORT] [--listen-address IP] [--data-dir PATH]")
 }
 
 struct WorkerConnection {
