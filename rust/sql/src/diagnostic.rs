@@ -134,13 +134,48 @@ impl QueryError {
                     error.to_string(),
                 ))
             }
-            Self::Configuration(error) => return Ok(internal(error)),
-            Self::Storage(error) => return Ok(internal(error)),
-            Self::Tablet(error) => return Ok(internal(error)),
-            Self::Transaction(error) => return Ok(internal(error)),
+            // A publication failure can wrap a disk error after the commit
+            // decision. The client needs to know that the outcome is uncertain.
+            Self::Transaction(Tx::CommitUnknown) => return Ok(commit_unknown(Tx::CommitUnknown)),
+            Self::Storage(error) if matches!(*error, engine::Error::CommitUnknown(_)) => {
+                return Ok(commit_unknown(error))
+            }
+            Self::Tablet(error) if matches!(*error, engine::TabletError::CommitUnknown(_)) => {
+                return Ok(commit_unknown(error))
+            }
+            Self::Configuration(error) => return Ok(storage_failure(error.as_ref())),
+            Self::Storage(error) => return Ok(storage_failure(error.as_ref())),
+            Self::Tablet(error) => return Ok(storage_failure(error.as_ref())),
+            Self::Transaction(error) => return Ok(storage_failure(&error)),
         };
         Ok(Diagnostic::error(state, message))
     }
+}
+
+fn commit_unknown(error: impl std::fmt::Display) -> Diagnostic {
+    eprintln!("SQL commit failed: {error}");
+    Diagnostic::error(
+        SqlState::STATEMENT_COMPLETION_UNKNOWN,
+        "transaction commit outcome is unknown",
+    )
+}
+
+fn storage_failure(error: &(dyn std::error::Error + 'static)) -> Diagnostic {
+    let mut cause = Some(error);
+    while let Some(failure) = cause {
+        if matches!(
+            failure.downcast_ref::<engine::WalError>(),
+            Some(engine::WalError::NoSpace)
+        ) || failure
+            .downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::StorageFull)
+        {
+            eprintln!("SQL storage failure: {error}");
+            return Diagnostic::error(SqlState::DISK_FULL, "no space left on device");
+        }
+        cause = failure.source();
+    }
+    internal(error)
 }
 
 fn internal(error: impl std::fmt::Display) -> Diagnostic {
@@ -216,8 +251,13 @@ impl QueryError {
         let mut diagnostic = match error {
             RowStoreError::NotNull { slot } => {
                 let column = String::from_utf8_lossy(&table.columns()[slot].name);
-                let mut report = Diagnostic::error(SqlState::NOT_NULL_VIOLATION,
-                    format!("null value in column \"{column}\" of relation \"{}\" violates not-null constraint", table.name));
+                let mut report = Diagnostic::error(
+                    SqlState::NOT_NULL_VIOLATION,
+                    format!(
+                        "null value in column \"{column}\" of relation \"{}\" violates not-null constraint",
+                        table.name
+                    ),
+                );
                 report.column = Some(column.into_owned());
                 report
             }

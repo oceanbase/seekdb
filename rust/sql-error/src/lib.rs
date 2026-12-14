@@ -37,6 +37,7 @@ impl SqlState {
     pub const INVALID_SAVEPOINT_SPECIFICATION: Self = Self("3B001");
     pub const INVALID_CATALOG_NAME: Self = Self("3D000");
     pub const SERIALIZATION_FAILURE: Self = Self("40001");
+    pub const STATEMENT_COMPLETION_UNKNOWN: Self = Self("40003");
     pub const DEADLOCK_DETECTED: Self = Self("40P01");
     pub const SYNTAX_ERROR: Self = Self("42601");
     pub const DUPLICATE_COLUMN: Self = Self("42701");
