@@ -15,6 +15,7 @@
 use parser::{LiteralKind, Node, NodeKind, ParseMode, Parsed, RoleSelection, UnaryOperand, VariableScope};
 
 use crate::{ddl, CompileSettings, DdlStatement};
+use variables::instance::Scope;
 
 pub struct StackBounds {
     pub low: usize,
@@ -189,6 +190,7 @@ pub enum SessionCommand<'sql> {
     SetTransaction(parser::TransactionSetting),
     Savepoint(SavepointCommand<'sql>),
     SetGlobalVariables(Vec<VariableAssignment<'sql>>),
+    AlterSystem(Vec<(Scope, VariableAssignment<'sql>)>),
     ShowVariables { scope: VariableScope, like: Option<(&'sql [u8], &'sql [u8])> },
     SetRole(RoleActivation),
     SetNames { charset: &'sql [u8], collation: Option<&'sql [u8]> },
@@ -203,6 +205,7 @@ pub struct VariableAssignment<'sql> {
 }
 
 pub enum VariableValue<'sql> {
+    Reference(&'sql [u8], VariableScope),
     Default,
     Null,
     Integer(i128),
@@ -218,7 +221,6 @@ pub struct VariableProjection<'sql> {
 
 pub enum SessionValue<'sql> {
     Variable(&'sql [u8], VariableScope),
-    GlobalVariable(&'sql [u8]),
     Version,
     VersionComment,
 }
@@ -247,6 +249,21 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     }
     if let Some((scope, like)) = root.variables_filter() {
         return Some(SessionCommand::ShowVariables { scope, like });
+    }
+    if let Some(assignments) = root.configuration() {
+        let changes = assignments.map(|assignment| {
+            let scope = match assignment.scope {
+                parser::ConfigurationScope::Memory => Scope::Memory,
+                parser::ConfigurationScope::Spfile => Scope::File,
+                parser::ConfigurationScope::Both => Scope::Both,
+            };
+            let value = match assignment.action {
+                parser::ConfigurationAction::Reset => VariableValue::Default,
+                parser::ConfigurationAction::Set { value, .. } => variable_value(value),
+            };
+            (scope, VariableAssignment { name: assignment.name, value })
+        });
+        return Some(SessionCommand::AlterSystem(changes.collect()));
     }
     if root.kind() == NodeKind::VariableSet {
         let assignments = parser::setting_assignments(root);
@@ -293,8 +310,6 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
                 Some(SessionValue::VersionComment)
             } else if name.eq_ignore_ascii_case(b"version") {
                 Some(SessionValue::Version)
-            } else if parser::expression::variable_scope(expression) == VariableScope::Global {
-                Some(SessionValue::GlobalVariable(name))
             } else {
                 Some(SessionValue::Variable(name, parser::expression::variable_scope(expression)))
             }
@@ -327,6 +342,9 @@ fn variable_assignment(assignment: &Node) -> Option<VariableAssignment<'_>> {
 }
 
 fn variable_value(node: &Node) -> VariableValue<'_> {
+    if node.kind() == NodeKind::SystemVariable {
+        return VariableValue::Reference(node.as_text(), parser::expression::variable_scope(node));
+    }
     if node.kind() == NodeKind::Default {
         return VariableValue::Default;
     }
@@ -347,7 +365,8 @@ fn variable_value(node: &Node) -> VariableValue<'_> {
     };
     match node.literal() {
         Some(literal) => match literal.kind {
-            LiteralKind::String if !negative => VariableValue::Text(literal.text),
+            LiteralKind::String | LiteralKind::Date | LiteralKind::Time | LiteralKind::Timestamp
+                if !negative => VariableValue::Text(literal.text),
             LiteralKind::Null if !negative => VariableValue::Null,
             kind => numeric_value(kind, literal.integer, literal.text, negative),
         },
@@ -361,7 +380,7 @@ fn numeric_value(kind: LiteralKind, integer: u64, text: &[u8], negative: bool) -
             VariableValue::Integer(-i128::from(integer)),
         LiteralKind::Integer | LiteralKind::Unsigned | LiteralKind::Boolean =>
             VariableValue::Integer(i128::from(integer)),
-        LiteralKind::Decimal => VariableValue::Decimal { text, negative },
+        LiteralKind::Decimal | LiteralKind::Float => VariableValue::Decimal { text, negative },
         _ => VariableValue::Invalid,
     }
 }
