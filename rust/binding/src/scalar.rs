@@ -19,7 +19,7 @@ use std::borrow::Cow;
 
 use sql_types::cast::{CastTarget, StringCastKind, TemporalCastKind};
 use sql_types::{
-    DecimalType, FractionalSecondsPrecision, LogicalType, TextCollation,
+    FractionalSecondsPrecision, LogicalType, TextCollation,
     IntegerType::{self, Signed, Unsigned}, IntegerWidth::{Bits32, Bits64},
 };
 use parser::expression::{
@@ -112,8 +112,9 @@ fn temporal_cast_type(kind: TemporalCastKind, scale: i16, nullable: bool) -> Opt
     ExpressionType::temporal(id, scale, nullable)
 }
 
-fn decimal_cast_type(decimal: DecimalType, nullable: bool) -> ExpressionType {
-    ExpressionType::new(LogicalType::decimal(decimal), nullable).with_display(-1, i32::from(decimal.precision()))
+fn decimal_cast_type(precision: u8, scale: u8, nullable: bool) -> ExpressionType {
+    let declaration = LogicalType::decimal(precision, scale).expect("bound DECIMAL cast");
+    ExpressionType::new(declaration, nullable).with_display(-1, i32::from(precision))
 }
 
 #[derive(Clone, Copy)]
@@ -743,8 +744,8 @@ impl<'sql> OperandInput<'sql> {
                     Resolved { logical_type, .. } if logical_type.is_integer() || logical_type == LogicalType::NULL => {
                         0
                     }
-                    Resolved { logical_type, .. } if let Some(decimal) = logical_type.as_decimal() => {
-                        decimal.scale().min(FractionalSecondsPrecision::MAX)
+                    Resolved { logical_type, .. } if let Some(decimal) = logical_type.decimal_parts() => {
+                        decimal.1.min(FractionalSecondsPrecision::MAX)
                     }
                     _ => return Ok(None),
                 };
@@ -768,7 +769,7 @@ impl<'sql> OperandInput<'sql> {
                     }
                     _ => return Ok(None),
                 };
-                let decimal = (digits != 0).then(|| DecimalType::new(12 + digits, digits).unwrap());
+                let decimal = (digits != 0).then(|| LogicalType::decimal(12 + digits, digits).unwrap());
                 BoundExpr::UnixTimestamp { local: Some(Box::new(local)), decimal }
             }
             Self::TemporalLiteral(kind, text) => {
@@ -1116,7 +1117,7 @@ impl<'sql> OperandInput<'sql> {
                         };
                         ExpressionType::integer(integer, precision, nullable)
                     }
-                    CastTarget::Decimal { decimal_type, .. } => decimal_cast_type(decimal_type, nullable()),
+                    CastTarget::Decimal { precision, scale, .. } => decimal_cast_type(precision, scale, nullable()),
                     CastTarget::Float { precision } => {
                         let logical_type = if u32::from(precision) <= f32::MANTISSA_DIGITS {
                             LogicalType::FLOAT
@@ -1512,7 +1513,7 @@ pub(crate) fn json_returning(
             };
             ExpressionType::integer(integer, precision, true)
         }
-        CastTarget::Decimal { decimal_type, .. } => decimal_cast_type(decimal_type, true),
+        CastTarget::Decimal { precision, scale, .. } => decimal_cast_type(precision, scale, true),
         CastTarget::String { length, .. } => {
             let length = if length > 0 {
                 length
@@ -2858,9 +2859,9 @@ fn decimal_literal(text: &[u8]) -> Option<BoundExpr> {
     Some(BoundExpr::Literal(Box::new(crate::BoundLiteral {
         bytes: text.into(),
         form: LiteralForm::Decimal,
-        column_type: ExpressionType::new(LogicalType::decimal(DecimalType::new(
+        column_type: ExpressionType::new(LogicalType::decimal(
             precision.max(1) as u8, fraction.len() as u8,
-        ).ok()?), false).with_display(-1, i32::try_from(text.len()).ok()?),
+        ).ok()?, false).with_display(-1, i32::try_from(text.len()).ok()?),
     })))
 }
 

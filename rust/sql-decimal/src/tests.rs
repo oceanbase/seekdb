@@ -16,9 +16,9 @@ use super::*;
 
 #[test]
 fn real_assignment_rounds_the_shortest_round_tripping_decimal() {
-    let cents = DecimalType::new(16, 2).unwrap();
-    let wide = DecimalType::new(32, 5).unwrap();
-    let scale30 = DecimalType::new(65, 30).unwrap();
+    let cents = &LogicalType::decimal(16, 2).unwrap();
+    let wide = &LogicalType::decimal(32, 5).unwrap();
+    let scale30 = &LogicalType::decimal(65, 30).unwrap();
     for (value, target, expected) in [
         (1.005, cents, "1.01"),
         (-2.675, cents, "-2.68"),
@@ -34,7 +34,7 @@ fn real_assignment_rounds_the_shortest_round_tripping_decimal() {
 
 #[test]
 fn real_assignment_distinguishes_source_overflow_from_target_range() {
-    let target = DecimalType::new(4, 2).unwrap();
+    let target = &LogicalType::decimal(4, 2).unwrap();
     assert_eq!(
         assign_floating_decimal(99.995, target, AssignmentMode::Strict),
         Err(DecimalError::OutOfRange),
@@ -54,32 +54,8 @@ fn real_assignment_distinguishes_source_overflow_from_target_range() {
 }
 
 #[test]
-fn validates_declarations_in_sql_diagnostic_order() {
-    assert_eq!(
-        DecimalType::declare(0, 0).unwrap(),
-        DecimalType::new(10, 0).unwrap()
-    );
-    assert_eq!(
-        DecimalType::declare(65, 30).unwrap(),
-        DecimalType::new(65, 30).unwrap()
-    );
-    assert_eq!(
-        DecimalType::declare(u64::MAX, 31),
-        Err(DeclarationError::PrecisionTooLarge)
-    );
-    assert_eq!(
-        DecimalType::declare(5, 31),
-        Err(DeclarationError::ScaleTooLarge)
-    );
-    assert_eq!(
-        DecimalType::declare(5, 6),
-        Err(DeclarationError::ScaleExceedsPrecision)
-    );
-}
-
-#[test]
 fn converts_nullable_decimal_assignments() {
-    let target = DecimalType::declare(5, 2).unwrap();
+    let target = &LogicalType::declare_decimal(5, 2).unwrap();
     let strict = AssignmentContext {
         mode: AssignmentMode::Strict,
         warn_on_truncation: false,
@@ -114,7 +90,7 @@ fn converts_nullable_decimal_assignments() {
 
 #[test]
 fn column_truncation_is_reported_independently_of_range_failure() {
-    let target = DecimalType::declare(5, 2).unwrap();
+    let target = &LogicalType::declare_decimal(5, 2).unwrap();
     let context = AssignmentContext {
         mode: AssignmentMode::Strict,
         warn_on_truncation: true,
@@ -151,4 +127,11 @@ fn column_truncation_is_reported_independently_of_range_failure() {
     let clamped = assign_decimal(Some(&carry), target, relaxed);
     assert_eq!(clamped.value.unwrap().unwrap().to_sql_text(), "999.99");
     assert_eq!(clamped.warning, Some(AssignmentWarning::DataTruncated));
+}
+
+#[test]
+fn decimal_operations_require_decimal_targets() {
+    let x = Decimal::from_integer(12);
+    assert_eq!(x.cast(&LogicalType::DATE), Err(DecimalError::InvalidType));
+    assert_eq!(x.add(&x, &LogicalType::DATE), Err(DecimalError::InvalidType));
 }

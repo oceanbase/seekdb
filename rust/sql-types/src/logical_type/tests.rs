@@ -65,7 +65,7 @@ fn decimal_precision_selects_the_smallest_safe_signed_coefficient() {
     ] {
         for precision in range {
             for scale in [0, precision.min(30)] {
-                let decimal = LogicalType::decimal(DecimalType::new(precision, scale).unwrap());
+                let decimal = LogicalType::decimal(precision, scale).unwrap();
                 assert_eq!(decimal.physical_type(), physical);
                 assert_eq!(physical.fixed_width(), Some(bytes));
             }
@@ -151,13 +151,13 @@ fn char_and_varchar_preserve_kind_length_and_collation() {
 
 #[test]
 fn precision_scale_and_sign_survive_round_trips() {
-    let decimal = DecimalType::declare(38, 10).unwrap();
-    let logical_type = LogicalType::decimal(decimal);
+    let decimal = LogicalType::declare_decimal(38, 10).unwrap();
+    let logical_type = decimal;
     assert_eq!(logical_type.id(), Id::Decimal);
-    assert_eq!(logical_type.as_decimal(), Some(decimal));
+    assert_eq!(logical_type.decimal_parts(), Some((38, 10)));
     assert_ne!(
         logical_type,
-        LogicalType::decimal(DecimalType::declare(38, 9).unwrap())
+        LogicalType::declare_decimal(38, 9).unwrap()
     );
     for (width, signed, unsigned) in [
         (FloatingWidth::Single, Id::Float, Id::UnsignedFloat),
@@ -298,4 +298,28 @@ fn domain_identity_uses_ordered_labels_kind_and_collation_across_plans() {
     ] {
         assert_ne!(original, different);
     }
+}
+
+#[test]
+fn validates_declarations_in_sql_diagnostic_order() {
+    assert_eq!(
+        LogicalType::declare_decimal(0, 0).unwrap(),
+        LogicalType::decimal(10, 0).unwrap()
+    );
+    assert_eq!(
+        LogicalType::declare_decimal(65, 30).unwrap(),
+        LogicalType::decimal(65, 30).unwrap()
+    );
+    assert_eq!(
+        LogicalType::declare_decimal(u64::MAX, 31),
+        Err(DecimalDeclarationError::PrecisionTooLarge)
+    );
+    assert_eq!(
+        LogicalType::declare_decimal(5, 31),
+        Err(DecimalDeclarationError::ScaleTooLarge)
+    );
+    assert_eq!(
+        LogicalType::declare_decimal(5, 6),
+        Err(DecimalDeclarationError::ScaleExceedsPrecision)
+    );
 }

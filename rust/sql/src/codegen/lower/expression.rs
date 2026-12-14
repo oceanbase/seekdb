@@ -87,7 +87,7 @@ impl<'a> Lowering<'a> {
             },
             BoundExpr::UnixTimestamp { local, decimal } => PhysicalExprKind::UnixTimestamp {
                 local: local.as_deref().map(|value| self.expression(value)).transpose()?,
-                decimal: *decimal,
+                decimal: decimal.clone(),
             },
             BoundExpr::TemporalLiteral(literal) if matches!(literal.kind, binding::bound::TemporalKind::DateTime) => {
                 let binding::bound::TemporalLiteralValue::Encoded(value) = literal.value else {
@@ -368,7 +368,7 @@ impl<'a> Lowering<'a> {
 // ABS and ROUND only implement exact arithmetic in the native evaluator.
 fn numeric_function_result(expression: &BoundExpr) -> Result<LogicalType, LoweringError> {
     let result = resolved_type(expression)?;
-    if result.is_integer() || result.as_decimal().is_some() || result == LogicalType::NULL {
+    if result.is_integer() || result.decimal_parts().is_some() || result == LogicalType::NULL {
         Ok(result)
     } else {
         Err(LoweringError::Unsupported)
@@ -398,7 +398,8 @@ fn decimal_literal(
     literal: &BoundLiteral,
     negative: bool,
 ) -> Result<PhysicalExprKind, LoweringError> {
-    let Some(decimal_type) = literal.column_type.logical_type.as_decimal() else {
+    let decimal_type = &literal.column_type.logical_type;
+    if decimal_type.decimal_parts().is_none() {
         return Err(LoweringError::Unsupported);
     };
     let signed;

@@ -22,7 +22,7 @@ use arrow_array::{
     UInt64Array,
 };
 use arrow_buffer::{i256, NullBuffer};
-use sql_decimal::{Decimal, DecimalDisplay, DecimalType};
+use sql_decimal::{Decimal, DecimalDisplay};
 use sql_types::{IntegerType, IntegerWidth};
 use sql_types::{LogicalType, LogicalTypeId as Id, PhysicalType};
 
@@ -38,7 +38,7 @@ impl Numbers {
     pub(super) fn for_type(declaration: &LogicalType) -> Option<Self> {
         let id = declaration.id();
         let physical = declaration.physical_type();
-        if let Some(decimal) = declaration.as_decimal() {
+        if let Some(decimal) = declaration.decimal_parts() {
             return Some(match physical {
                 PhysicalType::I32 => Self::I32(Vec::new(), decimal),
                 PhysicalType::I64 => Self::I64(Vec::new(), decimal),
@@ -89,7 +89,7 @@ macro_rules! numeric_columns {
     ; $( $width:ident($integer:ty, $arrow_type:ty, $coefficient:expr) )+) => {
         pub(super) enum Numbers {
             $( $kind(Vec<$native>), )+
-            $( $width(Vec<$integer>, DecimalType), )+
+            $( $width(Vec<$integer>, (u8, u8)), )+
         }
         #[derive(Debug)]
         pub(super) enum NumberArray {
@@ -117,15 +117,15 @@ macro_rules! numeric_columns {
                     $( (Self::$kind(data), $pattern) $(if $guard)? => data.push($encode),
                        (Self::$kind(data), ScalarView::Null(_)) => data.push(<$native>::default()), )+
                     $( (Self::$width(data, declaration), ScalarView::Decimal(DecimalRef::$width(n, scale), _))
-                        if scale == declaration.scale()
-                            && <$arrow_type>::is_valid_decimal_precision(*n, declaration.precision()) => data.push(*n),
+                        if scale == declaration.1
+                            && <$arrow_type>::is_valid_decimal_precision(*n, declaration.0) => data.push(*n),
                        (Self::$width(data, declaration), ScalarView::Decimal(value, _)) => {
                             let value = value.as_decimal();
-                            if value.scale() != declaration.scale() || value.display() != DecimalDisplay::Inferred {
+                            if value.scale() != declaration.1 || value.display() != DecimalDisplay::Inferred {
                                 return false;
                             }
                             let Some(n) = ($coefficient)(&value) else { return false };
-                            if !<$arrow_type>::is_valid_decimal_precision(n, declaration.precision()) {
+                            if !<$arrow_type>::is_valid_decimal_precision(n, declaration.0) {
                                 return false;
                             }
                             data.push(n);
@@ -141,7 +141,7 @@ macro_rules! numeric_columns {
                     $( Self::$kind(data) => NumberArray::$kind(<$array>::new(data.into(), validity)), )+
                     $( Self::$width(data, declaration) => NumberArray::$width(
                         PrimitiveArray::<$arrow_type>::new(data.into(), validity)
-                            .with_precision_and_scale(declaration.precision(), declaration.scale() as i8)
+                            .with_precision_and_scale(declaration.0, declaration.1 as i8)
                             .expect("the declared precision fits the selected coefficient"),
                     ), )+
                 }
@@ -157,7 +157,7 @@ macro_rules! numeric_columns {
                         $decode
                     }, )+
                     $( Self::$width(a) if a.is_valid(i) => {
-                        ScalarView::Decimal(DecimalRef::$width(&a.values()[i], a.scale() as u8), declaration.as_decimal().unwrap())
+                        ScalarView::Decimal(DecimalRef::$width(&a.values()[i], a.scale() as u8), declaration)
                     } )+
                     _ => ScalarView::Null(declaration),
                 }

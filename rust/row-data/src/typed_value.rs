@@ -16,7 +16,7 @@
 //! padding. Large payloads and ordered label sets retain their own owners.
 
 use crate::{CalendarDate, CalendarDateTime, DecimalRef, Error, ScalarView, Temporal, Truth};
-use sql_decimal::{Decimal, DecimalType};
+use sql_decimal::Decimal;
 use sql_types::{
     BinaryStringType, BitType, CharacterType, CollationCoercibility, FloatingType, FloatingWidth,
     FractionalSecondsPrecision, IntegerType, IntegerWidth, LobKind, LogicalType,
@@ -47,7 +47,7 @@ enum Repr {
     Time(FractionalSecondsPrecision, i64),
     Enum(u16, LogicalType),
     Set(Arc<(LogicalType, u64)>),
-    Decimal(Arc<(DecimalType, Decimal)>),
+    Decimal(Arc<(LogicalType, Decimal)>),
     ShortBinary {
         len: u8,
         max_bytes: u16,
@@ -149,17 +149,19 @@ impl TypedValue {
     }
 
     /// A scalar without a narrower bound, e.g. an exact intermediate.
-    pub fn decimal(value: Decimal) -> Self {
-        Self(Repr::Decimal(Arc::new((value.exact_type(), value))))
+    pub fn decimal(value: Decimal) -> Result<Self, Error> {
+        let declaration = LogicalType::decimal(value.required_precision(), value.scale())
+            .map_err(|_| Error::TypeMismatch)?;
+        Ok(Self(Repr::Decimal(Arc::new((declaration, value)))))
     }
 
-    pub fn decimal_with_type(declaration: DecimalType, value: Decimal) -> Result<Self, Error> {
-        if value.scale() != declaration.scale()
-            || value.exact_type().precision() > declaration.precision()
+    pub fn decimal_with_type(declaration: &LogicalType, value: Decimal) -> Result<Self, Error> {
+        let (precision, scale) = declaration.decimal_parts().ok_or(Error::TypeMismatch)?;
+        if value.scale() != scale || value.required_precision() > precision
         {
             return Err(Error::TypeMismatch);
         }
-        Ok(Self(Repr::Decimal(Arc::new((declaration, value)))))
+        Ok(Self(Repr::Decimal(Arc::new((declaration.clone(), value)))))
     }
 
     pub fn temporal(value: Temporal) -> Self {
@@ -344,7 +346,7 @@ impl TypedValue {
                 .saturating_add(2 * HEADER + size_of::<(LogicalType, Arc<[u8]>)>()),
             Repr::Set(_) => HEADER + size_of::<(LogicalType, u64)>(),
             // The magnitude allocation represents at most 65 SQL digits.
-            Repr::Decimal(_) => HEADER + size_of::<(DecimalType, Decimal)>() + 64,
+            Repr::Decimal(_) => HEADER + size_of::<(LogicalType, Decimal)>() + 64,
             _ => 0,
         }
     }
@@ -397,7 +399,7 @@ impl TypedValue {
             Repr::Bit(t, n) => V::Bit(*n, *t),
             Repr::Float32(t, n) => V::Float32(*n, *t),
             Repr::Float64(t, n) => V::Float64(*n, *t),
-            Repr::Decimal(pair) => V::Decimal(DecimalRef::Scalar(&pair.1), pair.0),
+            Repr::Decimal(pair) => V::Decimal(DecimalRef::Scalar(&pair.1), &pair.0),
             Repr::Enum(index, t) => V::Enum(*index, t),
             Repr::Set(pair) => V::Set(pair.1, &pair.0),
             Repr::ShortBinary {
@@ -483,7 +485,7 @@ impl ScalarView<'_> {
             Self::Bit(_, b) => t.as_bit() == Some(b),
             Self::Float32(_, f) | Self::Float64(_, f) => t.as_floating() == Some(f),
             Self::Temporal(_, dt) => t.as_temporal() == Some(dt),
-            Self::Decimal(_, d) => t.as_decimal() == Some(d),
+            Self::Decimal(_, d) => t == d,
             Self::Enum(_, domain) | Self::Set(_, domain) | Self::Null(domain) => domain == t,
             Self::Text(_, text, TextKind::Varchar(max_chars)) => {
                 t.id() == Id::Varchar && t.as_character() == Some(CharacterType { max_chars, text })
@@ -509,7 +511,7 @@ impl ScalarView<'_> {
             Self::Enum(n, t) => Repr::Enum(n, t.clone()),
             Self::Set(n, t) => Repr::Set(Arc::new((t.clone(), n))),
             Self::Decimal(value, t) => {
-                Repr::Decimal(Arc::new((t, value.as_decimal().into_owned())))
+                Repr::Decimal(Arc::new((t.clone(), value.as_decimal().into_owned())))
             }
             Self::Temporal(value, t) => {
                 return TypedValue::temporal_at(value, temporal_precision(t))
@@ -601,14 +603,14 @@ impl TypedValue {
                 v,
                 temporal_precision(target.as_temporal().ok_or(mismatch)?),
             )),
-            ScalarView::Decimal(_, declaration) if let Some(t) = target.as_decimal() => {
-                if declaration == t {
+            ScalarView::Decimal(_, declaration) if target.id() == Id::Decimal => {
+                if declaration == target {
                     return Ok(self);
                 }
                 let Repr::Decimal(pair) = self.0 else {
                     unreachable!()
                 };
-                Self::decimal_with_type(t, Arc::unwrap_or_clone(pair).1)
+                Self::decimal_with_type(target, Arc::unwrap_or_clone(pair).1)
             }
             ScalarView::Text(_, actual, _) if target.text_type() == Some(actual) => {
                 self.bind_bytes(target)

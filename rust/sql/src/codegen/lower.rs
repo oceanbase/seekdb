@@ -131,7 +131,7 @@ pub(super) fn project_query<'sql, T, I>(
                     return Err(LoweringError::Unsupported);
                 }
                 let slot = scalar::InputSlot(slots.len());
-                match (aggregate.function, aggregate.arguments.as_slice(), descriptor.logical_type.as_decimal()) {
+                match (aggregate.function, aggregate.arguments.as_slice(), descriptor.logical_type.decimal_parts()) {
                     (AggregateFunction::Count, [], _) => {
                         aggregates.push(AggregateExpr::CountAll);
                         continue;
@@ -140,10 +140,10 @@ pub(super) fn project_query<'sql, T, I>(
                         aggregates.push(AggregateExpr::Count(slot));
                         argument
                     }
-                    (AggregateFunction::Sum, [argument], Some(result_decimal_type))
+                    (AggregateFunction::Sum, [argument], Some(_))
                         if output_column(argument)?.logical_type.is_integer() =>
                     {
-                        aggregates.push(AggregateExpr::Sum { slot, result_decimal_type });
+                        aggregates.push(AggregateExpr::Sum { slot, result_decimal_type: descriptor.logical_type.clone() });
                         argument
                     }
                     _ => return Err(LoweringError::Unsupported),

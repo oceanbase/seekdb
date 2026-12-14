@@ -9,4 +9,3 @@ layer = 10
 
 [dependencies]
 physical-types = { workspace = true }
-sql-decimal = { workspace = true }

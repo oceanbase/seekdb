@@ -247,10 +247,8 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<TypedVal
                             })?;
                         Some(TypedValue::unsigned(value))
                     } else {
-                        Some(TypedValue::decimal(
-                            sql_decimal::Decimal::from_sql_text(bytes)
-                                .map_err(|_| error("22P02", "invalid numeric parameter"))?,
-                        ))
+                        Some(TypedValue::decimal(sql_decimal::Decimal::from_sql_text(bytes)
+                                .map_err(|_| error("22P02", "invalid numeric parameter"))?).map_err(|_| error("22003", "numeric parameter out of range"))?)
                     }
                 }
                 _ => {

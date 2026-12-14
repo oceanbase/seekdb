@@ -35,7 +35,7 @@ pub use row_data::{
 };
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
-    BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetKind, EnumSetType, FloatingDeclarationError,
+    BinaryStringType, BitType, CharacterType, CollationCoercibility, EnumSetKind, EnumSetType, FloatingDeclarationError,
     FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth,
     LogicalType, LogicalTypeId, PhysicalType, TemporalType, TextCollation, LobKind, TextLobType, TextType,
 };
@@ -423,7 +423,7 @@ impl DivisionByZero {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum BinaryOp {
     AddSigned,
     SubSigned,
@@ -433,7 +433,7 @@ pub enum BinaryOp {
     Unsigned(IntegerOperation, DivisionByZero),
     BitDivision(DivisionByZero),
     Floating(FloatingOperation, DivisionByZero),
-    Decimal(DecimalOp, DecimalType),
+    Decimal(DecimalOp, LogicalType),
     Bitwise(BitwiseOp),
     Compare(Comparison),
     CompareText(Comparison, TextCollation),
@@ -549,16 +549,16 @@ fn decimal_operand(value: &TypedValue) -> Result<std::borrow::Cow<'_, Decimal>, 
 }
 
 impl BinaryOp {
-    fn skips_null_right(self) -> bool {
+    fn skips_null_right(&self) -> bool {
         match self {
-            Self::Compare(op) | Self::CompareText(op, _) | Self::CompareFixedDouble(op, _) => op != Comparison::NullSafeEq,
+            Self::Compare(op) | Self::CompareText(op, _) | Self::CompareFixedDouble(op, _) => *op != Comparison::NullSafeEq,
             Self::Bitwise(_) => true,
             _ => false,
         }
     }
 
-    fn compare(self, left: ScalarView<'_>, right: ScalarView<'_>) -> Result<TypedValue, Error> {
-        let operator = match self {
+    fn compare(&self, left: ScalarView<'_>, right: ScalarView<'_>) -> Result<TypedValue, Error> {
+        let operator = match *self {
             Self::Compare(operator) | Self::CompareText(operator, _) | Self::CompareFixedDouble(operator, _) => operator,
             _ => return Err(Error::TypeMismatch),
         };
@@ -569,7 +569,7 @@ impl BinaryOp {
                 TypedValue::NULL
             });
         }
-        let order = match self {
+        let order = match *self {
             Self::CompareText(_, collation) => compare_with_collation(left, right, Some(collation))?,
             Self::CompareFixedDouble(_, scale) => compare_fixed_double(left, right, scale)?,
             _ => left.compare(right)?,
@@ -577,10 +577,10 @@ impl BinaryOp {
         Ok(Truth::from(operator.test(order)).into())
     }
 
-    pub fn apply(self, left: &TypedValue, right: &TypedValue) -> Result<TypedValue, Error> {
+    pub fn apply(&self, left: &TypedValue, right: &TypedValue) -> Result<TypedValue, Error> {
         use BinaryOp::*;
 
-        match self {
+        match *self {
             Compare(_) | CompareText(..) | CompareFixedDouble(..) => self.compare(left.view(), right.view()),
             _ if left.is_null() || right.is_null() => Ok(TypedValue::NULL),
             Floating(operation, zero) => operation.apply(left, right, zero),
@@ -605,7 +605,7 @@ impl BinaryOp {
                 };
                 Ok(TypedValue::unsigned(bits))
             }
-            Decimal(operation, result_type) => {
+            Decimal(operation, ref result_type) => {
                 let left = decimal_operand(left)?;
                 let right = decimal_operand(right)?;
                 let result = match operation {
@@ -619,7 +619,7 @@ impl BinaryOp {
                     DecimalOp::DivTruncate(_) => left.div_truncate(&right, result_type),
                 };
                 match result {
-                    Ok(value) => Ok(TypedValue::decimal(value)),
+                    Ok(value) => Ok(TypedValue::decimal_with_type(result_type, value)?),
                     Err(DecimalError::DivisionByZero) => Err(Error::DivisionByZero),
                     Err(error) => Err(Error::Decimal(error)),
                 }
@@ -770,7 +770,7 @@ fn numeric_function(value: TypedValue, result: &LogicalType, places: Option<i64>
         }
         (PhysicalType::U64, ScalarView::Unsigned(value, _)) => Ok(TypedValue::unsigned(rounded(value)?)),
         (_, ScalarView::Decimal(value, _)) => {
-            let result_type = result.as_decimal().ok_or(Error::TypeMismatch)?;
+            let result_type = result;
             let value=value.as_decimal(); let result = match places {
                 Some(places) => value.round(places, result_type),
                 None => value.absolute(result_type),
@@ -779,7 +779,7 @@ fn numeric_function(value: TypedValue, result: &LogicalType, places: Option<i64>
                 DecimalError::OutOfRange => Error::NumericFunctionOverflow,
                 other => Error::Decimal(other),
             })?;
-            Ok(TypedValue::decimal(result))
+            Ok(TypedValue::decimal_with_type(result_type, result)?)
         }
         _ => Err(Error::TypeMismatch),
     }
@@ -879,7 +879,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Constant(TypedValue),
     StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision, dates: DateRepresentation },
     FromUnixTime { seconds: T, precision: FractionalSecondsPrecision },
-    UnixTimestamp { local: Option<T>, decimal: Option<DecimalType> },
+    UnixTimestamp { local: Option<T>, decimal: Option<LogicalType> },
     Binary(BinaryOp, T, T),
     And(Vec<T>),
     Or(Vec<T>),
@@ -987,7 +987,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     IntegerToDecimal(T),
     AssignDecimal {
         input: T,
-        target: DecimalType,
+        target: LogicalType,
         overflow: OverflowPolicy,
     },
     CastEnumSet {
@@ -1260,8 +1260,8 @@ impl<T> PhysicalExprKind<T> {
         Some(match target.physical_type() {
             I64 | U64 if let Some(target) = target.as_integer() => Self::CastInteger { input, target, overflow },
             U64 => Self::CastBit { input, target: target.as_bit()?, overflow },
-            I32 | I64 | I128 | I256 if let Some(target) = target.as_decimal() => {
-                Self::AssignDecimal { input, target, overflow }
+            I32 | I64 | I128 | I256 if target.decimal_parts().is_some() => {
+                Self::AssignDecimal { input, target: target.clone(), overflow }
             }
             I32 | I64 | U16 => Self::AssignTemporal {
                 input, target: target.as_temporal()?, mode: FractionalSecondsMode::Round,
@@ -1545,12 +1545,12 @@ impl PhysicalExpr {
                 }.max(0);
                 match decimal {
                     Some(target) => {
-                        let scale = FractionalSecondsPrecision::MAX.checked_sub(target.scale())
+                        let scale = FractionalSecondsPrecision::MAX.checked_sub(target.decimal_scale().ok_or(Error::TypeMismatch)?)
                             .ok_or(Error::TypeMismatch)?;
                         let unit = 10_i64.pow(u32::from(scale));
-                        Decimal::from_coefficient((micros / unit).into(), *target)
-                            .map(TypedValue::decimal)
+                        Decimal::from_coefficient((micros / unit).into(), target)
                             .map_err(Error::Decimal)
+                            .and_then(|value| Ok(TypedValue::decimal_with_type(target, value)?))
                     }
                     None => Ok(TypedValue::bigint(micros / MICROS_PER_SECOND)),
                 }
@@ -1579,9 +1579,9 @@ impl PhysicalExpr {
                     return Ok(TypedValue::NULL);
                 }
                 let operator = match (op, context.division_by_zero_is_error) {
-                    (BinaryOp::DivSigned(DivisionByZero::Statement), true) => BinaryOp::DivSigned(DivisionByZero::Error),
-                    (BinaryOp::ModSigned(DivisionByZero::Statement), true) => BinaryOp::ModSigned(DivisionByZero::Error),
-                    _ => *op,
+                    (BinaryOp::DivSigned(DivisionByZero::Statement), true) => &BinaryOp::DivSigned(DivisionByZero::Error),
+                    (BinaryOp::ModSigned(DivisionByZero::Statement), true) => &BinaryOp::ModSigned(DivisionByZero::Error),
+                    _ => op,
                 };
                 operator.apply(&left, &child(right)?)
             }
@@ -1925,9 +1925,9 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::IntegerToDecimal(input) => match child(input)?.view() {
                 ScalarView::Null(_) => Ok(TypedValue::NULL),
-                ScalarView::Signed(value, _) => Ok(TypedValue::decimal(Decimal::from_integer(i128::from(value)))),
+                ScalarView::Signed(value, _) => Ok(TypedValue::decimal(Decimal::from_integer(i128::from(value)))?),
                 ScalarView::Unsigned(value, _) | ScalarView::Bit(value, _) => {
-                    Ok(TypedValue::decimal(Decimal::from_integer(i128::from(value))))
+                    Ok(TypedValue::decimal(Decimal::from_integer(i128::from(value)))?)
                 }
                 _ => Err(Error::TypeMismatch),
             },
@@ -1940,17 +1940,18 @@ impl PhysicalExpr {
                 let source = match value.view() {
                     ScalarView::Null(_) => None,
                     ScalarView::Float32(_, _) | ScalarView::Float64(_, _) => {
-                        return sql_decimal::assign_floating_decimal(value.view().to_double()?, *target, mode)
-                            .map(TypedValue::decimal)
-                            .map_err(Error::Decimal);
+                        return sql_decimal::assign_floating_decimal(value.view().to_double()?, target, mode)
+                            .map_err(Error::Decimal)
+                            .and_then(|value| Ok(TypedValue::decimal_with_type(target, value)?));
                     }
                     _ => Some(decimal_operand(&value)?),
                 };
                 let context = sql_decimal::AssignmentContext { mode, warn_on_truncation: false };
-                let assignment = sql_decimal::assign_decimal(source.as_deref(), *target, context);
-                assignment.value
-                    .map(|value| value.map_or(TypedValue::NULL, TypedValue::decimal))
-                    .map_err(Error::Decimal)
+                let assignment = sql_decimal::assign_decimal(source.as_deref(), target, context);
+                match assignment.value.map_err(Error::Decimal)? {
+                    Some(value) => Ok(TypedValue::decimal_with_type(target, value)?),
+                    None => Ok(TypedValue::NULL),
+                }
             }
             PhysicalExprKind::CastEnumSet { input, target, overflow } => enumset::cast(target, child(input)?.view(), *overflow),
             PhysicalExprKind::EnumSetToText { input, source, text_type } => enumset::to_text(source, child(input)?.view(), *text_type),

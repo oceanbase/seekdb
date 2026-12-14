@@ -512,11 +512,11 @@ fn equal_widths_do_not_turn_bit_enum_and_set_into_integer_columns() {
 }
 
 fn decimal_value(text: &str) -> TypedValue {
-    TypedValue::decimal(sql_decimal::Decimal::from_sql_text(text.as_bytes()).unwrap())
+    TypedValue::decimal(sql_decimal::Decimal::from_sql_text(text.as_bytes()).unwrap()).unwrap()
 }
 
 fn decimal_column(precision: u8, scale: u8, values: &[TypedValue]) -> ColumnarBatch {
-    let declaration = LogicalType::decimal(sql_types::DecimalType::new(precision, scale).unwrap());
+    let declaration = LogicalType::decimal(precision, scale).unwrap();
     let mut output = ColumnarBatchWriter::with_types(values.len(), [Some(&declaration)].into_iter());
     let column = output.column(0).unwrap();
     assert!(column.i64_output().is_none());
@@ -629,6 +629,10 @@ fn decimal_selection_preserves_the_buffer_and_logical_row_order() {
 #[test]
 fn packing_a_decimal_column_never_rounds_or_truncates_an_input() {
     use sql_decimal::{Decimal, DecimalDisplay};
+    // Coefficients too wide for any SQL declaration fail before column packing.
+    for bytes in [29, 33, 120] {
+        assert!(TypedValue::decimal(Decimal::from_storage_coefficient(&vec![0x7f; bytes], 2)).is_err());
+    }
     let displayed = Decimal::from_sql_text(b"3.50")
         .unwrap()
         .with_display(DecimalDisplay::FixedScale(1));
@@ -636,15 +640,7 @@ fn packing_a_decimal_column_never_rounds_or_truncates_an_input() {
         (9, decimal_value("10000000.00")), // Fits i32 but exceeds the declaration.
         (9, decimal_value("-999999999.99")),
         (18, decimal_value("1.230")),
-        (38, TypedValue::decimal(displayed)),
-        (
-            65,
-            TypedValue::decimal(Decimal::from_storage_coefficient(&[0x7f; 29], 2)),
-        ),
-        (
-            65,
-            TypedValue::decimal(Decimal::from_storage_coefficient(&[0x7f; 33], 2)),
-        ),
+        (38, TypedValue::decimal(displayed).unwrap()),
         (12, TypedValue::bigint(125)),
     ] {
         let values = [
@@ -653,7 +649,7 @@ fn packing_a_decimal_column_never_rounds_or_truncates_an_input() {
             exceptional,
             TypedValue::NULL,
         ];
-        let t = LogicalType::decimal(sql_types::DecimalType::new(precision, 2).unwrap());
+        let t = LogicalType::decimal(precision, 2).unwrap();
         if precision == 38 {
             let batch = decimal_column(precision, 2, &values);
             assert!(batch.column(0).unwrap().decimal_view().is_none());

@@ -21,7 +21,7 @@ use sql_types::expression::{
 use sql_types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
 use sql_types::column::{ExpressionType, LogicalTypeId};
 use sql_types::{
-    CollationCoercibility, DecimalType, FractionalSecondsPrecision, LogicalType, TextCollation,
+    CollationCoercibility, FractionalSecondsPrecision, LogicalType, TextCollation,
 };
 
 use super::{BoundLiteral, ColumnRef, BoundColumnRef};
@@ -33,7 +33,7 @@ pub enum BoundExpr {
     TemporalLiteral(BoundTemporalLiteral),
     StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision },
     FromUnixTime { seconds: Box<Self>, precision: FractionalSecondsPrecision },
-    UnixTimestamp { local: Option<Box<Self>>, decimal: Option<DecimalType> },
+    UnixTimestamp { local: Option<Box<Self>>, decimal: Option<LogicalType> },
     DateUnit(Vec<u8>),
     UserVariable(Vec<u8>),
     Boolean(bool),
@@ -754,7 +754,7 @@ impl BoundExpr {
             Self::StatementTimestamp { utc, precision } => return Some(ExpressionType::new(LogicalType::temporal(sql_types::TemporalType::DateTime(*precision)), !utc)),
             Self::FromUnixTime { precision, .. } => return Some(ExpressionType::new(LogicalType::temporal(sql_types::TemporalType::DateTime(*precision)), true)),
             Self::UnixTimestamp { local, decimal } => return Some(match decimal {
-                Some(decimal) => ExpressionType::new(LogicalType::decimal(*decimal), true),
+                Some(decimal) => ExpressionType::new(decimal.clone(), true),
                 None => ExpressionType::new(LogicalType::BIGINT, true)
                     .with_display(if local.is_some() { 12 } else { 20 }, -1),
             }),

@@ -15,7 +15,7 @@
 //! A SQL kind for dispatch and a complete, owned type for expressions.
 
 use crate::{
-    BinaryStringType, BitType, CharacterType, DecimalType, EnumSetKind, EnumSetType,
+    BinaryStringType, BitType, CharacterType, EnumSetKind, EnumSetType,
     FloatingAccuracy, FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType,
     IntegerWidth, LobKind, TemporalType, TextLobType, TextType,
 };
@@ -114,7 +114,7 @@ use definition::{Definition, TypeRef};
 enum LogicalTypeInfo {
     None,
     Bit(BitType),
-    Decimal(DecimalType),
+    Decimal { precision: u8, scale: u8 },
     Floating(FloatingAccuracy),
     Fraction(FractionalSecondsPrecision),
     Character(CharacterType),
@@ -139,7 +139,18 @@ macro_rules! builtin {
     }};
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DecimalDeclarationError {
+    ZeroPrecision,
+    PrecisionTooLarge,
+    ScaleTooLarge,
+    ScaleExceedsPrecision,
+}
+
 impl LogicalType {
+    pub const MAX_DECIMAL_PRECISION: u8 = 65;
+    pub const MAX_DECIMAL_SCALE: u8 = 30;
+
     pub const NULL: Self = builtin!(Null);
     pub const TINYINT: Self = builtin!(TinyInt);
     pub const SMALLINT: Self = builtin!(SmallInt);
@@ -170,8 +181,8 @@ impl LogicalType {
     }
 
     /// Choose a signed coefficient that holds every value of this declaration.
-    pub const fn decimal_physical_type(decimal: DecimalType) -> PhysicalType {
-        match decimal.precision() {
+    const fn decimal_physical_type(precision: u8) -> PhysicalType {
+        match precision {
             1..=9 => PhysicalType::I32,
             10..=18 => PhysicalType::I64,
             19..=38 => PhysicalType::I128,
@@ -188,7 +199,7 @@ impl LogicalType {
             | UnsignedBigInt | Bit => PhysicalType::U64,
             Float | UnsignedFloat => PhysicalType::F32,
             Double | UnsignedDouble => PhysicalType::F64,
-            Decimal => Self::decimal_physical_type(self.as_decimal().expect("DECIMAL has a declaration")),
+            Decimal => Self::decimal_physical_type(self.decimal_precision().expect("DECIMAL has a declaration")),
             // Native date offsets count days, times and timestamps use microseconds.
             Date => PhysicalType::I32,
             DateTime | Time | Timestamp => PhysicalType::I64,
@@ -285,15 +296,42 @@ impl LogicalType {
         }
     }
 
-    pub fn decimal(decimal_type: DecimalType) -> Self {
-        Self::with_info(Id::Decimal, LogicalTypeInfo::Decimal(decimal_type))
+    /// Normalize the SQL spelling DECIMAL(0,0) and retain diagnostic order.
+    pub fn declare_decimal(precision: u64, scale: u64) -> Result<Self, DecimalDeclarationError> {
+        use DecimalDeclarationError::*;
+        if precision > u64::from(Self::MAX_DECIMAL_PRECISION) {
+            return Err(PrecisionTooLarge);
+        }
+        if scale > u64::from(Self::MAX_DECIMAL_SCALE) {
+            return Err(ScaleTooLarge);
+        }
+        if scale > precision {
+            return Err(ScaleExceedsPrecision);
+        }
+        let precision = if precision == 0 { 10 } else { precision as u8 };
+        Ok(Self::with_info(Id::Decimal, LogicalTypeInfo::Decimal { precision, scale: scale as u8 }))
     }
 
-    pub const fn as_decimal(&self) -> Option<DecimalType> {
+    pub fn decimal(precision: u8, scale: u8) -> Result<Self, DecimalDeclarationError> {
+        if precision == 0 {
+            return Err(DecimalDeclarationError::ZeroPrecision);
+        }
+        Self::declare_decimal(precision.into(), scale.into())
+    }
+
+    pub const fn decimal_parts(&self) -> Option<(u8, u8)> {
         match self.definition.get().info {
-            LogicalTypeInfo::Decimal(decimal_type) => Some(decimal_type),
+            LogicalTypeInfo::Decimal { precision, scale } => Some((precision, scale)),
             _ => None,
         }
+    }
+
+    pub const fn decimal_precision(&self) -> Option<u8> {
+        match self.decimal_parts() { Some((precision, _)) => Some(precision), None => None }
+    }
+
+    pub fn decimal_scale(&self) -> Option<u8> {
+        self.decimal_parts().map(|(_, scale)| scale)
     }
 
     pub fn floating(floating_type: FloatingType) -> Self {
@@ -450,3 +488,10 @@ impl LogicalType {
 
 #[cfg(test)]
 mod tests;
+
+impl std::hash::Hash for LogicalType {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id().hash(state);
+        self.decimal_parts().hash(state);
+    }
+}

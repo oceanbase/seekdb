@@ -17,7 +17,7 @@
 
 use crate::{BinaryKind, DecimalRef, Error, Temporal, TextKind, TypedValue};
 use sql_types::{
-    BitType, CharacterType, DecimalType, FloatingType, IntegerType, IntegerWidth, LogicalType,
+    BitType, CharacterType, FloatingType, IntegerType, IntegerWidth, LogicalType,
     LogicalTypeId as Id, PhysicalType, TemporalType, TextLobType, TextType,
 };
 use std::cmp::Ordering;
@@ -31,7 +31,7 @@ pub enum ScalarView<'a> {
     Float32(f32, FloatingType),
     Float64(f64, FloatingType),
     Temporal(Temporal, TemporalType),
-    Decimal(DecimalRef<'a>, DecimalType),
+    Decimal(DecimalRef<'a>, &'a LogicalType),
     Enum(u16, &'a LogicalType),
     Set(u64, &'a LogicalType),
     Binary(&'a [u8], BinaryKind),
@@ -102,7 +102,7 @@ impl<'a> ScalarView<'a> {
             Self::Unsigned(_, w) => LogicalType::integer(IntegerType::Unsigned(w)),
             Self::Float32(_, t) | Self::Float64(_, t) => LogicalType::floating(t),
             Self::Temporal(_, t) => LogicalType::temporal(t),
-            Self::Decimal(_, t) => LogicalType::decimal(t),
+            Self::Decimal(_, t) => t.clone(),
             Self::Bit(_, t) => LogicalType::bit(t),
             Self::Text(_, text, TextKind::Char(max_chars)) => {
                 LogicalType::char(CharacterType { max_chars, text })
@@ -188,7 +188,7 @@ impl<'a> ScalarView<'a> {
             Self::Enum(..) | Self::Temporal(_, TemporalType::Year) => PhysicalType::U16,
             Self::Temporal(_, TemporalType::Date) => PhysicalType::I32,
             Self::Temporal(..) => PhysicalType::I64,
-            Self::Decimal(_, t) => LogicalType::decimal_physical_type(t),
+            Self::Decimal(_, t) => t.physical_type(),
             _ => PhysicalType::Bytes,
         }
     }

@@ -155,7 +155,7 @@ impl Vector {
                     .map_or(ScalarView::Null(&self.logical_type), |v| {
                         ScalarView::Decimal(
                             DecimalRef::Scalar(v),
-                            self.logical_type.as_decimal().unwrap(),
+                            &self.logical_type,
                         )
                     })
             }

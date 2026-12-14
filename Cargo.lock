@@ -150,7 +150,6 @@ dependencies = [
  "catalog-metadata",
  "json",
  "parser",
- "sql-decimal",
  "sql-types",
 ]
 
@@ -1464,6 +1463,7 @@ name = "sql-decimal"
 version = "0.1.0"
 dependencies = [
  "num-bigint 0.4.8",
+ "sql-types",
 ]
 
 [[package]]
@@ -1471,7 +1471,6 @@ name = "sql-types"
 version = "0.1.0"
 dependencies = [
  "physical-types",
- "sql-decimal",
 ]
 
 [[package]]

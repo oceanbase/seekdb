@@ -192,7 +192,7 @@ fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
 
 #[test]
 fn resolved_columns_keep_their_declared_type_when_null_extended() {
-    use sql_types::{CollationCoercibility, DecimalType, LobKind, LogicalType, TextCollation};
+    use sql_types::{CollationCoercibility, LobKind, LogicalType, TextCollation};
     let text = TextCollation::Utf8mb4UnicodeCi;
     let varchar = ExpressionType::string(LogicalTypeId::Varchar, 20, text.catalog_id(), false).unwrap();
     let binary = ExpressionType::string(LogicalTypeId::Varbinary, 20, types::BINARY_COLLATION, false).unwrap();
@@ -200,7 +200,7 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
     assert_eq!(varchar.logical_type.text_type().unwrap().collation, text);
     assert_eq!(binary.logical_type.as_binary().unwrap().max_bytes, 20);
     assert!(binary.logical_type.text_type().is_none());
-    let decimal = LogicalType::decimal(DecimalType::new(14, 3).unwrap());
+    let decimal = LogicalType::decimal(14, 3).unwrap();
     let mut columns = vec![LogicalType::BIGINT, decimal, LogicalType::blob(LobKind::Regular)];
     columns.extend([varchar.logical_type, binary.logical_type]);
     for logical_type in columns {
@@ -248,7 +248,7 @@ fn decimal_and_utf8_widths_survive_union_binding() {
     let parsed = parse_query(sql);
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
     let result = |index: usize| query.projection[index].expression.expression_type().unwrap().logical_type;
-    assert_eq!(result(0).as_decimal(), Some(sql_types::DecimalType::new(7, 4).unwrap()));
+    assert_eq!(result(0).decimal_parts(), Some((7, 4)));
     assert_eq!(result(1).as_character().unwrap().max_chars, 2);
 }
 
@@ -314,11 +314,11 @@ fn load_set_cast_preserves_the_declaration_until_file_types_are_available() {
     assert!(matches!(
         bound,
         BoundExpr::Cast {
-            target: CastTarget::Decimal { decimal_type, zero_precision: true },
+            target: CastTarget::Decimal { precision: 10, scale: 0, zero_precision: true },
             value,
             ..
-        } if decimal_type.precision() == 10 && decimal_type.scale() == 0
-            && matches!(value.as_ref(), BoundExpr::UserVariable(name) if name == b"field")
+        }
+            if matches!(value.as_ref(), BoundExpr::UserVariable(name) if name == b"field")
     ));
     let (_, value) = assignments.next().unwrap();
     assert!(matches!(

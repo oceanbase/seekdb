@@ -70,7 +70,7 @@ pub use temporal::{
 };
 
 pub use aggregate::{Aggregate, AggregateFunction};
-pub use arithmetic::{Arithmetic, ArithmeticOperator};
+pub use arithmetic::{decimal_calculation, Arithmetic, ArithmeticOperator};
 pub use case::BoundCase;
 pub use grouping::{BindingWarning, BoundGrouping};
 pub use insert::{BoundInsert, BoundInsertSource, InsertAssignments, InsertRow, InsertRows, WriteColumn};

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use executor::plan::Projection;
 use scalar::{BinaryOp, Error, InputSlot, PhysicalExpr, PhysicalExprKind};
 use row_data::ScalarView;
-use sql_types::{DecimalType, IntegerType, TextType};
+use sql_types::{IntegerType, TextType};
 
 /// Each child was already interned using its own operation and inputs.
 #[derive(Eq, Hash, PartialEq)]
@@ -33,7 +33,7 @@ enum Key {
     TextLiteral(Arc<[u8]>, TextType),
     Binary(BinaryOp, usize, usize),
     AbsoluteInteger(usize, IntegerType),
-    AbsoluteDecimal(usize, DecimalType),
+    AbsoluteDecimal(usize, (u8, u8)),
     ToUtf8Text(usize, TextType),
     ConvertUtf8(usize, TextType),
     ToBinary(usize),
@@ -57,11 +57,11 @@ impl Key {
                 ScalarView::Text(bytes, text, _) => Self::TextLiteral(bytes.into(), text),
                 _ => return None,
             },
-            Binary(op, left, right) => Self::Binary(*op, identity(left), identity(right)),
+            Binary(op, left, right) => Self::Binary(op.clone(), identity(left), identity(right)),
             Absolute { input, result } if let Some(integer_type) = result.as_integer() => {
                 Self::AbsoluteInteger(identity(input), integer_type)
             }
-            Absolute { input, result } if let Some(decimal_type) = result.as_decimal() => {
+            Absolute { input, result } if let Some(decimal_type) = result.decimal_parts() => {
                 Self::AbsoluteDecimal(identity(input), decimal_type)
             }
             ToUtf8Text { input, target } => Self::ToUtf8Text(identity(input), *target),

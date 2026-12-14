@@ -8,4 +8,5 @@ publish = false
 layer = 10
 
 [dependencies]
+sql-types = { workspace = true }
 num-bigint = "0.4"

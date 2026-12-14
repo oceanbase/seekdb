@@ -80,13 +80,13 @@ fn numeric_functions_reject_non_numeric_results_with_the_same_payload_width() {
     assert_eq!(absolute(TypedValue::bigint(-3), time), Err(Error::TypeMismatch));
     assert_eq!(absolute(TypedValue::unsigned(1), bit), Err(Error::TypeMismatch));
     for precision in [9, 18, 38, 65] {
-        let decimal = DecimalType::new(precision, 2).unwrap();
-        let target = LogicalType::decimal(decimal);
+        let decimal = LogicalType::decimal(precision, 2).unwrap();
+        let target = decimal.clone();
         let kind = Node::assignment(0, &target, OverflowPolicy::Error).unwrap();
         assert!(matches!(kind, Node::AssignDecimal { target, .. } if target == decimal));
         assert_eq!(absolute(TypedValue::bigint(-3), target.clone()), Err(Error::TypeMismatch));
-        let input = TypedValue::decimal(Decimal::from_sql_text(b"-3.25").unwrap());
-        let expected = TypedValue::decimal(Decimal::from_sql_text(b"3.25").unwrap());
+        let input = TypedValue::decimal(Decimal::from_sql_text(b"-3.25").unwrap()).unwrap();
+        let expected = TypedValue::decimal_with_type(&target, Decimal::from_sql_text(b"3.25").unwrap()).unwrap();
         assert_eq!(absolute(input, target), Ok(expected));
     }
 }
@@ -382,119 +382,94 @@ fn physical_expressions_limit_depth_and_evaluation_work() {
 #[test]
 fn decimal_arithmetic_preserves_the_carry_and_full_width_integer_operand() {
     let left = Decimal::from_sql_text(b"0.2345").unwrap();
-    assert_eq!(left.exact_type(), DecimalType::new(4, 4).unwrap());
-    let right = Decimal::from_integer(i128::from(u64::MAX));
-    let result_type = left.exact_type().exact_add_sub_type(right.exact_type()).unwrap();
-    assert_eq!(result_type, DecimalType::new(25, 4).unwrap());
-    assert!(
-        DecimalType::new(65, 0).unwrap().exact_add_sub_type(left.exact_type()).is_err()
-    );
+    assert_eq!((left.required_precision(), left.scale()), (4, 4));
+    let result_type = LogicalType::decimal(25, 4).unwrap();
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::Input(crate::InputSlot(1)),
-        Node::Binary(BinaryOp::Decimal(DecimalOp::Add, result_type), 0, 1),
+        Node::Binary(BinaryOp::Decimal(DecimalOp::Add, result_type.clone()), 0, 1),
     ])
     .unwrap();
     assert_eq!(
-        program[2].evaluate(&[TypedValue::decimal(left), TypedValue::unsigned(u64::MAX)]),
-        Ok(TypedValue::decimal(
-            Decimal::from_sql_text(b"18446744073709551615.2345").unwrap(),
-        )),
+        program[2].evaluate(&[TypedValue::decimal(left).unwrap(), TypedValue::unsigned(u64::MAX)]),
+        Ok(TypedValue::decimal_with_type(&result_type, Decimal::from_sql_text(b"18446744073709551615.2345").unwrap()).unwrap()),
     );
-}
-
-#[test]
-fn nested_division_uses_sql_scale_and_retains_the_full_operand_value() {
-    let operand = sql_decimal::DecimalArithmeticType::from(DecimalType::new(8, 2).unwrap());
-    let inner = operand.divide(operand, 4).unwrap();
-    let outer = inner.divide(operand, 4).unwrap();
-    assert_eq!(inner.sql_scale(), 6);
-    assert_eq!(outer.sql_scale(), 10);
-    assert_eq!(outer.calculation_type().scale(), 18);
-
-    let inherited = inner.multiply(DecimalType::new(1, 0).unwrap().into()).unwrap();
-    assert_eq!(inherited.divide(operand, 4).unwrap().calculation_type().scale(), 18);
-    assert_eq!(operand.divide(inner, 4).unwrap().calculation_type().precision(), 42);
 }
 
 #[test]
 fn sql_division_truncates_at_the_calculation_scale_before_assignment() {
-    let left = DecimalType::new(8, 2).unwrap();
-    let left = sql_decimal::DecimalArithmeticType::from(left);
-    let calculation_type = left.divide(left, 4).unwrap().calculation_type();
-    assert_eq!(calculation_type.scale(), 18);
-    let destination = DecimalType::new(12, 4).unwrap();
+    // The binding rule for two DECIMAL(8,2) operands with increment 4.
+    let calculation_type = LogicalType::decimal(26, 18).unwrap();
+    let destination = LogicalType::decimal(12, 4).unwrap();
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::Input(crate::InputSlot(1)),
-        Node::Binary(BinaryOp::Decimal(DecimalOp::DivTruncate(DivisionByZero::Null), calculation_type), 0, 1),
-        Node::assignment(2, &LogicalType::decimal(destination), OverflowPolicy::Error).unwrap(),
+        Node::Binary(BinaryOp::Decimal(DecimalOp::DivTruncate(DivisionByZero::Null), calculation_type.clone()), 0, 1),
+        Node::assignment(2, &destination, OverflowPolicy::Error).unwrap(),
     ]).unwrap();
-    let value = |text: &[u8]| TypedValue::decimal(Decimal::from_sql_text(text).unwrap());
+    let value = |text: &[u8]| TypedValue::decimal(Decimal::from_sql_text(text).unwrap()).unwrap();
     let input = [value(b"-1.00"), value(b"6.00")];
-    assert_eq!(program[2].evaluate(&input), Ok(value(b"-0.166666666666666666")));
-    assert_eq!(program[3].evaluate(&input), Ok(value(b"-0.1667")));
+    assert_eq!(program[2].evaluate(&input), Ok(value(b"-0.166666666666666666").with_type(&calculation_type).unwrap()));
+    assert_eq!(program[3].evaluate(&input), Ok(value(b"-0.1667").with_type(&destination).unwrap()));
     assert_eq!(program[2].evaluate(&[value(b"1.00"), TypedValue::bigint(0)]), Ok(TypedValue::NULL));
 }
 
 #[test]
 fn decimal_arithmetic_keeps_precision_and_uses_the_resolved_scale() {
-    let wide = DecimalType::new(65, 2).unwrap();
-    let unit = DecimalType::new(65, 0).unwrap();
-    let left = Decimal::parse_literal(b"123456789012345678901234567890123456789.25", wide).unwrap();
-    let addend = Decimal::parse_literal(b"-0.25", wide).unwrap();
-    let sum = Decimal::parse_literal(b"123456789012345678901234567890123456789", wide).unwrap();
+    let wide = LogicalType::decimal(65, 2).unwrap();
+    let unit = LogicalType::decimal(65, 0).unwrap();
+    let left = Decimal::parse_literal(b"123456789012345678901234567890123456789.25", &wide).unwrap();
+    let addend = Decimal::parse_literal(b"-0.25", &wide).unwrap();
+    let sum = Decimal::parse_literal(b"123456789012345678901234567890123456789", &wide).unwrap();
 
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::Input(crate::InputSlot(1)),
-        Node::Constant(TypedValue::decimal(sum.clone())),
-        Node::Binary(BinaryOp::Decimal(DecimalOp::Add, wide), 0, 1),
+        Node::Constant(TypedValue::decimal(sum.clone()).unwrap()),
+        Node::Binary(BinaryOp::Decimal(DecimalOp::Add, wide.clone()), 0, 1),
         Node::Binary(BinaryOp::Compare(Comparison::Eq), 3, 2),
         Node::Binary(
-            BinaryOp::Decimal(DecimalOp::Div(DivisionByZero::Error), unit),
+            BinaryOp::Decimal(DecimalOp::Div(DivisionByZero::Error), unit.clone()),
             0,
             1,
         ),
     ])
     .unwrap();
     let inputs = [
-        TypedValue::decimal(left),
-        TypedValue::decimal(addend),
+        TypedValue::decimal(left).unwrap(),
+        TypedValue::decimal(addend).unwrap(),
     ];
 
     assert_eq!(
         program[3].evaluate(&inputs),
-        Ok(TypedValue::decimal(sum))
+        Ok(TypedValue::decimal_with_type(&wide, sum).unwrap())
     );
     assert_eq!(program[4].evaluate(&inputs), Ok(TypedValue::bigint(1)));
 
-    let one = Decimal::parse_literal(b"1.00", wide).unwrap();
-    let negative_two = Decimal::parse_literal(b"-2.0", DecimalType::new(65, 1).unwrap()).unwrap();
+    let one = Decimal::parse_literal(b"1.00", &wide).unwrap();
+    let negative_two = Decimal::parse_literal(b"-2.0", &LogicalType::decimal(65, 1).unwrap()).unwrap();
     assert_eq!(
         program[5].evaluate(&[
-                TypedValue::decimal(one),
-                TypedValue::decimal(negative_two)
+                TypedValue::decimal(one).unwrap(),
+                TypedValue::decimal(negative_two).unwrap()
             ]
         ),
-        Ok(TypedValue::decimal(
-            Decimal::parse_literal(b"-1", unit).unwrap()
-        ))
+        Ok(TypedValue::decimal_with_type(&unit, Decimal::parse_literal(b"-1", &unit).unwrap()).unwrap())
     );
 }
 
 #[test]
 fn decimal_cast_checks_rounding_overflow_and_preserves_sign_at_the_boundary() {
-    let wide = DecimalType::new(65, 2).unwrap();
-    let narrow = DecimalType::new(3, 1).unwrap();
-    let value = Decimal::parse_literal(b"-99.95", wide).unwrap();
-    assert_eq!(value.cast(narrow), Err(DecimalError::OutOfRange));
+    let wide = LogicalType::decimal(65, 2).unwrap();
+    let narrow = LogicalType::decimal(3, 1).unwrap();
+    let value = Decimal::parse_literal(b"-99.95", &wide).unwrap();
+    assert_eq!(value.cast(&narrow), Err(DecimalError::OutOfRange));
     assert_eq!(
         Decimal::from_signed_bytes(&value.signed_bytes(), value.scale()),
         Ok(value)
     );
-    assert!(Decimal::parse_literal(b"-000.000", wide).unwrap().is_zero());
-    assert_eq!(DecimalType::new(65, 31), Err(DecimalError::InvalidType));
+    assert!(Decimal::parse_literal(b"-000.000", &wide).unwrap().is_zero());
+    assert_eq!(LogicalType::decimal(65, 31), Err(sql_types::DecimalDeclarationError::ScaleTooLarge));
 }
 
 #[test]
@@ -557,7 +532,7 @@ fn unsigned_casts_use_the_resolved_width_and_preserve_u64_values() {
 fn exact_numeric_casts_round_before_checking_width_and_preserve_unsigned_magnitude() {
     let signed = IntegerType::Signed(IntegerWidth::Bits8);
     let unsigned = IntegerType::Unsigned(IntegerWidth::Bits64);
-    let decimal = |text: &str| TypedValue::decimal(Decimal::from_sql_text(text.as_bytes()).unwrap());
+    let decimal = |text: &str| TypedValue::decimal(Decimal::from_sql_text(text.as_bytes()).unwrap()).unwrap();
     let strict = OverflowPolicy::Error;
     let loose = OverflowPolicy::Clamp;
 

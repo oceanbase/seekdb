@@ -11,5 +11,4 @@ layer = 20
 catalog-metadata = { workspace = true }
 json = { workspace = true }
 parser = { workspace = true }
-sql-decimal = { workspace = true }
 sql-types = { workspace = true }

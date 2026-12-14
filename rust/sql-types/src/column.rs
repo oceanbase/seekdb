@@ -16,7 +16,7 @@
 
 pub use crate::LogicalTypeId;
 use crate::{
-    BinaryStringType, CharacterType, CollationCoercibility, DecimalType, FloatingType, FloatingWidth,
+    BinaryStringType, CharacterType, CollationCoercibility, FloatingType, FloatingWidth,
     FractionalSecondsPrecision,
     IntegerType::{self, Signed, Unsigned},
     IntegerWidth::{Bits16, Bits24, Bits32, Bits64, Bits8},
@@ -81,13 +81,13 @@ impl ExpressionType {
 
     pub fn precision(&self) -> i16 {
         self.logical_type
-            .as_decimal()
-            .map_or(self.display_precision, |decimal| i16::from(decimal.precision()))
+            .decimal_parts()
+            .map_or(self.display_precision, |decimal| i16::from(decimal.0))
     }
 
     pub fn scale(&self) -> i16 {
-        if let Some(decimal) = self.logical_type.as_decimal() {
-            i16::from(decimal.scale())
+        if let Some(decimal) = self.logical_type.decimal_parts() {
+            i16::from(decimal.1)
         } else if let Some(temporal) = self.logical_type.as_temporal() {
             temporal.fractional_seconds().map_or(0, |p| i16::from(p.digits()))
         } else if let Some(floating) = self.logical_type.as_floating() {
@@ -141,9 +141,9 @@ impl ExpressionType {
         use LogicalTypeId::*;
         let logical_type = match id {
             Decimal => {
-                let decimal = DecimalType::new(precision.try_into().ok()?, scale.try_into().ok()?).ok()?;
+                let decimal = LogicalType::decimal(precision.try_into().ok()?, scale.try_into().ok()?).ok()?;
                 return Some(
-                    Self::new(LogicalType::decimal(decimal), nullable).with_display(-1, i32::from(precision)),
+                    Self::new(decimal, nullable).with_display(-1, i32::from(precision)),
                 );
             }
             Float | UnsignedFloat | Double | UnsignedDouble => {

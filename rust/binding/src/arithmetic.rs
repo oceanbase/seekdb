@@ -244,3 +244,68 @@ impl NumericSigns for BoundExpr {
         self
     }
 }
+
+/// Infer the working precision separately from the scale exposed to a parent
+/// operation. Division computes in groups of nine decimal digits.
+pub fn decimal_calculation(
+    operator: ArithmeticOperator,
+    (left, left_scale): (&sql_types::LogicalType, u8),
+    (right, right_scale): (&sql_types::LogicalType, u8),
+    increment: u8,
+) -> Option<(sql_types::LogicalType, u8)> {
+    use sql_types::LogicalType;
+    use ArithmeticOperator::{Add, Divide, Multiply, Subtract};
+    let (lp, ls) = left.decimal_parts()?;
+    let (rp, rs) = right.decimal_parts()?;
+    if left_scale > ls || right_scale > rs || increment > LogicalType::MAX_DECIMAL_SCALE {
+        return None;
+    }
+    let (precision, scale, sql_scale) = match operator {
+        Add | Subtract => {
+            let scale = ls.max(rs);
+            ((lp-ls).max(rp-rs) + 1 + scale, scale, left_scale.max(right_scale))
+        }
+        Multiply => (lp+rp, ls+rs, left_scale+right_scale),
+        Divide => {
+            let aligned = |scale: u8| scale.div_ceil(9) * 9;
+            let scale = (aligned(left_scale) + aligned(right_scale))
+                .max(aligned(left_scale + right_scale + increment));
+            ((lp-ls+rs+scale).max(1), scale, (left_scale+increment).min(LogicalType::MAX_DECIMAL_SCALE))
+        }
+        _ => return None,
+    };
+    Some((LogicalType::decimal(precision, scale).ok()?, sql_scale))
+}
+
+#[cfg(test)]
+mod decimal_tests {
+    use super::{decimal_calculation, ArithmeticOperator::*};
+    use sql_types::LogicalType;
+
+    #[test]
+    fn nested_division_uses_sql_scale_and_retains_the_full_operand_value() {
+        let operand = LogicalType::decimal(8, 2).unwrap();
+        let x = (&operand, 2);
+        let (inner, scale) = decimal_calculation(Divide, x, x, 4).unwrap();
+        assert_eq!(scale, 6);
+        assert_eq!(inner.decimal_parts(), Some((26, 18)));
+        let (outer, sql_scale) = decimal_calculation(Divide, (&inner, scale), x, 4).unwrap();
+        assert_eq!(sql_scale, 10);
+        assert_eq!(outer.decimal_scale(), Some(18));
+        let unit = LogicalType::decimal(1, 0).unwrap();
+        let (product, inherited) = decimal_calculation(Multiply, (&inner, scale), (&unit, 0), 4).unwrap();
+        assert_eq!(decimal_calculation(Divide, (&product, inherited), x, 4).unwrap().0.decimal_scale(), Some(18));
+        assert_eq!(decimal_calculation(Divide, x, (&inner, scale), 4).unwrap().0.decimal_precision(), Some(42));
+    }
+
+    #[test]
+    fn exact_addition_reserves_a_carry_and_rejects_oversized_results() {
+        let x = LogicalType::decimal(4, 4).unwrap();
+        let y = LogicalType::decimal(20, 0).unwrap();
+        assert_eq!(decimal_calculation(Add, (&x, 4), (&y, 0), 0).unwrap().0.decimal_parts(), Some((25,4)));
+        for precision in [64, 65] {
+            let x = LogicalType::decimal(precision, 0).unwrap();
+            assert_eq!(decimal_calculation(Add, (&x, 0), (&y, 0), 0).is_some(), precision == 64);
+        }
+    }
+}

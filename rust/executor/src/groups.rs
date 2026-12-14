@@ -211,11 +211,11 @@ impl Group {
                     ..
                 } => match state {
                     Some(n) => TypedValue::decimal_with_type(
-                        *result_decimal_type,
-                        Decimal::parse_literal(n.to_string().as_bytes(), *result_decimal_type)
+                        result_decimal_type,
+                        Decimal::parse_literal(n.to_string().as_bytes(), result_decimal_type)
                             .map_err(Error::Decimal)?,
                     )?,
-                    None => TypedValue::null(scalar::LogicalType::decimal(*result_decimal_type)),
+                    None => TypedValue::null(result_decimal_type.clone()),
                 },
             };
             out.column(slot)?.set(row, value)?;

@@ -25,7 +25,7 @@ pub mod query;
 mod ddl_history;
 
 pub use ddl_history::is_table_ddl_operation;
-pub use sql_decimal::DecimalType;
+pub use logical_type::DecimalDeclarationError;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 

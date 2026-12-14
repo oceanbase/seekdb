@@ -74,7 +74,7 @@ pub enum AggregateExpr {
     GroupKey(InputSlot),
     CountAll,
     Count(InputSlot),
-    Sum { slot: InputSlot, result_decimal_type: scalar::DecimalType },
+    Sum { slot: InputSlot, result_decimal_type: LogicalType },
 }
 
 /// The inner child of an index nested loop is a correlated scan. Its key

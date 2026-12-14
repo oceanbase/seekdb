@@ -316,7 +316,7 @@ pub(crate) fn merge_types(
         let merged = ExpressionType::number(merge_integers(a, b), precision, 0, nullable)?;
         return Some(Some(merged));
     }
-    let exact = |value: &ExpressionType| value.logical_type.is_integer() || value.logical_type.as_decimal().is_some();
+    let exact = |value: &ExpressionType| value.logical_type.is_integer() || value.logical_type.decimal_parts().is_some();
     if exact(&left) && exact(&right) {
         let (left_digits, left_scale) = numeric_accuracy(&left);
         let (right_digits, right_scale) = numeric_accuracy(&right);
