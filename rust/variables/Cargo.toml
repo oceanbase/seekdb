@@ -10,6 +10,7 @@ name = "variables"
 crate-type = ["rlib"]
 
 [dependencies]
+logger = { workspace = true }
 sql-decimal = { workspace = true }
 
 [build-dependencies]

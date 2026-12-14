@@ -75,6 +75,8 @@ impl StorageEngine {
         let tablet_path = directory.metadata_path();
         let StorageDirectory { path: directory, lock, allow_create, .. } = directory;
         let wal_path = directory.join("wal");
+        let _recovery = tracing::info_span!("recovery", path = %directory.display()).entered();
+        tracing::info!("opening storage");
         let tablets = TabletStore::open_with_layout(
             &tablet_path, metadata, options.table_layout, durability, summary,
         ).map_err(Error::Tablet)?;
@@ -115,6 +117,7 @@ impl StorageEngine {
         let recovery = replay(&tablets, &stream, checkpoint)?;
         let checkpoint_scn = recovery.checkpoint_scn();
         let engine = recovery.promote().map_err(Error::Transaction)?;
+        tracing::info!(checkpoint_scn, "storage recovery complete");
         Ok(Self {
             engine: Arc::new(engine),
             tablet_lifecycle: Mutex::new(()),

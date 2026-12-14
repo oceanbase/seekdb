@@ -20,6 +20,7 @@ pub(super) fn diagnostic(diagnostic: Diagnostic) -> PgWireError {
         Severity::Error => "ERROR",
         Severity::Fatal => "FATAL",
     };
+    tracing::warn!(sqlstate = diagnostic.state.code(), severity, "SQL request failed");
     let mut info = ErrorInfo::new(
         severity.into(),
         diagnostic.state.code().into(),

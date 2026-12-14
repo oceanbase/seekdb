@@ -42,7 +42,43 @@ fn main() -> io::Result<()> {
     if install {
         return Config::install(configuration, values).map_err(config_error);
     }
-    let config = Arc::new(Config::open(configuration, values).map_err(config_error)?);
+    let mut config = Config::open(configuration, values).map_err(config_error)?;
+    let directory = engine::StorageDirectory::open(Path::new("."), true)
+        .map_err(|error| io::Error::other(format!("lock instance: {error:?}")))?;
+    configure_logging(&mut config);
+    let config = Arc::new(config);
+    tracing::info!("server starting");
+    let result = run(Arc::clone(&config), directory);
+    match &result {
+        Ok(()) => tracing::info!("server stopped"),
+        Err(error) => tracing::error!(%error, "server failed"),
+    }
+    result
+}
+
+fn configure_logging(config: &mut Config) {
+    let settings = config.snapshot();
+    let filter = |settings: &variables::Settings| {
+        settings.text(Key::SYSLOG_LEVEL).parse().expect("validated log filter")
+    };
+    // Logging is best effort even when the output is unavailable at startup.
+    let Ok(logger) = logger::Logger::start(
+        Path::new("log"),
+        filter(&settings.effective),
+        settings.effective.integer(Key::MAX_SYSLOG_FILE_SIZE),
+        settings.effective.integer(Key::MAX_SYSLOG_FILE_COUNT),
+    ) else {
+        return;
+    };
+    // The main thread retains the config through the final shutdown event.
+    config.on_change(move |old, new| {
+        if old.get(Key::SYSLOG_LEVEL) != new.get(Key::SYSLOG_LEVEL) {
+            logger.set_filter(filter(new));
+        }
+    });
+}
+
+fn run(config: Arc<Config>, directory: engine::StorageDirectory) -> io::Result<()> {
     let address = config.snapshot().effective.socket_address();
     let password = match env::var("SEEKDB_ROOT_PASSWORD") {
         Ok(value) => Some(value).filter(|value| !value.is_empty()),
@@ -56,7 +92,7 @@ fn main() -> io::Result<()> {
         ));
     }
     shutdown::install()?;
-    let instance = Instance::open(Path::new("."))
+    let instance = Instance::open(directory)
         .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?;
     let database = &instance.main;
     Catalog::new(database.engine())
@@ -72,9 +108,13 @@ fn main() -> io::Result<()> {
         let interval = std::time::Duration::from_millis(config.effective.integer(Key::MAINTENANCE_INTERVAL_MS));
         (interval, config.effective.integer(Key::MAINTENANCE_WORKERS) as usize)
     })?;
-    eprintln!("listening on {}", listener.local_addr()?);
+    let address = listener.local_addr()?;
+    tracing::info!(%address, "server ready");
+    // Process supervisors and sqltest consume this readiness notification.
+    eprintln!("listening on {address}");
     let mut connections = Connections(Vec::new());
     let result = connections.accept(&listener, database, &config, &authentication);
+    tracing::info!("stopping listener");
     drop(listener);
     let admission = database.engine().close_admission();
     drop(connections);
@@ -158,9 +198,11 @@ impl Connections {
                     Arc::clone(authentication),
                     next_id,
                 ) {
-                    eprintln!("start connection {next_id}: {error}");
+                    tracing::error!(session_id = next_id, %error, "failed to start connection");
                 }
                 next_id = next_id.wrapping_add(1).max(1);
+            } else {
+                tracing::warn!(limit = MAX_CONNECTIONS, "connection limit reached");
             }
         }
         Ok(())
@@ -176,14 +218,17 @@ impl Connections {
     ) -> io::Result<()> {
         let socket = stream.try_clone()?;
         let worker = thread::Builder::new().name("seekdb-client".into()).spawn(move || {
+            let _session = tracing::warn_span!("session", session_id = id).entered();
+            tracing::debug!("connection opened");
             let result = postgres::serve(&stream, instance, config, id, authentication);
             // The cancellation descriptor can still be open until the accept loop reaps it.
             let _ = stream.shutdown(Shutdown::Both);
             if let Err(error) = result {
                 if !shutdown::requested() {
-                    eprintln!("connection {id}: {error}");
+                    tracing::warn!(%error, "connection failed");
                 }
             }
+            tracing::debug!("connection closed");
         })?;
         self.0.push(WorkerConnection { socket, worker });
         Ok(())

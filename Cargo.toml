@@ -60,6 +60,7 @@ file-io = { path = "rust/file-io" }
 fulltext = { path = "rust/fulltext" }
 json = { path = "rust/json" }
 kv = { path = "rust/kv" }
+logger = { path = "rust/logger" }
 native-catalog = { path = "rust/native-catalog" }
 optimizer = { path = "rust/optimizer" }
 parser = { path = "rust/parser" }

@@ -71,7 +71,13 @@ impl CheckpointStore {
             .acknowledge_checkpoint_records(&records)
             .map_err(Error::Transaction)?;
         *selected.selected_scn = records.replay_scn();
-        recycle.advance_through(records.required_wal_lsn()).map_err(Error::Wal)
+        let recycled = recycle.advance_through(records.required_wal_lsn()).map_err(Error::Wal)?;
+        drop(selected);
+        tracing::info!(
+            replay_scn = records.replay_scn(), required_lsn = records.required_wal_lsn(),
+            recycled_through = recycled, "checkpoint published"
+        );
+        Ok(recycled)
     }
 
     pub(super) fn reclaim_retired(

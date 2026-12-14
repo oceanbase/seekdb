@@ -4470,6 +4470,7 @@ impl Engine {
         drop(state);
         drop(retired);
         self.check_append(apply.mark_applied())?;
+        tracing::debug!(tx_id = id.0, scn = position.scn, lsn = position.lsn, "transaction aborted");
         Ok(outcome)
     }
 
@@ -4608,6 +4609,8 @@ impl Engine {
         }
         pending.pop_first();
         self.publisher.wake_head(&pending);
+        drop(pending);
+        tracing::debug!(tx_id = id.0, scn = receipt.scn, lsn = receipt.lsn, "transaction committed");
         Ok(outcome)
     }
 

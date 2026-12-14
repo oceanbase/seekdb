@@ -103,7 +103,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
     }
     if let Some(failure) = engine::transaction_failure(&error) {
         if failure == Failure::CommitUnknown {
-            eprintln!("SQL commit outcome unknown: {error}");
+            tracing::error!(%error, "SQL commit outcome unknown");
         }
         return Ok(transaction(failure));
     }
@@ -121,7 +121,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
         }
     }
 
-    eprintln!("SQL execution failed: {error}");
+    tracing::error!(%error, "SQL execution failed");
     if error.find::<error::resource::DiskFull>().is_some()
         || error
             .find::<io::Error>()

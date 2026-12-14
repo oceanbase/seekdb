@@ -14,7 +14,7 @@
 
 //! Each owner drops its maintenance handle before closing the engine.
 use crate::{Error, MaintenanceControl, StorageEngine};
-use std::io::{self, Write};
+use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -37,14 +37,14 @@ impl Drop for MaintenanceWorker {
 // Returning from a failed background thread would leave the server accepting
 // writes without a working checkpoint or trustworthy storage metadata.
 pub(super) fn supervised(name: &str, run: impl FnOnce() -> Result<(), Error>) {
-    let mut stderr = io::stderr();
+    let _worker = tracing::info_span!("maintenance", worker = name).entered();
     match catch_unwind(AssertUnwindSafe(run)) {
         Ok(Ok(())) => return,
         Ok(Err(error)) => {
-            let _ = writeln!(stderr, "{name} failed: {error:?}");
+            tracing::error!(?error, "maintenance failed");
         }
         Err(_) => {
-            let _ = writeln!(stderr, "{name} panicked");
+            tracing::error!("maintenance panicked");
         }
     }
     std::process::abort();
@@ -82,10 +82,7 @@ impl StorageEngine {
                     match report {
                         Ok(Some(report)) if report.recycled_through > last_recycled => {
                             last_recycled = report.recycled_through;
-                            let _ = writeln!(
-                                io::stderr(),
-                                "{name} recycled WAL through {last_recycled}"
-                            );
+                            tracing::info!(through_lsn = last_recycled, "WAL recycled");
                         }
                         Ok(_) => {}
                         Err(error) if error.retry_maintenance() => continue,
