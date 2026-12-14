@@ -16,7 +16,7 @@ use super::{
     compile_read, parse, table_name, DdlStatement, QueryError, Reply, Session, Statement, TransactionCommand,
     Value,
 };
-use crate::compiler::{BlockStep, QuerySource, TableReference};
+use crate::{statement::BlockStep, QuerySource, TableReference};
 use std::collections::HashMap;
 
 #[derive(Clone)]

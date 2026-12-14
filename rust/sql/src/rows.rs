@@ -57,7 +57,7 @@ impl TableLayout {
         self.defaults.get(slot)?.as_ref()
     }
 
-    pub(crate) fn checks(&self, table: &crate::compiler::CreateTable<'_>) -> Result<Vec<crate::compiler::CheckConstraint>, QueryError> {
+    pub(crate) fn checks(&self, table: &crate::ddl::CreateTable<'_>) -> Result<Vec<crate::ddl::CheckConstraint>, QueryError> {
         table.bind_checks(&self.columns).map_err(QueryError::plan)
     }
 
@@ -68,7 +68,7 @@ pub(crate) struct Table {
     versioned: Option<crate::Table>,
     records: Vec<record::Record>,
     name: String,
-    checks: Vec<crate::compiler::CheckConstraint>,
+    checks: Vec<crate::ddl::CheckConstraint>,
     routing: Option<partition::Routing>,
     partitions: Vec<Partition>,
     hash_slot: Option<usize>,
@@ -101,7 +101,7 @@ fn row_detail(row: &[Value]) -> String {
 struct ChildPartition {
     name: String,
     required: Vec<bool>,
-    checks: Vec<crate::compiler::CheckConstraint>,
+    checks: Vec<crate::ddl::CheckConstraint>,
 }
 
 impl Table {
@@ -590,13 +590,13 @@ impl Access<'_> {
                 primary_key: columns.first().map(|c| c.id), columns, versioned: Some(versioned),
             });
         }
-        let parsed = crate::compiler::parse_statement(
+        let parsed = crate::parse_statement(
             &table.definition,
-            crate::compiler::StackBounds { low: 0, high: usize::MAX },
-            crate::compiler::CompileSettings::postgres(),
+            crate::StackBounds { low: 0, high: usize::MAX },
+            crate::CompileSettings::postgres(),
         ).map_err(|_| QueryError::Unsupported)?;
-        let crate::compiler::Statement::Ddl {
-            command: crate::compiler::DdlStatement::CreateTable(create),
+        let crate::Statement::Ddl {
+            command: crate::DdlStatement::CreateTable(create),
             ..
         } = parsed
             .classify::<()>()
@@ -644,10 +644,10 @@ impl Access<'_> {
     pub(crate) fn write_table(
         &self,
         source: TableReference<'_>,
-        kind: &crate::compiler::WriteKind,
+        kind: &crate::WriteKind,
     ) -> Result<WriteTable<Table>, QueryError> {
         let mut table = self.table(source)?;
-        if !matches!(kind, crate::compiler::WriteKind::Insert) {
+        if !matches!(kind, crate::WriteKind::Insert) {
             table.expose_record_fields()?;
         }
         let columns = table
@@ -681,11 +681,11 @@ impl ReadCatalog for Access<'_> {
     fn lookup_table(
         &mut self,
         source: TableReference<'_>,
-    ) -> Result<ReadTable<Table>, crate::compiler::StatementError<QueryError>> {
+    ) -> Result<ReadTable<Table>, crate::StatementError<QueryError>> {
         let mut table = self
             .table(source)
-            .map_err(crate::compiler::StatementError::Catalog)?;
-        table.expose_record_fields().map_err(crate::compiler::StatementError::Catalog)?;
+            .map_err(crate::StatementError::Catalog)?;
+        table.expose_record_fields().map_err(crate::StatementError::Catalog)?;
         Ok(ReadTable {
             database: source.database.unwrap_or(self.database).to_vec(),
             name: source.name.to_vec(),

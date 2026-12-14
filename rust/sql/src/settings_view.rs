@@ -21,7 +21,7 @@ use executor::{
 };
 use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
-use crate::compiler::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
+use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
 use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, IntegerWidth, SqlType};
 
 use crate::rows::NoIndex;
@@ -104,7 +104,7 @@ pub(crate) fn select_rows(
         rows: Vec::new(),
     };
     let plan =
-        crate::compiler::prepare_select(database, query, false, || Ok(view.clone())).map_err(QueryError::plan)?;
+        crate::prepare_select(database, query, false, || Ok(view.clone())).map_err(QueryError::plan)?;
     view.rows = rows;
     let mut rows = Vec::new();
     plan.execute(
@@ -140,9 +140,9 @@ impl ReadCatalog for View {
     fn lookup_table(
         &mut self,
         source: TableReference<'_>,
-    ) -> Result<ReadTable<()>, crate::compiler::StatementError<QueryError>> {
+    ) -> Result<ReadTable<()>, crate::StatementError<QueryError>> {
         if source.name != self.name {
-            return Err(crate::compiler::StatementError::Catalog(QueryError::UnknownTable));
+            return Err(crate::StatementError::Catalog(QueryError::UnknownTable));
         }
         let columns = self.columns.clone();
         Ok(ReadTable {

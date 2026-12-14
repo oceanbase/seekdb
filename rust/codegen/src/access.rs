@@ -18,7 +18,7 @@ mod ann;
 mod fulltext;
 pub(super) use fulltext::{fulltext_search, match_predicate};
 pub(super) use ann::ann_search;
-use crate::logical_plan::Unsupported;
+use optimizer::Unsupported;
 use catalog_metadata::{AnnIndex, FulltextIndex};
 use executor::plan::{PrimaryKeySelection, PrimaryKeyOperand};
 use row_data::Value;

@@ -15,13 +15,8 @@
 //! SQL sessions, planning and execution over the storage engine.
 
 mod catalog;
-mod codegen;
-mod compiler;
 mod ddl;
-mod logical_plan;
-mod optimizer;
 mod point_read;
-mod rewrite;
 mod row_store;
 mod rows;
 mod select;
@@ -41,16 +36,18 @@ pub use row_store::RowStore;
 pub use select::SelectColumn;
 pub use session::{PreparedMetadata, QueryError, Reply, Session};
 
-use compiler::{
-    parse_statement, prepare_select, prepare_write, ColumnChange, ColumnDefault, CompileSettings,
-    CompiledQuery, CompiledWrite, DdlStatement, ParsedStatement, PrepareError, QuerySource,
-    ReadCatalog, ReadTable, SavepointCommand, SessionCommand, SessionValue, StackBounds, Statement,
-    StatementError, TableReference, TransactionAccess, TransactionCommand, TransactionIsolation,
-    TransactionSetting, VariableAssignment, VariableProjection, VariableScope, VariableValue,
-    WriteColumn, WriteKind, WriteSource, WriteTable,
-};
+use ddl::{ColumnChange, DdlStatement};
+use parser::{TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};
 use point_read::PointRead;
 use row_store::{Error as RowStoreError, Table};
+use select::{prepare_select, CompiledQuery, ReadCatalog, ReadTable};
+use settings::CompileSettings;
+use statement::{
+    parse_statement, ParsedStatement, PrepareError, QuerySource, SavepointCommand, SessionCommand,
+    SessionValue, StackBounds, Statement, StatementError, TableReference, TransactionCommand,
+    VariableAssignment, VariableProjection, VariableValue, WriteSource,
+};
+use write::{prepare_write, ColumnDefault, CompiledWrite, WriteColumn, WriteKind, WriteTable};
 
 #[cfg(test)]
 mod tests;

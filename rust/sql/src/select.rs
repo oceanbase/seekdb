@@ -13,11 +13,10 @@
 // limitations under the License.
 
 use catalog_metadata::Table;
-use executor::{ExecContext, StatementReader};
-pub use executor::QueryBatches;
+use executor::{ExecContext, QueryBatches, StatementReader};
 use binding::bound::{BoundColumnRef, BoundExpr, BoundTable, CatalogColumnId};
 use catalog_metadata::{AnnIndex, FulltextIndex};
-use crate::codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
+use codegen::{ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use row_data::{ColumnDesc, Value};
 use sql_types::SqlType;
@@ -233,8 +232,8 @@ pub fn prepare_select<C: ReadCatalog>(
         .collect::<Result<Vec<_>, _>>().map_err(StatementError::Catalog)?;
     let mut bound = bound.map_err(|err| StatementError::binding_error(err, |error| error))?
         .ok_or(StatementError::Unsupported)?;
-    crate::rewrite::query(&mut bound);
-    let logical = crate::optimizer::optimize(bound)?;
+    rewrite::query(&mut bound);
+    let logical = optimizer::optimize(bound)?;
     let mut storage = StorageCatalog { catalog: &mut catalog, tables };
     let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
     if !storage.tables.is_empty() { return Err(StatementError::Unsupported); }

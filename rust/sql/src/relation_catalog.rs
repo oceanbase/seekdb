@@ -18,7 +18,7 @@ use crate::{
 };
 use catalog_metadata::{Column, ColumnVisibility};
 use crate::RowStore as Instance;
-use crate::compiler::QuerySource;
+use crate::QuerySource;
 use engine::Snapshot;
 
 #[derive(Clone)]
@@ -82,17 +82,17 @@ pub(crate) fn relations(
             persistence,
             partition,
         });
-        let statement = crate::compiler::parse_statement(
+        let statement = crate::parse_statement(
             &catalog.table.definition,
-            crate::compiler::StackBounds {
+            crate::StackBounds {
                 low: 0,
                 high: usize::MAX,
             },
-            crate::compiler::CompileSettings::postgres(),
+            crate::CompileSettings::postgres(),
         )
         .map_err(|_| QueryError::InvalidRow)?;
-        let crate::compiler::Statement::Ddl {
-            command: crate::compiler::DdlStatement::CreateTable(create),
+        let crate::Statement::Ddl {
+            command: crate::DdlStatement::CreateTable(create),
             ..
         } = statement.classify::<()>().map_err(|_| QueryError::InvalidRow)?
         else {
@@ -258,7 +258,7 @@ pub(crate) fn partition_bound(source: &[u8]) -> Option<PartitionBound> {
     let parsed = syntax(source)?;
     let part = parsed.root().create_partition()?;
     let value = |node: &parser::Node| {
-        if let Some((_, expr)) = crate::compiler::compile_index_expression(node, &[]) {
+        if let Some((_, expr)) = crate::ddl::compile_index_expression(node, &[]) {
             match expr.evaluate(&[]).ok()? {
                 row_data::Value::Signed(n) => return Some(n.to_string()),
                 row_data::Value::Unsigned(n) => return Some(n.to_string()),

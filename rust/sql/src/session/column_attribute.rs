@@ -15,7 +15,7 @@
 use super::{parse, table_name, Access, DdlStatement, QueryError, Session, Statement, TableReference};
 use parser::NodeKind;
 use row_data::Value;
-use crate::compiler::ColumnAttribute;
+use crate::ddl::ColumnAttribute;
 
 impl Session {
     pub(super) fn alter_column_attribute(

@@ -40,7 +40,7 @@ impl Access<'_> {
         else {
             return Ok(None);
         };
-        let parsed = parse(&body, crate::compiler::CompileSettings::postgres())?;
+        let parsed = parse(&body, crate::CompileSettings::postgres())?;
         let function = parsed.integer_function().ok_or(QueryError::InvalidRow)?;
         if function.returns_set {
             return Err(QueryError::semantic(

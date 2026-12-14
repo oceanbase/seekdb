@@ -16,6 +16,16 @@ use binding::{TemporalConversionError, TemporalConverter, TemporalKind, Temporal
 use row_data::{DateRepresentation, FractionalSecondsMode, Temporal};
 use sql_types::{FractionalSecondsPrecision, TemporalType};
 
+/// Capture once per statement so every row and partition bound uses the same time.
+pub(super) fn statement_timestamp() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(elapsed) => i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX),
+        Err(before) => -i64::try_from(before.duration().as_micros()).unwrap_or(i64::MAX),
+    }
+}
+
 pub(super) struct NativeTemporalLiterals;
 
 impl TemporalConverter for NativeTemporalLiterals {

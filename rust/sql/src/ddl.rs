@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::codegen;
 use parser::{AlterTableOptionSyntax, DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource, TableMutationSyntax, TableNameSyntax};
 
 pub use binding::ddl::CreateIndex;
@@ -176,7 +175,6 @@ pub(crate) fn prepare_ddl<E>(node: &Node) -> Result<Option<DdlStatement<'_>>, St
                 temporary: syntax.temporary,
                 unlogged: syntax.unlogged,
                 inheritance: syntax.inheritance,
-                ignored_engines: ddl.ignored_engines,
                 options: syntax.options,
                 elements: syntax.elements,
                 partition: syntax.partition,
@@ -335,7 +333,6 @@ pub struct CreateTable<'sql> {
     pub if_not_exists: bool,
     pub temporary: bool,
     pub unlogged: bool,
-    pub ignored_engines: Vec<&'sql [u8]>,
     pub options: &'sql [Node],
     pub inheritance: Option<(parser::Span, &'sql [Node])>,
     elements: &'sql [Node],
@@ -417,7 +414,6 @@ impl HashPartition {
 
 pub struct InlineIndex {
     pub name: Vec<u8>,
-    pub slot: usize,
 }
 
 impl<'sql> CreateTable<'sql> {
@@ -520,10 +516,6 @@ impl<'sql> CreateTable<'sql> {
     }
 
     /// Bind column and inline index declarations after the caller authorizes the target.
-    pub fn bind_elements<E>(&self) -> Result<CreateTableElements, StatementError<E>> {
-        self.bind_elements_for_storage(false)
-    }
-
     pub fn bind_elements_for_storage<E>(&self, allow_lobs: bool) -> Result<CreateTableElements, StatementError<E>> {
         let (indexes, elements): (Vec<_>, Vec<_>) = self.elements.iter()
             .partition(|element| matches!(element.table_index_source(), Some(TableIndexSource::Explicit(_))));
@@ -565,7 +557,7 @@ fn bind_inline_indexes<E>(elements: &[&Node], columns: &[ColumnDefinition]) -> R
         if columns[slot].key_position != 0 || !columns[slot].data_type.supports_native_index_key() {
             return Err(StatementError::Unsupported);
         }
-        indexes.push(InlineIndex { name: name.to_vec(), slot });
+        indexes.push(InlineIndex { name: name.to_vec() });
     }
     Ok(indexes)
 }

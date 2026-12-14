@@ -14,7 +14,7 @@
 
 use super::{collect_partition_children, parse, DdlStatement, QueryError, Session, Statement};
 use native_catalog::{relation::DefinitionKind, TableName};
-use crate::compiler::CreateTable;
+use crate::ddl::CreateTable;
 
 impl Session {
     // The persisted physical schema uses base types. Preserve the declared

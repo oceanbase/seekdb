@@ -18,11 +18,11 @@ use super::{
 use catalog_metadata::{Column, ColumnType, ColumnVisibility};
 use native_catalog::{relation::DefinitionKind, TableName};
 use row_data::Value;
-use crate::compiler::{QuerySource, RecordProjection};
+use crate::{ddl::RecordProjection, QuerySource};
 use sql_types::{column::ScalarType, DomainType, IntegerType, IntegerWidth};
 
 fn projections<'a>(
-    parsed: &'a crate::compiler::ParsedStatement<'_>,
+    parsed: &'a crate::ParsedStatement<'_>,
 ) -> Result<Vec<RecordProjection<'a>>, QueryError> {
     match parsed.classify::<QueryError>().map_err(QueryError::plan)? {
         Statement::Ddl {
@@ -43,7 +43,7 @@ pub(super) fn dependent(
         .list_definitions(DefinitionKind::View, snapshot, database)
         .map_err(QueryError::catalog)?
     {
-        let parsed = parse(&source, crate::compiler::CompileSettings::postgres())?;
+        let parsed = parse(&source, crate::CompileSettings::postgres())?;
         if projections(&parsed)?
             .iter()
             .any(|column| column.relation == Some(relation.as_bytes()))
@@ -120,7 +120,7 @@ fn evaluate(
 }
 
 pub(crate) fn scalar_fields(access: &Access<'_>, source: &[u8]) -> Result<Vec<Column>, QueryError> {
-    let parsed = parse(source, crate::compiler::CompileSettings::postgres())?;
+    let parsed = parse(source, crate::CompileSettings::postgres())?;
     let items = projections(&parsed)?;
     if items.iter().any(|item| item.relation.is_some()) {
         return Err(QueryError::Unsupported);
@@ -137,7 +137,7 @@ pub(super) fn dependent_type(
         .list_definitions(DefinitionKind::Composite, snapshot, name.database)
         .map_err(QueryError::catalog)?
     {
-        let parsed = parse(&source, crate::compiler::CompileSettings::postgres())?;
+        let parsed = parse(&source, crate::CompileSettings::postgres())?;
         if let Statement::Ddl {
             command: DdlStatement::CreateComposite(def),
             ..
@@ -184,7 +184,7 @@ fn check_dependents(
 impl Session {
     pub(super) fn create_composite(
         &mut self,
-        def: crate::compiler::CreateTable<'_>,
+        def: crate::ddl::CreateTable<'_>,
         source: &[u8],
     ) -> Result<(), QueryError> {
         self.with_schema_change(|session, tx| {
@@ -261,7 +261,7 @@ impl Session {
                     .find_definition(DefinitionKind::View, &access.snapshot, name)
                     .map_err(QueryError::catalog)?
                 {
-                    let parsed = parse(&old, crate::compiler::CompileSettings::postgres())?;
+                    let parsed = parse(&old, crate::CompileSettings::postgres())?;
                     let previous = self::projections(&parsed)?;
                     let original = evaluate(&access, &previous, true)?.0;
                     if original.len() > columns.len() {

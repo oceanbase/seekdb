@@ -17,10 +17,10 @@ use catalog_metadata::Table;
 use executor::StatementWriter;
 use executor::plan::write::WriteOperation;
 
-use crate::{catalog::Snapshot, codegen, StatementError, TableReference, WriteSource};
+use crate::{catalog::Snapshot, StatementError, TableReference, WriteSource};
 
 pub use binding::WriteKind;
-pub use crate::codegen::{ColumnDefault, WriteColumn};
+pub use codegen::{ColumnDefault, WriteColumn};
 
 pub struct WriteTable<T> {
     pub handle: T,
@@ -36,8 +36,6 @@ pub struct CompiledWrite<T> {
     pub kind: WriteKind,
     operation: WriteOperation,
     parameter_types: std::collections::BTreeMap<usize, sql_types::SqlType>,
-    timeout_hint_us: Option<u64>,
-    column_names: Vec<(u64, Vec<u8>)>,
 }
 
 pub fn prepare_write<T, E>(
@@ -67,21 +65,10 @@ pub fn prepare_write<T, E>(
         kind: target.kind,
         operation,
         parameter_types,
-        timeout_hint_us: node.write_timeout_us(),
-        column_names: table.catalog.columns.into_iter().map(|column| (column.id, column.name)).collect(),
     })
 }
 
 impl<T> CompiledWrite<T> {
-    pub fn timeout_hint_us(&self) -> Option<u64> {
-        self.timeout_hint_us
-    }
-
-    pub fn column_name(&self, id: u64) -> Option<&[u8]> {
-        self.column_names.iter().find(|(column, _)| *column == id)
-            .map(|(_, name)| name.as_slice())
-    }
-
     pub fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
         (0..count).map(|slot| self.parameter_types.get(&slot).copied()).collect()
     }

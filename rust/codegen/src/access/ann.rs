@@ -19,7 +19,7 @@ use binding::bound::{AnnOrder, BoundExpr, OutputColumn, RelationId, BoundColumnR
 use sql_types::column::ScalarType;
 use sql_types::IntegerType;
 
-use crate::logical_plan::Unsupported;
+use optimizer::Unsupported;
 use super::AccessStrategy;
 
 pub(crate) fn ann_search<I>(

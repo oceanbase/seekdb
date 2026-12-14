@@ -58,7 +58,7 @@ fn validate_bound_expression(node: &parser::Node) -> Result<(), QueryError> {
         if value
             .literal()
             .is_some_and(|v| v.kind == parser::LiteralKind::Integer)
-            || crate::compiler::compile_index_expression(value, &[])
+            || crate::ddl::compile_index_expression(value, &[])
                 .is_some_and(|(ty, _)| matches!(ty, sql_types::SqlType::Integer(_)))
         {
             return Err(
@@ -70,7 +70,7 @@ fn validate_bound_expression(node: &parser::Node) -> Result<(), QueryError> {
     Ok(())
 }
 
-pub(super) fn validate_parent(table: &crate::compiler::CreateTable<'_>) -> Result<(), QueryError> {
+pub(super) fn validate_parent(table: &crate::ddl::CreateTable<'_>) -> Result<(), QueryError> {
     if table.inheritance.is_some() {
         return Err(QueryError::semantic(
             "0A000",
@@ -236,7 +236,7 @@ impl Session {
             PartitionBoundSyntax::Hash { .. } | PartitionBoundSyntax::Default => vec![],
         };
         let mut frozen = None;
-        let clock = crate::compiler::StatementTime::capture();
+        let micros = crate::temporal::statement_timestamp();
         for node in nodes.into_iter().rev() {
             let Some((_, precision)) = node.statement_timestamp() else {
                 continue;
@@ -244,10 +244,6 @@ impl Session {
             if precision > 6 {
                 return Err(QueryError::Unsupported);
             }
-            let micros = clock
-                .evaluation(None)
-                .statement_timestamp
-                .ok_or(QueryError::InvalidRow)?;
             let unit = 10i64.pow(6 - precision as u32);
             let dt = row_data::CalendarDateTime::from_epoch(Some((micros + unit / 2) / unit * unit))
                 .ok_or(QueryError::InvalidRow)?;
@@ -297,7 +293,7 @@ impl Session {
         definition.push(b')');
         for (name, attributes) in child.overrides() {
             use parser::NodeKind;
-            use crate::compiler::ColumnAttribute;
+            use crate::ddl::ColumnAttribute;
             for node in attributes {
                 let change = match node.kind() {
                     NodeKind::NotNull => ColumnAttribute::NotNull(true),
@@ -432,7 +428,7 @@ impl Session {
 impl Session {
     pub(super) fn validate_partition_key(
         &self,
-        table: &crate::compiler::CreateTable<'_>,
+        table: &crate::ddl::CreateTable<'_>,
     ) -> Result<(), QueryError> {
         use parser::NodeKind;
         if let Some(name) = table.unknown_partition_strategy() {

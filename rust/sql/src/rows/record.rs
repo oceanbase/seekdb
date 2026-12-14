@@ -13,21 +13,21 @@
 // limitations under the License.
 
 use super::{table_name, Access, IntegerType, QueryError, SqlType, Table, TableReference, Value};
-use crate::compiler::{CreateTable, DdlStatement, Statement};
+use crate::{ddl::CreateTable, DdlStatement, Statement};
 
-fn definition(table: &native_catalog::relation::Table) -> Result<crate::compiler::ParsedStatement<'_>, QueryError> {
-    crate::compiler::parse_statement(
+fn definition(table: &native_catalog::relation::Table) -> Result<crate::ParsedStatement<'_>, QueryError> {
+    crate::parse_statement(
         &table.definition,
-        crate::compiler::StackBounds {
+        crate::StackBounds {
             low: 0,
             high: usize::MAX,
         },
-        crate::compiler::CompileSettings::postgres(),
+        crate::CompileSettings::postgres(),
     )
     .map_err(|_| QueryError::InvalidRow)
 }
 
-fn create<'a>(parsed: &'a crate::compiler::ParsedStatement<'_>) -> Result<CreateTable<'a>, QueryError> {
+fn create<'a>(parsed: &'a crate::ParsedStatement<'_>) -> Result<CreateTable<'a>, QueryError> {
     match parsed.classify::<QueryError>().map_err(QueryError::plan)? {
         Statement::Ddl {
             command: DdlStatement::CreateTable(create),
@@ -128,13 +128,13 @@ impl Access<'_> {
                 format!("type {:?} does not exist", name.table),
             ));
         };
-        let parsed = crate::compiler::parse_statement(
+        let parsed = crate::parse_statement(
             &source,
-            crate::compiler::StackBounds {
+            crate::StackBounds {
                 low: 0,
                 high: usize::MAX,
             },
-            crate::compiler::CompileSettings::postgres(),
+            crate::CompileSettings::postgres(),
         )
         .map_err(|_| QueryError::InvalidRow)?;
         let referenced = match parsed.classify::<QueryError>().map_err(QueryError::plan)? {

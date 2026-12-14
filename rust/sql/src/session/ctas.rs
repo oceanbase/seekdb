@@ -17,7 +17,7 @@ use std::num::NonZeroUsize;
 use crate::rows::Writer;
 use executor::{ScanReader, StatementWriter};
 use row_data::OwnedRow;
-use crate::compiler::{CreateTable, SelectColumn, Statement};
+use crate::{ddl::CreateTable, SelectColumn, Statement};
 use sql_types::{IntegerType, IntegerWidth, SqlType};
 
 use crate::session::{parse, QueryError, Session};
@@ -101,7 +101,7 @@ impl Session {
         // its storage layout before publishing the schema and typed rows together.
         let parsed = parse(&definition, self.compile_settings())?;
         let Statement::Ddl {
-            command: crate::compiler::DdlStatement::CreateTable(schema),
+            command: crate::DdlStatement::CreateTable(schema),
             ..
         } = parsed.classify::<QueryError>().map_err(QueryError::plan)?
         else {

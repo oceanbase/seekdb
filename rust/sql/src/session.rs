@@ -158,7 +158,7 @@ pub enum Reply {
 }
 
 pub(crate) type QueryRows = SettingsResult;
-pub(crate) type SettingsResult = (Vec<crate::compiler::SelectColumn>, Vec<Vec<Value>>);
+pub(crate) type SettingsResult = (Vec<crate::SelectColumn>, Vec<Vec<Value>>);
 
 impl From<io::Error> for QueryError {
     fn from(error: io::Error) -> Self {
@@ -191,12 +191,12 @@ impl QueryError {
         }
     }
 
-    pub(crate) fn plan(error: crate::compiler::StatementError<Self>) -> Self {
+    pub(crate) fn plan(error: crate::StatementError<Self>) -> Self {
         match error {
-            crate::compiler::StatementError::Catalog(error) => error,
-            crate::compiler::StatementError::Evaluation(error) => Self::Evaluation(error),
-            crate::compiler::StatementError::UnknownColumn => Self::UnknownColumn,
-            crate::compiler::StatementError::Syntax => Self::Syntax,
+            crate::StatementError::Catalog(error) => error,
+            crate::StatementError::Evaluation(error) => Self::Evaluation(error),
+            crate::StatementError::UnknownColumn => Self::UnknownColumn,
+            crate::StatementError::Syntax => Self::Syntax,
             _ => Self::Unsupported,
         }
     }
@@ -208,10 +208,10 @@ pub struct PreparedMetadata {
     dependencies: Vec<RelationDependency>,
     pub database: String,
     pub parameters: Vec<Option<sql_types::SqlType>>,
-    pub columns: Vec<crate::compiler::SelectColumn>,
+    pub columns: Vec<crate::SelectColumn>,
 }
 
-fn validate_table_declaration(table: &crate::compiler::CreateTable<'_>) -> Result<(), QueryError> {
+fn validate_table_declaration(table: &crate::ddl::CreateTable<'_>) -> Result<(), QueryError> {
     use parser::NodeKind;
     if let Some(expr) = table.invalid_default() {
         let (code, message) = match expr.kind() {
@@ -244,15 +244,15 @@ fn validate_table_declaration(table: &crate::compiler::CreateTable<'_>) -> Resul
     Ok(())
 }
 
-fn parse(source: &[u8], settings: crate::compiler::CompileSettings) -> Result<crate::ParsedStatement<'_>, QueryError> {
-    crate::compiler::parse_statement(
+fn parse(source: &[u8], settings: crate::CompileSettings) -> Result<crate::ParsedStatement<'_>, QueryError> {
+    crate::parse_statement(
         source,
-        crate::compiler::StackBounds { low: 0, high: usize::MAX },
+        crate::StackBounds { low: 0, high: usize::MAX },
         settings,
     ).map_err(|_| QueryError::Syntax)
 }
 
-type ReadPlan = crate::compiler::CompiledQuery<Table, engine::TabletId>;
+type ReadPlan = crate::CompiledQuery<Table, engine::TabletId>;
 
 enum ReadExecution {
     Ordinary(ReadPlan, Vec<Value>),
@@ -268,21 +268,21 @@ impl ReadExecution {
     }
 }
 
-fn compile_read(access: &Access<'_>, query: crate::compiler::QuerySource<'_>, parameters: bool)
+fn compile_read(access: &Access<'_>, query: crate::QuerySource<'_>, parameters: bool)
     -> Result<ReadPlan, QueryError>
 {
-    crate::compiler::prepare_select(access.database, query, parameters, || Ok(Access { dependencies: access.dependencies,
+    crate::prepare_select(access.database, query, parameters, || Ok(Access { dependencies: access.dependencies,
         instance: access.instance,
         snapshot: access.snapshot.clone(),
         database: access.database,
     })).map_err(QueryError::plan)
 }
 
-fn compile_write(access: &Access<'_>, source: crate::compiler::WriteSource<'_>, parameters: bool)
+fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters: bool)
     -> Result<crate::CompiledWrite<Table>, QueryError>
 {
     crate::prepare_write(source, parameters, |table, kind| {
-        access.write_table(table, kind).map_err(crate::compiler::StatementError::Catalog)
+        access.write_table(table, kind).map_err(crate::StatementError::Catalog)
     }).map_err(QueryError::plan)
 }
 
@@ -373,8 +373,8 @@ impl Session {
         Ok(())
     }
 
-    fn compile_settings(&self) -> crate::compiler::CompileSettings {
-        crate::compiler::CompileSettings::postgres()
+    fn compile_settings(&self) -> crate::CompileSettings {
+        crate::CompileSettings::postgres()
     }
 
     pub fn rolls_back_to_savepoint(&self, sql: &[u8]) -> bool {
@@ -481,7 +481,7 @@ impl Session {
         prepared: Option<(&PreparedMetadata, &[Value])>,
         failed_transaction: bool,
         mut emit: impl FnMut(
-            &[crate::compiler::SelectColumn],
+            &[crate::SelectColumn],
             Vec<Vec<Value>>,
         ) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
@@ -716,7 +716,7 @@ impl Session {
             Statement::Session(SessionCommand::DropRole { name, conditional }) =>
                 self.change_role(name, None, conditional),
             Statement::Session(SessionCommand::AssumeRole(name)) => self.assume_role(Some(name)),
-            Statement::Session(SessionCommand::SetRole(crate::compiler::RoleActivation::None)) => self.assume_role(None),
+            Statement::Session(SessionCommand::SetRole(crate::statement::RoleActivation::None)) => self.assume_role(None),
             Statement::Session(SessionCommand::ResetSetting(name)) => {
                 if name.eq_ignore_ascii_case(b"role") {
                     self.assume_role(None)?;
@@ -909,7 +909,7 @@ impl Session {
         }
     }
 
-    fn publish_table(&mut self, table: crate::compiler::CreateTable<'_>, source: &[u8], postgres_source: &[u8]) -> Result<(), QueryError> {
+    fn publish_table(&mut self, table: crate::ddl::CreateTable<'_>, source: &[u8], postgres_source: &[u8]) -> Result<(), QueryError> {
         let columns = table
             .bind_elements_for_storage::<()>(true)
             .map_err(|_| QueryError::Unsupported)?;
@@ -1155,7 +1155,7 @@ impl Session {
                     snapshot,
                     database: self.database.as_bytes(),
                 };
-                let reference = crate::compiler::TableReference {
+                let reference = crate::TableReference {
                     database: index.database,
                     name: index.table,
                 };
@@ -1304,7 +1304,7 @@ impl Session {
     fn emit_settings(
         &self,
         (columns, rows): SettingsResult,
-        emit: &mut impl FnMut(&[crate::compiler::SelectColumn], Vec<Vec<Value>>) -> Result<(), QueryError>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<Value>>) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
         emit(&columns, rows)?;
         Ok(Reply::Rows)

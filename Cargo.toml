@@ -5,6 +5,7 @@ members = [
     "rust/binding",
     "rust/catalog-metadata",
     "rust/checksum",
+    "rust/codegen",
     "rust/compression",
     "rust/engine",
     "rust/executor",
@@ -17,9 +18,11 @@ members = [
     "rust/math",
     "rust/native-catalog",
     "rust/number-parser",
+    "rust/optimizer",
     "rust/parser",
     "rust/path-utils",
     "rust/pl-runtime",
+    "rust/rewrite",
     "rust/row-data",
     "rust/scalar",
     "rust/server",
@@ -39,22 +42,11 @@ members = [
 default-members = ["rust/server"]
 exclude = ["rust/legacy"]
 
-[workspace.metadata.architecture]
-# Every member sets [package.metadata.architecture] layer = <number>.
-# Choose by responsibility. Production and build dependencies may stay on
-# the same layer or go down. See rust/server/architecture.rs for the
-# boundaries within a layer and restrictions on direct dependencies.
-layers = [
-    0,  # General-purpose libraries
-    10, # Shared domain types and interfaces
-    20, # Domain logic and algorithms
-    30, # Coordination across modules
-]
-
 [workspace.dependencies]
 binding = { path = "rust/binding" }
 catalog-metadata = { path = "rust/catalog-metadata" }
 checksum = { path = "rust/checksum" }
+codegen = { path = "rust/codegen" }
 compression = { path = "rust/compression" }
 engine = { path = "rust/engine" }
 executor = { path = "rust/executor" }
@@ -63,7 +55,9 @@ fulltext = { path = "rust/fulltext" }
 json = { path = "rust/json" }
 kv = { path = "rust/kv" }
 native-catalog = { path = "rust/native-catalog" }
+optimizer = { path = "rust/optimizer" }
 parser = { path = "rust/parser" }
+rewrite = { path = "rust/rewrite" }
 row-data = { path = "rust/row-data" }
 scalar = { path = "rust/scalar" }
 sql = { path = "rust/sql" }

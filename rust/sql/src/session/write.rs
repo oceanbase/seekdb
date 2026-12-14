@@ -68,7 +68,10 @@ impl Session {
         parameters: Option<&[Value]>,
         dependencies: &[RelationDependency],
     ) -> Result<Reply, QueryError> {
-        let clock = crate::compiler::StatementTime::capture();
+        let evaluation = scalar::EvalContext {
+            statement_timestamp: Some(crate::temporal::statement_timestamp()),
+            ..Default::default()
+        };
         self.with_statement(database, |access, writer, control| {
             access.check_dependencies(dependencies)?;
             let plan = compile_write(access, write, parameters.is_some())?;
@@ -78,7 +81,7 @@ impl Session {
             let storage = access.prepare(&plan.table)?;
             let parameters = parameters.unwrap_or_default();
             let (_, changed) =
-                plan.execute(writer, &storage, parameters, clock.evaluation(None), control)?;
+                plan.execute(writer, &storage, parameters, evaluation, control)?;
             let tag = match plan.kind {
                 crate::WriteKind::Insert => "INSERT",
                 crate::WriteKind::Update => "UPDATE",

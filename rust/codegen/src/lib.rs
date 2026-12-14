@@ -20,7 +20,6 @@ mod query;
 
 pub use lower::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
 pub use query::{generate, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
-pub use crate::logical_plan::Unsupported;
 
 use binding::bound::BoundWrite;
 use executor::plan::PrimaryKeySelection;
