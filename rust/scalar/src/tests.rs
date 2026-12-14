@@ -185,7 +185,8 @@ fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
     let set = definition(sql_types::LogicalTypeId::Set, &[b"z", b"a", b"b", b""]);
     let enum_type=enumeration.clone();
     let set_type=set.clone();
-    let text = |bytes| ScalarView::Text(bytes, text_type,row_data::TextKind::Varchar(32));
+    let varchar = LogicalType::varchar(32, text_type);
+    let text = |bytes| ScalarView::try_bytes(&varchar, bytes).unwrap();
     for (input, expected) in [
         (&b"Z  "[..], TypedValue::enumeration(&enum_type,1).unwrap()),
         (&b"2"[..], TypedValue::enumeration(&enum_type,2).unwrap()),
@@ -199,7 +200,7 @@ fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
     assert_eq!(crate::enumset::cast(&set_type, text(b"a ,z"), OverflowPolicy::Clamp), Ok(TypedValue::set(&set_type,1).unwrap()));
     assert_eq!(crate::enumset::cast(&set_type, text(b"9"), OverflowPolicy::Error), Ok(TypedValue::set(&set_type,9).unwrap()));
     assert_eq!(
-        crate::enumset::to_text(&set, ScalarView::Set(9,&set_type), text_type),
+        crate::enumset::to_text(&set, TypedValue::set(&set_type,9).unwrap().view(), text_type),
         Ok(TypedValue::text(Arc::from(&b"z,"[..]), text_type))
     );
 }
@@ -325,7 +326,7 @@ fn signed_arithmetic_reports_overflow_and_handles_division_mode() {
 
 #[test]
 fn resolved_comparisons_keep_integer_precision_and_binary_bytes() {
-    assert_eq!(ScalarView::Bit(0x101,9).compare(ScalarView::Bit(1,9)), Ok(Ordering::Greater));
+    assert_eq!(TypedValue::bit_value(9,0x101).unwrap().view().compare(TypedValue::bit_value(9,1).unwrap().view()), Ok(Ordering::Greater));
     let program = prepare_expressions(vec![
         signed(-1),
         signed(i64::MAX),

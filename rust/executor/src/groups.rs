@@ -177,8 +177,8 @@ impl Group {
                 },
                 AggregateExpr::Sum { slot, .. } => match batch.column(slot.0)?.get(row)? {
                     ScalarView::Null(_) => continue,
-                    ScalarView::Signed(x, _) => i128::from(x),
-                    ScalarView::Unsigned(x, _) => i128::from(x),
+                    ScalarView::Signed { value: x, .. } => i128::from(x),
+                    ScalarView::Unsigned { value: x, .. } => i128::from(x),
                     _ => return Err(Error::TypeMismatch),
                 },
             };

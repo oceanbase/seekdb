@@ -209,7 +209,7 @@ mod tests {
             };
             index_search_key(&[predicate], 17)
         };
-        assert!(matches!(lookup(TextCollation::Utf8mb4GeneralCi).as_ref().map(TypedValue::view), Some(row_data::ScalarView::Text(bytes, text_type,_))
+        assert!(matches!(lookup(TextCollation::Utf8mb4GeneralCi).as_ref().map(TypedValue::view), Some(row_data::ScalarView::Text { bytes, collation: text_type, .. })
             if bytes == "É".as_bytes() && text_type == TextCollation::Utf8mb4GeneralCi));
         assert!(lookup(TextCollation::Utf8mb4UnicodeCi).is_none());
         assert!(lookup(TextCollation::Utf8mb4Bin).is_none());

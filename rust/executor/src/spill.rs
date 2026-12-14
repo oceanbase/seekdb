@@ -95,7 +95,7 @@ impl SortRow {
 }
 
 fn eligible(slot: usize, value: &TypedValue, keys: &[SortKey]) -> bool {
-    matches!(value.view(), ScalarView::Binary(bytes,_) | ScalarView::Text(bytes,..) if bytes.len() > size_of::<Payload>())
+    matches!(value.view(), ScalarView::Binary { bytes, .. } | ScalarView::Text { bytes, .. } if bytes.len() > size_of::<Payload>())
         && !keys.iter().any(|key| key.slot.0 == slot)
 }
 

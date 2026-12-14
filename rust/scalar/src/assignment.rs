@@ -76,7 +76,7 @@ pub(super) fn apply(
             },
             |overflow| cast_integer(target, &value, overflow),
         ),
-        ScalarView::Text(..) if target_type.max_chars().is_some() => {
+        ScalarView::Text { .. } if target_type.max_chars().is_some() => {
             let bytes = value.into_bytes()?;
             let assignment = if target_type.id() == LogicalTypeId::Char {
                 CharacterAssignment::Fixed { pad: false }
@@ -90,7 +90,7 @@ pub(super) fn apply(
                 |overflow| assign_character(bytes.clone(), target_type, overflow, assignment),
             )
         }
-        ScalarView::Binary(bytes, _) if target_type.id() == LogicalTypeId::Varbinary => {
+        ScalarView::Binary { bytes, .. } if target_type.id() == LogicalTypeId::Varbinary => {
             let target = target_type.binary_width().ok_or(Error::TypeMismatch)?;
             if bytes.len() <= target as usize {
                 return Ok(TypedValue::from_bytes(target_type, bytes)?);
@@ -168,8 +168,8 @@ fn assign_temporal(
     };
     let temporal = match input {
         ScalarView::Null(_) => return Ok(TypedValue::NULL),
-        ScalarView::Temporal(value, _) => Some(value),
-        ScalarView::Binary(bytes, _) | ScalarView::Text(bytes, _, _) => {
+        ScalarView::Temporal { value, .. } => Some(value),
+        ScalarView::Binary { bytes, .. } | ScalarView::Text { bytes, .. } => {
             let full = sql_types::LogicalType::check_fractional_seconds(6).unwrap();
             canonical_datetime(bytes, full, mode)
         }

@@ -343,7 +343,7 @@ fn index_rows<'a, R: IndexReader>(
         let Some(entry) = keys.advance()? else {
             return Ok(None);
         };
-        let ScalarView::Signed(key, _) = entry.value(1).map_err(Error::from)? else {
+        let ScalarView::Signed { value: key, .. } = entry.value(1).map_err(Error::from)? else {
             return Err(R::INVALID_ROW);
         };
         let mut point = reader.scan(table, ScanBounds::PrimaryKey(key))?;

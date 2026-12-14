@@ -222,8 +222,8 @@ impl VectorWriter {
             && self.written() == 0
             && matches!(
                 value.view(),
-                ScalarView::Text(..)
-                    | ScalarView::Binary(..)
+                ScalarView::Text { .. }
+                    | ScalarView::Binary { .. }
                     | ScalarView::Json(_)
                     | ScalarView::Geometry(_)
             )
@@ -278,7 +278,7 @@ impl VectorWriter {
                 }
                 // Calendar dates and display-sensitive decimals have no lossless
                 // primitive representation. Rebuild only this column once.
-                if !matches!(v, ScalarView::Temporal(..) | ScalarView::Decimal(..)) {
+                if !matches!(v, ScalarView::Temporal { .. } | ScalarView::Decimal { .. }) {
                     return Err(Error::TypeMismatch);
                 }
                 let Values::Numeric(data, validity) =
@@ -288,19 +288,19 @@ impl VectorWriter {
                 };
                 let packed = data.finish(validity.build());
                 self.values = match v {
-                    ScalarView::Temporal(x, _) => {
+                    ScalarView::Temporal { value: x, .. } => {
                         let mut items = Vec::with_capacity(row + 1);
                         items.extend((0..row).map(|i| match packed.get(i, declaration) {
-                            ScalarView::Temporal(x, _) => Some(x),
+                            ScalarView::Temporal { value: x, .. } => Some(x),
                             _ => None,
                         }));
                         items.push(Some(x));
                         Values::Calendar(items)
                     }
-                    ScalarView::Decimal(x, _) => {
+                    ScalarView::Decimal { value: x, .. } => {
                         let mut items = Vec::with_capacity(row + 1);
                         items.extend((0..row).map(|i| match packed.get(i, declaration) {
-                            ScalarView::Decimal(x, _) => Some(x.as_decimal().into_owned()),
+                            ScalarView::Decimal { value: x, .. } => Some(x.as_decimal().into_owned()),
                             _ => None,
                         }));
                         items.push(Some(x.as_decimal().into_owned()));
@@ -314,9 +314,9 @@ impl VectorWriter {
                     return Err(Error::TypeMismatch);
                 }
             }
-            (Values::Calendar(items), ScalarView::Temporal(v, _)) => items.push(Some(v)),
+            (Values::Calendar(items), ScalarView::Temporal { value: v, .. }) => items.push(Some(v)),
             (Values::Calendar(items), ScalarView::Null(_)) => items.push(None),
-            (Values::Decimal(items), ScalarView::Decimal(v, _)) => {
+            (Values::Decimal(items), ScalarView::Decimal { value: v, .. }) => {
                 items.push(Some(v.as_decimal().into_owned()))
             }
             (Values::Decimal(items), ScalarView::Null(_)) => items.push(None),

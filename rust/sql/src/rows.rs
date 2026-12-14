@@ -267,7 +267,7 @@ impl IndexReader for Access<'_> {
         index: &'a TabletId,
         value: &TypedValue,
     ) -> Result<QueryCursor<'a>, QueryError> {
-        let row_data::ScalarView::Signed(value, _) = value.view() else {
+        let row_data::ScalarView::Signed { value, .. } = value.view() else {
             return Err(QueryError::Unsupported);
         };
         Ok(QueryCursor(table.lookup(*index, value)?))

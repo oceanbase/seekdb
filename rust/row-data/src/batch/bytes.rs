@@ -45,10 +45,10 @@ impl ByteKind {
                 data.append_null();
                 return true;
             }
-            (Self::Binary, ScalarView::Binary(bytes, _))
+            (Self::Binary, ScalarView::Binary { bytes, .. })
             | (Self::Json, ScalarView::Json(bytes))
             | (Self::Geometry, ScalarView::Geometry(bytes)) => bytes,
-            (Self::Text(text), ScalarView::Text(bytes, actual, _))
+            (Self::Text(text), ScalarView::Text { bytes, collation: actual, .. })
                 if text == actual && std::str::from_utf8(bytes).is_ok() =>
             {
                 bytes

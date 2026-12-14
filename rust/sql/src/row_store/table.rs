@@ -229,7 +229,7 @@ impl Table {
             .ok_or(Error::InvalidRow)?;
         match row.get(slot).map(TypedValue::view) {
             Some(ScalarView::Null(_)) => Ok(None),
-            Some(ScalarView::Signed(value, _)) => {
+            Some(ScalarView::Signed { value, .. }) => {
                 let mut encoded = Vec::with_capacity(16);
                 encoded.extend_from_slice(&key(value));
                 if !unique {
@@ -272,7 +272,7 @@ impl Table {
             let logical_type = &column.logical_type;
             let bytes: Option<&[u8]> = match (logical_type.physical_type(), value.view()) {
                 (_, ScalarView::Null(_)) if column.nullable => None,
-                (PhysicalType::I64, ScalarView::Signed(value, _))
+                (PhysicalType::I64, ScalarView::Signed { value, .. })
                     if let Some(width) = logical_type.integer_id().filter(|id| id.is_signed_integer()) =>
                 {
                     let shift = 64 - u32::from(width.integer_bits().expect("signed integer"));
@@ -282,7 +282,7 @@ impl Table {
                     integer = value.to_le_bytes();
                     Some(&integer)
                 }
-                (PhysicalType::Bytes, ScalarView::Text(value, _, _))
+                (PhysicalType::Bytes, ScalarView::Text { bytes: value, .. })
                     if let Some(max_chars) = logical_type.max_chars() =>
                 {
                     let text = std::str::from_utf8(value).map_err(|_| Error::InvalidRow)?;
@@ -298,7 +298,7 @@ impl Table {
                         .as_bytes(),
                     )
                 }
-                (PhysicalType::Bytes, ScalarView::Text(value, _, _))
+                (PhysicalType::Bytes, ScalarView::Text { bytes: value, .. })
                     if logical_type.id().is_text_lob() =>
                 {
                     if value.len() > logical_type.max_bytes().ok_or(Error::InvalidRow)? as usize || std::str::from_utf8(value).is_err() {
@@ -306,7 +306,7 @@ impl Table {
                     }
                     Some(value)
                 }
-                (PhysicalType::Bytes, ScalarView::Binary(value, _)) => {
+                (PhysicalType::Bytes, ScalarView::Binary { bytes: value, .. }) => {
                     let limit = logical_type.max_bytes().filter(|_| logical_type.is_binary_string()).ok_or(Error::InvalidRow)?;
                     if value.len() > limit as usize {
                         return Err(Error::InvalidRow);
@@ -532,7 +532,7 @@ pub(super) fn key(value: i64) -> [u8; 8] {
 
 pub(super) fn row_key(row: &[TypedValue]) -> Result<[u8; 8], Error> {
     match row.first().map(TypedValue::view) {
-        Some(ScalarView::Signed(value, _)) => Ok(key(value)),
+        Some(ScalarView::Signed { value, .. }) => Ok(key(value)),
         _ => Err(Error::InvalidRow),
     }
 }

@@ -31,8 +31,8 @@ fn resolve_key(
         PrimaryKeyOperand::Signed(value) => Ok(Some(i128::from(value))),
         PrimaryKeyOperand::Parameter(slot) => match &parameters.get(slot).ok_or(Error::MissingInput)?.view() {
             ScalarView::Null(_) => Ok(None),
-            ScalarView::Signed(value, _) => Ok(Some(i128::from(*value))),
-            ScalarView::Unsigned(value, _) => Ok(Some(i128::from(*value))),
+            ScalarView::Signed { value, .. } => Ok(Some(i128::from(*value))),
+            ScalarView::Unsigned { value, .. } => Ok(Some(i128::from(*value))),
             _ => Err(Error::TypeMismatch),
         },
     }

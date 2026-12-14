@@ -91,25 +91,25 @@ pub(super) fn encode(
         let value = values.value(index).map_err(|_| QueryError::InvalidRow)?;
         let result = match value {
             ScalarView::Null(_) => encoder.encode_field(&Option::<i64>::None),
-            ScalarView::Signed(value, _) => {
+            ScalarView::Signed { value, .. } => {
                 encode_integer(encoder, &column.descriptor.logical_type, value.into())?
             }
-            ScalarView::Unsigned(value, _) => {
+            ScalarView::Unsigned { value, .. } => {
                 encode_integer(encoder, &column.descriptor.logical_type, value.into())?
             }
-            ScalarView::Float32(value, _) => encoder.encode_field(&value),
-            ScalarView::Float64(value, _) => encoder.encode_field(&value),
-            ScalarView::Decimal(value, _) => {
+            ScalarView::Float32 { value, .. } => encoder.encode_field(&value),
+            ScalarView::Float64 { value, .. } => encoder.encode_field(&value),
+            ScalarView::Decimal { value, .. } => {
                 encoder.encode_field(&Numeric(value.as_decimal().to_sql_text()))
             }
-            ScalarView::Text(bytes, _, _) => {
+            ScalarView::Text { bytes, .. } => {
                 let text = std::str::from_utf8(bytes).map_err(|_| QueryError::InvalidRow)?;
                 if text.contains('\0') {
                     return Err(QueryError::InvalidRow);
                 }
                 encoder.encode_field(&text)
             }
-            ScalarView::Binary(bytes, _) => encoder.encode_field(&bytes),
+            ScalarView::Binary { bytes, .. } => encoder.encode_field(&bytes),
             _ => return Err(QueryError::Unsupported),
         };
         result.map_err(|_| QueryError::InvalidRow)?;

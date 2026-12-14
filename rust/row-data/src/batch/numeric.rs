@@ -116,10 +116,10 @@ macro_rules! numeric_columns {
                 match (self, value) {
                     $( (Self::$kind(data), $pattern) $(if $guard)? => data.push($encode),
                        (Self::$kind(data), ScalarView::Null(_)) => data.push(<$native>::default()), )+
-                    $( (Self::$width(data, declaration), ScalarView::Decimal(DecimalRef::$width(n, scale), _))
+                    $( (Self::$width(data, declaration), ScalarView::Decimal { value: DecimalRef::$width(n, scale), .. })
                         if scale == declaration.1
                             && <$arrow_type>::is_valid_decimal_precision(*n, declaration.0) => data.push(*n),
-                       (Self::$width(data, declaration), ScalarView::Decimal(value, _)) => {
+                       (Self::$width(data, declaration), ScalarView::Decimal { value, .. }) => {
                             let value = value.as_decimal();
                             if value.scale() != declaration.1 || value.display() != DecimalDisplay::Inferred {
                                 return false;
@@ -157,7 +157,7 @@ macro_rules! numeric_columns {
                         $decode
                     }, )+
                     $( Self::$width(a) if a.is_valid(i) => {
-                        ScalarView::Decimal(DecimalRef::$width(&a.values()[i], a.scale() as u8), declaration)
+                        ScalarView::Decimal { value: DecimalRef::$width(&a.values()[i], a.scale() as u8), declaration }
                     } )+
                     _ => ScalarView::Null(declaration),
                 }
@@ -175,52 +175,52 @@ fn integer_width(t: &LogicalType) -> sql_types::LogicalTypeId {
 
 numeric_columns! {
     Signed(i64, Int64Array) {
-        ScalarView::Signed(x, _) => x,
-        |x, t| ScalarView::Signed(x, integer_width(t))
+        ScalarView::Signed { value: x, .. } => x,
+        |x, t| ScalarView::Signed { value: x, id: integer_width(t) }
     }
     Unsigned(u64, UInt64Array) {
-        ScalarView::Unsigned(x, _) => x,
-        |x, t| ScalarView::Unsigned(x, integer_width(t))
+        ScalarView::Unsigned { value: x, .. } => x,
+        |x, t| ScalarView::Unsigned { value: x, id: integer_width(t) }
     }
     Float32(f32, Float32Array) {
-        ScalarView::Float32(x, _) => x,
-        |x, t| ScalarView::Float32(x, crate::value::FloatFormat::from_type(t))
+        ScalarView::Float32 { value: x, .. } => x,
+        |x, t| ScalarView::Float32 { value: x, format: crate::value::FloatFormat::from_type(t) }
     }
     Float64(f64, Float64Array) {
-        ScalarView::Float64(x, _) => x,
-        |x, t| ScalarView::Float64(x, crate::value::FloatFormat::from_type(t))
+        ScalarView::Float64 { value: x, .. } => x,
+        |x, t| ScalarView::Float64 { value: x, format: crate::value::FloatFormat::from_type(t) }
     }
     Bit(u64, UInt64Array) {
-        ScalarView::Bit(x, _) => x,
-        |x, t| ScalarView::Bit(x, t.bit_width().unwrap())
+        ScalarView::Bit { value: x, .. } => x,
+        |x, t| ScalarView::Bit { value: x, width: t.bit_width().unwrap() }
     }
     Enum(u16, UInt16Array) {
-        ScalarView::Enum(x, _) => x,
-        |x, t| ScalarView::Enum(x, t)
+        ScalarView::Enum { index: x, .. } => x,
+        |x, t| ScalarView::Enum { index: x, declaration: t }
     }
     Set(u64, UInt64Array) {
-        ScalarView::Set(x, _) => x,
-        |x, t| ScalarView::Set(x, t)
+        ScalarView::Set { mask: x, .. } => x,
+        |x, t| ScalarView::Set { mask: x, declaration: t }
     }
     Year(u16, UInt16Array) {
-        ScalarView::Temporal(Temporal::Year(x), _) => x,
-        |x, t| ScalarView::Temporal(Temporal::Year(x), t.fractional_seconds_precision().unwrap_or(0))
+        ScalarView::Temporal { value: Temporal::Year(x), .. } => x,
+        |x, t| ScalarView::Temporal { value: Temporal::Year(x), precision: t.fractional_seconds_precision().unwrap_or(0) }
     }
     Time(i64, Int64Array) {
-        ScalarView::Temporal(Temporal::Time(x), _) => x,
-        |x, t| ScalarView::Temporal(Temporal::Time(x), t.fractional_seconds_precision().unwrap_or(0))
+        ScalarView::Temporal { value: Temporal::Time(x), .. } => x,
+        |x, t| ScalarView::Temporal { value: Temporal::Time(x), precision: t.fractional_seconds_precision().unwrap_or(0) }
     }
     Date(i32, Int32Array) {
-        ScalarView::Temporal(Temporal::Date(x), _) if x != Some(i32::MIN) => x.unwrap_or(i32::MIN),
-        |x, t| ScalarView::Temporal(Temporal::Date((x != i32::MIN).then_some(x)), t.fractional_seconds_precision().unwrap_or(0))
+        ScalarView::Temporal { value: Temporal::Date(x), .. } if x != Some(i32::MIN) => x.unwrap_or(i32::MIN),
+        |x, t| ScalarView::Temporal { value: Temporal::Date((x != i32::MIN).then_some(x)), precision: t.fractional_seconds_precision().unwrap_or(0) }
     }
     DateTime(i64, Int64Array) {
-        ScalarView::Temporal(Temporal::DateTime(x), _) if x != Some(i64::MIN) => x.unwrap_or(i64::MIN),
-        |x, t| ScalarView::Temporal(Temporal::DateTime((x != i64::MIN).then_some(x)), t.fractional_seconds_precision().unwrap_or(0))
+        ScalarView::Temporal { value: Temporal::DateTime(x), .. } if x != Some(i64::MIN) => x.unwrap_or(i64::MIN),
+        |x, t| ScalarView::Temporal { value: Temporal::DateTime((x != i64::MIN).then_some(x)), precision: t.fractional_seconds_precision().unwrap_or(0) }
     }
     Timestamp(i64, Int64Array) {
-        ScalarView::Temporal(Temporal::Timestamp(x), _) if x != Some(i64::MIN) => x.unwrap_or(i64::MIN),
-        |x, t| ScalarView::Temporal(Temporal::Timestamp((x != i64::MIN).then_some(x)), t.fractional_seconds_precision().unwrap_or(0))
+        ScalarView::Temporal { value: Temporal::Timestamp(x), .. } if x != Some(i64::MIN) => x.unwrap_or(i64::MIN),
+        |x, t| ScalarView::Temporal { value: Temporal::Timestamp((x != i64::MIN).then_some(x)), precision: t.fractional_seconds_precision().unwrap_or(0) }
     }
     ;
     I32(i32, Decimal32Type, |value: &Decimal| i32::try_from(value.coefficient()).ok())

@@ -46,20 +46,39 @@ impl FloatFormat {
     }
 }
 
+/// A borrowed scalar. Match payloads by name. Obtain a checked value with
+/// a constructor or borrow one from a typed value or a column.
+///
+/// External callers cannot fabricate an invalid width or a mismatched domain.
+/// ```compile_fail
+/// use row_data::ScalarView;
+/// let invalid = ScalarView::Bit { value: 0, width: 65 };
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScalarView<'a> {
     Null(&'a LogicalType),
-    Signed(i64, sql_types::LogicalTypeId),
-    Unsigned(u64, sql_types::LogicalTypeId),
-    Bit(u64, u8),
-    Float32(f32, FloatFormat),
-    Float64(f64, FloatFormat),
-    Temporal(Temporal, u8),
-    Decimal(DecimalRef<'a>, &'a LogicalType),
-    Enum(u16, &'a LogicalType),
-    Set(u64, &'a LogicalType),
-    Binary(&'a [u8], BinaryKind),
-    Text(&'a [u8], TextCollation, TextKind),
+    #[non_exhaustive]
+    Signed { value: i64, id: sql_types::LogicalTypeId },
+    #[non_exhaustive]
+    Unsigned { value: u64, id: sql_types::LogicalTypeId },
+    #[non_exhaustive]
+    Bit { value: u64, width: u8 },
+    #[non_exhaustive]
+    Float32 { value: f32, format: FloatFormat },
+    #[non_exhaustive]
+    Float64 { value: f64, format: FloatFormat },
+    #[non_exhaustive]
+    Temporal { value: Temporal, precision: u8 },
+    #[non_exhaustive]
+    Decimal { value: DecimalRef<'a>, declaration: &'a LogicalType },
+    #[non_exhaustive]
+    Enum { index: u16, declaration: &'a LogicalType },
+    #[non_exhaustive]
+    Set { mask: u64, declaration: &'a LogicalType },
+    #[non_exhaustive]
+    Binary { bytes: &'a [u8], kind: BinaryKind },
+    #[non_exhaustive]
+    Text { bytes: &'a [u8], collation: TextCollation, kind: TextKind },
     Json(&'a [u8]),
     Geometry(&'a [u8]),
 }
@@ -81,7 +100,7 @@ impl<'a> ScalarView<'a> {
         if !width.is_signed_integer() || !(min..=max).contains(&i128::from(value)) {
             return Err(Error::TypeMismatch);
         }
-        Ok(Self::Signed(value, width))
+        Ok(Self::Signed { value, id: width })
     }
 
     pub fn is_null(self) -> bool {
@@ -95,22 +114,19 @@ impl<'a> ScalarView<'a> {
             } else {
                 TextKind::Varchar(c)
             };
-            return Self::Text(bytes, t.collation().expect("character"), kind);
+            return Self::Text { bytes, collation: t.collation().expect("character"), kind };
         }
         if t.id().is_text_lob() {
-            return Self::Text(bytes, t.collation().expect("TEXT"), TextKind::Text(t.id()));
+            return Self::Text { bytes, collation: t.collation().expect("TEXT"), kind: TextKind::Text(t.id()) };
         }
         if let Some(declaration) = t.binary_width() {
-            return Self::Binary(
-                bytes,
-                BinaryKind::String {
+            return Self::Binary { bytes, kind: BinaryKind::String {
                     fixed: t.id() == Id::Binary,
                     declaration,
-                },
-            );
+                } };
         }
         if t.id().is_blob() {
-            return Self::Binary(bytes, BinaryKind::Blob(t.id()));
+            return Self::Binary { bytes, kind: BinaryKind::Blob(t.id()) };
         }
         match t.id() {
             Id::Json => Self::Json(bytes),
@@ -121,11 +137,11 @@ impl<'a> ScalarView<'a> {
 
     pub fn logical_type(self) -> LogicalType {
         match self {
-            Self::Null(t) | Self::Enum(_, t) | Self::Set(_, t) => t.clone(),
-            Self::Signed(_, w) => LogicalType::integer(w).expect("signed integer"),
-            Self::Unsigned(_, w) => LogicalType::integer(w).expect("unsigned integer"),
-            Self::Float32(_, t) | Self::Float64(_, t) => t.declaration(self.type_id()),
-            Self::Temporal(value, p) => match value.id() {
+            Self::Null(t) | Self::Enum { declaration: t, .. } | Self::Set { declaration: t, .. } => t.clone(),
+            Self::Signed { id: w, .. } => LogicalType::integer(w).expect("signed integer"),
+            Self::Unsigned { id: w, .. } => LogicalType::integer(w).expect("unsigned integer"),
+            Self::Float32 { format: t, .. } | Self::Float64 { format: t, .. } => t.declaration(self.type_id()),
+            Self::Temporal { value, precision: p } => match value.id() {
                 Id::Year => LogicalType::YEAR,
                 Id::Date => LogicalType::DATE,
                 Id::DateTime => LogicalType::datetime(p.into()).expect("checked precision"),
@@ -133,32 +149,26 @@ impl<'a> ScalarView<'a> {
                 Id::Timestamp => LogicalType::timestamp(p.into()).expect("checked precision"),
                 _ => unreachable!(),
             },
-            Self::Decimal(_, t) => t.clone(),
-            Self::Bit(_, t) => LogicalType::bit(t).expect("BIT width"),
-            Self::Text(_, text, TextKind::Char(max_chars)) => {
+            Self::Decimal { declaration: t, .. } => t.clone(),
+            Self::Bit { width: t, .. } => LogicalType::bit(t).expect("BIT width"),
+            Self::Text { collation: text, kind: TextKind::Char(max_chars), .. } => {
                 LogicalType::char(max_chars, text)
             }
-            Self::Text(_, text, TextKind::Varchar(max_chars)) => {
+            Self::Text { collation: text, kind: TextKind::Varchar(max_chars), .. } => {
                 LogicalType::varchar(max_chars, text)
             }
-            Self::Text(_, text, TextKind::Text(kind)) => {
+            Self::Text { collation: text, kind: TextKind::Text(kind), .. } => {
                 LogicalType::text(kind, text).expect("TEXT")
             }
-            Self::Binary(
-                _,
-                BinaryKind::String {
+            Self::Binary { kind: BinaryKind::String {
                     fixed: true,
                     declaration,
-                },
-            ) => LogicalType::binary(declaration),
-            Self::Binary(
-                _,
-                BinaryKind::String {
+                }, .. } => LogicalType::binary(declaration),
+            Self::Binary { kind: BinaryKind::String {
                     fixed: false,
                     declaration,
-                },
-            ) => LogicalType::varbinary(declaration),
-            Self::Binary(_, BinaryKind::Blob(kind)) => LogicalType::blob(kind).expect("BLOB"),
+                }, .. } => LogicalType::varbinary(declaration),
+            Self::Binary { kind: BinaryKind::Blob(kind), .. } => LogicalType::blob(kind).expect("BLOB"),
             Self::Json(_) => LogicalType::JSON,
             Self::Geometry(_) => LogicalType::GEOMETRY,
         }
@@ -166,35 +176,35 @@ impl<'a> ScalarView<'a> {
 
     pub fn type_id(self) -> Id {
         match self {
-            Self::Null(t) | Self::Enum(_, t) | Self::Set(_, t) => t.id(),
-            Self::Bit(..) => Id::Bit,
-            Self::Decimal(..) => Id::Decimal,
-            Self::Float32(_, t) => {
+            Self::Null(t) | Self::Enum { declaration: t, .. } | Self::Set { declaration: t, .. } => t.id(),
+            Self::Bit { .. } => Id::Bit,
+            Self::Decimal { .. } => Id::Decimal,
+            Self::Float32 { format: t, .. } => {
                 if t.unsigned {
                     Id::UnsignedF32
                 } else {
                     Id::F32
                 }
             }
-            Self::Float64(_, t) => {
+            Self::Float64 { format: t, .. } => {
                 if t.unsigned {
                     Id::UnsignedF64
                 } else {
                     Id::F64
                 }
             }
-            Self::Temporal(value, _) => value.id(),
-            Self::Binary(_, BinaryKind::String { fixed, .. }) => {
+            Self::Temporal { value, .. } => value.id(),
+            Self::Binary { kind: BinaryKind::String { fixed, .. }, .. } => {
                 if fixed {
                     Id::Binary
                 } else {
                     Id::Varbinary
                 }
             }
-            Self::Text(_, _, TextKind::Char(_)) => Id::Char,
-            Self::Text(_, _, TextKind::Varchar(_)) => Id::Varchar,
-            Self::Text(_, _, TextKind::Text(id)) | Self::Binary(_, BinaryKind::Blob(id)) => id,
-            Self::Signed(_, id) | Self::Unsigned(_, id) => id,
+            Self::Text { kind: TextKind::Char(_), .. } => Id::Char,
+            Self::Text { kind: TextKind::Varchar(_), .. } => Id::Varchar,
+            Self::Text { kind: TextKind::Text(id), .. } | Self::Binary { kind: BinaryKind::Blob(id), .. } => id,
+            Self::Signed { id, .. } | Self::Unsigned { id, .. } => id,
             _ => self.logical_type().id(),
         }
     }
@@ -202,28 +212,28 @@ impl<'a> ScalarView<'a> {
     pub fn physical_type(self) -> PhysicalType {
         match self {
             Self::Null(t) => t.physical_type(),
-            Self::Signed(..) => PhysicalType::I64,
-            Self::Unsigned(..) | Self::Bit(..) | Self::Set(..) => PhysicalType::U64,
-            Self::Float32(..) => PhysicalType::F32,
-            Self::Float64(..) => PhysicalType::F64,
-            Self::Enum(..) | Self::Temporal(Temporal::Year(_), _) => PhysicalType::U16,
-            Self::Temporal(Temporal::Date(_) | Temporal::CalendarDate(_), _) => PhysicalType::I32,
-            Self::Temporal(..) => PhysicalType::I64,
-            Self::Decimal(_, t) => t.physical_type(),
+            Self::Signed { .. } => PhysicalType::I64,
+            Self::Unsigned { .. } | Self::Bit { .. } | Self::Set { .. } => PhysicalType::U64,
+            Self::Float32 { .. } => PhysicalType::F32,
+            Self::Float64 { .. } => PhysicalType::F64,
+            Self::Enum { .. } | Self::Temporal { value: Temporal::Year(_), .. } => PhysicalType::U16,
+            Self::Temporal { value: Temporal::Date(_) | Temporal::CalendarDate(_), .. } => PhysicalType::I32,
+            Self::Temporal { .. } => PhysicalType::I64,
+            Self::Decimal { declaration: t, .. } => t.physical_type(),
             _ => PhysicalType::Bytes,
         }
     }
 
     pub fn as_i64(self) -> Result<Option<i64>, Error> {
         match self {
-            Self::Signed(n, _) => Ok(Some(n)),
+            Self::Signed { value: n, .. } => Ok(Some(n)),
             Self::Null(t) if t.id().is_signed_integer() => Ok(None),
             _ => Err(Error::TypeMismatch),
         }
     }
     pub fn as_bytes(self) -> Result<Option<&'a [u8]>, Error> {
         match self {
-            Self::Binary(bytes, _) | Self::Text(bytes, ..) => Ok(Some(bytes)),
+            Self::Binary { bytes, .. } | Self::Text { bytes, .. } => Ok(Some(bytes)),
             Self::Null(t)
                 if t.text_collation().is_some() || t.binary_width().is_some() || t.id().is_blob() =>
             {
@@ -236,11 +246,11 @@ impl<'a> ScalarView<'a> {
     pub fn truth(self) -> Result<Truth, Error> {
         match self {
             Self::Null(_) => Ok(Truth::Unknown),
-            Self::Signed(value, _) => Ok(Truth::from(value != 0)),
-            Self::Unsigned(value, _) | Self::Bit(value, _) => Ok(Truth::from(value != 0)),
-            Self::Float32(value, _) => Ok(Truth::from(value != 0.0)),
-            Self::Float64(value, _) => Ok(Truth::from(value != 0.0)),
-            Self::Decimal(value, _) => Ok(Truth::from(!value.is_zero())),
+            Self::Signed { value, .. } => Ok(Truth::from(value != 0)),
+            Self::Unsigned { value, .. } | Self::Bit { value, .. } => Ok(Truth::from(value != 0)),
+            Self::Float32 { value, .. } => Ok(Truth::from(value != 0.0)),
+            Self::Float64 { value, .. } => Ok(Truth::from(value != 0.0)),
+            Self::Decimal { value, .. } => Ok(Truth::from(!value.is_zero())),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -249,27 +259,27 @@ impl<'a> ScalarView<'a> {
     /// belong to the consuming operator.
     pub fn compare(self, right: ScalarView<'_>) -> Result<Ordering, Error> {
         Ok(match (self, right) {
-            (Self::Signed(left, _), ScalarView::Signed(right, _)) => left.cmp(&right),
+            (Self::Signed { value: left, .. }, ScalarView::Signed { value: right, .. }) => left.cmp(&right),
             (
-                Self::Unsigned(left, _) | Self::Bit(left, _),
-                ScalarView::Unsigned(right, _) | ScalarView::Bit(right, _),
+                Self::Unsigned { value: left, .. } | Self::Bit { value: left, .. },
+                ScalarView::Unsigned { value: right, .. } | ScalarView::Bit { value: right, .. },
             ) => left.cmp(&right),
-            (Self::Signed(left, _), ScalarView::Unsigned(right, _) | ScalarView::Bit(right, _)) => {
+            (Self::Signed { value: left, .. }, ScalarView::Unsigned { value: right, .. } | ScalarView::Bit { value: right, .. }) => {
                 compare_signed_unsigned(left, right)
             }
-            (Self::Unsigned(left, _) | Self::Bit(left, _), ScalarView::Signed(right, _)) => {
+            (Self::Unsigned { value: left, .. } | Self::Bit { value: left, .. }, ScalarView::Signed { value: right, .. }) => {
                 compare_signed_unsigned(right, left).reverse()
             }
-            (Self::Float32(left, _), ScalarView::Float32(right, _)) => {
+            (Self::Float32 { value: left, .. }, ScalarView::Float32 { value: right, .. }) => {
                 compare_float(f64::from(left), f64::from(right))
             }
-            (Self::Float64(left, _), ScalarView::Float64(right, _)) => compare_float(left, right),
-            (Self::Temporal(left, _), ScalarView::Temporal(right, _)) => {
+            (Self::Float64 { value: left, .. }, ScalarView::Float64 { value: right, .. }) => compare_float(left, right),
+            (Self::Temporal { value: left, .. }, ScalarView::Temporal { value: right, .. }) => {
                 left.compare(right).ok_or(Error::TypeMismatch)?
             }
-            (Self::Decimal(left, _), ScalarView::Decimal(right, _)) => left.compare(right),
-            (Self::Binary(left, _), ScalarView::Binary(right, _)) => left.cmp(right),
-            (Self::Text(left, left_text_type, _), ScalarView::Text(right, right_text_type, _))
+            (Self::Decimal { value: left, .. }, ScalarView::Decimal { value: right, .. }) => left.compare(right),
+            (Self::Binary { bytes: left, .. }, ScalarView::Binary { bytes: right, .. }) => left.cmp(right),
+            (Self::Text { bytes: left, collation: left_text_type, .. }, ScalarView::Text { bytes: right, collation: right_text_type, .. })
                 if left_text_type == right_text_type =>
             {
                 left_text_type.compare(left, right)
@@ -299,14 +309,14 @@ impl<'a> ScalarView<'a> {
 
     pub fn to_double(self) -> Result<f64, Error> {
         match self {
-            Self::Signed(value, _) => Ok(value as f64),
-            Self::Unsigned(value, _) | Self::Bit(value, _) | Self::Set(value, _) => {
+            Self::Signed { value, .. } => Ok(value as f64),
+            Self::Unsigned { value, .. } | Self::Bit { value, .. } | Self::Set { mask: value, .. } => {
                 Ok(value as f64)
             }
-            Self::Enum(value, _) => Ok(f64::from(value)),
-            Self::Float32(value, _) => Ok(f64::from(value)),
-            Self::Float64(value, _) => Ok(value),
-            Self::Decimal(value, _) => value
+            Self::Enum { index: value, .. } => Ok(f64::from(value)),
+            Self::Float32 { value, .. } => Ok(f64::from(value)),
+            Self::Float64 { value, .. } => Ok(value),
+            Self::Decimal { value, .. } => value
                 .as_decimal()
                 .to_sql_text()
                 .parse()
@@ -317,8 +327,8 @@ impl<'a> ScalarView<'a> {
 
     pub fn integer_bits(self) -> Result<u64, Error> {
         match self {
-            Self::Signed(value, _) => Ok(value as u64),
-            Self::Unsigned(value, _) | Self::Bit(value, _) => Ok(value),
+            Self::Signed { value, .. } => Ok(value as u64),
+            Self::Unsigned { value, .. } | Self::Bit { value, .. } => Ok(value),
             _ => Err(Error::TypeMismatch),
         }
     }

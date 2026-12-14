@@ -209,7 +209,7 @@ fn arrow_text_metadata_accepts_aliases_and_rejects_unknown_encodings() {
                 .unwrap()
                 .get(0)
                 .unwrap(),
-            ScalarView::Text("猫😀".as_bytes(), text, crate::TextKind::Varchar(8))
+            ScalarView::Text { bytes: "猫😀".as_bytes(), collation: text, kind: crate::TextKind::Varchar(8) }
         );
         assert!(import("latin1", &alias).is_err());
         assert!(import("binary", &alias).is_err());
@@ -247,13 +247,10 @@ fn arrow_binary_keeps_arbitrary_bytes_and_checks_its_sql_declaration() {
             .unwrap()
             .get(0)
             .unwrap(),
-        ScalarView::Binary(
-            &[0xff, 0x20],
-            crate::BinaryKind::String {
+        ScalarView::Binary { bytes: &[0xff, 0x20], kind: crate::BinaryKind::String {
                 fixed: false,
                 declaration: bytes
-            }
-        )
+            } }
     );
     for (key, value) in [
         ("seekdb.sql.max_bytes", "1"),

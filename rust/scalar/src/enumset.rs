@@ -25,14 +25,14 @@ pub(crate) fn cast(
     declaration.labels().ok_or(Error::TypeMismatch)?;
     match value {
         ScalarView::Null(_) => Ok(TypedValue::null(declaration.clone())),
-        ScalarView::Signed(value, _) => cast_integer(declaration, value as u64, policy),
-        ScalarView::Unsigned(value, _) => cast_integer(declaration, value, policy),
-        ScalarView::Enum(index, source) if source.id() == LogicalTypeId::Enum && declaration.id() == LogicalTypeId::Enum => {
+        ScalarView::Signed { value, .. } => cast_integer(declaration, value as u64, policy),
+        ScalarView::Unsigned { value, .. } => cast_integer(declaration, value, policy),
+        ScalarView::Enum { index, declaration: source, .. } if source.id() == LogicalTypeId::Enum && declaration.id() == LogicalTypeId::Enum => {
             if index == 0 { return Ok(TypedValue::enumeration(declaration, 0)?); }
             let label = source.labels().and_then(|labels| labels.get(usize::from(index - 1))).ok_or(Error::DataTruncated)?;
             parse_enum(declaration, label, policy)
         }
-        ScalarView::Text(bytes, _, _) => match declaration.id() {
+        ScalarView::Text { bytes, .. } => match declaration.id() {
             LogicalTypeId::Enum => parse_enum(declaration, bytes, policy),
             LogicalTypeId::Set => parse_set(declaration, bytes, policy),
             _ => Err(Error::TypeMismatch),
@@ -48,10 +48,10 @@ pub(crate) fn to_text(
 ) -> Result<TypedValue, Error> {
     let bytes = match (declaration.id(), value) {
         (_, ScalarView::Null(_)) => return Ok(TypedValue::NULL),
-        (LogicalTypeId::Enum, ScalarView::Enum(index, t)) if t == declaration => {
+        (LogicalTypeId::Enum, ScalarView::Enum { index, declaration: t, .. }) if t == declaration => {
             enum_label(declaration, index)?
         }
-        (LogicalTypeId::Set, ScalarView::Set(mask, t)) if t == declaration => {
+        (LogicalTypeId::Set, ScalarView::Set { mask, declaration: t, .. }) if t == declaration => {
             set_labels(declaration, mask)?
         }
         _ => return Err(Error::TypeMismatch),

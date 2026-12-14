@@ -1091,12 +1091,12 @@ fn native_string_functions_use_bound_character_or_binary_output() {
         Ok(())
     }).unwrap();
     let [result] = values.as_slice() else { panic!("expected one row") };
-    assert!(matches!(result[0].view(), ScalarView::Text(bytes, _,_) if bytes == "🙂".as_bytes()));
-    assert!(matches!(result[1].view(), ScalarView::Text(bytes, _,_) if bytes == "é123-0.20".as_bytes()));
-    assert!(matches!(result[2].view(), ScalarView::Binary(bytes,_) if bytes == "a好".as_bytes()));
-    assert!(matches!(result[3].view(), ScalarView::Binary(bytes,_) if bytes == [0xa5]));
+    assert!(matches!(result[0].view(), ScalarView::Text { bytes, .. } if bytes == "🙂".as_bytes()));
+    assert!(matches!(result[1].view(), ScalarView::Text { bytes, .. } if bytes == "é123-0.20".as_bytes()));
+    assert!(matches!(result[2].view(), ScalarView::Binary { bytes, .. } if bytes == "a好".as_bytes()));
+    assert!(matches!(result[3].view(), ScalarView::Binary { bytes, .. } if bytes == [0xa5]));
     assert!(result[4].is_null());
-    assert!(matches!(result[5].view(), ScalarView::Text(bytes, text_type,_)
+    assert!(matches!(result[5].view(), ScalarView::Text { bytes, collation: text_type, .. }
         if bytes == "é好".as_bytes()
         && text_type == sql_types::TextCollation::Utf8mb4Bin));
 }
@@ -1120,7 +1120,7 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
                           'x' COLLATE utf8_bin = 'x ', X'78' = X'7820'").unwrap();
     let [row] = rows.as_slice() else { panic!("expected a single row"); };
     for (label, expected) in row[..4].iter().zip(["utf8mb4", "utf8mb4_unicode_ci", "binary", "binary"]) {
-        assert!(matches!(label.view(), ScalarView::Text(bytes, text_type,_)
+        assert!(matches!(label.view(), ScalarView::Text { bytes, collation: text_type, .. }
             if bytes == expected.as_bytes() && text_type == sql_types::TextCollation::DEFAULT));
     }
     assert!(row[4..7].iter().all(|v| v.is_null()&&v.logical_type().max_chars().is_some()));

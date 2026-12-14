@@ -304,7 +304,7 @@ impl Vector {
             ($array:ty, $variant:ident, $native:ty) => {{
                 let values = (0..self.len)
                     .map(|i| match self.get(i) {
-                        Ok(ScalarView::$variant(x, _)) => Ok(Some(
+                        Ok(ScalarView::$variant { value: x, .. }) => Ok(Some(
                             <$native>::try_from(x)
                                 .map_err(|_| invalid("integer exceeds Arrow width"))?,
                         )),
@@ -319,7 +319,7 @@ impl Vector {
             ($array:ty, $variant:ident) => {{
                 let values = (0..self.len)
                     .map(|row| match self.get(row) {
-                        Ok(ScalarView::$variant(x, _)) => Ok(Some(x)),
+                        Ok(ScalarView::$variant { value: x, .. }) => Ok(Some(x)),
                         Ok(ScalarView::Null(_)) => Ok(None),
                         _ => Err(invalid("SQL payload does not match Arrow field type")),
                     })
@@ -341,7 +341,7 @@ impl Vector {
             DataType::Binary => {
                 let values = (0..self.len)
                     .map(|i| match self.get(i) {
-                        Ok(ScalarView::Binary(b, _)) => Ok(Some(b)),
+                        Ok(ScalarView::Binary { bytes: b, .. }) => Ok(Some(b)),
                         Ok(ScalarView::Null(_)) => Ok(None),
                         _ => Err(invalid("invalid SQL binary payload")),
                     })
@@ -363,7 +363,7 @@ impl Vector {
                 }
                 let values = (0..self.len)
                     .map(|i| match self.get(i) {
-                        Ok(ScalarView::Text(bytes, t, _)) if t == c.1 => {
+                        Ok(ScalarView::Text { bytes, collation: t, .. }) if t == c.1 => {
                             let s = std::str::from_utf8(bytes)
                                 .map_err(|_| invalid("invalid UTF8 in SQL text"))?;
                             if s.chars().count() > c.0 as usize {

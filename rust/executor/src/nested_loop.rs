@@ -114,9 +114,9 @@ mod tests {
             InputSlot(0),
             |key| {
                 let n = match key.view() {
-                    row_data::ScalarView::Signed(1, _) => 5,
-                    row_data::ScalarView::Signed(2, _) => 0,
-                    row_data::ScalarView::Signed(3, _) => 3,
+                    row_data::ScalarView::Signed { value: 1, .. } => 5,
+                    row_data::ScalarView::Signed { value: 2, .. } => 0,
+                    row_data::ScalarView::Signed { value: 3, .. } => 3,
                     _ => panic!(),
                 };
                 let mut matches = 0..n;
