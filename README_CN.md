@@ -539,14 +539,11 @@ seekdb 的混合检索 + 多模引擎同样适用于经典 AI 工作负载：
 构建之前，请先根据操作系统安装所需的工具链和依赖。详见[安装工具链](docs/developer-guide/en/toolchain.md)。
 
 ```bash
-# 克隆仓库
-git clone https://github.com/oceanbase/seekdb.git
+git clone --branch seekrust https://github.com/oceanbase/seekdb.git
 cd seekdb
+./build.py init
 ./build.py build --release
-mkdir -p ~/seekdb/bin
-cp target/release/seekdb ~/seekdb/bin
-cd ~/seekdb
-./bin/seekdb
+target/release/seekdb --base-dir ./instance
 ```
 
 通过 PostgreSQL 客户端 `psql` 从另一个终端连接源码构建的实例。
@@ -555,7 +552,7 @@ cd ~/seekdb
 psql 'postgresql://root@127.0.0.1:5432/test?sslmode=disable' -w -c 'SELECT 1;'
 ```
 
-本例中工作目录为 $HOME/seekdb，请使用一个全新的空目录进行测试。详细说明请参见[开发者指南](docs/developer-guide/en/README.md)。
+首次启动请使用新的[实例目录](docs/developer-guide/en/build-and-run.md)。
 
 ### 贡献
 

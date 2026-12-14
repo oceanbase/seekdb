@@ -26,15 +26,8 @@ Use a focused branch name such as `fix/issue-123` or `feature/short-description`
 
 ## Build and test
 
-Install the supported toolchain first, then build the Release target:
-
-```bash
-./build.py build --release
-```
-
-The seekdb binary is generated at `target/release/seekdb`.
-
-Run the affected mysqltest cases when a change alters SQL or server behavior.
+For the `seekrust` branch, [build the Rust server](docs/developer-guide/en/build-and-run.md)
+and run the affected [pgtest cases](tools/sqltest/README.md).
 
 ## Prepare the change
 

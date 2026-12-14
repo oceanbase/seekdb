@@ -539,14 +539,11 @@ seekdb のハイブリッド検索 + マルチモデルエンジンは、従来�
 ビルド前に、お使いの OS に必要なツールチェーンと依存関係をインストールしてください。詳細は[ツールチェーンのインストール](docs/developer-guide/en/toolchain.md)を参照してください。
 
 ```bash
-# リポジトリをクローン
-git clone https://github.com/oceanbase/seekdb.git
+git clone --branch seekrust https://github.com/oceanbase/seekdb.git
 cd seekdb
+./build.py init
 ./build.py build --release
-mkdir -p ~/seekdb/bin
-cp target/release/seekdb ~/seekdb/bin
-cd ~/seekdb
-./bin/seekdb
+target/release/seekdb --base-dir ./instance
 ```
 
 別のターミナルから PostgreSQL クライアントの `psql` を使ってソースビルドしたインスタンスに接続します。
@@ -555,7 +552,7 @@ cd ~/seekdb
 psql 'postgresql://root@127.0.0.1:5432/test?sslmode=disable' -w -c 'SELECT 1;'
 ```
 
-この例では作業ディレクトリとして $HOME/seekdb を使用しています。テストには新しい空のディレクトリを使用してください。詳細は[開発者ガイド](docs/developer-guide/en/README.md)を参照してください。
+初回起動時は新しい[インスタンスディレクトリ](docs/developer-guide/en/build-and-run.md)を使用してください。
 
 ### コントリビュート
 

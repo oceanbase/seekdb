@@ -557,14 +557,11 @@ seekdb's hybrid retrieval + multi-model engine also fits classic AI workloads:
 Before building, please install the required toolchain and dependencies for your operating system. See [Install Toolchain](docs/developer-guide/en/toolchain.md) for detailed instructions.
 
 ```bash
-# Clone the repository
-git clone https://github.com/oceanbase/seekdb.git
+git clone --branch seekrust https://github.com/oceanbase/seekdb.git
 cd seekdb
+./build.py init
 ./build.py build --release
-mkdir -p ~/seekdb/bin
-cp target/release/seekdb ~/seekdb/bin
-cd ~/seekdb
-./bin/seekdb
+target/release/seekdb --base-dir ./instance
 ```
 
 Connect to the source build from another terminal using PostgreSQL's `psql` client.
@@ -573,7 +570,7 @@ Connect to the source build from another terminal using PostgreSQL's `psql` clie
 psql 'postgresql://root@127.0.0.1:5432/test?sslmode=disable' -w -c 'SELECT 1;'
 ```
 
-In this example, the working directory is $HOME/seekdb, please use a fresh directory for testing. Please see the [Developer Guide](docs/developer-guide/en/README.md) for detailed instructions.
+Use a fresh [instance directory](docs/developer-guide/en/build-and-run.md) for the first run.
 
 ### Contributing
 
