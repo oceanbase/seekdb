@@ -165,11 +165,31 @@ jobs:
           archive=go1.25.5.linux-amd64.tar.gz
           sha256=9e9b755d63b36acf30c12a9a3fc379243714c1c6d3dd72861da637f336ebb35b
           dir=$(mktemp -d "${RUNNER_TEMP:?}/pgtest-go.XXXXXX")
-          download() {
-            curl -fsSL --retry 2 --connect-timeout 10 --max-time 90 "$1/$archive" -o "$dir/$archive" &&
-              echo "$sha256  $dir/$archive" | sha256sum -c -
+          cd "$dir"
+          # Share only the archive. Verify a local copy before extracting it.
+          valid() {
+            echo "$sha256  $archive" | sha256sum -c -
           }
-          download https://mirrors.aliyun.com/golang || download https://dl.google.com/go
+          (
+            flock 9
+            if [[ -f "$DEP_CACHE_DIR/$archive" ]] && cp "$DEP_CACHE_DIR/$archive" . && valid; then
+              exit 0
+            fi
+            rm -f "$archive"
+            # Resume once on the mirror before falling back to the official host.
+            mirror=https://mirrors.aliyun.com/golang
+            for source in "$mirror" "$mirror" https://dl.google.com/go; do
+              if curl -fsSL --connect-timeout 10 --speed-limit 1024 --speed-time 45 --max-time 900 \
+                  --continue-at - "$source/$archive" -o "$archive"; then
+                if valid; then
+                  cp "$archive" "$DEP_CACHE_DIR/$archive"
+                  exit 0
+                fi
+                rm -f "$archive"
+              fi
+            done
+            exit 1
+          ) 9>"$DEP_CACHE_DIR/$archive.lock"
           tar -C "$dir" -xzf "$dir/$archive"
           echo "$dir/go/bin" >> "$GITHUB_PATH"
 
@@ -177,7 +197,7 @@ jobs:
         if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
         shell: bash
         env:
-          GOPROXY: https://goproxy.cn|https://proxy.golang.org
+          GOPROXY: https://goproxy.cn|https://mirrors.aliyun.com/goproxy|https://proxy.golang.org
         run: |
           set -euo pipefail
           RUN_DIR=$(mktemp -d "${RUNNER_TEMP:?}/sqltest.XXXXXX")
