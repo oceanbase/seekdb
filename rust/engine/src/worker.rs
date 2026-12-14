@@ -37,7 +37,7 @@ impl Drop for MaintenanceWorker {
 // Returning from a failed background thread would leave the server accepting
 // writes without a working checkpoint or trustworthy storage metadata.
 pub(super) fn supervised(name: &str, run: impl FnOnce() -> Result<(), Error>) {
-    let _worker = tracing::info_span!("maintenance", worker = name).entered();
+    let _worker = tracing::error_span!("maintenance", worker = name).entered();
     match catch_unwind(AssertUnwindSafe(run)) {
         Ok(Ok(())) => return,
         Ok(Err(error)) => {

@@ -185,6 +185,10 @@ struct Connection {
 }
 
 impl PgWireServerHandlers for Connection {
+    fn error_handler(&self) -> Arc<impl pgwire::api::ErrorHandler> {
+        Arc::new(errors::ProtocolErrors)
+    }
+
     fn startup_handler(&self) -> Arc<impl StartupHandler> {
         Arc::clone(&self.authentication)
     }

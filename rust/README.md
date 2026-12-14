@@ -90,6 +90,24 @@ values and credentials out of events. Logging is best effort. A full queue
 drops events at any severity, failed writes are discarded, and an unavailable
 log directory at startup leaves logging disabled until restart.
 
+## SQL errors
+
+Declare each SQLSTATE once in [`sql_states!`](sql-error/src/lib.rs). It
+generates the `SqlState` constants and condition names used in logs. The
+compiler checks the code format and rejects duplicates. Build the message,
+detail and hint where the failure occurs. Use `with_log_detail` for a
+server-only cause that is safe to log.
+
+The [PostgreSQL error handler](server/src/postgres/errors.rs) logs the
+final failure after retries. Internal failures, disk exhaustion and unknown
+commit outcomes use `ERROR`. Authentication failures, protocol violations,
+deadlocks and out-of-memory errors use `WARN`. To see ordinary SQL errors
+such as duplicate keys at `DEBUG` until restart, run
+
+```sql
+ALTER SYSTEM SET syslog_level = 'INFO,seekdb::postgres=DEBUG' SCOPE=MEMORY;
+```
+
 ## Verify the boundary
 
 Building or checking `server` runs the [architecture rules](server/architecture.rs)

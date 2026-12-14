@@ -218,7 +218,7 @@ impl Connections {
     ) -> io::Result<()> {
         let socket = stream.try_clone()?;
         let worker = thread::Builder::new().name("seekdb-client".into()).spawn(move || {
-            let _session = tracing::warn_span!("session", session_id = id).entered();
+            let _session = tracing::error_span!("session", session_id = id).entered();
             tracing::debug!("connection opened");
             let result = postgres::serve(&stream, instance, config, id, authentication);
             // The cancellation descriptor can still be open until the accept loop reaps it.

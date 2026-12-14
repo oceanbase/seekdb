@@ -92,7 +92,6 @@ dependencies = [
  "sql-error",
  "sql-types",
  "thiserror",
- "tracing",
 ]
 
 [[package]]
@@ -1226,7 +1225,6 @@ dependencies = [
  "sql-error",
  "sql-types",
  "thiserror",
- "tracing",
 ]
 
 [[package]]
@@ -1415,7 +1413,6 @@ dependencies = [
  "storage-row",
  "tempfile",
  "thiserror",
- "tracing",
  "variables",
  "wal",
 ]
