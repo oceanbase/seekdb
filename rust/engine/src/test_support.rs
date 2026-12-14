@@ -15,7 +15,7 @@
 //! Deterministic maintenance and recovery fixtures for integration tests.
 //! Keep the live transaction engine and tablet store private even in tests.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::Path;
 use std::time::Instant;
 use transaction::{SnapshotId, SnapshotPoint};
@@ -81,22 +81,23 @@ pub fn set_memory_budget(db: &StorageEngine, bytes: usize) {
     db.engine.set_memory_budget(bytes);
 }
 
-pub fn hold_snapshot(db: &StorageEngine, tx: &Transaction, tag: SnapshotId, version: u64) {
+pub fn hold_snapshot(db: &StorageEngine, tx: &Transaction, tag: NonZeroU64, version: u64) {
     db.engine
-        .stage_hold_snapshot(tx, tag, SnapshotPoint::At(version))
+        .stage_hold_snapshot(&tx.0, SnapshotId(tag), SnapshotPoint::At(version))
         .unwrap();
 }
 
-pub fn release_snapshot(db: &StorageEngine, tx: &Transaction, tag: SnapshotId) {
-    db.engine.stage_release_snapshot(tx, tag).unwrap();
+pub fn release_snapshot(db: &StorageEngine, tx: &Transaction, tag: NonZeroU64) {
+    db.engine.stage_release_snapshot(&tx.0, SnapshotId(tag)).unwrap();
 }
 
-pub fn held_snapshot(db: &StorageEngine, tag: SnapshotId) -> Option<Snapshot> {
-    db.engine.open_held_snapshot(tag).unwrap().map(Snapshot)
+pub fn held_snapshot(db: &StorageEngine, tag: NonZeroU64) -> Option<Snapshot> {
+    db.engine.open_held_snapshot(SnapshotId(tag)).unwrap().map(Snapshot)
 }
 
-pub fn wal_position(db: &StorageEngine) -> wal::BaseInfo {
-    db.engine.applied_wal_position(0).unwrap()
+pub fn wal_position(db: &StorageEngine) -> (u64, u64) {
+    let position = db.engine.applied_wal_position(0).unwrap();
+    (position.prev_scn, position.curr_lsn)
 }
 
 /// Rebuild a copy with a deliberately inconsistent tablet publication.
@@ -130,7 +131,7 @@ pub fn write_batch(
 ) {
     let statement = db.begin_statement(tx).unwrap();
     db.engine
-        .write_statement_batch(tx, &statement, target, rows)
+        .write_statement_batch(&tx.0, &statement.0, target, rows)
         .unwrap();
     db.end_statement(tx, &statement, false).unwrap();
 }

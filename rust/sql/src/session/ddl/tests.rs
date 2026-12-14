@@ -98,7 +98,7 @@ fn startup_requires_tablet_roots_to_match_installed_wal() {
     let tablet = Ddl::new(&instance).create_table("events", &schema(b"schema")).unwrap();
     insert(&instance, tablet, b"old", b"before checkpoint", true);
     instance.checkpoint().unwrap();
-    let old_position = test_support::wal_position(&instance);
+    let (old_scn, old_lsn) = test_support::wal_position(&instance);
     drop(instance);
 
     let wal = path.join("wal");
@@ -112,19 +112,19 @@ fn startup_requires_tablet_roots_to_match_installed_wal() {
     let instance = Instance::open_existing(path).unwrap().main.engine().clone();
     insert(&instance, tablet, b"new", b"after checkpoint", true);
     test_support::flush(&instance, tablet, None);
-    let current_position = test_support::wal_position(&instance);
+    let (current_scn, current_lsn) = test_support::wal_position(&instance);
     let invalid_positions = [
-        ("wrong-scn", current_position.curr_lsn),
-        ("inside-record", old_position.curr_lsn - 1),
+        ("wrong-scn", current_lsn),
+        ("inside-record", old_lsn - 1),
     ];
     for (name, lsn) in invalid_positions {
         let dest = path.join(name);
         let metadata = engine::kv::Store::new(kv::KVStore::open(&dest).unwrap());
         test_support::copy_roots(&instance, &dest, metadata, |id| {
             if id == tablet {
-                (old_position.prev_scn, lsn)
+                (old_scn, lsn)
             } else {
-                (current_position.prev_scn, current_position.curr_lsn)
+                (current_scn, current_lsn)
             }
         });
     }

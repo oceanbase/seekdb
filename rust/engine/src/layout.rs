@@ -41,12 +41,12 @@ impl StorageEngine {
         };
         let stmt = self
             .engine
-            .begin_statement(tx)
+            .begin_statement(&tx.0)
             .map_err(Error::Transaction)?;
         let written = self
             .engine
-            .write_statement_batch(tx, &stmt, METADATA_TABLET, &[mutation]);
-        let end = self.engine.end_statement(tx, &stmt, written.is_err());
+            .write_statement_batch(&tx.0, &stmt, METADATA_TABLET, &[mutation]);
+        let end = self.engine.end_statement(&tx.0, &stmt, written.is_err());
         written.map_err(Error::Transaction)?;
         end.map_err(Error::Transaction)
     }

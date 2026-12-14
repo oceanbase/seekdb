@@ -28,7 +28,6 @@ use engine::{
     TabletId, Transaction, METADATA_TABLET,
 };
 use tempfile::tempdir;
-use transaction::SnapshotId;
 
 fn open(root: &Path, create: bool) -> StorageEngine {
     try_open(root, create).unwrap()
@@ -216,7 +215,7 @@ fn durable_snapshot_keeps_a_retired_tablet_readable_until_release() {
     let version = put(&db, id, b"old");
     let old = db.snapshot(None).unwrap();
     put(&db, id, b"new");
-    let tag = SnapshotId(NonZeroU64::new(7).unwrap());
+    let tag = NonZeroU64::new(7).unwrap();
     let tx = begin(&db);
     test_support::hold_snapshot(&db, &tx, tag, version);
     drop(old);

@@ -17,7 +17,7 @@ use std::ops::Range;
 use std::sync::{Arc, MutexGuard};
 use std::time::Instant;
 
-use transaction::{Engine, StorageEffect, TabletId, Transaction};
+use transaction::{Engine, StorageEffect, TabletId};
 
 use super::{Error, TabletStore, effects::RESERVE_SEQUENCE, metadata::Key};
 
@@ -32,7 +32,7 @@ fn sequence_payload(tablet: TabletId, end: u64) -> [u8; 16] {
 impl crate::StorageEngine {
     pub fn reserve_row_ids(
         &self,
-        tx: &Transaction,
+        tx: &crate::Transaction,
         tablet: TabletId,
         count: NonZeroU64,
         deadline: Option<Instant>,
@@ -44,7 +44,7 @@ impl crate::StorageEngine {
         // A pending root has no durable sequence. Publish its watermark after
         // the root in the same commit, including during WAL replay.
         self.engine
-            .stage_pending_tablet_effect(tx, tablet, RESERVE_SEQUENCE, |payloads| {
+            .stage_pending_tablet_effect(&tx.0, tablet, RESERVE_SEQUENCE, |payloads| {
                 let id = tablet.0.to_be_bytes();
                 let mut start = 1;
                 for payload in payloads.filter(|bytes| bytes.starts_with(&id)) {
