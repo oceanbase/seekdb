@@ -36,17 +36,16 @@ where
     type Error = E;
 
     fn charset_collation(&self, name: &[u8]) -> Option<u16> {
-        use sql_types::{CharacterSet, TextCollation, column::BINARY_COLLATION};
-
-        let charset = CharacterSet::from_sql_name(name)?;
-        Some(charset.default_collation().map_or(BINARY_COLLATION, TextCollation::catalog_id))
+        let charset = sql_types::CharacterSet::from_sql_name(name)?;
+        Some(charset.default_collation().catalog_id())
     }
 
     fn explicit_collation(&self, name: &[u8], source_collation: u16) -> Option<u16> {
         use sql_types::{TextCollation, column::BINARY_COLLATION};
 
         if source_collation == BINARY_COLLATION {
-            return name.eq_ignore_ascii_case(b"binary").then_some(BINARY_COLLATION);
+            return name.eq_ignore_ascii_case(sql_types::column::BINARY_COLLATION_NAME.as_bytes())
+                .then_some(BINARY_COLLATION);
         }
 
         // The native text collations currently described by the SQL type system all use utf8mb4.

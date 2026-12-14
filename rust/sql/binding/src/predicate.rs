@@ -104,8 +104,7 @@ impl BindPredicate for BoundPredicate {
         context: BindingContext<'_>,
     ) -> Option<Self> {
         let literal = |bytes: &'static [u8]| {
-            crate::scalar::text_literal(bytes.into(), context.cast_default_collation,
-                context.utf8_connection, crate::LiteralForm::Text)
+            crate::scalar::text_literal(bytes.into(), context.cast_default_collation, crate::LiteralForm::Text)
         };
         let escape = if let Some(escape) = escape {
             escape

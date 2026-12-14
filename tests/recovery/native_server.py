@@ -414,17 +414,29 @@ def run_utf8_collations(binary, work):
             assert first.execute("SELECT 'a' = 'A'").fetchone() == (0,)
             assert second.execute("SELECT 'a' = 'A'").fetchone() == (1,)
             first.execute("SET NAMES utf8 COLLATE utf8_unicode_ci")
-            expect_error(first, "SET NAMES utf8 COLLATE binary", "0A000")
+            for statement in [
+                "SET NAMES utf8 COLLATE binary",
+                "SET NAMES binary",
+                "SELECT _binary'x'",
+                "SELECT _binary X'FF'",
+                "SELECT CONVERT('a' USING binary)",
+                "CREATE TABLE bad(id INT PRIMARY KEY, s VARCHAR(4) CHARACTER SET binary)",
+            ]:
+                expect_error(first, statement, "0A000")
             assert first.execute("SELECT COLLATION('a'), 'straße' = 'STRASSE'").fetchone() == (
                 "utf8mb4_unicode_ci", 1,
             )
             first.execute("CREATE DATABASE words CHARACTER SET utf8 COLLATE utf8_unicode_ci")
+            first.execute("CREATE TABLE words.raw_bytes(id INT PRIMARY KEY, b VARBINARY(4))")
+            first.execute("INSERT INTO words.raw_bytes VALUES (1, X'FF00'), (2, X'FF0020')")
             first.execute("CREATE TABLE words.items(id BIGINT PRIMARY KEY, "
                           "name VARCHAR(12), code VARCHAR(4) COLLATE utf8_bin)")
             first.execute("INSERT INTO words.items VALUES (1, 'straße', 'A'), (2, 'STRASSE', 'a')")
 
     with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
         with closing(connect(port, password, "words")) as client:
+            raw = client.execute("SELECT b, CHARSET(b), COLLATION(b) FROM raw_bytes WHERE b = X'FF00'")
+            assert raw.fetchall() == [(b"\xff\x00", None, "binary")]
             rows = client.execute("SELECT id FROM items WHERE name = 'strasse' ORDER BY id")
             assert rows.fetchall() == [(1,), (2,)]
             assert client.execute("SELECT id FROM items WHERE code = 'a'").fetchall() == [(2,)]

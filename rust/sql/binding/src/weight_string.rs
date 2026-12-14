@@ -141,7 +141,7 @@ impl WeightString {
             self.weights
         } else {
             let collation = source.map_or(BINARY_COLLATION, |ty| ty.collation);
-            let bytes = u64::from(sql_types::CharacterSet::from_collation_id(collation)?.max_bytes_per_char());
+            let bytes = u64::from(sql_types::column::max_bytes_per_unit(collation)?);
             let width = u64::try_from(encoding_input_width(input, connection_collation)?).ok()?;
             bytes.checked_mul(self.weights.max(width.checked_mul(bytes)?))?
         };

@@ -93,14 +93,12 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         return Ok(options.bind(value, None));
     }
     if let Some((function, values, charset)) = input.charset_function() {
-        let Some(charset) = charset.function_charset() else { return Ok(None) };
-        let Some(collation) = catalog.charset_collation(charset) else { return Ok(None) };
         let mut operands = Vec::with_capacity(values.len() + 1);
         for value in values {
             let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else { return Ok(None) };
             operands.push(value);
         }
-        return Ok(crate::scalar::bind_charset_function(function, operands, charset, collation, None));
+        return Ok(crate::scalar::bind_charset_function(function, operands, charset, catalog, None));
     }
     if let Some(((target, charset), document, path, arguments)) = crate::scalar::json_query_input(input) {
         let Some(collation) = crate::scalar::cast_target_collation(target, charset, context, catalog) else {

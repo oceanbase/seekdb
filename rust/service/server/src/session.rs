@@ -231,7 +231,7 @@ impl Session {
     }
 
     fn compile_settings(&self) -> sql_engine::CompileSettings {
-        sql_engine::CompileSettings { connection_collation: Some(self.connection_collation), ..Default::default() }
+        sql_engine::CompileSettings { connection_collation: self.connection_collation, ..Default::default() }
     }
 
     pub(crate) fn rolls_back_to_savepoint(&self, sql: &[u8]) -> bool {

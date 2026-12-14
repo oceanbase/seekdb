@@ -46,15 +46,19 @@ fn check_offsets<'a>(lengths: impl Iterator<Item = &'a [u8]>) -> Result<(), Arro
 
 fn check_binary_declaration(field: &Field, array: &BinaryArray) -> Result<(), ArrowError> {
     let metadata = field.metadata();
+    // Older Arrow Binary exports tagged the raw bytes with "binary" for both
+    // keys. Accept these markers on byte arrays only, without resolving text.
     if ["seekdb.sql.charset", "seekdb.sql.collation"]
         .into_iter()
         .any(|key| {
             metadata
                 .get(key)
-                .is_some_and(|s| !s.eq_ignore_ascii_case("binary"))
+                .is_some_and(|s| !s.eq_ignore_ascii_case(sql_types::column::BINARY_COLLATION_NAME))
         })
     {
-        return Err(invalid("Arrow Binary requires binary collation"));
+        return Err(invalid(
+            "Arrow Binary cannot have a text encoding or collation",
+        ));
     }
     let Some(kind) = metadata.get("seekdb.sql.type") else {
         return Ok(());
@@ -156,14 +160,6 @@ impl RowLayout {
                             "VARBINARY"
                         };
                         metadata.insert("seekdb.sql.type".into(), kind.into());
-                        metadata.insert(
-                            "seekdb.sql.charset".into(),
-                            CharacterSet::Binary.sql_name().into(),
-                        );
-                        metadata.insert(
-                            "seekdb.sql.collation".into(),
-                            CharacterSet::Binary.sql_name().into(),
-                        );
                         metadata.insert("seekdb.sql.max_bytes".into(), b.max_bytes.to_string());
                         metadata.insert(
                             "seekdb.sql.coercibility".into(),

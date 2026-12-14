@@ -12,19 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-/// UTF-8 is the text encoding. Binary identifies opaque bytes at SQL boundaries.
+/// Only text has a character set. Byte strings have no encoding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CharacterSet {
     Utf8mb4,
-    Binary,
 }
 
 impl CharacterSet {
     pub const fn sql_name(self) -> &'static str {
-        match self {
-            Self::Utf8mb4 => "utf8mb4",
-            Self::Binary => "binary",
-        }
+        "utf8mb4"
     }
 
     pub fn from_sql_name(name: &[u8]) -> Option<Self> {
@@ -33,33 +29,21 @@ impl CharacterSet {
             || name.eq_ignore_ascii_case(b"utf8mb3")
         {
             Some(Self::Utf8mb4)
-        } else if name.eq_ignore_ascii_case(b"binary") {
-            Some(Self::Binary)
         } else {
             None
         }
     }
 
     pub fn from_collation_id(id: u16) -> Option<Self> {
-        if id == crate::column::BINARY_COLLATION {
-            Some(Self::Binary)
-        } else {
-            TextCollation::from_catalog_id(id).map(TextCollation::charset)
-        }
+        TextCollation::from_catalog_id(id).map(TextCollation::charset)
     }
 
     pub const fn max_bytes_per_char(self) -> u8 {
-        match self {
-            Self::Utf8mb4 => 4,
-            Self::Binary => 1,
-        }
+        4
     }
 
-    pub const fn default_collation(self) -> Option<TextCollation> {
-        match self {
-            Self::Utf8mb4 => Some(TextCollation::DEFAULT),
-            Self::Binary => None,
-        }
+    pub const fn default_collation(self) -> TextCollation {
+        TextCollation::DEFAULT
     }
 }
 
@@ -105,9 +89,7 @@ impl TextCollation {
     pub fn from_sql_name(name: &[u8]) -> Option<Self> {
         let split = name.iter().position(|&c| c == b'_')?;
         let (charset, rule) = name.split_at(split);
-        if CharacterSet::from_sql_name(charset)? != CharacterSet::Utf8mb4 {
-            return None;
-        }
+        CharacterSet::from_sql_name(charset)?;
         if rule.eq_ignore_ascii_case(b"_bin") {
             Some(Self::Utf8mb4Bin)
         } else if rule.eq_ignore_ascii_case(b"_general_ci") {
@@ -127,7 +109,7 @@ impl TextCollation {
         inherited: Self,
     ) -> Option<Self> {
         let default = match charset {
-            Some(name) => CharacterSet::from_sql_name(name)?.default_collation()?,
+            Some(name) => CharacterSet::from_sql_name(name)?.default_collation(),
             None => inherited,
         };
         match collation {
@@ -163,9 +145,11 @@ mod tests {
                 Some(CharacterSet::Utf8mb4)
             );
         }
+        assert_eq!(CharacterSet::from_collation_id(BINARY_COLLATION), None);
+        assert_eq!(CharacterSet::from_sql_name(b"BiNaRy"), None);
         assert_eq!(
-            CharacterSet::from_collation_id(BINARY_COLLATION),
-            Some(CharacterSet::Binary)
+            TextCollation::resolve(Some(b"binary"), None, TextCollation::DEFAULT),
+            None
         );
         assert_eq!(TextCollation::from_sql_name(b"binary"), None);
         for name in [

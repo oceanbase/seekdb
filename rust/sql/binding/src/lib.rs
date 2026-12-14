@@ -169,8 +169,6 @@ pub struct BindingContext<'a> {
     pub values_target: &'a [ValuesTargetColumn<'a>],
     pub connection_collation: u16,
     pub cast_default_collation: u16,
-    pub utf8_connection: bool,
-    pub binary_client: bool,
     pub(crate) max_allowed_packet: Option<i64>,
 }
 
@@ -222,8 +220,6 @@ impl Default for BindingContext<'_> {
             values_target: &[],
             connection_collation: 45,
             cast_default_collation: 45,
-            utf8_connection: true,
-            binary_client: false,
             max_allowed_packet: None,
         }
     }

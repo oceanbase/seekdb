@@ -519,7 +519,7 @@ impl Node {
             .then(|| (call.kind == Kind::VectorSimilarity, call_arguments(call), vector_metric(call)))
     }
 
-    pub fn charset_function(&self) -> Option<(StringEditFunction, &[Node], &Node)> {
+    pub fn charset_function(&self) -> Option<(StringEditFunction, &[Node], Option<&[u8]>)> {
         let (name, arguments) = self.unqualified_function()?;
         let (charset, values) = arguments.split_last()?;
         let function = if name.eq_ignore_ascii_case("char") && !values.is_empty() {
@@ -529,10 +529,15 @@ impl Node {
         } else {
             return None;
         };
+        let charset = if charset.kind == Kind::Missing && function == StringEditFunction::CharacterCodes {
+            None
+        } else {
+            Some(charset.function_charset()?)
+        };
         Some((function, values, charset))
     }
 
-    pub fn function_charset(&self) -> Option<&[u8]> {
+    fn function_charset(&self) -> Option<&[u8]> {
         if !matches!(self.kind, Kind::CharsetName | Kind::String) {
             return None;
         }

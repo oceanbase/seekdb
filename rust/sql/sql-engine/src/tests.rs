@@ -367,17 +367,15 @@ fn compile_settings_capture_lexical_semantics_and_literal_collation() {
     let source = br"SELECT LENGTH('a\nb'), 'a'='A'";
     let first = compile(source, settings);
     settings.sql_mode = SqlMode::parse(b"NO_BACKSLASH_ESCAPES").unwrap();
-    settings.connection_collation = Some(TextCollation::Utf8mb4Bin);
+    settings.connection_collation = TextCollation::Utf8mb4Bin;
     let second = compile(source, settings);
     assert_eq!(run(&second), [vec![Value::Signed(4), Value::Signed(0)]]);
     assert_eq!(run(&first), [vec![Value::Signed(3), Value::Signed(1)]]);
 
-    settings.client_charset = sql_types::CharacterSet::Binary;
-    let bytes = b"SELECT LENGTH('\xff'), CHAR_LENGTH('\xff')";
+    let bytes = b"SELECT LENGTH(X'FF'), CHAR_LENGTH(X'FF')";
     assert_eq!(run(&compile(bytes, settings)), [vec![Value::Signed(1), Value::Signed(1)]]);
-    settings.connection_collation = None;
     assert_eq!(run(&compile("SELECT LENGTH('é'), CHAR_LENGTH('é')".as_bytes(), settings)), [
-        vec![Value::Signed(2), Value::Signed(2)],
+        vec![Value::Signed(2), Value::Signed(1)],
     ]);
 }
 
@@ -398,8 +396,7 @@ fn prepared_plan_inputs_exclude_execution_only_sql_modes() {
         let changed = CompileSettings { sql_mode: SqlMode::parse(mode).unwrap(), ..base };
         assert!(!changed.same_plan_inputs(base));
     }
-    assert!(!CompileSettings { connection_collation: Some(sql_types::TextCollation::Utf8mb4Bin), ..base }.same_plan_inputs(base));
-    assert!(!CompileSettings { client_charset: sql_types::CharacterSet::Binary, ..base }.same_plan_inputs(base));
+    assert!(!CompileSettings { connection_collation: sql_types::TextCollation::Utf8mb4Bin, ..base }.same_plan_inputs(base));
 }
 
 #[test]
@@ -1060,12 +1057,14 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
         }).map(|()| rows)
     };
     let rows = run("SELECT CHARSET('😀'), COLLATION('ß' COLLATE UTF8_UNICODE_CI), \
-                          COLLATION(NULL), CHARSET(_binary'x' COLLATE binary), 'x' COLLATE utf8_bin = 'x ', _binary'x' = _binary'x '").unwrap();
+                          COLLATION(NULL), COLLATION(X'FF'), CHARSET(X'FF'), CHARSET(42), CHARSET(NULL), \
+                          'x' COLLATE utf8_bin = 'x ', X'78' = X'7820'").unwrap();
     let [row] = rows.as_slice() else { panic!("expected a single row"); };
     for (label, expected) in row[..4].iter().zip(["utf8mb4", "utf8mb4_unicode_ci", "binary", "binary"]) {
         assert!(matches!(label, Value::Text(bytes, _) if bytes.as_ref() == expected.as_bytes()));
     }
-    assert_eq!(&row[4..], [Value::Signed(1), Value::Signed(0)]);
+    assert_eq!(&row[4..], [Value::Null, Value::Null, Value::Null, Value::Signed(1), Value::Signed(0)]);
+    assert!(run("SELECT CHARSET(9223372036854775807 * 2)").is_err());
     assert!(run("SELECT COLLATION(9223372036854775807 * 2)").is_err());
 }
 

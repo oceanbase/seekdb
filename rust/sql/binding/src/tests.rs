@@ -1180,7 +1180,7 @@ fn values_columns_take_the_type_from_the_first_non_null_cell() {
 fn values_string_columns_expose_the_longest_character_length() {
     let sql = "SELECT v.* FROM (VALUES ROW(1,'中文'),ROW(12,'abcde')) AS v".as_bytes();
     let parsed = parse_query(sql);
-    let context = BindingContext { connection_collation: 45, utf8_connection: true, ..BindingContext::default() };
+    let context = BindingContext::default();
     let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().expect("string VALUES binds");
     let ty = query.projection[1].expression.scalar_type().expect("character column");
     assert!(matches!(ty.scalar, crate::types::ScalarType::Varchar));

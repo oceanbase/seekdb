@@ -191,17 +191,21 @@ impl<'a> Lowering<'a> {
             } => {
                 let [arg] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
                 let id = arg.scalar_type().map_or(BINARY_COLLATION, |ty| ty.collation);
-                let name = if id == BINARY_COLLATION {
-                    sql_types::CharacterSet::Binary.sql_name()
-                } else {
-                    let collation = TextCollation::from_catalog_id(id).ok_or(LoweringError::Unsupported)?;
-                    if *function == StringEditFunction::Charset { collation.charset().sql_name() } else { collation.sql_name() }
+                let name = match (id, *function) {
+                    (BINARY_COLLATION, StringEditFunction::Charset) => None,
+                    (BINARY_COLLATION, _) => Some(sql_types::column::BINARY_COLLATION_NAME),
+                    (_, StringEditFunction::Charset) => {
+                        let charset = sql_types::CharacterSet::from_collation_id(id).ok_or(LoweringError::Unsupported)?;
+                        Some(charset.sql_name())
+                    }
+                    _ => {
+                        let collation = TextCollation::from_catalog_id(id).ok_or(LoweringError::Unsupported)?;
+                        Some(collation.sql_name())
+                    }
                 };
                 let ty = string_type(expression)?.0.ok_or(LoweringError::Unsupported)?;
-                PhysicalExprKind::CollationLabel {
-                    input: self.expression(arg)?,
-                    label: Value::Text(Arc::from(name.as_bytes()), ty),
-                }
+                let label = name.map_or(Value::Null, |name| Value::Text(Arc::from(name.as_bytes()), ty));
+                PhysicalExprKind::CollationLabel { input: self.expression(arg)?, label }
             }
             BoundExpr::StringEdit { function: StringEditFunction::ConvertCharset, operands, .. } => {
                 let [input, _] = operands.as_ref() else { return Err(LoweringError::Unsupported) };

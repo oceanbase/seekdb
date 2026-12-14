@@ -21,8 +21,19 @@ use crate::{
     IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64},
 };
 
+/// Catalog marker for opaque bytes and values without a text collation.
 pub const BINARY_COLLATION: u16 = 63;
+pub const BINARY_COLLATION_NAME: &str = "binary";
 pub const UTF8MB4_GENERAL_CI: u16 = TextCollation::DEFAULT.catalog_id();
+
+/// Byte-oriented input is measured in bytes. Text widths count characters.
+pub fn max_bytes_per_unit(collation: u16) -> Option<u8> {
+    if collation == BINARY_COLLATION {
+        Some(1)
+    } else {
+        Some(crate::CharacterSet::from_collation_id(collation)?.max_bytes_per_char())
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct ColumnType {

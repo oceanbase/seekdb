@@ -158,7 +158,7 @@ pub(crate) enum OperandInput<'sql> {
     JsonDocument(JsonDocumentFunction, &'sql str, Box<[Self]>, &'sql [u8]),
     Trim(TrimFunction, &'sql str, Box<[Self]>),
     StringEdit(StringEditFunction, &'sql str, Box<[Self]>),
-    CharsetFunction { function: StringEditFunction, values: Box<[Self]>, charset: &'sql [u8] },
+    CharsetFunction { function: StringEditFunction, values: Box<[Self]>, charset: Option<&'sql [u8]> },
     WeightString(Box<Self>, crate::weight_string::WeightString),
     Concat(crate::ConcatSyntax<&'sql str>, Box<[Self]>),
     IfNull(&'sql str, Box<[Self]>),
@@ -261,22 +261,16 @@ impl<'sql> OperandInput<'sql> {
             if matches!(literal.kind, LiteralKind::String | LiteralKind::NationalString)
                 || (literal.kind == LiteralKind::Binary && !charset.is_empty())
             {
-                let (collation, utf8) = match charset {
-                    "" => (context.connection_collation, context.utf8_connection),
-                    "utf8mb4" => (UTF8MB4_GENERAL_CI, true),
-                    "binary" => (BINARY_COLLATION, false),
-                    _ => return None,
+                let collation = match charset {
+                    "" => context.connection_collation,
+                    name => sql_types::CharacterSet::from_sql_name(name.as_bytes())?.default_collation().catalog_id(),
                 };
                 let (bytes, form) = if literal.kind == LiteralKind::Binary {
                     (Cow::Owned(parser::decode_binary_literal(literal.text, literal.binary_notation)), LiteralForm::Hex)
                 } else {
                     (Cow::Borrowed(literal.text), LiteralForm::Text)
                 };
-                if context.binary_client && charset.is_empty() && utf8 && !bytes.is_ascii() {
-                    let length = sql_types::collation::utf8_character_widths(&bytes).count();
-                    return text_literal_with_length(bytes, collation, form, length).map(Self::Constant);
-                }
-                return text_literal(bytes, collation, utf8, form).map(Self::Constant);
+                return text_literal(bytes, collation, form).map(Self::Constant);
             }
             if literal.kind == LiteralKind::Binary && literal.charset.is_empty() {
                 let bytes = parser::decode_binary_literal(literal.text, literal.binary_notation);
@@ -371,7 +365,6 @@ impl<'sql> OperandInput<'sql> {
             return Some(Self::WeightString(Box::new(value), options));
         }
         if let Some((function, values, charset)) = node.charset_function() {
-            let charset = charset.function_charset()?;
             let values = values.iter()
                 .map(|value| Self::read_array_operand(value, context, depth + 1))
                 .collect::<Option<Box<[_]>>>()?;
@@ -874,7 +867,6 @@ impl<'sql> OperandInput<'sql> {
                 }
             }
             Self::CharsetFunction { function, values, charset } => {
-                let Some(collation) = parameters.charset_collation(charset) else { return Ok(None) };
                 let mut operands = Vec::with_capacity(values.len() + 1);
                 for value in values {
                     let Some(mut value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
@@ -883,7 +875,7 @@ impl<'sql> OperandInput<'sql> {
                     }
                     operands.push(value);
                 }
-                return Ok(bind_charset_function(*function, operands, charset, collation, Some(context)));
+                return Ok(bind_charset_function(*function, operands, *charset, parameters, Some(context)));
             }
             Self::WeightString(value, options) => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
@@ -1793,14 +1785,20 @@ pub(crate) fn character_constructor_width(value_count: usize) -> i32 {
 pub(crate) fn bind_charset_function(
     function: StringEditFunction,
     mut operands: Vec<BoundExpr>,
-    charset: &[u8],
-    collation: u16,
+    charset: Option<&[u8]>,
+    catalog: &impl crate::CatalogSnapshot,
     context: Option<BindingContext<'_>>,
 ) -> Option<BoundExpr> {
     let name: &[u8] = match function {
         StringEditFunction::CharacterCodes => b"char",
         StringEditFunction::ConvertCharset => b"convert",
         _ => return None,
+    };
+    let collation = match charset {
+        Some(name) => catalog.charset_collation(name)?,
+        // CHAR(n, ...) constructs raw bytes unless USING explicitly requests text.
+        None if function == StringEditFunction::CharacterCodes => BINARY_COLLATION,
+        None => return None,
     };
     let ty = if let Some(context) = context {
         let (length, nullable) = match function {
@@ -1829,7 +1827,9 @@ pub(crate) fn bind_charset_function(
     } else {
         None
     };
-    operands.push(text_literal(Cow::Borrowed(charset), UTF8MB4_GENERAL_CI, true, LiteralForm::Text)?);
+    if let Some(charset) = charset {
+        operands.push(text_literal(Cow::Borrowed(charset), UTF8MB4_GENERAL_CI, LiteralForm::Text)?);
+    }
     Some(BoundExpr::StringEdit {
         function,
         name: name.into(),
@@ -2075,7 +2075,7 @@ fn base_conversion_type(
         StringEditFunction::ToBase64 | StringEditFunction::FromBase64 => {
             let width = encoding_input_width(source, connection_collation)?;
             let collation = source.scalar_type().map_or(BINARY_COLLATION, |ty| ty.collation);
-            let character_width = i64::from(sql_types::CharacterSet::from_collation_id(collation)?.max_bytes_per_char());
+            let character_width = i64::from(sql_types::column::max_bytes_per_unit(collation)?);
             let encode = function == StringEditFunction::ToBase64;
             let payload_width = if encode {
                 let characters = ((i64::from(width) + 2) / 3) * 4;
@@ -2213,7 +2213,7 @@ fn literal_padding_width(
         return None;
     }
     let binary = collation == BINARY_COLLATION;
-    if !binary && (!context.utf8_connection || collation != context.connection_collation) {
+    if !binary && collation != context.connection_collation {
         return None;
     }
     decoded_padding_width(&source.bytes, &padding.bytes, count, packet_limit, binary)
@@ -2858,7 +2858,7 @@ fn substring_type(operands: &[BoundExpr], output: ColumnType, context: BindingCo
             length = if output.collation == BINARY_COLLATION {
                 let (first, end) = literal_substring_range(start, count, i64::try_from(bytes.len()).ok()?);
                 end - first
-            } else if context.utf8_connection && output.collation == context.connection_collation {
+            } else if output.collation == context.connection_collation {
                 let text = std::str::from_utf8(bytes).ok()?;
                 let (first, end) = literal_substring_range(start, count, i64::try_from(text.chars().count()).ok()?);
                 text.chars().skip(first).take(end - first).map(char::len_utf8).sum()
@@ -2937,8 +2937,7 @@ fn inferred_string_cast_length(
             let bytes = &literal.bytes;
             let size = if collation == BINARY_COLLATION {
                 bytes.len()
-            } else if context.utf8_connection
-                && (collation == context.connection_collation || same_utf8mb4_charset(collation, UTF8MB4_BIN_COLLATION))
+            } else if collation == context.connection_collation || same_utf8mb4_charset(collation, UTF8MB4_BIN_COLLATION)
             {
                 std::str::from_utf8(bytes).ok()?.trim_end_matches(' ').chars().count()
             } else {
@@ -3009,18 +3008,12 @@ fn integer_cast_metadata(value: &BoundExpr) -> Option<(i16, bool)> {
     Some((i16::try_from(length.min(21)).ok()?, ty.nullable))
 }
 
-pub(crate) fn text_literal(text: Cow<'_, [u8]>, collation: u16, utf8: bool, form: LiteralForm) -> Option<BoundExpr> {
-    let length = if text.is_ascii() || collation == BINARY_COLLATION {
+pub(crate) fn text_literal(text: Cow<'_, [u8]>, collation: u16, form: LiteralForm) -> Option<BoundExpr> {
+    let length = if text.is_ascii() {
         text.len()
-    } else if utf8 {
-        std::str::from_utf8(&text).ok()?.chars().count()
     } else {
-        return None;
+        std::str::from_utf8(&text).ok()?.chars().count()
     };
-    text_literal_with_length(text, collation, form, length)
-}
-
-fn text_literal_with_length(text: Cow<'_, [u8]>, collation: u16, form: LiteralForm, length: usize) -> Option<BoundExpr> {
     i32::try_from(text.len()).ok()?;
     Some(BoundExpr::Literal(Box::new(crate::BoundLiteral {
         bytes: text.into_owned().into_boxed_slice(),

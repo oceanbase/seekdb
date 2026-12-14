@@ -165,6 +165,7 @@ fn arrow_text_metadata_accepts_aliases_and_rejects_unknown_encodings() {
             ValueRef::Text("猫😀".as_bytes(), text)
         );
         assert!(import("latin1", &alias).is_err());
+        assert!(import("binary", &alias).is_err());
         assert!(import("utf8", "binary").is_err());
         assert!(import("utf8", "utf8mb4_0900_ai_ci").is_err());
     }
@@ -183,7 +184,14 @@ fn arrow_binary_keeps_arbitrary_bytes_and_checks_its_sql_declaration() {
         nullable: false,
     }]);
     let schema = layout.arrow_schema(&["raw"]).unwrap();
-    assert_eq!(schema.field(0).metadata()["seekdb.sql.collation"], "binary");
+    assert!(!schema
+        .field(0)
+        .metadata()
+        .contains_key("seekdb.sql.charset"));
+    assert!(!schema
+        .field(0)
+        .metadata()
+        .contains_key("seekdb.sql.collation"));
     let raw = Batch::from_rows(vec![vec![Value::Binary([0xff, 0x20].as_slice().into())]]).unwrap();
     let arrow = raw.to_arrow(schema.clone()).unwrap();
     assert_eq!(
@@ -195,8 +203,23 @@ fn arrow_binary_keeps_arbitrary_bytes_and_checks_its_sql_declaration() {
             .unwrap(),
         ValueRef::Binary(&[0xff, 0x20])
     );
+    let mut legacy = schema.field(0).metadata().clone();
+    legacy.insert("seekdb.sql.charset", "binary");
+    legacy.insert("seekdb.sql.collation", "binary");
+    let legacy = Arc::new(Schema::new(vec![schema
+        .field(0)
+        .clone()
+        .with_metadata(legacy)]));
+    let imported =
+        Batch::from_arrow(&RecordBatch::try_new(legacy, arrow.columns().to_vec()).unwrap())
+            .unwrap();
+    assert_eq!(
+        imported.column(0).unwrap().get(0).unwrap(),
+        ValueRef::Binary(&[0xff, 0x20])
+    );
     for (key, value) in [
         ("seekdb.sql.max_bytes", "1"),
+        ("seekdb.sql.charset", "utf8"),
         ("seekdb.sql.collation", "utf8_bin"),
     ] {
         let mut meta = schema.field(0).metadata().clone();

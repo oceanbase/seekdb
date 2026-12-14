@@ -628,7 +628,7 @@ peg::parser! {
                 }
                 / kw("convert") "(" _ value:expr(level) kw("using") !kw("default") charset:charset_name() { ("convert",vec![value,charset]) }
                 / (kw("char") / kw("character")) "(" _ args:expr_list(level) charset:(kw("using") value:charset_name() { value })? {
-                    let mut args=args;args.push(charset.unwrap_or_else(|| Node::new(Kind::CharsetName,vec![]).text("binary".into())));("char",args)
+                    let mut args=args;args.push(Node::optional(charset));("char",args)
                 }
                 / kw("trim") "(" _ args:trim_arguments(level) { ("trim",args) }
             ) ")" end:position!() _ {?
