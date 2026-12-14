@@ -62,7 +62,7 @@ fn integer_identity_is_independent_of_execution_width() {
 }
 
 #[test]
-fn interning_preserves_parameters_for_the_same_kind() {
+fn interning_preserves_length_and_text_metadata_for_the_same_kind() {
     let mut table = TypeTable::default();
     let varchar = |max_chars, text| LogicalType::varchar(CharacterType { max_chars, text });
     let a = varchar(20, TEXT);
@@ -96,6 +96,25 @@ fn interning_preserves_parameters_for_the_same_kind() {
     assert!(a.as_text_lob().is_none());
     assert!(a.as_binary().is_none());
     assert_ne!(a.id(), LogicalType::char(a.as_character().unwrap()).id());
+}
+
+#[test]
+fn char_and_varchar_preserve_kind_length_and_collation() {
+    for max_chars in [0, 20, u32::MAX] {
+        let declaration = CharacterType {
+            max_chars,
+            text: TEXT,
+        };
+        for (ty, id) in [
+            (LogicalType::char(declaration), Id::Char),
+            (LogicalType::varchar(declaration), Id::Varchar),
+        ] {
+            assert_eq!(ty.id(), id);
+            assert_eq!(ty.as_character(), Some(declaration));
+            assert_eq!(ty.text_type(), Some(TEXT));
+            assert!(ty.as_enum_set_inner().is_none());
+        }
+    }
 }
 
 #[test]
@@ -184,6 +203,7 @@ fn byte_layout_keeps_distinct_sql_kinds_and_limits() {
 
 #[test]
 fn domains_keep_the_kind_separate_from_the_definition_index() {
+    let mut table = TypeTable::default();
     for (kind, id, inner) in [
         (EnumSetKind::Enum, Id::Enum, Id::EnumInner),
         (EnumSetKind::Set, Id::Set, Id::SetInner),
@@ -195,6 +215,8 @@ fn domains_keep_the_kind_separate_from_the_definition_index() {
         let ty = LogicalType::enum_set(domain);
         assert_eq!(ty.id(), id);
         assert_eq!(ty.as_enum_set(), Some(domain));
+        let first = LogicalType::enum_set(EnumSetId { kind, index: 0 });
+        assert_ne!(table.intern(first).unwrap(), table.intern(ty).unwrap());
         let value = LogicalType::enum_set_inner(kind, TEXT);
         assert_eq!(value.id(), inner);
         assert_eq!(value.as_enum_set_inner(), Some((kind, TEXT)));
