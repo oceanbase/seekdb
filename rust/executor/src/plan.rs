@@ -111,7 +111,7 @@ impl Projection {
         let mut types = TypeTable::default();
         let items = expressions.into_iter().zip(columns).map(|(expr, column)| {
             if let Some(slot) = expr.input_slot() { return Ok(ProjectionItem::Forward(slot)); }
-            let result_type = types.intern(column.logical_type).ok_or(scalar::Error::ProgramLimit)?;
+            let result_type = types.intern(&column.logical_type).ok_or(scalar::Error::ProgramLimit)?;
             Ok(match expr.kind() {
                 scalar::PhysicalExprKind::Constant(value) =>
                     ProjectionItem::Constant(TypedValue::new(result_type, value.clone())),

@@ -85,7 +85,7 @@ pub(super) fn generate_scalar_subquery<'sql, T, I>(
     if count == 0 {
         plan = PhysicalNode::Limit { input: Box::new(plan), count };
     }
-    let layout = RowLayout::new(vec![ColumnDesc { nullable, ..*value }]);
+    let layout = RowLayout::new(vec![ColumnDesc { nullable, ..value.clone() }]);
     Ok(LoweredQuery { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: projection })
 }
 
@@ -119,7 +119,7 @@ pub(super) fn project_query<'sql, T, I>(
     }
     for item in &query.projection {
         let descriptor = output_column(&item.expression)?;
-        output.push(descriptor);
+        output.push(descriptor.clone());
         let expression = match &item.expression {
             BoundExpr::Window(expression) => {
                 if window.is_some() || expression.function != WindowFunction::RowNumber

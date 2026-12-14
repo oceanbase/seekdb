@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A SQL kind for dispatch and a complete, copyable type for expressions.
+//! A SQL kind for dispatch and a complete, owned type for expressions.
 
 use crate::{
     BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetId,
@@ -119,7 +119,7 @@ enum LogicalTypeInfo {
 /// its inline metadata and any declared length or definition index.
 /// Large definitions (currently ENUM and SET labels) live in the owning
 /// compilation. Copying a type never allocates or touches a reference count.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LogicalType {
     id: LogicalTypeId,
     info: LogicalTypeInfo,
@@ -159,38 +159,38 @@ impl LogicalType {
         }
     }
 
-    pub const fn id(self) -> LogicalTypeId {
+    pub const fn id(&self) -> LogicalTypeId {
         self.id
     }
 
-    pub const fn physical_type(self) -> PhysicalType {
+    pub const fn physical_type(&self) -> PhysicalType {
         self.id.physical_type()
     }
 
-    pub const fn is_integer(self) -> bool {
+    pub const fn is_integer(&self) -> bool {
         self.as_integer().is_some()
     }
 
-    pub const fn is_floating(self) -> bool {
+    pub const fn is_floating(&self) -> bool {
         matches!(
             self.id,
             Id::Float | Id::Double | Id::UnsignedFloat | Id::UnsignedDouble
         )
     }
 
-    pub const fn is_temporal(self) -> bool {
+    pub const fn is_temporal(&self) -> bool {
         matches!(
             self.id,
             Id::Date | Id::DateTime | Id::Time | Id::Timestamp | Id::Year
         )
     }
 
-    pub const fn is_lob(self) -> bool {
+    pub const fn is_lob(&self) -> bool {
         self.as_text_lob().is_some() || self.as_blob().is_some()
     }
 
     /// Collation and coercibility of CHAR, VARCHAR and the TEXT family.
-    pub const fn text_type(self) -> Option<TextType> {
+    pub const fn text_type(&self) -> Option<TextType> {
         if let Some(c) = self.as_character() {
             Some(c.text)
         } else if let Some(lob) = self.as_text_lob() {
@@ -200,7 +200,7 @@ impl LogicalType {
         }
     }
 
-    pub const fn is_binary_string(self) -> bool {
+    pub const fn is_binary_string(&self) -> bool {
         self.as_binary().is_some() || self.as_blob().is_some()
     }
 
@@ -221,7 +221,7 @@ impl LogicalType {
         }
     }
 
-    pub const fn as_integer(self) -> Option<IntegerType> {
+    pub const fn as_integer(&self) -> Option<IntegerType> {
         use IntegerType::{Signed, Unsigned};
         use IntegerWidth::*;
         Some(match self.id {
@@ -243,7 +243,7 @@ impl LogicalType {
         Self::with_info(Id::Bit, LogicalTypeInfo::Bit(bit_type))
     }
 
-    pub const fn as_bit(self) -> Option<BitType> {
+    pub const fn as_bit(&self) -> Option<BitType> {
         match self.info {
             LogicalTypeInfo::Bit(bit_type) => Some(bit_type),
             _ => None,
@@ -254,7 +254,7 @@ impl LogicalType {
         Self::with_info(Id::Decimal, LogicalTypeInfo::Decimal(decimal_type))
     }
 
-    pub const fn as_decimal(self) -> Option<DecimalType> {
+    pub const fn as_decimal(&self) -> Option<DecimalType> {
         match self.info {
             LogicalTypeInfo::Decimal(decimal_type) => Some(decimal_type),
             _ => None,
@@ -271,7 +271,7 @@ impl LogicalType {
         Self::with_info(id, LogicalTypeInfo::Floating(floating_type.accuracy))
     }
 
-    pub const fn as_floating(self) -> Option<FloatingType> {
+    pub const fn as_floating(&self) -> Option<FloatingType> {
         let LogicalTypeInfo::Floating(accuracy) = self.info else {
             return None;
         };
@@ -303,7 +303,7 @@ impl LogicalType {
         }
     }
 
-    pub const fn as_temporal(self) -> Option<TemporalType> {
+    pub const fn as_temporal(&self) -> Option<TemporalType> {
         Some(match (self.id, self.info) {
             (Id::Date, _) => TemporalType::Date,
             (Id::Year, _) => TemporalType::Year,
@@ -330,7 +330,7 @@ impl LogicalType {
         }
     }
 
-    pub const fn as_character(self) -> Option<CharacterType> {
+    pub const fn as_character(&self) -> Option<CharacterType> {
         match (self.id, self.info) {
             (Id::Char | Id::Varchar, LogicalTypeInfo::Text(text)) => Some(CharacterType {
                 max_chars: self.length_or_index,
@@ -356,7 +356,7 @@ impl LogicalType {
         }
     }
 
-    pub const fn as_binary(self) -> Option<BinaryStringType> {
+    pub const fn as_binary(&self) -> Option<BinaryStringType> {
         match self.info {
             LogicalTypeInfo::Binary(coercibility) => Some(BinaryStringType {
                 max_bytes: self.length_or_index,
@@ -376,7 +376,7 @@ impl LogicalType {
         Self::with_info(id, LogicalTypeInfo::Text(text_lob_type.text))
     }
 
-    pub const fn as_text_lob(self) -> Option<TextLobType> {
+    pub const fn as_text_lob(&self) -> Option<TextLobType> {
         let LogicalTypeInfo::Text(text) = self.info else {
             return None;
         };
@@ -399,7 +399,7 @@ impl LogicalType {
         })
     }
 
-    pub const fn as_blob(self) -> Option<LobKind> {
+    pub const fn as_blob(&self) -> Option<LobKind> {
         Some(match self.id {
             Id::TinyBlob => LobKind::Tiny,
             Id::Blob => LobKind::Regular,
@@ -421,7 +421,7 @@ impl LogicalType {
         }
     }
 
-    pub const fn as_enum_set(self) -> Option<EnumSetId> {
+    pub const fn as_enum_set(&self) -> Option<EnumSetId> {
         let kind = match self.id {
             Id::Enum => EnumSetKind::Enum,
             Id::Set => EnumSetKind::Set,
@@ -441,7 +441,7 @@ impl LogicalType {
         Self::with_info(id, LogicalTypeInfo::Text(text))
     }
 
-    pub const fn as_enum_set_inner(self) -> Option<(EnumSetKind, TextType)> {
+    pub const fn as_enum_set_inner(&self) -> Option<(EnumSetKind, TextType)> {
         match (self.id, self.info) {
             (Id::EnumInner, LogicalTypeInfo::Text(text)) => Some((EnumSetKind::Enum, text)),
             (Id::SetInner, LogicalTypeInfo::Text(text)) => Some((EnumSetKind::Set, text)),

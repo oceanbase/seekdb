@@ -28,11 +28,11 @@ use super::errors::error;
 use super::numeric::Numeric;
 use super::Prepared;
 
-pub(super) fn parameter_type(logical_type: Option<LogicalType>) -> Type {
+pub(super) fn parameter_type(logical_type: Option<&LogicalType>) -> Type {
     logical_type.and_then(data_type).unwrap_or(Type::TEXT)
 }
 
-fn data_type(logical_type: LogicalType) -> Option<Type> {
+fn data_type(logical_type: &LogicalType) -> Option<Type> {
     use LogicalTypeId::*;
     Some(match logical_type.id() {
         TinyInt | SmallInt | UnsignedTinyInt => Type::INT2,
@@ -63,7 +63,7 @@ pub(super) fn fields(
         .enumerate()
         .map(|(index, column)| {
             let pg_type =
-                data_type(column.descriptor.logical_type).ok_or(QueryError::Unsupported)?;
+                data_type(&column.descriptor.logical_type).ok_or(QueryError::Unsupported)?;
             let name =
                 String::from_utf8(column.name.clone()).map_err(|_| QueryError::InvalidRow)?;
             let size = match pg_type {
@@ -92,10 +92,10 @@ pub(super) fn encode(
         let result = match value {
             Value::Null => encoder.encode_field(&Option::<i64>::None),
             Value::Signed(value) => {
-                encode_integer(encoder, column.descriptor.logical_type, value.into())?
+                encode_integer(encoder, &column.descriptor.logical_type, value.into())?
             }
             Value::Unsigned(value) => {
-                encode_integer(encoder, column.descriptor.logical_type, value.into())?
+                encode_integer(encoder, &column.descriptor.logical_type, value.into())?
             }
             Value::Float32(value) => encoder.encode_field(&value),
             Value::Float64(value) => encoder.encode_field(&value),
@@ -117,7 +117,7 @@ pub(super) fn encode(
 
 fn encode_integer(
     encoder: &mut DataRowEncoder,
-    logical_type: LogicalType,
+    logical_type: &LogicalType,
     value: i128,
 ) -> Result<PgWireResult<()>, QueryError> {
     Ok(match data_type(logical_type) {
@@ -148,7 +148,6 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
     }
     expected
         .iter()
-        .copied()
         .enumerate()
         .map(|(i, expected_type)| {
             let pg_type = portal
@@ -157,7 +156,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                 .get(i)
                 .and_then(Option::as_ref)
                 .cloned()
-                .unwrap_or_else(|| parameter_type(expected_type));
+                .unwrap_or_else(|| parameter_type(expected_type.as_ref()));
             if portal.parameters[i].is_none() {
                 return Ok(Value::Null);
             }
@@ -179,7 +178,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                     .map(|bytes| Value::Binary(bytes.into())),
                 Type::TEXT | Type::VARCHAR | Type::BPCHAR => {
                     let text = expected_type
-                        .and_then(LogicalType::text_type)
+                        .as_ref().and_then(LogicalType::text_type)
                         .unwrap_or_else(|| {
                             TextType::utf8mb4(
                                 TextCollation::Utf8mb4Bin,
@@ -201,7 +200,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                         bytes.as_ref()
                     };
                     if matches!(
-                        expected_type.and_then(LogicalType::as_integer),
+                        expected_type.as_ref().and_then(LogicalType::as_integer),
                         Some(IntegerType::Unsigned(_))
                     ) {
                         let value = std::str::from_utf8(bytes)

@@ -128,7 +128,7 @@ fn compile_template(
     let plan = compile_read(access, query, true).ok()?;
     let table = plan.primary_point_table()?;
     let Some(IntegerType::Signed(width)) =
-        plan.parameter_types(1).into_iter().next().flatten().and_then(LogicalType::as_integer)
+        plan.parameter_types(1).into_iter().next().flatten().as_ref().and_then(LogicalType::as_integer)
     else {
         return None;
     };

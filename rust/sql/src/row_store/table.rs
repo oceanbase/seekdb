@@ -146,13 +146,9 @@ impl Table {
             let logical_type = column_type
                 .logical_type(CollationCoercibility::Implicit)
                 .ok_or(Error::Unsupported)?;
-            typed.push(ColumnDesc {
-                logical_type,
-                nullable,
-            });
             let default = if c.storage.has_current_default {
                 let raw = &c.storage.current_default;
-                let value = match logical_type {
+                let value = match &logical_type {
                     default_type if let Some(kind) = default_type.as_integer() => match decode_integer(kind, raw) {
                         Ok(IntegerDefault::Signed(value)) => Value::Signed(value),
                         _ => return Err(Error::Unsupported),
@@ -167,6 +163,10 @@ impl Table {
             } else {
                 None
             };
+            typed.push(ColumnDesc {
+                logical_type,
+                nullable,
+            });
             defaults.push(default);
             metadata.push(Column {
                 id: c.storage.id,
@@ -275,7 +275,7 @@ impl Table {
         for (slot, value) in values.iter().enumerate() {
             let column = self.layout.column(slot).ok_or(Error::InvalidRow)?;
             let integer;
-            let bytes: Option<&[u8]> = match (column.logical_type, value) {
+            let bytes: Option<&[u8]> = match (&column.logical_type, value) {
                 (_, Value::Null) if column.nullable => None,
                 (logical_type, Value::Signed(value))
                     if let Some(IntegerType::Signed(width)) = logical_type.as_integer() =>
@@ -376,7 +376,7 @@ impl Table {
         let mut columns = Vec::with_capacity(schema.columns.len());
         for (slot, column) in schema.columns.iter().enumerate() {
             let descriptor = full.layout.column(slot).ok_or(Error::InvalidRow)?;
-            let kind = match descriptor.logical_type {
+            let kind = match &descriptor.logical_type {
                 logical_type if logical_type.is_integer() => Kind::Signed64,
                 logical_type if logical_type.text_type().is_some() => Kind::Utf8,
                 logical_type if logical_type.as_blob().is_some() || logical_type.id() == LogicalTypeId::Varbinary => {
@@ -389,7 +389,7 @@ impl Table {
                 None
             } else {
                 let raw = &storage.original_default;
-                Some(match descriptor.logical_type {
+                Some(match &descriptor.logical_type {
                     logical_type if let Some(kind) = logical_type.as_integer() => match decode_integer(kind, raw) {
                         Ok(IntegerDefault::Signed(v)) => v.to_le_bytes().to_vec(),
                         _ => return Err(Error::Unsupported),
@@ -434,10 +434,10 @@ impl Table {
             .zip(schema.columns.into_iter().map(|column| column.lifetime))
             .enumerate()
         {
-            let descriptor = *full.layout.column(slot).ok_or(Error::InvalidRow)?;
+            let descriptor = full.layout.column(slot).ok_or(Error::InvalidRow)?;
             let visible = lifetime.contains(schema.generation);
             if visible {
-                descriptors.push(descriptor);
+                descriptors.push(descriptor.clone());
                 columns.push(metadata);
                 defaults.push(default);
             }
@@ -454,7 +454,7 @@ impl Table {
 }
 
 fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &ColumnDesc) -> Option<ValueRef<'a>> {
-    Some(match (bytes, column.logical_type) {
+    Some(match (bytes, &column.logical_type) {
         (None, _) if column.nullable => ValueRef::Null,
         (Some(bytes), logical_type) if logical_type.is_integer() => {
             ValueRef::Signed(i64::from_le_bytes(bytes.try_into().ok()?))

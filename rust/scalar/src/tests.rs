@@ -390,7 +390,7 @@ fn sql_division_truncates_at_the_calculation_scale_before_assignment() {
         Node::Input(crate::InputSlot(0)),
         Node::Input(crate::InputSlot(1)),
         Node::Binary(BinaryOp::Decimal(DecimalOp::DivTruncate(DivisionByZero::Null), calculation_type), 0, 1),
-        Node::assignment(2, LogicalType::decimal(destination), OverflowPolicy::Error).unwrap(),
+        Node::assignment(2, &LogicalType::decimal(destination), OverflowPolicy::Error).unwrap(),
     ]).unwrap();
     let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
     let input = [value(b"-1.00"), value(b"6.00")];
@@ -624,8 +624,8 @@ fn fixed_real_assignment_uses_the_target_width_and_rounds_midpoints_to_even() {
     let target = FloatingType::declare(FloatingWidth::Single, false, 5, Some(2)).unwrap();
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, LogicalType::floating(target), OverflowPolicy::Error).unwrap(),
-        Node::assignment(0, LogicalType::floating(target), OverflowPolicy::Clamp).unwrap(),
+        Node::assignment(0, &LogicalType::floating(target), OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &LogicalType::floating(target), OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
     assert_eq!(program[1].evaluate(&[Value::Float64(1.125)]), Ok(Value::Float32(1.12)));
     assert_eq!(program[1].evaluate(&[Value::Float64(999.990001)]), Ok(Value::Float32(999.99)));
@@ -640,9 +640,9 @@ fn real_integer_assignment_rounds_before_checking_the_destination() {
     let tiny = LogicalType::TINYINT;
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, signed, OverflowPolicy::Error).unwrap(),
-        Node::assignment(0, unsigned, OverflowPolicy::Error).unwrap(),
-        Node::assignment(0, tiny, OverflowPolicy::Clamp).unwrap(),
+        Node::assignment(0, &signed, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &unsigned, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &tiny, OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
     assert_eq!(program[1].evaluate(&[Value::Float64(-1.5)]), Ok(Value::Signed(-2)));
     assert_eq!(program[1].evaluate(&[Value::Float32(2.5)]), Ok(Value::Signed(2)));
@@ -659,8 +659,8 @@ fn set_mask_to_signed_bigint_checks_the_rounded_double() {
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::ToDouble(0),
-        Node::assignment(1, target, OverflowPolicy::Error).unwrap(),
-        Node::assignment(1, target, OverflowPolicy::Clamp).unwrap(),
+        Node::assignment(1, &target, OverflowPolicy::Error).unwrap(),
+        Node::assignment(1, &target, OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
     let high = 1_u64 << 63;
     for (input, expected) in [
@@ -723,8 +723,8 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
     };
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, LogicalType::varchar(target), OverflowPolicy::Error).unwrap(),
-        Node::assignment(0, LogicalType::varchar(target), OverflowPolicy::Clamp).unwrap(),
+        Node::assignment(0, &LogicalType::varchar(target), OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &LogicalType::varchar(target), OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
     let input = |text: &str| Value::Text(
         Arc::from(text.as_bytes()),
@@ -744,8 +744,8 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
     let target = LogicalType::text(TextLobType { kind: LobKind::Tiny, text });
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, target, OverflowPolicy::Error).unwrap(),
-        Node::assignment(0, target, OverflowPolicy::Clamp).unwrap(),
+        Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &target, OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
     let prefix = "x".repeat(254);
     let input = Value::Text(Arc::from(format!("{prefix}é").into_bytes()), text);
@@ -765,8 +765,8 @@ fn blob_assignment_preserves_raw_bytes_through_the_limit() {
     let target = LogicalType::blob(LobKind::Tiny);
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, target, OverflowPolicy::Error).unwrap(),
-        Node::assignment(0, target, OverflowPolicy::Clamp).unwrap(),
+        Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &target, OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
     let mut bytes = vec![0; 254];
     bytes.extend([0xc3, 0xff]);
@@ -780,7 +780,7 @@ fn blob_assignment_preserves_raw_bytes_through_the_limit() {
 fn json_assignment_keeps_the_document_and_sql_null_distinct() {
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, LogicalType::JSON, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &LogicalType::JSON, OverflowPolicy::Error).unwrap(),
         Node::IsNull(1),
     ]).unwrap();
     let json_null = Value::Json(Arc::from([0, 0]));
@@ -795,7 +795,7 @@ fn json_assignment_keeps_the_document_and_sql_null_distinct() {
 fn geometry_assignment_preserves_srid_and_wkb() {
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, LogicalType::GEOMETRY, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &LogicalType::GEOMETRY, OverflowPolicy::Error).unwrap(),
     ]).unwrap();
     let mut bytes = 4326_u32.to_le_bytes().to_vec();
     bytes.extend([1, 1, 0, 0, 0]);
@@ -828,8 +828,8 @@ fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
     });
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, target, OverflowPolicy::Error).unwrap(),
-        Node::assignment(0, target, OverflowPolicy::Clamp).unwrap(),
+        Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &target, OverflowPolicy::Clamp).unwrap(),
     ])
     .unwrap();
     let source = Value::Binary(Arc::from("😀".as_bytes()));
@@ -853,7 +853,7 @@ fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
     };
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, LogicalType::char(target), OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &LogicalType::char(target), OverflowPolicy::Error).unwrap(),
         Node::AssignCharacter {
             input: 0,
             target,

@@ -20,7 +20,7 @@ use crate::LogicalType;
 #[repr(transparent)]
 pub struct TypeHandle(u32);
 
-const BUILTINS: &[LogicalType] = &[
+static BUILTINS: &[LogicalType] = &[
     LogicalType::NULL,
     LogicalType::BIGINT,
     LogicalType::INTEGER,
@@ -40,27 +40,26 @@ pub struct TypeTable {
 }
 
 impl TypeTable {
-    pub fn intern(&mut self, logical_type: LogicalType) -> Option<TypeHandle> {
-        if let Some(i) = BUILTINS.iter().position(|t| *t == logical_type) {
+    pub fn intern(&mut self, logical_type: &LogicalType) -> Option<TypeHandle> {
+        if let Some(i) = BUILTINS.iter().position(|t| t == logical_type) {
             return Some(TypeHandle(i as u32));
         }
         let index = self
             .declarations
             .iter()
-            .position(|t| *t == logical_type)
+            .position(|t| t == logical_type)
             .unwrap_or(self.declarations.len());
         let id = u32::try_from(BUILTINS.len().checked_add(index)?).ok()?;
         if index == self.declarations.len() {
-            self.declarations.push(logical_type);
+            self.declarations.push(logical_type.clone());
         }
         Some(TypeHandle(id))
     }
 
-    pub fn get(&self, id: TypeHandle) -> Option<LogicalType> {
+    pub fn get(&self, id: TypeHandle) -> Option<&LogicalType> {
         let i = id.0 as usize;
         BUILTINS
             .get(i)
             .or_else(|| self.declarations.get(i.checked_sub(BUILTINS.len())?))
-            .copied()
     }
 }

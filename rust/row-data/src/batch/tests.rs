@@ -110,9 +110,9 @@ fn writer_rejects_incomplete_columns_and_distinguishes_null_from_missing() {
 fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
     let mut types = TypeTable::default();
     let bigint = LogicalType::BIGINT;
-    let id = types.intern(bigint).unwrap();
+    let id = types.intern(&bigint).unwrap();
     let value = TypedValue::new(id, Value::Signed(-7));
-    assert_eq!(types.get(value.type_handle()), Some(bigint));
+    assert_eq!(types.get(value.type_handle()), Some(&bigint));
     assert_eq!(value.as_ref(), ValueRef::Signed(-7));
     let null = TypedValue::new(id, Value::Null);
     assert_eq!(null.type_handle(), value.type_handle());

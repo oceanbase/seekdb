@@ -303,7 +303,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
 
     let ordered = compile(b"SELECT DISTINCT id FROM sample WHERE id BETWEEN ? AND ? ORDER BY id DESC".to_vec());
     let key_type = LogicalType::INTEGER;
-    assert_eq!(ordered.parameter_types(2), [Some(key_type), Some(key_type)]);
+    assert_eq!(ordered.parameter_types(2), [Some(key_type.clone()), Some(key_type)]);
     assert_eq!(
         run(&ordered, [Value::Signed(1), Value::Signed(3)]),
         [vec![Value::Signed(3)], vec![Value::Signed(2)], vec![Value::Signed(1)]],
@@ -833,7 +833,7 @@ fn composed_projections_evaluate_the_child_output() {
     }]);
     let project = |input, expression| PhysicalNode::Projection {
         input: Box::new(input),
-        expressions: Projection::bind(vec![expression], &[*layout.column(0).unwrap()], 0).unwrap(),
+        expressions: Projection::bind(vec![expression], std::slice::from_ref(layout.column(0).unwrap()), 0).unwrap(),
     };
     let first = project(PhysicalNode::OneRow, PhysicalExpr::constant(Value::Signed(19)));
     let second = project(first, PhysicalExpr::try_new(PhysicalExprKind::Binary(
@@ -905,7 +905,7 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
     }).unwrap();
     let plan = PhysicalNode::Projection {
         input: Box::new(PhysicalNode::OneRow),
-        expressions: Projection::bind(vec![cast], &[*layout.column(0).unwrap()], 0).unwrap(),
+        expressions: Projection::bind(vec![cast], std::slice::from_ref(layout.column(0).unwrap()), 0).unwrap(),
     };
 
     let plan = executor::plan::PhysicalPlan { root: plan, output: layout };
@@ -958,7 +958,7 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     let plan = PhysicalPlan {
         root: PhysicalNode::Projection {
             input: Box::new(warn),
-            expressions: Projection::bind(vec![overflow], &[int], 0).unwrap(),
+            expressions: Projection::bind(vec![overflow], std::slice::from_ref(&int), 0).unwrap(),
         },
         output: RowLayout::new(vec![int]),
     };
@@ -1108,7 +1108,7 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
     let bigint = LogicalType::BIGINT;
     let mut values = Vec::new();
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
-        assert_eq!(plan.columns()[8].descriptor, ColumnDesc { logical_type: bigint, nullable: true });
+        assert_eq!(plan.columns()[8].descriptor, ColumnDesc { logical_type: bigint.clone(), nullable: true });
         assert_eq!(plan.columns()[9].descriptor, ColumnDesc { logical_type: LogicalType::NULL, nullable: true });
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);
@@ -1135,10 +1135,10 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected predicate projection"));
     let logical_type = LogicalType::INTEGER;
-    let expected = [false, false, false, true].map(|nullable| ColumnDesc { logical_type, nullable });
+    let expected = [false, false, false, true].map(|nullable| ColumnDesc { logical_type: logical_type.clone(), nullable });
     let mut values = Vec::new();
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
-        assert!((0..batches.layout().len()).map(|slot| *batches.layout().column(slot).unwrap()).eq(expected));
+        assert!((0..batches.layout().len()).map(|slot| batches.layout().column(slot).unwrap()).eq(&expected));
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);
         }

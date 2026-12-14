@@ -22,9 +22,9 @@ const TEXT: TextType = TextType::utf8mb4(
 );
 
 #[test]
-fn declarations_are_compact_copy_values() {
-    fn assert_copy<T: Copy>() {}
-    assert_copy::<LogicalType>();
+fn declarations_are_compact_and_thread_safe() {
+    fn assert_thread_safe<T: Send + Sync>() {}
+    assert_thread_safe::<LogicalType>();
     assert_eq!(size_of::<LogicalTypeId>(), 1);
     assert_eq!(size_of::<LogicalType>(), 8);
     assert_eq!(size_of::<Option<LogicalType>>(), 8);
@@ -49,8 +49,8 @@ fn integer_identity_is_independent_of_execution_width() {
             assert_eq!(logical.id(), id);
             assert_eq!(logical.as_integer(), Some(integer_type));
             assert_eq!(logical.physical_type(), layout);
-            let handle = TypeTable::default().intern(logical).unwrap();
-            assert_eq!(TypeTable::default().get(handle), Some(logical));
+            let handle = TypeTable::default().intern(&logical).unwrap();
+            assert_eq!(TypeTable::default().get(handle), Some(&logical));
         }
     }
     let width = BitType::declare(64).unwrap();
@@ -81,16 +81,16 @@ fn interning_preserves_length_and_text_metadata_for_the_same_kind() {
             ..TEXT
         },
     );
-    let original = table.intern(a).unwrap();
-    assert_eq!(table.intern(a), Some(original));
+    let original = table.intern(&a).unwrap();
+    assert_eq!(table.intern(&a), Some(original));
     for logical_type in [b, c, d] {
         assert_eq!(logical_type.id(), a.id());
         assert_ne!(logical_type, a);
-        let handle = table.intern(logical_type).unwrap();
+        let handle = table.intern(&logical_type).unwrap();
         assert_ne!(handle, original);
-        assert_eq!(table.get(handle), Some(logical_type));
+        assert_eq!(table.get(handle), Some(&logical_type));
     }
-    assert_eq!(table.get(original), Some(a));
+    assert_eq!(table.get(original), Some(&a));
     assert_eq!(a.as_character().unwrap().max_chars, 20);
     assert_eq!(a.text_type(), Some(TEXT));
     assert!(a.as_text_lob().is_none());
@@ -217,8 +217,8 @@ fn domains_keep_the_kind_separate_from_the_definition_index() {
         assert_eq!(logical_type.as_enum_set(), Some(domain));
         let first = LogicalType::enum_set(EnumSetId { kind, index: 0 });
         assert_ne!(
-            table.intern(first).unwrap(),
-            table.intern(logical_type).unwrap()
+            table.intern(&first).unwrap(),
+            table.intern(&logical_type).unwrap()
         );
         let value = LogicalType::enum_set_inner(kind, TEXT);
         assert_eq!(value.id(), inner);

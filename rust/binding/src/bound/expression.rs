@@ -373,7 +373,7 @@ pub enum VectorFunction {
 }
 
 /// Result information available on the bound tree before physical lowering.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoundExprType {
     Resolved { logical_type: LogicalType, nullable: bool },
     Parameter { expected: Option<LogicalType> },
@@ -381,7 +381,7 @@ pub enum BoundExprType {
     Unrepresentable,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum BoundParameter {
     Prepare { index: usize, expected: Option<LogicalType> },
     Value { index: usize, parameter_type: ParameterType },
@@ -770,7 +770,7 @@ impl BoundExpr {
             Self::Null | Self::Parameter(BoundParameter::Value { parameter_type: ParameterType::Null, .. }) => {
                 Resolved { logical_type: LogicalType::NULL, nullable: true }
             }
-            Self::Parameter(BoundParameter::Prepare { expected, .. }) => Parameter { expected: *expected },
+            Self::Parameter(BoundParameter::Prepare { expected, .. }) => Parameter { expected: expected.clone() },
             Self::Negate(operand) => match operand.as_ref() {
                 Self::Literal(literal) if literal.form == super::LiteralForm::Decimal => {
                     operand.result_type()
@@ -788,7 +788,7 @@ impl BoundExpr {
             }
             Self::StringLength { kind: StringLengthKind::Characters, operands, result_column_type: None, .. }
                 if matches!(operands.as_ref(), [input]
-                    if matches!(input.result_type(), Resolved { logical_type: LogicalType::NULL, .. })) =>
+                    if matches!(input.result_type(), Resolved { logical_type, .. } if logical_type == LogicalType::NULL)) =>
             {
                 Resolved { logical_type: LogicalType::NULL, nullable: true }
             }

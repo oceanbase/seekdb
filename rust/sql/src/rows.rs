@@ -131,7 +131,7 @@ impl Access<'_> {
             .enumerate()
             .map(|(slot, column)| WriteColumn {
                 id: column.id,
-                logical_type: table.layout().column(slot).unwrap().logical_type,
+                logical_type: table.layout().column(slot).unwrap().logical_type.clone(),
                 default: table
                     .default_value(slot)
                     .cloned()

@@ -69,7 +69,7 @@ pub enum SqlOperandContext {
     ScalarFunction,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum SqlArgumentType {
     Scalar(LogicalType),
     /// The SQL host supplies the storage class for overload ranking and owns the value.
@@ -183,7 +183,7 @@ fn refers_to_package_function(node: &Node, scope: PackageScope<'_>) -> bool {
             || call_qualifiers(node).iter().any(|qualifier| (scope.name_exists)(qualifier.as_text())))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct PackageVariable {
     pub index: usize,
     pub in_body: bool,
@@ -336,7 +336,7 @@ pub struct ProcedureParameter {
     pub default_argument: ParameterDefault,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum ProcedureParameterType {
     Scalar(LogicalType),
     /// The callee applies its catalog domain to the supplied value.
@@ -400,7 +400,7 @@ enum OverloadOperand<'a> {
 }
 
 impl CallTypeClass {
-    fn of(logical_type: LogicalType, dates: DateRepresentation) -> Self {
+    fn of(logical_type: &LogicalType, dates: DateRepresentation) -> Self {
         use scalar::LogicalTypeId::*;
         match logical_type.id() {
             Null => Self::Null,
@@ -568,7 +568,7 @@ enum StringType {
 }
 
 impl StringType {
-    fn from_logical_type(logical_type: LogicalType) -> Option<Self> {
+    fn from_logical_type(logical_type: &LogicalType) -> Option<Self> {
         logical_type.as_character().map(Self::Text).or_else(|| logical_type.as_binary().map(Self::Binary))
     }
 
@@ -660,7 +660,7 @@ enum NumericComparison {
 }
 
 impl NumericComparison {
-    fn for_type(input_type: Option<LogicalType>) -> Self {
+    fn for_type(input_type: Option<&LogicalType>) -> Self {
         match input_type {
             Some(logical_type) if logical_type.id() == Id::Decimal => Self::Decimal,
             Some(logical_type) if logical_type.is_floating() => Self::Double,
@@ -1756,7 +1756,7 @@ impl<'a> Predicate<'a> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Binding {
     slot: Slot,
     logical_type: LogicalType,
@@ -1793,7 +1793,7 @@ impl TriggerBindings {
                 let &(field, declaration) = available.get(entry.key())?;
                 let field_index = bindings.fields.len();
                 entry.insert(TriggerBinding {
-                    local: Binding { slot: row_start + field_index, logical_type: declaration.logical_type },
+                    local: Binding { slot: row_start + field_index, logical_type: declaration.logical_type.clone() },
                     writable: declaration.writable,
                     field_index,
                 });
@@ -1812,7 +1812,7 @@ impl TriggerBindings {
         if row == TriggerRow::Old || !field.writable {
             return Err(CompileError::Unsupported);
         }
-        let (target, index) = (field.local, field.field_index);
+        let (target, index) = (field.local.clone(), field.field_index);
         self.fields[index].written = true;
         Ok((target, index))
     }
@@ -1934,7 +1934,7 @@ impl<'a> Binder<'a> {
             slot: self.slots,
             logical_type,
         };
-        scope.insert(key, binding);
+        scope.insert(key, binding.clone());
         self.slots += 1;
         Ok(binding)
     }
@@ -1945,11 +1945,11 @@ impl<'a> Binder<'a> {
             .iter()
             .rev()
             .find_map(|scope| scope.variables.get(&key))
-            .copied()
+            .cloned()
     }
 
     fn lookup_input(&self, name: &[u8]) -> Option<Binding> {
-        self.lookup(name).or_else(|| self.package_reads.get(&name.to_ascii_lowercase()).copied())
+        self.lookup(name).or_else(|| self.package_reads.get(&name.to_ascii_lowercase()).cloned())
     }
 
     fn input_type(&self, input: &Input<'_>) -> Result<Option<LogicalType>, CompileError> {
@@ -1957,9 +1957,9 @@ impl<'a> Binder<'a> {
             Input::EnumSetAsDouble(_) => Ok(Some(LogicalType::DOUBLE)),
             Input::Literal(Value::Float64(_)) => Ok(Some(LogicalType::DOUBLE)),
             Input::DateLiteral => Ok(Some(LogicalType::DATE)),
-            Input::Positional(index) => self.positional_types.get(*index).copied()
+            Input::Positional(index) => self.positional_types.get(*index).cloned()
                 .map(Some).ok_or(CompileError::Unsupported),
-            Input::TriggerField(row, name) => Ok(Some(self.trigger.lookup(*row, name)?.local.logical_type)),
+            Input::TriggerField(row, name) => Ok(Some(self.trigger.lookup(*row, name)?.local.logical_type.clone())),
             Input::Variable(name) => self
                 .lookup_input(name)
                 .map(|binding| Some(binding.logical_type))
@@ -1995,7 +1995,7 @@ impl<'a> Binder<'a> {
             Input::Predicate(_) => Ok(Some(LogicalType::BIGINT)),
             Input::Negate(operand) => {
                 let input_type = self.input_type(operand)?;
-                Ok(Some(match input_type.and_then(LogicalType::as_floating) {
+                Ok(Some(match input_type.as_ref().and_then(LogicalType::as_floating) {
                     Some(floating_type) => LogicalType::floating(FloatingType::computed(
                         FloatingWidth::Double, floating_type.scale(),
                     )),
@@ -2081,7 +2081,7 @@ impl<'a> Binder<'a> {
         binary: bool,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
         if let Some(lob_type) = self.input_type(input)?.filter(|logical_type| logical_type.is_lob()) {
-            let value = self.bind_input(input, Some(lob_type))?;
+            let value = self.bind_input(input, Some(&lob_type))?;
             return if binary && lob_type.as_text_lob().is_some() {
                 physical_expr(Expr::ToBinary(value))
             } else {
@@ -2089,7 +2089,7 @@ impl<'a> Binder<'a> {
             };
         }
         let operand_type = self.choice_operand_type(input)?.value_type();
-        let convert = match operand_type {
+        let convert = match &operand_type {
             Some(logical_type) if logical_type.is_floating() || matches!(logical_type.id(), Id::Decimal | Id::Bit) => {
                 return Err(CompileError::Unsupported);
             }
@@ -2097,7 +2097,7 @@ impl<'a> Binder<'a> {
             Some(logical_type) if logical_type.as_character().is_some() => binary,
             _ => false,
         };
-        let input = self.bind_input(input, operand_type)?;
+        let input = self.bind_input(input, operand_type.as_ref())?;
         if !convert {
             return Ok(input);
         }
@@ -2123,7 +2123,7 @@ impl<'a> Binder<'a> {
                 Expr::ByteLength(input)
             });
         }
-        let string_type = StringType::from_logical_type(result_type).ok_or(CompileError::InvalidProgram)?;
+        let string_type = StringType::from_logical_type(&result_type).ok_or(CompileError::InvalidProgram)?;
         let binary = matches!(string_type, StringType::Binary(_));
         let text_type = string_type.text_type();
         Ok(match builtin {
@@ -2133,10 +2133,10 @@ impl<'a> Binder<'a> {
                 length,
             } => Expr::Substring {
                 input: self.bind_string_argument(input, binary)?,
-                position: self.bind_input(position, Some(LogicalType::BIGINT))?,
+                position: self.bind_input(position, Some(&LogicalType::BIGINT))?,
                 length: length
                     .as_ref()
-                    .map(|input| self.bind_input(input, Some(LogicalType::BIGINT)))
+                    .map(|input| self.bind_input(input, Some(&LogicalType::BIGINT)))
                     .transpose()?,
                 text_type,
             },
@@ -2275,7 +2275,7 @@ impl<'a> Binder<'a> {
 
     fn bit_operand_type(&self, input: &Input<'_>) -> Result<Option<BitType>, CompileError> {
         if matches!(input, Input::Variable(_) | Input::Choice(_)) {
-            if let Some(bit_type) = self.input_type(input)?.and_then(LogicalType::as_bit) {
+            if let Some(bit_type) = self.input_type(input)?.as_ref().and_then(LogicalType::as_bit) {
                 return Ok(Some(bit_type));
             }
         }
@@ -2359,7 +2359,8 @@ impl<'a> Binder<'a> {
                     Some(actual) if let Some(temporal_type) = actual.as_temporal() => {
                         return Ok(ChoiceType::Temporal(temporal_type))
                     }
-                    Some(LogicalType::NULL) | None => ArithmeticType::Null,
+                    None => ArithmeticType::Null,
+                    Some(logical_type) if logical_type.id() == Id::Null => ArithmeticType::Null,
                     _ => return Err(CompileError::Unsupported),
                 }
             }
@@ -2527,18 +2528,18 @@ impl<'a> Binder<'a> {
         target: ChoiceType,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
         let source = self.choice_operand_type(input)?;
-        let id = self.bind_input(input, source.value_type())?;
+        let id = self.bind_input(input, source.value_type().as_ref())?;
         let (source_type, bit) = match source {
             ChoiceType::Numeric(arithmetic_type) => (Some(arithmetic_type), false),
             ChoiceType::Bit(_) => (Some(ArithmeticType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64))), true),
             ChoiceType::String { .. } | ChoiceType::Temporal(_) => (None, false),
         };
         let (Some(source_type), ChoiceType::Numeric(target)) = (source_type, target) else {
-            return self.coerce_compatible_value(id, source.value_type(), target.value_type());
+            return self.coerce_compatible_value(id, source.value_type().as_ref(), target.value_type().as_ref());
         };
         let convert = match (source_type, target) {
             (source, ArithmeticType::Floating(target)) if target.width == FloatingWidth::Double => {
-                return self.widen_to_double(id, source.value_type());
+                return self.widen_to_double(id, source.value_type().as_ref());
             }
             (ArithmeticType::Integer(_), ArithmeticType::Decimal(_)) => Expr::IntegerToDecimal(id),
             (
@@ -2562,7 +2563,7 @@ impl<'a> Binder<'a> {
         choice_type: ChoiceType,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
         match choice_type {
-            ChoiceType::Temporal(_) => self.bind_input(input, self.input_type(input)?),
+            ChoiceType::Temporal(_) => self.bind_input(input, self.input_type(input)?.as_ref()),
             ChoiceType::Numeric(ArithmeticType::Floating(_)) => self.bind_numeric_value(input).map(|(id, _)| id),
             _ => self.bind_choice_value(input, choice_type),
         }
@@ -2590,13 +2591,13 @@ impl<'a> Binder<'a> {
 
     fn bind_numeric_comparison_value(&mut self, input: &Input<'_>) -> Result<Arc<PhysicalExpr>, CompileError> {
         let logical_type = self.numeric_comparison_type(input)?;
-        self.bind_input(input, logical_type)
+        self.bind_input(input, logical_type.as_ref())
     }
 
     fn coerce_numeric_comparison(
         &mut self,
         id: Arc<PhysicalExpr>,
-        input_type: Option<LogicalType>,
+        input_type: Option<&LogicalType>,
         domain: NumericComparison,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
         match domain {
@@ -2613,8 +2614,8 @@ impl<'a> Binder<'a> {
     fn numeric_comparison_pair(
         &mut self,
         comparison: Comparison,
-        left: (Arc<PhysicalExpr>, Option<LogicalType>),
-        right: (Arc<PhysicalExpr>, Option<LogicalType>),
+        left: (Arc<PhysicalExpr>, Option<&LogicalType>),
+        right: (Arc<PhysicalExpr>, Option<&LogicalType>),
         fixed_scale: Option<u8>,
     ) -> Result<(BinaryOp, Arc<PhysicalExpr>, Arc<PhysicalExpr>), CompileError> {
         let domain = NumericComparison::for_type(left.1).max(NumericComparison::for_type(right.1));
@@ -2695,7 +2696,7 @@ impl<'a> Binder<'a> {
         }
     }
 
-    fn check_input_type(target: Option<LogicalType>, source: LogicalType) -> Result<(), CompileError> {
+    fn check_input_type(target: Option<&LogicalType>, source: &LogicalType) -> Result<(), CompileError> {
         let Some(target) = target else { return Ok(()) };
         let compatible = match target.id() {
             Id::Null | Id::EnumInner | Id::SetInner => false,
@@ -2731,12 +2732,12 @@ impl<'a> Binder<'a> {
 
     fn bind_integer_operand(&mut self, input: &Input<'_>) -> Result<Arc<PhysicalExpr>, CompileError> {
         let logical_type = self.integer_operand_type(input)?;
-        self.bind_input(input, logical_type)
+        self.bind_input(input, logical_type.as_ref())
     }
 
     fn bind_as_double(&mut self, input: &Input<'_>) -> Result<Arc<PhysicalExpr>, CompileError> {
         let (id, source) = self.bind_numeric_value(input)?;
-        self.widen_to_double(id, source)
+        self.widen_to_double(id, source.as_ref())
     }
 
     fn bind_numeric_value(
@@ -2744,23 +2745,23 @@ impl<'a> Binder<'a> {
         input: &Input<'_>,
     ) -> Result<(Arc<PhysicalExpr>, Option<LogicalType>), CompileError> {
         let source = self.arithmetic_operand_type(input)?.value_type();
-        let id = self.bind_arithmetic_input(input, source)?;
+        let id = self.bind_arithmetic_input(input, source.as_ref())?;
         Ok((id, source))
     }
 
     fn bind_arithmetic_input(
         &mut self,
         input: &Input<'_>,
-        input_type: Option<LogicalType>,
+        input_type: Option<&LogicalType>,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
         if let Some(bit_type) = self.bit_operand_type(input)? {
-            let input = self.bind_input(input, Some(LogicalType::bit(bit_type)))?;
+            let input = self.bind_input(input, Some(&LogicalType::bit(bit_type)))?;
             return physical_expr(Expr::ReinterpretInteger { input, signed: false });
         }
         self.bind_input(input, input_type)
     }
 
-    fn widen_to_double(&mut self, input: Arc<PhysicalExpr>, source: Option<LogicalType>) -> Result<Arc<PhysicalExpr>, CompileError> {
+    fn widen_to_double(&mut self, input: Arc<PhysicalExpr>, source: Option<&LogicalType>) -> Result<Arc<PhysicalExpr>, CompileError> {
         if matches!(source.map(LogicalType::id), Some(Id::Double | Id::UnsignedDouble)) {
             Ok(input)
         } else {
@@ -2780,8 +2781,8 @@ impl<'a> Binder<'a> {
             let left_type = self.arithmetic_operand_type(left)?.value_type();
             let right_type = self.arithmetic_operand_type(right)?.value_type();
             (
-                self.bind_arithmetic_input(left, left_type)?,
-                self.bind_arithmetic_input(right, right_type)?,
+                self.bind_arithmetic_input(left, left_type.as_ref())?,
+                self.bind_arithmetic_input(right, right_type.as_ref())?,
             )
         };
         Ok(Expr::Binary(operation, left, right))
@@ -2790,34 +2791,34 @@ impl<'a> Binder<'a> {
     fn bind_input(
         &mut self,
         input: &Input<'_>,
-        target: Option<LogicalType>,
+        target: Option<&LogicalType>,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
         let expression = match input {
             Input::EnumSetAsDouble(slot) => {
-                Self::check_input_type(target, LogicalType::DOUBLE)?;
+                Self::check_input_type(target, &LogicalType::DOUBLE)?;
                 Expr::ToDouble(PhysicalExpr::input(scalar::InputSlot(*slot)))
             }
             Input::Variable(name) => {
                 let binding = self
                     .lookup_input(name)
                     .ok_or_else(|| CompileError::UnknownSource(name.to_vec()))?;
-                Self::check_input_type(target, binding.logical_type)?;
+                Self::check_input_type(target, &binding.logical_type)?;
                 Expr::Input(scalar::InputSlot(binding.slot))
             }
             Input::Positional(index) => {
-                let parameter_type = *self.positional_types.get(*index).ok_or(CompileError::Unsupported)?;
+                let parameter_type = self.positional_types.get(*index).ok_or(CompileError::Unsupported)?;
                 Self::check_input_type(target, parameter_type)?;
                 Expr::Input(scalar::InputSlot(*index))
             }
             Input::TriggerField(row, name) => {
-                let binding = self.trigger.lookup(*row, name)?.local;
-                Self::check_input_type(target, binding.logical_type)?;
+                let binding = &self.trigger.lookup(*row, name)?.local;
+                Self::check_input_type(target, &binding.logical_type)?;
                 Expr::Input(scalar::InputSlot(binding.slot))
             }
             Input::DateLiteral => return Err(CompileError::Unsupported),
             Input::Literal(value) => {
                 if let Some(input_type) = self.input_type(input)? {
-                    Self::check_input_type(target, input_type)?;
+                    Self::check_input_type(target, &input_type)?;
                 } else if !value.is_null()
                     && (target.is_some_and(|target_type| target_type.is_integer() || target_type.id() == Id::Bit)
                         || target.and_then(StringType::from_logical_type).is_some())
@@ -2830,31 +2831,31 @@ impl<'a> Binder<'a> {
                 let input_type = self.input_type(input)?.filter(|logical_type| logical_type.id() == Id::Varchar)
                     .ok_or(CompileError::InvalidProgram)?;
                 let source = input_type.as_character().ok_or(CompileError::InvalidProgram)?;
-                Self::check_input_type(target, input_type)?;
+                Self::check_input_type(target, &input_type)?;
                 Expr::Constant(Value::Text(Arc::from(*bytes), source.text))
             }
             Input::Collate(operand, _) => {
                 let input_type = self.input_type(input)?.ok_or(CompileError::InvalidProgram)?;
                 let source = input_type.as_character().ok_or(CompileError::InvalidProgram)?;
-                Self::check_input_type(target, input_type)?;
+                Self::check_input_type(target, &input_type)?;
                 Expr::ToUtf8Text {
-                    input: self.bind_input(operand, Some(input_type))?,
+                    input: self.bind_input(operand, Some(&input_type))?,
                     target: source.text,
                 }
             }
             Input::TextBuiltin(builtin) => {
                 let result_type = self.text_builtin_type(builtin)?;
-                Self::check_input_type(target, result_type)?;
+                Self::check_input_type(target, &result_type)?;
                 self.bind_text_builtin(builtin, result_type)?
             }
             Input::Predicate(predicate) => {
-                Self::check_input_type(target, LogicalType::BIGINT)?;
+                Self::check_input_type(target, &LogicalType::BIGINT)?;
                 self.bind_predicate(predicate)?
             }
             Input::Choice(choice) => {
                 let choice_type = self.choice_type(choice)?;
                 if let Some(result_type) = choice_type.value_type() {
-                    Self::check_input_type(target, result_type)?;
+                    Self::check_input_type(target, &result_type)?;
                 }
                 self.bind_choice(choice, choice_type)?
             }
@@ -2862,46 +2863,46 @@ impl<'a> Binder<'a> {
                 let (operation, arithmetic_type) = self.arithmetic_operation(*operation, operands)?;
                 Self::check_input_type(
                     target,
-                    arithmetic_type.value_type().ok_or(CompileError::InvalidProgram)?,
+                    &arithmetic_type.value_type().ok_or(CompileError::InvalidProgram)?,
                 )?;
                 self.bind_arithmetic_values(operation, operands)?
             }
             Input::Quotient(operands) => {
                 let (operation, arithmetic_type) = self.quotient_operation(operands)?;
-                Self::check_input_type(target, arithmetic_type.value_type().ok_or(CompileError::InvalidProgram)?)?;
+                Self::check_input_type(target, &arithmetic_type.value_type().ok_or(CompileError::InvalidProgram)?)?;
                 self.bind_arithmetic_values(operation, operands)?
             }
             Input::Bitwise(operation, operands) => {
-                Self::check_input_type(target, LogicalType::UNSIGNED_BIGINT)?;
+                Self::check_input_type(target, &LogicalType::UNSIGNED_BIGINT)?;
                 let [left, right] = operands.as_ref();
                 let left = self.bind_integer_operand(left)?;
                 let right = self.bind_integer_operand(right)?;
                 Expr::Binary(BinaryOp::Bitwise(*operation), left, right)
             }
             Input::InvertBits(input) => {
-                Self::check_input_type(target, LogicalType::UNSIGNED_BIGINT)?;
+                Self::check_input_type(target, &LogicalType::UNSIGNED_BIGINT)?;
                 Expr::InvertBits(self.bind_integer_operand(input)?)
             }
             Input::Negate(operand) => {
                 let input_type = self.input_type(input)?.ok_or(CompileError::InvalidProgram)?;
-                Self::check_input_type(target, input_type)?;
+                Self::check_input_type(target, &input_type)?;
                 if input_type.is_floating() {
                     Expr::NegateDouble(self.bind_as_double(operand)?)
                 } else if self.bit_operand_type(operand)?.is_some() {
                     Expr::NegateInteger(self.bind_input(operand, None)?)
                 } else {
-                    Expr::NegateInteger(self.bind_input(operand, Some(LogicalType::BIGINT))?)
+                    Expr::NegateInteger(self.bind_input(operand, Some(&LogicalType::BIGINT))?)
                 }
             }
             Input::IntegerCast(integer_type, input) => {
-                Self::check_input_type(target, LogicalType::integer(*integer_type))?;
+                Self::check_input_type(target, &LogicalType::integer(*integer_type))?;
                 Expr::ReinterpretInteger {
                     input: self.bind_integer_operand(input)?,
                     signed: matches!(integer_type, IntegerType::Signed(_)),
                 }
             }
             Input::TemporalCast(temporal_type, input) => {
-                Self::check_input_type(target, LogicalType::temporal(*temporal_type))?;
+                Self::check_input_type(target, &LogicalType::temporal(*temporal_type))?;
                 Expr::AssignTemporal {
                     input: self.bind_temporal_input(input, *temporal_type)?,
                     target: *temporal_type,
@@ -2911,7 +2912,7 @@ impl<'a> Binder<'a> {
                 }
             }
             Input::StatementTimestamp { utc, precision } => {
-                Self::check_input_type(target, LogicalType::temporal(TemporalType::DateTime(*precision)))?;
+                Self::check_input_type(target, &LogicalType::temporal(TemporalType::DateTime(*precision)))?;
                 Expr::StatementTimestamp { utc: *utc, precision: *precision, dates: self.options.date_representation }
             }
             Input::Integer(value) => Expr::Constant(match target {
@@ -2945,30 +2946,30 @@ impl<'a> Binder<'a> {
             return self.bind_enum_set_assignment(input, id);
         }
         let source = self.input_type(input)?;
-        let input_id = match (target.id(), source.and_then(LogicalType::as_enum_set)) {
+        let input_id = match (target.id(), source.as_ref().and_then(LogicalType::as_enum_set)) {
             (_, Some(id)) if target.text_type().is_some() => self.bind_enum_set_text(input, id)?,
             _ if target.is_binary_string() => self.bind_string_argument(input, true)?,
             (Id::Char, _) => self.bind_string_argument(input, false)?,
             _ if target.is_floating() => {
-                let (input, source) = self.bind_numeric_assignment_input(input, target)?;
-                if source == Some(target) {
+                let (input, source) = self.bind_numeric_assignment_input(input, &target)?;
+                if source.as_ref() == Some(&target) {
                     return Ok(input);
                 }
                 input
             }
             (Id::Decimal, _) if matches!(input, Input::Integer(_)) => {
-                self.bind_input(input, Some(target))?
+                self.bind_input(input, Some(&target))?
             }
             _ if target.is_integer() || matches!(target.id(), Id::Decimal | Id::Bit) => {
-                self.bind_numeric_assignment_input(input, target)?.0
+                self.bind_numeric_assignment_input(input, &target)?.0
             }
             _ if let Some(temporal_type) = target.as_temporal() => self.bind_temporal_input(input, temporal_type)?,
-            _ => self.bind_input(input, Some(target))?,
+            _ => self.bind_input(input, Some(&target))?,
         };
         let overflow = self.options.overflow;
         let expression = match target.id() {
             Id::Char if let Some(width) = target.as_character() => {
-                if source == Some(target) {
+                if source.as_ref() == Some(&target) {
                     // An already resolved CHAR of the same width and collation is copied as is.
                     return Ok(input_id);
                 }
@@ -2988,7 +2989,7 @@ impl<'a> Binder<'a> {
                 dates: self.options.date_representation,
                 overflow,
             },
-            _ => Expr::assignment(input_id, target, overflow).ok_or(CompileError::Unsupported)?,
+            _ => Expr::assignment(input_id, &target, overflow).ok_or(CompileError::Unsupported)?,
         };
         physical_expr(expression)
     }
@@ -3000,7 +3001,7 @@ impl<'a> Binder<'a> {
     fn bind_enum_set_text(&mut self, input: &Input<'_>, id: EnumSetId) -> Result<Arc<PhysicalExpr>, CompileError> {
         let source = self.enum_set(id)?;
         let text_type = TextType::utf8mb4(source.collation(), CollationCoercibility::Implicit);
-        let input = self.bind_input(input, Some(LogicalType::enum_set(id)))?;
+        let input = self.bind_input(input, Some(&LogicalType::enum_set(id)))?;
         physical_expr(Expr::EnumSetToText { input, source, text_type })
     }
 
@@ -3009,12 +3010,12 @@ impl<'a> Binder<'a> {
         let input = match self.input_type(input)? {
             Some(source) if let Some(domain) = source.as_enum_set() => {
                 if self.enum_set(domain)? == target {
-                    return self.bind_input(input, Some(source));
+                    return self.bind_input(input, Some(&source));
                 }
                 self.bind_enum_set_text(input, domain)?
             }
             Some(source) if source.is_integer() || source.as_character().is_some() =>
-                self.bind_input(input, Some(source))?,
+                self.bind_input(input, Some(&source))?,
             None if matches!(input, Input::Literal(Value::Null)) => return self.bind_input(input, None),
             None if matches!(input, Input::Integer(_)) => self.bind_integer_operand(input)?,
             _ => return Err(CompileError::Unsupported),
@@ -3027,28 +3028,28 @@ impl<'a> Binder<'a> {
         input: &Input<'_>,
         target: TemporalType,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        let expected = match self.input_type(input)?.and_then(LogicalType::as_temporal) {
+        let expected = match self.input_type(input)?.as_ref().and_then(LogicalType::as_temporal) {
             Some(source) if target.converts_from_without_context(source)
                 || target.converts_using_time_zone(source)
                 || target.converts_using_statement_date(source) => source,
             _ => target,
         };
-        self.bind_input(input, Some(LogicalType::temporal(expected)))
+        self.bind_input(input, Some(&LogicalType::temporal(expected)))
     }
 
     fn bind_numeric_assignment_input(
         &mut self,
         input: &Input<'_>,
-        target: LogicalType,
+        target: &LogicalType,
     ) -> Result<(Arc<PhysicalExpr>, Option<LogicalType>), CompileError> {
         let source = self.input_type(input)?;
-        match source {
-            Some(source_type) if source_type.id() == Id::Bit => Ok((self.bind_input(input, source)?, source)),
+        match &source {
+            Some(source_type) if source_type.id() == Id::Bit => Ok((self.bind_input(input, source.as_ref())?, source)),
             Some(source_type) if target.id() == Id::Bit
                 && source_type.as_binary().is_some_and(|binary| binary.max_bytes <= 8)
                 && !matches!(input, Input::Literal(Value::Binary(bytes)) if bytes.is_empty()) =>
             {
-                Ok((self.bind_input(input, source)?, source))
+                Ok((self.bind_input(input, source.as_ref())?, source))
             }
             Some(source_type) if target.id() == Id::Bit && source_type.is_floating() => Err(CompileError::Unsupported),
             _ => self.bind_numeric_value(input),
@@ -3191,11 +3192,11 @@ impl<'a> Binder<'a> {
             }
         };
         let assignment = match &declaration.default {
-            Some(value) => self.bind_assignment_value(value, logical_type, false)?,
+            Some(value) => self.bind_assignment_value(value, logical_type.clone(), false)?,
             None => BoundAssignment::Scalar(PhysicalExpr::constant(Value::Null)),
         };
         for name in declaration.names {
-            let binding = self.declare(name, logical_type)?;
+            let binding = self.declare(name, logical_type.clone())?;
             self.emit_assignment(&assignment, binding.slot);
         }
         let after = self.instructions.len();
@@ -3408,7 +3409,7 @@ impl<'a> Binder<'a> {
             if (errno.is_none() || native_errno.is_some()) && (text.is_none() || native_message.is_some()) {
                 let int32 = LogicalType::INTEGER;
                 (
-                    native_errno.as_ref().map(|value| self.bind_input(value, Some(int32))).transpose()?,
+                    native_errno.as_ref().map(|value| self.bind_input(value, Some(&int32))).transpose()?,
                     native_message.map(|value| PhysicalExpr::constant(value)),
                 )
             } else {
@@ -3586,9 +3587,9 @@ impl<'a> Binder<'a> {
 
     fn bind_condition(&mut self, input: &Input<'_>) -> Result<Arc<PhysicalExpr>, CompileError> {
         let input_type = self.input_type(input)?;
-        if input_type.is_some_and(|logical_type| {
+        if input_type.as_ref().is_some_and(|logical_type| {
             logical_type.is_temporal() || matches!(logical_type.id(), Id::Json | Id::Geometry | Id::Enum | Id::Set)
-        }) || input_type.and_then(StringType::from_logical_type).is_some()
+        }) || input_type.as_ref().and_then(StringType::from_logical_type).is_some()
         {
             return Err(CompileError::Unsupported);
         }
@@ -3657,8 +3658,8 @@ impl<'a> Binder<'a> {
     }
 
     fn comparison_type(
-        left: Option<LogicalType>,
-        right: Option<LogicalType>,
+        left: Option<&LogicalType>,
+        right: Option<&LogicalType>,
     ) -> Result<Option<LogicalType>, CompileError> {
         if let (Some(left), Some(right)) = (left, right) {
             if let (Some(left), Some(right)) = (left.as_temporal(), right.as_temporal()) {
@@ -3681,14 +3682,14 @@ impl<'a> Binder<'a> {
         if [left, right].into_iter().any(|logical_type| logical_type.is_some_and(LogicalType::is_floating)) {
             return Ok(Some(LogicalType::DOUBLE));
         }
-        Ok(left.or(right))
+        Ok(left.or(right).cloned())
     }
 
     fn coerce_compatible_value(
         &mut self,
         input: Arc<PhysicalExpr>,
-        source: Option<LogicalType>,
-        target: Option<LogicalType>,
+        source: Option<&LogicalType>,
+        target: Option<&LogicalType>,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
         match (source.map(LogicalType::id), target.and_then(LogicalType::as_temporal)) {
             (Some(Id::Char | Id::Varchar), _) if target.and_then(LogicalType::as_binary).is_some() =>
@@ -3707,22 +3708,22 @@ impl<'a> Binder<'a> {
     fn bind_comparison_input(
         &mut self,
         input: &Input<'_>,
-        target: Option<LogicalType>,
+        target: Option<&LogicalType>,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        if target == Some(LogicalType::DOUBLE) {
+        if target == Some(&LogicalType::DOUBLE) {
             return self.bind_as_double(input);
         }
         if matches!(target.map(LogicalType::id), Some(Id::Varbinary | Id::Binary | Id::DateTime)) {
             let source = self.input_type(input)?;
-            if matches!(source.map(LogicalType::id), Some(Id::Varchar | Id::Char | Id::Date | Id::Timestamp)) {
-                let id = self.bind_input(input, source)?;
-                return self.coerce_compatible_value(id, source, target);
+            if matches!(source.as_ref().map(LogicalType::id), Some(Id::Varchar | Id::Char | Id::Date | Id::Timestamp)) {
+                let id = self.bind_input(input, source.as_ref())?;
+                return self.coerce_compatible_value(id, source.as_ref(), target);
             }
         }
         self.bind_input(input, target)
     }
 
-    fn comparison_collation(logical_type: Option<LogicalType>) -> Result<Option<TextCollation>, CompileError> {
+    fn comparison_collation(logical_type: Option<&LogicalType>) -> Result<Option<TextCollation>, CompileError> {
         Ok(logical_type.and_then(LogicalType::as_character).map(|character_type| character_type.text.collation))
     }
 
@@ -3730,7 +3731,7 @@ impl<'a> Binder<'a> {
         let left_type = self.input_type(left)?;
         let right_type = self.input_type(right)?;
         if ![left_type, right_type].into_iter().any(
-            |logical_type| logical_type.and_then(LogicalType::as_floating).and_then(FloatingType::scale).is_some(),
+            |logical_type| logical_type.as_ref().and_then(LogicalType::as_floating).and_then(FloatingType::scale).is_some(),
         ) {
             return Ok(None);
         }
@@ -3792,18 +3793,18 @@ impl<'a> Binder<'a> {
             Predicate::Compare(operation, left, right) => {
                 let left_type = self.input_type(left)?;
                 let right_type = self.input_type(right)?;
-                if [left_type, right_type].into_iter().flatten().any(|logical_type| logical_type.id() == Id::Bit) {
+                if [&left_type, &right_type].into_iter().flatten().any(|logical_type| logical_type.id() == Id::Bit) {
                     let scale = self.fixed_double_scale(left, right)?;
                     let left_type = self.numeric_comparison_type(left)?;
                     let right_type = self.numeric_comparison_type(right)?;
-                    let left = self.bind_input(left, left_type)?;
-                    let right = self.bind_input(right, right_type)?;
+                    let left = self.bind_input(left, left_type.as_ref())?;
+                    let right = self.bind_input(right, right_type.as_ref())?;
                     let (operator, left, right) = self.numeric_comparison_pair(
-                        *operation, (left, left_type), (right, right_type), scale,
+                        *operation, (left, left_type.as_ref()), (right, right_type.as_ref()), scale,
                     )?;
                     return Ok(Expr::Binary(operator, left, right));
                 }
-                let comparison_type = Self::comparison_type(left_type, right_type)?;
+                let comparison_type = Self::comparison_type(left_type.as_ref(), right_type.as_ref())?;
                 if comparison_type == Some(LogicalType::DOUBLE) {
                     return Ok(Expr::Binary(
                         self.floating_comparison(*operation, left, right)?,
@@ -3811,16 +3812,16 @@ impl<'a> Binder<'a> {
                         self.bind_as_double(right)?,
                     ));
                 }
-                let operator = Self::comparison_collation(comparison_type)?
+                let operator = Self::comparison_collation(comparison_type.as_ref())?
                     .map_or(BinaryOp::Compare(*operation), |collation| {
                         BinaryOp::CompareText(*operation, collation)
                     });
-                let left = self.bind_input(left, left_type.or(right_type))?;
-                let right = self.bind_input(right, right_type.or(left_type))?;
+                let left = self.bind_input(left, left_type.as_ref().or(right_type.as_ref()))?;
+                let right = self.bind_input(right, right_type.as_ref().or(left_type.as_ref()))?;
                 Expr::Binary(
                     operator,
-                    self.coerce_compatible_value(left, left_type, comparison_type)?,
-                    self.coerce_compatible_value(right, right_type, comparison_type)?,
+                    self.coerce_compatible_value(left, left_type.as_ref(), comparison_type.as_ref())?,
+                    self.coerce_compatible_value(right, right_type.as_ref(), comparison_type.as_ref())?,
                 )
             }
             Predicate::Between { operands, negated } => {
@@ -3832,16 +3833,16 @@ impl<'a> Binder<'a> {
                         self.numeric_comparison_type(lower)?,
                         self.numeric_comparison_type(upper)?,
                     ];
-                    let domain = types.into_iter().map(NumericComparison::for_type).max()
+                    let domain = types.iter().map(|operand| NumericComparison::for_type(operand.as_ref())).max()
                         .unwrap_or(NumericComparison::Integer);
                     let [value_type, lower_type, upper_type] = types;
-                    let input = self.bind_input(value, value_type)?;
-                    let lower_bound = self.bind_input(lower, lower_type)?;
-                    let upper_bound = self.bind_input(upper, upper_type)?;
+                    let input = self.bind_input(value, value_type.as_ref())?;
+                    let lower_bound = self.bind_input(lower, lower_type.as_ref())?;
+                    let upper_bound = self.bind_input(upper, upper_type.as_ref())?;
                     return Ok(Expr::Between {
-                        input: self.coerce_numeric_comparison(input, value_type, domain)?,
-                        lower: self.coerce_numeric_comparison(lower_bound, lower_type, domain)?,
-                        upper: self.coerce_numeric_comparison(upper_bound, upper_type, domain)?,
+                        input: self.coerce_numeric_comparison(input, value_type.as_ref(), domain)?,
+                        lower: self.coerce_numeric_comparison(lower_bound, lower_type.as_ref(), domain)?,
+                        upper: self.coerce_numeric_comparison(upper_bound, upper_type.as_ref(), domain)?,
                         collations: [None; 2],
                         fixed_scales: [
                             self.fixed_double_scale(value, lower)?,
@@ -3852,10 +3853,10 @@ impl<'a> Binder<'a> {
                 }
                 let comparison_type = self.compound_comparison_type(operands.iter())?;
                 Expr::Between {
-                    input: self.bind_comparison_input(value, comparison_type)?,
-                    lower: self.bind_comparison_input(lower, comparison_type)?,
-                    upper: self.bind_comparison_input(upper, comparison_type)?,
-                    collations: [Self::comparison_collation(comparison_type)?; 2],
+                    input: self.bind_comparison_input(value, comparison_type.as_ref())?,
+                    lower: self.bind_comparison_input(lower, comparison_type.as_ref())?,
+                    upper: self.bind_comparison_input(upper, comparison_type.as_ref())?,
+                    collations: [Self::comparison_collation(comparison_type.as_ref())?; 2],
                     fixed_scales: [
                         self.fixed_double_scale(value, lower)?,
                         self.fixed_double_scale(value, upper)?,
@@ -3882,10 +3883,10 @@ impl<'a> Binder<'a> {
                         self.bind_numeric_comparison_value(input)
                     } else if comparison_type == Some(LogicalType::DOUBLE) {
                         self.bind_numeric_value(input).map(|(id, _)| id)
-                    } else if comparison_type.is_some_and(LogicalType::is_temporal) {
-                        self.bind_input(input, self.input_type(input)?.or(comparison_type))
+                    } else if comparison_type.as_ref().is_some_and(LogicalType::is_temporal) {
+                        self.bind_input(input, self.input_type(input)?.as_ref().or(comparison_type.as_ref()))
                     } else {
-                        self.bind_comparison_input(input, comparison_type)
+                        self.bind_comparison_input(input, comparison_type.as_ref())
                     }
                 };
                 let input = bind_member(subject)?;
@@ -3896,7 +3897,7 @@ impl<'a> Binder<'a> {
                 Expr::In {
                     input,
                     members,
-                    collation: Self::comparison_collation(comparison_type)?,
+                    collation: Self::comparison_collation(comparison_type.as_ref())?,
                     fixed_scales,
                     negated: *negated,
                 }
@@ -3914,11 +3915,11 @@ impl<'a> Binder<'a> {
         operands
             .into_iter()
             .try_fold(None, |comparison_type, operand| {
-                Self::comparison_type(comparison_type, self.input_type(operand)?)
+                Self::comparison_type(comparison_type.as_ref(), self.input_type(operand)?.as_ref())
             })
     }
 
-    fn check_comparable(left: Option<LogicalType>, right: Option<LogicalType>) -> Result<(), CompileError> {
+    fn check_comparable(left: Option<&LogicalType>, right: Option<&LogicalType>) -> Result<(), CompileError> {
         if [left, right]
             .into_iter()
             .flatten()
@@ -3988,7 +3989,7 @@ impl<'a> Binder<'a> {
                 for (test, _) in &statement.arms {
                     if let CaseTest::Equal(RoutineValue::Scalar { input: value, .. }) = test {
                         comparison_type = self.input_type(value)?;
-                        if comparison_type.is_some_and(LogicalType::is_floating) {
+                        if comparison_type.as_ref().is_some_and(LogicalType::is_floating) {
                             comparison_type = self.integer_operand_type(input)?;
                         }
                         if comparison_type.is_some() {
@@ -3997,7 +3998,7 @@ impl<'a> Binder<'a> {
                     }
                 }
             }
-            let expression = self.bind_input(input, comparison_type)?;
+            let expression = self.bind_input(input, comparison_type.as_ref())?;
             let slot = self.slots;
             self.slots += 1;
             checks.push(self.instructions.len()..self.instructions.len() + 1);
@@ -4028,15 +4029,15 @@ impl<'a> Binder<'a> {
                         let input = scalar_selector.ok_or(CompileError::InvalidProgram)?;
                         let scale = self.fixed_double_scale(input, &value)?;
                         let value_type = self.numeric_comparison_type(&value)?;
-                        let candidate = self.bind_input(&value, value_type)?;
+                        let candidate = self.bind_input(&value, value_type.as_ref())?;
                         let (operator, selector, candidate) = self.numeric_comparison_pair(
-                            Comparison::Eq, (selector.clone(), *selector_type), (candidate, value_type), scale,
+                            Comparison::Eq, (selector.clone(), selector_type.as_ref()), (candidate, value_type.as_ref()), scale,
                         )?;
                         physical_expr(Expr::CaseWhenEqual { selector, candidate, operator })?
                     } else {
                         let value_type = self.input_type(&value)?;
                         if selector_type.is_none()
-                            && value_type.is_some_and(|logical_type| {
+                            && value_type.as_ref().is_some_and(|logical_type| {
                                 logical_type.is_integer()
                                     || logical_type.is_temporal()
                                     || StringType::from_logical_type(logical_type).is_some()
@@ -4045,24 +4046,24 @@ impl<'a> Binder<'a> {
                         {
                             return Err(CompileError::Unsupported);
                         }
-                        let comparison_type = Self::comparison_type(*selector_type, value_type)?;
+                        let comparison_type = Self::comparison_type(selector_type.as_ref(), value_type.as_ref())?;
                         let operator = if comparison_type == Some(LogicalType::DOUBLE) {
                             let input = scalar_selector.ok_or(CompileError::InvalidProgram)?;
                             self.floating_comparison(Comparison::Eq, input, &value)?
                         } else {
-                            Self::comparison_collation(comparison_type)?.map_or(
+                            Self::comparison_collation(comparison_type.as_ref())?.map_or(
                                 BinaryOp::Compare(Comparison::Eq),
                                 |collation| BinaryOp::CompareText(Comparison::Eq, collation),
                             )
                         };
                         // Procedural CASE compares each reached WHEN even when the stored selector is NULL.
                         let (selector, candidate) = if comparison_type == Some(LogicalType::DOUBLE) {
-                            (self.widen_to_double(selector.clone(), *selector_type)?, self.bind_as_double(&value)?)
+                            (self.widen_to_double(selector.clone(), selector_type.as_ref())?, self.bind_as_double(&value)?)
                         } else {
-                            let candidate = self.bind_input(&value, value_type.or(*selector_type))?;
+                            let candidate = self.bind_input(&value, value_type.as_ref().or(selector_type.as_ref()))?;
                             (
-                                self.coerce_compatible_value(selector.clone(), *selector_type, comparison_type)?,
-                                self.coerce_compatible_value(candidate, value_type, comparison_type)?,
+                                self.coerce_compatible_value(selector.clone(), selector_type.as_ref(), comparison_type.as_ref())?,
+                                self.coerce_compatible_value(candidate, value_type.as_ref(), comparison_type.as_ref())?,
                             )
                         };
                         physical_expr(Expr::CaseWhenEqual {
@@ -4115,9 +4116,9 @@ impl<'a> Binder<'a> {
                 let logical_type = self.scalar_argument_type(input)?;
                 let value = if self.contains_temporal_text_cast(input)? {
                     let expression = PlSqlExpression::local_scalar(syntax).ok_or(CompileError::Unsupported)?;
-                    self.eval_sql_value(&expression, logical_type, mode, warnings)?
+                    self.eval_sql_value(&expression, logical_type.clone(), mode, warnings)?
                 } else {
-                    self.bind_input(input, Some(logical_type))?
+                    self.bind_input(input, Some(&logical_type))?
                 };
                 Ok(CaseOperand { value, logical_type: Some(logical_type), host_result: None })
             }
@@ -4125,7 +4126,7 @@ impl<'a> Binder<'a> {
                 let host_type = expression.requires_validation()
                     || expression.expression().kind() == NodeKind::SystemVariable;
                 let output = match logical_type {
-                    Some(logical_type) => Some(*logical_type),
+                    Some(logical_type) => Some(logical_type.clone()),
                     None if host_type => None,
                     None => {
                         let text = self.connection_text(CollationCoercibility::Implicit)?;
@@ -4149,8 +4150,8 @@ impl<'a> Binder<'a> {
         let candidate_type = candidate.logical_type.ok_or(CompileError::InvalidProgram)?;
         if selector.host_result.is_some() || candidate.host_result.is_some() {
             if let (Some(left), Some(right)) = (
-                StringType::from_logical_type(selector_type).and_then(StringType::text_type),
-                StringType::from_logical_type(candidate_type).and_then(StringType::text_type),
+                StringType::from_logical_type(&selector_type).and_then(StringType::text_type),
+                StringType::from_logical_type(&candidate_type).and_then(StringType::text_type),
             ) {
                 // Let the legacy resolver report incompatible SQL collations.
                 left.merge_utf8mb4(right).ok_or(CompileError::Unsupported)?;
@@ -4369,7 +4370,7 @@ impl<'a> Binder<'a> {
                 }
                 Statement::Return(input) => {
                     let target = self
-                        .return_type
+                        .return_type.clone()
                         .ok_or(CompileError::ReturnOutsideFunction)?;
                     let assignment = self.bind_assignment_with_package_reads(&input, target, false)?;
                     let request = self.instructions.len();
@@ -4403,14 +4404,14 @@ impl<'a> Binder<'a> {
                                             .ok_or(CompileError::Unsupported)?;
                                         let assignment = self.bind_assignment_with_package_reads(
                                             &value,
-                                            variable.logical_type,
+                                            variable.logical_type.clone(),
                                             false,
                                         )?;
                                         // Publish conversion warnings after writing the package slot.
                                         defer_warnings |= matches!(assignment, BoundAssignment::Host(..));
                                         let expression = self.assignment_expression(assignment);
                                         let command = self.add_sql(BoundSql {
-                                            kind: CommandKind::WritePackageVariable(variable),
+                                            kind: CommandKind::WritePackageVariable(variable.clone()),
                                             route_position: None, route_sql: Vec::new(), sql: Vec::new(),
                                             inputs: vec![variable.logical_type], outputs: Vec::new(),
                                         })?;
@@ -4540,10 +4541,10 @@ impl<'a> Binder<'a> {
     fn sql_input_binding(&self, node: &Node) -> Result<Binding, CompileError> {
         if node.kind() == NodeKind::Parameter {
             let slot = placeholder_index(node);
-            let parameter_type = *self.positional_types.get(slot).ok_or(CompileError::Unsupported)?;
+            let parameter_type = self.positional_types.get(slot).cloned().ok_or(CompileError::Unsupported)?;
             Ok(Binding { slot, logical_type: parameter_type })
         } else if let Some((row, name)) = trigger_field_reference(node) {
-            Ok(self.trigger.lookup(row, name)?.local)
+            Ok(self.trigger.lookup(row, name)?.local.clone())
         } else {
             identifier(node).and_then(|name| self.lookup(name)).ok_or(CompileError::Unsupported)
         }
@@ -4658,7 +4659,7 @@ impl<'a> Binder<'a> {
             route_sql: Vec::new(),
             sql,
             inputs,
-            outputs: output.into_iter().collect(),
+            outputs: output.iter().cloned().collect(),
         })?;
         Ok(BoundSqlValue { command, bindings: values, output })
     }
@@ -4769,7 +4770,7 @@ impl<'a> Binder<'a> {
         }
         if target.is_temporal()
             && self.contains_temporal_text_cast(input)?
-            && self.input_type(input)?.is_some_and(LogicalType::is_temporal)
+            && self.input_type(input)?.as_ref().is_some_and(LogicalType::is_temporal)
         {
             let expression = PlSqlExpression::local_scalar(syntax).ok_or(CompileError::Unsupported)?;
             let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(&expression)?;
@@ -4785,15 +4786,15 @@ impl<'a> Binder<'a> {
             })?;
             return Ok(BoundAssignment::Host(command, values));
         }
-        let conversion = match target {
-            target_type if target_type.is_temporal() => match self.input_type(input)? {
+        let conversion = match target.id() {
+            _ if target.is_temporal() => match self.input_type(input)? {
                 Some(source) if source.as_character().is_some() =>
-                    Some((self.bind_input(input, Some(source))?, source)),
+                    Some((self.bind_input(input, Some(&source))?, source)),
                 _ => None,
             },
-            LogicalType::JSON | LogicalType::GEOMETRY => match self.input_type(input)? {
+            Id::Json | Id::Geometry => match self.input_type(input)? {
                 Some(source) if source == target => None,
-                Some(source) => Some((self.bind_input(input, Some(source))?, source)),
+                Some(source) => Some((self.bind_input(input, Some(&source))?, source)),
                 None if matches!(input, Input::Literal(Value::Null)) => None,
                 None => {
                     let (value, source) = self.bind_numeric_value(input)?;
@@ -4822,7 +4823,7 @@ impl<'a> Binder<'a> {
     fn contains_temporal_text_cast(&self, input: &Input<'_>) -> Result<bool, CompileError> {
         let children = match input {
             Input::TemporalCast(_, operand) =>
-                return Ok(self.input_type(operand)?.and_then(LogicalType::as_character).is_some()),
+                return Ok(self.input_type(operand)?.as_ref().and_then(LogicalType::as_character).is_some()),
             Input::Predicate(predicate) => match predicate.as_ref() {
                 Predicate::Logical(_, operands) => operands.as_slice(),
                 Predicate::Not(subject) | Predicate::Is { subject, .. } => std::slice::from_ref(subject),
@@ -4901,9 +4902,9 @@ impl<'a> Binder<'a> {
             Input::Variable(name) if self.lookup_input(name).is_none() => {
                 if let Some(variable) = (scope.variable)(name) {
                     let command = self.add_sql(BoundSql {
-                        kind: CommandKind::ReadPackageVariable(variable),
+                        kind: CommandKind::ReadPackageVariable(variable.clone()),
                         route_position: None, route_sql: Vec::new(), sql: Vec::new(),
-                        inputs: Vec::new(), outputs: vec![variable.logical_type],
+                        inputs: Vec::new(), outputs: vec![variable.logical_type.clone()],
                     })?;
                     let slot = self.slots;
                     self.slots += 1;
@@ -5004,9 +5005,9 @@ impl<'a> Binder<'a> {
         actual_types: impl Fn(usize) -> (Option<LogicalType>, bool),
         can_cast: &dyn Fn(SqlArgumentType, LogicalType) -> bool,
     ) -> Result<ProcedureSignature, CompileError> {
-        let classify = |logical_type| CallTypeClass::of(logical_type, self.options.date_representation);
+        let classify = |logical_type: &LogicalType| CallTypeClass::of(logical_type, self.options.date_representation);
         let typed_operand = |argument_type| {
-            let class = match argument_type {
+            let class = match &argument_type {
                 SqlArgumentType::Scalar(logical_type) => classify(logical_type),
                 SqlArgumentType::DecimalInt => CallTypeClass::DecimalInt,
                 SqlArgumentType::HostOnly => return Err(CompileError::Unsupported),
@@ -5058,7 +5059,7 @@ impl<'a> Binder<'a> {
             let CallAssociation::Matched(association) = associate_call_arguments(arguments, &candidate.parameters) else {
                 continue;
             };
-            let classes = candidate.parameters.iter().map(|formal| match formal.parameter_type {
+            let classes = candidate.parameters.iter().map(|formal| match &formal.parameter_type {
                 ProcedureParameterType::Scalar(logical_type) => classify(logical_type),
                 ProcedureParameterType::EnumSet => CallTypeClass::EnumSet,
                 ProcedureParameterType::Record { .. } => CallTypeClass::Record,
@@ -5073,15 +5074,15 @@ impl<'a> Binder<'a> {
                             rank
                         });
                     };
-                    match (&actual_classes[index], formal.parameter_type) {
+                    match (&actual_classes[index], &formal.parameter_type) {
                         (OverloadOperand::Scalar(source, source_class), ProcedureParameterType::Scalar(target)) => {
                             let quality = source_class.match_quality(*target_class);
-                            (quality == OverloadMatch::SameClasses || can_cast(*source, target))
+                            (quality == OverloadMatch::SameClasses || can_cast(source.clone(), target.clone()))
                                 .then(|| rank.max(quality))
                         }
                         (OverloadOperand::Record(source), ProcedureParameterType::Record { table_id, .. })
                             if formal.mode == ProcedureMode::In =>
-                            self.record_match(source.table_id, table_id).map(|quality| rank.max(quality)),
+                            self.record_match(source.table_id, *table_id).map(|quality| rank.max(quality)),
                         _ => None,
                     }
                 }) else {
@@ -5175,7 +5176,7 @@ impl<'a> Binder<'a> {
                 if let (Some(scope), Input::Variable(name)) = (package_scope, input) {
                     if self.lookup(name).is_none() {
                         if let Some(variable) = (scope.variable)(name) {
-                            return Ok((Some(variable.logical_type), Some(variable)));
+                            return Ok((Some(variable.logical_type.clone()), Some(variable)));
                         }
                     }
                 }
@@ -5204,7 +5205,7 @@ impl<'a> Binder<'a> {
             ProcedureLookup::Overloads(candidates) => {
                 let scope = package_scope.ok_or(CompileError::Unsupported)?;
                 let actual_type = |index: usize| {
-                    let (argument_type_hint, package_variable) = actuals[index];
+                    let (argument_type_hint, package_variable) = actuals[index].clone();
                     // DECIMAL stored as DecimalInt has a different host overload class.
                     let effective_type = if package_variable.is_some_and(|variable| variable.decimal_int) {
                         None
@@ -5289,11 +5290,11 @@ impl<'a> Binder<'a> {
                                 bindings.push(PhysicalExpr::constant(payload));
                                 continue;
                             };
-                            let (actual_type, package_variable) = actuals[actual];
+                            let (actual_type, package_variable) = actuals[actual].clone();
                             let operand = &arguments[actual].operand;
                             let enum_formal = matches!(formal.parameter_type, ProcedureParameterType::EnumSet);
-                            let formal_type = match (formal.parameter_type, record_operands[actual]) {
-                                (ProcedureParameterType::Scalar(parameter_type), None) => parameter_type,
+                            let formal_type = match (&formal.parameter_type, record_operands[actual]) {
+                                (ProcedureParameterType::Scalar(parameter_type), None) => parameter_type.clone(),
                                 (ProcedureParameterType::EnumSet, None) => LogicalType::BIGINT,
                                 (record_type, operand) => {
                                     let parameter = match (record_type, operand) {
@@ -5303,7 +5304,7 @@ impl<'a> Binder<'a> {
                                             Some(RecordOperand::Trigger(TriggerRow::New))) => 1,
                                         (ProcedureParameterType::Record { table_id, .. },
                                             Some(RecordOperand::Parameter(source)))
-                                            if self.record_match(source.table_id, table_id).is_some() =>
+                                            if self.record_match(source.table_id, *table_id).is_some() =>
                                             source.position,
                                         _ => return Err(CompileError::Unsupported),
                                     };
@@ -5325,9 +5326,9 @@ impl<'a> Binder<'a> {
                                     return Err(CompileError::Unsupported);
                                 }
                             } else if package_call && !enum_formal && !selected_overload && !operand.uses_host_value(formal.mode) {
-                                let Some(resolved_type) = actual_type else { return Err(CompileError::Unsupported) };
+                                let Some(resolved_type) = actual_type.as_ref() else { return Err(CompileError::Unsupported) };
                                 if !matches!(&arguments[actual].operand, CallOperand::Scalar(Input::Literal(Value::Null))) {
-                                    Self::check_input_type(Some(formal_type), resolved_type)?;
+                                    Self::check_input_type(Some(&formal_type), resolved_type)?;
                                 }
                             }
                             if let Some(variable) = package_variable {
@@ -5406,7 +5407,7 @@ impl<'a> Binder<'a> {
                                     }
                                     _ => return Err(CompileError::Unsupported),
                                 };
-                                let source = match formal.parameter_type {
+                                let source = match &formal.parameter_type {
                                     ProcedureParameterType::Scalar(logical_type) if trigger_field.is_none() => {
                                         logical_type.as_integer()
                                     }
@@ -5444,8 +5445,8 @@ impl<'a> Binder<'a> {
                                     inputs.push(LogicalType::varchar(CharacterType { max_chars: 0, text }));
                                     bindings.push(self.bind_enum_set_text(argument, domain)?);
                                 } else {
+                                    bindings.push(self.bind_input(argument, Some(&resolved_type))?);
                                     inputs.push(resolved_type);
-                                    bindings.push(self.bind_input(argument, Some(resolved_type))?);
                                 }
                             }
                         }
@@ -5526,7 +5527,7 @@ impl<'a> Binder<'a> {
                 if argument_type.id() == Id::Decimal && !decimal_arithmetic && !matches!(value, Input::Variable(_)) {
                     return Err(CompileError::Unsupported);
                 }
-                let input = self.bind_input(value, Some(argument_type))?;
+                let input = self.bind_input(value, Some(&argument_type))?;
                 (Box::from([input]), vec![argument_type])
             }
         };
@@ -5701,7 +5702,7 @@ impl<'a> Binder<'a> {
                 route_sql: Vec::new(),
                 sql: Vec::new(),
                 inputs: Vec::new(),
-                outputs: destinations.iter().map(|binding| binding.logical_type).collect(),
+                outputs: destinations.iter().map(|binding| binding.logical_type.clone()).collect(),
             })?;
             self.instructions.push(Instruction::Sql {
                 command,
@@ -5727,7 +5728,7 @@ impl<'a> Binder<'a> {
                 route_sql: Vec::new(),
                 sql: Vec::new(),
                 inputs: Vec::new(),
-                outputs: destinations.iter().map(|binding| binding.logical_type).collect(),
+                outputs: destinations.iter().map(|binding| binding.logical_type.clone()).collect(),
             })?;
             (command, Box::default())
         };
@@ -5896,7 +5897,7 @@ pub(crate) fn compile_constant_parameter_default(
                 _ => return None,
             };
             let input = PhysicalExpr::constant(value);
-            PhysicalExpr::try_new(Expr::assignment(input, target, OverflowPolicy::Error)?)
+            PhysicalExpr::try_new(Expr::assignment(input, &target, OverflowPolicy::Error)?)
                 .ok()?.evaluate(&[]).ok()
         }
         (input, _) if let Some(target) = target.as_decimal() => {
@@ -6048,9 +6049,9 @@ fn compile_body(
         unbound_package_functions,
     };
     // Resolve signature domains before local declarations can extend the table.
-    for id in parameters.iter().map(|p| p.logical_type)
-        .chain(positional_types.iter().copied())
-        .chain(return_type)
+    for id in parameters.iter().map(|p| &p.logical_type)
+        .chain(positional_types)
+        .chain(binder.return_type.as_ref())
         .filter_map(LogicalType::as_enum_set)
     {
         id.resolve(options.signature_enum_sets).ok_or(CompileError::InvalidProgram)?;
@@ -6064,7 +6065,7 @@ fn compile_body(
         if parameter.name.is_empty() || !parameter.name.is_ascii() {
             return Ok(None);
         }
-        let binding = binder.declare(parameter.name, parameter.logical_type)?;
+        let binding = binder.declare(parameter.name, parameter.logical_type.clone())?;
         if parameter.output {
             outputs.push(binding.slot);
         }

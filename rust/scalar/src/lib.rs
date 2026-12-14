@@ -736,7 +736,7 @@ fn assign_floating(value: Value, target: FloatingType, overflow: OverflowPolicy)
     Ok(if single { Value::Float32(number as f32) } else { Value::Float64(number) })
 }
 
-fn numeric_function(value: Value, result: LogicalType, places: Option<i64>) -> Result<Value, Error> {
+fn numeric_function(value: Value, result: &LogicalType, places: Option<i64>) -> Result<Value, Error> {
     let rounded = |magnitude: u64| -> Result<u64, Error> {
         let places = places.unwrap_or(0);
         if places >= 0 {
@@ -1269,8 +1269,8 @@ impl<T> PhysicalExprKind<T> {
         }
     }
 
-    pub fn assignment(input: T, target: LogicalType, overflow: OverflowPolicy) -> Option<Self> {
-        Some(match target {
+    pub fn assignment(input: T, target: &LogicalType, overflow: OverflowPolicy) -> Option<Self> {
+        Some(match target.id() {
             _ if let Some(target) = target.as_integer() => Self::CastInteger { input, target, overflow },
             _ if let Some(target) = target.as_bit() => Self::CastBit { input, target, overflow },
             _ if let Some(target) = target.as_decimal() => Self::AssignDecimal { input, target, overflow },
@@ -1288,8 +1288,8 @@ impl<T> PhysicalExprKind<T> {
             },
             _ if let Some(target) = target.as_text_lob() => Self::AssignText { input, target, overflow },
             _ if let Some(kind) = target.as_blob() => Self::AssignBinary { input, max_bytes: kind.max_bytes(), overflow },
-            LogicalType::JSON => Self::AssignJson(input),
-            LogicalType::GEOMETRY => Self::AssignGeometry(input),
+            LogicalTypeId::Json => Self::AssignJson(input),
+            LogicalTypeId::Geometry => Self::AssignGeometry(input),
             _ if let Some(target) = target.as_binary() => {
                 Self::AssignBinary { input, max_bytes: target.max_bytes, overflow }
             }
@@ -1694,7 +1694,7 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::Absolute { input, result } => {
                 let value = child(input)?;
-                numeric_function(value, *result, None)
+                numeric_function(value, result, None)
             }
             PhysicalExprKind::Round { input, places, result } => {
                 let value = child(input)?;
@@ -1705,7 +1705,7 @@ impl PhysicalExpr {
                     Some(Value::Unsigned(places)) => i64::try_from(places).unwrap_or(i64::MAX),
                     _ => return Err(Error::TypeMismatch),
                 };
-                numeric_function(value, *result, Some(places))
+                numeric_function(value, result, Some(places))
             }
             PhysicalExprKind::CollationLabel { input, label } => {
                 operand(input)?;
@@ -1905,7 +1905,7 @@ impl PhysicalExpr {
                 _ => Err(Error::TypeMismatch),
             },
             PhysicalExprKind::AssignSqlValue { input, target } => {
-                assignment::apply(child(input)?, *target, context)
+                assignment::apply(child(input)?, target, context)
             }
             PhysicalExprKind::TryInteger(input) => match child(input) {
                 Err(Error::Overflow { .. } | Error::SignedOutOfRange { .. }) => Ok(Value::Null),

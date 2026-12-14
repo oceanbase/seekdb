@@ -140,7 +140,7 @@ fn integer_type() -> LogicalType {
 pub(crate) fn text(value: impl AsRef<[u8]>) -> Value {
     let kind = text_type(false)
         .logical_type(CollationCoercibility::Implicit)
-        .and_then(LogicalType::as_character)
+        .as_ref().and_then(LogicalType::as_character)
         .expect("system view text is VARCHAR");
     Value::Text(value.as_ref().into(), kind.text)
 }

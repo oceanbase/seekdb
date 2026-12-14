@@ -82,7 +82,7 @@ impl<T> CompiledWrite<T> {
     }
 
     pub fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::LogicalType>> {
-        (0..count).map(|slot| self.parameter_types.get(&slot).copied()).collect()
+        (0..count).map(|slot| self.parameter_types.get(&slot).cloned()).collect()
     }
 
     pub fn execute<W: StatementWriter>(

@@ -72,7 +72,7 @@ impl<'a> Lowering<'a> {
 
     fn build(&mut self, kind: PhysicalExprKind) -> Result<Arc<PhysicalExpr>, LoweringError> {
         if let PhysicalExprKind::Parameter { slot, expected: Some(expected_type) } = &kind {
-            self.parameter_types.insert(*slot, *expected_type);
+            self.parameter_types.insert(*slot, expected_type.clone());
         }
         Ok(PhysicalExpr::try_new(kind)?)
     }
@@ -102,7 +102,7 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::CastDateTime { input: self.expression(value)?, precision }
             }
             BoundExpr::Parameter(BoundParameter::Prepare { index, expected }) =>
-                PhysicalExprKind::Parameter { slot: *index, expected: *expected },
+                PhysicalExprKind::Parameter { slot: *index, expected: expected.clone() },
             BoundExpr::Parameter(BoundParameter::Value { index, .. }) =>
                 PhysicalExprKind::Parameter { slot: *index, expected: None },
             BoundExpr::Boolean(value) => PhysicalExprKind::Constant(Truth::from(*value).into()),
@@ -240,7 +240,7 @@ impl<'a> Lowering<'a> {
                 let mut arms = Vec::with_capacity(case.arms.len());
                 for [condition, value] in &case.arms {
                     let condition = self.expression(condition)?;
-                    let value = if target == LogicalType::NULL { self.expression(value)? } else { self.assignment(value, target)? };
+                    let value = if target == LogicalType::NULL { self.expression(value)? } else { self.assignment(value, target.clone())? };
                     arms.push((condition, value));
                 }
                 let otherwise = if target == LogicalType::NULL { None } else { Some(self.assignment(&case.otherwise, target)?) };
@@ -369,7 +369,7 @@ impl<'a> Lowering<'a> {
         {
             return self.build(PhysicalExprKind::AssignSqlValue { input, target });
         }
-        let assignment = PhysicalExprKind::assignment(input, target, OverflowPolicy::Error)
+        let assignment = PhysicalExprKind::assignment(input, &target, OverflowPolicy::Error)
             .ok_or(LoweringError::Unsupported)?;
         self.build(assignment)
     }
@@ -398,7 +398,7 @@ fn decimal_literal(literal: &BoundLiteral, negative: bool) -> Result<PhysicalExp
     let Some(decimal_type) = literal
         .column_type
         .logical_type(CollationCoercibility::Numeric)
-        .and_then(LogicalType::as_decimal)
+        .as_ref().and_then(LogicalType::as_decimal)
     else {
         return Err(LoweringError::Unsupported);
     };

@@ -81,7 +81,7 @@ pub(crate) fn bind_range(
     }
     let subject_type = comparison_input_type(subject);
     constrain_parameter(subject, common_input_type([&*lower, &*upper]));
-    constrain_parameter(lower, subject_type);
+    constrain_parameter(lower, subject_type.clone());
     constrain_parameter(upper, subject_type);
     Some([
         comparison_type(subject, lower),
@@ -95,7 +95,7 @@ fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a BoundExpr>) -> Opt
         .filter(|input| !matches!(input, BoundExpr::Null))
         .map(comparison_input_type);
     let first = types.next().flatten()?;
-    types.all(|logical_type| logical_type == Some(first)).then_some(first)
+    types.all(|logical_type| logical_type.as_ref() == Some(&first)).then_some(first)
 }
 
 fn constrain_parameter(expression: &mut BoundExpr, expected_type: Option<LogicalType>) {
@@ -118,7 +118,7 @@ pub(crate) fn bind_assignment(
 ) -> Option<Assignment> {
     let target_type = declared_type.logical_type(CollationCoercibility::Implicit)?;
     if let AssignmentValue::Scalar(expression) = &mut value {
-        constrain_parameter(expression, Some(target_type));
+        constrain_parameter(expression, Some(target_type.clone()));
     }
     Some(Assignment {
         column,

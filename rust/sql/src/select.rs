@@ -103,7 +103,7 @@ impl<T, I> CompiledQuery<T, I> {
     }
 
     pub fn parameter_types(&self, count: usize) -> Vec<Option<LogicalType>> {
-        (0..count).map(|slot| self.parameter_types.get(&slot).copied()).collect()
+        (0..count).map(|slot| self.parameter_types.get(&slot).cloned()).collect()
     }
 
     pub fn explain<'a>(
@@ -300,7 +300,7 @@ fn make_plan<T, I, E>(
             _ => None,
         };
         Ok(SelectColumn {
-            descriptor: *descriptor,
+            descriptor: descriptor.clone(),
             display_length,
             computed: !matches!(item.expression, BoundExpr::Column(_) | BoundExpr::OutputColumn { .. }),
             primary_key: catalog_id.is_some() && catalog_id == primary_key.map(CatalogColumnId),

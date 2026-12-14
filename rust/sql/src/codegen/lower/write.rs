@@ -136,5 +136,5 @@ fn lower_default(
         ColumnDefault::Constant(value) => value.clone(),
         ColumnDefault::Unsupported => return Err(LoweringError::Unsupported),
     };
-    lowering.constant_assignment(value, column.logical_type)
+    lowering.constant_assignment(value, column.logical_type.clone())
 }

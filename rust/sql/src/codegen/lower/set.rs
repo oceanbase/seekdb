@@ -47,7 +47,7 @@ pub(crate) fn generate_set_values<T, I>(
             if target.logical_type == LogicalType::NULL {
                 lowering.expression(cell)
             } else {
-                lowering.assignment(cell, target.logical_type)
+                lowering.assignment(cell, target.logical_type.clone())
             }
         }).collect::<Result<_, _>>()
     }).collect::<Result<_, _>>()?;

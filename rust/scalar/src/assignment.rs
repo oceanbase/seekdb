@@ -57,7 +57,7 @@ pub struct AssignmentDiagnostic {
 
 pub(super) fn apply(
     value: Value,
-    target_type: LogicalType,
+    target_type: &LogicalType,
     context: EvalContext<'_>,
 ) -> Result<Value, Error> {
     match value {
