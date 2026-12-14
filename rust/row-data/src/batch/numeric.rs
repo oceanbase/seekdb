@@ -12,11 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::decimal::{coefficient_256, DecimalRef};
 use crate::{Temporal, Value, ValueRef};
-use arrow_array::{
-    Array, Float32Array, Float64Array, Int32Array, Int64Array, UInt16Array, UInt64Array,
+use arrow_array::types::{
+    Decimal128Type, Decimal256Type, Decimal32Type, Decimal64Type, DecimalType as _,
 };
-use arrow_buffer::NullBuffer;
+use arrow_array::{
+    Array, Float32Array, Float64Array, Int32Array, Int64Array, PrimitiveArray, UInt16Array,
+    UInt64Array,
+};
+use arrow_buffer::{i256, NullBuffer};
+use sql_decimal::{Decimal, DecimalDisplay, DecimalType};
 use sql_types::{LogicalType, LogicalTypeId as Id, PhysicalType};
 
 fn buffer<T: Default + Clone>(nulls: usize, capacity: usize) -> Vec<T> {
@@ -30,10 +36,17 @@ impl Numbers {
     // when several operations share a width (e.g. TIME and signed arithmetic).
     pub(super) fn for_type(declaration: &LogicalType) -> Option<Self> {
         let id = declaration.id();
-        if id == Id::Decimal {
-            return None;
+        let physical = declaration.physical_type();
+        if let Some(decimal) = declaration.as_decimal() {
+            return Some(match physical {
+                PhysicalType::I32 => Self::I32(Vec::new(), decimal),
+                PhysicalType::I64 => Self::I64(Vec::new(), decimal),
+                PhysicalType::I128 => Self::I128(Vec::new(), decimal),
+                PhysicalType::I256 => Self::I256(Vec::new(), decimal),
+                _ => unreachable!("DECIMAL requires a signed coefficient"),
+            });
         }
-        Some(match declaration.physical_type() {
+        Some(match physical {
             PhysicalType::I32 => Self::Date(Vec::new()),
             PhysicalType::I64 => {
                 let values = Vec::new();
@@ -61,7 +74,9 @@ impl Numbers {
             }
             PhysicalType::F32 => Self::Float32(Vec::new()),
             PhysicalType::F64 => Self::Float64(Vec::new()),
-            PhysicalType::Null | PhysicalType::Bytes | PhysicalType::I128 | PhysicalType::I256 => return None,
+            PhysicalType::Null | PhysicalType::Bytes | PhysicalType::I128 | PhysicalType::I256 => {
+                return None
+            }
         })
     }
 }
@@ -69,17 +84,27 @@ impl Numbers {
 macro_rules! numeric_columns {
     ($( $kind:ident($native:ty, $array:ty) {
         $pattern:pat $(if $guard:expr)? => $encode:expr, $decode:expr
-    } )+) => {
-        pub(super) enum Numbers { $( $kind(Vec<$native>), )+ }
+    } )+
+    ; $( $width:ident($integer:ty, $arrow_type:ty, $coefficient:expr) )+) => {
+        pub(super) enum Numbers {
+            $( $kind(Vec<$native>), )+
+            $( $width(Vec<$integer>, DecimalType), )+
+        }
         #[derive(Debug)]
-        pub(super) enum NumberArray { $( $kind($array), )+ }
+        pub(super) enum NumberArray {
+            $( $kind($array), )+
+            $( $width(PrimitiveArray<$arrow_type>), )+
+        }
 
         impl Numbers {
-            pub(super) fn start(declaration: Option<&LogicalType>, value: &Value, nulls: usize, capacity: usize) -> Option<Self> {
+            pub(super) fn start(
+                declaration: Option<&LogicalType>, value: &Value, nulls: usize, capacity: usize,
+            ) -> Option<Self> {
                 if let Some(declaration) = declaration {
                     let mut data = Self::for_type(declaration)?;
                     match &mut data {
                         $( Self::$kind(values) => *values = buffer(nulls, capacity), )+
+                        $( Self::$width(values, _) => *values = buffer(nulls, capacity), )+
                     }
                     return data.push(value).then_some(data);
                 }
@@ -98,17 +123,42 @@ macro_rules! numeric_columns {
                 match (self, value.as_ref()) {
                     $( (Self::$kind(data), $pattern) $(if $guard)? => data.push($encode),
                        (Self::$kind(data), ValueRef::Null) => data.push(<$native>::default()), )+
+                    // A declaration guides packing. SQL casts and rounding have already
+                    // happened. Keep exceptional inputs losslessly in the value column.
+                    $( (Self::$width(data, declaration), ValueRef::Decimal(DecimalRef::Scalar(value)))
+                            if value.scale() == declaration.scale()
+                                && value.display() == DecimalDisplay::Inferred => {
+                            let Some(n) = ($coefficient)(value) else { return false };
+                            if !<$arrow_type>::is_valid_decimal_precision(n, declaration.precision()) {
+                                return false;
+                            }
+                            data.push(n);
+                        }
+                        (Self::$width(data, _), ValueRef::Null) => data.push(<$integer>::default()),
+                    )+
                     _ => return false,
                 }
                 true
             }
 
             pub(super) fn value(&self, i: usize) -> Value {
-                match self { $( Self::$kind(data) => ($decode)(data[i]).into_owned(), )+ }
+                match self {
+                    $( Self::$kind(data) => ($decode)(data[i]).into_owned(), )+
+                    $( Self::$width(data, declaration) => {
+                        ValueRef::Decimal(DecimalRef::$width(&data[i], declaration.scale())).into_owned()
+                    } )+
+                }
             }
 
             pub(super) fn finish(self, validity: Option<NullBuffer>) -> NumberArray {
-                match self { $( Self::$kind(data) => NumberArray::$kind(<$array>::new(data.into(), validity)), )+ }
+                match self {
+                    $( Self::$kind(data) => NumberArray::$kind(<$array>::new(data.into(), validity)), )+
+                    $( Self::$width(data, declaration) => NumberArray::$width(
+                        PrimitiveArray::<$arrow_type>::new(data.into(), validity)
+                            .with_precision_and_scale(declaration.precision(), declaration.scale() as i8)
+                            .expect("the declared precision fits the selected coefficient"),
+                    ), )+
+                }
             }
         }
 
@@ -116,6 +166,9 @@ macro_rules! numeric_columns {
             pub(super) fn get(&self, i: usize) -> ValueRef<'_> {
                 match self {
                     $( Self::$kind(a) if a.is_valid(i) => ($decode)(a.value(i)), )+
+                    $( Self::$width(a) if a.is_valid(i) => {
+                        ValueRef::Decimal(DecimalRef::$width(&a.values()[i], a.scale() as u8))
+                    } )+
                     _ => ValueRef::Null,
                 }
             }
@@ -152,4 +205,9 @@ numeric_columns! {
         ValueRef::Temporal(Temporal::Timestamp(x)) if x != Some(i64::MIN) => x.unwrap_or(i64::MIN),
         |x| ValueRef::Temporal(Temporal::Timestamp((x != i64::MIN).then_some(x)))
     }
+    ;
+    I32(i32, Decimal32Type, |value: &Decimal| i32::try_from(value.coefficient()).ok())
+    I64(i64, Decimal64Type, |value: &Decimal| i64::try_from(value.coefficient()).ok())
+    I128(i128, Decimal128Type, |value: &Decimal| i128::try_from(value.coefficient()).ok())
+    I256(i256, Decimal256Type, coefficient_256)
 }

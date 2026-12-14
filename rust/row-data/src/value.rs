@@ -18,7 +18,7 @@ use std::sync::Arc;
 use sql_decimal::Decimal;
 use sql_types::TextType;
 
-use crate::{Error, Temporal};
+use crate::{DecimalRef, Error, Temporal};
 
 /// An owned scalar payload for evaluation or as input to a typed write.
 /// The slot's logical type carries width and nullability, even for NULL.
@@ -52,7 +52,7 @@ impl Value {
             Self::Float32(value) => ValueRef::Float32(*value),
             Self::Float64(value) => ValueRef::Float64(*value),
             Self::Temporal(value) => ValueRef::Temporal(*value),
-            Self::Decimal(value) => ValueRef::Decimal(value),
+            Self::Decimal(value) => ValueRef::Decimal(DecimalRef::Scalar(value)),
             Self::Enum(value) => ValueRef::Enum(*value),
             Self::Set(value) => ValueRef::Set(*value),
             Self::Binary(value) => ValueRef::Binary(value),
@@ -82,7 +82,7 @@ pub enum ValueRef<'a> {
     Float32(f32),
     Float64(f64),
     Temporal(Temporal),
-    Decimal(&'a Decimal),
+    Decimal(DecimalRef<'a>),
     Enum(u16),
     Set(u64),
     Binary(&'a [u8]),
@@ -111,7 +111,7 @@ impl ValueRef<'_> {
             Self::Float32(value) => Value::Float32(value),
             Self::Float64(value) => Value::Float64(value),
             Self::Temporal(value) => Value::Temporal(value),
-            Self::Decimal(value) => Value::Decimal(Arc::new(value.clone())),
+            Self::Decimal(value) => Value::Decimal(Arc::new(value.as_decimal().into_owned())),
             Self::Enum(value) => Value::Enum(value),
             Self::Set(value) => Value::Set(value),
             Self::Binary(value) => Value::Binary(Arc::from(value)),
@@ -189,7 +189,7 @@ impl ValueRef<'_> {
             Self::Enum(value) => Ok(f64::from(value)),
             Self::Float32(value) => Ok(f64::from(value)),
             Self::Float64(value) => Ok(value),
-            Self::Decimal(value) => value.to_sql_text().parse().map_err(|_| Error::FloatOutOfRange),
+            Self::Decimal(value) => value.as_decimal().to_sql_text().parse().map_err(|_| Error::FloatOutOfRange),
             _ => Err(Error::TypeMismatch),
         }
     }

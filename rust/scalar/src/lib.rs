@@ -103,11 +103,11 @@ fn equals_in_choice(
             ValueRef::Float64(left.to_double()?).compare(ValueRef::Float64(right.to_double()?))?.is_eq()
         }
         (Signed(value), DecimalValue(decimal)) | (DecimalValue(decimal), Signed(value)) => {
-            Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
+            Decimal::from_integer(i128::from(value)).compare(&decimal.as_decimal()).is_eq()
         }
         (Unsigned(value) | Bit(value), DecimalValue(decimal))
         | (DecimalValue(decimal), Unsigned(value) | Bit(value)) => {
-            Decimal::from_integer(i128::from(value)).compare(decimal).is_eq()
+            Decimal::from_integer(i128::from(value)).compare(&decimal.as_decimal()).is_eq()
         }
         (ValueRef::Temporal(left), ValueRef::Temporal(right)) => compare_temporal_in_choice(left, right, zone)?.is_eq(),
         _ => compare_with_collation(left, right, collation)?.is_eq(),
@@ -1504,7 +1504,7 @@ impl PhysicalExpr {
                     ValueRef::Signed(seconds) => seconds.checked_mul(MICROS_PER_SECOND),
                     ValueRef::Unsigned(seconds) => i64::try_from(seconds).ok()
                         .and_then(|seconds| seconds.checked_mul(MICROS_PER_SECOND)),
-                    ValueRef::Decimal(seconds) => seconds.truncated_coefficient_i64(6),
+                    ValueRef::Decimal(seconds) => seconds.as_decimal().truncated_coefficient_i64(6),
                     ValueRef::Null => None,
                     _ => return Err(Error::TypeMismatch),
                 };
@@ -1716,7 +1716,7 @@ impl PhysicalExpr {
                     ValueRef::Binary(bytes) | ValueRef::Text(bytes, _) => bytes.len(),
                     ValueRef::Signed(value) => digits(value.unsigned_abs()) + usize::from(value < 0),
                     ValueRef::Unsigned(value) => digits(value),
-                    ValueRef::Decimal(value) => value.to_sql_text().len(),
+                    ValueRef::Decimal(value) => value.as_decimal().to_sql_text().len(),
                     _ => return Err(Error::TypeMismatch),
                 };
                 Ok(Value::Signed(i64::try_from(length).map_err(|_| Error::StringTooLong)?))

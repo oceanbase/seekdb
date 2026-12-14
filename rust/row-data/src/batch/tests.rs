@@ -463,3 +463,137 @@ fn equal_widths_do_not_turn_bit_enum_and_set_into_integer_columns() {
     assert_eq!(batch.row(0).unwrap(), vec![Value::Null; 4]);
     assert_eq!(batch.row(1).unwrap(), values);
 }
+
+fn decimal_value(text: &str) -> Value {
+    Value::Decimal(Arc::new(
+        sql_decimal::Decimal::from_sql_text(text.as_bytes()).unwrap(),
+    ))
+}
+
+fn decimal_column(precision: u8, scale: u8, values: &[Value]) -> Batch {
+    let declaration = LogicalType::decimal(sql_types::DecimalType::new(precision, scale).unwrap());
+    let mut output = BatchWriter::with_types(values.len(), [Some(&declaration)].into_iter());
+    let column = output.column(0).unwrap();
+    assert!(column.i64_output().is_none());
+    for (row, value) in values.iter().enumerate() {
+        column.set(row, value.clone()).unwrap();
+    }
+    output.finish().unwrap()
+}
+
+#[test]
+fn decimal_columns_store_signed_coefficients_and_a_shared_scale() {
+    use crate::Truth;
+    use std::cmp::Ordering;
+    for precision in [9, 10, 18, 19, 38, 39, 65] {
+        let magnitude = format!("{}.99", "9".repeat(precision - 2));
+        let values = [
+            Value::Null,
+            decimal_value(&format!("-{magnitude}")),
+            decimal_value("0.00"),
+            decimal_value(&magnitude),
+            Value::Null,
+        ];
+        let batch = decimal_column(precision as u8, 2, &values);
+        let column = batch.column(0).unwrap();
+        assert!(column.i64_view().is_none());
+        assert_eq!(column.read_i64(1), Err(Error::TypeMismatch));
+        let width = match column.decimal_view().unwrap() {
+            DecimalView::I32(NumericView::Dense { values, .. }, 2) => size_of_val(values),
+            DecimalView::I64(NumericView::Dense { values, .. }, 2) => size_of_val(values),
+            DecimalView::I128(NumericView::Dense { values, .. }, 2) => size_of_val(values),
+            DecimalView::I256(NumericView::Dense { values, .. }, 2) => size_of_val(values),
+            _ => panic!("expected dense coefficients at scale 2"),
+        };
+        let stride = match precision {
+            9 => 4,
+            10 | 18 => 8,
+            19 | 38 => 16,
+            _ => 32,
+        };
+        assert_eq!(width, values.len() * stride);
+        for (i, value) in values.iter().enumerate() {
+            assert_eq!(column.get(i).unwrap(), value.as_ref());
+            assert_eq!(column.get_owned(i).unwrap(), *value);
+        }
+        let negative = column.get(1).unwrap();
+        let zero = column.get(2).unwrap();
+        assert_eq!(negative.truth(), Ok(Truth::True));
+        assert_eq!(zero.truth(), Ok(Truth::False));
+        assert_eq!(negative.compare(zero), Ok(Ordering::Less));
+        assert_eq!(
+            zero.compare(decimal_value("0.0").as_ref()),
+            Ok(Ordering::Equal)
+        );
+        assert_eq!(zero.to_double(), Ok(0.0));
+    }
+}
+
+#[test]
+fn decimal_selection_preserves_the_buffer_and_logical_row_order() {
+    let original = decimal_column(
+        12,
+        2,
+        &[decimal_value("-12.34"), Value::Null, decimal_value("5.60")],
+    );
+    let Some(DecimalView::I64(NumericView::Dense { values, .. }, 2)) =
+        original.column(0).unwrap().decimal_view()
+    else {
+        panic!()
+    };
+    assert_eq!(values, &[-1234, 0, 560]);
+    let selected = original.clone().select(vec![2, 1, 0, 2]).unwrap();
+    let column = selected.column(0).unwrap();
+    let Some(DecimalView::I64(
+        NumericView::Indexed {
+            values: backing,
+            validity: Some(validity),
+            indices,
+        },
+        2,
+    )) = column.decimal_view()
+    else {
+        panic!()
+    };
+    assert_eq!(backing.as_ptr(), values.as_ptr());
+    assert_eq!(indices, &[2, 1, 0, 2]);
+    assert!(!validity.is_valid(1));
+    assert_eq!(column.get_owned(0).unwrap(), decimal_value("5.60"));
+    assert_eq!(column.get_owned(1).unwrap(), Value::Null);
+    assert_eq!(column.get_owned(2).unwrap(), decimal_value("-12.34"));
+}
+
+#[test]
+fn packing_a_decimal_column_never_rounds_or_truncates_an_input() {
+    use sql_decimal::{Decimal, DecimalDisplay};
+    let displayed = Decimal::from_sql_text(b"3.50")
+        .unwrap()
+        .with_display(DecimalDisplay::FixedScale(1));
+    for (precision, exceptional) in [
+        (9, decimal_value("10000000.00")), // Fits i32 but exceeds the declaration.
+        (9, decimal_value("-999999999.99")),
+        (18, decimal_value("1.230")),
+        (38, Value::Decimal(Arc::new(displayed))),
+        (
+            65,
+            Value::Decimal(Arc::new(Decimal::from_storage_coefficient(&[0x7f; 29], 2))),
+        ),
+        (
+            65,
+            Value::Decimal(Arc::new(Decimal::from_storage_coefficient(&[0x7f; 33], 2))),
+        ),
+        (12, Value::Signed(125)),
+    ] {
+        let values = [
+            Value::Null,
+            decimal_value("-1.25"),
+            exceptional,
+            Value::Null,
+        ];
+        let batch = decimal_column(precision, 2, &values);
+        assert!(batch.column(0).unwrap().decimal_view().is_none());
+        for (i, value) in values.iter().enumerate() {
+            assert_eq!(batch.row(i).unwrap(), std::slice::from_ref(value));
+        }
+    }
+}

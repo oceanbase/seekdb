@@ -19,6 +19,8 @@ use arrow_buffer::NullBuffer;
 
 use crate::{Error, Value, ValueRef};
 
+mod decimal;
+pub use decimal::{DecimalRef, DecimalView};
 mod numeric;
 use numeric::NumberArray;
 mod writer;

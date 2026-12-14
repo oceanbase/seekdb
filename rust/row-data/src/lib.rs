@@ -20,7 +20,10 @@ mod temporal;
 mod typed_value;
 mod value;
 
-pub use batch::{Batch, BatchWriter, ColumnReader, ColumnWriter, I64Output, I64View, NumericOutput, NumericView};
+pub use batch::{
+    Batch, BatchWriter, ColumnReader, ColumnWriter, DecimalRef, DecimalView, I64Output, I64View,
+    NumericOutput, NumericView,
+};
 pub use row::{ColumnDesc, OwnedRow, Row, RowLayout};
 pub use typed_value::TypedValue;
 pub use temporal::{
