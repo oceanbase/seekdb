@@ -364,6 +364,10 @@ impl TabletStore {
         next.major_baseline = baseline.or(current.major_baseline);
         next.history_floor = floor;
         self.tables.publish(Change::Replace(current, next))?;
+        tracing::debug!(
+            tablet_id = tablet.0, inputs = selected.tables.len(), history_floor = floor,
+            removed_versions = removed, "history merge published"
+        );
         Ok(removed)
     }
 

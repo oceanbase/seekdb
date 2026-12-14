@@ -11,6 +11,7 @@ Use a separate crate when consumers need an independent dependency boundary.
 | Area | Packages and boundaries |
 | --- | --- |
 | Service | `server` owns process lifetime, PostgreSQL connections, authentication and wire encoding. `variables` owns settings and their generated registry. |
+| [Logging](logger/src/lib.rs) | Producers use `tracing` events. The server initializes one `logger` worker and controls filtering through the instance settings. |
 | [SQL](sql/src/lib.rs) | `sql::Session` owns statement execution, DDL and transaction state. Queries pass through `parser`, `binding`, `rewrite`, `optimizer`, `codegen` and `executor`. Writes go from binding to code generation. `scalar` evaluates expressions and `pl-runtime` runs stored programs. |
 | Shared SQL data | `sql-types` defines logical types, `row-data` owns runtime values and rows, and `sql-decimal` provides decimal arithmetic, including for the settings generator. |
 | Catalog | `catalog-metadata` defines descriptions used by binding without opening storage. `native-catalog` owns the encoded definitions, returns typed columns on demand and stages catalog records through `engine`. |
@@ -28,6 +29,27 @@ Workspace membership includes libraries outside the server build. Inspect
 the runtime dependencies with `cargo tree --locked -p server -e normal`.
 The `legacy/` directory holds inactive packages and C++ adapters for
 reference. Cargo excludes it from the workspace.
+
+## Server logging
+
+The server appends to `log/seekdb.log` under the instance directory. The
+default level is `INFO`. To trace a module in a running server, use its
+Rust module path. The setting persists across restarts.
+
+```sql
+SET GLOBAL syslog_level = 'INFO,engine::tablet=DEBUG,transaction=DEBUG';
+SET GLOBAL syslog_level = 'INFO';
+```
+
+A command-line override stays in effect until restart. File rotation uses
+`max_syslog_file_size` (default 256 MiB) and `max_syslog_file_count`
+(default 2 including the active file, 0 keeps all archives). Changes to
+these two settings take effect at restart.
+
+Use structured fields such as `tablet_id` and `lsn`. Keep SQL text, bound
+values and credentials out of events. Logging is best effort. A full queue
+drops events at any severity, failed writes are discarded, and an unavailable
+log directory at startup leaves logging disabled until restart.
 
 ## Verify the boundary
 

@@ -8,10 +8,10 @@ publish = false
 crate-type = ["rlib"]
 
 [dependencies]
+tracing = { workspace = true }
 error = { workspace = true }
 checksum = { workspace = true }
 file-io = { workspace = true }
-log = "0.4"
 
 [dev-dependencies]
 tempfile = "3"

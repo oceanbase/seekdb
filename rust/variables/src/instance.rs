@@ -81,7 +81,10 @@ impl Snapshot {
     }
 }
 
+type ChangeHandler = Box<dyn Fn(&Settings, &Settings) + Send + Sync>;
+
 pub struct Config {
+    on_change: Option<ChangeHandler>,
     path: PathBuf,
     writer: Mutex<()>,
     snapshot: RwLock<Arc<Snapshot>>,
@@ -115,6 +118,7 @@ impl Config {
         }
         let startup_file = file.keys().copied().filter(|key| key.restart()).collect();
         Ok(Self {
+            on_change: None,
             path: path.to_owned(),
             writer: Mutex::new(()),
             snapshot: RwLock::new(Arc::new(Snapshot {
@@ -124,6 +128,11 @@ impl Config {
                 startup_file,
             })),
         })
+    }
+
+    /// Run after publication in writer order, outside the snapshot lock.
+    pub fn on_change(&mut self, handler: impl Fn(&Settings, &Settings) + Send + Sync + 'static) {
+        self.on_change = Some(Box::new(handler));
     }
 
     pub fn snapshot(&self) -> Arc<Snapshot> {
@@ -157,6 +166,9 @@ impl Config {
             overrides: current.overrides.clone(),
             startup_file: current.startup_file.clone(),
         });
+        if let Some(on_change) = &self.on_change {
+            on_change(&current.effective, &self.snapshot().effective);
+        }
         durability.map_err(|error| {
             io::Error::other(format!(
                 "configuration replaced but its durability is uncertain: {error}"

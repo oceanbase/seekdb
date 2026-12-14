@@ -92,6 +92,7 @@ dependencies = [
  "sql-error",
  "sql-types",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -352,6 +353,7 @@ dependencies = [
  "storage-row",
  "tempfile",
  "thiserror",
+ "tracing",
  "transaction",
  "wal",
 ]
@@ -1246,6 +1248,7 @@ dependencies = [
  "sql-error",
  "sql-types",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -1315,6 +1318,7 @@ dependencies = [
  "futures-util",
  "kv",
  "libc",
+ "logger",
  "native-catalog",
  "pgwire",
  "postgres-types",
@@ -1327,6 +1331,7 @@ dependencies = [
  "sql-types",
  "tempfile",
  "tokio",
+ "tracing",
  "variables",
 ]
 
@@ -1446,6 +1451,7 @@ dependencies = [
  "storage-row",
  "tempfile",
  "thiserror",
+ "tracing",
  "variables",
  "wal",
 ]
@@ -1714,6 +1720,7 @@ dependencies = [
  "storage-row",
  "tempfile",
  "thiserror",
+ "tracing",
  "wal",
 ]
 
@@ -1785,6 +1792,7 @@ dependencies = [
 name = "variables"
 version = "0.1.0"
 dependencies = [
+ "logger",
  "serde",
  "serde_yaml_ng",
  "sql-decimal",
@@ -1804,8 +1812,8 @@ dependencies = [
  "checksum",
  "error",
  "file-io",
- "log",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]

@@ -105,7 +105,7 @@ fn diagnostic(error: Eval) -> Diagnostic {
         | Eval::UnexpectedTimeZoneTransition
         | Eval::Decimal(DecimalError::InvalidType)
         | Eval::SpillIo(_) => {
-            eprintln!("expression evaluation failed: {error:?}");
+            tracing::error!(?error, "expression evaluation failed");
             (SqlState::INTERNAL_ERROR, "internal error")
         }
     };

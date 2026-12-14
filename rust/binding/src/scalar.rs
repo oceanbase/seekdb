@@ -826,7 +826,7 @@ impl<'sql> OperandInput<'sql> {
                 })?;
                 let decoded = converter.convert(*kind, text).map_err(|error| {
                     if let TemporalConversionError::System(code) = error {
-                        eprintln!("temporal conversion failed with code {code}");
+                        tracing::error!(code, "temporal conversion failed");
                     }
                     sql_error::Diagnostic::error(sql_error::SqlState::INVALID_DATETIME_FORMAT, "invalid date or time")
                 })?;

@@ -677,11 +677,8 @@ impl State {
 
     fn fail(&mut self, position: Position, kind: FailureKind) {
         if self.failure.is_none() {
-            log::error!(
-                "WAL replay failed at LSN {} SCN {}: {:?}",
-                position.lsn,
-                position.scn,
-                kind
+            tracing::error!(
+                lsn = position.lsn, scn = position.scn, ?kind, "WAL replay failed"
             );
             self.failure = Some(Failure { position, kind });
             self.release_queued();
@@ -743,12 +740,9 @@ impl Inner {
                     };
                     record.attempts = record.attempts.saturating_add(1);
                     if record.attempts.is_multiple_of(256) {
-                        log::warn!(
-                            "WAL redo retry at LSN {} SCN {}: code {}, attempt {}",
-                            position.lsn,
-                            position.scn,
-                            code,
-                            record.attempts
+                        tracing::warn!(
+                            lsn = position.lsn, scn = position.scn, code,
+                            attempt = record.attempts, "retrying WAL redo"
                         );
                     }
                 }

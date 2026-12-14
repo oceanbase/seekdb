@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::path::Path;
-
 use sql::RowStore;
 use kv::{FileKV, KVStore};
 use engine::kv::Store;
@@ -26,17 +24,7 @@ pub(crate) struct Instance {
 }
 
 impl Instance {
-    pub(crate) fn open(path: &Path) -> Result<Self, Error> {
-        Self::open_directory(path, true)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn open_existing(path: &Path) -> Result<Self, Error> {
-        Self::open_directory(path, false)
-    }
-
-    fn open_directory(path: &Path, create: bool) -> Result<Self, Error> {
-        let directory = StorageDirectory::open(path, create)?;
+    pub(crate) fn open(directory: StorageDirectory) -> Result<Self, Error> {
         // Each WAL determines whether its own metadata can be created.
         let kv_dir = StorageDirectory::open(&directory.metadata_path(), directory.can_create_metadata())?;
         let file = FileKV::open(&kv_dir.metadata_path(), kv_dir.can_create_metadata())?;
@@ -62,7 +50,7 @@ mod tests {
             write.commit().unwrap();
         }
         let tablet = {
-            let instance = Instance::open(directory.path()).unwrap();
+            let instance = Instance::open(StorageDirectory::open(directory.path(), true).unwrap()).unwrap();
             let metadata = instance.kv.clone();
             assert_eq!(
                 metadata.get(key).unwrap().as_deref(),
@@ -79,7 +67,7 @@ mod tests {
             instance.main.engine().checkpoint().unwrap();
             tablet
         };
-        let instance = Instance::open_existing(directory.path()).unwrap();
+        let instance = Instance::open(StorageDirectory::open(directory.path(), false).unwrap()).unwrap();
         assert_eq!(
             instance.kv.get(key).unwrap().as_deref(),
             Some(b"updated".as_slice())

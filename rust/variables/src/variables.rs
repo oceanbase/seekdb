@@ -25,6 +25,9 @@ pub use sql_decimal::Decimal;
 pub struct Key(&'static str);
 
 impl Key {
+    pub const SYSLOG_LEVEL: Self = Self("syslog_level");
+    pub const MAX_SYSLOG_FILE_SIZE: Self = Self("max_syslog_file_size");
+    pub const MAX_SYSLOG_FILE_COUNT: Self = Self("max_syslog_file_count");
     pub const PG_PORT: Self = Self("pg_port");
     pub const VERSION: Self = Self("version");
     pub const VERSION_COMMENT: Self = Self("version_comment");
@@ -125,6 +128,9 @@ impl Key {
     }
 
     pub fn parse(self, text: &str) -> io::Result<Value> {
+        if self == Self::SYSLOG_LEVEL {
+            text.parse::<logger::Filter>()?;
+        }
         self.definition().kind.parse(text).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,

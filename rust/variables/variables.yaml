@@ -546,7 +546,8 @@
 - {name: "max_sp_recursion_depth", type: "signed", scope: "global_and_session", default: 0, max: 255, min: 0}
 - {name: "max_stale_time_for_weak_consistency", type: "duration", scope: "global", default: 5000000, min: 5000000, max: 9223372036854775807, description: "the max data stale time that cluster weak read version behind current timestamp,no smaller than weak_read_version_refresh_interval, range: [5s, +∞)"}
 - {name: "max_string_print_length", type: "signed", scope: "global", default: 500, min: 0, description: "truncate very long string when printing to log file. Range:[0,]"}
-- {name: "max_syslog_file_count", type: "signed", scope: "global", default: 2, min: 0, description: "specifies the maximum number of the log files that can co-exist before the log file recycling kicks in. Each log file can occupy at most 256MB disk space. When this value is set to 0, no log file will be removed. Range: [0, +∞) in integer"}
+- {name: "max_syslog_file_count", type: "unsigned", scope: "global", default: 2, restart: true, description: "Maximum number of server log files including the active file. Zero disables removal."}
+- {name: "max_syslog_file_size", type: "capacity", scope: "global", default: 268435456, min: 1, restart: true, description: "Rotate the server log before a record exceeds this size in bytes."}
 - {name: "max_tmp_tables", type: "signed", scope: "global", default: 32}
 - {name: "max_user_connections", type: "unsigned", scope: "global_and_session", default: 0, access: "session_read_only", max: 4294967295}
 - {name: "max_write_lock_count", type: "unsigned", scope: "global", default: 18446744073709500416}
@@ -932,7 +933,7 @@
 - {name: "sync_relay_log", type: "signed", scope: "global", default: 10000}
 - {name: "sync_relay_log_info", type: "signed", scope: "global", default: 10000}
 - {name: "sys_bkgd_net_percentage", type: "signed", scope: "global", default: 60, max: 100, min: 0, description: "the net percentage of sys background net. Range: [0, 100] in integer"}
-- {name: "syslog_level", type: "text", scope: "global", default: "EDIAG", description: "specifies the current level of logging. There are DEBUG, TRACE, WDIAG, EDIAG, INFO, WARN, ERROR, seven different log levels."}
+- {name: "syslog_level", type: "text", scope: "global", default: "INFO", description: "Default log level (OFF, ERROR, WARN, INFO, DEBUG, TRACE) with optional module overrides, e.g. INFO,wal=DEBUG."}
 - {name: "system_time_zone", type: "text", scope: "global", default: "CST", access: "read_only"}
 - {name: "table_definition_cache", type: "signed", scope: "global_and_session", default: -1, min: 400, max: 524288}
 - {name: "table_open_cache", type: "signed", scope: "global", default: 2000}

@@ -2001,9 +2001,9 @@ impl State {
         if let Some(callback) = callback {
             callback(&failure);
         } else {
-            log::error!(
-                "WAL write failed: {:?} during {} at {:?} (OS error {:?})",
-                failure.code, failure.operation, failure.path, failure.raw_os_error
+            tracing::error!(
+                code = ?failure.code, operation = failure.operation,
+                path = ?failure.path, os_error = ?failure.raw_os_error, "WAL write failed"
             );
         }
         for request in requests {
@@ -2549,10 +2549,8 @@ fn reclaim_obsolete_segments(directory: &Path, manifest: &File, obsolete: &[u64]
     }
     // A valid slot from the previous process may still be dirty in the page cache.
     if let Err(error) = file_io::order_file_data(manifest) {
-        log::warn!(
-            target: "WAL",
-            "failed to sync the manifest before removing obsolete segments in {}: {error}",
-            directory.display()
+        tracing::warn!(
+            path = %directory.display(), %error, "failed to sync WAL manifest before cleanup"
         );
         return;
     }
@@ -2562,19 +2560,15 @@ fn reclaim_obsolete_segments(directory: &Path, manifest: &File, obsolete: &[u64]
         match fs::remove_file(&path) {
             Ok(()) => removed = true,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => log::warn!(
-                target: "WAL",
-                "failed to remove obsolete segment {}: {error}",
-                path.display()
+            Err(error) => tracing::warn!(
+                path = %path.display(), %error, "failed to remove obsolete WAL segment"
             ),
         }
     }
     if removed {
         if let Err(error) = sync_directory_io(directory) {
-            log::warn!(
-                target: "WAL",
-                "failed to sync obsolete segment removal in {}: {error}",
-                directory.display()
+            tracing::warn!(
+                path = %directory.display(), %error, "failed to sync WAL segment removal"
             );
         }
     }

@@ -19,6 +19,7 @@ mod types;
 use std::io;
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -154,6 +155,7 @@ pub(crate) fn serve(
     stream.set_nodelay(true)?;
     let peer = stream.try_clone()?;
     let query = Arc::new(QueryHandler {
+        requests: Arc::new(AtomicU64::new(1)),
         session: Arc::new(Mutex::new(Session::new(
             instance,
             config,
@@ -199,6 +201,7 @@ impl PgWireServerHandlers for Connection {
 }
 
 struct QueryHandler {
+    requests: Arc<AtomicU64>,
     session: Arc<Mutex<Session>>,
     output: Arc<TcpStream>,
 }
@@ -210,6 +213,27 @@ struct Prepared {
 }
 
 impl QueryHandler {
+    fn request<T>(
+        &self,
+        operation: &'static str,
+        database: Option<&str>,
+        execute: impl FnOnce(&mut Session) -> error::Result<T>,
+    ) -> PgWireResult<T> {
+        use tracing::level_filters::LevelFilter;
+
+        let request_id = self.requests.fetch_add(1, Ordering::Relaxed);
+        let enter = || tracing::warn_span!("request", request_id, operation).entered();
+        // Only debug logging needs a span during successful execution. Otherwise
+        // create it on error, before converting the cause to a PG diagnostic.
+        let span = (LevelFilter::current() >= LevelFilter::DEBUG).then(enter);
+        tracing::debug!("processing SQL request");
+        let mut session = self.session.lock().unwrap();
+        session.start(database).and_then(|_| execute(&mut session)).map_err(|error| {
+            let _request = span.unwrap_or_else(enter);
+            errors::query_error(error)
+        })
+    }
+
     fn resume_at_savepoint(&self, client: &mut impl ClientInfo, sql: &str) {
         if client.transaction_status() == TransactionStatus::Error
             && self
@@ -232,21 +256,20 @@ impl QueryHandler {
         format: &Format,
         failed: bool,
     ) -> PgWireResult<Response> {
-        let expected = prepared.map(|(statement, _)| statement.metadata.columns.as_slice());
-        let mut output = output::Rows::new(&self.output, format, expected);
-        let mut session = self.session.lock().unwrap();
-        session.start(database).map_err(errors::query_error)?;
-        let parameters =
-            prepared.map(|(statement, values)| (&statement.metadata, values));
-        match session.query(sql.as_bytes(), parameters, failed, |columns, batch| {
-            output.write(columns, batch)
-        }) {
-            Ok(Reply::Rows) => Ok(Response::Execution(
-                Tag::new("SELECT").with_rows(output.count()),
-            )),
-            Ok(reply) => Ok(response(reply)),
-            Err(error) => Err(errors::query_error(error)),
-        }
+        let operation = if prepared.is_some() { "execute" } else { "query" };
+        self.request(operation, database, |session| {
+            let expected = prepared.map(|(statement, _)| statement.metadata.columns.as_slice());
+            let mut output = output::Rows::new(&self.output, format, expected);
+            let parameters = prepared.map(|(statement, values)| (&statement.metadata, values));
+            match session.query(sql.as_bytes(), parameters, failed, |columns, batch| {
+                output.write(columns, batch)
+            })? {
+                Reply::Rows => Ok(Response::Execution(
+                    Tag::new("SELECT").with_rows(output.count()),
+                )),
+                reply => Ok(response(reply)),
+            }
+        })
     }
 }
 
@@ -320,17 +343,11 @@ impl QueryParser for QueryHandler {
     where
         C: ClientInfo + Unpin + Send + Sync,
     {
-        let mut session = self.session.lock().unwrap();
-        session
-            .start(client.metadata().get("database").map(String::as_str))
-            .map_err(errors::query_error)?;
-        let metadata = session
-            .describe_prepared(sql.as_bytes())
-            .map_err(errors::query_error)?;
-        Ok(Some(Prepared {
-            sql: sql.to_owned(),
-            metadata,
-        }))
+        let database = client.metadata().get("database").map(String::as_str);
+        self.request("parse", database, |session| {
+            let metadata = session.describe_prepared(sql.as_bytes())?;
+            Ok(Some(Prepared { sql: sql.to_owned(), metadata }))
+        })
     }
 
     fn get_parameter_types(&self, statement: &Prepared) -> PgWireResult<Vec<Type>> {
@@ -362,6 +379,7 @@ impl ExtendedQueryHandler for QueryHandler {
 
     fn query_parser(&self) -> Arc<Self::QueryParser> {
         Arc::new(Self {
+            requests: Arc::clone(&self.requests),
             session: Arc::clone(&self.session),
             output: Arc::clone(&self.output),
         })

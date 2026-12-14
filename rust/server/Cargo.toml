@@ -9,6 +9,8 @@ name = "seekdb"
 path = "src/main.rs"
 
 [dependencies]
+logger = { workspace = true }
+tracing = { workspace = true }
 error = { workspace = true }
 kv = { workspace = true }
 variables = { workspace = true }
