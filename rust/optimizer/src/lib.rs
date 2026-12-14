@@ -14,8 +14,11 @@
 
 //! Construct the initial logical operator tree from a rewritten bound query.
 
+mod logical_plan;
+
+pub use logical_plan::{LogicalPlan, Unsupported};
+
 use binding::bound::{BoundExpr, BoundQuery, BoundRelation, JoinKind, RelationId, SetInput, Source};
-use crate::logical_plan::{LogicalPlan, Unsupported};
 use sql_types::query::SetOperator;
 
 pub fn optimize(mut query: BoundQuery<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
