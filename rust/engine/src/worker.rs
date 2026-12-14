@@ -61,7 +61,6 @@ impl StorageEngine {
         let mut pool = crate::pool::Pool::new(engine.clone(), name, stop.signal());
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
             supervised(name, || {
-                let mut last_recycled = 0;
                 loop {
                     let (interval, _) = settings();
                     if !receiver.wait(pool.idle_timeout(interval)) {
@@ -80,10 +79,6 @@ impl StorageEngine {
                         .map_err(|_| io::Error::other("maintenance lock poisoned"))?
                         .dispatch(&engine, floor, interval, &mut pool, completed);
                     match report {
-                        Ok(Some(report)) if report.recycled_through > last_recycled => {
-                            last_recycled = report.recycled_through;
-                            tracing::info!(through_lsn = last_recycled, "WAL recycled");
-                        }
                         Ok(_) => {}
                         Err(error) if error.retry_maintenance() => continue,
                         Err(error) => return Err(error),
