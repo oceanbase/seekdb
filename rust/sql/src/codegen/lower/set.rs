@@ -24,10 +24,20 @@ pub(crate) fn generate_set_values<T, I>(
     query: ProjectionSpec<'_>, rows: Vec<BoundExpr>, count: u64,
 ) -> Result<LoweredQuery<'_, T, I>, LoweringError> {
     let distinct = query.distinct;
-    let output = query.projection.iter().map(|column| match &column.expression {
-        BoundExpr::OutputColumn { ty: None, .. } => Ok(ColumnDesc { logical_type: LogicalType::NULL, nullable: true }),
-        expression => output_column(expression),
-    }).collect::<Result<Vec<_>, _>>()?;
+    let output = query
+        .projection
+        .iter()
+        .map(|column| match &column.expression {
+            BoundExpr::OutputColumn {
+                result_column_type: None,
+                ..
+            } => Ok(ColumnDesc {
+                logical_type: LogicalType::NULL,
+                nullable: true,
+            }),
+            expression => output_column(expression),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     if output.is_empty() || !rows.len().is_multiple_of(output.len()) {
         return Err(LoweringError::Unsupported);
     }

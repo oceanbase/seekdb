@@ -129,7 +129,7 @@ impl DuplicateKeyScope<'_, '_> {
         });
         Ok(Some(BoundExpr::InsertSelectColumn {
             index,
-            ty: (!inserted_value).then_some(column.ty),
+            result_column_type: (!inserted_value).then_some(column.column_type),
             inserted_value,
         }))
     }
@@ -179,7 +179,7 @@ impl DuplicateKeyScope<'_, '_> {
                         .then_some(BoundColumnRef::Column(ColumnRef {
                             relation: VALUES_ALIAS_RELATION,
                             identity: crate::ColumnIdentity::Output(crate::OutputOrdinal(index)),
-                            ty: column.ty,
+                            column_type: column.column_type,
                             generated: false,
                         }))
                 })
@@ -256,12 +256,12 @@ impl<'sql, E> InsertSelect<'sql, E> {
 
 pub struct WriteColumn {
     pub id: u64,
-    pub ty: ColumnType,
+    pub column_type: ColumnType,
 }
 
 pub struct DecimalTarget {
     pub id: u64,
-    pub ty: sql_decimal::DecimalType,
+    pub decimal_type: sql_decimal::DecimalType,
 }
 
 pub struct InsertRows<E> {
@@ -358,7 +358,7 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
         .into_iter()
         .map(|column| WriteColumn {
             id: column.id,
-            ty: column.ty,
+            column_type: column.column_type,
         })
         .collect();
     Ok(Some(BoundInsert {
@@ -539,14 +539,14 @@ fn bind_rows<'sql, C: BindingCatalog>(
         }
     }
     let decimal_targets = columns.iter().filter_map(|column| {
-        if column.generated || column.ty.scalar != crate::types::ScalarType::CompactDecimal {
+        if column.generated || column.column_type.scalar != crate::types::ScalarType::CompactDecimal {
             return None;
         }
-        let ty = sql_decimal::DecimalType::new(
-            column.ty.precision.try_into().ok()?,
-            column.ty.scale.try_into().ok()?,
+        let decimal_type = sql_decimal::DecimalType::new(
+            column.column_type.precision.try_into().ok()?,
+            column.column_type.scale.try_into().ok()?,
         ).ok()?;
-        Some(DecimalTarget { id: column.id, ty })
+        Some(DecimalTarget { id: column.id, decimal_type })
     }).collect();
     Some(InsertRows { column_order, rows, decimal_targets })
 }

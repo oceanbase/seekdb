@@ -116,7 +116,7 @@ impl BindPredicate for BoundPredicate {
                     function: parser::expression::StringEditFunction::Replace,
                     name: b"replace".as_slice().into(),
                     operands: Box::new([pattern, escape.clone(), literal(replacement)?]),
-                    ty: None,
+                    result_column_type: None,
                 };
             }
             escape
@@ -147,7 +147,7 @@ impl BindPredicate for BoundPredicate {
             _ => None,
         };
         let zero = column.filter(|column| column.not_null_for_read)
-            .and_then(|column| crate::BoundTemporalLiteral::zero_date(column.ty.scalar));
+            .and_then(|column| crate::BoundTemporalLiteral::zero_date(column.column_type.scalar));
         let Some(zero) = zero else {
             return if column.is_some_and(|column| column.auto_increment) {
                 Self::AutoIncrementNullTest { operand, match_last_insert_id: sql_auto_is_null }

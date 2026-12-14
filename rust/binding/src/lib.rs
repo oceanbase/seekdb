@@ -886,15 +886,15 @@ struct ScopedTable<'sql> {
 
 impl ScopedTable<'_> {
     fn column_ref(&self, column: &Column) -> ColumnRef {
-        let mut ty = column.ty;
-        ty.nullable |= self.null_extended;
+        let mut column_type = column.column_type;
+        column_type.nullable |= self.null_extended;
         ColumnRef {
             relation: self.id,
             identity: match self.relation {
                 BoundRelation::Table(_) => ColumnIdentity::Catalog(CatalogColumnId(column.id)),
                 _ => ColumnIdentity::Output(OutputOrdinal(column.id as usize)),
             },
-            ty,
+            column_type,
             generated: column.generated,
         }
     }

@@ -26,7 +26,7 @@ pub struct SourceId(pub usize);
 #[derive(Clone, PartialEq)]
 pub struct BoundLiteral {
     pub bytes: Box<[u8]>,
-    pub ty: ColumnType,
+    pub column_type: ColumnType,
     pub form: LiteralForm,
 }
 
@@ -54,7 +54,7 @@ pub enum ColumnIdentity {
 pub struct ColumnRef {
     pub relation: RelationId,
     pub identity: ColumnIdentity,
-    pub ty: ColumnType,
+    pub column_type: ColumnType,
     pub generated: bool,
 }
 
@@ -70,21 +70,24 @@ impl ColumnRef {
 #[derive(Clone, Copy, PartialEq)]
 pub enum BoundColumnRef {
     Column(ColumnRef),
-    Coalesced { index: usize, ty: ColumnType },
+    Coalesced {
+        index: usize,
+        column_type: ColumnType,
+    },
 }
 
 impl BoundColumnRef {
-    pub fn ty(self) -> ColumnType {
+    pub fn column_type(self) -> ColumnType {
         match self {
-            Self::Column(column) => column.ty,
-            Self::Coalesced { ty, .. } => ty,
+            Self::Column(column) => column.column_type,
+            Self::Coalesced { column_type, .. } => column_type,
         }
     }
 
     pub fn extend_null(&mut self) {
         match self {
-            Self::Column(column) => column.ty.nullable = true,
-            Self::Coalesced { ty, .. } => ty.nullable = true,
+            Self::Column(column) => column.column_type.nullable = true,
+            Self::Coalesced { column_type, .. } => column_type.nullable = true,
         }
     }
 }
@@ -143,14 +146,14 @@ pub struct CoalescedColumn {
     pub index: usize,
     pub left: BoundColumnRef,
     pub right: BoundColumnRef,
-    pub ty: ColumnType,
+    pub column_type: ColumnType,
 }
 
 impl CoalescedColumn {
     pub fn value(&self) -> BoundColumnRef {
         BoundColumnRef::Coalesced {
             index: self.index,
-            ty: self.ty,
+            column_type: self.column_type,
         }
     }
 }

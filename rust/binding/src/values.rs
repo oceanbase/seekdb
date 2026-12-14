@@ -86,31 +86,43 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
             if crate::set::is_null_output(&value) {
                 nullable[index] = true;
             } else {
-                let Some(ty) = value.scalar_type() else { return Ok(None) };
-                if !matches!(ty.scalar, ScalarType::Integer(sql_types::IntegerType::Signed(_)))
-                    && !(ty.scalar == ScalarType::Varchar && matches!(value, BoundExpr::Literal(_)))
+                let Some(column_type) = value.scalar_type() else { return Ok(None) };
+                if !matches!(column_type.scalar, ScalarType::Integer(sql_types::IntegerType::Signed(_)))
+                    && !(column_type.scalar == ScalarType::Varchar && matches!(value, BoundExpr::Literal(_)))
                 {
                     return Ok(None);
                 }
-                let output = column_types[index].get_or_insert(BoundValuesColumn { type_cell: cells.len(), ty });
-                if ty != (crate::ColumnType { precision: ty.precision, length: ty.length, ..output.ty }) {
+                let output = column_types[index].get_or_insert(BoundValuesColumn {
+                    type_cell: cells.len(),
+                    column_type,
+                });
+                if column_type
+                    != (crate::ColumnType {
+                        precision: column_type.precision,
+                        length: column_type.length,
+                        ..output.column_type
+                    })
+                {
                     return Ok(None);
                 }
-                output.ty.precision = output.ty.precision.max(ty.precision);
-                output.ty.length = output.ty.length.max(ty.length);
+                output.column_type.precision = output.column_type.precision.max(column_type.precision);
+                output.column_type.length = output.column_type.length.max(column_type.length);
             }
             cells.push(value);
         }
     }
     let Some(mut column_types) = column_types.into_iter().collect::<Option<Vec<_>>>() else { return Ok(None) };
     let columns = column_types.iter_mut().zip(nullable).enumerate().map(|(index, (column, nullable))| {
-        column.ty.nullable |= nullable;
-        if rows.len() > 1 && column.ty.scalar.integer().is_some() {
-            column.ty.precision = crate::set::numeric_accuracy(column.ty).0;
+        column.column_type.nullable |= nullable;
+        if rows.len() > 1 && column.column_type.scalar.integer().is_some() {
+            column.column_type.precision = crate::set::numeric_accuracy(column.column_type).0;
         }
         Column {
             id: index as u64, name: values_column_name(index), visibility: ColumnVisibility::Visible,
-            not_null_for_read: !column.ty.nullable, auto_increment: false, generated: false, ty: column.ty,
+            not_null_for_read: !column.column_type.nullable,
+            auto_increment: false,
+            generated: false,
+            column_type: column.column_type,
         }
     }).collect();
     Ok(Some((crate::BoundRelation::Values { column_types, cells, generated: None }, columns)))

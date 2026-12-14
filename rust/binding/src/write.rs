@@ -112,8 +112,13 @@ impl WriteTarget<'_> {
                         InsertRow::Defaults => Vec::new(),
                         InsertRow::Error { error, .. } => return Err(error),
                     };
-                    let Some(row) = insert.columns.iter().zip(assignments)
-                        .map(|(column, value)| bind_assignment(crate::CatalogColumnId(column.id), column.ty, value))
+                    let Some(row) = insert
+                        .columns
+                        .iter()
+                        .zip(assignments)
+                        .map(|(column, value)| {
+                            bind_assignment(crate::CatalogColumnId(column.id), column.column_type, value)
+                        })
                         .collect::<Option<Vec<_>>>()
                     else {
                         return Ok(None);
@@ -128,7 +133,7 @@ impl WriteTarget<'_> {
                 };
                 let Some(assignments) = update.assignments.into_iter()
                     .map(|assignment| bind_assignment(
-                        assignment.target.catalog_id()?, assignment.target.ty, assignment.value,
+                        assignment.target.catalog_id()?, assignment.target.column_type, assignment.value,
                     ))
                     .collect::<Option<Vec<_>>>()
                 else {

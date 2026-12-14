@@ -295,7 +295,7 @@ fn make_plan<T, I, E>(
         };
         let display_length = match &item.expression {
             BoundExpr::Predicate(_) | BoundExpr::UnixTimestamp { decimal: None, .. } => {
-                item.expression.scalar_type().and_then(|ty| u32::try_from(ty.precision).ok())
+                item.expression.scalar_type().and_then(|column_type| u32::try_from(column_type.precision).ok())
             }
             _ => None,
         };

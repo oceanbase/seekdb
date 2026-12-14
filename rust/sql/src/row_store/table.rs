@@ -134,7 +134,7 @@ impl Table {
                 _ => return Err(Error::Unsupported),
             };
             let nullable = c.nullable && slot != 0;
-            let ty = ColumnType {
+            let column_type = ColumnType {
                 scalar,
                 nullable,
                 precision: c.storage.precision,
@@ -143,7 +143,7 @@ impl Table {
                 length_in_characters: chars,
                 collation,
             };
-            let logical_type = ty
+            let logical_type = column_type
                 .logical_type(CollationCoercibility::Implicit)
                 .ok_or(Error::Unsupported)?;
             typed.push(ColumnDesc {
@@ -153,13 +153,13 @@ impl Table {
             let default = if c.storage.has_current_default {
                 let raw = &c.storage.current_default;
                 let value = match logical_type {
-                    ty if let Some(kind) = ty.as_integer() => match decode_integer(kind, raw) {
+                    default_type if let Some(kind) = default_type.as_integer() => match decode_integer(kind, raw) {
                         Ok(IntegerDefault::Signed(value)) => Value::Signed(value),
                         _ => return Err(Error::Unsupported),
                     },
-                    ty if let Some(ty) = ty.as_character() => {
+                    default_type if let Some(character_type) = default_type.as_character() => {
                         std::str::from_utf8(raw).map_err(|_| Error::Unsupported)?;
-                        Value::Text(raw.as_slice().into(), ty.text)
+                        Value::Text(raw.as_slice().into(), character_type.text)
                     }
                     _ => return Err(Error::Unsupported),
                 };
@@ -175,7 +175,7 @@ impl Table {
                 not_null_for_read: !nullable,
                 auto_increment: false,
                 generated: false,
-                ty,
+                column_type,
             });
         }
         if typed.is_empty() {
@@ -277,7 +277,9 @@ impl Table {
             let integer;
             let bytes: Option<&[u8]> = match (column.logical_type, value) {
                 (_, Value::Null) if column.nullable => None,
-                (ty, Value::Signed(value)) if let Some(IntegerType::Signed(width)) = ty.as_integer() => {
+                (logical_type, Value::Signed(value))
+                    if let Some(IntegerType::Signed(width)) = logical_type.as_integer() =>
+                {
                     let shift = 64 - width as u32;
                     if (*value << shift) >> shift != *value {
                         return Err(Error::InvalidRow);
@@ -285,9 +287,9 @@ impl Table {
                     integer = value.to_le_bytes();
                     Some(&integer)
                 }
-                (ty, Value::Text(value, _)) if let Some(ty) = ty.as_character() => {
+                (logical_type, Value::Text(value, _)) if let Some(character_type) = logical_type.as_character() => {
                     let text = std::str::from_utf8(value).map_err(|_| Error::InvalidRow)?;
-                    if text.chars().count() > ty.max_chars as usize {
+                    if text.chars().count() > character_type.max_chars as usize {
                         return Err(Error::InvalidRow);
                     }
                     Some(
@@ -299,16 +301,16 @@ impl Table {
                         .as_bytes(),
                     )
                 }
-                (ty, Value::Text(value, _)) if let Some(lob) = ty.as_text_lob() => {
+                (logical_type, Value::Text(value, _)) if let Some(lob) = logical_type.as_text_lob() => {
                     if value.len() > lob.kind.max_bytes() as usize || std::str::from_utf8(value).is_err() {
                         return Err(Error::InvalidRow);
                     }
                     Some(value)
                 }
-                (ty, Value::Binary(value)) => {
-                    let limit = match ty.id() {
-                        LogicalTypeId::Varbinary => ty.as_binary().map(|b| b.max_bytes),
-                        _ => ty.as_blob().map(LobKind::max_bytes),
+                (logical_type, Value::Binary(value)) => {
+                    let limit = match logical_type.id() {
+                        LogicalTypeId::Varbinary => logical_type.as_binary().map(|b| b.max_bytes),
+                        _ => logical_type.as_blob().map(LobKind::max_bytes),
                     }.ok_or(Error::InvalidRow)?;
                     if value.len() > limit as usize {
                         return Err(Error::InvalidRow);
@@ -375,9 +377,11 @@ impl Table {
         for (slot, column) in schema.columns.iter().enumerate() {
             let descriptor = full.layout.column(slot).ok_or(Error::InvalidRow)?;
             let kind = match descriptor.logical_type {
-                ty if ty.is_integer() => Kind::Signed64,
-                ty if ty.text_type().is_some() => Kind::Utf8,
-                ty if ty.as_blob().is_some() || ty.id() == LogicalTypeId::Varbinary => Kind::Bytes,
+                logical_type if logical_type.is_integer() => Kind::Signed64,
+                logical_type if logical_type.text_type().is_some() => Kind::Utf8,
+                logical_type if logical_type.as_blob().is_some() || logical_type.id() == LogicalTypeId::Varbinary => {
+                    Kind::Bytes
+                }
                 _ => return Err(Error::Unsupported),
             };
             let storage = &column.definition.storage;
@@ -386,11 +390,11 @@ impl Table {
             } else {
                 let raw = &storage.original_default;
                 Some(match descriptor.logical_type {
-                    ty if let Some(kind) = ty.as_integer() => match decode_integer(kind, raw) {
+                    logical_type if let Some(kind) = logical_type.as_integer() => match decode_integer(kind, raw) {
                         Ok(IntegerDefault::Signed(v)) => v.to_le_bytes().to_vec(),
                         _ => return Err(Error::Unsupported),
                     },
-                    ty if ty.id() == LogicalTypeId::Char => std::str::from_utf8(raw)
+                    logical_type if logical_type.id() == LogicalTypeId::Char => std::str::from_utf8(raw)
                         .map_err(|_| Error::InvalidRow)?
                         .trim_end_matches(' ')
                         .as_bytes()
@@ -452,11 +456,15 @@ impl Table {
 fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &ColumnDesc) -> Option<ValueRef<'a>> {
     Some(match (bytes, column.logical_type) {
         (None, _) if column.nullable => ValueRef::Null,
-        (Some(bytes), ty) if ty.is_integer() => {
+        (Some(bytes), logical_type) if logical_type.is_integer() => {
             ValueRef::Signed(i64::from_le_bytes(bytes.try_into().ok()?))
         }
-        (Some(bytes), ty) if let Some(text) = ty.text_type() => ValueRef::Text(bytes, text),
-        (Some(bytes), ty) if ty.as_blob().is_some() || ty.id() == LogicalTypeId::Varbinary => ValueRef::Binary(bytes),
+        (Some(bytes), logical_type) if let Some(text) = logical_type.text_type() => ValueRef::Text(bytes, text),
+        (Some(bytes), logical_type)
+            if logical_type.as_blob().is_some() || logical_type.id() == LogicalTypeId::Varbinary =>
+        {
+            ValueRef::Binary(bytes)
+        }
         _ => return None,
     })
 }

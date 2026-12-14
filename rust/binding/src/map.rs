@@ -44,14 +44,14 @@ impl BindMap for MapFunction {
 }
 
 pub(crate) fn bind_map_call(function: MapFunction, operands: Vec<BoundExpr>) -> BoundExpr {
-    let ty = match function {
+    let result_column_type = match function {
         MapFunction::Construct => constructor_result_type(&operands),
         MapFunction::Keys | MapFunction::Values => component_type(function, &operands[0]),
     };
     BoundExpr::MapCall {
         function,
         operands: operands.into_boxed_slice(),
-        ty,
+        result_column_type,
     }
 }
 
@@ -72,12 +72,12 @@ fn constructor_result_type(operands: &[BoundExpr]) -> Option<ColumnType> {
 }
 
 fn component_type(function: MapFunction, map: &BoundExpr) -> Option<ColumnType> {
-    let ty = map.scalar_type()?;
+    let map_type = map.scalar_type()?;
     let ScalarType::Map {
         key,
         value,
         value_depth,
-    } = ty.scalar
+    } = map_type.scalar
     else {
         return None;
     };
@@ -86,5 +86,5 @@ fn component_type(function: MapFunction, map: &BoundExpr) -> Option<ColumnType> 
     } else {
         (value, value_depth)
     };
-    Some(collection_type(element, depth, ty.nullable))
+    Some(collection_type(element, depth, map_type.nullable))
 }

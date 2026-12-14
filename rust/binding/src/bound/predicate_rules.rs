@@ -101,16 +101,16 @@ fn matching_constant_types(left: &BoundExpr, right: &BoundExpr) -> bool {
         )
         | (
             BoundExpr::Parameter(BoundParameter::Value {
-                ty: ParameterType::Null,
+                parameter_type: ParameterType::Null,
                 ..
             }),
             BoundExpr::Parameter(BoundParameter::Value {
-                ty: ParameterType::Null,
+                parameter_type: ParameterType::Null,
                 ..
             }),
         ) => true,
         (BoundExpr::Literal(left), BoundExpr::Literal(right)) => {
-            same_decimal_bound_type(left.ty, right.ty)
+            same_decimal_bound_type(left.column_type, right.column_type)
                 || (left.form == super::LiteralForm::Double
                     && right.form == super::LiteralForm::Double)
         }
@@ -122,11 +122,11 @@ fn matching_constant_types(left: &BoundExpr, right: &BoundExpr) -> bool {
         | (BoundExpr::Boolean(_), BoundExpr::Boolean(_))
         | (
             BoundExpr::Parameter(BoundParameter::Value {
-                ty: ParameterType::Scalar(_),
+                parameter_type: ParameterType::Scalar(_),
                 ..
             }),
             BoundExpr::Parameter(BoundParameter::Value {
-                ty: ParameterType::Scalar(_),
+                parameter_type: ParameterType::Scalar(_),
                 ..
             }),
         ) => left

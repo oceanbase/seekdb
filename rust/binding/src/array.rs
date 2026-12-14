@@ -76,11 +76,11 @@ impl BindArray for ArrayFunction {
 }
 
 pub(crate) fn bind_array_call(function: ArrayFunction, operands: Vec<BoundExpr>) -> BoundExpr {
-    let ty = result_type(function, &operands);
+    let result_column_type = result_type(function, &operands);
     BoundExpr::ArrayCall {
         function,
         operands: operands.into_boxed_slice(),
-        ty,
+        result_column_type,
     }
 }
 
@@ -128,13 +128,13 @@ fn result_type(function: ArrayFunction, operands: &[BoundExpr]) -> Option<Column
         }
         Position => integer_type(Signed(Bits64), 20, 20),
         Distinct | Compact | Sort | Slice => {
-            let ty = operands.first()?.scalar_type()?;
-            if !matches!(ty.scalar, ScalarType::Array { .. }) {
+            let first_type = operands.first()?.scalar_type()?;
+            if !matches!(first_type.scalar, ScalarType::Array { .. }) {
                 return None;
             }
             ColumnType {
                 nullable: true,
-                ..ty
+                ..first_type
             }
         }
         // These functions derive their type from operand conversion or collection merging.
@@ -161,19 +161,19 @@ pub(crate) fn aggregate_type(argument: &BoundExpr) -> Option<ColumnType> {
     let (element, depth) = if is_null(argument) {
         (Element::Integer(Unsigned(Bits8)), 1)
     } else {
-        let ty = argument.scalar_type()?;
-        match ty.scalar {
+        let argument_type = argument.scalar_type()?;
+        match argument_type.scalar {
             ScalarType::Integer(integer) => (Element::Integer(integer), 1),
             ScalarType::Float32 => (Element::Float32, 1),
             ScalarType::Float64 => (Element::Float64, 1),
             ScalarType::UnsignedFloat32 => (Element::UnsignedFloat32, 1),
             ScalarType::UnsignedFloat64 => (Element::UnsignedFloat64, 1),
-            ScalarType::Varchar if ty.collation != BINARY_COLLATION => (
-                Element::Varchar(u32::try_from(ty.length).unwrap_or(262_144)),
+            ScalarType::Varchar if argument_type.collation != BINARY_COLLATION => (
+                Element::Varchar(u32::try_from(argument_type.length).unwrap_or(262_144)),
                 1,
             ),
             ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal => {
-                let element = if ty.scale == 0 {
+                let element = if argument_type.scale == 0 {
                     Element::Integer(Signed(Bits64))
                 } else {
                     Element::Float64
@@ -202,19 +202,19 @@ pub(crate) fn constructor_type<'a>(operands: impl IntoIterator<Item = &'a BoundE
         if is_null(operand) {
             continue;
         }
-        let ty = operand.scalar_type()?;
-        let input = match ty.scalar {
+        let operand_type = operand.scalar_type()?;
+        let input = match operand_type.scalar {
             ScalarType::Integer(Signed(Bits64)) => (ArrayElement::Integer(Signed(Bits64)), 1),
             ScalarType::Float32 => (ArrayElement::Float32, 1),
             ScalarType::Float64 => (ArrayElement::Float64, 1),
             ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal => {
-                if ty.scale == 0 {
+                if operand_type.scale == 0 {
                     (ArrayElement::Integer(Signed(Bits64)), 1)
                 } else {
                     (ArrayElement::Float64, 1)
                 }
             }
-            ScalarType::Character | ScalarType::Varchar if ty.collation != BINARY_COLLATION => {
+            ScalarType::Character | ScalarType::Varchar if operand_type.collation != BINARY_COLLATION => {
                 (ArrayElement::Varchar(262_144), 1)
             }
             ScalarType::DenseVector(dimensions) => (ArrayElement::Vector(dimensions), 1),
@@ -235,7 +235,7 @@ fn is_null(expression: &BoundExpr) -> bool {
         expression,
         BoundExpr::Null
             | BoundExpr::Parameter(crate::BoundParameter::Value {
-                ty: crate::ParameterType::Null,
+                parameter_type: crate::ParameterType::Null,
                 ..
             })
     )

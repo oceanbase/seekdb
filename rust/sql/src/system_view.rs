@@ -146,7 +146,7 @@ pub(crate) fn text(value: impl AsRef<[u8]>) -> Value {
 }
 
 pub(crate) fn column(name: &[u8], value: &Value) -> SelectColumn {
-    let ty = match value {
+    let logical_type = match value {
         Value::Signed(_) => integer_type(),
         Value::Unsigned(_) => LogicalType::UNSIGNED_BIGINT,
         Value::Decimal(value) => LogicalType::decimal(value.exact_type()),
@@ -159,7 +159,7 @@ pub(crate) fn column(name: &[u8], value: &Value) -> SelectColumn {
         computed: true,
         primary_key: false,
         descriptor: ColumnDesc {
-            logical_type: ty,
+            logical_type,
             nullable: matches!(value, Value::Null),
         },
         database: Vec::new(),
@@ -273,15 +273,15 @@ impl ReadCatalog for View {
             .iter()
             .enumerate()
             .map(|(slot, name)| {
-                let ty = self.relation.field_type(slot);
+                let column_type = self.relation.field_type(slot);
                 Column {
                     id: slot as u64,
                     name: name.to_vec(),
                     visibility: ColumnVisibility::Visible,
-                    not_null_for_read: !ty.nullable,
+                    not_null_for_read: !column_type.nullable,
                     auto_increment: false,
                     generated: false,
-                    ty,
+                    column_type,
                 }
             })
             .collect();

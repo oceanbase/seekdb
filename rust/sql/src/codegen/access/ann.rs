@@ -29,7 +29,7 @@ pub(crate) fn ann_search<I>(
     let [OutputColumn { expression: BoundExpr::Column(BoundColumnRef::Column(output)), .. }] =
         projection else { return Err(Unsupported) };
     if output.generated || output.relation != relation
-        || !matches!(output.ty.scalar, ScalarType::Integer(IntegerType::Signed(_))) {
+        || !matches!(output.column_type.scalar, ScalarType::Integer(IntegerType::Signed(_))) {
         return Err(Unsupported);
     }
     let output = output.catalog_id().ok_or(Unsupported)?.0;

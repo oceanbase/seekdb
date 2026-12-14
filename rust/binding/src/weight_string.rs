@@ -111,7 +111,7 @@ impl WeightString {
         if input.value_width() != 1 {
             return None;
         }
-        let ty = if let Some(context) = context {
+        let result_column_type = if let Some(context) = context {
             Some(self.result_type(&input, context.connection_collation)?)
         } else {
             None
@@ -127,7 +127,7 @@ impl WeightString {
             function: StringEditFunction::WeightString,
             name: b"weight_string".as_slice().into(),
             operands: values.into_boxed_slice(),
-            ty,
+            result_column_type,
         })
     }
 
@@ -140,7 +140,7 @@ impl WeightString {
         } else if self.binary != 0 {
             self.weights
         } else {
-            let collation = source.map_or(BINARY_COLLATION, |ty| ty.collation);
+            let collation = source.map_or(BINARY_COLLATION, |column_type| column_type.collation);
             let bytes = u64::from(sql_types::column::max_bytes_per_unit(collation)?);
             let width = u64::try_from(encoding_input_width(input, connection_collation)?).ok()?;
             bytes.checked_mul(self.weights.max(width.checked_mul(bytes)?))?
@@ -157,13 +157,13 @@ impl WeightString {
     }
 }
 
-fn temporal_width(ty: ColumnType) -> Option<u64> {
-    let base = match ty.scalar {
+fn temporal_width(column_type: ColumnType) -> Option<u64> {
+    let base = match column_type.scalar {
         ScalarType::Date | ScalarType::MysqlDate => return Some(10),
         ScalarType::DateTime | ScalarType::MysqlDateTime | ScalarType::Timestamp => 19,
         ScalarType::Time => 10,
         _ => return None,
     };
-    let scale = u64::try_from(ty.scale.max(0)).ok()?;
+    let scale = u64::try_from(column_type.scale.max(0)).ok()?;
     Some(base + if scale == 0 { 0 } else { scale + 1 })
 }

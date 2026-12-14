@@ -80,7 +80,7 @@ pub struct Column {
     pub not_null_for_read: bool,
     pub auto_increment: bool,
     pub generated: bool,
-    pub ty: ColumnType,
+    pub column_type: ColumnType,
 }
 
 pub fn name_matches(sensitive: bool, name: &[u8], other: &[u8]) -> bool {

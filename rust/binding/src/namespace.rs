@@ -212,11 +212,11 @@ pub(crate) fn bind_subquery<'sql, E>(
             return Err(BindError::SubqueryColumnCount(expected));
         }
     }
-    let ty = (width == 1).then(|| &query.projection[0])
+    let result_column_type = (width == 1).then(|| &query.projection[0])
         .and_then(|column| column.expression.scalar_type())
-        .map(|mut ty| {
-            ty.nullable = true;
-            ty
+        .map(|mut projected_type| {
+            projected_type.nullable = true;
+            projected_type
         });
     let mut children = frame.subqueries.borrow_mut();
     let index = children.len();
@@ -224,7 +224,7 @@ pub(crate) fn bind_subquery<'sql, E>(
     Ok(Some(BoundExpr::Subquery {
         index,
         width,
-        ty,
+        result_column_type,
         set: usage != QueryUse::Scalar,
     }))
 }
@@ -278,13 +278,13 @@ pub(crate) fn bind_outer_column<E>(
         }
         if let [name] = path {
             match output_column(current.namespace, name.as_text(), location)? {
-                OutputReference::Found(BoundExpr::OutputColumn { index, ty }) => {
+                OutputReference::Found(BoundExpr::OutputColumn { index, result_column_type }) => {
                     let expression = &current.namespace.output.unwrap()[index.0].expression;
                     if expression.has_aggregate(current.namespace)
                         || expression.has_window(current.namespace) {
                         return Ok(None);
                     }
-                    return Ok(Some(BoundExpr::OuterOutput { levels, index, ty }));
+                    return Ok(Some(BoundExpr::OuterOutput { levels, index, result_column_type }));
                 }
                 OutputReference::NeedsParameterEquality => return Ok(None),
                 OutputReference::Missing => (),

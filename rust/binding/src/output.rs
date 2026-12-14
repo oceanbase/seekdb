@@ -44,13 +44,13 @@ pub(crate) fn variable_error<E>(target: &OutputTarget<'_>) -> Option<BindError<E
     }
 }
 
-pub(crate) fn variable_projection_type(ty: ColumnType, collation: u16) -> ColumnType {
+pub(crate) fn variable_projection_type(column_type: ColumnType, collation: u16) -> ColumnType {
     if !matches!(
-        ty.scalar,
+        column_type.scalar,
         ScalarType::DateTime | ScalarType::Timestamp | ScalarType::Date | ScalarType::Time
             | ScalarType::Year | ScalarType::MysqlDate | ScalarType::MysqlDateTime
     ) {
-        return ty;
+        return column_type;
     }
     // Match the implicit temporal cast applied while materializing INTO.
     ColumnType {
@@ -60,7 +60,7 @@ pub(crate) fn variable_projection_type(ty: ColumnType, collation: u16) -> Column
         length: 64,
         length_in_characters: true,
         collation,
-        ..ty
+        ..column_type
     }
 }
 

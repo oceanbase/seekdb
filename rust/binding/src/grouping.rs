@@ -137,7 +137,7 @@ impl<'sql> GroupingInput<'sql> {
 fn output(index: usize, column: &OutputColumn<'_>) -> BoundExpr {
     BoundExpr::OutputColumn {
         index: crate::OutputOrdinal(index),
-        ty: column.expression.scalar_type(),
+        result_column_type: column.expression.scalar_type(),
     }
 }
 

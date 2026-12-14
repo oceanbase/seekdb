@@ -45,7 +45,7 @@ pub struct BoundQuery<'sql> {
 #[derive(Clone, Copy)]
 pub struct BoundValuesColumn {
     pub type_cell: usize,
-    pub ty: ColumnType,
+    pub column_type: ColumnType,
 }
 
 pub enum BoundRelation<'sql> {
@@ -243,7 +243,7 @@ pub enum JsonTableName {
 
 pub struct JsonTableColumn<'sql> {
     pub source: Range<usize>,
-    pub ty: Option<ColumnType>,
+    pub column_type: Option<ColumnType>,
     pub id: i32,
     pub parent: i32,
     pub output: usize,

@@ -130,7 +130,7 @@ fn is_integer_expression(expression: &BoundExpr) -> bool {
     match expression {
         BoundExpr::Null | BoundExpr::SignedInteger { .. } | BoundExpr::UnsignedInteger { .. } => true,
         BoundExpr::Column(_) => expression.scalar_type()
-            .is_some_and(|ty| matches!(ty.scalar, ScalarType::Integer(_))),
+            .is_some_and(|column_type| matches!(column_type.scalar, ScalarType::Integer(_))),
         BoundExpr::Arithmetic(arithmetic) => is_integer_expression(&arithmetic.left)
             && is_integer_expression(&arithmetic.right),
         _ => false,
@@ -154,7 +154,7 @@ fn supported_operand(expression: &BoundExpr) -> bool {
 }
 
 fn is_text(expression: &BoundExpr) -> bool {
-    expression.scalar_type().is_some_and(|ty| matches!(ty.scalar,
+    expression.scalar_type().is_some_and(|column_type| matches!(column_type.scalar,
         ScalarType::Character | ScalarType::Varchar | ScalarType::HexString
         | ScalarType::TinyText | ScalarType::Text | ScalarType::MediumText | ScalarType::LongText))
 }

@@ -222,7 +222,7 @@ pub(crate) fn bind_vector_call(
     } else {
         (ScalarType::Float64, -1, -1, -1)
     };
-    let ty = Some(ColumnType {
+    let result_column_type = Some(ColumnType {
         scalar,
         nullable: true,
         precision,
@@ -231,7 +231,7 @@ pub(crate) fn bind_vector_call(
         length_in_characters: false,
         collation: BINARY_COLLATION,
     });
-    Some(BoundExpr::VectorCall { function, operands: operands.into_boxed_slice(), ty })
+    Some(BoundExpr::VectorCall { function, operands: operands.into_boxed_slice(), result_column_type })
 }
 
 fn is_vector_operand(expression: &BoundExpr) -> bool {
@@ -240,8 +240,8 @@ fn is_vector_operand(expression: &BoundExpr) -> bool {
         BoundExpr::ArrayCall { function: ArrayFunction::Construct, operands, .. } => {
             operands.iter().all(is_numeric_array_element)
         }
-        _ => expression.scalar_type().is_some_and(|ty| {
-            matches!(ty.scalar, ScalarType::DenseVector(_) | ScalarType::SparseVector | ScalarType::Array {
+        _ => expression.scalar_type().is_some_and(|column_type| {
+            matches!(column_type.scalar, ScalarType::DenseVector(_) | ScalarType::SparseVector | ScalarType::Array {
                     depth: 1,
                     element: ArrayElement::Integer(_) | ArrayElement::Float32 | ArrayElement::Float64
                         | ArrayElement::UnsignedFloat32 | ArrayElement::UnsignedFloat64,
@@ -256,7 +256,7 @@ fn is_numeric_array_element(expression: &BoundExpr) -> bool {
     match expression {
         BoundExpr::Null | BoundExpr::Parameter(_) => true,
         BoundExpr::Negate(inner) => is_numeric_array_element(inner),
-        _ => expression.scalar_type().is_some_and(|ty| ty.scalar.is_numeric()),
+        _ => expression.scalar_type().is_some_and(|column_type| column_type.scalar.is_numeric()),
     }
 }
 
@@ -303,7 +303,7 @@ pub(crate) fn bind_native_ann(
         | (BoundExpr::Literal(literal), BoundExpr::Column(BoundColumnRef::Column(column))) => (*column, literal),
         _ => return Err(Unsupported),
     };
-    let ScalarType::DenseVector(dimension) = column.ty.scalar else { return Err(Unsupported) };
+    let ScalarType::DenseVector(dimension) = column.column_type.scalar else { return Err(Unsupported) };
     if literal.form != crate::bound::LiteralForm::Text {
         return Err(Unsupported);
     }

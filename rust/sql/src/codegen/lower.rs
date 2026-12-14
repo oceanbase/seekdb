@@ -149,10 +149,10 @@ pub(super) fn project_query<'sql, T, I>(
                         aggregates.push(AggregateExpr::Count(slot));
                         argument
                     }
-                    (AggregateFunction::Sum, [argument], Some(ty))
+                    (AggregateFunction::Sum, [argument], Some(result_decimal_type))
                         if output_column(argument)?.logical_type.is_integer() =>
                     {
-                        aggregates.push(AggregateExpr::Sum { slot, result_decimal_type: ty });
+                        aggregates.push(AggregateExpr::Sum { slot, result_decimal_type });
                         argument
                     }
                     _ => return Err(LoweringError::Unsupported),
@@ -287,8 +287,13 @@ pub(super) fn project_query<'sql, T, I>(
 
 fn output_column(expression: &BoundExpr) -> Result<ColumnDesc, LoweringError> {
     match expression.result_type() {
-        BoundExprType::Resolved { ty, nullable } => Ok(ColumnDesc { logical_type: ty, nullable }),
-        BoundExprType::Parameter { expected: Some(ty) } => Ok(ColumnDesc { logical_type: ty, nullable: true }),
+        BoundExprType::Resolved { logical_type, nullable } => Ok(ColumnDesc { logical_type, nullable }),
+        BoundExprType::Parameter {
+            expected: Some(expected_type),
+        } => Ok(ColumnDesc {
+            logical_type: expected_type,
+            nullable: true,
+        }),
         _ => Err(LoweringError::Unsupported),
     }
 }
@@ -312,7 +317,7 @@ mod tests {
                 relation: RelationId(0),
                 identity: binding::bound::ColumnIdentity::Catalog(binding::bound::CatalogColumnId(id)),
                 generated: false,
-                ty: ColumnType {
+                column_type: ColumnType {
                     scalar: ScalarType::Varchar, nullable: true, precision: -1, scale: -1,
                     length: 20, length_in_characters: true, collation: rule.catalog_id(),
                 },

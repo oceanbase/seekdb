@@ -111,11 +111,14 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 }
             }
             for (index, column) in branch.projection.iter_mut().enumerate() {
-                let Some(ty) = set_input_type(&column.expression, pull_up) else {
+                let Some(input_type) = set_input_type(&column.expression, pull_up) else {
                     return Ok(None);
                 };
                 projection.push(OutputColumn {
-                    expression: BoundExpr::OutputColumn { index: crate::OutputOrdinal(index), ty },
+                    expression: BoundExpr::OutputColumn {
+                        index: crate::OutputOrdinal(index),
+                        result_column_type: input_type,
+                    },
                     source_name: column.source_name.clone(),
                     original_name: None,
                     display_name: column.display_name.clone(),
@@ -130,12 +133,15 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             for (index, (column, input)) in
                 projection.iter_mut().zip(&branch.projection).enumerate()
             {
-                let Some(ty) = set_input_type(&input.expression, pull_up)
+                let Some(input_type) = set_input_type(&input.expression, pull_up)
                     .and_then(|right| merge_types(column.expression.scalar_type(), right))
                 else {
                     return Ok(None);
                 };
-                column.expression = BoundExpr::OutputColumn { index: crate::OutputOrdinal(index), ty };
+                column.expression = BoundExpr::OutputColumn {
+                    index: crate::OutputOrdinal(index),
+                    result_column_type: input_type,
+                };
             }
         }
 
@@ -246,16 +252,32 @@ pub(crate) fn is_null_output(expression: &BoundExpr) -> bool {
     matches!(
         expression,
         BoundExpr::Null
-            | BoundExpr::IfNull { ty: None, .. }
-            | BoundExpr::JsonDocument { ty: None, .. }
-            | BoundExpr::Coalesce { ty: None, .. }
-            | BoundExpr::Truncate { ty: None, .. }
-            | BoundExpr::StringLength { kind: parser::expression::StringLengthKind::Characters, ty: None, .. }
+            | BoundExpr::IfNull {
+                result_column_type: None,
+                ..
+            }
+            | BoundExpr::JsonDocument {
+                result_column_type: None,
+                ..
+            }
+            | BoundExpr::Coalesce {
+                result_column_type: None,
+                ..
+            }
+            | BoundExpr::Truncate {
+                result_column_type: None,
+                ..
+            }
+            | BoundExpr::StringLength {
+                kind: parser::expression::StringLengthKind::Characters,
+                result_column_type: None,
+                ..
+            }
             | BoundExpr::Parameter(BoundParameter::Value {
-                ty: ParameterType::Null,
+                parameter_type: ParameterType::Null,
                 ..
             })
-            | BoundExpr::OutputColumn { ty: None, .. }
+            | BoundExpr::OutputColumn { result_column_type: None, .. }
     )
 }
 
@@ -264,10 +286,10 @@ fn set_input_type(expression: &BoundExpr, pull_up: bool) -> Option<Option<Column
         return Some(None);
     }
     // Keep the operand's original type for ordering inside its branch.
-    expression.scalar_type().map(|ty| {
-        let mut ty = ty.enum_set_labels();
-        ty.nullable |= !pull_up && !matches!(expression, BoundExpr::Column(_));
-        Some(ty)
+    expression.scalar_type().map(|input_type| {
+        let mut output_type = input_type.enum_set_labels();
+        output_type.nullable |= !pull_up && !matches!(expression, BoundExpr::Column(_));
+        Some(output_type)
     })
 }
 
@@ -275,16 +297,16 @@ pub(crate) fn merge_types(
     left: Option<ColumnType>,
     right: Option<ColumnType>,
 ) -> Option<Option<ColumnType>> {
-    if [left, right].into_iter().flatten().any(|ty| ty.scalar.is_enum_or_set()) {
+    if [left, right].into_iter().flatten().any(|column_type| column_type.scalar.is_enum_or_set()) {
         // The caller must choose whether ENUM and SET operands become label strings.
         return None;
     }
     let (mut left, right) = match (left, right) {
         (Some(left), Some(right)) => (left, right),
-        (Some(mut ty), None) | (None, Some(mut ty)) => {
-            ty.scalar = promote_small_integer(ty.scalar);
-            ty.nullable = true;
-            return Some(Some(ty));
+        (Some(mut column_type), None) | (None, Some(mut column_type)) => {
+            column_type.scalar = promote_small_integer(column_type.scalar);
+            column_type.nullable = true;
+            return Some(Some(column_type));
         }
         (None, None) => return Some(None),
     };
@@ -307,8 +329,8 @@ pub(crate) fn merge_types(
         left.scale = left_scale.max(right_scale).min(30);
         left.precision = (left_digits.max(right_digits) + left.scale).min(65);
         left.scalar = scalar;
-    } else if let Some(ty) = merge_varchar_integer(left, right) {
-        left = ty;
+    } else if let Some(merged_type) = merge_varchar_integer(left, right) {
+        left = merged_type;
     } else if left.scalar == right.scalar
         && left.collation == right.collation
         && left.length_in_characters == right.length_in_characters
@@ -323,20 +345,20 @@ pub(crate) fn merge_types(
     Some(Some(left))
 }
 
-pub(crate) fn numeric_accuracy(ty: ColumnType) -> (i16, i16) {
-    match ty.scalar.integer() {
-        Some(integer) => (ty.precision.max(crate::types::integer_display_precision(integer)), 0),
-        None => (ty.precision - ty.scale, ty.scale),
+pub(crate) fn numeric_accuracy(column_type: ColumnType) -> (i16, i16) {
+    match column_type.scalar.integer() {
+        Some(integer) => (column_type.precision.max(crate::types::integer_display_precision(integer)), 0),
+        None => (column_type.precision - column_type.scale, column_type.scale),
     }
 }
 
-pub(crate) fn promote_small_integer(ty: ScalarType) -> ScalarType {
-    match ty {
+pub(crate) fn promote_small_integer(scalar_type: ScalarType) -> ScalarType {
+    match scalar_type {
         ScalarType::Integer(Signed(Bits8 | Bits16 | Bits24)) => ScalarType::Integer(Signed(Bits32)),
         ScalarType::Integer(Unsigned(Bits8 | Bits16 | Bits24)) => {
             ScalarType::Integer(Unsigned(Bits32))
         }
-        _ => ty,
+        _ => scalar_type,
     }
 }
 

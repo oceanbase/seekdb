@@ -45,7 +45,7 @@ pub(crate) fn explicit_collation<'a, E>(
             continue;
         }
         let Some(collation) = value.scalar_type()
-            .and_then(|ty| sql_types::TextCollation::from_catalog_id(ty.collation))
+            .and_then(|column_type| sql_types::TextCollation::from_catalog_id(column_type.collation))
         else {
             continue;
         };
@@ -95,18 +95,18 @@ fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a BoundExpr>) -> Opt
         .filter(|input| !matches!(input, BoundExpr::Null))
         .map(comparison_input_type);
     let first = types.next().flatten()?;
-    types.all(|ty| ty == Some(first)).then_some(first)
+    types.all(|logical_type| logical_type == Some(first)).then_some(first)
 }
 
-fn constrain_parameter(expression: &mut BoundExpr, ty: Option<LogicalType>) {
+fn constrain_parameter(expression: &mut BoundExpr, expected_type: Option<LogicalType>) {
     if let BoundExpr::Parameter(BoundParameter::Prepare { expected, .. }) = expression {
-        *expected = ty;
+        *expected = expected_type;
     }
 }
 
 fn comparison_input_type(expression: &BoundExpr) -> Option<LogicalType> {
     match expression.result_type() {
-        BoundExprType::Resolved { ty, .. } if ty != LogicalType::NULL => Some(ty),
+        BoundExprType::Resolved { logical_type, .. } if logical_type != LogicalType::NULL => Some(logical_type),
         _ => None,
     }
 }
@@ -183,12 +183,12 @@ pub(crate) fn merge_string_collation(
 }
 
 fn expression_text_collation(operand: &BoundExpr) -> Option<(u16, Option<u8>)> {
-    let ty = match operand.result_type() {
-        BoundExprType::Resolved { ty, .. }
-        | BoundExprType::Parameter { expected: Some(ty) } => ty,
+    let operand_type = match operand.result_type() {
+        BoundExprType::Resolved { logical_type, .. }
+        | BoundExprType::Parameter { expected: Some(logical_type) } => logical_type,
         _ => return None,
     };
-    let text = ty.as_character()?.text;
+    let text = operand_type.as_character()?.text;
     Some((text.collation.catalog_id(), Some(text.coercibility as u8)))
 }
 
@@ -238,7 +238,7 @@ fn comparable_membership_operands(left: &BoundExpr, right: &BoundExpr) -> bool {
 }
 
 pub(crate) fn comparable_columns(left: BoundColumnRef, right: BoundColumnRef) -> bool {
-    let (left, right) = (left.ty(), right.ty());
+    let (left, right) = (left.column_type(), right.column_type());
     same_comparison_type(left, right) || enum_set_comparison(left.scalar, right.scalar)
 }
 

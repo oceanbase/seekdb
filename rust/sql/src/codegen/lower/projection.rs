@@ -55,8 +55,12 @@ impl Key {
             Constant(Value::Binary(value)) => Self::BinaryLiteral(value.clone()),
             Constant(Value::Text(value, text)) => Self::TextLiteral(value.clone(), *text),
             Binary(op, left, right) => Self::Binary(*op, identity(left), identity(right)),
-            Absolute { input, result } if let Some(ty) = result.as_integer() => Self::AbsoluteInteger(identity(input), ty),
-            Absolute { input, result } if let Some(ty) = result.as_decimal() => Self::AbsoluteDecimal(identity(input), ty),
+            Absolute { input, result } if let Some(integer_type) = result.as_integer() => {
+                Self::AbsoluteInteger(identity(input), integer_type)
+            }
+            Absolute { input, result } if let Some(decimal_type) = result.as_decimal() => {
+                Self::AbsoluteDecimal(identity(input), decimal_type)
+            }
             ToUtf8Text { input, target } => Self::ToUtf8Text(identity(input), *target),
             // C++ shares the conversion and its warning across equal consumers of one row.
             ConvertUtf8 { input, target } => Self::ConvertUtf8(identity(input), *target),

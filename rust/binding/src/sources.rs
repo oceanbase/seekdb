@@ -111,7 +111,7 @@ pub(crate) fn bind_json_table_columns(
             };
             layout.push(JsonTableColumn {
                 source: crate::source_range(if kind == JsonColumnKind::Nested { json_path(syntax) } else { syntax }),
-                ty: (kind != JsonColumnKind::Nested).then(|| json_table_column_type(kind, syntax)),
+                column_type: (kind != JsonColumnKind::Nested).then(|| json_table_column_type(kind, syntax)),
                 id, parent, output: *output, end: index + 1, kind, name, name_quoted, name_status,
             });
             if kind == JsonColumnKind::Nested {
@@ -147,16 +147,16 @@ impl<'sql> BoundUnnest<'sql> {
 }
 
 fn coalesced_column_type(left: BoundColumnRef, right: BoundColumnRef, collation: u16) -> Option<ColumnType> {
-    let mut ty = left.ty();
-    let other = right.ty();
-    if ty.scalar.is_enum_or_set() || other.scalar.is_enum_or_set() {
+    let mut merged_type = left.column_type();
+    let other = right.column_type();
+    if merged_type.scalar.is_enum_or_set() || other.scalar.is_enum_or_set() {
         let values = [BoundExpr::Column(left), BoundExpr::Column(right)];
         return crate::scalar::conditional_label_type(values.iter(), collation);
     }
-    ty.precision = ty.precision.max(other.precision);
-    ty.length = ty.length.max(other.length);
-    ty.nullable |= other.nullable;
-    Some(ty)
+    merged_type.precision = merged_type.precision.max(other.precision);
+    merged_type.length = merged_type.length.max(other.length);
+    merged_type.nullable |= other.nullable;
+    Some(merged_type)
 }
 
 pub(crate) struct SourceInput<'sql> {
@@ -608,9 +608,17 @@ impl<'sql> SourceInput<'sql> {
                             id: 0, name: b"COLUMN_VALUE".to_vec(), visibility: ColumnVisibility::Visible,
                             generated: false, not_null_for_read: false,
                             auto_increment: false,
-                            ty: ColumnType { scalar: ScalarType::Integer(sql_types::IntegerType::Signed(sql_types::IntegerWidth::Bits64)),
-                                nullable: true, precision: 20, scale: 0, length: 0,
-                                length_in_characters: false, collation: crate::types::BINARY_COLLATION },
+                            column_type: ColumnType {
+                                scalar: ScalarType::Integer(sql_types::IntegerType::Signed(
+                                    sql_types::IntegerWidth::Bits64,
+                                )),
+                                nullable: true,
+                                precision: 20,
+                                scale: 0,
+                                length: 0,
+                                length_in_characters: false,
+                                collation: crate::types::BINARY_COLLATION,
+                            },
                         }],
                         has_triggers: false, null_extended: false,
                     });
@@ -856,9 +864,16 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
     }
     if let Some((operator, left, right)) = syntax.binary_expression() {
         if let Some(operator) = ArithmeticOperator::from_syntax(operator) {
-            if let (Some(left), Some(right)) = (bind_snapshot(left, context, catalog, depth + 1)?,
-                                               bind_snapshot(right, context, catalog, depth + 1)?) {
-                return Ok(Some(BoundExpr::Arithmetic(Box::new(Arithmetic { operator, left, right, ty: None }))));
+            if let (Some(left), Some(right)) = (
+                bind_snapshot(left, context, catalog, depth + 1)?,
+                bind_snapshot(right, context, catalog, depth + 1)?,
+            ) {
+                return Ok(Some(BoundExpr::Arithmetic(Box::new(Arithmetic {
+                    operator,
+                    left,
+                    right,
+                    result_column_type: None,
+                }))));
             }
         }
     }
@@ -955,14 +970,14 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     check_table_alias(scope, &[], name, context)?;
     let layout = bind_json_table_columns(table.syntax, |left, right| catalog.identifier_names_equal(left, right));
     let columns = layout.iter()
-        .filter_map(|column| column.ty.map(|ty| Column {
+        .filter_map(|column| column.column_type.map(|column_type| Column {
             id: column.output as u64,
             name: column.name.to_vec(),
             visibility: ColumnVisibility::Visible,
             not_null_for_read: false,
             auto_increment: false,
             generated: false,
-            ty,
+            column_type,
         }))
         .collect();
     // SQL type construction and path validation can fail before a projection diagnostic.
@@ -980,7 +995,7 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> ColumnTy
     use parser::{JsonColumnKind, TypeName};
     use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::*};
 
-    let mut ty = ColumnType {
+    let mut column_type = ColumnType {
         scalar: ScalarType::Untyped,
         nullable: true,
         precision: -1,
@@ -990,11 +1005,11 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> ColumnTy
         length_in_characters: false,
     };
     if kind == JsonColumnKind::Ordinality {
-        ty.scalar = ScalarType::Integer(Signed(Bits64));
-        ty.precision = crate::types::integer_display_precision(Signed(Bits32));
-        ty.scale = 0;
-        ty.length = i32::from(ty.precision);
-        return ty;
+        column_type.scalar = ScalarType::Integer(Signed(Bits64));
+        column_type.precision = crate::types::integer_display_precision(Signed(Bits32));
+        column_type.scale = 0;
+        column_type.length = i32::from(column_type.precision);
+        return column_type;
     }
     let syntax = parser::expression::type_syntax(parser::expression::json_column_type(node));
     let width = match syntax.name {
@@ -1003,20 +1018,20 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> ColumnTy
         TypeName::MediumInteger => Bits24,
         TypeName::Integer => Bits32,
         TypeName::BigInteger => Bits64,
-        _ => return ty,
+        _ => return column_type,
     };
     let integer = if syntax.is_unsigned || syntax.zerofill { Unsigned(width) } else { Signed(width) };
-    ty.scalar = ScalarType::Integer(integer);
-    ty.precision = if syntax.name == TypeName::Boolean {
+    column_type.scalar = ScalarType::Integer(integer);
+    column_type.precision = if syntax.name == TypeName::Boolean {
         1
     } else if syntax.has_length && (1..=255).contains(&syntax.length) {
         syntax.length as i16
     } else {
         crate::types::integer_display_precision(integer)
     };
-    ty.scale = 0;
-    ty.length = i32::from(ty.precision);
-    ty
+    column_type.scale = 0;
+    column_type.length = i32::from(column_type.precision);
+    column_type
 }
 
 fn bind_unnest_source<'sql, C: CatalogSnapshot + ParameterFacts>(
@@ -1041,7 +1056,7 @@ fn bind_unnest_source<'sql, C: CatalogSnapshot + ParameterFacts>(
         if index == 0 {
             check_table_alias(scope, &[], table_name, context)?;
         }
-        let ty = crate::array::array_child_type(&argument).unwrap_or(ColumnType {
+        let element_type = crate::array::array_child_type(&argument).unwrap_or(ColumnType {
             scalar: ScalarType::Untyped,
             nullable: true,
             precision: -1,
@@ -1057,7 +1072,7 @@ fn bind_unnest_source<'sql, C: CatalogSnapshot + ParameterFacts>(
             not_null_for_read: false,
             auto_increment: false,
             generated: false,
-            ty,
+            column_type: element_type,
         });
         arguments.push((name, argument));
     }
@@ -1106,7 +1121,7 @@ pub(crate) fn query_output_column(
     name: &[u8],
     rollup: bool,
 ) -> Column {
-    let mut ty = output.expression.scalar_type().unwrap_or(ColumnType {
+    let mut column_type = output.expression.scalar_type().unwrap_or(ColumnType {
         scalar: ScalarType::Untyped,
         nullable: true,
         precision: -1,
@@ -1115,15 +1130,15 @@ pub(crate) fn query_output_column(
         collation: 63,
         length_in_characters: false,
     });
-    ty.nullable |= rollup;
+    column_type.nullable |= rollup;
     Column {
         id: index as u64,
         name: name.to_vec(),
         visibility: ColumnVisibility::Visible,
-        not_null_for_read: !ty.nullable,
+        not_null_for_read: !column_type.nullable,
         auto_increment: false,
         generated: false,
-        ty,
+        column_type,
     }
 }
 
@@ -1306,12 +1321,12 @@ impl<'sql> JoinInput<'sql> {
                 operator: Comparison::Equal, comparison_type, left: left_expr, right: right_expr,
             });
             let coalesced = if self.kind == JoinKind::Full {
-                let Some(ty) = coalesced_column_type(left, right, context.connection_collation) else {
+                let Some(merged_type) = coalesced_column_type(left, right, context.connection_collation) else {
                     return Ok(None);
                 };
                 let index = *next_coalesced;
                 *next_coalesced += 1;
-                Some(CoalescedColumn { index, left, right, ty })
+                Some(CoalescedColumn { index, left, right, column_type: merged_type })
             } else {
                 None
             };

@@ -35,11 +35,11 @@ fn round_binds_scientific_literals_and_floating_division() {
         let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
             .unwrap()
             .expect("ROUND binds for both spellings");
-        let BoundExpr::Round { ty: Some(ty), .. } = &query.projection[0].expression else {
+        let BoundExpr::Round { result_column_type: Some(column_type), .. } = &query.projection[0].expression else {
             panic!("expected ROUND expression");
         };
-        assert!(ty.scalar == ScalarType::Float64);
-        assert_eq!((ty.precision, ty.scale), (25, 8));
+        assert!(column_type.scalar == ScalarType::Float64);
+        assert_eq!((column_type.precision, column_type.scale), (25, 8));
     }
 }
 
@@ -72,8 +72,8 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
                 let mut body = table.columns[0].clone();
                 body.id = 21;
                 body.name = b"body".to_vec();
-                body.ty.scalar = ScalarType::Varchar;
-                body.ty.collation = 45;
+                body.column_type.scalar = ScalarType::Varchar;
+                body.column_type.collation = 45;
                 table.columns.push(body);
                 table.columns[1].name = b"__pk_increment".to_vec();
                 table.columns[1].visibility = ColumnVisibility::Hidden;
@@ -225,8 +225,8 @@ fn array_calls_preserve_nested_shapes_and_bind_scalar_metadata() {
     let parsed = parse_query(sql);
     let context = BindingContext { default_database: b"db", ..BindingContext::default() };
     let bound = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-    let ty = |index: usize| bound.projection[index].expression.scalar_type().unwrap();
-    assert!(matches!(ty(0).scalar, ScalarType::Array {
+    let column_type_at = |index: usize| bound.projection[index].expression.scalar_type().unwrap();
+    assert!(matches!(column_type_at(0).scalar, ScalarType::Array {
         element: ArrayElement::Integer(Signed(Bits64)), depth: 2
     }));
     assert!(matches!(bound.projection[1].expression, BoundExpr::ArrayCall {
@@ -235,11 +235,11 @@ fn array_calls_preserve_nested_shapes_and_bind_scalar_metadata() {
     assert!(matches!(bound.projection[2].expression, BoundExpr::ArrayCall {
         function: ArrayFunction::Cardinality, ..
     }));
-    assert!(matches!(ty(1).scalar, ScalarType::Integer(Unsigned(Bits32))));
-    assert!(ty(1) == ty(2));
-    assert!(matches!(ty(3).scalar, ScalarType::Integer(Signed(Bits64))));
-    assert!(matches!(ty(4).scalar, ScalarType::Float64));
-    assert!(matches!(ty(5).scalar, ScalarType::Float32));
+    assert!(matches!(column_type_at(1).scalar, ScalarType::Integer(Unsigned(Bits32))));
+    assert!(column_type_at(1) == column_type_at(2));
+    assert!(matches!(column_type_at(3).scalar, ScalarType::Integer(Signed(Bits64))));
+    assert!(matches!(column_type_at(4).scalar, ScalarType::Float64));
+    assert!(matches!(column_type_at(5).scalar, ScalarType::Float32));
     assert!(matches!(
         crate::types::collection_column_type(b"ARRAY(ARRAY(VARCHAR(10)))"),
         Some(ScalarType::Array { element: ArrayElement::Varchar(10), depth: 2 })
@@ -345,7 +345,7 @@ fn array_agg_binds_distinct_and_its_own_ordering() {
     assert!(first.descending && first.nulls_first);
     assert!(matches!(second.expression, BoundExpr::Column(_)));
     assert!(!second.descending && second.nulls_first);
-    assert!(matches!(aggregate.ty.unwrap().scalar, ScalarType::Array {
+    assert!(matches!(aggregate.result_column_type.unwrap().scalar, ScalarType::Array {
         element: crate::types::ArrayElement::Float32, depth: 2,
     }));
 }
@@ -482,10 +482,10 @@ fn load_set_cast_preserves_the_declaration_until_file_types_are_available() {
     assert!(matches!(
         bound,
         BoundExpr::Cast {
-            target: CastTarget::Decimal { decimal_type: ty, zero_precision: true },
+            target: CastTarget::Decimal { decimal_type, zero_precision: true },
             value,
             ..
-        } if ty.precision() == 10 && ty.scale() == 0
+        } if decimal_type.precision() == 10 && decimal_type.scale() == 0
             && matches!(value.as_ref(), BoundExpr::UserVariable(name) if name == b"field")
     ));
     let (_, value) = assignments.next().unwrap();
@@ -511,7 +511,7 @@ fn load_set_arithmetic_keeps_file_variables_untyped() {
         panic!("expected file variable arithmetic");
     };
     assert!(matches!(product.operator, ArithmeticOperator::Multiply));
-    assert!(product.ty.is_none());
+    assert!(product.result_column_type.is_none());
     let BoundExpr::Arithmetic(sum) = product.left else {
         panic!("expected nested sum");
     };
@@ -635,12 +635,12 @@ fn load_set_bitwise_defers_coercion_until_file_types_are_available() {
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=(~@field >> 1)",
     );
     let (_, value) = statement.root().load_data_assignments().unwrap().next().unwrap();
-    let Some(BoundExpr::Bitwise { operator: BitwiseOperator::ShiftRight, operands, ty: None }) =
+    let Some(BoundExpr::Bitwise { operator: BitwiseOperator::ShiftRight, operands, result_column_type: None }) =
         bind_load_set_value(value, BindingContext::default(), &TestCatalog).unwrap()
     else {
         panic!("expected a deferred shift");
     };
-    let [BoundExpr::Bitwise { operator: BitwiseOperator::Not, operands: negated, ty: None },
+    let [BoundExpr::Bitwise { operator: BitwiseOperator::Not, operands: negated, result_column_type: None },
          BoundExpr::SignedInteger { value: 1, .. }] = operands.as_ref()
     else {
         panic!("expected complement and shift count");
@@ -659,7 +659,7 @@ fn load_set_case_binds_file_variable_conditions_and_implicit_else() {
     else {
         panic!("expected a searched CASE");
     };
-    assert!(case.operand.is_none() && case.ty.is_none());
+    assert!(case.operand.is_none() && case.result_column_type.is_none());
     assert!(matches!(case.otherwise, BoundExpr::Null));
     let [
         [BoundExpr::Predicate(null_test), BoundExpr::SignedInteger { value: 3, .. }],
@@ -957,7 +957,7 @@ fn values_query_exposes_integer_rows_and_ordinal_column_names() {
         .unwrap().expect("integer VALUES source binds");
     let BoundRelation::Derived { query, .. } = &bound.relations[0] else { panic!("expected derived source") };
     let BoundRelation::Values { column_types, cells, .. } = &query.relations[0] else { panic!("expected VALUES") };
-    assert_eq!(column_types.iter().map(|column| column.ty.precision).collect::<Vec<_>>(), [20, 20]);
+    assert_eq!(column_types.iter().map(|column| column.column_type.precision).collect::<Vec<_>>(), [20, 20]);
     assert!(bound.projection.iter().all(|p| p.expression.scalar_type().unwrap().precision == 20));
     assert_eq!(cells.iter().map(|cell| match cell {
         BoundExpr::SignedInteger { value, .. } => *value,
@@ -1085,8 +1085,8 @@ fn json_table_layout_keeps_nested_paths_and_output_ordinals_in_source_order() {
         (4, 2, 2, 5, true), (5, 4, 2, 5, false), (6, 0, 3, 6, false),
     ]);
     assert_eq!(&sql[columns[1].source.clone()], b"'$'");
-    assert!(columns[1].ty.is_none());
-    assert!(matches!(columns[2].ty.unwrap().scalar, ScalarType::Integer(Signed(Bits32))));
+    assert!(columns[1].column_type.is_none());
+    assert!(matches!(columns[2].column_type.unwrap().scalar, ScalarType::Integer(Signed(Bits32))));
 }
 
 #[test]
@@ -1132,10 +1132,10 @@ fn unnest_binds_left_sources_and_exposes_nullable_element_columns() {
     assert_eq!(*name, b"u");
     assert_eq!(columns.len(), 2);
     assert!(matches!(&columns[0].1, BoundExpr::Column(BoundColumnRef::Column(value)) if value.relation.0 == 0));
-    assert!(matches!(query.projection[0].expression.scalar_type(), Some(ty)
-        if ty.scalar == ScalarType::Float32 && ty.nullable));
-    assert!(matches!(query.projection[1].expression.scalar_type(), Some(ty)
-        if ty.scalar == ScalarType::Integer(Signed(Bits64)) && ty.nullable));
+    assert!(matches!(query.projection[0].expression.scalar_type(), Some(column_type)
+        if column_type.scalar == ScalarType::Float32 && column_type.nullable));
+    assert!(matches!(query.projection[1].expression.scalar_type(), Some(column_type)
+        if column_type.scalar == ScalarType::Integer(Signed(Bits64)) && column_type.nullable));
 }
 
 #[test]
@@ -1172,7 +1172,7 @@ fn values_columns_take_the_type_from_the_first_non_null_cell() {
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
         .unwrap().expect("nullable VALUES binds");
     let BoundRelation::Values { column_types, .. } = &query.relations[0] else { panic!("expected VALUES") };
-    let outputs: Vec<_> = column_types.iter().map(|column| (column.type_cell, column.ty.nullable)).collect();
+    let outputs: Vec<_> = column_types.iter().map(|column| (column.type_cell, column.column_type.nullable)).collect();
     assert_eq!(outputs, [(2, true), (1, true)]);
 }
 
@@ -1182,9 +1182,9 @@ fn values_string_columns_expose_the_longest_character_length() {
     let parsed = parse_query(sql);
     let context = BindingContext::default();
     let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().expect("string VALUES binds");
-    let ty = query.projection[1].expression.scalar_type().expect("character column");
-    assert!(matches!(ty.scalar, crate::types::ScalarType::Varchar));
-    assert_eq!((ty.length, ty.collation), (5, 45));
+    let column_type = query.projection[1].expression.scalar_type().expect("character column");
+    assert!(matches!(column_type.scalar, crate::types::ScalarType::Varchar));
+    assert_eq!((column_type.length, column_type.collation), (5, 45));
 }
 
 #[test]
@@ -1211,9 +1211,12 @@ fn substring_of_a_bound_column_preserves_collation_and_derives_projection_width(
     let input = source.projection[0].expression.scalar_type().unwrap();
     assert_eq!(query.projection.len(), 5);
     for (projection, length) in query.projection.iter().zip([2, 8, 10, 0, 0]) {
-        let ty = projection.expression.scalar_type().unwrap();
-        assert!(ty.scalar == ScalarType::Varchar);
-        assert_eq!((ty.length, ty.collation, ty.nullable), (length, input.collation, input.nullable));
+        let column_type = projection.expression.scalar_type().unwrap();
+        assert!(column_type.scalar == ScalarType::Varchar);
+        assert_eq!(
+            (column_type.length, column_type.collation, column_type.nullable),
+            (length, input.collation, input.nullable)
+        );
     }
 }
 
@@ -1243,10 +1246,10 @@ fn bind_temporal_literals_with_an_explicit_value_converter() {
     for (mysql_dates, scalar) in [(false, ScalarType::Date), (true, ScalarType::MysqlDate)] {
         let context = BindingContext { mysql_dates, ..context };
         let query = bind_query(parsed.root(), sql, context, &TestCatalog).ok().flatten().expect("bind temporal values");
-        assert!(matches!(query.projection[0].expression.scalar_type(), Some(ty)
-            if ty.scalar == scalar && !ty.nullable && ty.scale == 0));
-        assert!(matches!(query.projection[1].expression.scalar_type(), Some(ty)
-            if ty.scalar == ScalarType::Varchar && ty.length == 12));
+        assert!(matches!(query.projection[0].expression.scalar_type(), Some(column_type)
+            if column_type.scalar == scalar && !column_type.nullable && column_type.scale == 0));
+        assert!(matches!(query.projection[1].expression.scalar_type(), Some(column_type)
+            if column_type.scalar == ScalarType::Varchar && column_type.length == 12));
     }
 
     let sql = b"SELECT DATE '2026-02-29'";
@@ -1315,7 +1318,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: !nullable,
                     auto_increment: false,
                     generated: false,
-                    ty: ColumnType {
+                    column_type: ColumnType {
                         scalar: ScalarType::Integer(integer),
                         nullable,
                         precision,
@@ -1328,13 +1331,21 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                 .collect(),
         })
     } else if name.database == b"db" && name.name == b"array_tab" {
-        let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
-        table.columns[0].ty.scalar = ScalarType::Array { element: crate::types::ArrayElement::Float32, depth: 1 };
+        let RelationLookup::Table(mut table) = test_table(TableName {
+            database: b"db",
+            name: b"tab",
+        }) else {
+            unreachable!()
+        };
+        table.columns[0].column_type.scalar = ScalarType::Array {
+            element: crate::types::ArrayElement::Float32,
+            depth: 1,
+        };
         table.columns[0].name = b"a".to_vec();
         RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"vector_tab" {
         let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
-        table.columns[0].ty.scalar = ScalarType::DenseVector(3);
+        table.columns[0].column_type.scalar = ScalarType::DenseVector(3);
         table.columns[0].name = b"v".to_vec();
         RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"indexed" {
@@ -1347,14 +1358,14 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
         RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"dates" {
         let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
-        table.columns[0].ty.scalar = ScalarType::MysqlDateTime;
+        table.columns[0].column_type.scalar = ScalarType::MysqlDateTime;
         table.columns[0].not_null_for_read = true;
         RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"auto_id" {
         let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
         table.columns[0].auto_increment = true;
         table.columns[0].not_null_for_read = true;
-        table.columns[0].ty.nullable = false;
+        table.columns[0].column_type.nullable = false;
         RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"tab" {
         RelationLookup::Table(Table {
@@ -1369,7 +1380,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: false,
                     auto_increment: false,
                     generated: false,
-                    ty: ColumnType {
+                    column_type: ColumnType {
                         scalar: ScalarType::Integer(Signed(Bits32)),
                         nullable: true,
                         precision: 11,
@@ -1386,7 +1397,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: true,
                     auto_increment: false,
                     generated: true,
-                    ty: ColumnType {
+                    column_type: ColumnType {
                         scalar: ScalarType::Integer(Signed(Bits64)),
                         nullable: false,
                         precision: 20,
@@ -1456,9 +1467,9 @@ fn case_promotes_integer_results_without_changing_source_types() {
     ];
     assert_eq!(query.projection.len(), expected.len());
     for (field, (scalar, precision, nullable)) in query.projection.iter().zip(expected) {
-        let ty = field.expression.scalar_type().unwrap();
-        assert!(ty.scalar == scalar);
-        assert_eq!((ty.precision, ty.scale, ty.nullable), (precision, 0, nullable));
+        let column_type = field.expression.scalar_type().unwrap();
+        assert!(column_type.scalar == scalar);
+        assert_eq!((column_type.precision, column_type.scale, column_type.nullable), (precision, 0, nullable));
     }
 }
 
@@ -1479,9 +1490,9 @@ fn integer_cast_keeps_operand_display_precision_and_nullability() {
     ];
     assert_eq!(query.projection.len(), expected.len());
     for (field, (integer, precision, nullable)) in query.projection.iter().zip(expected) {
-        let ty = field.expression.scalar_type().unwrap();
-        assert_eq!(ty.scalar.integer(), Some(integer));
-        assert_eq!((ty.precision, ty.scale, ty.nullable), (precision, 0, nullable));
+        let column_type = field.expression.scalar_type().unwrap();
+        assert_eq!(column_type.scalar.integer(), Some(integer));
+        assert_eq!((column_type.precision, column_type.scale, column_type.nullable), (precision, 0, nullable));
     }
 }
 
@@ -1521,7 +1532,14 @@ fn binds_ranking_window_to_input_columns_and_keeps_window_scope() {
             nulls_first: false,
         }]
     ));
-    assert!(matches!(window.ty(), Some(ColumnType { scalar: ScalarType::Integer(Unsigned(Bits64)), nullable: false, .. })));
+    assert!(matches!(
+        window.result_column_type(),
+        Some(ColumnType {
+            scalar: ScalarType::Integer(Unsigned(Bits64)),
+            nullable: false,
+            ..
+        })
+    ));
 
     let sql = b"SELECT ROW_NUMBER() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab";
     let parsed = parse_query(sql);
@@ -1631,7 +1649,7 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
         BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
             relation: RelationId(0),
             identity: ColumnIdentity::Catalog(CatalogColumnId(19)),
-            ty: ColumnType {
+            column_type: ColumnType {
                 scalar: ScalarType::Integer(Signed(Bits32)),
                 nullable: true,
                 precision: 11,
@@ -1896,8 +1914,8 @@ fn outer_join_applies_null_extension_after_binding_its_on_clause() {
     let [a, b] = bound.projection.as_slice() else {
         panic!("expected two projected columns")
     };
-    assert!(matches!(&a.expression, BoundExpr::Column(column) if !column.ty().nullable));
-    assert!(matches!(&b.expression, BoundExpr::Column(column) if column.ty().nullable));
+    assert!(matches!(&a.expression, BoundExpr::Column(column) if !column.column_type().nullable));
+    assert!(matches!(&b.expression, BoundExpr::Column(column) if column.column_type().nullable));
     let Some((root, Source::Join { conditions, .. })) = bound.sources.nodes.last() else {
         panic!("expected a join")
     };
@@ -1908,7 +1926,7 @@ fn outer_join_applies_null_extension_after_binding_its_on_clause() {
             left: BoundExpr::Column(BoundColumnRef::Column(left)),
             right: BoundExpr::Column(BoundColumnRef::Column(right)),
             ..
-        }] if !left.ty.nullable && !right.ty.nullable && left.relation != right.relation
+        }] if !left.column_type.nullable && !right.column_type.nullable && left.relation != right.relation
     ));
 }
 
@@ -2078,12 +2096,12 @@ fn duplicate_update_binds_unprojected_insert_select_columns() {
         panic!("expected arithmetic");
     };
     assert!(matches!(arithmetic.left, BoundExpr::InsertSelectColumn {
-        index: 0, ty: Some(_), inserted_value: false,
+        index: 0, result_column_type: Some(_), inserted_value: false,
     }));
     assert!(matches!(arithmetic.right, BoundExpr::Column(BoundColumnRef::Column(column))
         if column.identity == first.target.identity));
     assert!(matches!(second.value, AssignmentValue::Scalar(BoundExpr::InsertSelectColumn {
-        index: 0, ty: None, inserted_value: true,
+        index: 0, result_column_type: None, inserted_value: true,
     })));
 }
 
@@ -2419,10 +2437,10 @@ fn arithmetic_keeps_operands_scoped_and_infers_nested_result() {
     };
     assert!(matches!(outer.operator, ArithmeticOperator::Multiply));
     assert!(matches!(outer.left, BoundExpr::Arithmetic(_)));
-    let ty = outer.ty.expect("query arithmetic has an inferred type");
-    assert!(matches!(ty.scalar, ScalarType::Integer(Signed(Bits64))));
-    assert!(ty.nullable);
-    assert_eq!(ty.precision, 13);
+    let column_type = outer.result_column_type.expect("query arithmetic has an inferred type");
+    assert!(matches!(column_type.scalar, ScalarType::Integer(Signed(Bits64))));
+    assert!(column_type.nullable);
+    assert_eq!(column_type.precision, 13);
     assert!(matches!(
         query.filter.as_slice(),
         [BoundPredicate::Compare {
@@ -2475,9 +2493,9 @@ fn division_uses_session_precision_and_can_return_null() {
     assert_eq!(types[0].precision, 13);
     assert!(types[1..3]
         .iter()
-        .all(|ty| ty.scalar == ScalarType::Integer(Signed(Bits64)) && ty.scale == 0));
+        .all(|column_type| column_type.scalar == ScalarType::Integer(Signed(Bits64)) && column_type.scale == 0));
     assert!(types[3].scalar == ScalarType::Decimal && types[3].scale == 2);
-    assert!(types.iter().all(|ty| ty.nullable));
+    assert!(types.iter().all(|column_type| column_type.nullable));
 }
 
 #[test]
@@ -2640,8 +2658,8 @@ fn bitwise_aggregates_bind_unsigned_results_in_groups_and_windows() {
         let parsed = parse_query(sql);
         let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
         for output in &query.projection {
-            let ty = output.expression.scalar_type().unwrap();
-            assert!(ty.scalar == unsigned && ty.nullable);
+            let column_type = output.expression.scalar_type().unwrap();
+            assert!(column_type.scalar == unsigned && column_type.nullable);
         }
     }
     let sql = b"SELECT BIT_XOR(DISTINCT missing) OVER () FROM db.tab";
@@ -2659,8 +2677,8 @@ fn statistical_aggregates_bind_nullable_doubles_and_reject_distinct_before_name_
     ] {
         let parsed = parse_query(sql);
         let query = bind_query(parsed.root(), sql, context, &TestCatalog).unwrap().unwrap();
-        let ty = query.projection[0].expression.scalar_type().unwrap();
-        assert!(ty.scalar == ScalarType::Float64 && ty.nullable);
+        let column_type = query.projection[0].expression.scalar_type().unwrap();
+        assert!(column_type.scalar == ScalarType::Float64 && column_type.nullable);
     }
     for sql in [
         &b"SELECT STDDEV(DISTINCT absent) FROM db.tab"[..],
@@ -2682,10 +2700,10 @@ fn binds_a_numeric_having_comparison_against_an_aggregate() {
     assert!(matches!(
         &query.having[0],
         BoundPredicate::Compare {
-            left: BoundExpr::OutputColumn { index: OutputOrdinal(1), ty: Some(ty) },
+            left: BoundExpr::OutputColumn { index: OutputOrdinal(1), result_column_type: Some(column_type) },
             operator: Comparison::Greater,
             ..
-        } if ty.scalar == ScalarType::Decimal && ty.precision == 42 && ty.nullable
+        } if column_type.scalar == ScalarType::Decimal && column_type.precision == 42 && column_type.nullable
     ));
 }
 
@@ -2879,8 +2897,8 @@ fn binds_set_branches_with_common_tables_and_orders_by_the_first_output() {
     assert_eq!(bound.projection[0].display_name.as_ref(), b"k");
     assert!(matches!(
         &bound.order[0].expression,
-        BoundExpr::OutputColumn { index: OutputOrdinal(0), ty: Some(ty) }
-            if ty.scalar == ScalarType::Integer(Signed(Bits32)) && ty.nullable
+        BoundExpr::OutputColumn { index: OutputOrdinal(0), result_column_type: Some(column_type) }
+            if column_type.scalar == ScalarType::Integer(Signed(Bits32)) && column_type.nullable
     ));
     assert!(bound.order[0].descending);
     assert!(bound.limit.is_some());
@@ -2973,10 +2991,12 @@ fn binds_decimal_and_utf8_literals_in_constant_union_rows() {
         panic!("expected VALUES rows");
     };
     assert!(matches!(&rows[0], BoundExpr::Literal(value)
-        if value.bytes.as_ref() == b"0.08" && value.ty.precision == 2 && value.ty.scale == 2));
+        if value.bytes.as_ref() == b"0.08" && value.column_type.precision == 2 && value.column_type.scale == 2));
     assert!(matches!(&rows[1], BoundExpr::Literal(value)
-        if value.bytes.as_ref() == "ø".as_bytes() && value.ty.length == 1 && value.ty.collation == 45));
-    assert!(matches!(&rows[2], BoundExpr::Literal(value) if value.ty.precision == 4));
+        if value.bytes.as_ref() == "ø".as_bytes()
+            && value.column_type.length == 1
+            && value.column_type.collation == 45));
+    assert!(matches!(&rows[2], BoundExpr::Literal(value) if value.column_type.precision == 4));
 }
 
 #[test]
@@ -3001,8 +3021,8 @@ fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
     ));
     assert!(matches!(
         &bound.projection[0].expression,
-        BoundExpr::Column(BoundColumnRef::Column(ColumnRef { ty, .. }))
-            if ty.scalar == ScalarType::Integer(Signed(Bits32)) && ty.nullable
+        BoundExpr::Column(BoundColumnRef::Column(ColumnRef { column_type, .. }))
+            if column_type.scalar == ScalarType::Integer(Signed(Bits32)) && column_type.nullable
     ));
 }
 

@@ -98,11 +98,11 @@ impl<'sql> LambdaInput<'sql> {
             }
             operands.push(value);
         }
-        let ty = result_type(self.function, &operands);
+        let result_column_type = result_type(self.function, &operands);
         Ok(Some(BoundExpr::ArrayLambda {
             function: self.function,
             operands: operands.into_boxed_slice(),
-            ty,
+            result_column_type,
         }))
     }
 }
@@ -112,9 +112,9 @@ fn result_type(function: LambdaFunction, operands: &[BoundExpr]) -> Option<Colum
         return None;
     };
     if !operands[1..].iter().all(|input| {
-        input.scalar_type().is_some_and(|ty| {
+        input.scalar_type().is_some_and(|input_type| {
             matches!(
-                ty.scalar,
+                input_type.scalar,
                 ScalarType::Array { .. } | ScalarType::DenseVector(_)
             )
         })
@@ -130,9 +130,9 @@ fn result_type(function: LambdaFunction, operands: &[BoundExpr]) -> Option<Colum
     if function == LambdaFunction::First {
         return crate::array::array_child_type(first);
     }
-    first.scalar_type().map(|mut ty| {
-        ty.nullable = true;
-        ty
+    first.scalar_type().map(|mut result_column_type| {
+        result_column_type.nullable = true;
+        result_column_type
     })
 }
 

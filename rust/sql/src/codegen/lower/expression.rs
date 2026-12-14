@@ -71,8 +71,8 @@ impl<'a> Lowering<'a> {
     }
 
     fn build(&mut self, kind: PhysicalExprKind) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        if let PhysicalExprKind::Parameter { slot, expected: Some(ty) } = &kind {
-            self.parameter_types.insert(*slot, *ty);
+        if let PhysicalExprKind::Parameter { slot, expected: Some(expected_type) } = &kind {
+            self.parameter_types.insert(*slot, *expected_type);
         }
         Ok(PhysicalExpr::try_new(kind)?)
     }
@@ -112,10 +112,10 @@ impl<'a> Lowering<'a> {
                 if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
             {
                 let bytes: Arc<[u8]> = Arc::from(literal.bytes.as_ref());
-                let value = if literal.ty.collation == BINARY_COLLATION {
+                let value = if literal.column_type.collation == BINARY_COLLATION {
                     Value::Binary(bytes)
                 } else {
-                    let collation = TextCollation::from_catalog_id(literal.ty.collation)
+                    let collation = TextCollation::from_catalog_id(literal.column_type.collation)
                         .ok_or(LoweringError::Unsupported)?;
                     Value::Text(bytes, TextType::utf8mb4(collation, CollationCoercibility::Coercible))
                 };
@@ -141,8 +141,8 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::Input(scalar::InputSlot(offset + index))
             }
             BoundExpr::Arithmetic(operation)
-                if operation.ty.is_some_and(|ty| {
-                    matches!(ty.scalar, ScalarType::Integer(IntegerType::Signed(_)))
+                if operation.result_column_type.is_some_and(|column_type| {
+                    matches!(column_type.scalar, ScalarType::Integer(IntegerType::Signed(_)))
                 }) =>
             {
                 let operator = match operation.operator {
@@ -190,7 +190,7 @@ impl<'a> Lowering<'a> {
                 function: function @ (StringEditFunction::Charset | StringEditFunction::CollationName), operands, ..
             } => {
                 let [arg] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
-                let id = arg.scalar_type().map_or(BINARY_COLLATION, |ty| ty.collation);
+                let id = arg.scalar_type().map_or(BINARY_COLLATION, |column_type| column_type.collation);
                 let name = match (id, *function) {
                     (BINARY_COLLATION, StringEditFunction::Charset) => None,
                     (BINARY_COLLATION, _) => Some(sql_types::column::BINARY_COLLATION_NAME),
@@ -203,8 +203,8 @@ impl<'a> Lowering<'a> {
                         Some(collation.sql_name())
                     }
                 };
-                let ty = string_type(expression)?.0.ok_or(LoweringError::Unsupported)?;
-                let label = name.map_or(Value::Null, |name| Value::Text(Arc::from(name.as_bytes()), ty));
+                let text_type = string_type(expression)?.0.ok_or(LoweringError::Unsupported)?;
+                let label = name.map_or(Value::Null, |name| Value::Text(Arc::from(name.as_bytes()), text_type));
                 PhysicalExprKind::CollationLabel { input: self.expression(arg)?, label }
             }
             BoundExpr::StringEdit { function: StringEditFunction::ConvertCharset, operands, .. } => {
@@ -377,21 +377,29 @@ impl<'a> Lowering<'a> {
 
 fn resolved_type(expression: &BoundExpr) -> Result<LogicalType, LoweringError> {
     match expression.result_type() {
-        BoundExprType::Resolved { ty, .. } => Ok(ty),
+        BoundExprType::Resolved { logical_type, .. } => Ok(logical_type),
         _ => Err(LoweringError::Unsupported),
     }
 }
 
 fn string_type(expression: &BoundExpr) -> Result<(Option<TextType>, usize), LoweringError> {
     match resolved_type(expression)? {
-        ty if let Some(ty) = ty.as_character() => Ok((Some(ty.text), ty.max_chars as usize * 4)),
-        ty if let Some(ty) = ty.as_binary() => Ok((None, ty.max_bytes as usize)),
+        logical_type if let Some(character_type) = logical_type.as_character() => {
+            Ok((Some(character_type.text), character_type.max_chars as usize * 4))
+        }
+        logical_type if let Some(binary_string_type) = logical_type.as_binary() => {
+            Ok((None, binary_string_type.max_bytes as usize))
+        }
         _ => Err(LoweringError::Unsupported),
     }
 }
 
 fn decimal_literal(literal: &BoundLiteral, negative: bool) -> Result<PhysicalExprKind, LoweringError> {
-    let Some(ty) = literal.ty.logical_type(CollationCoercibility::Numeric).and_then(LogicalType::as_decimal) else {
+    let Some(decimal_type) = literal
+        .column_type
+        .logical_type(CollationCoercibility::Numeric)
+        .and_then(LogicalType::as_decimal)
+    else {
         return Err(LoweringError::Unsupported);
     };
     let signed;
@@ -401,6 +409,6 @@ fn decimal_literal(literal: &BoundLiteral, negative: bool) -> Result<PhysicalExp
     } else {
         literal.bytes.as_ref()
     };
-    let value = Decimal::parse_literal(bytes, ty).map_err(scalar::Error::Decimal)?;
+    let value = Decimal::parse_literal(bytes, decimal_type).map_err(scalar::Error::Decimal)?;
     Ok(PhysicalExprKind::Constant(Value::Decimal(Arc::new(value))))
 }

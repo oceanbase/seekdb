@@ -102,9 +102,9 @@ impl WindowResultType for WindowFunction {
             Self::PercentRank | Self::CumeDist => (ScalarType::Float64, -1, -1, -1, false),
             Self::Ntile => (ScalarType::Integer(Signed(Bits64)), 20, 0, 20, true),
             Self::FirstValue | Self::LastValue | Self::NthValue | Self::Lead | Self::Lag => {
-                let mut ty = arguments.first()?.scalar_type()?;
-                ty.nullable = true;
-                return Some(ty);
+                let mut result_column_type = arguments.first()?.scalar_type()?;
+                result_column_type.nullable = true;
+                return Some(result_column_type);
             }
             Self::Aggregate(function) => {
                 return aggregate::result_type(function, arguments.first(), context);
@@ -317,13 +317,13 @@ impl<'sql> WindowInput<'sql> {
                 precision: 1,
             });
         }
-        let ty = if matches!(self.function, WindowFunction::Lead | WindowFunction::Lag)
+        let result_column_type = if matches!(self.function, WindowFunction::Lead | WindowFunction::Lag)
             && arguments.len() == 3
         {
-            let Some(ty) = offset_value_type(&arguments, context.connection_collation) else {
+            let Some(offset_type) = offset_value_type(&arguments, context.connection_collation) else {
                 return Ok(None);
             };
-            ty
+            offset_type
         } else {
             self.function.result_type(&arguments, context)
         };
@@ -331,7 +331,7 @@ impl<'sql> WindowInput<'sql> {
             function: self.function,
             arguments,
             distinct,
-            ty,
+            result_column_type,
             specification: specification.keys,
             frame: specification.frame.shape,
             frame_offsets: specification.frame.offsets,
@@ -349,11 +349,11 @@ fn offset_value_type(
     let [value, _, default] = arguments else {
         return None;
     };
-    if let Some(mut ty) =
+    if let Some(mut merged_type) =
         crate::scalar::conditional_label_type([value, default].into_iter(), connection_collation)
     {
-        ty.nullable = true;
-        return Some(Some(ty));
+        merged_type.nullable = true;
+        return Some(Some(merged_type));
     }
     let input = |value: &BoundExpr| {
         if crate::set::is_null_output(value) {
@@ -364,25 +364,25 @@ fn offset_value_type(
     };
     let left = input(value)?;
     let right = input(default)?;
-    if left.into_iter().chain(right).any(|ty| {
+    if left.into_iter().chain(right).any(|column_type| {
         !matches!(
-            ty.scalar,
+            column_type.scalar,
             ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
-        ) && ty.scalar.integer().is_none()
+        ) && column_type.scalar.integer().is_none()
     }) {
         return None;
     }
     let result = crate::set::merge_types(left, right)?;
-    let Some(mut ty) = result else {
+    let Some(mut result_column_type) = result else {
         return Some(None);
     };
-    ty.scalar = crate::set::promote_small_integer(ty.scalar);
+    result_column_type.scalar = crate::set::promote_small_integer(result_column_type.scalar);
     // A compact decimal window result can exceed the set merge precision cap.
-    if ty.scalar == ScalarType::CompactDecimal && ty.precision >= 65 && left != right {
+    if result_column_type.scalar == ScalarType::CompactDecimal && result_column_type.precision >= 65 && left != right {
         return None;
     }
-    ty.nullable = true;
-    Some(Some(ty))
+    result_column_type.nullable = true;
+    Some(Some(result_column_type))
 }
 
 fn is_name_error<E>(error: &BindError<E>) -> bool {

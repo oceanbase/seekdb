@@ -169,13 +169,13 @@ impl<'sql> AggregateInput<'sql> {
             }
             return Err(BindError::InvalidAggregate);
         }
-        let ty = result_type(self.function, arguments.first(), context);
+        let result_column_type = result_type(self.function, arguments.first(), context);
         Ok(Some(BoundExpr::Aggregate(Box::new(Aggregate {
             function: self.function,
             distinct: self.distinct,
             arguments,
             order,
-            ty,
+            result_column_type,
         }))))
     }
 }
@@ -207,7 +207,7 @@ pub(crate) fn result_type(
         return crate::array::aggregate_type(argument);
     }
     if function.is_statistical() {
-        let scalar = match argument.scalar_type().map(|ty| ty.scalar) {
+        let scalar = match argument.scalar_type().map(|argument_type| argument_type.scalar) {
             Some(ScalarType::UnsignedFloat64) => ScalarType::UnsignedFloat64,
             _ => ScalarType::Float64,
         };
@@ -216,14 +216,14 @@ pub(crate) fn result_type(
             length: -1, length_in_characters: false, collation: 63,
         });
     }
-    let mut ty = match argument.scalar_type() {
-        Some(ty) => ty,
+    let mut result_column_type = match argument.scalar_type() {
+        Some(argument_type) => argument_type,
         None if matches!(function, Sum | Avg)
             && matches!(
                 argument,
                 BoundExpr::Null
                     | BoundExpr::Parameter(BoundParameter::Value {
-                        ty: ParameterType::Null,
+                        parameter_type: ParameterType::Null,
                         ..
                     })
             ) =>
@@ -244,11 +244,11 @@ pub(crate) fn result_type(
         }
         None => return None,
     };
-    ty.nullable = true;
+    result_column_type.nullable = true;
     match function {
-        Min | Max => Some(ty.enum_set_labels()),
+        Min | Max => Some(result_column_type.enum_set_labels()),
         Sum | Avg => Some(numeric_result(
-            ty,
+            result_column_type,
             function == Avg,
             context.div_precision_increment,
         )),
@@ -256,57 +256,57 @@ pub(crate) fn result_type(
     }
 }
 
-fn numeric_result(mut ty: ColumnType, average: bool, div_precision_increment: i16) -> ColumnType {
+fn numeric_result(mut result_column_type: ColumnType, average: bool, div_precision_increment: i16) -> ColumnType {
     use ScalarType::*;
 
     let increment = if average { div_precision_increment } else { 0 };
-    let width = match ty.scalar {
+    let width = match result_column_type.scalar {
         Integer(integer) => crate::types::integer_display_precision(integer),
         Float32 | UnsignedFloat32 | Float64 | UnsignedFloat64 => {
-            ty.scalar = Float64;
-            if ty.scale >= 0 {
-                ty.scale = ty.scale.saturating_add(increment);
-                ty.precision = if average {
-                    ty.precision.saturating_add(increment)
+            result_column_type.scalar = Float64;
+            if result_column_type.scale >= 0 {
+                result_column_type.scale = result_column_type.scale.saturating_add(increment);
+                result_column_type.precision = if average {
+                    result_column_type.precision.saturating_add(increment)
                 } else {
-                    f64::DIGITS as i16 + 2 + ty.scale
+                    f64::DIGITS as i16 + 2 + result_column_type.scale
                 };
-                if ty.scale > 30 || ty.precision > 255 {
-                    ty.scale = -1;
-                    ty.precision = -1;
+                if result_column_type.scale > 30 || result_column_type.precision > 255 {
+                    result_column_type.scale = -1;
+                    result_column_type.precision = -1;
                 }
-                ty.length = i32::from(ty.precision);
+                result_column_type.length = i32::from(result_column_type.precision);
             }
-            return ty;
+            return result_column_type;
         }
         Character | Varchar | TinyText | Text | MediumText | LongText | Json | HexString => {
-            ty.scalar = Float64;
-            ty.scale = if ty.scale >= 0 {
-                ty.scale.saturating_add(increment)
+            result_column_type.scalar = Float64;
+            result_column_type.scale = if result_column_type.scale >= 0 {
+                result_column_type.scale.saturating_add(increment)
             } else {
-                ty.scale
+                result_column_type.scale
             };
-            ty.length_in_characters = false;
-            ty.collation = 63;
-            return ty;
+            result_column_type.length_in_characters = false;
+            result_column_type.collation = 63;
+            return result_column_type;
         }
-        _ => ty.precision,
+        _ => result_column_type.precision,
     };
-    let max_precision = if ty.scalar.integer().is_some() {
+    let max_precision = if result_column_type.scalar.integer().is_some() {
         65
     } else {
         81
     };
-    ty.scalar = Decimal;
-    ty.precision = if average {
-        ty.precision.saturating_add(increment)
+    result_column_type.scalar = Decimal;
+    result_column_type.precision = if average {
+        result_column_type.precision.saturating_add(increment)
     } else {
-        ty.precision
+        result_column_type.precision
             .max(width)
             .saturating_add(22)
             .min(max_precision)
     };
-    ty.scale = ty.scale.max(0).saturating_add(increment).min(30);
-    ty.length = i32::from(ty.precision);
-    ty
+    result_column_type.scale = result_column_type.scale.max(0).saturating_add(increment).min(30);
+    result_column_type.length = i32::from(result_column_type.precision);
+    result_column_type
 }

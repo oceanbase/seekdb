@@ -76,7 +76,7 @@ impl ReadCatalog for LocalCatalog {
                     not_null_for_read: true,
                     auto_increment: false,
                     generated: false,
-                    ty: ColumnType {
+                    column_type: ColumnType {
                         scalar: ScalarType::Integer(IntegerType::Signed(IntegerWidth::Bits32)),
                         nullable: false, precision: 11, scale: 0, length: 11, length_in_characters: false,
                         collation: BINARY_COLLATION,
@@ -1060,9 +1060,9 @@ fn native_string_functions_use_bound_character_or_binary_output() {
     assert!(matches!(&result[2], Value::Binary(bytes) if bytes.as_ref() == "a好".as_bytes()));
     assert!(matches!(&result[3], Value::Binary(bytes) if bytes.as_ref() == [0xa5]));
     assert_eq!(result[4], Value::Null);
-    assert!(matches!(&result[5], Value::Text(bytes, ty)
+    assert!(matches!(&result[5], Value::Text(bytes, text_type)
         if bytes.as_ref() == "é好".as_bytes()
-        && ty.collation == sql_types::TextCollation::Utf8mb4Bin));
+        && text_type.collation == sql_types::TextCollation::Utf8mb4Bin));
 }
 
 #[test]
@@ -1084,8 +1084,8 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
                           'x' COLLATE utf8_bin = 'x ', X'78' = X'7820'").unwrap();
     let [row] = rows.as_slice() else { panic!("expected a single row"); };
     for (label, expected) in row[..4].iter().zip(["utf8mb4", "utf8mb4_unicode_ci", "binary", "binary"]) {
-        assert!(matches!(label, Value::Text(bytes, ty)
-            if bytes.as_ref() == expected.as_bytes() && ty.collation == sql_types::TextCollation::DEFAULT));
+        assert!(matches!(label, Value::Text(bytes, text_type)
+            if bytes.as_ref() == expected.as_bytes() && text_type.collation == sql_types::TextCollation::DEFAULT));
     }
     assert_eq!(&row[4..], [Value::Null, Value::Null, Value::Null, Value::Signed(1), Value::Signed(0)]);
     assert!(run("SELECT CHARSET(9223372036854775807 * 2)").is_err());
@@ -1134,8 +1134,8 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
         };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected predicate projection"));
-    let ty = LogicalType::INTEGER;
-    let expected = [false, false, false, true].map(|nullable| ColumnDesc { logical_type: ty, nullable });
+    let logical_type = LogicalType::INTEGER;
+    let expected = [false, false, false, true].map(|nullable| ColumnDesc { logical_type, nullable });
     let mut values = Vec::new();
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert!((0..batches.layout().len()).map(|slot| *batches.layout().column(slot).unwrap()).eq(expected));

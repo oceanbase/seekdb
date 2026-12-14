@@ -135,10 +135,10 @@ pub(super) fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Opt
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
         BoundExpr::SignedInteger { value, .. } => Some(Value::Signed(*value)),
         BoundExpr::Literal(literal)
-            if column.ty.scalar == ScalarType::Varchar
-                && column.ty.collation == literal.ty.collation =>
+            if column.column_type.scalar == ScalarType::Varchar
+                && column.column_type.collation == literal.column_type.collation =>
         {
-            match (literal.ty.collation, literal.form) {
+            match (literal.column_type.collation, literal.form) {
                 (BINARY_COLLATION, LiteralForm::Hex | LiteralForm::Text) => {
                     Some(Value::Binary(literal.bytes.as_ref().into()))
                 }
@@ -175,8 +175,8 @@ pub(super) fn join_keys(conditions: &[BoundPredicate]) -> Result<(ColumnRef, u64
     };
     if outer_key.relation != RelationId(0)
         || inner_key.relation != RelationId(1)
-        || outer_key.ty.scalar != inner_key.ty.scalar
-        || outer_key.ty.collation != inner_key.ty.collation
+        || outer_key.column_type.scalar != inner_key.column_type.scalar
+        || outer_key.column_type.collation != inner_key.column_type.collation
     {
         return Err(Unsupported.into());
     }
@@ -193,7 +193,7 @@ mod tests {
     #[test]
     fn text_index_lookup_preserves_the_supported_collation() {
         let lookup = |rule: TextCollation| {
-            let ty = ColumnType {
+            let column_type = ColumnType {
                 scalar: ScalarType::Varchar,
                 nullable: false,
                 precision: -1,
@@ -208,19 +208,19 @@ mod tests {
                 left: BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
                     relation: RelationId(0),
                     identity: ColumnIdentity::Catalog(CatalogColumnId(17)),
-                    ty,
+                    column_type,
                     generated: false,
                 })),
                 right: BoundExpr::Literal(Box::new(BoundLiteral {
                     bytes: "É".as_bytes().into(),
-                    ty,
+                    column_type,
                     form: LiteralForm::Text,
                 })),
             };
             index_search_key(&[predicate], 17)
         };
-        assert!(matches!(lookup(TextCollation::Utf8mb4GeneralCi), Some(Value::Text(bytes, ty))
-            if bytes.as_ref() == "É".as_bytes() && ty.collation == TextCollation::Utf8mb4GeneralCi));
+        assert!(matches!(lookup(TextCollation::Utf8mb4GeneralCi), Some(Value::Text(bytes, text_type))
+            if bytes.as_ref() == "É".as_bytes() && text_type.collation == TextCollation::Utf8mb4GeneralCi));
         assert!(lookup(TextCollation::Utf8mb4UnicodeCi).is_none());
         assert!(lookup(TextCollation::Utf8mb4Bin).is_none());
     }

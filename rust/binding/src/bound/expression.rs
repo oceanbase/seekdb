@@ -45,7 +45,7 @@ pub enum BoundExpr {
     InsertedValue(ColumnRef),
     InsertSelectColumn {
         index: usize,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
         inserted_value: bool,
     },
     OuterColumn {
@@ -55,12 +55,12 @@ pub enum BoundExpr {
     OuterOutput {
         levels: usize,
         index: super::OutputOrdinal,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     Subquery {
         index: usize,
         width: usize,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
         set: bool,
     },
     Quantified {
@@ -83,88 +83,88 @@ pub enum BoundExpr {
     ArrayLambda {
         function: LambdaFunction,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     Numeric {
         function: NumericFunction,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     Round {
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     Truncate {
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     Power {
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     Logarithm {
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     StringEdit {
         function: StringEditFunction,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     Trim {
         function: TrimFunction,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     StringLength {
         kind: StringLengthKind,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     StringInteger {
         function: StringIntegerFunction,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     JsonDocument {
         function: JsonDocumentFunction,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
         returning_collation: u16,
     },
     CaseConversion {
         uppercase: bool,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     Concat {
         syntax: ConcatSyntax<Box<[u8]>>,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     IfNull {
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     Coalesce {
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     NullIf {
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     MatchAgainst {
         mode: FulltextMode,
@@ -180,22 +180,22 @@ pub enum BoundExpr {
     MapCall {
         function: MapFunction,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     ArrayCall {
         function: ArrayFunction,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     VectorCall {
         function: VectorFunction,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     Bitwise {
         operator: BitwiseOperator,
         operands: Box<[BoundExpr]>,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     Cast {
         value: Box<BoundExpr>,
@@ -205,7 +205,7 @@ pub enum BoundExpr {
     Collate {
         value: Box<BoundExpr>,
         collation: u16,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
     Case(Box<BoundCase>),
     Aggregate(Box<Aggregate>),
@@ -214,7 +214,7 @@ pub enum BoundExpr {
     Row(Vec<BoundExpr>),
     OutputColumn {
         index: super::OutputOrdinal,
-        ty: Option<ColumnType>,
+        result_column_type: Option<ColumnType>,
     },
 }
 
@@ -279,7 +279,7 @@ pub struct Aggregate {
     pub distinct: bool,
     pub arguments: Vec<BoundExpr>,
     pub order: Vec<BoundOrder>,
-    pub ty: Option<ColumnType>,
+    pub result_column_type: Option<ColumnType>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -298,7 +298,7 @@ pub struct Arithmetic {
     pub left: BoundExpr,
     pub right: BoundExpr,
     /// File-driven SET arithmetic gets its operand types during execution setup.
-    pub ty: Option<ColumnType>,
+    pub result_column_type: Option<ColumnType>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,7 +337,7 @@ pub struct BoundCase {
     pub operand: Option<BoundExpr>,
     pub arms: Vec<[BoundExpr; 2]>,
     pub otherwise: BoundExpr,
-    pub ty: Option<ColumnType>,
+    pub result_column_type: Option<ColumnType>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -375,7 +375,7 @@ pub enum VectorFunction {
 /// Result information available on the bound tree before physical lowering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoundExprType {
-    Resolved { ty: LogicalType, nullable: bool },
+    Resolved { logical_type: LogicalType, nullable: bool },
     Parameter { expected: Option<LogicalType> },
     Unresolved,
     Unrepresentable,
@@ -384,7 +384,7 @@ pub enum BoundExprType {
 #[derive(Clone, Copy, PartialEq)]
 pub enum BoundParameter {
     Prepare { index: usize, expected: Option<LogicalType> },
-    Value { index: usize, ty: ParameterType },
+    Value { index: usize, parameter_type: ParameterType },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -546,7 +546,7 @@ pub struct Window {
     pub function: WindowFunction,
     pub arguments: Vec<BoundExpr>,
     pub distinct: bool,
-    pub ty: Option<ColumnType>,
+    pub result_column_type: Option<ColumnType>,
     pub specification: BoundWindowSpec,
     pub frame: Frame,
     pub frame_offsets: [Option<Box<BoundFrameOffset>>; 2],
@@ -584,14 +584,14 @@ pub struct BoundIntervalUnit {
 impl CastOutput {
     pub fn collation(self) -> u16 {
         match self {
-            Self::Known(ty) => ty.collation,
+            Self::Known(column_type) => column_type.collation,
             Self::Deferred { collation } => collation,
         }
     }
 
     pub fn scalar_type(self) -> Option<ColumnType> {
         match self {
-            Self::Known(ty) => Some(ty),
+            Self::Known(column_type) => Some(column_type),
             Self::Deferred { .. } => None,
         }
     }
@@ -632,7 +632,7 @@ impl BoundTemporalLiteral {
         length + i32::from(self.scale) + i32::from(self.scale > 0)
     }
 
-    pub fn ty(&self) -> ColumnType {
+    pub fn column_type(&self) -> ColumnType {
         ColumnType {
             scalar: match self.kind {
                 TemporalKind::Date => ScalarType::Date,
@@ -652,8 +652,8 @@ impl BoundTemporalLiteral {
 }
 
 impl Window {
-    pub fn ty(&self) -> Option<ColumnType> {
-        self.ty
+    pub fn result_column_type(&self) -> Option<ColumnType> {
+        self.result_column_type
     }
 
     pub fn expressions(&self) -> impl Iterator<Item = &BoundExpr> {
@@ -681,8 +681,8 @@ impl ConcatSyntax<&str> {
 }
 
 fn result_text_coercibility<'a>(values: impl Iterator<Item = &'a BoundExpr>) -> CollationCoercibility {
-    values.filter(|value| value.scalar_type().is_some_and(|ty| {
-        matches!(ty.scalar, ScalarType::Varchar | ScalarType::Character)
+    values.filter(|value| value.scalar_type().is_some_and(|column_type| {
+        matches!(column_type.scalar, ScalarType::Varchar | ScalarType::Character)
     })).map(BoundExpr::collation_coercibility)
         .min().unwrap_or(CollationCoercibility::Implicit)
 }
@@ -767,8 +767,8 @@ impl BoundExpr {
     pub fn result_type(&self) -> BoundExprType {
         use BoundExprType::{Parameter, Resolved, Unresolved};
         match self {
-            Self::Null | Self::Parameter(BoundParameter::Value { ty: ParameterType::Null, .. }) => {
-                Resolved { ty: LogicalType::NULL, nullable: true }
+            Self::Null | Self::Parameter(BoundParameter::Value { parameter_type: ParameterType::Null, .. }) => {
+                Resolved { logical_type: LogicalType::NULL, nullable: true }
             }
             Self::Parameter(BoundParameter::Prepare { expected, .. }) => Parameter { expected: *expected },
             Self::Negate(operand) => match operand.as_ref() {
@@ -776,34 +776,34 @@ impl BoundExpr {
                     operand.result_type()
                 }
                 _ => Resolved {
-                    ty: LogicalType::BIGINT,
-                    nullable: operand.scalar_type().is_none_or(|ty| ty.nullable),
+                    logical_type: LogicalType::BIGINT,
+                    nullable: operand.scalar_type().is_none_or(|operand_type| operand_type.nullable),
                 },
             },
             Self::Numeric { function: NumericFunction::Abs, operands, .. }
             | Self::Round { operands, .. }
                 if matches!(operands.first(), Some(Self::Null)) =>
             {
-                Resolved { ty: LogicalType::NULL, nullable: true }
+                Resolved { logical_type: LogicalType::NULL, nullable: true }
             }
-            Self::StringLength { kind: StringLengthKind::Characters, operands, ty: None, .. }
+            Self::StringLength { kind: StringLengthKind::Characters, operands, result_column_type: None, .. }
                 if matches!(operands.as_ref(), [input]
-                    if matches!(input.result_type(), Resolved { ty: LogicalType::NULL, .. })) =>
+                    if matches!(input.result_type(), Resolved { logical_type: LogicalType::NULL, .. })) =>
             {
-                Resolved { ty: LogicalType::NULL, nullable: true }
+                Resolved { logical_type: LogicalType::NULL, nullable: true }
             }
-            Self::Case(case) if case.ty.is_none() && matches!(case.otherwise, Self::Null)
+            Self::Case(case) if case.result_column_type.is_none() && matches!(case.otherwise, Self::Null)
                 && case.arms.iter().all(|[_, value]| matches!(value, Self::Null)) =>
             {
-                Resolved { ty: LogicalType::NULL, nullable: true }
+                Resolved { logical_type: LogicalType::NULL, nullable: true }
             }
             _ => {
-                let Some(ty) = self.scalar_type() else {
+                let Some(column_type) = self.scalar_type() else {
                     return Unresolved;
                 };
                 let coercibility = self.collation_coercibility();
-                match ty.logical_type(coercibility) {
-                    Some(logical_type) => Resolved { ty: logical_type, nullable: ty.nullable },
+                match column_type.logical_type(coercibility) {
+                    Some(logical_type) => Resolved { logical_type, nullable: column_type.nullable },
                     None => BoundExprType::Unrepresentable,
                 }
             }
@@ -813,40 +813,40 @@ impl BoundExpr {
     pub fn scalar_type(&self) -> Option<ColumnType> {
         let (scalar, length, precision) = match self {
             Self::DefaultColumn(column) => return column.scalar_type(),
-            Self::InsertedValue(column) => return Some(column.ty),
-            Self::InsertSelectColumn { ty, .. } => return *ty,
+            Self::InsertedValue(column) => return Some(column.column_type),
+            Self::InsertSelectColumn { result_column_type, .. } => return *result_column_type,
             Self::Column(value) | Self::OuterColumn { value, .. } => {
-                let ty = value.ty();
-                return (ty.scalar != ScalarType::Untyped).then_some(ty);
+                let column_type = value.column_type();
+                return (column_type.scalar != ScalarType::Untyped).then_some(column_type);
             }
             Self::Parameter(BoundParameter::Value {
-                ty: ParameterType::Scalar(ty),
+                parameter_type: ParameterType::Scalar(column_type),
                 ..
-            }) => return Some(*ty),
+            }) => return Some(*column_type),
             Self::SignedInteger {
                 length, precision, ..
             } => (ScalarType::Integer(Signed(Bits64)), *length, *precision),
             Self::UnsignedInteger {
                 length, precision, ..
             } => (ScalarType::Integer(Unsigned(Bits64)), *length, *precision),
-            Self::Arithmetic(expression) => return expression.ty,
+            Self::Arithmetic(expression) => return expression.result_column_type,
             Self::Cast { output, .. } => return output.scalar_type(),
-            Self::Collate { ty, .. } => return *ty,
-            Self::Numeric { ty, .. }
-            | Self::Round { ty, .. }
-            | Self::IfNull { ty, .. }
-            | Self::Coalesce { ty, .. }
-            | Self::Truncate { ty, .. }
-            | Self::Power { ty, .. }
-            | Self::Logarithm { ty, .. }
-            | Self::JsonDocument { ty, .. }
-            | Self::NullIf { ty, .. }
-            | Self::Concat { ty, .. }
-            | Self::CaseConversion { ty, .. }
-            | Self::StringLength { ty, .. }
-            | Self::StringInteger { ty, .. }
-            | Self::Trim { ty, .. }
-            | Self::StringEdit { ty, .. } => return *ty,
+            Self::Collate { result_column_type, .. } => return *result_column_type,
+            Self::Numeric { result_column_type, .. }
+            | Self::Round { result_column_type, .. }
+            | Self::IfNull { result_column_type, .. }
+            | Self::Coalesce { result_column_type, .. }
+            | Self::Truncate { result_column_type, .. }
+            | Self::Power { result_column_type, .. }
+            | Self::Logarithm { result_column_type, .. }
+            | Self::JsonDocument { result_column_type, .. }
+            | Self::NullIf { result_column_type, .. }
+            | Self::Concat { result_column_type, .. }
+            | Self::CaseConversion { result_column_type, .. }
+            | Self::StringLength { result_column_type, .. }
+            | Self::StringInteger { result_column_type, .. }
+            | Self::Trim { result_column_type, .. }
+            | Self::StringEdit { result_column_type, .. } => return *result_column_type,
             Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => {
                 return Some(ColumnType {
                     scalar: ScalarType::Float64,
@@ -858,14 +858,14 @@ impl BoundExpr {
                     collation: BINARY_COLLATION,
                 })
             }
-            Self::MapCall { ty, .. }
-            | Self::ArrayCall { ty, .. }
-            | Self::ArrayLambda { ty, .. }
-            | Self::VectorCall { ty, .. } => return *ty,
-            Self::Bitwise { ty, .. } => return *ty,
-            Self::Case(case) => return case.ty,
-            Self::Literal(literal) => return Some(literal.ty),
-            Self::TemporalLiteral(literal) => return Some(literal.ty()),
+            Self::MapCall { result_column_type, .. }
+            | Self::ArrayCall { result_column_type, .. }
+            | Self::ArrayLambda { result_column_type, .. }
+            | Self::VectorCall { result_column_type, .. } => return *result_column_type,
+            Self::Bitwise { result_column_type, .. } => return *result_column_type,
+            Self::Case(case) => return case.result_column_type,
+            Self::Literal(literal) => return Some(literal.column_type),
+            Self::TemporalLiteral(literal) => return Some(literal.column_type()),
             Self::StatementTimestamp { utc, precision } => return Some(ColumnType {
                 scalar: ScalarType::DateTime,
                 nullable: !utc,
@@ -887,18 +887,20 @@ impl BoundExpr {
             Self::UnixTimestamp { local, decimal } => return Some(ColumnType {
                 scalar: if decimal.is_some() { ScalarType::Decimal } else { ScalarType::Integer(Signed(Bits64)) },
                 nullable: true,
-                precision: decimal.map_or(if local.is_some() { 12 } else { 20 }, |ty| i16::from(ty.precision())),
-                scale: decimal.map_or(0, |ty| i16::from(ty.scale())),
+                precision: decimal.map_or(if local.is_some() { 12 } else { 20 }, |decimal_type| {
+                    i16::from(decimal_type.precision())
+                }),
+                scale: decimal.map_or(0, |decimal_type| i16::from(decimal_type.scale())),
                 length: -1,
                 length_in_characters: false,
                 collation: BINARY_COLLATION,
             }),
-            Self::Aggregate(aggregate) => return aggregate.ty,
-            Self::Window(window) => return window.ty(),
-            Self::OutputColumn { ty, .. }
-            | Self::OuterOutput { ty, .. }
-            | Self::Subquery { ty, .. } => return *ty,
-            Self::Predicate(predicate) => return Some(predicate.ty()),
+            Self::Aggregate(aggregate) => return aggregate.result_column_type,
+            Self::Window(window) => return window.result_column_type(),
+            Self::OutputColumn { result_column_type, .. }
+            | Self::OuterOutput { result_column_type, .. }
+            | Self::Subquery { result_column_type, .. } => return *result_column_type,
+            Self::Predicate(predicate) => return Some(predicate.column_type()),
             Self::Boolean(_) => (ScalarType::Integer(Signed(Bits8)), 1, 1),
             Self::Null
             | Self::Negate(_)
@@ -948,13 +950,13 @@ impl BoundPredicate {
         self.any_operand(BoundExpr::uses_parameter)
     }
 
-    pub fn ty(&self) -> ColumnType {
+    pub fn column_type(&self) -> ColumnType {
         if let Self::Like([subject, pattern, _]) = self {
             return ColumnType {
                 scalar: ScalarType::Integer(Signed(sql_types::IntegerWidth::Bits64)),
                 nullable: [subject, pattern]
                     .iter()
-                    .any(|value| value.scalar_type().is_none_or(|ty| ty.nullable)),
+                    .any(|value| value.scalar_type().is_none_or(|column_type| column_type.nullable)),
                 precision: 1,
                 scale: 0,
                 length: 1,
@@ -975,7 +977,7 @@ impl BoundPredicate {
                     ..
                 }
         ) && self
-            .any_operand(|value| value.scalar_type().is_none_or(|ty| ty.nullable));
+            .any_operand(|value| value.scalar_type().is_none_or(|column_type| column_type.nullable));
         ColumnType {
             scalar: ScalarType::Integer(Signed(Bits32)),
             nullable,

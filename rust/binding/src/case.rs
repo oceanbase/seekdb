@@ -63,7 +63,7 @@ impl BindCase for BoundCase {
         } else {
             BoundExpr::Null
         };
-        Ok(Some(Self { operand, arms: bound_arms, otherwise, ty: None }))
+        Ok(Some(Self { operand, arms: bound_arms, otherwise, result_column_type: None }))
     }
 }
 
@@ -130,8 +130,8 @@ impl<'sql> CaseInput<'sql> {
         let values = bound.arms.iter().map(|arm| &arm[1])
             .chain(std::iter::once(&bound.otherwise));
         crate::type_rules::explicit_collation(values.clone())?;
-        if let Some(ty) = result_type(values, context.connection_collation) {
-            bound.ty = ty;
+        if let Some(result_column_type) = result_type(values, context.connection_collation) {
+            bound.result_column_type = result_column_type;
         } else if scope.lambda.is_none() {
             return Ok(None);
         }
@@ -143,8 +143,8 @@ pub(crate) fn result_type<'a>(
     values: impl Iterator<Item = &'a BoundExpr> + Clone,
     connection_collation: u16,
 ) -> Option<Option<ColumnType>> {
-    if let Some(ty) = crate::scalar::conditional_label_type(values.clone(), connection_collation) {
-        return Some(Some(ty));
+    if let Some(label_type) = crate::scalar::conditional_label_type(values.clone(), connection_collation) {
+        return Some(Some(label_type));
     }
     let mut merged: Option<ColumnType> = None;
     let mut nullable = false;
@@ -156,27 +156,27 @@ pub(crate) fn result_type<'a>(
             nullable = true;
             continue;
         }
-        let mut ty = value.scalar_type()?;
+        let mut arm_type = value.scalar_type()?;
         if let Some(collation) = collation {
-            if ty.scalar == ScalarType::Varchar
-                && crate::scalar::same_utf8mb4_charset(ty.collation, collation.catalog_id())
+            if arm_type.scalar == ScalarType::Varchar
+                && crate::scalar::same_utf8mb4_charset(arm_type.collation, collation.catalog_id())
             {
-                ty.collation = collation.catalog_id();
+                arm_type.collation = collation.catalog_id();
             }
         }
-        let exact = ty.scalar.integer().is_some()
+        let exact = arm_type.scalar.integer().is_some()
             || matches!(
-                ty.scalar,
+                arm_type.scalar,
                 ScalarType::Decimal | ScalarType::UnsignedDecimal | ScalarType::CompactDecimal
             );
-        if (!exact && ty.scalar != ScalarType::Varchar)
+        if (!exact && arm_type.scalar != ScalarType::Varchar)
             || merged.is_some_and(|previous| previous.scalar.is_numeric() != exact)
         {
             return None;
         }
-        nullable |= ty.nullable;
+        nullable |= arm_type.nullable;
         if exact {
-            let (digits, scale) = numeric_accuracy(ty);
+            let (digits, scale) = numeric_accuracy(arm_type);
             if digits < 0 || scale < 0 {
                 return None;
             }
@@ -184,21 +184,21 @@ pub(crate) fn result_type<'a>(
             fractional = fractional.max(scale);
         }
         merged = if merged.is_some() {
-            merge_types(merged, Some(ty))?
+            merge_types(merged, Some(arm_type))?
         } else {
-            Some(ty)
+            Some(arm_type)
         };
     }
-    if let Some(ty) = &mut merged {
-        ty.nullable = nullable;
-        if ty.scalar.is_numeric() {
-            ty.scalar = promote_small_integer(ty.scalar);
+    if let Some(merged_type) = &mut merged {
+        merged_type.nullable = nullable;
+        if merged_type.scalar.is_numeric() {
+            merged_type.scalar = promote_small_integer(merged_type.scalar);
             let precision = integral.checked_add(fractional)?;
-            if ty.scalar == ScalarType::CompactDecimal && precision > 65 {
+            if merged_type.scalar == ScalarType::CompactDecimal && precision > 65 {
                 return None;
             }
-            ty.precision = precision.min(65);
-            ty.scale = fractional.min(30);
+            merged_type.precision = precision.min(65);
+            merged_type.scale = fractional.min(30);
         }
     }
     Some(merged)

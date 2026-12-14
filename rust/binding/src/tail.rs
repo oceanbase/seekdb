@@ -155,7 +155,7 @@ impl<'sql> TailInput<'sql> {
                     };
                     BoundExpr::OutputColumn {
                         index: crate::OutputOrdinal(index),
-                        ty: column.expression.scalar_type(),
+                        result_column_type: column.expression.scalar_type(),
                     }
                 }
                 OrderInput::Expression(operand) => {
@@ -192,8 +192,8 @@ impl<'sql> TailInput<'sql> {
                         bound.map(|expression| {
                             let cast_signed = expression
                                 .scalar_type()
-                                .is_none_or(|ty| {
-                                    !matches!(ty.scalar.integer(), Some(sql_types::IntegerType::Signed(_)))
+                                .is_none_or(|column_type| {
+                                    !matches!(column_type.scalar.integer(), Some(sql_types::IntegerType::Signed(_)))
                                 });
                             LimitValue {
                                 expression,
@@ -291,7 +291,7 @@ fn find_output_column<E>(
     Ok(match found {
         Some((index, column)) => OutputReference::Found(BoundExpr::OutputColumn {
             index: crate::OutputOrdinal(index),
-            ty: column.expression.scalar_type(),
+            result_column_type: column.expression.scalar_type(),
         }),
         None => OutputReference::Missing,
     })

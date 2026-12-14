@@ -98,7 +98,7 @@ impl BindArithmetic for Arithmetic {
             }
             _ => (ScalarType::Float64, -1, -1),
         };
-        let ty = ColumnType {
+        let result_column_type = ColumnType {
             scalar,
             nullable,
             precision,
@@ -111,7 +111,7 @@ impl BindArithmetic for Arithmetic {
             operator,
             left,
             right,
-            ty: Some(ty),
+            result_column_type: Some(result_column_type),
         })))
     }
 }
@@ -185,7 +185,7 @@ struct ArithmeticOperand {
 
 impl ArithmeticOperand {
     fn from_expression(expression: &BoundExpr) -> Option<Self> {
-        let Some(ty) = expression.scalar_type() else {
+        let Some(operand_type) = expression.scalar_type() else {
             return Some(Self {
                 exact: None,
                 floating: false,
@@ -193,9 +193,9 @@ impl ArithmeticOperand {
                 nullable: true,
             });
         };
-        let integer = ty.scalar.integer().map(|ty| matches!(ty, Signed(_)));
+        let integer = operand_type.scalar.integer().map(|integer_type| matches!(integer_type, Signed(_)));
         let exact = integer
-            .or(match ty.scalar {
+            .or(match operand_type.scalar {
                 ScalarType::Decimal | ScalarType::CompactDecimal => Some(true),
                 ScalarType::UnsignedDecimal => Some(false),
                 _ => None,
@@ -203,24 +203,24 @@ impl ArithmeticOperand {
             .map(|signed| ExactNumber {
                 integer: integer.is_some(),
                 signed,
-                precision: ty.precision,
-                scale: ty.scale,
+                precision: operand_type.precision,
+                scale: operand_type.scale,
             });
         let floating = matches!(
-            ty.scalar,
+            operand_type.scalar,
             ScalarType::Float32 | ScalarType::Float64 | ScalarType::UnsignedFloat32 | ScalarType::UnsignedFloat64
         );
-        if exact.is_some() || floating || ty.scalar == ScalarType::HexString
+        if exact.is_some() || floating || operand_type.scalar == ScalarType::HexString
             || (matches!(
                 expression,
                 BoundExpr::Parameter(BoundParameter::Value { .. })
-            ) && matches!(ty.scalar, ScalarType::Character | ScalarType::Varchar))
+            ) && matches!(operand_type.scalar, ScalarType::Character | ScalarType::Varchar))
         {
             Some(Self {
                 exact,
                 floating,
-                scale: ty.scale,
-                nullable: ty.nullable,
+                scale: operand_type.scale,
+                nullable: operand_type.nullable,
             })
         } else {
             None

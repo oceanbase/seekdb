@@ -231,7 +231,7 @@ fn table_columns<E>(
         }
         let mut column = query_output_column(output, index, name, rollup);
         if casts_into_variables {
-            column.ty = variable_projection_type(column.ty, context.connection_collation);
+            column.column_type = variable_projection_type(column.column_type, context.connection_collation);
         }
         columns.push(column);
     }
@@ -340,7 +340,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     }
     for (column, output) in working_columns.iter_mut().zip(&anchor.projection) {
         if crate::set::is_null_output(&output.expression) {
-            column.ty = ColumnType {
+            column.column_type = ColumnType {
                 scalar: ScalarType::Varchar,
                 nullable: true,
                 precision: -1,
@@ -349,10 +349,10 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
                 length_in_characters: false,
                 collation: 63,
             };
-        } else if column.ty.scalar == ScalarType::Untyped {
+        } else if column.column_type.scalar == ScalarType::Untyped {
             return Ok(None);
         }
-        column.ty.nullable = true;
+        column.column_type.nullable = true;
     }
     let (direct, illegal_join) = working_table_sources(step_syntax, name, context);
     if direct != self_references(step_syntax, name, context) {
@@ -427,7 +427,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         .map(|(index, (column, output))| OutputColumn {
             expression: BoundExpr::OutputColumn {
                 index: crate::OutputOrdinal(index),
-                ty: Some(column.ty),
+                result_column_type: Some(column.column_type),
             },
             source_name: output.source_name.clone(),
             original_name: None,
