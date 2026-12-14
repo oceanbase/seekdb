@@ -47,14 +47,13 @@ impl CharacterSet {
     }
 }
 
-/// The catalog IDs match OceanBase. All three SQL text collations use PAD SPACE.
-/// Raw BINARY/VARBINARY uses byte comparison and has its own catalog ID (63).
+/// All supported SQL text collations use PAD SPACE. Variant order is private.
+/// Raw BINARY/VARBINARY values have no text collation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-#[repr(u8)]
 pub enum TextCollation {
-    Utf8mb4GeneralCi = 45,
-    Utf8mb4Bin = 46,
-    Utf8mb4UnicodeCi = 224,
+    Utf8mb4GeneralCi,
+    Utf8mb4Bin,
+    Utf8mb4UnicodeCi,
 }
 
 impl TextCollation {
@@ -72,18 +71,32 @@ impl TextCollation {
         }
     }
 
+    /// OceanBase/MySQL codes for numeric column metadata, SQL variables and
+    /// reading older records. Never derive these from Rust discriminants.
     pub const fn catalog_id(self) -> u16 {
-        self as u16
+        match self {
+            Self::Utf8mb4GeneralCi => 45,
+            Self::Utf8mb4Bin => 46,
+            Self::Utf8mb4UnicodeCi => 224,
+        }
     }
 
+    /// Supported rules, in no particular order. Positions are not stable IDs.
+    pub const ALL: [Self; 3] = [
+        Self::Utf8mb4GeneralCi,
+        Self::Utf8mb4Bin,
+        Self::Utf8mb4UnicodeCi,
+    ];
+
     pub fn from_catalog_id(id: u16) -> Option<Self> {
-        [
-            Self::Utf8mb4GeneralCi,
-            Self::Utf8mb4Bin,
-            Self::Utf8mb4UnicodeCi,
-        ]
-        .into_iter()
-        .find(|collation| collation.catalog_id() == id)
+        Self::ALL.into_iter().find(|rule| rule.catalog_id() == id)
+    }
+
+    /// Persisted names are canonical. SQL spelling aliases are accepted only at input.
+    pub fn from_catalog_name(name: &[u8]) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|rule| rule.sql_name().as_bytes() == name)
     }
 
     pub fn from_sql_name(name: &[u8]) -> Option<Self> {
@@ -135,7 +148,12 @@ mod tests {
             ("Utf8mb4_UNICODE_ci", 224, TextCollation::Utf8mb4UnicodeCi),
         ] {
             assert_eq!(TextCollation::from_sql_name(name.as_bytes()), Some(rule));
+            assert_eq!(rule.catalog_id(), id);
             assert_eq!(TextCollation::from_catalog_id(id), Some(rule));
+            assert_eq!(
+                TextCollation::from_catalog_name(rule.sql_name().as_bytes()),
+                Some(rule)
+            );
             assert_eq!(
                 TextCollation::from_sql_name(rule.sql_name().as_bytes()),
                 Some(rule)
@@ -145,6 +163,9 @@ mod tests {
                 Some(CharacterSet::Utf8mb4)
             );
         }
+        assert_eq!(size_of::<TextCollation>(), 1);
+        assert_eq!(TextCollation::from_catalog_name(b"utf8_bin"), None);
+        assert_eq!(TextCollation::from_catalog_name(b"45"), None);
         assert_eq!(CharacterSet::from_collation_id(BINARY_COLLATION), None);
         assert_eq!(CharacterSet::from_sql_name(b"BiNaRy"), None);
         assert_eq!(

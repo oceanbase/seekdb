@@ -129,7 +129,7 @@ fn text_type(nullable: bool) -> ColumnType {
         scale: 0,
         length: 256,
         length_in_characters: true,
-        collation: 45,
+        collation: sql_types::TextCollation::DEFAULT.catalog_id(),
     }
 }
 

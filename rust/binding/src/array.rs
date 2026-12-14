@@ -21,7 +21,7 @@ use sql_types::{
 use crate::BoundExpr;
 use crate::types::{ArrayElement, BINARY_COLLATION, ColumnType, ScalarType};
 
-const COLLECTION_COLLATION: u16 = 46;
+const COLLECTION_COLLATION: u16 = sql_types::TextCollation::Utf8mb4Bin.catalog_id();
 const MAX_COLLECTION_LENGTH: i32 = 536_870_911;
 
 pub use crate::bound::ArrayFunction;

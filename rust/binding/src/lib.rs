@@ -219,8 +219,8 @@ impl Default for BindingContext<'_> {
             allow_stored_rowid_hint: false,
             creating_view: None,
             values_target: &[],
-            connection_collation: 45,
-            cast_default_collation: 45,
+            connection_collation: sql_types::TextCollation::DEFAULT.catalog_id(),
+            cast_default_collation: sql_types::TextCollation::DEFAULT.catalog_id(),
             max_allowed_packet: None,
         }
     }
