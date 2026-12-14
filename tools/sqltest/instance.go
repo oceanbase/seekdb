@@ -9,18 +9,23 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
+
+	"sqltest/internal/pgtest"
 )
 
-// An instance owns one data directory across all starts in a case.
+// An instance owns one data directory across cases and explicit restarts.
 type instance struct {
-	binary  string
-	dir     string
-	port    int
-	starts  int
-	process *process
+	binary   string
+	password string
+	dir      string
+	port     int
+	starts   int
+	process  *process
 }
 
 type process struct {
@@ -45,20 +50,76 @@ func workerPorts(count int) ([]int, error) {
 	return ports, nil
 }
 
-func initInstance(ctx context.Context, binary, dir string, port int) (*instance, error) {
+var parameterPattern = regexp.MustCompile("^[A-Za-z_][a-zA-Z0-9_.-]*=[a-zA-Z0-9_./:+-]+$")
+
+func openInstance(ctx context.Context, binary, dir string, port int, parameters []string, password string) (*instance, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	data := filepath.Join(dir, "instance")
 	if err := os.Mkdir(data, 0700); err != nil {
 		return nil, err
 	}
-	init := exec.CommandContext(ctx, binary, "init", "--listen-address=127.0.0.1", "--pg-port="+strconv.Itoa(port))
-	init.Dir = data
-	if output, err := init.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("initialize SeekDB in %s: %w\n%s", data, err, output)
+	args := []string{"init", "--listen-address=127.0.0.1", "--pg-port=" + strconv.Itoa(port)}
+	positions := map[string]int{}
+	for _, param := range parameters {
+		key, value, _ := strings.Cut(param, "=")
+		key = strings.ReplaceAll(strings.ToLower(key), "-", "_")
+		if !parameterPattern.MatchString(param) || key == "pg_port" || key == "listen_address" {
+			return nil, fmt.Errorf("invalid or reserved seekdb parameter %q", param)
+		}
+		flag := "--" + key + "=" + value
+		if pos, ok := positions[key]; ok {
+			args[pos] = flag
+		} else {
+			positions[key] = len(args)
+			args = append(args, flag)
+		}
 	}
-	return &instance{binary: binary, dir: data, port: port}, nil
+	log, err := os.Create(filepath.Join(dir, "console.log"))
+	if err != nil {
+		return nil, err
+	}
+	init := exec.CommandContext(ctx, binary, args...)
+	init.Dir = data
+	init.Stdout, init.Stderr = log, log
+	if err := errors.Join(init.Run(), log.Close()); err != nil {
+		return nil, fmt.Errorf("initialize SeekDB: %w, see %s", err, log.Name())
+	}
+	db := &instance{binary: binary, dir: data, port: port, password: password}
+	if err := db.Start(ctx); err != nil {
+		return nil, errors.Join(err, db.CloseAfterFailure())
+	}
+	return db, nil
 }
 
-func (s *instance) start(ctx context.Context) error {
+func (s *instance) config() pgtest.Config {
+	return pgtest.Config{Port: uint16(s.port), User: "root", Password: s.password, Database: "test"}
+}
+func (s *instance) Running() bool { return s.process != nil }
+func (s *instance) Close() error {
+	if !s.Running() {
+		return nil
+	}
+	return s.Stop(context.Background(), false)
+}
+
+// An unexpected exit is already part of the failed attempt. Only report
+// errors from releasing the child, so a crash cannot prevent the retry.
+func (s *instance) CloseAfterFailure() error {
+	p := s.process
+	if p == nil {
+		return nil
+	}
+	s.process = nil
+	err := p.cmd.Process.Kill()
+	<-p.done
+	if errors.Is(err, os.ErrProcessDone) {
+		return nil
+	}
+	return err
+}
+
+func (s *instance) Start(ctx context.Context) error {
 	if s.process != nil {
 		return errors.New("instance is already running")
 	}
@@ -72,7 +133,8 @@ func (s *instance) start(ctx context.Context) error {
 	defer log.Close()
 	cmd := exec.Command(s.binary)
 	cmd.Dir = s.dir
-	cmd.Env = append(os.Environ(), "SEEKDB_ROOT_PASSWORD=")
+	isolateProcess(cmd)
+	cmd.Env = append(os.Environ(), "SEEKDB_ROOT_PASSWORD="+s.password)
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Start(); err != nil {
 		return err
@@ -100,13 +162,17 @@ func (s *instance) start(ctx context.Context) error {
 				return err
 			}
 			if bytes.Contains(output, ready) {
-				return nil
+				return pgtest.Ping(ctx, s.config())
 			}
 		}
 	}
 }
 
-func (s *instance) stop(ctx context.Context, sig syscall.Signal) error {
+func (s *instance) Stop(ctx context.Context, force bool) error {
+	sig := syscall.SIGTERM
+	if force {
+		sig = syscall.SIGKILL
+	}
 	p := s.process
 	if p == nil {
 		return errors.New("instance is stopped")

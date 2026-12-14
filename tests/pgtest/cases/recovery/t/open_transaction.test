@@ -1,3 +1,4 @@
+--disable_query_log
 CREATE TABLE recovery(id BIGINT PRIMARY KEY, value BIGINT);
 INSERT INTO recovery VALUES (1, 10);
 BEGIN;
@@ -17,3 +18,5 @@ INSERT INTO recovery VALUES (4, 60);
 --shutdown
 --start
 SELECT id, value FROM recovery ORDER BY id;
+
+DROP TABLE recovery;

@@ -115,18 +115,3 @@ func selectCases(root string, selectors []string, list string) ([]caseFiles, err
 	}
 	return cases, nil
 }
-
-type caseFiles struct{ name, test, result string }
-
-func validateCase(c caseFiles) error {
-	for _, p := range []string{c.test, c.result} {
-		info, err := os.Stat(p)
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("expected file at %s", p)
-		}
-	}
-	return nil
-}

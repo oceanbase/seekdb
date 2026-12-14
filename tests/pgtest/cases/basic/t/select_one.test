@@ -1,1 +1,2 @@
+--disable_query_log
 SELECT 1 AS value;

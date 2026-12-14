@@ -1,3 +1,4 @@
+--disable_query_log
 CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT);
 CREATE UNIQUE INDEX by_amount ON events(amount);
 BEGIN;
@@ -36,3 +37,5 @@ SELECT id, amount FROM events ORDER BY id;
 --start
 SELECT id, amount FROM events ORDER BY id;
 SELECT id FROM events WHERE amount=11;
+
+DROP TABLE events;

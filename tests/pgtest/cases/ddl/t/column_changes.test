@@ -1,3 +1,4 @@
+--disable_query_log
 CREATE TABLE public.events (id BIGINT PRIMARY KEY, payload VARCHAR(30) NOT NULL);
 INSERT INTO public.events VALUES (1, 'old');
 SELECT payload FROM events WHERE id=1;
@@ -47,3 +48,5 @@ SELECT id, payload, score FROM public.events ORDER BY id;
 SELECT id, payload, score FROM public.events ORDER BY id;
 DELETE FROM public.events WHERE id = 2;
 SELECT id FROM public.events WHERE score = 19;
+
+DROP TABLE public.events;

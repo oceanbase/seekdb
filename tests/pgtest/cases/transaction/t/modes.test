@@ -1,3 +1,4 @@
+--disable_query_log
 CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT);
 INSERT INTO events VALUES (1, 10);
 --connect reader
@@ -63,3 +64,7 @@ SET SESSION TRANSACTION READ WRITE;
 --error 25006
 CREATE TABLE blocked(id BIGINT PRIMARY KEY);
 CREATE TABLE allowed(id BIGINT PRIMARY KEY);
+
+SET autocommit=1;
+DROP TABLE events;
+DROP TABLE allowed;

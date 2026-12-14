@@ -1,3 +1,4 @@
+--disable_query_log
 -- A semicolon inside a value, identifier or comment is not a terminator.
 CREATE TABLE sentences (
     id BIGINT PRIMARY KEY, /* ; */
@@ -10,3 +11,5 @@ INSERT INTO sentences VALUES (2, 'it''s; ok'); -- ;
 */
 SELECT id, `my_text` AS sentence
 FROM sentences ORDER BY id; SELECT 3 AS `n;x`;
+
+DROP TABLE sentences;

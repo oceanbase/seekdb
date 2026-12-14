@@ -1,3 +1,4 @@
+--disable_query_log
 CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT);
 INSERT INTO events VALUES (1, 10), (2, 20);
 CREATE INDEX by_value ON events(value);
@@ -20,3 +21,5 @@ UPDATE events SET value=30 WHERE id=2;
 CREATE INDEX by_value ON events(value);
 SELECT id FROM events WHERE value=30;
 SELECT id FROM events WHERE value=20;
+
+DROP TABLE events;

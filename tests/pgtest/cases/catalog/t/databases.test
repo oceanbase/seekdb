@@ -1,3 +1,4 @@
+--disable_query_log
 CREATE DATABASE app;
 CREATE DATABASE app_next;
 --error 42P04
@@ -47,3 +48,7 @@ SELECT id FROM events;
 CREATE TABLE events(id BIGINT PRIMARY KEY);
 INSERT INTO events VALUES (1);
 SELECT id FROM events;
+
+USE test;
+DROP DATABASE app;
+DROP DATABASE app_next;

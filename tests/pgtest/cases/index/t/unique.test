@@ -1,3 +1,4 @@
+--disable_query_log
 CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT);
 INSERT INTO events VALUES (1, 10), (2, 10), (3, NULL), (4, NULL);
 --error 23505
@@ -29,3 +30,5 @@ SELECT id FROM events WHERE value=30;
 DROP INDEX by_value ON events;
 INSERT INTO events VALUES (9, 30);
 SELECT id FROM events WHERE value=30 ORDER BY id;
+
+DROP TABLE events;

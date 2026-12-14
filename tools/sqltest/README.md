@@ -2,7 +2,7 @@
 
 Use Go 1.25 or later. From the repository root, run the client from source.
 Go builds the runner once per invocation and caches build artifacts.
-Each case initializes a fresh local SeekDB instance and opens a pgx session
+Each worker starts a local SeekDB instance. Each case opens a fresh pgx session
 named `default` in database `test` as `root`. Running cases requires
 `--seekdb`. Listing them does not.
 
@@ -21,15 +21,28 @@ with one selector per line. Relative list paths start at `--test-root`
 runner discovers every case.
 
 Cases run one at a time by default. Use `-j N` to run up to N cases in parallel.
-Each worker uses a distinct port and starts a fresh instance for each case.
-Results print as cases finish. A failure does not stop the remaining cases.
+Each worker has a distinct port and reuses its instance across successful cases.
+Close transactions and drop objects created by your case. Use `--init-files`
+for SQL files to run on every new instance. Use `--query 'SELECT 1'` for a
+single query outside the case runner.
 
-The default one-minute timeout starts when a worker picks up a case and
-includes instance startup.
-Change it with `--timeout 2m`. Failed runs retain their working directories.
-Use `--run-dir DIR` to keep successful runs there too. Each start has a
-separate console log. A result mismatch prints the first difference and
-saves the actual output in `output.reject`.
+Worker startup gets up to three attempts. Ordinary failures, including
+timeouts and mismatches, get one retry on a fresh instance. Script errors,
+skips and cancellation do not trigger a retry. The default limit is ten
+minutes per case attempt, excluding worker startup. Set it with
+`--case-timeout 2m` or `--timeout 2m`.
+
+Use `--run-dir DIR` to choose the parent of the temporary run directory.
+Successful runs clean it up. A mismatch saves actual output to
+`<test-root>/rejects/<suite>/<name>.reject`. The terminal shows a progress
+table. Redirected output includes worker and attempt numbers on stderr.
+The summary counts startup errors, retries and recoveries separately.
+
+The optional `<test-root>/sqltest.yaml` accepts `user`, `password`,
+`init-files`, `suite-session-sql`, `ignore-trailing-space`,
+`score-result-decimals` and `suite-score-result-decimals`. Paths in
+`init-files` are relative to the test root. Explicit command line flags
+override the corresponding settings.
 
 ## Write a case
 
@@ -39,15 +52,15 @@ Strings and quoted identifiers follow SeekDB's default quoting rules.
 SQL comments can use `-- ` (with a space), `#` or `/* ... */`.
 Place each control directive on its own line between statements.
 
-The runner uses the PostgreSQL simple query protocol. Each result set
+The runner uses the PostgreSQL simple query protocol. By default it logs
+SQL text with its delimiter. Use `--disable_query_log` for results alone. Each result set
 starts with column names, even for zero rows. Columns are tab-separated
-and nulls print as `NULL`. Statements without a result set produce no
-output. An unexpected SQL error fails the case.
+and nulls print as `NULL`. Statements without a result set add no rows. An unexpected SQL error fails the case.
 
 | Directive | Action |
 | --- | --- |
 | `--connect c1` | Open a new session named `c1` and select it. |
-| `--switch c1` | Select an existing session without changing its transaction. |
+| `--switch c1` or `--connection c1` | Select an existing session without changing its transaction. |
 | `--disconnect c1` | Close that session. If it was current, switch or connect before issuing SQL. |
 | `--send` | Send the next SQL statement without reading its response. |
 | `--reap` | Read the current session's pending response and append its output here. |
@@ -67,6 +80,14 @@ open transaction can survive until the crash. Both stop commands discard
 all sessions and outstanding requests. An unchecked `--error` expectation
 still fails the case. Only `--start` is valid while the instance is stopped.
 
+The [script case](../../tests/pgtest/cases/runner/t/script.test) combines
+`--let`, `query_get_value`, `if`, `while`, `--eval`, file commands, `--source`,
+sorting and replacements. Session variables include `$current_connection`,
+`$pg_port` and `$sqlstate`. Legacy connection variable aliases refer to the
+same worker. For SQL errors use PostgreSQL SQLSTATE codes. Metadata comes
+from RowDescription, notices from the server and transaction state changes
+from ReadyForQuery. Connections are limited to the worker's TCP endpoint.
+
 See [concurrent writes](../../tests/pgtest/cases/concurrency/t/row_lock.test)
 and [crash recovery](../../tests/pgtest/cases/recovery/t/open_transaction.test).
 Keep protocol assertions, timing checks and concurrent client retries in
@@ -77,6 +98,6 @@ requires observing the engine's WAL recycling progress.
 
 ## Origins
 
-Case selection, result comparison and instance management were adapted
-from `seekdb_test/tools/sqltest` at
-`f3d7e8d2c06cd513e121527a3ba3ea87e022e5aa`.
+The scheduler, interpreter and comparison logic come from
+`seekdb_test/tools/sqltest` at `327ed00f1d`, adapted for PostgreSQL and
+SeekDB's local instance lifecycle.
