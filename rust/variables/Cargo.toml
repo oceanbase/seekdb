@@ -11,9 +11,3 @@ crate-type = ["rlib"]
 
 [dependencies]
 logger = { workspace = true }
-sql-decimal = { workspace = true }
-
-[build-dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_yaml_ng = "0.10.0"
-sql-decimal = { workspace = true }

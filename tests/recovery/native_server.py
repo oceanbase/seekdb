@@ -194,7 +194,13 @@ def run_instance_settings(binary, work):
             expect_error(client, "ALTER SYSTEM SET syslog_level='bogus'", "22023")
             expect_error(client, "ALTER SYSTEM SET missing_parameter=1", "42704")
             expect_error(client, "ALTER SYSTEM SET version='bogus'", "22023")
-            expect_error(client, "ALTER SYSTEM SET _enable_parallel_ddl=false", "22023")
+            expect_error(client, "ALTER SYSTEM SET _enable_parallel_ddl=false", "42704")
+            expect_error(client, "ALTER SYSTEM SET syslog_level=NULL", "22023")
+            expect_error(client, "SET GLOBAL memory_budget='1G'", "42704")
+            expect_error(client, "SET SESSION time_zone='+00:00'", "42704")
+            expect_error(client, "SELECT @@global.sql_mode", "42704")
+            assert client.execute("SHOW VARIABLES LIKE 'time_zone'").fetchall() == []
+            assert client.execute("SHOW GLOBAL VARIABLES LIKE 'memory_budget'").fetchall() == []
             expect_error(client, "ALTER SYSTEM SET pg_port=5555 SCOPE=MEMORY", "22023")
             assert observer.execute("SELECT @@GLOBAL.syslog_level").fetchone() == (
                 "INFO,engine=DEBUG",)
@@ -221,6 +227,14 @@ def run_instance_settings(binary, work):
         assert client.execute(query).fetchone() == ("INFO", None, "DEFAULT", 0)
     with server(binary, directory, None, log) as port, connect(port, None) as client:
         assert client.execute(query).fetchone() == ("INFO", None, "DEFAULT", 0)
+
+    rejected = subprocess.run([binary, "--memory-budget=1G"], cwd=directory,
+                              capture_output=True, text=True, timeout=10)
+    assert rejected.returncode and "usage:" in rejected.stderr, rejected
+    with path.open("a") as file:
+        file.write("memory_budget = 1G\n")
+    rejected = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
+    assert rejected.returncode and "unknown configuration key" in rejected.stderr, rejected
 
 
 def run_error_fields(binary, work):
