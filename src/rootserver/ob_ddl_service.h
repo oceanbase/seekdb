@@ -19,6 +19,7 @@
 
 #include "lib/ob_define.h"
 #include <inttypes.h>
+#include <optional>
 #include "share/ob_define.h"
 #include "lib/container/ob_iarray.h"
 #include "lib/string/ob_string.h"
@@ -79,6 +80,7 @@ namespace wal
 namespace rootserver
 {
 class ObDDLOperator;
+class ObTableCreator;
 class ObRuntimeDDLService;
 class ObDDLSQLTransaction;
 //class ObFreezeInfoManager;
@@ -221,7 +223,8 @@ public:
       share::schema::ObSchemaGetterGuard &schema_guard,
       ObDDLOperator &ddl_operator,
       common::ObMySQLTransaction &trans,
-      common::ObIArray<share::schema::ObTableSchema> *global_idx_schema_array = NULL);
+      common::ObIArray<share::schema::ObTableSchema> *global_idx_schema_array,
+      std::optional<ObTableCreator> *deferred_lob_creator);
   int redistribute_column_ids(
       ObTableSchema &new_table_schema);
   int add_new_column_to_table_schema(
@@ -1551,7 +1554,8 @@ int check_will_be_having_domain_index_operation(
       common::ObMySQLTransaction &trans,
       const bool need_sync_schema_version,
       bool &is_add_lob,
-      const bool is_hybrid_vector_column=false);
+      const bool is_hybrid_vector_column=false,
+      std::optional<ObTableCreator> *deferred_lob_creator = nullptr);
   int lock_tables_of_database_for_drop(const share::schema::ObDatabaseSchema &database_schema,
                                        ObMySQLTransaction &trans);
   int lock_tables_in_recyclebin(const share::schema::ObDatabaseSchema &database_schema,
@@ -1571,7 +1575,8 @@ int check_will_be_having_domain_index_operation(
       const ObTableSchema &table_schema,
       const int64_t new_data_table_schema_version,
       const ObIArray<std::pair<uint64_t, int64_t>> &aux_schema_versions,
-      ObDDLSQLTransaction &trans);
+      ObDDLSQLTransaction &trans,
+      bool data_table_protected = false);
 
 public:
   int create_aux_index(

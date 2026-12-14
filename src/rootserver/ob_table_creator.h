@@ -51,7 +51,7 @@ public:
       const common::ObIArray<uint64_t> &dest_table_ids,
       share::schema::ObSchemaGetterGuard &schema_guard,
       const bool need_tablet_cnt_check);
-  int execute();
+  int execute(const storage::LobBindingDefense *defense = nullptr);
 
   // create tablets in some tables, one of which is data table, others are its local indexes
   //

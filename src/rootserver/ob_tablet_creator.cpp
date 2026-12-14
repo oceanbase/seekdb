@@ -293,7 +293,7 @@ int ObTabletCreator::add_create_tablet_arg(const ObTabletCreatorArg &arg)
   return ret;
 }
 
-int ObTabletCreator::execute()
+int ObTabletCreator::execute(const storage::LobBindingDefense *defense)
 {
   int ret = OB_SUCCESS;
   ObTimeoutCtx ctx;
@@ -311,7 +311,9 @@ int ObTabletCreator::execute()
       int64_t buf_len = batch_arg->batch_arg_.get_serialize_size();
       int64_t pos = 0;
       char *buf = (char*)allocator_.alloc(buf_len);
-      if (OB_ISNULL(buf)) {
+      if (nullptr != defense && !batch_arg->batch_arg_.set_binding_info_outside_create()) {
+        ret = OB_ERR_UNEXPECTED;
+      } else if (OB_ISNULL(buf)) {
         ret = OB_ALLOCATE_MEMORY_FAILED;
       } else if (OB_FAIL(batch_arg->batch_arg_.serialize(buf, buf_len, pos))) {
       } else if (OB_FAIL(share::ObShareUtil::set_default_timeout_ctx(ctx, default_timeout_ts))) {
@@ -328,7 +330,8 @@ int ObTabletCreator::execute()
                                         K(batch_arg->batch_arg_), "cost_ts", end_time - start_time);
         if (OB_SUCC(ret) && batch_arg->batch_arg_.set_binding_info_outside_create()) {
           const int64_t start_time = ObTimeUtility::current_time();
-          if (OB_FAIL(ObTabletBindingMdsHelper::modify_tablet_binding_for_create(batch_arg->batch_arg_, ctx.get_abs_timeout(), trans_))) {
+          if (OB_FAIL(ObTabletBindingMdsHelper::modify_tablet_binding_for_create(
+                  batch_arg->batch_arg_, ctx.get_abs_timeout(), trans_, defense))) {
           }
           const int64_t end_time = ObTimeUtility::current_time();
           LOG_INFO("modify binding for create", KR(ret), K(buf_len), K(batch_arg->batch_arg_.tablets_.count()),

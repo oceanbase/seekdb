@@ -2914,8 +2914,15 @@ int ObBasicSessionInfo::is_select_index_enabled(bool &select_index_enabled) cons
 
 int ObBasicSessionInfo::set_autocommit(bool autocommit)
 {
-  sys_vars_cache_.set_autocommit(autocommit);
-  return sys_var_inc_info_.add_sys_var_id(SYS_VAR_AUTOCOMMIT);
+  int ret = OB_SUCCESS;
+  // Inner sessions load variables lazily. PX needs the backing object for
+  // every ID in the change list, even for a temporary cache override.
+  if (OB_FAIL(ensure_sys_var_loaded(SYS_VAR_AUTOCOMMIT))) {
+  } else if (OB_FAIL(sys_var_inc_info_.add_sys_var_id(SYS_VAR_AUTOCOMMIT))) {
+  } else {
+    sys_vars_cache_.set_autocommit(autocommit);
+  }
+  return ret;
 }
 
 int ObBasicSessionInfo::get_explicit_defaults_for_timestamp(

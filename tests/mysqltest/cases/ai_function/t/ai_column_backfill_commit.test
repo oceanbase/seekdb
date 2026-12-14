@@ -80,5 +80,26 @@ let $wait_condition = $baseline_ready AND a.spec_version = 2;
 --enable_query_log
 select id, body, answer from ai_backfill_commit.docs;
 
+# The first JSON column creates LOB tablets. Reuse their bindings for
+# out-of-row writes on both partitions after the AI baseline completes.
+create table ai_backfill_commit.lob_docs(id int primary key, body varchar(80))
+  partition by hash(id) partitions 2;
+insert into ai_backfill_commit.lob_docs values (1, 'one'), (2, 'two');
+alter table ai_backfill_commit.lob_docs add column tags json AI COLUMN (
+  AI_COMPLETE('ai_backfill_commit_model', body)
+) WITH (sync_mode='async', max_retries=0);
+--disable_query_log
+let $wait_condition = SELECT COUNT(*) = 1 FROM oceanbase.__all_ai_column a
+  JOIN oceanbase.__all_table t ON t.table_id = a.table_id
+  JOIN oceanbase.__all_database d ON d.database_id = t.database_id
+  WHERE d.database_name = 'ai_backfill_commit' AND t.table_name = 'lob_docs'
+    AND a.spec_version = 1 AND a.scan_spec = 1 AND a.backfilled_spec = 1;
+--source include/wait_condition.inc
+--enable_query_log
+alter table ai_backfill_commit.lob_docs add column payload longtext;
+update ai_backfill_commit.lob_docs set payload = repeat(body, 16384);
+select id, length(payload) as bytes_read, payload = repeat(body, 16384) as matches_input
+from ai_backfill_commit.lob_docs order by id;
+
 drop database ai_backfill_commit;
 call DBMS_AI_SERVICE.DROP_AI_MODEL('ai_backfill_commit_model');

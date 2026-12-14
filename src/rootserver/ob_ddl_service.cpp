@@ -8362,7 +8362,8 @@ int ObDDLService::alter_table_column(const ObTableSchema &origin_table_schema,
                                      ObSchemaGetterGuard &schema_guard,
                                      ObDDLOperator &ddl_operator,
                                      common::ObMySQLTransaction &trans,
-                                     ObIArray<ObTableSchema> *global_idx_schema_array/*=NULL*/)
+                                     ObIArray<ObTableSchema> *global_idx_schema_array,
+                                     std::optional<ObTableCreator> *deferred_lob_creator)
 {
   int ret = OB_SUCCESS;
   const common::ObTimeZoneInfoWrap &tz_info_wrap = alter_table_arg.tz_info_wrap_;
@@ -8742,7 +8743,8 @@ int ObDDLService::alter_table_column(const ObTableSchema &origin_table_schema,
     } else if (!is_origin_table_has_lob_column) {
       if (OB_FAIL(create_aux_lob_table_if_need(
           new_table_schema, schema_guard, ddl_operator, trans,
-          false/*need_sync_schema_version*/, is_add_lob))) {
+          false/*need_sync_schema_version*/, is_add_lob, false/*is_hybrid_vector_column*/,
+          deferred_lob_creator))) {
       }
     }
     if (OB_SUCC(ret) && !is_add_lob && drop_cols_id_arr.empty()) {
@@ -8761,7 +8763,8 @@ int ObDDLService::create_aux_lob_table_if_need(ObTableSchema &data_table_schema,
                                                common::ObMySQLTransaction &trans,
                                                const bool need_sync_schema_version,
                                                bool &is_add_lob,
-                                               const bool is_hybrid_vector_column)
+                                               const bool is_hybrid_vector_column,
+                                               std::optional<ObTableCreator> *deferred_lob_creator)
 {
   int ret = OB_SUCCESS;
   is_add_lob = false;
@@ -8782,9 +8785,9 @@ int ObDDLService::create_aux_lob_table_if_need(ObTableSchema &data_table_schema,
     (void)snprintf(err_msg, sizeof(err_msg),"%s", "system table add or modify column");
     LOG_USER_ERROR(OB_OP_NOT_ALLOW, err_msg);
   } else {
-    ObTableCreator table_creator(
-                   frozen_scn,
-                   trans);
+    std::optional<ObTableCreator> local_creator;
+    ObTableCreator &table_creator = (nullptr == deferred_lob_creator ? local_creator : *deferred_lob_creator)
+        .emplace(frozen_scn, trans);
     int64_t last_schema_version = OB_INVALID_VERSION;
     is_add_lob = true;
     if (OB_FAIL(get_last_schema_version(last_schema_version))) {
@@ -8822,10 +8825,10 @@ int ObDDLService::create_aux_lob_table_if_need(ObTableSchema &data_table_schema,
       if (OB_FAIL(table_creator.add_create_tablets_of_local_aux_tables_arg(
           schemas, &data_table_schema, data_format_version,
           need_create_empty_majors /*online_ddl, need_create_empty_major_sstable*/))) {
-      } else if (OB_FAIL(table_creator.execute())) {
+      } else if (nullptr == deferred_lob_creator && OB_FAIL(table_creator.execute())) {
       }
     }
-    FLOG_INFO("finish create aux lob table for data table", K(ret), K(data_table_schema));
+    FLOG_INFO("finish preparing aux lob table for data table", K(ret), K(data_table_schema));
   }
 
   return ret;
@@ -10574,6 +10577,9 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
         LOG_WARN("failed to drain writers before AI column change", KR(ret), K(orig_table_schema->get_table_id()));
       } else {
         ObArray<ObTableSchema> global_idx_schema_array;
+        // The creator owns the prepared batches. Wait for the final schema version
+        // before registering the first LOB binding and the DDL protection together.
+        std::optional<ObTableCreator> lob_creator;
         //table columns
         if (OB_SUCC(ret) && alter_table_arg.is_alter_columns_) {
           if (OB_FAIL(check_can_alter_column(alter_table_schema,
@@ -10585,7 +10591,8 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
                                                 schema_guard,
                                                 ddl_operator,
                                                 trans,
-                                                &global_idx_schema_array))) {
+                                                &global_idx_schema_array,
+                                                changes_ai_definition ? &lob_creator : nullptr))) {
             LOG_WARN("failed to alter table column!", K(*orig_table_schema), K(new_table_schema), K(ret));
           } else if (OB_FAIL(persist_ai_column_hidden_columns_for_alter_(
                                   *orig_table_schema,
@@ -10613,13 +10620,20 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
                 &global_idx_schema_array,
                 &idx_schema_versions))) {
           ObString origin_table_name = alter_table_schema.get_origin_table_name();
+        } else if (lob_creator.has_value()) {
+          const LobBindingDefense defense{new_table_schema.get_schema_version(), is_rename_and_need_table_lock};
+          if (OB_FAIL(lob_creator->execute(&defense))) {
+            LOG_WARN("failed to bind LOB tablets with schema protection", KR(ret), K(new_table_schema));
+          }
+        }
+        if (OB_FAIL(ret)) {
         } else if (is_rename_and_need_table_lock &&
             OB_FAIL(build_rw_defense_for_table_(
                 new_table_schema,
                 new_table_schema.get_schema_version(),
                 idx_schema_versions,
-                trans))) {
-        } else if (changes_ai_definition && !is_rename_and_need_table_lock
+                trans, lob_creator.has_value()))) {
+        } else if (changes_ai_definition && !is_rename_and_need_table_lock && !lob_creator.has_value()
                    && OB_FAIL(ObTabletBindingHelper::build_single_table_write_defensive(
                        new_table_schema, new_table_schema.get_schema_version(), trans))) {
           // Reject old plans that start writing after the table lock is released.
@@ -12971,7 +12985,8 @@ int ObDDLService::build_rw_defense_for_table_(
       const ObTableSchema &table_schema,
       const int64_t new_data_table_schema_version,
       const ObIArray<std::pair<uint64_t, int64_t>> &aux_schema_versions, // pair: table_id, schema_version
-      ObDDLSQLTransaction &trans)
+      ObDDLSQLTransaction &trans,
+      bool data_table_protected)
 {
   int ret = OB_SUCCESS;
 
@@ -12999,8 +13014,9 @@ int ObDDLService::build_rw_defense_for_table_(
   } else if (OB_ISNULL(schema_service = schema_service_->get_schema_service())) {
     ret = OB_ERR_SYS;
   } else if (OB_FAIL(schema_service_->get_runtime_schema_guard(schema_guard))) {
-  } else if (OB_FAIL(table_schema.get_tablet_ids(tablet_ids))) {
-  } else if (OB_FAIL(build_single_table_rw_defensive_(tablet_ids, new_data_table_schema_version, trans))) {
+  } else if (!data_table_protected && OB_FAIL(table_schema.get_tablet_ids(tablet_ids))) {
+  } else if (!data_table_protected
+             && OB_FAIL(build_single_table_rw_defensive_(tablet_ids, new_data_table_schema_version, trans))) {
   } else {
     for (int64_t i = 0; OB_SUCC(ret) && i < aux_schema_versions.count(); ++i) {
       tablet_ids.reuse();

@@ -26,5 +26,18 @@ AI_COMPLETE('ai_backfill_commit_model', concat('new:', body))
 select id, body, answer from ai_backfill_commit.docs;
 id	body	answer
 1	historical	NULL
+create table ai_backfill_commit.lob_docs(id int primary key, body varchar(80))
+partition by hash(id) partitions 2;
+insert into ai_backfill_commit.lob_docs values (1, 'one'), (2, 'two');
+alter table ai_backfill_commit.lob_docs add column tags json AI COLUMN (
+AI_COMPLETE('ai_backfill_commit_model', body)
+) WITH (sync_mode='async', max_retries=0);
+alter table ai_backfill_commit.lob_docs add column payload longtext;
+update ai_backfill_commit.lob_docs set payload = repeat(body, 16384);
+select id, length(payload) as bytes_read, payload = repeat(body, 16384) as matches_input
+from ai_backfill_commit.lob_docs order by id;
+id	bytes_read	matches_input
+1	49152	1
+2	49152	1
 drop database ai_backfill_commit;
 call DBMS_AI_SERVICE.DROP_AI_MODEL('ai_backfill_commit_model');

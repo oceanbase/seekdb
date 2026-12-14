@@ -561,9 +561,13 @@ int ObTabletBindingMdsHelper::get_tablet_binding_mds_by_rpc(const ObIArray<ObTab
 
 int ObTabletBindingMdsHelper::modify_tablet_binding_for_create(const obcall::ObBatchCreateTabletArg &arg,
     const int64_t abs_timeout_us,
-    ObMySQLTransaction &trans)
+    ObMySQLTransaction &trans,
+    const LobBindingDefense *defense)
 {
   int ret = OB_SUCCESS;
+  if (nullptr != defense && defense->schema_version_ <= 0) {
+    return OB_INVALID_ARGUMENT;
+  }
   if (OB_SUCC(ret)) {
     ObArray<ObTabletID> batch_tablet_ids;
     ObArray<ObBindHiddenTabletToOrigTabletOp> batch_ops;
@@ -599,6 +603,9 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_for_create(const obcall::ObB
       const bool is_last = i == arg.tablets_.count() - 1;
       bool has_lob = false;
       if (OB_FAIL(ObTabletBindingHelper::has_lob_tablets(arg, info, has_lob))) {
+      } else if (nullptr != defense && !has_lob) {
+        ret = OB_ERR_UNEXPECTED;
+        LOG_WARN("missing LOB binding for protected tablet", KR(ret), K(info));
       } else if (has_lob) {
         ObBindLobTabletToDataTabletOp op(arg, info);
         if (OB_FAIL(batch_tablet_ids.push_back(info.data_tablet_id_))) {
@@ -607,8 +614,17 @@ int ObTabletBindingMdsHelper::modify_tablet_binding_for_create(const obcall::ObB
       }
       if (OB_FAIL(ret)) {
       } else if (is_last || batch_tablet_ids.count() >= ObTabletBindingMdsArg::BATCH_TABLET_CNT) {
-        if (OB_FAIL(modify_tablet_binding_batch_(batch_tablet_ids, abs_timeout_us,
-                ModifyBindingByOps<ObBindLobTabletToDataTabletOp>(batch_ops), trans))) {
+        // A second binding read cannot see this transaction's uncommitted LOB IDs.
+        auto bind_lob = [&](const int64_t idx, ObTabletBindingMdsUserData &data) {
+          int ret = batch_ops.at(idx)(data);
+          if (OB_SUCC(ret) && nullptr != defense) {
+            ret = defense->protect_reads_
+                ? ObSetRwDefensiveOp(defense->schema_version_)(data)
+                : ObSetWriteDefensiveOp(defense->schema_version_)(data);
+          }
+          return ret;
+        };
+        if (OB_FAIL(modify_tablet_binding_batch_(batch_tablet_ids, abs_timeout_us, bind_lob, trans))) {
         } else {
           batch_tablet_ids.reuse();
           batch_ops.reuse();
