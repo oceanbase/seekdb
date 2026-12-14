@@ -53,6 +53,30 @@ jobs:
             const runCi = files.length >= 3000 || files.some((f) => !ignored(f.filename));
             core.info(`Changed files: ${files.length}; run code CI: ${runCi}`);
             core.setOutput('ci', String(runCi));
+
+      # Only the hosted runner has reliable access to Go module proxies.
+      - name: Check out pgtest sources
+        id: pgtest-source
+        if: steps.decide.outputs.ci == 'true' && (github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust') && !github.event.pull_request.draft
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/sqltest
+      - name: Prepare pgtest dependencies
+        if: steps.pgtest-source.outcome == 'success'
+        run: |
+          go -C tools/sqltest mod vendor -o "$RUNNER_TEMP/pgtest-vendor"
+          git diff --exit-code -- tools/sqltest/go.mod tools/sqltest/go.sum
+      - name: Upload pgtest dependencies
+        if: steps.pgtest-source.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pgtest-vendor
+          path: ${{ runner.temp }}/pgtest-vendor
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   seekdb-setup:
     name: build-and-test
     needs: changes
@@ -193,17 +217,24 @@ jobs:
           tar -C "$dir" -xzf "$dir/$archive"
           echo "$dir/go/bin" >> "$GITHUB_PATH"
 
+      - name: Download pgtest dependencies
+        if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pgtest-vendor
+          path: tools/sqltest/vendor
+
       - name: Run pgtest
         if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
         shell: bash
         env:
-          GOPROXY: https://goproxy.cn|https://mirrors.aliyun.com/goproxy|https://proxy.golang.org
+          GOPROXY: "off"
         run: |
           set -euo pipefail
           RUN_DIR=$(mktemp -d "${RUNNER_TEMP:?}/sqltest.XXXXXX")
           TEST_ROOT="$GITHUB_WORKSPACE/tests/pgtest"
           RESULT=0
-          go -C tools/sqltest run -mod=readonly . --seekdb "$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH" \
+          go -C tools/sqltest run -mod=vendor . --seekdb "$GITHUB_WORKSPACE/$SEEKDB_BINARY_PATH" \
             --test-root "$TEST_ROOT" --run-dir "$RUN_DIR" -j 24 --case-timeout 1h \
             2>&1 | awk -v summary_file="$GITHUB_STEP_SUMMARY" '
               { print; fflush() }
