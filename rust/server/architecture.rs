@@ -43,7 +43,7 @@ pub fn check(workspace: &Workspace, root: &Path) {
 
     forbid_dependency(
         "shared data types stay independent of database services",
-        &[SQL_DATA, &["storage_row"]].concat(),
+        &[SQL_DATA, &["physical_types", "storage_row"]].concat(),
         &[SQL, CATALOG, ENGINE].concat(),
     );
     forbid_dependency("catalog is independent of SQL processing", CATALOG, SQL);

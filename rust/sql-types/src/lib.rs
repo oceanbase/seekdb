@@ -31,7 +31,8 @@ use std::sync::Arc;
 
 mod logical_type;
 mod type_table;
-pub use logical_type::{LogicalType, LogicalTypeId, PhysicalType};
+pub use logical_type::{LogicalType, LogicalTypeId};
+pub use physical_types::PhysicalType;
 pub use type_table::{TypeHandle, TypeTable};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

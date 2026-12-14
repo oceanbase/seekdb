@@ -69,19 +69,7 @@ pub enum LogicalTypeId {
 }
 
 use LogicalTypeId as Id;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PhysicalType {
-    Null,
-    I64,
-    U64,
-    F32,
-    F64,
-    Decimal,
-    Temporal,
-    Bytes,
-    EnumSet,
-}
+use physical_types::PhysicalType;
 
 impl LogicalTypeId {
     pub const fn is_enum_or_set(self) -> bool {
@@ -128,11 +116,16 @@ impl LogicalTypeId {
             | UnsignedBigInt | Bit => PhysicalType::U64,
             Float | UnsignedFloat => PhysicalType::F32,
             Double | UnsignedDouble => PhysicalType::F64,
-            Decimal => PhysicalType::Decimal,
-            Date | DateTime | Time | Timestamp | Year => PhysicalType::Temporal,
-            Enum | Set | EnumInner | SetInner => PhysicalType::EnumSet,
-            Char | Varchar | Binary | Varbinary | TinyText | Text | MediumText | LongText
-            | TinyBlob | Blob | MediumBlob | LongBlob | Json | Geometry => PhysicalType::Bytes,
+            Decimal => PhysicalType::BigDecimal,
+            // Native date offsets count days, times and timestamps use microseconds.
+            Date => PhysicalType::I32,
+            DateTime | Time | Timestamp => PhysicalType::I64,
+            Year | Enum => PhysicalType::U16,
+            Set => PhysicalType::U64,
+            EnumInner | SetInner => PhysicalType::LabeledU64,
+            Char | Varchar | TinyText | Text | MediumText | LongText => PhysicalType::Utf8,
+            Binary | Varbinary | TinyBlob | Blob | MediumBlob | LongBlob
+            | Json | Geometry => PhysicalType::Bytes,
         }
     }
 }

@@ -19,6 +19,7 @@ members = [
     "rust/number-parser",
     "rust/parser",
     "rust/path-utils",
+    "rust/physical-types",
     "rust/pl-runtime",
     "rust/row-data",
     "rust/scalar",
@@ -64,6 +65,7 @@ json = { path = "rust/json" }
 kv = { path = "rust/kv" }
 native-catalog = { path = "rust/native-catalog" }
 parser = { path = "rust/parser" }
+physical-types = { path = "rust/physical-types" }
 row-data = { path = "rust/row-data" }
 scalar = { path = "rust/scalar" }
 sql = { path = "rust/sql" }

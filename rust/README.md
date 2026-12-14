@@ -12,6 +12,7 @@ Use a separate crate when consumers need an independent dependency boundary.
 | --- | --- |
 | Service | `server` owns process lifetime, PostgreSQL connections, authentication and wire encoding. `variables` owns settings and their generated registry. |
 | [SQL](../docs/developer-guide/en/rust-sql-module-layout.md) | `parser`, `binding`, `sql`, `executor`, `scalar` and `pl-runtime`. `sql::Session` owns statement execution, DDL and transaction state. `sql::compiler` exposes planning over caller-provided catalogs. Rewrite, optimizer and code generation stay private. |
+| Shared physical data | `physical-types` defines payload layouts shared by execution and storage, independent of SQL metadata and persistent format tags. |
 | Shared SQL data | `sql-types` defines logical types, `row-data` owns runtime values and rows, and `sql-decimal` provides decimal arithmetic, including for the settings generator. |
 | Catalog | `catalog-metadata` defines descriptions used by binding without opening storage. `native-catalog` owns the encoded definitions, returns typed columns on demand and stages catalog records through `engine`. |
 | [Transactions and storage](../docs/developer-guide/en/rust-storage-module-layout.md) | `engine` coordinates `transaction`, `storage` and `wal`. `kv` provides ordered byte keys and the file backend. The KV contract lives in `engine::kv`. `storage-row` defines physical rows and version identifiers. `checksum` provides CRC32C and CRC64. |

@@ -27,10 +27,36 @@ fn declarations_are_compact_and_thread_safe() {
     fn assert_thread_safe<T: Send + Sync>() {}
     assert_thread_safe::<LogicalType>();
     assert_eq!(size_of::<LogicalTypeId>(), 1);
+    assert_eq!(size_of::<PhysicalType>(), 1);
     assert_eq!(size_of::<LogicalType>(), size_of::<usize>());
     assert_eq!(size_of::<Option<LogicalType>>(), size_of::<usize>());
     assert_eq!(size_of::<TypeHandle>(), 4);
-    assert_eq!(size_of::<crate::column::ExpressionType>(), size_of::<usize>() + 8);
+    assert_eq!(
+        size_of::<crate::column::ExpressionType>(),
+        size_of::<usize>() + 8
+    );
+}
+
+#[test]
+fn payload_width_excludes_null_bits_and_logical_parameters() {
+    assert_eq!(LogicalType::NULL.physical_type(), PhysicalType::Null);
+    assert_eq!(LogicalType::DATE.physical_type().fixed_width(), Some(4));
+    assert_eq!(LogicalType::YEAR.physical_type().fixed_width(), Some(2));
+    assert_eq!(LogicalType::BIGINT.physical_type().fixed_width(), Some(8));
+    let decimal = LogicalType::decimal(DecimalType::declare(65, 9).unwrap());
+    assert_eq!(decimal.physical_type(), PhysicalType::BigDecimal);
+    assert_eq!(decimal.physical_type().fixed_width(), None);
+    let character = CharacterType {
+        max_chars: 10,
+        text: TEXT,
+    };
+    for text in [
+        LogicalType::char(character),
+        LogicalType::varchar(character),
+    ] {
+        assert_eq!(text.physical_type(), PhysicalType::Utf8);
+        assert_eq!(text.physical_type().fixed_width(), None);
+    }
 }
 
 #[test]
@@ -146,6 +172,13 @@ fn precision_scale_and_sign_survive_round_trips() {
             let logical_type = LogicalType::floating(declaration);
             assert_eq!(logical_type.id(), id);
             assert_eq!(logical_type.as_floating(), Some(declaration));
+            assert_eq!(
+                logical_type.physical_type(),
+                match width {
+                    FloatingWidth::Single => PhysicalType::F32,
+                    FloatingWidth::Double => PhysicalType::F64,
+                }
+            );
         }
         assert_ne!(
             LogicalType::floating(computed),
@@ -153,17 +186,21 @@ fn precision_scale_and_sign_survive_round_trips() {
         );
     }
     let fsp = FractionalSecondsPrecision::new(6).unwrap();
-    for (temporal, id) in [
-        (TemporalType::Time(fsp), Id::Time),
-        (TemporalType::Timestamp(fsp), Id::Timestamp),
-        (TemporalType::DateTime(fsp), Id::DateTime),
-        (TemporalType::Date, Id::Date),
-        (TemporalType::Year, Id::Year),
+    for (temporal, id, layout) in [
+        (TemporalType::Time(fsp), Id::Time, PhysicalType::I64),
+        (
+            TemporalType::Timestamp(fsp),
+            Id::Timestamp,
+            PhysicalType::I64,
+        ),
+        (TemporalType::DateTime(fsp), Id::DateTime, PhysicalType::I64),
+        (TemporalType::Date, Id::Date, PhysicalType::I32),
+        (TemporalType::Year, Id::Year, PhysicalType::U16),
     ] {
         let logical_type = LogicalType::temporal(temporal);
         assert_eq!(logical_type.id(), id);
         assert_eq!(logical_type.as_temporal(), Some(temporal));
-        assert_eq!(logical_type.physical_type(), PhysicalType::Temporal);
+        assert_eq!(logical_type.physical_type(), layout);
     }
 }
 
@@ -179,6 +216,7 @@ fn byte_layout_keeps_distinct_sql_kinds_and_limits() {
     ] {
         assert_eq!(logical_type.id(), id);
         assert_eq!(logical_type.as_binary(), Some(binary));
+        assert_eq!(logical_type.physical_type(), PhysicalType::Bytes);
         assert!(logical_type.text_type().is_none());
     }
     for (kind, text, blob) in [
@@ -191,6 +229,8 @@ fn byte_layout_keeps_distinct_sql_kinds_and_limits() {
         let logical_type = LogicalType::text(lob);
         assert_eq!(logical_type.id(), text);
         assert_eq!(logical_type.as_text_lob(), Some(lob));
+        assert_eq!(logical_type.physical_type(), PhysicalType::Utf8);
+        assert_eq!(LogicalType::blob(kind).physical_type(), PhysicalType::Bytes);
         assert_eq!(logical_type.text_type(), Some(TEXT));
         assert!(logical_type.as_character().is_none());
         assert_eq!(LogicalType::blob(kind).id(), blob);
@@ -223,7 +263,11 @@ fn enum_set_types_preserve_labels_beyond_their_original_plan() {
             assert_eq!(definition.collation(), TEXT.collation);
             assert_eq!(definition.labels()[0].as_ref(), b"z");
             assert_eq!(definition.labels()[1].as_ref(), b"a");
-            assert_eq!(retained.physical_type(), PhysicalType::EnumSet);
+            let layout = match kind {
+                EnumSetKind::Enum => PhysicalType::U16,
+                EnumSetKind::Set => PhysicalType::U64,
+            };
+            assert_eq!(retained.physical_type(), layout);
         })
         .join()
         .unwrap();
@@ -231,6 +275,7 @@ fn enum_set_types_preserve_labels_beyond_their_original_plan() {
 
         let value = LogicalType::enum_set_inner(kind, TEXT);
         assert_eq!(value.id(), inner);
+        assert_eq!(value.physical_type(), PhysicalType::LabeledU64);
         assert_eq!(value.as_enum_set_inner(), Some((kind, TEXT)));
         assert!(value.as_enum_set().is_none());
         assert!(value.text_type().is_none());

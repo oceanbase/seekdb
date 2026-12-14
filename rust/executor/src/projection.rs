@@ -134,9 +134,10 @@ impl<'a> Project<'a> {
                 } = item
                 {
                     computed.push((out, expr.as_ref()));
-                    if types.get(*result_type).map(|t| t.physical_type())
-                        == Some(scalar::PhysicalType::I64)
-                    {
+                    if types.get(*result_type).is_some_and(|result| {
+                        result.physical_type() == scalar::PhysicalType::I64
+                            && result.id().is_signed_integer()
+                    }) {
                         double = double_input(expr).map(|(slot, reversed)| (out, slot, reversed));
                     }
                 }
