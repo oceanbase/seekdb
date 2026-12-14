@@ -243,22 +243,23 @@ fn byte_layout_keeps_distinct_sql_kinds_and_limits() {
 
 #[test]
 fn enum_set_types_preserve_labels_beyond_their_original_plan() {
-    for (kind, id) in [(EnumSetKind::Enum, Id::Enum), (EnumSetKind::Set, Id::Set)] {
+    for (kind, id) in [(Id::Enum, Id::Enum), (Id::Set, Id::Set)] {
         let retained = {
             let declaration = domain(kind, [b"z", b"a"], TEXT.collation);
             declaration.clone()
         };
-        let first_label = Arc::downgrade(&retained.as_enum_set().unwrap().labels()[0]);
+        let first_label = Arc::downgrade(&retained.labels().unwrap()[0]);
         std::thread::spawn(move || {
             assert_eq!(retained.id(), id);
-            let definition = retained.as_enum_set().unwrap();
-            assert_eq!(definition.kind(), kind);
-            assert_eq!(definition.collation(), TEXT.collation);
-            assert_eq!(definition.labels()[0].as_ref(), b"z");
-            assert_eq!(definition.labels()[1].as_ref(), b"a");
+            let definition = retained.labels().unwrap();
+            assert_eq!(retained.id(), kind);
+            assert_eq!(retained.collation(), Some(TEXT.collation));
+            assert_eq!(definition[0].as_ref(), b"z");
+            assert_eq!(definition[1].as_ref(), b"a");
             let layout = match kind {
-                EnumSetKind::Enum => PhysicalType::U16,
-                EnumSetKind::Set => PhysicalType::U64,
+                Id::Enum => PhysicalType::U16,
+                Id::Set => PhysicalType::U64,
+                _ => unreachable!(),
             };
             assert_eq!(retained.physical_type(), layout);
         })
@@ -268,27 +269,27 @@ fn enum_set_types_preserve_labels_beyond_their_original_plan() {
     }
 }
 
-fn domain(kind: EnumSetKind, labels: [&[u8]; 2], collation: TextCollation) -> LogicalType {
+fn domain(kind: Id, labels: [&[u8]; 2], collation: TextCollation) -> LogicalType {
     let labels = labels.into_iter().map(Arc::from).collect();
-    LogicalType::enum_set(EnumSetType::new(kind, labels, collation).unwrap())
+    (if kind == Id::Enum { LogicalType::enumeration } else { LogicalType::set })(labels, collation).unwrap()
 }
 
 #[test]
 fn domain_identity_uses_ordered_labels_kind_and_collation_across_plans() {
     let declared=domain;
-    let original = declared(EnumSetKind::Enum, [b"a", b"b"], TEXT.collation);
-    let equal = declared(EnumSetKind::Enum, [b"a", b"b"], TEXT.collation);
+    let original = declared(Id::Enum, [b"a", b"b"], TEXT.collation);
+    let equal = declared(Id::Enum, [b"a", b"b"], TEXT.collation);
     let shared = original.clone();
     assert!(std::ptr::eq(
-        original.as_enum_set().unwrap(),
-        shared.as_enum_set().unwrap(),
+        original.labels().unwrap(),
+        shared.labels().unwrap(),
     ));
     assert_eq!(original, equal);
     for different in [
-        declared(EnumSetKind::Set, [b"a", b"b"], TEXT.collation),
-        declared(EnumSetKind::Enum, [b"b", b"a"], TEXT.collation),
-        declared(EnumSetKind::Enum, [b"a", b"c"], TEXT.collation),
-        declared(EnumSetKind::Enum, [b"a", b"b"], TextCollation::Utf8mb4Bin),
+        declared(Id::Set, [b"a", b"b"], TEXT.collation),
+        declared(Id::Enum, [b"b", b"a"], TEXT.collation),
+        declared(Id::Enum, [b"a", b"c"], TEXT.collation),
+        declared(Id::Enum, [b"a", b"b"], TextCollation::Utf8mb4Bin),
     ] {
         assert_ne!(original, different);
     }
@@ -336,4 +337,14 @@ fn integer_and_bit_domains_include_the_full_unsigned_word() {
     assert!(LogicalType::bit(0).is_none());
     assert!(LogicalType::bit(65).is_none());
     assert_eq!(LogicalType::bit_max(64), Some(u64::MAX));
+}
+
+#[test]
+fn enum_ordinal_bounds_are_independent_of_set_mask_width() {
+    let item = Arc::<[u8]>::from(b"x".as_slice());
+    for n in [0, 1, 64, 65, 65535, 65536] {
+        let labels = vec![item.clone(); n];
+        assert_eq!(LogicalType::enumeration(labels.clone(), TextCollation::DEFAULT).is_some(), (1..=65535).contains(&n));
+        assert_eq!(LogicalType::set(labels, TextCollation::DEFAULT).is_some(), (1..=64).contains(&n));
+    }
 }

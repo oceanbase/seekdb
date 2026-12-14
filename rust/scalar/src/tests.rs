@@ -103,10 +103,10 @@ fn assignments_preserve_time_units_bit_limits_and_enum_domains() {
     assert_eq!(assign(TypedValue::temporal(Temporal::Year(2026)), LogicalType::YEAR), Ok(TypedValue::temporal(Temporal::Year(2026))));
     let bit = LogicalType::bit(2).unwrap();
     assert_eq!(assign(TypedValue::unsigned(4), bit), Err(Error::ValueTooLong));
-    for kind in [EnumSetKind::Enum, EnumSetKind::Set] {
-        let domain = EnumSetType::new(kind, vec![Arc::from(&b"x"[..])], TextCollation::DEFAULT).unwrap();
+    for kind in [sql_types::LogicalTypeId::Enum, sql_types::LogicalTypeId::Set] {
+        let domain = (if kind == sql_types::LogicalTypeId::Enum { LogicalType::enumeration } else { LogicalType::set })(vec![Arc::from(&b"x"[..])], TextCollation::DEFAULT).unwrap();
         // These require label-aware conversion, never a YEAR or BIT assignment.
-        assert!(Node::assignment(0, &LogicalType::enum_set(domain), OverflowPolicy::Error).is_none());
+        assert!(Node::assignment(0, &domain, OverflowPolicy::Error).is_none());
     }
 }
 
@@ -179,17 +179,15 @@ fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
         coercibility: CollationCoercibility::Implicit,
     };
     let definition = |kind, labels: &[&[u8]]| {
-        EnumSetType::new(
-            kind,
-            labels.iter().map(|&bytes| Arc::from(bytes)).collect(),
+        (if kind == sql_types::LogicalTypeId::Enum { LogicalType::enumeration } else { LogicalType::set })(labels.iter().map(|&bytes| Arc::from(bytes)).collect(),
             TextCollation::Utf8mb4GeneralCi,
         )
         .unwrap()
     };
-    let enumeration = definition(EnumSetKind::Enum, &[b"z", b"a", b"3", b""]);
-    let set = definition(EnumSetKind::Set, &[b"z", b"a", b"b", b""]);
-    let enum_type=LogicalType::enum_set(enumeration.clone());
-    let set_type=LogicalType::enum_set(set.clone());
+    let enumeration = definition(sql_types::LogicalTypeId::Enum, &[b"z", b"a", b"3", b""]);
+    let set = definition(sql_types::LogicalTypeId::Set, &[b"z", b"a", b"b", b""]);
+    let enum_type=enumeration.clone();
+    let set_type=set.clone();
     let text = |bytes| ScalarView::Text(bytes, text_type,row_data::TextKind::Varchar(32));
     for (input, expected) in [
         (&b"Z  "[..], TypedValue::enumeration(&enum_type,1).unwrap()),
@@ -668,16 +666,12 @@ fn real_integer_assignment_rounds_before_checking_the_destination() {
 
 #[test]
 fn set_mask_to_signed_bigint_checks_the_rounded_double() {
-    let set_type = LogicalType::enum_set(
-        EnumSetType::new(
-            EnumSetKind::Set,
-            (0..64)
+    let set_type = LogicalType::set((0..64)
                 .map(|n| Arc::from(n.to_string().into_bytes()))
                 .collect(),
             TextCollation::DEFAULT,
         )
-        .unwrap(),
-    );
+        .unwrap();
     let target = LogicalType::I64;
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
@@ -982,16 +976,30 @@ mod rows {
 #[test]
 fn set_labels_fit_the_mask_without_aliasing() {
     let labels = |n| (1..=n).map(|i| Arc::<[u8]>::from(format!("l{i}").into_bytes())).collect();
-    let domain = |n| EnumSetType::new(EnumSetKind::Set, labels(n), TextCollation::DEFAULT);
+    let domain = |n| LogicalType::set(labels(n), TextCollation::DEFAULT);
     let parse = |t: &LogicalType, s: &[u8]| {
         let value = TypedValue::text(s.into(), TextType::utf8mb4(TextCollation::DEFAULT, CollationCoercibility::Coercible));
         crate::enumset::cast(t, value.view(), OverflowPolicy::Error).unwrap()
     };
     assert!(domain(0).is_none());
     for (count, label, bit) in [(1, b"l1".as_slice(), 1), (64, b"l64", 1_u64 << 63)] {
-        let target = LogicalType::enum_set(domain(count).unwrap());
+        let target = domain(count).unwrap();
         assert_eq!(parse(&target, label), TypedValue::set(&target, bit).unwrap());
     }
     assert!(domain(65).is_none());
-    assert!(EnumSetType::new(EnumSetKind::Enum, labels(65), TextCollation::DEFAULT).is_some());
+    assert!(LogicalType::enumeration(labels(65), TextCollation::DEFAULT).is_some());
+}
+
+#[test]
+fn enum_cast_resolves_the_source_label_in_the_target_domain() {
+    let labels = |a: &[u8], b: &[u8]| {
+        LogicalType::enumeration(vec![a.into(), b.into()], TextCollation::DEFAULT).unwrap()
+    };
+    let source = labels(b"z", b"a");
+    let target = labels(b"a", b"z");
+    for (input, expected) in [(0, 0), (1, 2), (2, 1)] {
+        let value = TypedValue::enumeration(&source, input).unwrap();
+        let converted = crate::enumset::cast(&target, value.view(), OverflowPolicy::Error).unwrap();
+        assert_eq!(converted, TypedValue::enumeration(&target, expected).unwrap());
+    }
 }

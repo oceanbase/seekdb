@@ -130,17 +130,17 @@ impl TypedValue {
     }
 
     pub fn enumeration(declaration: &LogicalType, index: u16) -> Result<Self, Error> {
-        let domain = declaration.as_enum_set().ok_or(Error::TypeMismatch)?;
-        if declaration.id() != Id::Enum || usize::from(index) > domain.labels().len() {
+        let domain = declaration.labels().ok_or(Error::TypeMismatch)?;
+        if declaration.id() != Id::Enum || usize::from(index) > domain.len() {
             return Err(Error::TypeMismatch);
         }
         Ok(Self(Repr::Enum(index, declaration.clone())))
     }
 
     pub fn set(declaration: &LogicalType, mask: u64) -> Result<Self, Error> {
-        let domain = declaration.as_enum_set().ok_or(Error::TypeMismatch)?;
+        let domain = declaration.labels().ok_or(Error::TypeMismatch)?;
         if declaration.id() != Id::Set
-            || mask.checked_shr(domain.labels().len() as u32).unwrap_or(0) != 0
+            || mask.checked_shr(domain.len() as u32).unwrap_or(0) != 0
         {
             return Err(Error::TypeMismatch);
         }

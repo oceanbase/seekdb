@@ -216,20 +216,19 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
 
 #[test]
 fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
-    use sql_types::{EnumSetKind, EnumSetType, LogicalType, TextCollation};
+    use sql_types::{LogicalType, TextCollation};
     let bind = |parameter_type| BoundExpr::Parameter(BoundParameter::Value { index: 0, parameter_type });
     let labels = |first: &[u8], second: &[u8]| vec![first.into(), second.into()];
-    for kind in [EnumSetKind::Enum, EnumSetKind::Set] {
-        let domain = |labels| LogicalType::enum_set(EnumSetType::new(
-            kind, labels, TextCollation::Utf8mb4UnicodeCi,
-        ).unwrap());
+    for kind in [sql_types::LogicalTypeId::Enum, sql_types::LogicalTypeId::Set] {
+        let domain = |labels| (if kind == sql_types::LogicalTypeId::Enum { LogicalType::enumeration } else { LogicalType::set })(labels, TextCollation::Utf8mb4UnicodeCi,
+        ).unwrap();
         let first = bind(domain(labels("大".as_bytes(), b"ok"))).expression_type().unwrap();
         let other = bind(domain(labels(b"ok", "大".as_bytes()))).expression_type().unwrap();
         assert!(!bound::same_comparison_type(&first, &other));
         assert!(bound::same_comparison_type(&first, &first.clone()));
         let strings = first.enum_set_labels();
         assert_eq!(strings.id(), LogicalTypeId::Varchar);
-        assert_eq!(strings.length(), if kind == EnumSetKind::Enum { 2 } else { 4 });
+        assert_eq!(strings.length(), if kind == sql_types::LogicalTypeId::Enum { 2 } else { 4 });
         assert_eq!(strings.logical_type.text_type().unwrap().collation, TextCollation::Utf8mb4UnicodeCi);
     }
     assert_eq!(bind(LogicalType::NULL).result_type(), bound::BoundExprType::Resolved {

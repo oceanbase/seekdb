@@ -35,7 +35,7 @@ pub use row_data::{
 };
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
-    BinaryStringType, CharacterType, CollationCoercibility, EnumSetKind, EnumSetType, FloatingDeclarationError,
+    BinaryStringType, CharacterType, CollationCoercibility, FloatingDeclarationError,
     LogicalType, LogicalTypeId, PhysicalType, TextCollation, LobKind, TextLobType, TextType,
 };
 
@@ -998,7 +998,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     },
     EnumSetToText {
         input: T,
-        source: EnumSetType,
+        source: LogicalType,
         text_type: TextType,
     },
     Case {

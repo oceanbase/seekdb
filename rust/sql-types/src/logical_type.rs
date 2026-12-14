@@ -15,7 +15,7 @@
 //! A SQL kind for dispatch and a complete, owned type for expressions.
 
 use crate::{
-    BinaryStringType, CharacterType, EnumSetKind, EnumSetType,
+    BinaryStringType, CharacterType, TextCollation,
     FloatingDeclarationError, LobKind, TextLobType, TextType,
 };
 
@@ -65,6 +65,7 @@ pub enum LogicalTypeId {
 }
 
 use LogicalTypeId as Id;
+use std::sync::Arc;
 use physical_types::PhysicalType;
 
 impl LogicalTypeId {
@@ -139,7 +140,7 @@ enum LogicalTypeInfo {
     Character(CharacterType),
     Binary(BinaryStringType),
     Text(TextType),
-    EnumSet(EnumSetType),
+    EnumSet { labels: Arc<[Arc<[u8]>]>, collation: TextCollation },
 }
 
 /// An immutable SQL declaration. Built-ins borrow permanent definitions.
@@ -518,20 +519,27 @@ impl LogicalType {
         })
     }
 
-    /// Own the entire domain. Ordinals and masks are interpreted in declaration order.
-    pub fn enum_set(domain: EnumSetType) -> Self {
-        let id = match domain.kind() {
-            EnumSetKind::Enum => Id::Enum,
-            EnumSetKind::Set => Id::Set,
-        };
-        Self::with_info(id, LogicalTypeInfo::EnumSet(domain))
+    pub fn enumeration(labels: Vec<Arc<[u8]>>, collation: TextCollation) -> Option<Self> {
+        if labels.is_empty() || labels.len() > u16::MAX as usize { return None; }
+        Some(Self::with_info(Id::Enum, LogicalTypeInfo::EnumSet { labels: labels.into(), collation }))
     }
 
-    /// Borrow the ordered definition without consulting a plan or cloning its labels.
-    pub const fn as_enum_set(&self) -> Option<&EnumSetType> {
-        match &self.definition.get().info {
-            LogicalTypeInfo::EnumSet(domain) => Some(domain),
-            _ => None,
+    pub fn set(labels: Vec<Arc<[u8]>>, collation: TextCollation) -> Option<Self> {
+        if labels.is_empty() || labels.len() > u64::BITS as usize { return None; }
+        Some(Self::with_info(Id::Set, LogicalTypeInfo::EnumSet { labels: labels.into(), collation }))
+    }
+
+    /// Label positions are local to this ordered domain.
+    pub fn labels(&self) -> Option<&[Arc<[u8]>]> {
+        if let LogicalTypeInfo::EnumSet { labels, .. } = &self.definition.get().info {
+            Some(labels)
+        } else { None }
+    }
+
+    pub fn collation(&self) -> Option<TextCollation> {
+        match self.definition.get().info {
+            LogicalTypeInfo::EnumSet { collation, .. } => Some(collation),
+            _ => self.text_type().map(|text| text.collation),
         }
     }
 }

@@ -113,10 +113,8 @@ impl ExpressionType {
     }
 
     pub fn text_collation(&self) -> Option<TextCollation> {
-        if let Some(text) = self.logical_type.text_type() {
-            Some(text.collation)
-        } else if let Some(domain) = self.logical_type.as_enum_set() {
-            Some(domain.collation())
+        if let Some(rule) = self.logical_type.collation() {
+            Some(rule)
         } else if self.id() == LogicalTypeId::Json {
             Some(TextCollation::Utf8mb4Bin)
         } else {
@@ -217,19 +215,20 @@ impl ExpressionType {
     }
 
     pub fn enum_set_labels(self) -> Self {
-        let Some(domain) = self.logical_type.as_enum_set() else {
+        let Some(labels) = self.logical_type.labels() else {
             return self;
         };
         let width = |label: &std::sync::Arc<[u8]>| {
             std::str::from_utf8(label).map_or(label.len(), |text| text.chars().count())
         };
-        let max_chars = match domain.kind() {
-            crate::EnumSetKind::Enum => domain.labels().iter().map(width).max().unwrap_or(0),
-            crate::EnumSetKind::Set => {
-                domain.labels().iter().map(width).sum::<usize>() + domain.labels().len() - 1
+        let max_chars = match self.id() {
+            LogicalTypeId::Enum => labels.iter().map(width).max().unwrap_or(0),
+            LogicalTypeId::Set => {
+                labels.iter().map(width).sum::<usize>() + labels.len() - 1
             }
+            _ => unreachable!(),
         };
-        let text = TextType::utf8mb4(domain.collation(), CollationCoercibility::Implicit);
+        let text = TextType::utf8mb4(self.logical_type.collation().expect("label collation"), CollationCoercibility::Implicit);
         let character = CharacterType {
             max_chars: max_chars.try_into().unwrap_or(u32::MAX),
             text,

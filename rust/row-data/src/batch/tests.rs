@@ -467,16 +467,14 @@ fn calendar_and_out_of_range_values_survive_fallback_from_packed_columns() {
 
 #[test]
 fn equal_widths_do_not_turn_bit_enum_and_set_into_integer_columns() {
-    use sql_types::{EnumSetKind, EnumSetType, TextCollation};
+    use sql_types::{TextCollation};
     let labeled = |kind| {
-        LogicalType::enum_set(
-            EnumSetType::new(kind, vec![Arc::from(&b"x"[..])], TextCollation::DEFAULT).unwrap(),
-        )
+        (if kind == sql_types::LogicalTypeId::Enum { LogicalType::enumeration } else { LogicalType::set })(vec![Arc::from(&b"x"[..])], TextCollation::DEFAULT).unwrap()
     };
     let types = [
         LogicalType::bit(1).unwrap(),
-        labeled(EnumSetKind::Enum),
-        labeled(EnumSetKind::Set),
+        labeled(sql_types::LogicalTypeId::Enum),
+        labeled(sql_types::LogicalTypeId::Set),
         LogicalType::U64,
     ];
     let mut writer = ColumnarBatchWriter::with_types(2, types.iter().map(Some));
@@ -800,7 +798,7 @@ fn byte_packing_never_relabels_mixed_values_or_bypasses_utf8_checks() {
 #[test]
 fn declarations_and_cells_survive_the_original_batch() {
     use sql_types::{
-        CharacterType, CollationCoercibility, EnumSetKind, EnumSetType, TextCollation, TextType,
+        CharacterType, CollationCoercibility, TextCollation, TextType,
     };
     let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit);
     let row = {
@@ -808,9 +806,7 @@ fn declarations_and_cells_survive_the_original_batch() {
             Arc::from(b"first".as_slice()),
             Arc::from(b"second".as_slice()),
         ];
-        let domain = LogicalType::enum_set(
-            EnumSetType::new(EnumSetKind::Enum, labels, TextCollation::DEFAULT).unwrap(),
-        );
+        let domain = LogicalType::enumeration(labels, TextCollation::DEFAULT).unwrap();
         let varchar = LogicalType::varchar(CharacterType {
             max_chars: 20,
             text,
@@ -864,7 +860,7 @@ fn declarations_and_cells_survive_the_original_batch() {
         })
     );
     assert_eq!(
-        values[2].logical_type().as_enum_set().unwrap().labels()[1].as_ref(),
+        values[2].logical_type().labels().unwrap()[1].as_ref(),
         b"second"
     );
     assert!(values[3].is_null());
@@ -947,16 +943,12 @@ fn concatenation_preserves_constants_signed_zero_and_sparse_validity() {
 
 #[test]
 fn checked_construction_rejects_wrong_ranges_and_label_domains() {
-    use sql_types::{EnumSetKind, EnumSetType, TextCollation};
+    use sql_types::{TextCollation};
     let domain = |labels: [&[u8]; 2]| {
-        LogicalType::enum_set(
-            EnumSetType::new(
-                EnumSetKind::Enum,
-                labels.into_iter().map(Arc::from).collect(),
+        LogicalType::enumeration(labels.into_iter().map(Arc::from).collect(),
                 TextCollation::DEFAULT,
             )
-            .unwrap(),
-        )
+            .unwrap()
     };
     let first = domain([b"a", b"b"]);
     let reverse = domain([b"b", b"a"]);

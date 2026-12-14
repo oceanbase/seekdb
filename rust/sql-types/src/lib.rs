@@ -27,6 +27,7 @@ mod ddl_history;
 pub use ddl_history::is_table_ddl_operation;
 pub use logical_type::DecimalDeclarationError;
 use std::num::NonZeroU32;
+#[cfg(test)]
 use std::sync::Arc;
 
 mod logical_type;
@@ -99,46 +100,6 @@ impl TryFrom<u8> for CollationCoercibility {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EnumSetKind {
-    Enum,
-    Set,
-}
-
-/// Resolved labels in declaration order. Ordinals and masks are relative to
-/// this definition. Cloning shares the labels with compiled expressions.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EnumSetType {
-    kind: EnumSetKind,
-    labels: Arc<[Arc<[u8]>]>,
-    collation: TextCollation,
-}
-
-impl EnumSetType {
-    pub fn new(kind: EnumSetKind, labels: Vec<Arc<[u8]>>, collation: TextCollation) -> Option<Self> {
-        let limit = match kind {
-            EnumSetKind::Enum => usize::from(u16::MAX),
-            EnumSetKind::Set => u64::BITS as usize,
-        };
-        if labels.is_empty() || labels.len() > limit {
-            return None;
-        }
-        Some(Self { kind, labels: labels.into(), collation })
-    }
-
-    pub fn kind(&self) -> EnumSetKind {
-        self.kind
-    }
-
-    pub fn labels(&self) -> &[Arc<[u8]>] {
-        &self.labels
-    }
-
-    pub fn collation(&self) -> TextCollation {
-        self.collation
-    }
-}
-
 #[cfg(test)]
 mod enum_set_tests {
     use super::*;
@@ -147,13 +108,13 @@ mod enum_set_tests {
     fn enum_set_definition_includes_order_kind_and_collation() {
         let a = Arc::<[u8]>::from(b"a".as_slice());
         let b = Arc::<[u8]>::from(b"b".as_slice());
-        let en = |labels, collation| EnumSetType::new(EnumSetKind::Enum, labels, collation).unwrap();
+        let en = |labels, collation| LogicalType::enumeration(labels, collation).unwrap();
         let ci = TextCollation::Utf8mb4GeneralCi;
         let original = en(vec![a.clone(), b.clone()], ci);
         assert_eq!(original, original.clone());
         assert_ne!(original, en(vec![b.clone(), a.clone()], ci));
         assert_ne!(original, en(vec![a.clone(), b.clone()], TextCollation::Utf8mb4Bin));
-        assert_ne!(original, EnumSetType::new(EnumSetKind::Set, vec![a, b], ci).unwrap());
+        assert_ne!(original, LogicalType::set(vec![a, b], ci).unwrap());
     }
 }
 
