@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 use crate::rows::Access;
 use native_catalog::Catalog;
 
-use catalog_metadata::{Column, ColumnType, ColumnVisibility, FulltextIndex, Table};
+use catalog_metadata::{Column, ExpressionType, ColumnVisibility, FulltextIndex, Table};
 use executor::{
     AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
     PartitionReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader,
@@ -26,7 +26,7 @@ use executor::{
 use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
-use sql_types::{column::LogicalTypeId, CollationCoercibility, LogicalType};
+use sql_types::{CollationCoercibility, LogicalType};
 use variables::{instance::Snapshot, Key};
 
 use crate::rows::NoIndex;
@@ -75,13 +75,10 @@ impl Relation {
         }
     }
 
-    fn field_type(self, slot: usize) -> ColumnType {
+    fn field_type(self, slot: usize) -> ExpressionType {
         match (self, slot) {
             (Self::InstanceSettings, 4) | (Self::Class, 0 | 2) | (Self::Namespace, 0) => {
-                ColumnType {
-                    scalar: LogicalTypeId::BigInt,
-                    ..text_type(false)
-                }
+                ExpressionType::new(LogicalType::BIGINT, false)
             }
             (Self::InstanceSettings, 2) => text_type(true),
             _ => text_type(false),
@@ -121,16 +118,11 @@ pub(crate) fn resolve(source: TableReference<'_>) -> Option<Relation> {
     })
 }
 
-fn text_type(nullable: bool) -> ColumnType {
-    ColumnType {
-        scalar: LogicalTypeId::Varchar,
-        nullable,
-        precision: 0,
-        scale: 0,
-        length: 256,
-        length_in_characters: true,
-        collation: sql_types::TextCollation::DEFAULT.catalog_id(),
-    }
+fn text_type(nullable: bool) -> ExpressionType {
+    ExpressionType::new(LogicalType::varchar(sql_types::CharacterType {
+        max_chars: 256,
+        text: sql_types::TextType::utf8mb4(sql_types::TextCollation::DEFAULT, CollationCoercibility::Implicit),
+    }), nullable)
 }
 
 fn integer_type() -> LogicalType {
@@ -139,8 +131,7 @@ fn integer_type() -> LogicalType {
 
 pub(crate) fn text(value: impl AsRef<[u8]>) -> Value {
     let kind = text_type(false)
-        .logical_type(CollationCoercibility::Implicit)
-        .as_ref().and_then(LogicalType::as_character)
+        .logical_type.as_character()
         .expect("system view text is VARCHAR");
     Value::Text(value.as_ref().into(), kind.text)
 }
@@ -151,8 +142,7 @@ pub(crate) fn column(name: &[u8], value: &Value) -> SelectColumn {
         Value::Unsigned(_) => LogicalType::UNSIGNED_BIGINT,
         Value::Decimal(value) => LogicalType::decimal(value.exact_type()),
         _ => text_type(false)
-            .logical_type(CollationCoercibility::Implicit)
-            .unwrap(),
+            .logical_type,
     };
     SelectColumn {
         display_length: None,
@@ -345,7 +335,7 @@ fn row_layout(relation: Relation) -> RowLayout {
             .map(|slot| {
                 let column = relation.field_type(slot);
                 ColumnDesc {
-                    logical_type: column.logical_type(CollationCoercibility::Implicit).unwrap(),
+                    logical_type: column.logical_type,
                     nullable: column.nullable,
                 }
             })

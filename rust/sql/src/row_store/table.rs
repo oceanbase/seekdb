@@ -15,10 +15,9 @@
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_metadata::native_table::VersionedColumns;
-use catalog_metadata::{Column, ColumnType, ColumnVisibility};
+use catalog_metadata::{Column, ExpressionType, ColumnVisibility};
 use row_data::{ColumnDesc, OwnedRow, RowLayout, Value, ValueRef};
-use sql_types::column::{BINARY_COLLATION};
-use sql_types::{CollationCoercibility, IntegerType, LobKind, LogicalTypeId};
+use sql_types::{CollationCoercibility, IntegerType, LobKind, LogicalType, LogicalTypeId};
 use storage_row::{Encoder, Layout, Selection};
 use engine::TabletId;
 
@@ -122,30 +121,33 @@ impl Table {
             {
                 return Err(Error::Unsupported);
             }
-            let (scalar, collation, chars) = match c.data_type {
-                ColumnKind::Signed(width) => {
-                    (sql_types::LogicalType::integer(IntegerType::Signed(width)).id(), BINARY_COLLATION, false)
+            let nullable = c.nullable && slot != 0;
+            let length = i32::try_from(c.size).map_err(|_| Error::Unsupported)?;
+            let text = |collation| sql_types::TextType::utf8mb4(collation, CollationCoercibility::Implicit);
+            let logical_type = match c.data_type {
+                ColumnKind::Signed(width) => LogicalType::integer(IntegerType::Signed(width)),
+                ColumnKind::Utf8mb4(rule) | ColumnKind::Utf8mb4Char(rule) if slot != 0 => {
+                    let character = sql_types::CharacterType {
+                        max_chars: length.try_into().map_err(|_| Error::Unsupported)?,
+                        text: text(rule),
+                    };
+                    if matches!(c.data_type, ColumnKind::Utf8mb4Char(_)) {
+                        LogicalType::char(character)
+                    } else {
+                        LogicalType::varchar(character)
+                    }
                 }
-                ColumnKind::Utf8mb4(rule) if slot != 0 => (LogicalTypeId::Varchar, rule.catalog_id(), true),
-                ColumnKind::Utf8mb4Char(rule) if slot != 0 => (LogicalTypeId::Char, rule.catalog_id(), true),
-                ColumnKind::Varbinary if slot != 0 => (LogicalTypeId::Varchar, BINARY_COLLATION, false),
-                ColumnKind::Text(kind, rule) if slot != 0 => (lob_scalar(kind), rule.catalog_id(), false),
-                ColumnKind::Blob(kind) if slot != 0 => (lob_scalar(kind), BINARY_COLLATION, false),
+                ColumnKind::Varbinary if slot != 0 => LogicalType::varbinary(sql_types::BinaryStringType {
+                    max_bytes: length.try_into().map_err(|_| Error::Unsupported)?,
+                    coercibility: CollationCoercibility::Implicit,
+                }),
+                ColumnKind::Text(kind, rule) if slot != 0 =>
+                    LogicalType::text(sql_types::TextLobType { kind, text: text(rule) }),
+                ColumnKind::Blob(kind) if slot != 0 => LogicalType::blob(kind),
                 _ => return Err(Error::Unsupported),
             };
-            let nullable = c.nullable && slot != 0;
-            let column_type = ColumnType {
-                scalar,
-                nullable,
-                precision: c.storage.precision,
-                scale: c.storage.scale,
-                length: i32::try_from(c.size).map_err(|_| Error::Unsupported)?,
-                length_in_characters: chars,
-                collation,
-            };
-            let logical_type = column_type
-                .logical_type(CollationCoercibility::Implicit)
-                .ok_or(Error::Unsupported)?;
+            let column_type = ExpressionType::new(logical_type.clone(), nullable)
+                .with_display(c.storage.precision, length);
             let default = if c.storage.has_current_default {
                 let raw = &c.storage.current_default;
                 let value = match &logical_type {
@@ -469,14 +471,6 @@ fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &ColumnDesc) -> Option<Valu
     })
 }
 
-fn lob_scalar(kind: LobKind) -> LogicalTypeId {
-    match kind {
-        LobKind::Tiny => LogicalTypeId::TinyText,
-        LobKind::Regular => LogicalTypeId::Text,
-        LobKind::Medium => LogicalTypeId::MediumText,
-        LobKind::Long => LogicalTypeId::LongText,
-    }
-}
 
 pub(super) fn key(value: i64) -> [u8; 8] {
     ((value as u64) ^ (1 << 63)).to_be_bytes()

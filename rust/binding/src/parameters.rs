@@ -17,12 +17,10 @@ use parser::Node;
 
 pub enum ParameterLookup {
     Prepare,
-    Value(ParameterType),
+    Value(sql_types::LogicalType),
     Missing,
     Unsupported,
 }
-
-pub use crate::bound::ParameterType;
 
 pub use crate::bound::BoundParameter;
 

@@ -230,6 +230,22 @@ impl LogicalType {
         }
     }
 
+    /// Retain the shared descriptor when the expression already has the requested rank.
+    pub fn with_coercibility(self, rank: crate::CollationCoercibility) -> Self {
+        if let Some(mut c) = self.as_character().filter(|c| c.text.coercibility != rank) {
+            c.text.coercibility = rank;
+            if self.id() == Id::Char { Self::char(c) } else { Self::varchar(c) }
+        } else if let Some(mut lob) = self.as_text_lob().filter(|lob| lob.text.coercibility != rank) {
+            lob.text.coercibility = rank;
+            Self::text(lob)
+        } else if let Some(mut b) = self.as_binary().filter(|b| b.coercibility != rank) {
+            b.coercibility = rank;
+            if self.id() == Id::Binary { Self::binary(b) } else { Self::varbinary(b) }
+        } else {
+            self
+        }
+    }
+
     pub const fn is_binary_string(&self) -> bool {
         self.as_binary().is_some() || self.as_blob().is_some()
     }

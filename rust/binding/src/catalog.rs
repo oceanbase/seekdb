@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub use catalog_metadata::{Column, ColumnType, ColumnVisibility, RelationLookup, Table, TableName, View};
+pub use catalog_metadata::{Column, ExpressionType, ColumnVisibility, RelationLookup, Table, TableName, View};
 
 pub trait CatalogSnapshot {
     type Error;

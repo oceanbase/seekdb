@@ -20,7 +20,7 @@ use crate::bound::{
 };
 use sql_types::{
     BinaryStringType, CollationCoercibility, LogicalType, TextCollation,
-    column::{ColumnType, LogicalTypeId, BINARY_COLLATION},
+    column::{ExpressionType, LogicalTypeId, BINARY_COLLATION},
 };
 
 pub(crate) fn bind_comparison(
@@ -44,8 +44,8 @@ pub(crate) fn explicit_collation<'a, E>(
         if value.collation_coercibility() != CollationCoercibility::Explicit {
             continue;
         }
-        let Some(collation) = value.scalar_type()
-            .and_then(|column_type| sql_types::TextCollation::from_catalog_id(column_type.collation))
+        let Some(collation) = value.expression_type()
+            .and_then(|column_type| sql_types::TextCollation::from_catalog_id(column_type.collation()))
         else {
             continue;
         };
@@ -113,10 +113,10 @@ fn comparison_input_type(expression: &BoundExpr) -> Option<LogicalType> {
 
 pub(crate) fn bind_assignment(
     column: crate::CatalogColumnId,
-    declared_type: ColumnType,
+    declared_type: ExpressionType,
     mut value: AssignmentValue,
 ) -> Option<Assignment> {
-    let target_type = declared_type.logical_type(CollationCoercibility::Implicit)?;
+    let target_type = declared_type.logical_type;
     if let AssignmentValue::Scalar(expression) = &mut value {
         constrain_parameter(expression, Some(target_type.clone()));
     }
@@ -141,20 +141,12 @@ pub(crate) fn bind_integer_parameter(expression: &mut BoundExpr) {
     constrain_parameter(expression, Some(LogicalType::BIGINT));
 }
 
-pub(crate) fn string_parameter_type(collation: u16) -> ColumnType {
-    ColumnType {
-        scalar: LogicalTypeId::Varchar,
-        nullable: true,
-        precision: -1,
-        scale: -1,
-        length: i32::from(u16::MAX),
-        length_in_characters: true,
-        collation,
-    }
+pub(crate) fn string_parameter_type(collation: u16) -> Option<ExpressionType> {
+    ExpressionType::string(LogicalTypeId::Varchar, i32::from(u16::MAX), collation, true)
 }
 
 pub(crate) fn bind_string_parameter(expression: &mut BoundExpr, collation: u16) {
-    let expected = string_parameter_type(collation).logical_type(CollationCoercibility::Coercible);
+    let expected = string_parameter_type(collation).map(|input| input.logical_type.with_coercibility(CollationCoercibility::Coercible));
     constrain_parameter(expression, expected);
 }
 
@@ -237,9 +229,9 @@ fn comparable_membership_operands(left: &BoundExpr, right: &BoundExpr) -> bool {
     }
 }
 
-pub(crate) fn comparable_columns(left: BoundColumnRef, right: BoundColumnRef) -> bool {
+pub(crate) fn comparable_columns(left: &BoundColumnRef, right: &BoundColumnRef) -> bool {
     let (left, right) = (left.column_type(), right.column_type());
-    same_comparison_type(left, right) || enum_set_comparison(left.scalar, right.scalar)
+    same_comparison_type(&left, &right) || enum_set_comparison(left.id(), right.id())
 }
 
 fn enum_set_comparison(left: LogicalTypeId, right: LogicalTypeId) -> bool {
@@ -254,33 +246,22 @@ fn enum_set_comparison(left: LogicalTypeId, right: LogicalTypeId) -> bool {
 
 fn comparable_expressions(left: &BoundExpr, right: &BoundExpr) -> bool {
     let compatible_text = common_text_collation([left, right]).is_some();
-    let (Some(left), Some(right)) = (left.scalar_type(), right.scalar_type()) else {
+    let (Some(left), Some(right)) = (left.expression_type(), right.expression_type()) else {
         return true;
     };
-    same_comparison_type(left, right)
-        || enum_set_comparison(left.scalar, right.scalar)
+    same_comparison_type(&left, &right)
+        || enum_set_comparison(left.id(), right.id())
         || compatible_text
-        || (left.scalar.is_numeric() && right.scalar.is_numeric())
-        || (left.scalar == right.scalar
-            && left.collation == right.collation
-            && matches!(left.scalar, LogicalTypeId::Varchar | LogicalTypeId::Char))
-        || (left.scalar == right.scalar
+        || (left.id().is_numeric() && right.id().is_numeric())
+        || (left.id() == right.id()
+            && left.collation() == right.collation()
+            && matches!(left.id(), LogicalTypeId::Varchar | LogicalTypeId::Char))
+        || (left.id() == right.id()
             && matches!(
-                left.scalar,
+                left.id(),
                 LogicalTypeId::Time
                     | LogicalTypeId::DateTime
                     | LogicalTypeId::Timestamp
             ))
-        || (left.collation == crate::types::BINARY_COLLATION
-            && right.collation == crate::types::BINARY_COLLATION
-            && matches!(
-                (left.scalar, right.scalar),
-                (
-                    LogicalTypeId::Varbinary,
-                    LogicalTypeId::Varchar | LogicalTypeId::Char
-                ) | (
-                    LogicalTypeId::Varchar | LogicalTypeId::Char,
-                    LogicalTypeId::Varbinary
-                )
-            ))
+        || (left.logical_type.as_binary().is_some() && right.logical_type.as_binary().is_some())
 }

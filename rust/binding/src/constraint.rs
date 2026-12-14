@@ -129,8 +129,8 @@ fn is_text_expression(expression: &BoundExpr) -> bool {
 fn is_integer_expression(expression: &BoundExpr) -> bool {
     match expression {
         BoundExpr::Null | BoundExpr::SignedInteger { .. } | BoundExpr::UnsignedInteger { .. } => true,
-        BoundExpr::Column(_) => expression.scalar_type()
-            .is_some_and(|column_type| column_type.scalar.integer().is_some()),
+        BoundExpr::Column(_) => expression.expression_type()
+            .is_some_and(|column_type| column_type.id().integer().is_some()),
         BoundExpr::Arithmetic(arithmetic) => is_integer_expression(&arithmetic.left)
             && is_integer_expression(&arithmetic.right),
         _ => false,
@@ -141,8 +141,8 @@ fn supported_operand(expression: &BoundExpr) -> bool {
     match expression {
         BoundExpr::Null | BoundExpr::Boolean(_)
         | BoundExpr::SignedInteger { .. } | BoundExpr::UnsignedInteger { .. } => true,
-        BoundExpr::Column(_) => expression.scalar_type()
-            .is_some_and(|column| column.scalar.integer().is_some()) || is_text(expression),
+        BoundExpr::Column(_) => expression.expression_type()
+            .is_some_and(|column| column.id().integer().is_some()) || is_text(expression),
         BoundExpr::Literal(_) => is_text(expression),
         BoundExpr::StringLength { operands, .. } => operands.iter()
             .all(|operand| matches!(operand, BoundExpr::Null) || is_text(operand)),
@@ -154,7 +154,7 @@ fn supported_operand(expression: &BoundExpr) -> bool {
 }
 
 fn is_text(expression: &BoundExpr) -> bool {
-    expression.scalar_type().is_some_and(|column_type| matches!(column_type.scalar,
+    expression.expression_type().is_some_and(|column_type| matches!(column_type.id(),
         LogicalTypeId::Char | LogicalTypeId::Varchar | LogicalTypeId::Varbinary
         | LogicalTypeId::TinyText | LogicalTypeId::Text | LogicalTypeId::MediumText | LogicalTypeId::LongText))
 }

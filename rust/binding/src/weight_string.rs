@@ -15,7 +15,7 @@
 use parser::{Node, NodeKind, expression::StringEditFunction};
 
 use crate::{
-    ColumnType, BoundExpr, BindingContext,
+    ExpressionType, BoundExpr, BindingContext,
     scalar::encoding_input_width,
     types::{LogicalTypeId, BINARY_COLLATION},
 };
@@ -131,39 +131,31 @@ impl WeightString {
         })
     }
 
-    fn result_type(self, input: &BoundExpr, connection_collation: u16) -> Option<ColumnType> {
-        let source = input.scalar_type();
-        let length = if let Some(length) = source.and_then(temporal_width) {
+    fn result_type(self, input: &BoundExpr, connection_collation: u16) -> Option<ExpressionType> {
+        let source = input.expression_type();
+        let length = if let Some(length) = source.as_ref().and_then(temporal_width) {
             length
         } else if self.result_length != 0 {
             self.result_length
         } else if self.binary != 0 {
             self.weights
         } else {
-            let collation = source.map_or(BINARY_COLLATION, |column_type| column_type.collation);
+            let collation = source.map_or(BINARY_COLLATION, |column_type| column_type.collation());
             let bytes = u64::from(sql_types::column::max_bytes_per_unit(collation)?);
             let width = u64::try_from(encoding_input_width(input, connection_collation)?).ok()?;
             bytes.checked_mul(self.weights.max(width.checked_mul(bytes)?))?
         };
-        Some(ColumnType {
-            scalar: LogicalTypeId::Varchar,
-            nullable: true,
-            precision: -1,
-            scale: -1,
-            length: i32::try_from(length).ok()?,
-            length_in_characters: false,
-            collation: BINARY_COLLATION,
-        })
+        Some(ExpressionType::string(LogicalTypeId::Varbinary, i32::try_from(length).ok()?, BINARY_COLLATION, true)?)
     }
 }
 
-fn temporal_width(column_type: ColumnType) -> Option<u64> {
-    let base = match column_type.scalar {
+fn temporal_width(column_type: &ExpressionType) -> Option<u64> {
+    let base = match column_type.id() {
         LogicalTypeId::Date => return Some(10),
         LogicalTypeId::DateTime | LogicalTypeId::Timestamp => 19,
         LogicalTypeId::Time => 10,
         _ => return None,
     };
-    let scale = u64::try_from(column_type.scale.max(0)).ok()?;
+    let scale = u64::try_from(column_type.scale().max(0)).ok()?;
     Some(base + if scale == 0 { 0 } else { scale + 1 })
 }

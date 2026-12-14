@@ -19,7 +19,7 @@ use parser::{InsertSource, Node, NodeKind};
 use crate::{namespace::QueryScope, update::AssignmentInput};
 use crate::{
     AssignmentValue, BindError, BindingCatalog, BoundAssignment, BoundRelation, Column,
-    ColumnRef, ColumnScope, ColumnType, ColumnVisibility, BoundExpr, Namespace, OperandInput, BindingContext,
+    ColumnRef, ColumnScope, ExpressionType, ColumnVisibility, BoundExpr, Namespace, OperandInput, BindingContext,
     RelationId, RelationLookup, ScopedTable, BoundColumnRef, bind_catalog_write_target, bind_write_target,
     ordinary_identifier, qualified_name, source_names, table_name_matches, unicode_identifier,
 };
@@ -72,7 +72,7 @@ struct ValuesAlias<'a> {
 const VALUES_ALIAS_RELATION: RelationId = RelationId(1);
 
 impl DuplicateKeyScope<'_, '_> {
-    pub(crate) fn is_row_alias_column(&self, column: ColumnRef) -> bool {
+    pub(crate) fn is_row_alias_column(&self, column: &ColumnRef) -> bool {
         column.relation == VALUES_ALIAS_RELATION
             && self.alias.as_ref().is_some_and(|alias| matches!(
                 column.identity, crate::ColumnIdentity::Output(crate::OutputOrdinal(index))
@@ -110,7 +110,7 @@ impl DuplicateKeyScope<'_, '_> {
         context: BindingContext<'_>,
         inserted_value: bool,
         catalog: &impl BindingCatalog<Error = E>,
-        accepts: impl FnOnce(ColumnRef) -> bool,
+        accepts: impl FnOnce(&ColumnRef) -> bool,
     ) -> Result<Option<BoundExpr>, BindError<E>> {
         let Some(select) = self.select else { return Ok(None) };
         let BoundColumnRef::Column(column) = crate::namespace::bind_catalog_column(
@@ -118,7 +118,7 @@ impl DuplicateKeyScope<'_, '_> {
         )? else {
             return Ok(None);
         };
-        if !accepts(column) {
+        if !accepts(&column) {
             return Ok(None);
         }
         let mut columns = select.columns.borrow_mut();
@@ -129,7 +129,7 @@ impl DuplicateKeyScope<'_, '_> {
         });
         Ok(Some(BoundExpr::InsertSelectColumn {
             index,
-            result_column_type: (!inserted_value).then_some(column.column_type),
+            result_column_type: (!inserted_value).then(|| columns[index].column_type.clone()),
             inserted_value,
         }))
     }
@@ -179,7 +179,7 @@ impl DuplicateKeyScope<'_, '_> {
                         .then_some(BoundColumnRef::Column(ColumnRef {
                             relation: VALUES_ALIAS_RELATION,
                             identity: crate::ColumnIdentity::Output(crate::OutputOrdinal(index)),
-                            column_type: column.column_type,
+                            column_type: column.column_type.clone(),
                             generated: false,
                         }))
                 })
@@ -256,7 +256,7 @@ impl<'sql, E> InsertSelect<'sql, E> {
 
 pub struct WriteColumn {
     pub id: u64,
-    pub column_type: ColumnType,
+    pub column_type: ExpressionType,
 }
 
 pub struct InsertRows<E> {
@@ -352,7 +352,7 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
         .into_iter()
         .map(|column| WriteColumn {
             id: column.id,
-            column_type: column.column_type,
+            column_type: column.column_type.clone(),
         })
         .collect();
     Ok(Some(BoundInsert {

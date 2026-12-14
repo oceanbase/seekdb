@@ -14,8 +14,8 @@
 
 //! Logical rewrites after membership and range operands have been bound.
 
-use super::{BoundParameter, Comparison, ComparisonType, BoundExpr, LogicalOperator, ParameterType, BoundPredicate};
-use sql_types::column::{ColumnType, LogicalTypeId};
+use super::{BoundParameter, Comparison, ComparisonType, BoundExpr, LogicalOperator, BoundPredicate};
+use sql_types::column::{ExpressionType, LogicalTypeId};
 
 impl BoundPredicate {
     pub fn membership(
@@ -98,19 +98,13 @@ fn matching_constant_types(left: &BoundExpr, right: &BoundExpr) -> bool {
         | (
             BoundExpr::Parameter(BoundParameter::Prepare { .. }),
             BoundExpr::Parameter(BoundParameter::Prepare { .. }),
-        )
-        | (
-            BoundExpr::Parameter(BoundParameter::Value {
-                parameter_type: ParameterType::Null,
-                ..
-            }),
-            BoundExpr::Parameter(BoundParameter::Value {
-                parameter_type: ParameterType::Null,
-                ..
-            }),
         ) => true,
+        (
+            BoundExpr::Parameter(BoundParameter::Value { parameter_type: left, .. }),
+            BoundExpr::Parameter(BoundParameter::Value { parameter_type: right, .. }),
+        ) if *left == sql_types::LogicalType::NULL && *right == sql_types::LogicalType::NULL => true,
         (BoundExpr::Literal(left), BoundExpr::Literal(right)) => {
-            same_decimal_bound_type(left.column_type, right.column_type)
+            same_decimal_bound_type(&left.column_type, &right.column_type)
                 || (left.form == super::LiteralForm::Double
                     && right.form == super::LiteralForm::Double)
         }
@@ -121,38 +115,28 @@ fn matching_constant_types(left: &BoundExpr, right: &BoundExpr) -> bool {
         | (BoundExpr::UnsignedInteger { .. }, BoundExpr::UnsignedInteger { .. })
         | (BoundExpr::Boolean(_), BoundExpr::Boolean(_))
         | (
-            BoundExpr::Parameter(BoundParameter::Value {
-                parameter_type: ParameterType::Scalar(_),
-                ..
-            }),
-            BoundExpr::Parameter(BoundParameter::Value {
-                parameter_type: ParameterType::Scalar(_),
-                ..
-            }),
+            BoundExpr::Parameter(BoundParameter::Value { .. }),
+            BoundExpr::Parameter(BoundParameter::Value { .. }),
         ) => left
-            .scalar_type()
-            .zip(right.scalar_type())
+            .expression_type()
+            .zip(right.expression_type())
             .is_some_and(|(left, right)| {
-                same_comparison_type(left, right) || same_decimal_bound_type(left, right)
+                same_comparison_type(&left, &right) || same_decimal_bound_type(&left, &right)
             }),
         _ => false,
     }
 }
 
-fn same_decimal_bound_type(left: ColumnType, right: ColumnType) -> bool {
-    // The decimal comparison type is independent of the scale of either constant.
-    matches!(
-        left.scalar,
-        LogicalTypeId::Decimal
-    ) && left.scalar == right.scalar
-        && left.collation == right.collation
+fn same_decimal_bound_type(left: &ExpressionType, right: &ExpressionType) -> bool {
+    // Decimal comparisons do not depend on the scale of either constant.
+    left.id() == LogicalTypeId::Decimal && right.id() == LogicalTypeId::Decimal
 }
 
-pub fn same_comparison_type(left: ColumnType, right: ColumnType) -> bool {
-    // Matching scalar kinds do not establish compatible ENUM or SET member lists.
-    !left.scalar.is_enum_or_set()
-        && left.scalar == right.scalar
-        && left.collation == right.collation
-        && left.scale == right.scale
-        && left.length_in_characters == right.length_in_characters
+pub fn same_comparison_type(left: &ExpressionType, right: &ExpressionType) -> bool {
+    if left.id().is_enum_or_set() {
+        return left.logical_type == right.logical_type;
+    }
+    left.id() == right.id()
+        && left.collation() == right.collation()
+        && left.scale() == right.scale()
 }

@@ -147,7 +147,7 @@ impl BindPredicate for BoundPredicate {
             _ => None,
         };
         let zero = column.filter(|column| column.not_null_for_read)
-            .and_then(|column| crate::BoundTemporalLiteral::zero_date(column.column_type.scalar));
+            .and_then(|column| crate::BoundTemporalLiteral::zero_date(column.column_type.id()));
         let Some(zero) = zero else {
             return if column.is_some_and(|column| column.auto_increment) {
                 Self::AutoIncrementNullTest { operand, match_last_insert_id: sql_auto_is_null }

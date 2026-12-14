@@ -60,7 +60,7 @@ use std::{
     cell::{Cell, RefCell},
 };
 
-use catalog::{CatalogSnapshot, Column, ColumnType, ColumnVisibility, RelationLookup, TableName};
+use catalog::{CatalogSnapshot, Column, ExpressionType, ColumnVisibility, RelationLookup, TableName};
 pub use delete::BoundDelete;
 pub use cte::{BoundCommonTable, CommonTableRef};
 use cte::CteScope;
@@ -86,7 +86,7 @@ pub use output::{FileField, FileFieldKind, FileOutput, IntoVariableError, Output
 pub use options::{SelectOptionError, SelectOptions, bind_select_options};
 use namespace::Namespace;
 pub use parameters::{
-    BoundParameter, ParameterFacts, ParameterLookup, ParameterType, ProjectionTemplate,
+    BoundParameter, ParameterFacts, ParameterLookup, ProjectionTemplate,
 };
 use predicate::Conditions;
 pub use predicate::{Comparison, LogicalOperator, BoundPredicate};
@@ -690,7 +690,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                             row.columns
                                 .iter()
                                 .filter(|column| column.visible)
-                                .map(|column| star_column(&column.name, column.star_value)),
+                                .map(|column| star_column(&column.name, column.star_value.clone())),
                         );
                         continue;
                     }
@@ -852,7 +852,7 @@ struct ScopedTable<'sql> {
 
 impl ScopedTable<'_> {
     fn column_ref(&self, column: &Column) -> ColumnRef {
-        let mut column_type = column.column_type;
+        let mut column_type = column.column_type.clone();
         column_type.nullable |= self.null_extended;
         ColumnRef {
             relation: self.id,

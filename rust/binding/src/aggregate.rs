@@ -18,9 +18,9 @@ use parser::{AggregateQuantifier, Node, NodeKind};
 use parser::query::{NullPlacement, SortDirection};
 
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
-use crate::types::{ColumnType, LogicalTypeId};
+use crate::types::{ExpressionType, LogicalTypeId};
 use crate::{
-    BindError, BoundOrder, BoundParameter, ColumnScope, BoundExpr, Namespace, ParameterType,
+    BindError, BoundOrder, ColumnScope, BoundExpr, Namespace,
     BindingContext,
 };
 
@@ -183,7 +183,7 @@ pub(crate) fn result_type(
     function: AggregateFunction,
     argument: Option<&BoundExpr>,
     context: BindingContext<'_>,
-) -> Option<ColumnType> {
+) -> Option<ExpressionType> {
     use AggregateFunction::{Avg, Count, Max, Min, Sum};
     let integer = match function {
         Count => Some(Signed(Bits64)),
@@ -191,118 +191,56 @@ pub(crate) fn result_type(
         _ => None,
     };
     if let Some(integer) = integer {
-        return Some(ColumnType {
-            scalar: sql_types::LogicalType::integer(integer).id(),
-            nullable: true,
-            precision: 20,
-            scale: 0,
-            length: 20,
-            length_in_characters: false,
-            collation: 63,
-        });
+        return Some(ExpressionType::integer(integer, 20, true));
     }
     let argument = argument?;
     if function.is_statistical() {
-        let scalar = match argument.scalar_type().map(|argument_type| argument_type.scalar) {
+        let scalar = match argument.expression_type().map(|argument_type| argument_type.id()) {
             Some(LogicalTypeId::UnsignedDouble) => LogicalTypeId::UnsignedDouble,
             _ => LogicalTypeId::Double,
         };
-        return Some(ColumnType {
-            scalar, nullable: true, precision: -1, scale: -1,
-            length: -1, length_in_characters: false, collation: 63,
-        });
+        return ExpressionType::number(scalar, -1, -1, true);
     }
-    let mut result_column_type = match argument.scalar_type() {
+    let mut result_column_type = match argument.expression_type() {
         Some(argument_type) => argument_type,
-        None if matches!(function, Sum | Avg)
-            && matches!(
-                argument,
-                BoundExpr::Null
-                    | BoundExpr::Parameter(BoundParameter::Value {
-                        parameter_type: ParameterType::Null,
-                        ..
-                    })
-            ) =>
-        {
-            return Some(ColumnType {
-                scalar: LogicalTypeId::Double,
-                nullable: true,
-                precision: -1,
-                scale: if function == Avg {
-                    context.div_precision_increment
-                } else {
-                    0
-                },
-                length: -1,
-                length_in_characters: false,
-                collation: 63,
-            });
+        None if matches!(function, Sum | Avg) && argument.is_null_literal() => {
+            return ExpressionType::number(LogicalTypeId::Double, -1,
+                if function == Avg { context.div_precision_increment } else { 0 }, true);
         }
         None => return None,
     };
     result_column_type.nullable = true;
     match function {
         Min | Max => Some(result_column_type.enum_set_labels()),
-        Sum | Avg => Some(numeric_result(
+        Sum | Avg => numeric_result(
             result_column_type,
             function == Avg,
             context.div_precision_increment,
-        )),
+        ),
         _ => unreachable!("fixed aggregate result types returned above"),
     }
 }
 
-fn numeric_result(mut result_column_type: ColumnType, average: bool, div_precision_increment: i16) -> ColumnType {
+fn numeric_result(input: ExpressionType, average: bool, div_precision_increment: i16) -> Option<ExpressionType> {
     use LogicalTypeId::*;
-
     let increment = if average { div_precision_increment } else { 0 };
-    let width = match result_column_type.scalar {
-        id if let Some(integer) = id.integer() => crate::types::integer_display_precision(integer),
-        Float | UnsignedFloat | Double | UnsignedDouble => {
-            result_column_type.scalar = Double;
-            if result_column_type.scale >= 0 {
-                result_column_type.scale = result_column_type.scale.saturating_add(increment);
-                result_column_type.precision = if average {
-                    result_column_type.precision.saturating_add(increment)
-                } else {
-                    f64::DIGITS as i16 + 2 + result_column_type.scale
-                };
-                if result_column_type.scale > 30 || result_column_type.precision > 255 {
-                    result_column_type.scale = -1;
-                    result_column_type.precision = -1;
-                }
-                result_column_type.length = i32::from(result_column_type.precision);
-            }
-            return result_column_type;
+    if input.logical_type.is_floating() {
+        let scale = input.scale().saturating_add(increment);
+        let precision = if average { input.precision().saturating_add(increment) } else { f64::DIGITS as i16 + 2 + scale };
+        if input.scale() < 0 || scale > 30 || precision > 255 {
+            return Some(ExpressionType::new(sql_types::LogicalType::DOUBLE, true));
         }
-        Char | Varchar | TinyText | Text | MediumText | LongText | Json | Varbinary => {
-            result_column_type.scalar = Double;
-            result_column_type.scale = if result_column_type.scale >= 0 {
-                result_column_type.scale.saturating_add(increment)
-            } else {
-                result_column_type.scale
-            };
-            result_column_type.length_in_characters = false;
-            result_column_type.collation = 63;
-            return result_column_type;
-        }
-        _ => result_column_type.precision,
-    };
-    let max_precision = if result_column_type.scalar.integer().is_some() {
-        65
+        return ExpressionType::number(Double, precision, scale, true);
+    }
+    if input.logical_type.text_type().is_some() || input.logical_type.is_binary_string() || input.id() == Json {
+        return Some(ExpressionType::new(sql_types::LogicalType::DOUBLE, true));
+    }
+    let precision = if average {
+        input.precision().saturating_add(increment)
     } else {
-        81
+        let width = input.logical_type.as_integer().map_or(input.precision(), crate::types::integer_display_precision);
+        input.precision().max(width).saturating_add(22).min(65)
     };
-    result_column_type.scalar = Decimal;
-    result_column_type.precision = if average {
-        result_column_type.precision.saturating_add(increment)
-    } else {
-        result_column_type.precision
-            .max(width)
-            .saturating_add(22)
-            .min(max_precision)
-    };
-    result_column_type.scale = result_column_type.scale.max(0).saturating_add(increment).min(30);
-    result_column_type.length = i32::from(result_column_type.precision);
-    result_column_type
+    let scale = input.scale().max(0).saturating_add(increment).min(30);
+    ExpressionType::number(Decimal, precision, scale, true)
 }

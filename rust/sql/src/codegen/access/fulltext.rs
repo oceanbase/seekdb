@@ -29,7 +29,7 @@ pub(crate) fn fulltext_search<I>(
     };
     if output.generated
         || output.relation != relation
-        || !matches!(output.column_type.scalar.integer(), Some(IntegerType::Signed(_))) {
+        || !matches!(output.column_type.id().integer(), Some(IntegerType::Signed(_))) {
         return Err(Unsupported);
     }
     let output = output.catalog_id().ok_or(Unsupported)?.0;
@@ -58,5 +58,5 @@ pub(crate) fn match_predicate(filter: &[BoundPredicate]) -> Option<(binding::bou
     if literal.form != LiteralForm::Text {
         return None;
     }
-    Some((*column, &literal.bytes))
+    Some((column.clone(), &literal.bytes))
 }

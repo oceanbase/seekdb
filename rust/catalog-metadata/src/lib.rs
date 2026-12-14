@@ -21,7 +21,7 @@ pub mod integer_defaults;
 pub mod native_table;
 pub mod revision;
 
-pub use sql_types::{column::ColumnType, TextCollation};
+pub use sql_types::{column::ExpressionType, TextCollation};
 
 #[derive(Clone, Copy)]
 pub struct TableName<'a> {
@@ -80,7 +80,7 @@ pub struct Column {
     pub not_null_for_read: bool,
     pub auto_increment: bool,
     pub generated: bool,
-    pub column_type: ColumnType,
+    pub column_type: ExpressionType,
 }
 
 pub fn name_matches(sensitive: bool, name: &[u8], other: &[u8]) -> bool {

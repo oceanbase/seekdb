@@ -288,13 +288,13 @@ fn make_plan<T, I, E>(
         let descriptor = plan.output.column(slot).ok_or(StatementError::<E>::Unsupported)?;
         let ColumnOrigin { database, alias, table, primary_key } =
             origins.get(item.source_relation()).cloned().unwrap_or_default();
-        let catalog_id = match item.expression {
+        let catalog_id = match &item.expression {
             BoundExpr::Column(BoundColumnRef::Column(column)) => column.catalog_id(),
             _ => None,
         };
         let display_length = match &item.expression {
             BoundExpr::Predicate(_) | BoundExpr::UnixTimestamp { decimal: None, .. } => {
-                item.expression.scalar_type().and_then(|column_type| u32::try_from(column_type.precision).ok())
+                item.expression.expression_type().and_then(|column_type| u32::try_from(column_type.precision()).ok())
             }
             _ => None,
         };

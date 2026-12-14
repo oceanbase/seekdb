@@ -35,7 +35,7 @@ use crate::grouping::bind_column_reference;
 use crate::namespace::{bind_column, bind_catalog_column, bind_outer_column, bind_subquery, FulltextMatches, Namespace};
 use crate::predicate::PredicateInput;
 use crate::tail::{catalog_output_column, OutputReference};
-use crate::types::{ColumnType, LogicalTypeId, BINARY_COLLATION};
+use crate::types::{ExpressionType, LogicalTypeId, BINARY_COLLATION};
 use crate::window::WindowInput;
 use crate::{
     integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError, BitwiseOperator,
@@ -102,16 +102,18 @@ pub(crate) fn cast_target_collation(
     }
 }
 
-fn decimal_cast_type(decimal: DecimalType, nullable: bool) -> ColumnType {
-    ColumnType {
-        scalar: LogicalTypeId::Decimal,
-        nullable,
-        precision: i16::from(decimal.precision()),
-        scale: i16::from(decimal.scale()),
-        length: i32::from(decimal.precision()),
-        length_in_characters: false,
-        collation: BINARY_COLLATION,
-    }
+fn temporal_cast_type(kind: TemporalCastKind, scale: i16, nullable: bool) -> Option<ExpressionType> {
+    let id = match kind {
+        TemporalCastKind::Date => LogicalTypeId::Date,
+        TemporalCastKind::DateTime => LogicalTypeId::DateTime,
+        TemporalCastKind::Time => LogicalTypeId::Time,
+        TemporalCastKind::Year => LogicalTypeId::Year,
+    };
+    ExpressionType::temporal(id, scale, nullable)
+}
+
+fn decimal_cast_type(decimal: DecimalType, nullable: bool) -> ExpressionType {
+    ExpressionType::new(sql_types::LogicalType::decimal(decimal), nullable).with_display(-1, i32::from(decimal.precision()))
 }
 
 #[derive(Clone, Copy)]
@@ -272,15 +274,10 @@ impl<'sql> OperandInput<'sql> {
                 let bytes = parser::decode_binary_literal(literal.text, literal.binary_notation);
                 return Some(Self::Constant(BoundExpr::Literal(Box::new(crate::BoundLiteral {
                     form: LiteralForm::Hex,
-                    column_type: ColumnType {
-                        scalar: LogicalTypeId::Varbinary,
-                        nullable: false,
-                        precision: -1,
-                        scale: 0,
-                        length: i32::try_from(bytes.len()).ok()?,
-                        length_in_characters: false,
-                        collation: BINARY_COLLATION,
-                    },
+                    column_type: ExpressionType::new(sql_types::LogicalType::varbinary(sql_types::BinaryStringType {
+                            max_bytes: bytes.len().try_into().ok()?,
+                            coercibility: sql_types::CollationCoercibility::Coercible,
+                        }), false),
                     bytes: bytes.into_boxed_slice(),
                 }))));
             }
@@ -537,8 +534,8 @@ impl<'sql> OperandInput<'sql> {
                 {
                     return Ok(None);
                 }
-                let supports_default = |column: crate::ColumnRef| {
-                    let id = column.column_type.scalar;
+                let supports_default = |column: &crate::ColumnRef| {
+                    let id = column.column_type.id();
                     !column.generated
                         && context.default_column_scope.allows_binding(id)
                         && (id.is_numeric() || matches!(
@@ -567,7 +564,7 @@ impl<'sql> OperandInput<'sql> {
                             let BoundExpr::Column(value) = scope.target(&reference) else {
                                 return Ok(None);
                             };
-                            Ok(*value)
+                            Ok(value.clone())
                         }
                         Err(error) => Err(error),
                         _ => return Ok(None),
@@ -580,7 +577,7 @@ impl<'sql> OperandInput<'sql> {
                                 let BoundExpr::Column(value) = scope.target(&output) else {
                                     return Ok(None);
                                 };
-                                Ok(*value)
+                                Ok(value.clone())
                             }
                             Ok(OutputReference::Missing) => reference,
                             _ => return Ok(None),
@@ -612,8 +609,8 @@ impl<'sql> OperandInput<'sql> {
                     };
                     owner = parent.namespace;
                 }
-                let row_alias = owner.duplicate_key.is_some_and(|duplicate| duplicate.is_row_alias_column(column));
-                if !supports_default(column)
+                let row_alias = owner.duplicate_key.is_some_and(|duplicate| duplicate.is_row_alias_column(&column));
+                if !supports_default(&column)
                     || (!row_alias && !owner.tables.iter().any(|table| {
                         table.id == column.relation
                             && matches!(
@@ -822,19 +819,11 @@ impl<'sql> OperandInput<'sql> {
                 let precision = crate::types::integer_display_precision(integer);
                 let nullable = values
                     .iter()
-                    .any(|value| value.scalar_type().is_none_or(|column_type| column_type.nullable));
+                    .any(|value| value.expression_type().is_none_or(|column_type| column_type.nullable));
                 BoundExpr::Bitwise {
                     operator: *operator,
                     operands: values.into_boxed_slice(),
-                    result_column_type: Some(ColumnType {
-                        scalar: sql_types::LogicalType::integer(integer).id(),
-                        nullable,
-                        precision,
-                        scale: 0,
-                        length: i32::from(precision),
-                        length_in_characters: false,
-                        collation: BINARY_COLLATION,
-                    }),
+                    result_column_type: Some(ExpressionType::integer(integer, precision, nullable)),
                 }
             }
             Self::CharsetFunction { function, values, charset } => {
@@ -898,9 +887,7 @@ impl<'sql> OperandInput<'sql> {
                                 abs_type(&values[0])
                             }
                             NumericFunction::Sign => sign_type(&values[0]),
-                            NumericFunction::Pi => Some(ColumnType {
-                                precision: 8, scale: 6, length: 8, ..double_result_type(true)
-                            }),
+                            NumericFunction::Pi => ExpressionType::number(LogicalTypeId::Double, 8, 6, true),
                             NumericFunction::Ceil | NumericFunction::Ceiling | NumericFunction::Floor => {
                                 ceil_floor_type(&values[0])
                             }
@@ -914,7 +901,7 @@ impl<'sql> OperandInput<'sql> {
                                     | NumericFunction::Asin | NumericFunction::Acos)
                                     || (matches!(function, NumericFunction::Atan | NumericFunction::Atan2) && values.len() == 1)
                                     || values.iter().any(|value| {
-                                        value.scalar_type().is_none_or(|column_type| column_type.nullable)
+                                        value.expression_type().is_none_or(|column_type| column_type.nullable)
                                     });
                                 values.iter().all(|value| value.value_width() == 1).then(|| double_result_type(nullable))
                             }
@@ -948,7 +935,7 @@ impl<'sql> OperandInput<'sql> {
                         }
                         let nullable = values
                             .iter()
-                            .any(|value| value.scalar_type().is_none_or(|column_type| column_type.nullable));
+                            .any(|value| value.expression_type().is_none_or(|column_type| column_type.nullable));
                         let result_column_type = double_result_type(nullable);
                         if matches!(self, Self::Logarithm(_, _)) {
                             logarithm(name, values, Some(result_column_type))
@@ -1068,7 +1055,7 @@ impl<'sql> OperandInput<'sql> {
                         };
                         if matches!(syntax, crate::ConcatSyntax::Function(_)) {
                             for value in &mut values {
-                                crate::type_rules::bind_string_parameter(value, result_column_type.collation);
+                                crate::type_rules::bind_string_parameter(value, result_column_type.collation());
                             }
                         }
                         BoundExpr::Concat {
@@ -1105,36 +1092,27 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(Some(value));
                 }
                 let Some(name) = alias.catalog_name(name) else { return Ok(None) };
-                let mut result_column_type = if crate::set::is_null_output(&value) {
-                    ColumnType {
-                        scalar: LogicalTypeId::Varchar, nullable: true, precision: -1, scale: -1,
-                        length: 0, length_in_characters: true, collation: 0,
-                    }
+                let (length, input_collation) = if crate::set::is_null_output(&value) {
+                    (0, 0)
                 } else {
-                    let Some(mut input_type) = value.scalar_type() else { return Ok(None) };
-                    match input_type.scalar {
-                        LogicalTypeId::Char | LogicalTypeId::Varchar
-                        | LogicalTypeId::TinyText | LogicalTypeId::Text | LogicalTypeId::MediumText | LogicalTypeId::LongText => {}
-                        id if id.integer().is_some() => {
-                            let Some(length) = encoding_input_width(&value, context.connection_collation) else {
-                                return Ok(None);
-                            };
-                            input_type.length = length;
-                            input_type.collation = 0;
-                        }
-                        _ => return Ok(None),
+                    let Some(input) = value.expression_type() else { return Ok(None) };
+                    if input.logical_type.is_integer() {
+                        let Some(width) = encoding_input_width(&value, context.connection_collation) else {
+                            return Ok(None);
+                        };
+                        (width, 0)
+                    } else if input.logical_type.text_type().is_some() || input.logical_type.is_binary_string() {
+                        (input.length(), input.collation())
+                    } else {
+                        return Ok(None);
                     }
-                    input_type
                 };
-                let Some(collation) = parameters.explicit_collation(name, result_column_type.collation) else {
+                let Some(collation) = parameters.explicit_collation(name, input_collation) else {
                     return Ok(None);
                 };
-                if !matches!(result_column_type.scalar, LogicalTypeId::Char | LogicalTypeId::Varchar) {
-                    result_column_type.length_in_characters = collation != BINARY_COLLATION;
-                }
-                result_column_type.scalar = LogicalTypeId::Varchar;
-                result_column_type.collation = collation;
-                result_column_type.nullable = true;
+                let Some(result_column_type) = ExpressionType::string(LogicalTypeId::Varchar, length, collation, true) else {
+                    return Ok(None);
+                };
                 BoundExpr::Collate { value: Box::new(value), collation, result_column_type: Some(result_column_type) }
             }
             Self::Cast { value, target, charset } => {
@@ -1144,74 +1122,53 @@ impl<'sql> OperandInput<'sql> {
                 if value.value_width() != 1 {
                     return Ok(None);
                 }
-                let nullable = || value.scalar_type().is_none_or(|column_type| column_type.nullable);
+                let nullable = || value.expression_type().is_none_or(|column_type| column_type.nullable);
                 let Some(collation) = cast_target_collation(*target, charset, context, parameters) else {
                     return Ok(None);
                 };
-                let mut length_in_characters = false;
-                let (scalar, precision, scale, length, nullable) = match *target {
+                let output = match *target {
                     CastTarget::Integer(integer) => {
                         let Some((precision, nullable)) = integer_cast_metadata(&value) else {
                             return Ok(None);
                         };
-                        (sql_types::LogicalType::integer(integer).id(), precision, 0, i32::from(precision), nullable)
+                        ExpressionType::integer(integer, precision, nullable)
                     }
-                    CastTarget::Decimal { decimal_type: decimal, .. } => return Ok(Some(BoundExpr::Cast {
-                        output: CastOutput::Known(decimal_cast_type(decimal, nullable())),
-                        value: Box::new(value),
-                        target: *target,
-                    })),
+                    CastTarget::Decimal { decimal_type, .. } => decimal_cast_type(decimal_type, nullable()),
                     CastTarget::Float { precision } => {
-                        let scalar = if u32::from(precision) <= f32::MANTISSA_DIGITS {
-                            LogicalTypeId::Float
+                        let logical_type = if u32::from(precision) <= f32::MANTISSA_DIGITS {
+                            sql_types::LogicalType::FLOAT
                         } else {
-                            LogicalTypeId::Double
+                            sql_types::LogicalType::DOUBLE
                         };
-                        (scalar, i16::from(precision), -1, 0, nullable())
+                        ExpressionType::new(logical_type, nullable()).with_display(i16::from(precision), 0)
                     }
-                    CastTarget::Double => (LogicalTypeId::Double, -1, -1, 0, nullable()),
+                    CastTarget::Double => double_result_type(nullable()),
                     CastTarget::Json => {
-                        let Some((length, characters)) = inferred_string_cast_length(&value, collation, context) else {
+                        let Some((length, _)) = inferred_string_cast_length(&value, collation, context) else {
                             return Ok(None);
                         };
-                        length_in_characters = characters;
-                        (LogicalTypeId::Json, -1, -1, length, nullable())
+                        ExpressionType::new(sql_types::LogicalType::JSON, nullable()).with_display(-1, length)
                     }
                     CastTarget::String { length, .. } => {
-                        let (scalar, length) = if length > 0 {
+                        let (id, length) = if length > 0 {
                             string_cast_type(length, collation)
                         } else {
-                            let Some((length, characters)) = inferred_string_cast_length(&value, collation, context) else {
+                            let Some((length, _)) = inferred_string_cast_length(&value, collation, context) else {
                                 return Ok(None);
                             };
-                            length_in_characters = characters;
                             (LogicalTypeId::Varchar, length)
                         };
-                        (scalar, -1, -1, length, nullable())
+                        let Some(output) = ExpressionType::string(id, length, collation, nullable()) else {
+                            return Ok(None);
+                        };
+                        output
                     }
                     CastTarget::Temporal { kind, scale } => {
-                        let (scalar, precision) = match kind {
-                            TemporalCastKind::Date => (LogicalTypeId::Date, 0),
-                            TemporalCastKind::DateTime => (LogicalTypeId::DateTime, 0),
-                            TemporalCastKind::Time => (LogicalTypeId::Time, 0),
-                            TemporalCastKind::Year => (LogicalTypeId::Year, 4),
-                        };
-                        (scalar, precision, scale, 0, nullable())
+                        let Some(output) = temporal_cast_type(kind, scale, nullable()) else { return Ok(None) };
+                        output
                     }
                 };
-                BoundExpr::Cast {
-                    value: Box::new(value),
-                    target: *target,
-                    output: CastOutput::Known(ColumnType {
-                        scalar,
-                        nullable,
-                        precision,
-                        scale,
-                        length,
-                        length_in_characters,
-                        collation,
-                    }),
-                }
+                BoundExpr::Cast { value: Box::new(value), target: *target, output: CastOutput::Known(output) }
             }
             Self::Subquery(query) => {
                 return bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, Some(1));
@@ -1344,26 +1301,24 @@ fn bind_match_column<'sql, E>(
     }
 }
 
-fn nullif_type(operands: &[BoundExpr]) -> Option<ColumnType> {
+fn nullif_type(operands: &[BoundExpr]) -> Option<ExpressionType> {
     let [first, second] = operands else { return None };
-    let mut label_type = first.scalar_type()?.enum_set_labels();
-    if label_type.scalar == LogicalTypeId::Null
-        || (second.scalar_type().is_none() && !crate::set::is_null_output(second))
+    let mut label_type = first.expression_type()?.enum_set_labels();
+    if label_type.id() == LogicalTypeId::Null
+        || (second.expression_type().is_none() && !crate::set::is_null_output(second))
     {
         return None;
     }
-    if matches!(label_type.scalar, LogicalTypeId::Float | LogicalTypeId::Double
-        | LogicalTypeId::UnsignedFloat | LogicalTypeId::UnsignedDouble) && label_type.scale >= 0
+    if matches!(label_type.id(), LogicalTypeId::Float | LogicalTypeId::Double
+        | LogicalTypeId::UnsignedFloat | LogicalTypeId::UnsignedDouble) && label_type.scale() >= 0
     {
-        label_type.precision = if label_type.scale <= 30 { 17 + label_type.scale } else { 23 };
+        label_type.display_precision = if label_type.scale() <= 30 { 17 + label_type.scale() } else { 23 };
     }
     label_type.nullable = true;
     Some(label_type)
 }
 
-fn string_length_type(kind: StringLengthKind, input: &BoundExpr) -> Option<Option<ColumnType>> {
-    use LogicalTypeId::*;
-
+fn string_length_type(kind: StringLengthKind, input: &BoundExpr) -> Option<Option<ExpressionType>> {
     let characters = kind == StringLengthKind::Characters;
     let nullable = if crate::set::is_null_output(input) {
         if characters {
@@ -1373,23 +1328,21 @@ fn string_length_type(kind: StringLengthKind, input: &BoundExpr) -> Option<Optio
     } else if matches!(input, BoundExpr::Parameter(BoundParameter::Prepare { .. })) {
         true
     } else {
-        let input_type = input.scalar_type().or_else(|| match input {
-            BoundExpr::Negate(value) => value.scalar_type(),
+        let input_type = input.expression_type().or_else(|| match input {
+            BoundExpr::Negate(value) => value.expression_type(),
             _ => None,
         })?;
-        match input_type.scalar {
-            Varchar | Char | Varbinary | TinyText | Text | MediumText | LongText | Enum | Set
-            => characters || input_type.nullable,
-            id if id.is_numeric() => characters || input_type.nullable,
-            _ => return None,
+        let logical_type = &input_type.logical_type;
+        if !logical_type.is_binary_string() && logical_type.text_type().is_none()
+            && !input_type.id().is_enum_or_set() && !input_type.id().is_numeric()
+        {
+            return None;
         }
+        characters || input_type.nullable
     };
     let integer = Signed(Bits64);
     let precision = crate::types::integer_display_precision(integer);
-    Some(Some(ColumnType {
-        scalar: sql_types::LogicalType::integer(integer).id(), nullable, precision, scale: 0, length: i32::from(precision),
-        length_in_characters: false, collation: BINARY_COLLATION,
-    }))
+    Some(Some(ExpressionType::integer(integer, precision, nullable)))
 }
 
 pub(crate) fn json_query_options(node: &parser::Node) -> [u64; 10] {
@@ -1547,10 +1500,6 @@ pub(crate) fn json_returning(
     if operands.iter().any(|operand| operand.value_width() != 1) {
         return None;
     }
-    let mut result_column_type = ColumnType {
-        scalar: LogicalTypeId::Json, nullable: true, precision: -1, scale: -1, length: MAX_LONG_TEXT_LENGTH,
-        length_in_characters: false, collation: UTF8MB4_BIN_COLLATION,
-    };
     let target = match function {
         JsonDocumentFunction::Query(target) | JsonDocumentFunction::Value(target) => target,
         _ => return None,
@@ -1562,81 +1511,47 @@ pub(crate) fn json_returning(
             function, name: name.as_bytes().into(), operands, result_column_type: None, returning_collation,
         });
     }
-    match target {
-        CastTarget::Json => {},
+    let result_column_type = match target {
+        CastTarget::Json => ExpressionType::new(sql_types::LogicalType::JSON, true).with_display(-1, MAX_LONG_TEXT_LENGTH),
         CastTarget::Integer(integer) => {
             let document = operands.first()?;
             let precision = if crate::set::is_null_output(document) {
                 20
             } else {
-                let input = document.scalar_type()?;
-                match input.scalar {
+                let input = document.expression_type()?;
+                match input.id() {
                     LogicalTypeId::Json => 1,
                     LogicalTypeId::Char | LogicalTypeId::Varchar | LogicalTypeId::TinyText | LogicalTypeId::Text
-                    | LogicalTypeId::MediumText | LogicalTypeId::LongText if input.length >= 0 =>
-                        input.length.min(21) as i16,
+                    | LogicalTypeId::MediumText | LogicalTypeId::LongText if input.length() >= 0 =>
+                        input.length().min(21) as i16,
                     _ => return None,
                 }
             };
-            result_column_type.scalar = sql_types::LogicalType::integer(integer).id();
-            result_column_type.precision = precision;
-            result_column_type.scale = 0;
-            result_column_type.length = i32::from(precision);
-            result_column_type.collation = BINARY_COLLATION;
+            ExpressionType::integer(integer, precision, true)
         }
-        CastTarget::Decimal { decimal_type: decimal, .. } => {
-            result_column_type = decimal_cast_type(decimal, true);
-        }
+        CastTarget::Decimal { decimal_type, .. } => decimal_cast_type(decimal_type, true),
         CastTarget::String { length, .. } => {
-            result_column_type.scalar = LogicalTypeId::Varchar;
-            result_column_type.collation = returning_collation;
-            result_column_type.length_in_characters = result_column_type.collation != BINARY_COLLATION;
-            if length > 0 {
-                result_column_type.length = length;
+            let length = if length > 0 {
+                length
             } else {
                 let document = operands.first()?;
-                let input = document.scalar_type()?;
-                match input.scalar {
-                    LogicalTypeId::Json => result_column_type.length = 1,
-                    LogicalTypeId::Varchar if matches!(document, BoundExpr::Literal(_)) => {
-                        (result_column_type.length, result_column_type.length_in_characters) =
-                            inferred_string_cast_length(document, result_column_type.collation, context)?;
-                    }
-                    LogicalTypeId::Char | LogicalTypeId::Varchar | LogicalTypeId::TinyText | LogicalTypeId::Text
-                    | LogicalTypeId::MediumText | LogicalTypeId::LongText => {
-                        result_column_type.length = input.length;
-                        result_column_type.length_in_characters = input.length_in_characters;
-                    }
-                    _ if crate::set::is_null_output(document) => result_column_type.length = 0,
+                let input = document.expression_type()?;
+                match input.id() {
+                    LogicalTypeId::Json => 1,
+                    LogicalTypeId::Varchar if matches!(document, BoundExpr::Literal(_)) =>
+                        inferred_string_cast_length(document, returning_collation, context)?.0,
+                    _ if input.logical_type.text_type().is_some() => input.length(),
+                    _ if crate::set::is_null_output(document) => 0,
                     _ => return None,
                 }
-            }
-        }
-        CastTarget::Float { .. } | CastTarget::Double => {
-            result_column_type.scalar = if matches!(
-                target,
-                CastTarget::Float { precision } if u32::from(precision) <= f32::MANTISSA_DIGITS
-            ) {
-                LogicalTypeId::Float
-            } else {
-                LogicalTypeId::Double
             };
-            result_column_type.length = 0;
-            result_column_type.collation = BINARY_COLLATION;
+            ExpressionType::string(LogicalTypeId::Varchar, length, returning_collation, true)?
         }
-        CastTarget::Temporal { kind, scale } => {
-            result_column_type.scalar = match kind {
-                TemporalCastKind::Date => LogicalTypeId::Date,
-                TemporalCastKind::DateTime => LogicalTypeId::DateTime,
-                TemporalCastKind::Time => LogicalTypeId::Time,
-                TemporalCastKind::Year => LogicalTypeId::Year,
-            };
-            result_column_type.precision = if kind == TemporalCastKind::Year { 4 } else { 0 };
-            result_column_type.scale = scale;
-            result_column_type.length = 0;
-            result_column_type.collation = BINARY_COLLATION;
-        }
-    }
+        CastTarget::Float { precision } if u32::from(precision) <= f32::MANTISSA_DIGITS =>
+            ExpressionType::new(sql_types::LogicalType::FLOAT, true),
+        CastTarget::Float { .. } | CastTarget::Double => double_result_type(true),
+        CastTarget::Temporal { kind, scale } => temporal_cast_type(kind, scale, true)?,
+    };
     Some(BoundExpr::JsonDocument {
         function,
         name: name.as_bytes().into(),
@@ -1657,35 +1572,18 @@ pub(crate) fn json_document(
         JsonDocumentFunction::Valid | JsonDocumentFunction::Length | JsonDocumentFunction::Depth
         | JsonDocumentFunction::StorageSize | JsonDocumentFunction::StorageFree => {
             let precision = crate::types::integer_display_precision(Signed(Bits64));
-            Some(ColumnType {
-                scalar: LogicalTypeId::Integer, nullable: true, precision, scale: 0,
-                length: i32::from(precision), length_in_characters: false, collation: BINARY_COLLATION,
-            })
+            Some(ExpressionType::new(sql_types::LogicalType::INTEGER, true).with_display(precision, i32::from(precision)))
         }
-        JsonDocumentFunction::Type => Some(ColumnType {
-            scalar: LogicalTypeId::Varchar, nullable: true, precision: -1, scale: -1,
-            length: "UNSIGNED INTEGER".len() as i32, length_in_characters: true, collation: UTF8MB4_BIN_COLLATION,
-        }),
+        JsonDocumentFunction::Type => Some(ExpressionType::string(LogicalTypeId::Varchar, "UNSIGNED INTEGER".len() as i32, UTF8MB4_BIN_COLLATION, true)?),
         JsonDocumentFunction::Contains | JsonDocumentFunction::ContainsPath
-        | JsonDocumentFunction::Overlaps | JsonDocumentFunction::MemberOf => Some(ColumnType {
-            scalar: LogicalTypeId::Integer, nullable: true, precision: 1, scale: 0,
-            length: 1, length_in_characters: false, collation: BINARY_COLLATION,
-        }),
-        JsonDocumentFunction::Unquote | JsonDocumentFunction::Pretty | JsonDocumentFunction::Quote => Some(ColumnType {
-            scalar: LogicalTypeId::LongText,
-            nullable: true, precision: -1, scale: -1, length: MAX_LONG_TEXT_LENGTH,
-            length_in_characters: false, collation: UTF8MB4_BIN_COLLATION,
-        }),
+        | JsonDocumentFunction::Overlaps | JsonDocumentFunction::MemberOf => Some(ExpressionType::new(sql_types::LogicalType::INTEGER, true).with_display(1, 1)),
+        JsonDocumentFunction::Unquote | JsonDocumentFunction::Pretty | JsonDocumentFunction::Quote => Some(ExpressionType::string(LogicalTypeId::LongText, MAX_LONG_TEXT_LENGTH, UTF8MB4_BIN_COLLATION, true)?),
         JsonDocumentFunction::Extract | JsonDocumentFunction::Set
         | JsonDocumentFunction::Insert | JsonDocumentFunction::Replace | JsonDocumentFunction::Remove
         | JsonDocumentFunction::Keys | JsonDocumentFunction::Array | JsonDocumentFunction::Object
         | JsonDocumentFunction::ArrayAppend | JsonDocumentFunction::ArrayInsert
         | JsonDocumentFunction::Merge | JsonDocumentFunction::MergePatch
-        | JsonDocumentFunction::MergePreserve | JsonDocumentFunction::Search => Some(ColumnType {
-            scalar: LogicalTypeId::Json,
-            nullable: true, precision: -1, scale: -1, length: MAX_LONG_TEXT_LENGTH,
-            length_in_characters: false, collation: UTF8MB4_BIN_COLLATION,
-        }),
+        | JsonDocumentFunction::MergePreserve | JsonDocumentFunction::Search => Some(ExpressionType::new(sql_types::LogicalType::JSON, true).with_display(-1, MAX_LONG_TEXT_LENGTH)),
         JsonDocumentFunction::Query(_) | JsonDocumentFunction::Value(_) => return None,
     };
     Some(BoundExpr::JsonDocument {
@@ -1699,7 +1597,7 @@ pub(crate) fn json_document(
 
 fn string_integer_type(
     function: StringIntegerFunction, operands: &[BoundExpr], connection_collation: u16,
-) -> Option<ColumnType> {
+) -> Option<ExpressionType> {
     if operands.iter().any(|operand| operand.value_width() != 1) {
         return None;
     }
@@ -1707,18 +1605,15 @@ fn string_integer_type(
         known_collation_input(&operands[0])?;
         let integer = Signed(Bits64);
         let precision = crate::types::integer_display_precision(integer);
-        return Some(ColumnType {
-            scalar: sql_types::LogicalType::integer(integer).id(), nullable: true, precision, scale: 0,
-            length: i32::from(precision), length_in_characters: false, collation: BINARY_COLLATION,
-        });
+        return Some(ExpressionType::integer(integer, precision, true));
     }
     if matches!(function, StringIntegerFunction::Ascii | StringIntegerFunction::Ord) {
         let input = &operands[0];
         let nullable = if crate::set::is_null_output(input) {
             true
         } else {
-            let input_type = input.scalar_type()?;
-            if !input_type.scalar.is_numeric() {
+            let input_type = input.expression_type()?;
+            if !input_type.id().is_numeric() {
                 string_result_type(input, connection_collation)?;
             }
             input_type.nullable
@@ -1726,47 +1621,38 @@ fn string_integer_type(
         let is_ord = function == StringIntegerFunction::Ord;
         let integer = if is_ord { Signed(Bits64) } else { Signed(Bits32) };
         let precision = character_code_precision(is_ord);
-        return Some(ColumnType {
-            scalar: sql_types::LogicalType::integer(integer).id(), nullable, precision, scale: 0,
-            length: i32::from(precision), length_in_characters: false, collation: BINARY_COLLATION,
-        });
+        return Some(ExpressionType::integer(integer, precision, nullable));
     }
     if function == StringIntegerFunction::Field {
         let mut collation = None;
         for operand in operands.iter().filter(|operand| !crate::set::is_null_output(operand)) {
-            if operand.scalar_type()?.scalar.is_numeric() {
+            if operand.expression_type()?.id().is_numeric() {
                 continue;
             }
             let text = string_result_type(operand, connection_collation)?;
-            let current = (text.collation, string_collation_rank(operand));
+            let current = (text.collation(), string_collation_rank(operand));
             collation = Some(match collation {
                 Some(previous) => merge_string_collation(previous, current)?,
                 None => current,
             });
         }
-        return Some(ColumnType {
-            scalar: LogicalTypeId::BigInt, nullable: true, precision: 3, scale: 0,
-            length: 3, length_in_characters: false, collation: BINARY_COLLATION,
-        });
+        return Some(ExpressionType::new(sql_types::LogicalType::BIGINT, true).with_display(3, 3));
     }
     let first = &operands[0];
     let second = &operands[1];
-    string_pair_collation(first, string_result_type(first, connection_collation)?, second, connection_collation)?;
+    string_pair_collation(first, &string_result_type(first, connection_collation)?, second, connection_collation)?;
     if let Some(start) = operands.get(2) {
         string_integer_input(start)?;
     }
     let nullable = [first, second]
         .iter()
-        .any(|operand| operand.scalar_type().is_none_or(|operand_type| operand_type.nullable));
+        .any(|operand| operand.expression_type().is_none_or(|operand_type| operand_type.nullable));
     let integer = match function {
         StringIntegerFunction::FindInSet => Unsigned(Bits64),
         _ => Signed(Bits64),
     };
     let precision = crate::types::integer_display_precision(integer);
-    Some(ColumnType {
-        scalar: sql_types::LogicalType::integer(integer).id(), nullable, precision, scale: 0, length: i32::from(precision),
-        length_in_characters: false, collation: BINARY_COLLATION,
-    })
+    Some(ExpressionType::integer(integer, precision, nullable))
 }
 
 pub(crate) fn character_code_precision(is_ord: bool) -> i16 {
@@ -1804,7 +1690,7 @@ pub(crate) fn bind_charset_function(
                 }
                 let nullable = operands
                     .iter()
-                    .any(|operand| operand.scalar_type().is_none_or(|operand_type| operand_type.nullable));
+                    .any(|operand| operand.expression_type().is_none_or(|operand_type| operand_type.nullable));
                 (character_constructor_width(operands.len()), nullable)
             }
             StringEditFunction::ConvertCharset => {
@@ -1813,15 +1699,7 @@ pub(crate) fn bind_charset_function(
             }
             _ => return None,
         };
-        Some(ColumnType {
-            scalar: LogicalTypeId::Varchar,
-            nullable,
-            precision: -1,
-            scale: -1,
-            length,
-            length_in_characters: collation != BINARY_COLLATION,
-            collation,
-        })
+        Some(ExpressionType::string(LogicalTypeId::Varchar, length, collation, nullable)?)
     } else {
         None
     };
@@ -1840,18 +1718,14 @@ pub(crate) fn bind_charset_function(
 
 fn string_edit_type(
     function: StringEditFunction, operands: &[BoundExpr], context: BindingContext<'_>,
-) -> Option<ColumnType> {
+) -> Option<ExpressionType> {
     if operands.iter().any(|operand| operand.value_width() != 1) {
         return None;
     }
     let source = &operands[0];
     if matches!(function, StringEditFunction::Charset | StringEditFunction::CollationName) {
         known_collation_input(source)?;
-        return Some(ColumnType {
-            scalar: LogicalTypeId::Varchar, nullable: true, precision: -1, scale: -1,
-            length: collation_label_width(4), length_in_characters: true,
-            collation: TextCollation::DEFAULT.catalog_id(),
-        });
+        return Some(ExpressionType::string(LogicalTypeId::Varchar, collation_label_width(4), TextCollation::DEFAULT.catalog_id(), true)?);
     }
     if matches!(function, StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet) {
         return string_choice_type(function, operands, context.connection_collation);
@@ -1867,40 +1741,34 @@ fn string_edit_type(
         StringEditFunction::Replace => {
             let pattern = string_result_type(&operands[1], connection_collation)?;
             let replacement = string_result_type(&operands[2], connection_collation)?;
-            let scalar = if output.scalar == LogicalTypeId::Varchar { LogicalTypeId::Varchar } else { LogicalTypeId::LongText };
-            let length = if pattern.length >= replacement.length || pattern.length == 0 {
-                output.length
+            let scalar = if matches!(output.id(), LogicalTypeId::Varchar | LogicalTypeId::Varbinary) { LogicalTypeId::Varchar } else { LogicalTypeId::LongText };
+            let length = if pattern.length() >= replacement.length() || pattern.length() == 0 {
+                output.length()
             } else {
-                let length = i64::from(output.length / pattern.length) * i64::from(replacement.length)
-                    + i64::from(output.length % pattern.length);
+                let length = i64::from(output.length() / pattern.length()) * i64::from(replacement.length())
+                    + i64::from(output.length() % pattern.length());
                 let maximum = if scalar == LogicalTypeId::Varchar { MAX_VARCHAR_LENGTH } else { MAX_LONG_TEXT_LENGTH };
                 length.min(i64::from(maximum)) as i32
             };
-            Some(ColumnType { scalar, length, ..output })
+            Some(ExpressionType::string(scalar, length, output.collation(), output.nullable)?)
         }
         StringEditFunction::Insert => {
             let replacement = &operands[3];
             let replacement_type = string_result_type(replacement, connection_collation)?;
             let collation = if crate::set::is_null_output(source) {
-                replacement_type.collation
+                replacement_type.collation()
             } else if crate::set::is_null_output(replacement) {
-                output.collation
+                output.collation()
             } else {
-                let left = (output.collation, string_collation_rank(source));
-                let right = (replacement_type.collation, string_collation_rank(replacement));
+                let left = (output.collation(), string_collation_rank(source));
+                let right = (replacement_type.collation(), string_collation_rank(replacement));
                 merge_string_collation(left, right)?.0
             };
-            Some(ColumnType {
-                scalar: LogicalTypeId::Varchar,
-                length: output.length.checked_add(replacement_type.length)?,
-                collation,
-                length_in_characters: collation != BINARY_COLLATION,
-                ..output
-            })
+            Some(ExpressionType::string(LogicalTypeId::Varchar, output.length().checked_add(replacement_type.length())?, collation, output.nullable)?)
         }
         StringEditFunction::Repeat => {
             let null_source = crate::set::is_null_output(source);
-            let source_scalar = source.scalar_type().map(|source_type| source_type.enum_set_labels().scalar);
+            let source_scalar = source.expression_type().map(|source_type| source_type.enum_set_labels().id());
             let supported_source = source_scalar.is_some_and(|scalar| match scalar {
                 LogicalTypeId::Char | LogicalTypeId::Varchar | LogicalTypeId::Varbinary
                 | LogicalTypeId::TinyText | LogicalTypeId::Text | LogicalTypeId::MediumText
@@ -1918,7 +1786,7 @@ fn string_edit_type(
                 BoundExpr::UnsignedInteger { .. } => {
                     i32::from(crate::types::integer_display_precision(Unsigned(Bits64)))
                 }
-                _ if supported_source || null_source => output.length,
+                _ if supported_source || null_source => output.length(),
                 _ => return None,
             };
             let width = match integer_width_input(&operands[1])? {
@@ -1927,7 +1795,7 @@ fn string_edit_type(
                 WidthInput::Dynamic => null_source.then_some(0),
             };
             let (scalar, length) = StringWidthClass::classify(width.unwrap_or(i64::MAX)).result_type();
-            Some(ColumnType { scalar, length, ..output })
+            Some(ExpressionType::string(scalar, length, output.collation(), output.nullable)?)
         }
         StringEditFunction::Space => {
             let width = match integer_width_input(source)? {
@@ -1936,15 +1804,12 @@ fn string_edit_type(
                 WidthInput::Dynamic => i64::MAX,
             };
             let (scalar, length) = StringWidthClass::classify(width).result_type();
-            Some(ColumnType {
-                scalar, length, collation: connection_collation,
-                length_in_characters: connection_collation != BINARY_COLLATION, ..output
-            })
+            Some(ExpressionType::string(scalar, length, connection_collation, output.nullable)?)
         }
         StringEditFunction::LeftPad | StringEditFunction::RightPad => {
             let count = integer_width_input(&operands[1])?;
             let padding = &operands[2];
-            let collation = string_pair_collation(source, output, padding, connection_collation)?;
+            let collation = string_pair_collation(source, &output, padding, connection_collation)?;
             let (scalar, length) = match count {
                 WidthInput::Literal(value) if value >= 0 => {
                     let width = literal_padding_width(source, padding, value, collation, context)?;
@@ -1954,10 +1819,7 @@ fn string_edit_type(
                 WidthInput::Literal(_) => return None,
                 WidthInput::Null | WidthInput::Dynamic => (LogicalTypeId::LongText, MAX_VARCHAR_LENGTH),
             };
-            Some(ColumnType {
-                scalar, length, collation,
-                length_in_characters: collation != BINARY_COLLATION, ..output
-            })
+            Some(ExpressionType::string(scalar, length, collation, output.nullable)?)
         }
         StringEditFunction::Left => {
             if matches!(context.order_parameter, crate::OrderParameter::Prepare) {
@@ -1967,30 +1829,27 @@ fn string_edit_type(
                 WidthInput::Literal(count) if count > 0 => (LogicalTypeId::Varchar, i32::try_from(count).ok()?),
                 WidthInput::Literal(_) | WidthInput::Null | WidthInput::Dynamic => (LogicalTypeId::Char, 0),
             };
-            Some(ColumnType { scalar, length, ..output })
+            Some(ExpressionType::string(scalar, length, output.collation(), output.nullable)?)
         }
         StringEditFunction::Right => {
             integer_width_input(&operands[1])?;
-            Some(ColumnType { scalar: LogicalTypeId::Varchar, ..output })
+            Some(ExpressionType::string(LogicalTypeId::Varchar, output.length(), output.collation(), output.nullable)?)
         }
         StringEditFunction::Reverse => {
-            let (scalar, length) = match output.scalar {
+            let (scalar, length) = match output.id() {
                 LogicalTypeId::TinyText => (LogicalTypeId::Varchar, 255),
                 LogicalTypeId::Text | LogicalTypeId::MediumText | LogicalTypeId::LongText => {
                     (LogicalTypeId::LongText, MAX_LONG_TEXT_LENGTH / 4)
                 }
-                _ => (LogicalTypeId::Varchar, output.length),
+                _ => (LogicalTypeId::Varchar, output.length()),
             };
-            Some(ColumnType { scalar, length, ..output })
+            Some(ExpressionType::string(scalar, length, output.collation(), output.nullable)?)
         }
         StringEditFunction::Substring => substring_type(operands, output, context),
         StringEditFunction::SubstringIndex => {
             integer_width_input(&operands[2])?;
-            let collation = string_pair_collation(source, output, &operands[1], connection_collation)?;
-            Some(ColumnType {
-                scalar: LogicalTypeId::Varchar, collation,
-                length_in_characters: collation != BINARY_COLLATION, ..output
-            })
+            let collation = string_pair_collation(source, &output, &operands[1], connection_collation)?;
+            Some(ExpressionType::string(LogicalTypeId::Varchar, output.length(), collation, output.nullable)?)
         }
         StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet
         | StringEditFunction::Hex | StringEditFunction::Unhex | StringEditFunction::ConvertBase
@@ -2002,7 +1861,7 @@ fn string_edit_type(
 }
 
 fn known_collation_input(input: &BoundExpr) -> Option<()> {
-    (input.scalar_type().is_some() || crate::set::is_null_output(input)).then_some(())
+    (input.expression_type().is_some() || crate::set::is_null_output(input)).then_some(())
 }
 
 pub(crate) fn collation_label_width(character_width: i64) -> i32 {
@@ -2011,11 +1870,11 @@ pub(crate) fn collation_label_width(character_width: i64) -> i32 {
 
 fn base_conversion_type(
     function: StringEditFunction, operands: &[BoundExpr], context: BindingContext<'_>,
-) -> Option<ColumnType> {
+) -> Option<ExpressionType> {
     use LogicalTypeId::*;
 
     let source = &operands[0];
-    let source_scalar = source.scalar_type().map(|source_type| source_type.scalar);
+    let source_scalar = source.expression_type().map(|source_type| source_type.id());
     let connection_collation = context.connection_collation;
     let (scalar, length, collation) = match function {
         StringEditFunction::Hex => {
@@ -2027,10 +1886,10 @@ fn base_conversion_type(
                 (Varchar, 300)
             } else {
                 let text = string_result_type(source, connection_collation)?;
-                match text.scalar {
+                match text.id() {
                     TinyText => (Text, WIDTH_FOR_TEXT_RESULT / 4),
                     Text | MediumText | LongText => (LongText, MAX_LONG_TEXT_LENGTH / 4),
-                    _ => (Varchar, text.length.saturating_mul(2).saturating_add(1).min(MAX_VARCHAR_LENGTH)),
+                    _ => (Varchar, text.length().saturating_mul(2).saturating_add(1).min(MAX_VARCHAR_LENGTH)),
                 }
             };
             (scalar, length, connection_collation)
@@ -2056,7 +1915,7 @@ fn base_conversion_type(
         }
         StringEditFunction::ToBase64 | StringEditFunction::FromBase64 => {
             let width = encoding_input_width(source, connection_collation)?;
-            let collation = source.scalar_type().map_or(BINARY_COLLATION, |source_type| source_type.collation);
+            let collation = source.expression_type().map_or(BINARY_COLLATION, |source_type| source_type.collation());
             let character_width = i64::from(sql_types::column::max_bytes_per_unit(collation)?);
             let encode = function == StringEditFunction::ToBase64;
             let payload_width = if encode {
@@ -2072,10 +1931,7 @@ fn base_conversion_type(
         }
         _ => return None,
     };
-    Some(ColumnType {
-        scalar, length, collation, nullable: true, precision: -1, scale: -1,
-        length_in_characters: collation != BINARY_COLLATION,
-    })
+    Some(ExpressionType::string(scalar, length, collation, true)?)
 }
 
 pub(crate) fn encoding_input_width(source: &BoundExpr, connection_collation: u16) -> Option<i32> {
@@ -2085,12 +1941,12 @@ pub(crate) fn encoding_input_width(source: &BoundExpr, connection_collation: u16
         BoundExpr::SignedInteger { value, .. } => {
             i32::from(crate::types::integer_display_precision(Signed(Bits64))) + i32::from(*value < 0)
         }
-        BoundExpr::Column(_) | BoundExpr::OuterColumn { .. } => match source.scalar_type()?.scalar {
+        BoundExpr::Column(_) | BoundExpr::OuterColumn { .. } => match source.expression_type()?.id() {
             Float | UnsignedFloat => 12,
             Double | UnsignedDouble => 23,
-            _ => string_result_type(source, connection_collation)?.length,
+            _ => string_result_type(source, connection_collation)?.length(),
         },
-        _ => string_result_type(source, connection_collation)?.length,
+        _ => string_result_type(source, connection_collation)?.length(),
     })
 }
 
@@ -2116,14 +1972,14 @@ fn string_integer_input(input: &BoundExpr) -> Option<()> {
     {
         return Some(());
     }
-    let scalar = exact_numeric_input_type(input)?.scalar;
+    let scalar = exact_numeric_input_type(input)?.id();
     (scalar.is_numeric() || matches!(scalar, LogicalTypeId::Char | LogicalTypeId::Varchar | LogicalTypeId::Varbinary))
         .then_some(())
 }
 
 fn string_choice_type(
     function: StringEditFunction, operands: &[BoundExpr], connection_collation: u16,
-) -> Option<ColumnType> {
+) -> Option<ExpressionType> {
     use LogicalTypeId::*;
     use StringEditFunction::*;
 
@@ -2143,7 +1999,7 @@ fn string_choice_type(
             continue;
         }
         let result_column_type = string_result_type(choice, connection_collation)?;
-        let current = (result_column_type.collation, string_collation_rank(choice));
+        let current = (result_column_type.collation(), string_collation_rank(choice));
         collation = Some(match collation {
             Some(previous) => merge_string_collation(previous, current)?,
             None => current,
@@ -2152,11 +2008,11 @@ fn string_choice_type(
             BoundExpr::SignedInteger { value, .. } if *value != i64::MIN => {
                 i32::from(crate::types::integer_display_precision(Signed(Bits64))) + i32::from(*value < 0)
             }
-            _ => result_column_type.length,
+            _ => result_column_type.length(),
         };
         match function {
             MakeSet => {
-                if matches!(result_column_type.scalar, Text | MediumText | LongText) {
+                if matches!(result_column_type.id(), Text | MediumText | LongText) {
                     scalar = LongText;
                 }
                 length = length.checked_add(width)?;
@@ -2169,10 +2025,7 @@ fn string_choice_type(
         length = export_set_width(export_lengths[0], export_lengths[1], export_lengths[2]);
     }
     let collation = collation.map_or(BINARY_COLLATION, |(id, _)| id);
-    (length >= 0).then_some(ColumnType {
-        scalar, length, collation, nullable: true, precision: -1, scale: -1,
-        length_in_characters: collation != BINARY_COLLATION,
-    })
+    (length >= 0).then_some(ExpressionType::string(scalar, length, collation, true)?)
 }
 
 pub(crate) fn export_set_width(on_width: i32, off_width: i32, separator_width: i32) -> i32 {
@@ -2244,7 +2097,7 @@ fn integer_width_input(input: &BoundExpr) -> Option<WidthInput> {
         BoundExpr::SignedInteger { value, .. } => Some(WidthInput::Literal(*value)),
         input if crate::set::is_null_output(input) => Some(WidthInput::Null),
         BoundExpr::Column(_) | BoundExpr::OuterColumn { .. } | BoundExpr::Arithmetic(_) | BoundExpr::Cast { .. }
-            if input.scalar_type().is_some_and(|input_type| input_type.scalar.integer().is_some()) =>
+            if input.expression_type().is_some_and(|input_type| input_type.id().integer().is_some()) =>
         {
             Some(WidthInput::Dynamic)
         }
@@ -2252,67 +2105,62 @@ fn integer_width_input(input: &BoundExpr) -> Option<WidthInput> {
     }
 }
 
-fn case_conversion_type(input: &BoundExpr, connection_collation: u16) -> Option<ColumnType> {
+fn case_conversion_type(input: &BoundExpr, connection_collation: u16) -> Option<ExpressionType> {
     use LogicalTypeId::*;
 
-    let mut result_column_type = string_result_type(input, connection_collation)?;
-    result_column_type.scalar = match result_column_type.scalar {
-        TinyText => Varchar,
-        Text | MediumText | LongText => LongText,
-        scalar => scalar,
+    let result_column_type = string_result_type(input, connection_collation)?;
+    let id = match result_column_type.id() {
+        TinyText | TinyBlob => Varchar,
+        Text | MediumText | LongText | Blob | MediumBlob | LongBlob => LongText,
+        _ => return Some(result_column_type),
     };
-    Some(result_column_type)
+    ExpressionType::string(id, result_column_type.length(), result_column_type.collation(), result_column_type.nullable)
 }
 
-fn integer_string_width(column_type: ColumnType, integer: IntegerType) -> i32 {
-    if column_type.precision < 0 {
+fn integer_string_width(column_type: &ExpressionType, integer: IntegerType) -> i32 {
+    if column_type.precision() < 0 {
         i32::from(crate::types::integer_display_precision(integer))
     } else {
-        i32::from(column_type.precision)
+        i32::from(column_type.precision())
     }
 }
 
-fn string_result_type(input: &BoundExpr, connection_collation: u16) -> Option<ColumnType> {
+fn string_result_type(input: &BoundExpr, connection_collation: u16) -> Option<ExpressionType> {
     use LogicalTypeId::*;
 
     if matches!(input, BoundExpr::Parameter(BoundParameter::Prepare {
         expected: Some(expected_type), ..
     }) if matches!(expected_type.id(), sql_types::LogicalTypeId::Varchar | sql_types::LogicalTypeId::Varbinary)) {
-        return Some(crate::type_rules::string_parameter_type(connection_collation));
+        return crate::type_rules::string_parameter_type(connection_collation);
     }
-    let (scalar, length, collation, length_in_characters) = if crate::set::is_null_output(input) {
-        (Varchar, 0, BINARY_COLLATION, false)
+    let (scalar, length, collation) = if crate::set::is_null_output(input) {
+        (Varchar, 0, BINARY_COLLATION)
     } else {
-        let input_type = input.scalar_type()?.enum_set_labels();
-        match input_type.scalar {
-            Varchar | Char | Varbinary => (
+        let input_type = input.expression_type()?.enum_set_labels();
+        match input_type.id() {
+            Varchar | Char | Binary | Varbinary => (
                 Varchar,
-                input_type.length,
-                input_type.collation,
-                input_type.length_in_characters,
+                input_type.length(),
+                input_type.collation(),
             ),
-            TinyText | Text | MediumText | LongText => (
-                input_type.scalar,
-                input_type.length,
-                input_type.collation,
-                input_type.length_in_characters,
+            _ if input_type.logical_type.is_lob() => (
+                input_type.id(),
+                input_type.length(),
+                input_type.collation(),
             ),
             id if let Some(integer) = id.integer() => (
                 Varchar,
-                integer_string_width(input_type, integer),
+                integer_string_width(&input_type, integer),
                 connection_collation,
-                true,
             ),
-            Decimal if input_type.precision >= 0 && input_type.scale >= 0 => {
-                let length = i32::from(input_type.precision) + i32::from(input_type.scale > 0) + 1;
-                (Varchar, length, connection_collation, true)
+            Decimal if input_type.precision() >= 0 && input_type.scale() >= 0 => {
+                let length = i32::from(input_type.precision()) + i32::from(input_type.scale() > 0) + 1;
+                (Varchar, length, connection_collation)
             }
             _ => return None,
         }
     };
-    (length >= 0).then_some(ColumnType {
-        scalar, length, collation, length_in_characters, nullable: true, precision: -1, scale: -1,
-    })
+    (length >= 0).then_some(ExpressionType::string(scalar, length, collation, true)?)
 }
 
 const MAX_VARCHAR_LENGTH: i32 = 1_048_576;
@@ -2357,7 +2205,7 @@ fn string_collation_rank(operand: &BoundExpr) -> Option<u8> {
     if matches!(operand, BoundExpr::Parameter(BoundParameter::Prepare { .. })) {
         return Some(COERCIBLE);
     }
-    if exact_numeric_input_type(operand)?.scalar.is_numeric()
+    if exact_numeric_input_type(operand)?.id().is_numeric()
     {
         return Some(NUMERIC);
     }
@@ -2372,24 +2220,24 @@ fn string_collation_rank(operand: &BoundExpr) -> Option<u8> {
 }
 
 fn string_pair_collation(
-    left: &BoundExpr, left_type: ColumnType, right: &BoundExpr, connection_collation: u16,
+    left: &BoundExpr, left_type: &ExpressionType, right: &BoundExpr, connection_collation: u16,
 ) -> Option<u16> {
     let right_type = string_result_type(right, connection_collation)?;
     if crate::set::is_null_output(left) {
-        Some(right_type.collation)
+        Some(right_type.collation())
     } else if crate::set::is_null_output(right) {
-        Some(left_type.collation)
+        Some(left_type.collation())
     } else {
         merge_string_collation(
-            (left_type.collation, string_collation_rank(left)),
-            (right_type.collation, string_collation_rank(right)),
+            (left_type.collation(), string_collation_rank(left)),
+            (right_type.collation(), string_collation_rank(right)),
         ).map(|(collation, _)| collation)
     }
 }
 
 fn concat_type(
     operands: &[BoundExpr], syntax: crate::ConcatSyntax<&str>, connection_collation: u16,
-) -> Option<ColumnType> {
+) -> Option<ExpressionType> {
     use LogicalTypeId::*;
 
     let mut length = 0i32;
@@ -2406,27 +2254,27 @@ fn concat_type(
             BoundExpr::Parameter(BoundParameter::Prepare { .. })
                 if matches!(syntax, crate::ConcatSyntax::Function(_)) =>
             {
-                crate::type_rules::string_parameter_type(connection_collation)
+                crate::type_rules::string_parameter_type(connection_collation)?
             }
             _ => exact_numeric_input_type(operand)?.enum_set_labels(),
         };
-        let width = match operand_type.scalar {
-            Varchar | Char | TinyText | Text | MediumText | LongText | Varbinary => {
-                lob |= matches!(operand_type.scalar, Text | MediumText | LongText);
+        let width = match operand_type.id() {
+            _ if operand_type.logical_type.text_type().is_some() || operand_type.logical_type.is_binary_string() => {
+                lob |= matches!(operand_type.id(), Text | MediumText | LongText | Blob | MediumBlob | LongBlob);
                 let rank = string_collation_rank(operand);
                 text_collation = Some(match text_collation {
-                    Some(previous) => merge_string_collation(previous, (operand_type.collation, rank))?,
-                    None => (operand_type.collation, rank),
+                    Some(previous) => merge_string_collation(previous, (operand_type.collation(), rank))?,
+                    None => (operand_type.collation(), rank),
                 });
-                operand_type.length
+                operand_type.length()
             }
             id if let Some(integer) = id.integer() => {
                 numeric = true;
-                integer_string_width(operand_type, integer)
+                integer_string_width(&operand_type, integer)
             }
-            Decimal if operand_type.precision >= 0 && operand_type.scale >= 0 => {
+            Decimal if operand_type.precision() >= 0 && operand_type.scale() >= 0 => {
                 numeric = true;
-                i32::from(operand_type.precision) + i32::from(operand_type.scale > 0) + 1
+                i32::from(operand_type.precision()) + i32::from(operand_type.scale() > 0) + 1
             }
             _ => return None,
         };
@@ -2439,7 +2287,7 @@ fn concat_type(
         let byte_width = match operand {
             BoundExpr::Literal(literal) if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
                 i32::try_from(literal.bytes.len()).ok()?,
-            _ if operand_type.length_in_characters => width.checked_mul(4)?,
+            _ if operand_type.length_in_characters() => width.checked_mul(4)?,
             _ => width,
         };
         byte_length = byte_length.checked_add(byte_width.checked_mul(copies)?)?;
@@ -2455,10 +2303,7 @@ fn concat_type(
     } else {
         (Varchar, if length == 0 { MAX_VARCHAR_LENGTH } else { length.min(MAX_VARCHAR_LENGTH) })
     };
-    Some(ColumnType {
-        scalar, nullable: true, precision: -1, scale: -1, length,
-        length_in_characters: collation != BINARY_COLLATION, collation,
-    })
+    Some(ExpressionType::string(scalar, length, collation, true)?)
 }
 
 pub(crate) fn same_utf8mb4_charset(left: u16, right: u16) -> bool {
@@ -2469,9 +2314,9 @@ pub(crate) fn same_utf8mb4_charset(left: u16, right: u16) -> bool {
 pub(crate) fn conditional_label_type<'a>(
     values: impl Iterator<Item = &'a BoundExpr> + Clone,
     connection_collation: u16,
-) -> Option<ColumnType> {
+) -> Option<ExpressionType> {
     use LogicalTypeId::*;
-    if !values.clone().any(|value| value.scalar_type().is_some_and(|column_type| column_type.scalar.is_enum_or_set())) {
+    if !values.clone().any(|value| value.expression_type().is_some_and(|column_type| column_type.id().is_enum_or_set())) {
         return None;
     }
     let mut nullable = false;
@@ -2482,24 +2327,24 @@ pub(crate) fn conditional_label_type<'a>(
             nullable = true;
             continue;
         }
-        let operand_type = value.scalar_type()?;
+        let operand_type = value.expression_type()?;
         nullable |= operand_type.nullable;
-        let width = match operand_type.scalar {
+        let width = match operand_type.id() {
             Enum | Set | Varchar | Char | Varbinary | Decimal => {
-                operand_type.length
+                operand_type.length()
             }
             id if let Some(integer) = id.integer() => i32::from(
                 operand_type
-                    .precision
+                    .precision()
                     .max(crate::types::integer_display_precision(integer)),
             ),
             _ => return None,
         };
         length = length.max(width);
-        let next_collation = if operand_type.scalar.is_numeric() {
+        let next_collation = if operand_type.id().is_numeric() {
             connection_collation
         } else {
-            operand_type.collation
+            operand_type.collation()
         };
         let next = (next_collation, string_collation_rank(value));
         collation = Some(match collation {
@@ -2508,24 +2353,16 @@ pub(crate) fn conditional_label_type<'a>(
         });
     }
     let (collation, _) = collation?;
-    Some(ColumnType {
-        scalar: Varchar, precision: -1, scale: -1, length, nullable,
-        length_in_characters: collation != BINARY_COLLATION, collation,
-    })
+    Some(ExpressionType::string(LogicalTypeId::Varchar, length, collation, nullable)?)
 }
 
-fn coalesce_type(operands: &[BoundExpr], connection_collation: u16) -> Option<Option<ColumnType>> {
+fn coalesce_type(operands: &[BoundExpr], connection_collation: u16) -> Option<Option<ExpressionType>> {
     use crate::set::is_null_output;
     use LogicalTypeId::{Float, Double};
     if let [operand] = operands {
-        if let Some(operand_type) = operand.scalar_type().filter(|column_type| column_type.scalar.is_enum_or_set()) {
+        if let Some(operand_type) = operand.expression_type().filter(|column_type| column_type.id().is_enum_or_set()) {
             // A single ENUM or SET argument uses the connection collation and an unknown width.
-            return Some(Some(ColumnType {
-                length: -1,
-                collation: connection_collation,
-                length_in_characters: connection_collation != BINARY_COLLATION,
-                ..operand_type.enum_set_labels()
-            }));
+            return Some(Some(ExpressionType::string(LogicalTypeId::Varchar, operand_type.enum_set_labels().length(), connection_collation, true)?));
         }
     }
     let mut result_column_type = if let Some(common) = crate::case::result_type(operands.iter(), connection_collation) {
@@ -2533,48 +2370,45 @@ fn coalesce_type(operands: &[BoundExpr], connection_collation: u16) -> Option<Op
         common_type
     } else {
         let types = operands.iter().filter(|operand| !is_null_output(operand))
-            .map(BoundExpr::scalar_type);
+            .map(BoundExpr::expression_type);
         let mut has_real = false;
         let mut unknown_scale = operands.iter().any(is_null_output);
         for optional_type in types {
             let candidate_column_type = optional_type?;
-            if !candidate_column_type.scalar.is_numeric()
-                || matches!(candidate_column_type.scalar, LogicalTypeId::UnsignedFloat | LogicalTypeId::UnsignedDouble)
+            if !candidate_column_type.id().is_numeric()
+                || matches!(candidate_column_type.id(), LogicalTypeId::UnsignedFloat | LogicalTypeId::UnsignedDouble)
             {
                 return None;
             }
-            has_real |= matches!(candidate_column_type.scalar, Float | Double);
-            unknown_scale |= candidate_column_type.scale == -1;
+            has_real |= matches!(candidate_column_type.id(), Float | Double);
+            unknown_scale |= candidate_column_type.scale() == -1;
         }
         if !has_real || !unknown_scale {
             return None;
         }
-        ColumnType {
-            scalar: Double, precision: -1, scale: -1, length: -1,
-            length_in_characters: false, nullable: true, collation: BINARY_COLLATION,
-        }
+        double_result_type(true)
     };
     result_column_type.nullable = operands
         .iter()
-        .all(|operand| operand.scalar_type().is_none_or(|operand_type| operand_type.nullable));
+        .all(|operand| operand.expression_type().is_none_or(|operand_type| operand_type.nullable));
     Some(Some(result_column_type))
 }
 
-fn ifnull_type(operands: &[BoundExpr], connection_collation: u16) -> Option<Option<ColumnType>> {
+fn ifnull_type(operands: &[BoundExpr], connection_collation: u16) -> Option<Option<ExpressionType>> {
     use crate::set::is_null_output;
     use LogicalTypeId::*;
     let [first, second] = operands else { return None };
     if let Some(mut label_type) = conditional_label_type(operands.iter(), connection_collation) {
         label_type.nullable = operands
             .iter()
-            .all(|value| value.scalar_type().is_none_or(|column_type| column_type.nullable));
+            .all(|value| value.expression_type().is_none_or(|column_type| column_type.nullable));
         return Some(Some(label_type));
     }
     let (left, right) = match (is_null_output(first), is_null_output(second)) {
         (true, true) => return Some(None),
         (true, false) | (false, true) => {
-            let mut result_column_type = first.scalar_type().or_else(|| second.scalar_type())?;
-            result_column_type.scalar = match result_column_type.scalar {
+            let mut result_column_type = first.expression_type().or_else(|| second.expression_type())?;
+            let promoted = match result_column_type.id() {
                 TinyInt | SmallInt | MediumInt | Integer | BigInt => LogicalTypeId::BigInt,
                 UnsignedTinyInt | UnsignedSmallInt | UnsignedMediumInt | UnsignedInteger | UnsignedBigInt => LogicalTypeId::UnsignedBigInt,
                 UnsignedFloat => Float,
@@ -2584,16 +2418,23 @@ fn ifnull_type(operands: &[BoundExpr], connection_collation: u16) -> Option<Opti
                 Null | Varbinary | Enum | Set | Json => return None,
                 scalar => scalar,
             };
+            if promoted != result_column_type.id() {
+                result_column_type = if promoted.is_numeric() {
+                    ExpressionType::number(promoted, result_column_type.precision(), result_column_type.scale(), result_column_type.nullable)?
+                } else {
+                    ExpressionType::string(promoted, result_column_type.length(), result_column_type.collation(), result_column_type.nullable)?
+                };
+            }
             return Some(Some(result_column_type));
         }
-        (false, false) => (first.scalar_type()?, second.scalar_type()?),
+        (false, false) => (first.expression_type()?, second.expression_type()?),
     };
     let decimal = |scalar| matches!(scalar, Decimal);
     let text = |scalar| matches!(scalar, TinyText | Text | MediumText | LongText);
-    let scalar = match (left.scalar, right.scalar) {
-        (l, r) if text(l) && text(r) && left.collation == right.collation => LongText,
-        (Varchar, Varchar) if left.collation == right.collation
-            && left.length_in_characters == right.length_in_characters => Varchar,
+    let scalar = match (left.id(), right.id()) {
+        (l, r) if text(l) && text(r) && left.collation() == right.collation() => LongText,
+        (Varchar, Varchar) if left.collation() == right.collation()
+            && left.length_in_characters() == right.length_in_characters() => Varchar,
         (l, r) if l == r && l.integer().is_some() => l,
         (l, r) if (decimal(l) || l.integer().is_some())
             && (decimal(r) || r.integer().is_some()) && (decimal(l) || decimal(r)) => {
@@ -2604,30 +2445,29 @@ fn ifnull_type(operands: &[BoundExpr], connection_collation: u16) -> Option<Opti
         (Float, Float) => Float,
         _ => return None,
     };
-    let scale = if left.scale < 0 || right.scale < 0 { -1 } else { left.scale.max(right.scale) };
-    let promoted = if scalar == left.scalar { left } else { right };
+    let scale = if left.scale() < 0 || right.scale() < 0 { -1 } else { left.scale().max(right.scale()) };
+    let promoted = if scalar == left.id() { &left } else { &right };
     let precision = match scalar {
         Decimal if scale >= 0 => {
-            let integral = (left.precision - left.scale).max(right.precision - right.scale);
-            promoted.precision.max(integral + scale).min(81)
+            let integral = (left.precision() - left.scale()).max(right.precision() - right.scale());
+            promoted.precision().max(integral + scale).min(81)
         }
         Float | Double if scale >= 0 => if scale <= 30 { 17 + scale } else { 23 },
-        _ => promoted.precision,
+        _ => promoted.precision(),
     };
-    Some(Some(ColumnType {
-        scalar, precision, scale, length: left.length.max(right.length),
-        nullable: left.nullable && right.nullable, ..promoted
+    let nullable = left.nullable && right.nullable;
+    Some(Some(if scalar.is_numeric() {
+        ExpressionType::number(scalar, precision, scale, nullable)?
+    } else {
+        ExpressionType::string(scalar, left.length().max(right.length()), promoted.collation(), nullable)?
     }))
 }
 
-fn double_result_type(nullable: bool) -> ColumnType {
-    ColumnType {
-        scalar: LogicalTypeId::Double, nullable, precision: -1, scale: -1, length: -1,
-        length_in_characters: false, collation: BINARY_COLLATION,
-    }
+fn double_result_type(nullable: bool) -> ExpressionType {
+    ExpressionType::new(sql_types::LogicalType::DOUBLE, nullable)
 }
 
-pub(crate) fn logarithm(name: &str, mut operands: Vec<BoundExpr>, result_column_type: Option<ColumnType>) -> BoundExpr {
+pub(crate) fn logarithm(name: &str, mut operands: Vec<BoundExpr>, result_column_type: Option<ExpressionType>) -> BoundExpr {
     if operands.len() == 1 {
         operands.insert(0, BoundExpr::Literal(Box::new(crate::BoundLiteral {
             bytes: b"2.718281828459045e0".as_slice().into(),
@@ -2639,40 +2479,39 @@ pub(crate) fn logarithm(name: &str, mut operands: Vec<BoundExpr>, result_column_
     BoundExpr::Logarithm { name: name.as_bytes().into(), operands: operands.into_boxed_slice(), result_column_type }
 }
 
-fn abs_type(input: &BoundExpr) -> Option<ColumnType> {
+fn abs_type(input: &BoundExpr) -> Option<ExpressionType> {
     use LogicalTypeId::*;
 
     if crate::set::is_null_output(input) {
         return Some(double_result_type(true));
     }
     let source = exact_numeric_input_type(input)?;
-    let mut result_column_type = source;
-    result_column_type.scalar = match source.scalar {
+    let id = match source.id() {
         TinyInt | SmallInt | MediumInt | Integer | BigInt => LogicalTypeId::BigInt,
         UnsignedTinyInt | UnsignedSmallInt | UnsignedMediumInt | UnsignedInteger | UnsignedBigInt | Year | Bit => LogicalTypeId::UnsignedBigInt,
         Float | Double | Date | DateTime | Timestamp | Time
         | Char | Varchar | TinyText | Text | MediumText | LongText | Json => Double,
         UnsignedFloat | UnsignedDouble | Varbinary => UnsignedDouble,
-        Decimal => source.scalar,
+        Decimal => source.id(),
         _ => return None,
     };
-    if result_column_type.scalar == Double && source.scale != -1 {
-        result_column_type.precision = if (0..=30).contains(&source.scale) { 17 + source.scale } else { 23 };
-    }
-    result_column_type.collation = BINARY_COLLATION;
-    result_column_type.length_in_characters = false;
-    Some(result_column_type)
+    let precision = if id == Double && source.scale() != -1 {
+        if (0..=30).contains(&source.scale()) { 17 + source.scale() } else { 23 }
+    } else {
+        source.precision()
+    };
+    ExpressionType::number(id, precision, source.scale(), source.nullable)
 }
 
-fn sign_type(mut input: &BoundExpr) -> Option<ColumnType> {
+fn sign_type(mut input: &BoundExpr) -> Option<ExpressionType> {
     while let BoundExpr::Negate(inner) = input {
         input = inner;
     }
     let nullable = if crate::set::is_null_output(input) {
         true
     } else {
-        let input_type = input.scalar_type()?;
-        if input_type.scalar == LogicalTypeId::Null
+        let input_type = input.expression_type()?;
+        if input_type.id() == LogicalTypeId::Null
         {
             return None;
         }
@@ -2680,27 +2519,24 @@ fn sign_type(mut input: &BoundExpr) -> Option<ColumnType> {
     };
     let integer = Signed(Bits64);
     let precision = crate::types::integer_display_precision(integer);
-    Some(ColumnType {
-        scalar: sql_types::LogicalType::integer(integer).id(), nullable, precision, scale: 0,
-        length: i32::from(precision), length_in_characters: false, collation: BINARY_COLLATION,
-    })
+    Some(ExpressionType::integer(integer, precision, nullable))
 }
 
-fn ceil_floor_type(input: &BoundExpr) -> Option<ColumnType> {
+fn ceil_floor_type(input: &BoundExpr) -> Option<ExpressionType> {
     use LogicalTypeId::*;
 
-    let mut result_column_type = abs_type(input)?;
-    result_column_type.scalar = match result_column_type.scalar {
+    let result_column_type = abs_type(input)?;
+    let id = match result_column_type.id() {
         UnsignedDouble => Double,
         Decimal
             if matches!(input, BoundExpr::Column(BoundColumnRef::Column(_))
                 | BoundExpr::OuterColumn { value: BoundColumnRef::Column(_), .. }) => {
-            if result_column_type.precision < 0 || result_column_type.scale < 0 {
+            if result_column_type.precision() < 0 || result_column_type.scale() < 0 {
                 return None;
             }
             // A fractional value can gain an integral digit when rounded away from zero.
-            if (result_column_type.scale > 0 && result_column_type.precision - result_column_type.scale <= 17)
-                || (result_column_type.scale == 0 && result_column_type.precision <= 18)
+            if (result_column_type.scale() > 0 && result_column_type.precision() - result_column_type.scale() <= 17)
+                || (result_column_type.scale() == 0 && result_column_type.precision() <= 18)
             {
                 LogicalTypeId::BigInt
             } else {
@@ -2709,35 +2545,31 @@ fn ceil_floor_type(input: &BoundExpr) -> Option<ColumnType> {
         }
         scalar => scalar,
     };
-    result_column_type.scale = 0;
-    if result_column_type.scalar == Double {
-        result_column_type.precision = 17;
-        result_column_type.length = 17;
-    }
-    Some(result_column_type)
+    let precision = if id == Double { 17 } else { result_column_type.precision() };
+    ExpressionType::number(id, precision, 0, result_column_type.nullable)
 }
 
-fn truncate_type(operands: &[BoundExpr]) -> Option<Option<ColumnType>> {
+fn truncate_type(operands: &[BoundExpr]) -> Option<Option<ExpressionType>> {
     use LogicalTypeId::*;
 
     let [input, places] = operands else { return None; };
     if crate::set::is_null_output(input) || crate::set::is_null_output(places) {
         return Some(None);
     }
-    let source = input.scalar_type()?;
-    if matches!(source.scalar, Null) {
+    let source = input.expression_type()?;
+    if matches!(source.id(), Null) {
         return None;
     }
-    let places_type = places.scalar_type();
+    let places_type = places.expression_type();
     let scale = match places {
         BoundExpr::SignedInteger { value, .. } => Some((*value).clamp(-1, 30) as i16),
         BoundExpr::UnsignedInteger { value, .. } => Some((*value).min(30) as i16),
         BoundExpr::Negate(value) if matches!(value.as_ref(), BoundExpr::UnsignedInteger { value: 1.., .. }) => Some(-1),
         BoundExpr::Literal(_) | BoundExpr::Boolean(_) | BoundExpr::Parameter(_) => return None,
-        _ if source.scalar.is_numeric() && places_type.is_some_and(|scale_type| scale_type.scalar.is_numeric()) => None,
+        _ if source.id().is_numeric() && places_type.as_ref().is_some_and(|scale_type| scale_type.id().is_numeric()) => None,
         _ => return None,
     };
-    let scalar = match source.scalar {
+    let scalar = match source.id() {
         scalar @ Decimal => scalar,
         TinyInt | SmallInt | MediumInt | Integer | BigInt if scale.is_some() => LogicalTypeId::BigInt,
         UnsignedTinyInt | UnsignedSmallInt | UnsignedMediumInt | UnsignedInteger | UnsignedBigInt | Bit | Year if scale.is_some() => LogicalTypeId::UnsignedBigInt,
@@ -2745,42 +2577,36 @@ fn truncate_type(operands: &[BoundExpr]) -> Option<Option<ColumnType>> {
         _ => Double,
     };
     let (precision, scale) = match (scalar, scale) {
-        (_, Some(-1)) => (source.precision - source.scale, 0),
-        (id, _) if id.integer().is_some() => (source.precision, source.scale),
+        (_, Some(-1)) => (source.precision() - source.scale(), 0),
+        (id, _) if id.integer().is_some() => (source.precision(), source.scale()),
         (Double | UnsignedDouble, Some(_)) => (-1, -1),
         (Decimal, Some(scale)) => {
-            let precision = source.precision - source.scale + scale;
+            let precision = source.precision() - source.scale() + scale;
             (if precision == 0 { 1 } else { precision }, scale)
         }
-        (_, None) => (source.precision, source.scale),
+        (_, None) => (source.precision(), source.scale()),
         (_, Some(_)) => return None,
     };
-    Some(Some(ColumnType {
-        scalar, precision, scale,
-        nullable: source.nullable || places_type.is_none_or(|scale_type| scale_type.nullable),
-        length: i32::from(precision), length_in_characters: false, collation: BINARY_COLLATION,
-    }))
+    Some(Some(ExpressionType::number(scalar, precision, scale,
+        source.nullable || places_type.is_none_or(|scale_type| scale_type.nullable))?))
 }
 
-fn exact_numeric_input_type(input: &BoundExpr) -> Option<ColumnType> {
+fn exact_numeric_input_type(input: &BoundExpr) -> Option<ExpressionType> {
     match input {
         BoundExpr::Parameter(BoundParameter::Prepare { .. }) => {
             let integer = Signed(Bits64);
             let precision = crate::types::integer_display_precision(integer);
-            Some(ColumnType {
-                scalar: sql_types::LogicalType::integer(integer).id(), nullable: true, precision, scale: 0,
-                length: i32::from(precision), length_in_characters: false, collation: BINARY_COLLATION,
-            })
+            Some(ExpressionType::integer(integer, precision, true))
         }
-        BoundExpr::Negate(value) => value.scalar_type(),
-        _ => input.scalar_type(),
+        BoundExpr::Negate(value) => value.expression_type(),
+        _ => input.expression_type(),
     }
 }
 
-fn round_type(operands: &[BoundExpr]) -> Option<ColumnType> {
+fn round_type(operands: &[BoundExpr]) -> Option<ExpressionType> {
     let input = operands.first()?;
     let input_type = exact_numeric_input_type(input);
-    let scalar = match input_type.map(|column_type| column_type.scalar) {
+    let scalar = match input_type.as_ref().map(|column_type| column_type.id()) {
         Some(LogicalTypeId::TinyInt | LogicalTypeId::SmallInt | LogicalTypeId::MediumInt | LogicalTypeId::Integer | LogicalTypeId::BigInt) => LogicalTypeId::BigInt,
         Some(LogicalTypeId::UnsignedTinyInt | LogicalTypeId::UnsignedSmallInt | LogicalTypeId::UnsignedMediumInt | LogicalTypeId::UnsignedInteger | LogicalTypeId::UnsignedBigInt | LogicalTypeId::Year | LogicalTypeId::Bit) => {
             LogicalTypeId::UnsignedBigInt
@@ -2800,8 +2626,8 @@ fn round_type(operands: &[BoundExpr]) -> Option<ColumnType> {
         Some(value)
             if matches!(value, BoundExpr::Parameter(_))
                 || value
-                    .scalar_type()
-                    .is_some_and(|column_type| column_type.scalar.is_numeric()) =>
+                    .expression_type()
+                    .is_some_and(|column_type| column_type.id().is_numeric()) =>
         {
             None
         }
@@ -2811,11 +2637,11 @@ fn round_type(operands: &[BoundExpr]) -> Option<ColumnType> {
         id if let Some(integer) = id.integer() => (crate::types::integer_display_precision(integer), 0),
         LogicalTypeId::Decimal => {
             let column_type = input_type?;
-            let scale = requested_scale.map_or(column_type.scale, |scale| scale.min(column_type.scale));
-            ((column_type.precision - column_type.scale + scale + 1).clamp(-1, 65), scale)
+            let scale = requested_scale.map_or(column_type.scale(), |scale| scale.min(column_type.scale()));
+            ((column_type.precision() - column_type.scale() + scale + 1).clamp(-1, 65), scale)
         }
         _ => {
-            let scale = requested_scale.or_else(|| input_type.map(|column_type| column_type.scale)).unwrap_or(-1);
+            let scale = requested_scale.or_else(|| input_type.map(|column_type| column_type.scale())).unwrap_or(-1);
             let precision = match scale {
                 0..=30 => 17 + scale,
                 -1 => -1,
@@ -2824,14 +2650,11 @@ fn round_type(operands: &[BoundExpr]) -> Option<ColumnType> {
             (precision, scale)
         }
     };
-    Some(ColumnType {
-        scalar, precision, scale, length: i32::from(precision), length_in_characters: false,
-        nullable: operands.iter().any(|operand| operand.scalar_type().is_none_or(|operand_type| operand_type.nullable)),
-        collation: BINARY_COLLATION,
-    })
+    Some(ExpressionType::number(scalar, precision, scale,
+        operands.iter().any(|operand| operand.expression_type().is_none_or(|operand_type| operand_type.nullable)))?)
 }
 
-fn substring_type(operands: &[BoundExpr], output: ColumnType, context: BindingContext<'_>) -> Option<ColumnType> {
+fn substring_type(operands: &[BoundExpr], output: ExpressionType, context: BindingContext<'_>) -> Option<ExpressionType> {
     use LogicalTypeId::*;
 
     fn literal_position(operand: &BoundExpr) -> Option<Option<i64>> {
@@ -2845,26 +2668,26 @@ fn substring_type(operands: &[BoundExpr], output: ColumnType, context: BindingCo
     let start = literal_position(&operands[1])?.unwrap_or(1);
     let count = operands.get(2).map(literal_position).unwrap_or(Some(None))?;
     if !matches!(count, Some(1..=512)) {
-        let lob = match output.scalar {
-            TinyText => Some((Text, WIDTH_FOR_TEXT_RESULT / 4)),
-            Text | MediumText | LongText => Some((LongText, MAX_LONG_TEXT_LENGTH / 4)),
+        let lob = match output.id() {
+            TinyText | TinyBlob => Some((Text, WIDTH_FOR_TEXT_RESULT / 4)),
+            Text | MediumText | LongText | Blob | MediumBlob | LongBlob => Some((LongText, MAX_LONG_TEXT_LENGTH / 4)),
             _ => None,
         };
         if let Some((scalar, length)) = lob {
-            return Some(ColumnType { scalar, length, ..output });
+            return Some(ExpressionType::string(scalar, length, output.collation(), output.nullable)?);
         }
     }
 
-    let width = i64::from(output.length);
+    let width = i64::from(output.length());
     let count = count.unwrap_or(width);
     let mut length = substring_declared_width(width, start, count) as i32;
     if let BoundExpr::Literal(literal) = &operands[0] {
         if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) && length > 0 {
             let bytes = &literal.bytes;
-            length = if output.collation == BINARY_COLLATION {
+            length = if output.collation() == BINARY_COLLATION {
                 let (first, end) = literal_substring_range(start, count, i64::try_from(bytes.len()).ok()?);
                 end - first
-            } else if output.collation == context.connection_collation {
+            } else if output.collation() == context.connection_collation {
                 let text = std::str::from_utf8(bytes).ok()?;
                 let (first, end) = literal_substring_range(start, count, i64::try_from(text.chars().count()).ok()?);
                 text.chars().skip(first).take(end - first).map(char::len_utf8).sum()
@@ -2873,7 +2696,7 @@ fn substring_type(operands: &[BoundExpr], output: ColumnType, context: BindingCo
             }.try_into().ok()?;
         }
     }
-    Some(ColumnType { scalar: Varchar, length, ..output })
+    Some(ExpressionType::string(LogicalTypeId::Varchar, length, output.collation(), output.nullable)?)
 }
 
 pub(crate) fn substring_declared_width(width: i64, start: i64, count: i64) -> i64 {
@@ -2934,12 +2757,12 @@ fn inferred_string_cast_length(
     if crate::set::is_null_output(value) {
         return Some((0, false));
     }
-    let column_type = value.scalar_type()?.enum_set_labels();
+    let column_type = value.expression_type()?.enum_set_labels();
     let literal_length = match value {
         BoundExpr::Literal(literal) if literal.form == LiteralForm::Hex && literal.bytes.is_empty() => {
             return Some((-1, false));
         }
-        BoundExpr::Literal(literal) if matches!(column_type.scalar, Varchar | Varbinary) => {
+        BoundExpr::Literal(literal) if matches!(column_type.id(), Varchar | Varbinary) => {
             let bytes = &literal.bytes;
             let size = if collation == BINARY_COLLATION {
                 bytes.len()
@@ -2961,23 +2784,23 @@ fn inferred_string_cast_length(
     if let Some(length) = literal_length {
         return Some((i32::try_from(length).ok()?, true));
     }
-    let length = match column_type.scalar {
-        id if let Some(integer) = id.integer() => i32::from(column_type.precision.max(crate::types::integer_display_precision(integer))),
+    let length = match column_type.id() {
+        id if let Some(integer) = id.integer() => i32::from(column_type.precision().max(crate::types::integer_display_precision(integer))),
         Float | UnsignedFloat => 12,
         Double | UnsignedDouble => 23,
-        Decimal if column_type.precision > 0 => {
-            i32::from(column_type.precision) + 1 + i32::from(column_type.scale > 0)
+        Decimal if column_type.precision() > 0 => {
+            i32::from(column_type.precision()) + 1 + i32::from(column_type.scale() > 0)
         }
         Decimal => 11,
         DateTime | Timestamp => {
-            19 + i32::from(column_type.scale.max(0)) + i32::from(column_type.scale > 0)
+            19 + i32::from(column_type.scale().max(0)) + i32::from(column_type.scale() > 0)
         }
-        Time => 10 + i32::from(column_type.scale.max(0)) + i32::from(column_type.scale > 0),
+        Time => 10 + i32::from(column_type.scale().max(0)) + i32::from(column_type.scale() > 0),
         Date => 10,
         Year => 4,
-        Bit => (i32::from(if column_type.scale > 0 { column_type.scale } else { 64 }) + 7) / 8,
-        Varchar | Char | TinyText | Text | MediumText | LongText | Json | Varbinary => {
-            return Some((column_type.length, column_type.length_in_characters));
+        Bit => (i32::from(if column_type.scale() > 0 { column_type.scale() } else { 64 }) + 7) / 8,
+        Varchar | Char | TinyText | Text | MediumText | LongText | Json | Binary | Varbinary | TinyBlob | Blob | MediumBlob | LongBlob => {
+            return Some((column_type.length(), column_type.length_in_characters()));
         }
         _ => return None,
     };
@@ -2988,25 +2811,25 @@ fn integer_cast_metadata(value: &BoundExpr) -> Option<(i16, bool)> {
     if crate::set::is_null_output(value) {
         return Some((0, true));
     }
-    let column_type = value.scalar_type()?;
-    let length = match column_type.scalar {
+    let column_type = value.expression_type()?;
+    let length = match column_type.id() {
         id if let Some(integer) = id.integer() => {
             let default = crate::types::integer_display_precision(integer);
             if matches!(value, BoundExpr::SignedInteger { .. } | BoundExpr::UnsignedInteger { .. } | BoundExpr::Boolean(_))
-                && column_type.precision > 0
+                && column_type.precision() > 0
             {
-                i32::from(column_type.precision)
+                i32::from(column_type.precision())
             } else {
-                i32::from(column_type.precision.max(default))
+                i32::from(column_type.precision().max(default))
             }
         }
         LogicalTypeId::Char | LogicalTypeId::Varchar | LogicalTypeId::Varbinary | LogicalTypeId::Enum | LogicalTypeId::Set => {
-            column_type.length
+            column_type.length()
         }
         LogicalTypeId::Decimal
-            if column_type.precision > 0 && column_type.scale >= 0 =>
+            if column_type.precision() > 0 && column_type.scale() >= 0 =>
         {
-            i32::from(column_type.precision) + i32::from(column_type.scale > 0) + 1
+            i32::from(column_type.precision()) + i32::from(column_type.scale() > 0) + 1
         }
         _ => return None,
     };
@@ -3023,15 +2846,7 @@ pub(crate) fn text_literal(text: Cow<'_, [u8]>, collation: u16, form: LiteralFor
     Some(BoundExpr::Literal(Box::new(crate::BoundLiteral {
         bytes: text.into_owned().into_boxed_slice(),
         form,
-        column_type: ColumnType {
-            scalar: LogicalTypeId::Varchar,
-            nullable: false,
-            precision: -1,
-            scale: -1,
-            length: i32::try_from(length).ok()?,
-            length_in_characters: true,
-            collation,
-        },
+        column_type: ExpressionType::string(LogicalTypeId::Varchar, i32::try_from(length).ok()?, collation, false)?,
     })))
 }
 
@@ -3056,15 +2871,9 @@ fn decimal_literal(text: &[u8]) -> Option<BoundExpr> {
     Some(BoundExpr::Literal(Box::new(crate::BoundLiteral {
         bytes: text.into(),
         form: LiteralForm::Decimal,
-        column_type: ColumnType {
-            scalar: LogicalTypeId::Decimal,
-            nullable: false,
-            precision: precision.max(1) as i16,
-            scale: fraction.len() as i16,
-            length: i32::try_from(text.len()).ok()?,
-            length_in_characters: false,
-            collation: BINARY_COLLATION,
-        },
+        column_type: ExpressionType::new(sql_types::LogicalType::decimal(DecimalType::new(
+            precision.max(1) as u8, fraction.len() as u8,
+        ).ok()?), false).with_display(-1, i32::try_from(text.len()).ok()?),
     })))
 }
 
@@ -3083,15 +2892,7 @@ pub(crate) fn numeric_literal(
         return Some(BoundExpr::Literal(Box::new(crate::BoundLiteral {
             form: LiteralForm::Double,
             bytes: text.into(),
-            column_type: ColumnType {
-                scalar: LogicalTypeId::Double,
-                nullable: false,
-                precision: -1,
-                scale: -1,
-                length: i32::from(length),
-                length_in_characters: false,
-                collation: BINARY_COLLATION,
-            },
+            column_type: ExpressionType::new(sql_types::LogicalType::DOUBLE, false).with_display(-1, i32::from(length)),
         })));
     }
     let precision = integral_literal_precision(

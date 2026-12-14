@@ -29,7 +29,7 @@ use crate::{
     sources::query_output_column,
     table_name_matches,
     tail::{TailInput, TailScope},
-    types::{ColumnType, LogicalTypeId},
+    types::{ExpressionType, LogicalTypeId},
 };
 
 pub use crate::bound::{BoundCommonTable, CommonTableRef};
@@ -173,7 +173,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             frame.deferred_child_checks.set(true);
         }
         if has_variable_projection_casts(&query)
-            && query.projection.iter().any(|column| column.expression.scalar_type().is_none())
+            && query.projection.iter().any(|column| column.expression.expression_type().is_none())
         {
             return Ok(None);
         }
@@ -340,16 +340,10 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     }
     for (column, output) in working_columns.iter_mut().zip(&anchor.projection) {
         if crate::set::is_null_output(&output.expression) {
-            column.column_type = ColumnType {
-                scalar: LogicalTypeId::Varchar,
-                nullable: true,
-                precision: -1,
-                scale: -1,
-                length: 0,
-                length_in_characters: false,
-                collation: 63,
-            };
-        } else if column.column_type.scalar == LogicalTypeId::Null {
+            column.column_type = ExpressionType::new(sql_types::LogicalType::varbinary(sql_types::BinaryStringType {
+                max_bytes: 0, coercibility: sql_types::CollationCoercibility::Implicit,
+            }), true);
+        } else if column.column_type.id() == LogicalTypeId::Null {
             return Ok(None);
         }
         column.column_type.nullable = true;

@@ -117,7 +117,7 @@ impl WriteTarget<'_> {
                         .iter()
                         .zip(assignments)
                         .map(|(column, value)| {
-                            bind_assignment(crate::CatalogColumnId(column.id), column.column_type, value)
+                            bind_assignment(crate::CatalogColumnId(column.id), column.column_type.clone(), value)
                         })
                         .collect::<Option<Vec<_>>>()
                     else {

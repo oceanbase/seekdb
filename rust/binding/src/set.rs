@@ -23,8 +23,8 @@ use sql_types::{
 };
 
 use crate::{
-    BindError, BindingCatalog, BoundParameter, BoundQuery, ColumnType, BoundExpr, OutputColumn,
-    ParameterType, BindingContext, QueryUse, SelectOptions, Sources, bind_query_block,
+    BindError, BindingCatalog, BoundQuery, ExpressionType, BoundExpr, OutputColumn,
+    BindingContext, QueryUse, SelectOptions, Sources, bind_query_block,
     cte::{CteScope, bind_common_tables},
     namespace::{Namespace, QueryScope, defer_host_group_checks},
     tail::{TailInput, TailScope},
@@ -134,7 +134,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 projection.iter_mut().zip(&branch.projection).enumerate()
             {
                 let Some(input_type) = set_input_type(&input.expression, pull_up)
-                    .and_then(|right| merge_types(column.expression.scalar_type(), right))
+                    .and_then(|right| merge_types(column.expression.expression_type(), right))
                 else {
                     return Ok(None);
                 };
@@ -247,10 +247,9 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
 
 // An absent type represents SQL NULL. An absent result requests the compatibility path.
 pub(crate) fn is_null_output(expression: &BoundExpr) -> bool {
-    matches!(
+    expression.is_null_literal() || matches!(
         expression,
-        BoundExpr::Null
-            | BoundExpr::IfNull {
+        BoundExpr::IfNull {
                 result_column_type: None,
                 ..
             }
@@ -271,20 +270,16 @@ pub(crate) fn is_null_output(expression: &BoundExpr) -> bool {
                 result_column_type: None,
                 ..
             }
-            | BoundExpr::Parameter(BoundParameter::Value {
-                parameter_type: ParameterType::Null,
-                ..
-            })
             | BoundExpr::OutputColumn { result_column_type: None, .. }
     )
 }
 
-fn set_input_type(expression: &BoundExpr, pull_up: bool) -> Option<Option<ColumnType>> {
+fn set_input_type(expression: &BoundExpr, pull_up: bool) -> Option<Option<ExpressionType>> {
     if is_null_output(expression) {
         return Some(None);
     }
     // Keep the operand's original type for ordering inside its branch.
-    expression.scalar_type().map(|input_type| {
+    expression.expression_type().map(|input_type| {
         let mut output_type = input_type.enum_set_labels();
         output_type.nullable |= !pull_up && !matches!(expression, BoundExpr::Column(_));
         Some(output_type)
@@ -292,91 +287,70 @@ fn set_input_type(expression: &BoundExpr, pull_up: bool) -> Option<Option<Column
 }
 
 pub(crate) fn merge_types(
-    left: Option<ColumnType>,
-    right: Option<ColumnType>,
-) -> Option<Option<ColumnType>> {
-    if [left, right].into_iter().flatten().any(|column_type| column_type.scalar.is_enum_or_set()) {
+    left: Option<ExpressionType>,
+    right: Option<ExpressionType>,
+) -> Option<Option<ExpressionType>> {
+    if [left.as_ref(), right.as_ref()].into_iter().flatten().any(|column_type| column_type.id().is_enum_or_set()) {
         // The caller must choose whether ENUM and SET operands become label strings.
         return None;
     }
     let (mut left, right) = match (left, right) {
         (Some(left), Some(right)) => (left, right),
         (Some(mut column_type), None) | (None, Some(mut column_type)) => {
-            column_type.scalar = promote_small_integer(column_type.scalar);
+            promote_small_integer(&mut column_type);
             column_type.nullable = true;
             return Some(Some(column_type));
         }
         (None, None) => return Some(None),
     };
-    left.nullable |= right.nullable;
-    if left
-        == (ColumnType {
-            nullable: left.nullable,
-            ..right
-        })
-    {
+    let nullable = left.nullable || right.nullable;
+    left.nullable = nullable;
+    if left.logical_type == right.logical_type {
+        left.widen_display(&right);
         return Some(Some(left));
     }
-    if let (Some(left_integer), Some(right_integer)) = (left.scalar.integer(), right.scalar.integer()) {
-        left.precision = numeric_accuracy(left).0.max(numeric_accuracy(right).0);
-        left.scalar = merge_integers(left_integer, right_integer);
-        left.length = left.length.max(right.length);
-    } else if let Some(scalar) = decimal_merge(left.scalar, right.scalar) {
-        let (left_digits, left_scale) = numeric_accuracy(left);
-        let (right_digits, right_scale) = numeric_accuracy(right);
-        left.scale = left_scale.max(right_scale).min(30);
-        left.precision = (left_digits.max(right_digits) + left.scale).min(65);
-        left.scalar = scalar;
-    } else if let Some(merged_type) = merge_varchar_integer(left, right) {
-        left = merged_type;
-    } else if left.scalar == right.scalar
-        && left.collation == right.collation
-        && left.length_in_characters == right.length_in_characters
-        && left.precision == right.precision
-        && left.scale == right.scale
-        && left.scalar == LogicalTypeId::Varchar
+    let a = left.logical_type.as_integer();
+    let b = right.logical_type.as_integer();
+    if let (Some(a), Some(b)) = (a, b) {
+        let precision = numeric_accuracy(&left).0.max(numeric_accuracy(&right).0);
+        let merged = ExpressionType::number(merge_integers(a, b), precision, 0, nullable)?;
+        return Some(Some(merged));
+    }
+    let exact = |value: &ExpressionType| value.logical_type.is_integer() || value.logical_type.as_decimal().is_some();
+    if exact(&left) && exact(&right) {
+        let (left_digits, left_scale) = numeric_accuracy(&left);
+        let (right_digits, right_scale) = numeric_accuracy(&right);
+        let scale = left_scale.max(right_scale).min(30);
+        let precision = (left_digits.max(right_digits) + scale).min(65);
+        return Some(Some(ExpressionType::number(LogicalTypeId::Decimal, precision, scale, nullable)?));
+    }
+    let (string, other) = if left.id() == LogicalTypeId::Varchar { (left, right) } else { (right, left) };
+    let length = if string.id() == LogicalTypeId::Varchar && other.logical_type.is_integer() {
+        i32::from(numeric_accuracy(&other).0)
+    } else if string.id() == other.id() && string.collation() == other.collation()
+        && matches!(string.id(), LogicalTypeId::Varchar | LogicalTypeId::Varbinary)
     {
-        left.length = left.length.max(right.length);
+        other.length()
     } else {
         return None;
-    }
-    Some(Some(left))
-}
-
-pub(crate) fn numeric_accuracy(column_type: ColumnType) -> (i16, i16) {
-    match column_type.scalar.integer() {
-        Some(integer) => (column_type.precision.max(crate::types::integer_display_precision(integer)), 0),
-        None => (column_type.precision - column_type.scale, column_type.scale),
-    }
-}
-
-pub(crate) fn promote_small_integer(scalar_type: LogicalTypeId) -> LogicalTypeId {
-    use LogicalTypeId::*;
-    match scalar_type {
-        TinyInt | SmallInt | MediumInt => Integer,
-        UnsignedTinyInt | UnsignedSmallInt | UnsignedMediumInt => UnsignedInteger,
-        _ => scalar_type,
-    }
-}
-
-fn decimal_merge(left: LogicalTypeId, right: LogicalTypeId) -> Option<LogicalTypeId> {
-    use LogicalTypeId::Decimal;
-    ((left == Decimal && (right == Decimal || right.integer().is_some()))
-        || (right == Decimal && left.integer().is_some())).then_some(Decimal)
-}
-
-fn merge_varchar_integer(left: ColumnType, right: ColumnType) -> Option<ColumnType> {
-    let (mut string, integer) = if left.scalar == LogicalTypeId::Varchar {
-        (left, right)
-    } else {
-        (right, left)
     };
-    if string.scalar != LogicalTypeId::Varchar || integer.scalar.integer().is_none() {
-        return None;
+    Some(Some(ExpressionType::string(string.id(), length.max(string.length()), string.collation(), nullable)?))
+}
+
+pub(crate) fn numeric_accuracy(column_type: &ExpressionType) -> (i16, i16) {
+    match column_type.logical_type.as_integer() {
+        Some(integer) => (column_type.precision().max(crate::types::integer_display_precision(integer)), 0),
+        None => (column_type.precision() - column_type.scale(), column_type.scale()),
     }
-    string.length = string.length.max(i32::from(numeric_accuracy(integer).0));
-    string.nullable |= integer.nullable;
-    Some(string)
+}
+
+pub(crate) fn promote_small_integer(column_type: &mut ExpressionType) {
+    use LogicalTypeId::*;
+    match column_type.id() {
+        TinyInt | SmallInt | MediumInt => column_type.logical_type = sql_types::LogicalType::INTEGER,
+        UnsignedTinyInt | UnsignedSmallInt | UnsignedMediumInt => column_type.logical_type = sql_types::LogicalType::UNSIGNED_INTEGER,
+        _ => {}
+    }
 }
 
 fn merge_integers(left: IntegerType, right: IntegerType) -> LogicalTypeId {

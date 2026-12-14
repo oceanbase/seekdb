@@ -44,6 +44,7 @@ pub(crate) fn generate_set_values<T, I>(
     let mut lowering = Lowering::new(&[]);
     let rows = rows.chunks_exact(output.len()).map(|row| {
         row.iter().zip(&output).map(|(cell, target)| {
+            super::check_projection(cell)?;
             if target.logical_type == LogicalType::NULL {
                 lowering.expression(cell)
             } else {

@@ -15,10 +15,9 @@
 use sql_types::{IntegerType::Signed};
 use parser::BinaryOperator;
 
-use crate::types::{ColumnType, LogicalTypeId};
+use crate::types::{ExpressionType, LogicalTypeId};
 use crate::{BoundParameter, BoundExpr, BindingContext};
 
-use crate::types::BINARY_COLLATION;
 const MAX_DECIMAL_PRECISION: i16 = 81;
 const MAX_DECIMAL_SCALE: i16 = 30;
 
@@ -98,15 +97,7 @@ impl BindArithmetic for Arithmetic {
             }
             _ => (LogicalTypeId::Double, -1, -1),
         };
-        let result_column_type = ColumnType {
-            scalar,
-            nullable,
-            precision,
-            scale,
-            length: i32::from(precision),
-            length_in_characters: false,
-            collation: BINARY_COLLATION,
-        };
+        let result_column_type = ExpressionType::number(scalar, precision, scale, nullable)?;
         Some(BoundExpr::Arithmetic(Box::new(Self {
             operator,
             left,
@@ -184,7 +175,7 @@ struct ArithmeticOperand {
 
 impl ArithmeticOperand {
     fn from_expression(expression: &BoundExpr) -> Option<Self> {
-        let Some(operand_type) = expression.scalar_type() else {
+        let Some(operand_type) = expression.expression_type() else {
             return Some(Self {
                 exact: None,
                 floating: false,
@@ -192,32 +183,32 @@ impl ArithmeticOperand {
                 nullable: true,
             });
         };
-        let integer = operand_type.scalar.integer().map(|integer_type| matches!(integer_type, Signed(_)));
+        let integer = operand_type.id().integer().map(|integer_type| matches!(integer_type, Signed(_)));
         let exact = integer
-            .or(match operand_type.scalar {
+            .or(match operand_type.id() {
                 LogicalTypeId::Decimal => Some(true),
                 _ => None,
             })
             .map(|signed| ExactNumber {
                 integer: integer.is_some(),
                 signed,
-                precision: operand_type.precision,
-                scale: operand_type.scale,
+                precision: operand_type.precision(),
+                scale: operand_type.scale(),
             });
         let floating = matches!(
-            operand_type.scalar,
+            operand_type.id(),
             LogicalTypeId::Float | LogicalTypeId::Double | LogicalTypeId::UnsignedFloat | LogicalTypeId::UnsignedDouble
         );
-        if exact.is_some() || floating || operand_type.scalar == LogicalTypeId::Varbinary
+        if exact.is_some() || floating || operand_type.id() == LogicalTypeId::Varbinary
             || (matches!(
                 expression,
                 BoundExpr::Parameter(BoundParameter::Value { .. })
-            ) && matches!(operand_type.scalar, LogicalTypeId::Char | LogicalTypeId::Varchar))
+            ) && matches!(operand_type.id(), LogicalTypeId::Char | LogicalTypeId::Varchar))
         {
             Some(Self {
                 exact,
                 floating,
-                scale: operand_type.scale,
+                scale: operand_type.scale(),
                 nullable: operand_type.nullable,
             })
         } else {

@@ -132,10 +132,10 @@ pub(super) fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Opt
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
         BoundExpr::SignedInteger { value, .. } => Some(Value::Signed(*value)),
         BoundExpr::Literal(literal)
-            if column.column_type.scalar == LogicalTypeId::Varchar
-                && column.column_type.collation == literal.column_type.collation =>
+            if column.column_type.id() == LogicalTypeId::Varchar
+                && column.column_type.collation() == literal.column_type.collation() =>
         {
-            match (literal.column_type.collation, literal.form) {
+            match (literal.column_type.collation(), literal.form) {
                 (BINARY_COLLATION, LiteralForm::Hex | LiteralForm::Text) => {
                     Some(Value::Binary(literal.bytes.as_ref().into()))
                 }
@@ -172,40 +172,32 @@ pub(super) fn join_keys(conditions: &[BoundPredicate]) -> Result<(ColumnRef, u64
     };
     if outer_key.relation != RelationId(0)
         || inner_key.relation != RelationId(1)
-        || outer_key.column_type.scalar != inner_key.column_type.scalar
-        || outer_key.column_type.collation != inner_key.column_type.collation
+        || outer_key.column_type.id() != inner_key.column_type.id()
+        || outer_key.column_type.collation() != inner_key.column_type.collation()
     {
         return Err(Unsupported.into());
     }
     let inner_column = inner_key.catalog_id().ok_or(Unsupported)?;
-    Ok((*outer_key, inner_column.0))
+    Ok((outer_key.clone(), inner_column.0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use binding::bound::{BoundLiteral, CatalogColumnId, ColumnIdentity, ComparisonType};
-    use sql_types::column::ColumnType;
+    use sql_types::column::ExpressionType;
 
     #[test]
     fn text_index_lookup_preserves_the_supported_collation() {
         let lookup = |rule: TextCollation| {
-            let column_type = ColumnType {
-                scalar: LogicalTypeId::Varchar,
-                nullable: false,
-                precision: -1,
-                scale: -1,
-                length: 12,
-                length_in_characters: true,
-                collation: rule.catalog_id(),
-            };
+            let column_type = ExpressionType::string(LogicalTypeId::Varchar, 12, rule.catalog_id(), false).unwrap();
             let predicate = BoundPredicate::Compare {
                 operator: Comparison::Equal,
                 comparison_type: ComparisonType::Text(rule),
                 left: BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
                     relation: RelationId(0),
                     identity: ColumnIdentity::Catalog(CatalogColumnId(17)),
-                    column_type,
+                    column_type: column_type.clone(),
                     generated: false,
                 })),
                 right: BoundExpr::Literal(Box::new(BoundLiteral {

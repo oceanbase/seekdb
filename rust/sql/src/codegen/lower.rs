@@ -275,7 +275,18 @@ pub(super) fn project_query<'sql, T, I>(
     })
 }
 
+// Hex literals are supported as binary operands, but not as standalone result columns.
+fn check_projection(expression: &BoundExpr) -> Result<(), LoweringError> {
+    if matches!(expression, BoundExpr::Literal(literal)
+        if literal.form == binding::bound::LiteralForm::Hex && literal.column_type.logical_type.is_binary_string())
+    {
+        return Err(LoweringError::Unsupported);
+    }
+    Ok(())
+}
+
 fn output_column(expression: &BoundExpr) -> Result<ColumnDesc, LoweringError> {
+    check_projection(expression)?;
     match expression.result_type() {
         BoundExprType::Resolved { logical_type, nullable } => Ok(ColumnDesc { logical_type, nullable }),
         BoundExprType::Parameter {
@@ -294,7 +305,7 @@ pub use write::{generate_write, ColumnDefault, LoweredWrite, WriteColumn};
 #[cfg(test)]
 mod tests {
     use binding::bound::{ColumnRef, Comparison, BoundExpr, BoundPredicate, RelationId, BoundColumnRef};
-    use sql_types::column::{ColumnType, LogicalTypeId};
+    use sql_types::column::{ExpressionType, LogicalTypeId};
     use row_data::Value;
     use super::Lowering;
     use sql_types::{TextCollation, TextType, CollationCoercibility};
@@ -307,10 +318,7 @@ mod tests {
                 relation: RelationId(0),
                 identity: binding::bound::ColumnIdentity::Catalog(binding::bound::CatalogColumnId(id)),
                 generated: false,
-                column_type: ColumnType {
-                    scalar: LogicalTypeId::Varchar, nullable: true, precision: -1, scale: -1,
-                    length: 20, length_in_characters: true, collation: rule.catalog_id(),
-                },
+                column_type: ExpressionType::string(LogicalTypeId::Varchar, 20, rule.catalog_id(), true).unwrap(),
             }))
         };
         let text_type = TextType::utf8mb4(rule, CollationCoercibility::Implicit);

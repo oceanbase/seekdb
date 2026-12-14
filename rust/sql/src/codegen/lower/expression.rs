@@ -112,12 +112,12 @@ impl<'a> Lowering<'a> {
                 if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
             {
                 let bytes: Arc<[u8]> = Arc::from(literal.bytes.as_ref());
-                let value = if literal.column_type.collation == BINARY_COLLATION {
+                let value = if let Some(text) = literal.column_type.logical_type.text_type() {
+                    Value::Text(bytes, TextType::utf8mb4(text.collation, CollationCoercibility::Coercible))
+                } else if literal.column_type.logical_type.is_binary_string() {
                     Value::Binary(bytes)
                 } else {
-                    let collation = TextCollation::from_catalog_id(literal.column_type.collation)
-                        .ok_or(LoweringError::Unsupported)?;
-                    Value::Text(bytes, TextType::utf8mb4(collation, CollationCoercibility::Coercible))
+                    return Err(LoweringError::Unsupported);
                 };
                 PhysicalExprKind::Constant(value)
             }
@@ -141,8 +141,8 @@ impl<'a> Lowering<'a> {
                 PhysicalExprKind::Input(scalar::InputSlot(offset + index))
             }
             BoundExpr::Arithmetic(operation)
-                if operation.result_column_type.is_some_and(|column_type| {
-                    matches!(column_type.scalar.integer(), Some(IntegerType::Signed(_)))
+                if operation.result_column_type.as_ref().is_some_and(|column_type| {
+                    matches!(column_type.id().integer(), Some(IntegerType::Signed(_)))
                 }) =>
             {
                 let operator = match operation.operator {
@@ -169,7 +169,7 @@ impl<'a> Lowering<'a> {
             },
             BoundExpr::Numeric { function: NumericFunction::Abs, operands, .. } => {
                 let [input] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
-                PhysicalExprKind::Absolute { input: self.expression(input)?, result: resolved_type(expression)? }
+                PhysicalExprKind::Absolute { input: self.expression(input)?, result: numeric_function_result(expression)? }
             }
             BoundExpr::Round { operands, .. } => {
                 let (input, places) = match operands.as_ref() {
@@ -177,7 +177,7 @@ impl<'a> Lowering<'a> {
                     [input, places] => (input, Some(self.integer_operand(places)?)),
                     _ => return Err(LoweringError::Unsupported),
                 };
-                PhysicalExprKind::Round { input: self.expression(input)?, places, result: resolved_type(expression)? }
+                PhysicalExprKind::Round { input: self.expression(input)?, places, result: numeric_function_result(expression)? }
             }
             BoundExpr::Collate { value, .. } => {
                 let input = self.expression(value)?;
@@ -190,7 +190,7 @@ impl<'a> Lowering<'a> {
                 function: function @ (StringEditFunction::Charset | StringEditFunction::CollationName), operands, ..
             } => {
                 let [arg] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
-                let id = arg.scalar_type().map_or(BINARY_COLLATION, |column_type| column_type.collation);
+                let id = arg.expression_type().map_or(BINARY_COLLATION, |column_type| column_type.collation());
                 let name = match (id, *function) {
                     (BINARY_COLLATION, StringEditFunction::Charset) => None,
                     (BINARY_COLLATION, _) => Some(sql_types::column::BINARY_COLLATION_NAME),
@@ -237,8 +237,10 @@ impl<'a> Lowering<'a> {
             }
             BoundExpr::Case(case) if case.operand.is_none() => {
                 let target = resolved_type(expression)?;
+                super::check_projection(&case.otherwise)?;
                 let mut arms = Vec::with_capacity(case.arms.len());
                 for [condition, value] in &case.arms {
+                    super::check_projection(value)?;
                     let condition = self.expression(condition)?;
                     let value = if target == LogicalType::NULL { self.expression(value)? } else { self.assignment(value, target.clone())? };
                     arms.push((condition, value));
@@ -375,6 +377,16 @@ impl<'a> Lowering<'a> {
     }
 }
 
+// ABS and ROUND only implement exact arithmetic in the native evaluator.
+fn numeric_function_result(expression: &BoundExpr) -> Result<LogicalType, LoweringError> {
+    let result = resolved_type(expression)?;
+    if result.is_integer() || result.as_decimal().is_some() || result == LogicalType::NULL {
+        Ok(result)
+    } else {
+        Err(LoweringError::Unsupported)
+    }
+}
+
 fn resolved_type(expression: &BoundExpr) -> Result<LogicalType, LoweringError> {
     match expression.result_type() {
         BoundExprType::Resolved { logical_type, .. } => Ok(logical_type),
@@ -397,8 +409,7 @@ fn string_type(expression: &BoundExpr) -> Result<(Option<TextType>, usize), Lowe
 fn decimal_literal(literal: &BoundLiteral, negative: bool) -> Result<PhysicalExprKind, LoweringError> {
     let Some(decimal_type) = literal
         .column_type
-        .logical_type(CollationCoercibility::Numeric)
-        .as_ref().and_then(LogicalType::as_decimal)
+        .logical_type.as_decimal()
     else {
         return Err(LoweringError::Unsupported);
     };

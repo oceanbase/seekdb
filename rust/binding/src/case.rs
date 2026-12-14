@@ -16,7 +16,7 @@ use parser::Node;
 
 use crate::scalar::OperandInput;
 use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
-use crate::types::{ColumnType, LogicalTypeId};
+use crate::types::{ExpressionType, LogicalTypeId};
 use crate::{BindError, BindingCatalog, ColumnScope, BoundExpr, Namespace, BindingContext};
 
 pub use crate::bound::BoundCase;
@@ -142,11 +142,11 @@ impl<'sql> CaseInput<'sql> {
 pub(crate) fn result_type<'a>(
     values: impl Iterator<Item = &'a BoundExpr> + Clone,
     connection_collation: u16,
-) -> Option<Option<ColumnType>> {
+) -> Option<Option<ExpressionType>> {
     if let Some(label_type) = crate::scalar::conditional_label_type(values.clone(), connection_collation) {
         return Some(Some(label_type));
     }
-    let mut merged: Option<ColumnType> = None;
+    let mut merged: Option<ExpressionType> = None;
     let mut nullable = false;
     let mut integral = 0;
     let mut fractional = 0;
@@ -156,27 +156,23 @@ pub(crate) fn result_type<'a>(
             nullable = true;
             continue;
         }
-        let mut arm_type = value.scalar_type()?;
+        let mut arm_type = value.expression_type()?;
         if let Some(collation) = collation {
-            if arm_type.scalar == LogicalTypeId::Varchar
-                && crate::scalar::same_utf8mb4_charset(arm_type.collation, collation.catalog_id())
+            if arm_type.id() == LogicalTypeId::Varchar
+                && crate::scalar::same_utf8mb4_charset(arm_type.collation(), collation.catalog_id())
             {
-                arm_type.collation = collation.catalog_id();
+                arm_type = ExpressionType::string(arm_type.id(), arm_type.length(), collation.catalog_id(), arm_type.nullable)?;
             }
         }
-        let exact = arm_type.scalar.integer().is_some()
-            || matches!(
-                arm_type.scalar,
-                LogicalTypeId::Decimal
-            );
-        if (!exact && arm_type.scalar != LogicalTypeId::Varchar)
-            || merged.is_some_and(|previous| previous.scalar.is_numeric() != exact)
+        let exact = arm_type.logical_type.is_integer() || arm_type.id() == LogicalTypeId::Decimal;
+        if (!exact && !matches!(arm_type.id(), LogicalTypeId::Varchar | LogicalTypeId::Varbinary))
+            || merged.as_ref().is_some_and(|previous| previous.id().is_numeric() != exact)
         {
             return None;
         }
         nullable |= arm_type.nullable;
         if exact {
-            let (digits, scale) = numeric_accuracy(arm_type);
+            let (digits, scale) = numeric_accuracy(&arm_type);
             if digits < 0 || scale < 0 {
                 return None;
             }
@@ -191,11 +187,10 @@ pub(crate) fn result_type<'a>(
     }
     if let Some(merged_type) = &mut merged {
         merged_type.nullable = nullable;
-        if merged_type.scalar.is_numeric() {
-            merged_type.scalar = promote_small_integer(merged_type.scalar);
-            let precision = integral.checked_add(fractional)?;
-            merged_type.precision = precision.min(65);
-            merged_type.scale = fractional.min(30);
+        if merged_type.id().is_numeric() {
+            promote_small_integer(merged_type);
+            let precision = integral.checked_add(fractional)?.min(65);
+            *merged_type = ExpressionType::number(merged_type.id(), precision, fractional.min(30), nullable)?;
         }
     }
     Some(merged)

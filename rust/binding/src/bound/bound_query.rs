@@ -16,7 +16,7 @@ use std::{borrow::Cow, ops::Range};
 
 use catalog_metadata::Column;
 use sql_types::query::{JsonColumnKind, SampleMethod, SampleScope, SetOperator};
-use sql_types::column::ColumnType;
+use sql_types::column::ExpressionType;
 
 use super::{BoundLimit, BoundOrder, BoundExpr, OutputColumn, BoundPredicate, Sources, BoundColumnRef};
 
@@ -40,10 +40,10 @@ pub struct BoundQuery<'sql> {
     pub set: Option<Box<BoundSet<'sql>>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct BoundValuesColumn {
     pub type_cell: usize,
-    pub column_type: ColumnType,
+    pub column_type: ExpressionType,
 }
 
 pub enum BoundRelation<'sql> {
@@ -201,7 +201,7 @@ pub enum JsonTableName {
 
 pub struct JsonTableColumn<'sql> {
     pub source: Range<usize>,
-    pub column_type: Option<ColumnType>,
+    pub column_type: Option<ExpressionType>,
     pub id: i32,
     pub parent: i32,
     pub output: usize,

@@ -19,7 +19,7 @@ use parser::{expression::WindowSpec, query::SortDirection};
 
 use crate::aggregate::{self, AggregateFunction, AggregateInput};
 use crate::scalar::{MAX_EXPRESSION_DEPTH, OperandInput};
-use crate::types::{ColumnType, LogicalTypeId};
+use crate::types::{ExpressionType, LogicalTypeId};
 use crate::window_frame::{
     self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, FrameError,
     FrameInput,
@@ -88,7 +88,7 @@ pub(crate) trait WindowResultType: Sized {
         self,
         arguments: &[BoundExpr],
         context: BindingContext<'_>,
-    ) -> Option<ColumnType>;
+    ) -> Option<ExpressionType>;
 }
 
 impl WindowResultType for WindowFunction {
@@ -96,12 +96,12 @@ impl WindowResultType for WindowFunction {
         self,
         arguments: &[BoundExpr],
         context: BindingContext<'_>,
-    ) -> Option<ColumnType> {
-        let (scalar, precision, scale, length, nullable) = match self {
+    ) -> Option<ExpressionType> {
+        let (scalar, precision, scale, _length, nullable) = match self {
             Self::PercentRank | Self::CumeDist => (LogicalTypeId::Double, -1, -1, -1, false),
             Self::Ntile => (LogicalTypeId::BigInt, 20, 0, 20, true),
             Self::FirstValue | Self::LastValue | Self::NthValue | Self::Lead | Self::Lag => {
-                let mut result_column_type = arguments.first()?.scalar_type()?;
+                let mut result_column_type = arguments.first()?.expression_type()?;
                 result_column_type.nullable = true;
                 return Some(result_column_type);
             }
@@ -112,15 +112,7 @@ impl WindowResultType for WindowFunction {
                 (LogicalTypeId::UnsignedBigInt, 20, 0, 20, false)
             }
         };
-        Some(ColumnType {
-            scalar,
-            nullable,
-            precision,
-            scale,
-            length,
-            length_in_characters: false,
-            collation: 63,
-        })
+        Some(ExpressionType::number(scalar, precision, scale, nullable)?)
     }
 }
 
@@ -341,7 +333,7 @@ impl<'sql> WindowInput<'sql> {
 fn offset_value_type(
     arguments: &[BoundExpr],
     connection_collation: u16,
-) -> Option<Option<ColumnType>> {
+) -> Option<Option<ExpressionType>> {
     let [value, _, default] = arguments else {
         return None;
     };
@@ -355,16 +347,16 @@ fn offset_value_type(
         if crate::set::is_null_output(value) {
             Some(None)
         } else {
-            value.scalar_type().map(Some)
+            value.expression_type().map(Some)
         }
     };
     let left = input(value)?;
     let right = input(default)?;
-    if left.into_iter().chain(right).any(|column_type| {
+    if left.iter().chain(&right).any(|column_type| {
         !matches!(
-            column_type.scalar,
+            column_type.id(),
             LogicalTypeId::Decimal
-        ) && column_type.scalar.integer().is_none()
+        ) && column_type.id().integer().is_none()
     }) {
         return None;
     }
@@ -372,7 +364,7 @@ fn offset_value_type(
     let Some(mut result_column_type) = result else {
         return Some(None);
     };
-    result_column_type.scalar = crate::set::promote_small_integer(result_column_type.scalar);
+    crate::set::promote_small_integer(&mut result_column_type);
     result_column_type.nullable = true;
     Some(Some(result_column_type))
 }
@@ -599,7 +591,7 @@ pub(crate) struct NamedWindow<'sql> {
 pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<BoundColumnRef> {
     fn collect(expression: &BoundExpr, columns: &mut Vec<BoundColumnRef>) {
         match expression {
-            BoundExpr::Column(value) => columns.push(*value),
+            BoundExpr::Column(value) => columns.push(value.clone()),
             BoundExpr::Arithmetic(arithmetic) => {
                 collect(&arithmetic.left, columns);
                 collect(&arithmetic.right, columns);

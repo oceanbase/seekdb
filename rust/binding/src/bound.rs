@@ -15,7 +15,7 @@
 //! Relation identities, bound values and the logical FROM tree.
 //! The binder supplies predicates after resolving their column and operand types.
 
-use sql_types::column::ColumnType;
+use sql_types::column::ExpressionType;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelationId(pub usize);
@@ -26,7 +26,7 @@ pub struct SourceId(pub usize);
 #[derive(Clone, PartialEq)]
 pub struct BoundLiteral {
     pub bytes: Box<[u8]>,
-    pub column_type: ColumnType,
+    pub column_type: ExpressionType,
     pub form: LiteralForm,
 }
 
@@ -50,16 +50,16 @@ pub enum ColumnIdentity {
     Output(OutputOrdinal),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ColumnRef {
     pub relation: RelationId,
     pub identity: ColumnIdentity,
-    pub column_type: ColumnType,
+    pub column_type: ExpressionType,
     pub generated: bool,
 }
 
 impl ColumnRef {
-    pub fn catalog_id(self) -> Option<CatalogColumnId> {
+    pub fn catalog_id(&self) -> Option<CatalogColumnId> {
         match self.identity {
             ColumnIdentity::Catalog(id) => Some(id),
             ColumnIdentity::Output(_) => None,
@@ -67,20 +67,20 @@ impl ColumnRef {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum BoundColumnRef {
     Column(ColumnRef),
     Coalesced {
         index: usize,
-        column_type: ColumnType,
+        column_type: ExpressionType,
     },
 }
 
 impl BoundColumnRef {
-    pub fn column_type(self) -> ColumnType {
+    pub fn column_type(&self) -> ExpressionType {
         match self {
-            Self::Column(column) => column.column_type,
-            Self::Coalesced { column_type, .. } => column_type,
+            Self::Column(column) => column.column_type.clone(),
+            Self::Coalesced { column_type, .. } => column_type.clone(),
         }
     }
 
@@ -146,14 +146,14 @@ pub struct CoalescedColumn {
     pub index: usize,
     pub left: BoundColumnRef,
     pub right: BoundColumnRef,
-    pub column_type: ColumnType,
+    pub column_type: ExpressionType,
 }
 
 impl CoalescedColumn {
     pub fn value(&self) -> BoundColumnRef {
         BoundColumnRef::Coalesced {
             index: self.index,
-            column_type: self.column_type,
+            column_type: self.column_type.clone(),
         }
     }
 }

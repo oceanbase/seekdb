@@ -203,7 +203,7 @@ pub(crate) fn bind_subquery<'sql, E>(
         }
     }
     let result_column_type = (width == 1).then(|| &query.projection[0])
-        .and_then(|column| column.expression.scalar_type())
+        .and_then(|column| column.expression.expression_type())
         .map(|mut projected_type| {
             projected_type.nullable = true;
             projected_type
@@ -346,7 +346,7 @@ fn bind_column_matching<E>(
                 rows.into_iter()
                     .flatten()
                     .filter(|column| names_equal(&column.name, name))
-                    .map(|column| column.value),
+                    .map(|column| column.value.clone()),
                 diagnostic,
                 location,
             );
@@ -367,7 +367,7 @@ fn bind_column_matching<E>(
                         if matches!(table.relation, crate::BoundRelation::Generator { .. }) {
                             let projected = location == ColumnScope::Order && !qualifier.is_empty()
                                 && scope.output.is_some_and(|outputs| outputs.iter().any(|column| {
-                                    matches!(column.expression, BoundExpr::Column(BoundColumnRef::Column(output))
+                                    matches!(&column.expression, BoundExpr::Column(BoundColumnRef::Column(output))
                                         if output.relation == reference.relation && output.identity == reference.identity)
                                 }));
                             if !projected {
