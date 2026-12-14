@@ -753,17 +753,22 @@ fn numeric_function(value: Value, result: &LogicalType, places: Option<i64>) -> 
             Ok(base)
         }
     };
-    match (value, result) {
-        (Value::Null, _) => Ok(Value::Null),
-        (Value::Signed(value), result_type) if let Some(IntegerType::Signed(_)) = result_type.as_integer() => {
+    if value.is_null() {
+        return Ok(value);
+    }
+    // Exclude TIME, BIT and SET before selecting the numeric implementation.
+    if !result.id().is_numeric() {
+        return Err(Error::TypeMismatch);
+    }
+    match (result.physical_type(), value) {
+        (PhysicalType::I64, Value::Signed(value)) => {
             let magnitude = i128::from(rounded(value.unsigned_abs())?);
             let value = if places.is_some() && value < 0 { -magnitude } else { magnitude };
             Ok(Value::Signed(i64::try_from(value).map_err(|_| Error::NumericFunctionOverflow)?))
         }
-        (Value::Unsigned(value), result_type) if let Some(IntegerType::Unsigned(_)) = result_type.as_integer() => {
-            Ok(Value::Unsigned(rounded(value)?))
-        }
-        (Value::Decimal(value), result) if let Some(result_type) = result.as_decimal() => {
+        (PhysicalType::U64, Value::Unsigned(value)) => Ok(Value::Unsigned(rounded(value)?)),
+        (PhysicalType::BigDecimal, Value::Decimal(value)) => {
+            let result_type = result.as_decimal().ok_or(Error::TypeMismatch)?;
             let result = match places {
                 Some(places) => value.round(places, result_type),
                 None => value.absolute(result_type),
@@ -1270,15 +1275,17 @@ impl<T> PhysicalExprKind<T> {
     }
 
     pub fn assignment(input: T, target: &LogicalType, overflow: OverflowPolicy) -> Option<Self> {
-        Some(match target.id() {
-            _ if let Some(target) = target.as_integer() => Self::CastInteger { input, target, overflow },
-            _ if let Some(target) = target.as_bit() => Self::CastBit { input, target, overflow },
-            _ if let Some(target) = target.as_decimal() => Self::AssignDecimal { input, target, overflow },
-            _ if let Some(target) = target.as_temporal() => Self::AssignTemporal {
-                input, target, mode: FractionalSecondsMode::Round, dates: DateRepresentation::Epoch, overflow,
+        use PhysicalType::*;
+        Some(match target.physical_type() {
+            I64 | U64 if let Some(target) = target.as_integer() => Self::CastInteger { input, target, overflow },
+            U64 => Self::CastBit { input, target: target.as_bit()?, overflow },
+            I32 | I64 | U16 => Self::AssignTemporal {
+                input, target: target.as_temporal()?, mode: FractionalSecondsMode::Round,
+                dates: DateRepresentation::Epoch, overflow,
             },
-            _ if let Some(target) = target.as_floating() => Self::AssignFloating { input, target, overflow },
-            _ if let Some(character) = target.as_character() => Self::AssignCharacter {
+            F32 | F64 => Self::AssignFloating { input, target: target.as_floating()?, overflow },
+            BigDecimal => Self::AssignDecimal { input, target: target.as_decimal()?, overflow },
+            Utf8 if let Some(character) = target.as_character() => Self::AssignCharacter {
                 input, target: character, overflow,
                 assignment: if target.id() == LogicalTypeId::Char {
                     CharacterAssignment::Fixed { pad: false }
@@ -1286,14 +1293,17 @@ impl<T> PhysicalExprKind<T> {
                     CharacterAssignment::Varying
                 },
             },
-            _ if let Some(target) = target.as_text_lob() => Self::AssignText { input, target, overflow },
-            _ if let Some(kind) = target.as_blob() => Self::AssignBinary { input, max_bytes: kind.max_bytes(), overflow },
-            LogicalTypeId::Json => Self::AssignJson(input),
-            LogicalTypeId::Geometry => Self::AssignGeometry(input),
-            _ if let Some(target) = target.as_binary() => {
-                Self::AssignBinary { input, max_bytes: target.max_bytes, overflow }
-            }
-            _ => return None,
+            Utf8 => Self::AssignText { input, target: target.as_text_lob()?, overflow },
+            Bytes => match target.id() {
+                LogicalTypeId::Json => Self::AssignJson(input),
+                LogicalTypeId::Geometry => Self::AssignGeometry(input),
+                _ => {
+                    let max_bytes = target.as_blob().map(LobKind::max_bytes)
+                        .or_else(|| target.as_binary().map(|binary| binary.max_bytes))?;
+                    Self::AssignBinary { input, max_bytes, overflow }
+                }
+            },
+            Null | LabeledU64 => return None,
         })
     }
 }

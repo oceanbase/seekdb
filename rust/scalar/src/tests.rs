@@ -66,6 +66,41 @@ fn signed(value: i64) -> Node {
 }
 
 #[test]
+fn numeric_functions_reject_non_numeric_results_with_the_same_payload_width() {
+    let absolute = |value, result| {
+        let expr = PhysicalExpr::try_new(PhysicalExprKind::Absolute {
+            input: PhysicalExpr::constant(value), result,
+        })?;
+        expr.evaluate(&[])
+    };
+    let time = LogicalType::temporal(TemporalType::Time(FractionalSecondsPrecision::new(6).unwrap()));
+    let bit = LogicalType::bit(BitType::declare(8).unwrap());
+    assert_eq!(absolute(Value::Signed(-3), LogicalType::INTEGER), Ok(Value::Signed(3)));
+    assert_eq!(absolute(Value::Unsigned(u64::MAX), LogicalType::UNSIGNED_BIGINT), Ok(Value::Unsigned(u64::MAX)));
+    assert_eq!(absolute(Value::Signed(-3), time), Err(Error::TypeMismatch));
+    assert_eq!(absolute(Value::Unsigned(1), bit), Err(Error::TypeMismatch));
+}
+
+#[test]
+fn assignments_preserve_time_units_bit_limits_and_enum_domains() {
+    let assign = |value, target| {
+        let input = PhysicalExpr::constant(value);
+        let kind = PhysicalExprKind::assignment(input, &target, OverflowPolicy::Error).unwrap();
+        PhysicalExpr::try_new(kind)?.evaluate(&[])
+    };
+    let time = LogicalType::temporal(TemporalType::Time(FractionalSecondsPrecision::new(3).unwrap()));
+    assert_eq!(assign(Value::Temporal(Temporal::Time(123_600)), time), Ok(Value::Temporal(Temporal::Time(124_000))));
+    assert_eq!(assign(Value::Temporal(Temporal::Year(2026)), LogicalType::YEAR), Ok(Value::Temporal(Temporal::Year(2026))));
+    let bit = LogicalType::bit(BitType::declare(2).unwrap());
+    assert_eq!(assign(Value::Unsigned(4), bit), Err(Error::ValueTooLong));
+    for kind in [EnumSetKind::Enum, EnumSetKind::Set] {
+        let domain = EnumSetType::new(kind, vec![Arc::from(&b"x"[..])], TextCollation::DEFAULT).unwrap();
+        // These require label-aware conversion, never a YEAR or BIT assignment.
+        assert!(Node::assignment(0, &LogicalType::enum_set(domain), OverflowPolicy::Error).is_none());
+    }
+}
+
+#[test]
 fn mixed_integer_operators_use_the_declared_result_sign() {
     let strict = DivisionByZero::Error;
     let program = prepare_expressions(vec![
