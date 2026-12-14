@@ -379,13 +379,17 @@ fn scan<R: StatementReader>(
                 return run(&mut |_| Ok(None));
             };
             let mut cursor = None;
-            let width = R::layout(&storage).len();
+            let layout = R::layout(&storage);
+            let width = layout.len();
             run(&mut |max| {
                 let cursor = match &mut cursor {
                     Some(c) => c,
                     None => cursor.insert(reader.scan(&storage, selection)?),
                 };
-                let mut out = BatchWriter::new(max.get(), width);
+                let mut out = BatchWriter::with_types(
+                    max.get(),
+                    (0..width).map(|slot| layout.column(slot).map(|column| &column.logical_type)),
+                );
                 let mut count = 0;
                 while count < max.get() {
                     control.check()?;

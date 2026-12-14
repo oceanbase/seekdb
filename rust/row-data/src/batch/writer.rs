@@ -16,6 +16,7 @@ use super::numeric::Numbers;
 use super::{Batch, ColumnData, ColumnReader};
 use crate::{Error, Value};
 use arrow_buffer::NullBufferBuilder;
+use sql_types::{LogicalType, LogicalTypeId};
 
 /// A column is private until every logical row has a value and the batch is sealed.
 pub struct BatchWriter {
@@ -34,7 +35,7 @@ pub struct ColumnWriter {
 }
 
 enum Values {
-    Nulls(usize),
+    Nulls(usize, Option<LogicalTypeId>),
     Numeric(Numbers, NullBufferBuilder),
     Other(Vec<Value>),
 }
@@ -58,11 +59,20 @@ impl<T> NumericOutput<'_, T> {
 
 impl BatchWriter {
     pub fn new(rows: usize, width: usize) -> Self {
-        let columns = (0..width)
-            .map(|_| {
+        Self::with_types(rows, std::iter::repeat_n(None, width))
+    }
+
+    /// Keep just the SQL id until the first non-null write. Forwarded,
+    /// constant and all-null columns never allocate a payload buffer.
+    pub fn with_types<'a>(
+        rows: usize,
+        types: impl Iterator<Item = Option<&'a LogicalType>>,
+    ) -> Self {
+        let columns = types
+            .map(|logical_type| {
                 Output::Write(ColumnWriter {
                     rows,
-                    values: Values::Nulls(0),
+                    values: Values::Nulls(0, logical_type.map(LogicalType::id)),
                 })
             })
             .collect();
@@ -118,13 +128,16 @@ macro_rules! numeric_output {
     ($method:ident, $native_type:ty, $kind:ident) => {
         /// Borrow an exclusive initialized output. The kernel marks SQL NULLs with set_valid.
         pub fn $method(&mut self) -> Option<NumericOutput<'_, $native_type>> {
-            if !matches!(self.values, Values::Nulls(0)) {
+            let mut numbers = match self.values {
+                Values::Nulls(0, Some(id)) => Numbers::for_type(id)?,
+                Values::Nulls(0, None) => Numbers::$kind(Vec::new()),
+                _ => return None,
+            };
+            let Numbers::$kind(values) = &mut numbers else {
                 return None;
-            }
-            self.values = Values::Numeric(
-                Numbers::$kind(vec![<$native_type>::default(); self.rows]),
-                NullBufferBuilder::new_with_len(self.rows),
-            );
+            };
+            values.resize(self.rows, <$native_type>::default());
+            self.values = Values::Numeric(numbers, NullBufferBuilder::new_with_len(self.rows));
             let Values::Numeric(Numbers::$kind(values), validity) = &mut self.values else {
                 unreachable!()
             };
@@ -136,7 +149,7 @@ macro_rules! numeric_output {
 impl ColumnWriter {
     fn written(&self) -> usize {
         match &self.values {
-            Values::Nulls(n) => *n,
+            Values::Nulls(n, _) => *n,
             Values::Numeric(_, validity) => validity.len(),
             Values::Other(v) => v.len(),
         }
@@ -149,10 +162,10 @@ impl ColumnWriter {
             return Err(Error::InvalidRow);
         }
         match (&mut self.values, value) {
-            (Values::Nulls(n), Value::Null) => *n += 1,
-            (Values::Nulls(n), value) => {
+            (Values::Nulls(n, _), Value::Null) => *n += 1,
+            (Values::Nulls(n, id), value) => {
                 let capacity = self.rows.min(64).max(*n + 1);
-                if let Some(data) = Numbers::start(&value, *n, capacity) {
+                if let Some(data) = Numbers::start(*id, &value, *n, capacity) {
                     let mut validity = NullBufferBuilder::new(capacity);
                     validity.append_n_nulls(*n);
                     validity.append_non_null();
@@ -207,7 +220,7 @@ impl ColumnWriter {
             return Err(Error::InvalidRow);
         }
         let data = match self.values {
-            Values::Nulls(_) => ColumnData::Constant(Value::Null),
+            Values::Nulls(..) => ColumnData::Constant(Value::Null),
             Values::Numeric(numbers, validity) => {
                 ColumnData::Numeric(numbers.finish(validity.build()))
             }

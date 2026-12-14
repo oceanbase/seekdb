@@ -159,13 +159,21 @@ impl<'a> Project<'a> {
         params: &[Value],
         eval: EvalContext<'_>,
     ) -> Result<Batch, Error> {
-        let (items, memo) = match self.projection {
+        let (items, types, memo) = match self.projection {
             Projection::Prefix(width) => return Ok(input.prefix(*width)?),
             Projection::Expressions {
-                items, memo_slots, ..
-            } => (items, *memo_slots),
+                items,
+                types,
+                memo_slots,
+            } => (items, types, *memo_slots),
         };
-        let mut out = BatchWriter::new(input.row_count(), items.len());
+        let mut out = BatchWriter::with_types(
+            input.row_count(),
+            items.iter().map(|item| match item {
+                ProjectionItem::Compute { result_type, .. } => types.get(*result_type),
+                _ => None,
+            }),
+        );
         for (slot, item) in items.iter().enumerate() {
             eval.check_iteration(slot)?;
             match item {

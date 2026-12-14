@@ -329,3 +329,137 @@ fn unsigned_and_floating_kernels_share_native_buffers_and_write_validity() {
     assert_eq!(f.as_ptr(), original.as_ptr());
     assert!(f[1].is_sign_negative());
 }
+
+#[test]
+fn typed_temporal_columns_keep_zero_epoch_and_null_distinct_after_selection() {
+    use crate::Temporal::*;
+    use sql_types::{FractionalSecondsPrecision, TemporalType};
+    let precision = FractionalSecondsPrecision::new(6).unwrap();
+    let types = [
+        LogicalType::DATE,
+        LogicalType::temporal(TemporalType::DateTime(precision)),
+        LogicalType::temporal(TemporalType::Timestamp(precision)),
+        LogicalType::temporal(TemporalType::Time(precision)),
+        LogicalType::YEAR,
+    ];
+    let mut writer = BatchWriter::with_types(4, types.iter().map(Some));
+    let rows = [
+        [
+            Date(None),
+            DateTime(None),
+            Timestamp(None),
+            Time(-1),
+            Year(0),
+        ],
+        [
+            Date(Some(0)),
+            DateTime(Some(0)),
+            Timestamp(Some(0)),
+            Time(0),
+            Year(1970),
+        ],
+        [
+            Date(Some(-1)),
+            DateTime(Some(-1)),
+            Timestamp(Some(1)),
+            Time(42),
+            Year(2026),
+        ],
+    ];
+    for slot in 0..types.len() {
+        let column = writer.column(slot).unwrap();
+        assert!(column.i64_output().is_none());
+        column.set_null(0).unwrap();
+        for (row, values) in rows.iter().enumerate() {
+            column.set(row + 1, Value::Temporal(values[slot])).unwrap();
+        }
+    }
+    let batch = writer.finish().unwrap();
+    for slot in 0..types.len() {
+        let column = batch.column(slot).unwrap();
+        assert!(column.i64_view().is_none());
+        assert!(matches!(column.data.as_ref(), ColumnData::Numeric(_)));
+    }
+    let selected = batch.select(vec![3, 0, 1, 2, 1]).unwrap();
+    for (index, src) in [3, 0, 1, 2, 1].into_iter().enumerate() {
+        let expected = if src == 0 {
+            vec![Value::Null; types.len()]
+        } else {
+            rows[src - 1].map(Value::Temporal).to_vec()
+        };
+        assert_eq!(selected.row(index).unwrap(), expected);
+    }
+}
+
+#[test]
+fn calendar_and_out_of_range_values_survive_fallback_from_packed_columns() {
+    use crate::Temporal::*;
+    let dates = [
+        Date(None),
+        Date(Some(i32::MIN)),
+        CalendarDate(crate::CalendarDate {
+            year: 2026,
+            month: 0,
+            day: 3,
+        }),
+    ];
+    let mut writer = BatchWriter::with_types(3, std::iter::once(Some(&LogicalType::DATE)));
+    for (i, value) in dates.into_iter().enumerate() {
+        writer
+            .column(0)
+            .unwrap()
+            .set(i, Value::Temporal(value))
+            .unwrap();
+    }
+    assert_eq!(
+        writer.finish().unwrap().into_rows(),
+        dates.map(|date| vec![Value::Temporal(date)])
+    );
+    let rows = vec![
+        vec![Value::Null, Value::Temporal(Timestamp(None))],
+        vec![
+            Value::Temporal(DateTime(None)),
+            Value::Temporal(Timestamp(Some(i64::MIN))),
+        ],
+        vec![Value::Temporal(DateTime(Some(i64::MIN))), Value::Signed(1)],
+    ];
+    assert_eq!(Batch::from_rows(rows.clone()).unwrap().into_rows(), rows);
+}
+
+#[test]
+fn equal_widths_do_not_turn_bit_enum_and_set_into_integer_columns() {
+    use sql_types::{BitType, EnumSetKind, EnumSetType, TextCollation};
+    let labeled = |kind| {
+        LogicalType::enum_set(
+            EnumSetType::new(kind, vec![Arc::from(&b"x"[..])], TextCollation::DEFAULT).unwrap(),
+        )
+    };
+    let types = [
+        LogicalType::bit(BitType::declare(1).unwrap()),
+        labeled(EnumSetKind::Enum),
+        labeled(EnumSetKind::Set),
+        LogicalType::UNSIGNED_BIGINT,
+    ];
+    let mut writer = BatchWriter::with_types(2, types.iter().map(Some));
+    let values = [
+        Value::Bit(1),
+        Value::Enum(1),
+        Value::Set(1),
+        Value::Unsigned(u64::MAX),
+    ];
+    for (slot, value) in values.iter().enumerate() {
+        let column = writer.column(slot).unwrap();
+        if slot < 3 {
+            assert!(column.u64_output().is_none());
+        }
+        column.set_null(0).unwrap();
+        column.set(1, value.clone()).unwrap();
+    }
+    let batch = writer.finish().unwrap();
+    assert!(batch.column(3).unwrap().u64_view().is_some());
+    for slot in 0..3 {
+        assert!(batch.column(slot).unwrap().u64_view().is_none());
+    }
+    assert_eq!(batch.row(0).unwrap(), vec![Value::Null; 4]);
+    assert_eq!(batch.row(1).unwrap(), values);
+}
