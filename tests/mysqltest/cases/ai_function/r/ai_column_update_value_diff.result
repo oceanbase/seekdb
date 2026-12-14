@@ -1,0 +1,91 @@
+create database ai_update_value_diff;
+call DBMS_AI_SERVICE.CREATE_AI_MODEL('ai_update_value_diff_model',
+'{"type":"completion","model_name":"unused"}');
+create table ai_update_value_diff.docs(
+id int primary key,
+title varchar(80),
+body longtext not null,
+b varchar(80),
+g varchar(80) generated always as (lower(b)) stored,
+upd_ts timestamp(6) default '2026-01-01 00:00:00.000000' on update current_timestamp(6),
+answer varchar(100) AI COLUMN (
+AI_COMPLETE('ai_update_value_diff_model', concat('p:', body))
+) WITH (sync_mode='async', max_retries=0),
+gen_answer varchar(100) AI COLUMN (
+AI_COMPLETE('ai_update_value_diff_model', concat('g:', g))
+) WITH (sync_mode='async', max_retries=0)
+);
+insert into ai_update_value_diff.docs(id, title, body, b, upd_ts)
+values (1, 't1', repeat('a', 9000), 'hello', '2026-01-01 00:00:00.000000'),
+(2, 't2', 'old', 'world', '2026-01-01 00:00:00.000000');
+update ai_update_value_diff.docs
+set body = repeat('a', 9000), b = 'hello'
+where id = 1;
+select row_count() as noop_update_rows;
+noop_update_rows
+0
+select upd_ts = '2026-01-01 00:00:00.000000' as noop_update_keeps_ts
+from ai_update_value_diff.docs where id = 1;
+noop_update_keeps_ts
+1
+insert into ai_update_value_diff.docs(id, title, body, b, upd_ts)
+values (1, 't1', repeat('a', 9000), 'hello', '2026-01-01 00:00:00.000000')
+on duplicate key update
+title = values(title),
+body = values(body),
+b = values(b);
+select row_count() as noop_iodku_rows;
+noop_iodku_rows
+0
+select upd_ts = '2026-01-01 00:00:00.000000' as noop_iodku_keeps_ts
+from ai_update_value_diff.docs where id = 1;
+noop_iodku_keeps_ts
+1
+update ai_update_value_diff.docs set title = 'non_dep' where id in (1, 2);
+select (select max(ora_rowscn) from ai_update_value_diff.docs where id = 1) =
+(select max(ora_rowscn) from ai_update_value_diff.docs where id = 2) as non_dep_skips_both;
+non_dep_skips_both
+1
+update ai_update_value_diff.docs
+set title = 'mixed', body = repeat('a', 9000), b = 'HELLO'
+where id in (1, 2);
+select (select max(ora_rowscn) from ai_update_value_diff.docs where id = 2) >
+(select max(ora_rowscn) from ai_update_value_diff.docs where id = 1) as mixed_recomputes_only_changed_row;
+mixed_recomputes_only_changed_row
+1
+insert into ai_update_value_diff.docs(id, title, body, b, upd_ts)
+values (3, 't3', '', 'keep', '2026-01-01 00:00:00.000000');
+create trigger ai_update_value_diff.tr_docs_bu
+before update on ai_update_value_diff.docs
+for each row
+begin
+if new.title = 'fire_trig' then
+set new.b = 'mutated';
+end if;
+end//
+update ignore ai_update_value_diff.docs
+set title = case when id = 3 then 'coerced' else 'fire_trig' end,
+body = case when id = 3 then null else body end
+where id in (1, 3);
+Warnings:
+Warning	1048	Column 'body' cannot be null
+select (select max(ora_rowscn) from ai_update_value_diff.docs where id = 1) >
+(select max(ora_rowscn) from ai_update_value_diff.docs where id = 3) as ignore_and_trigger_handled;
+ignore_and_trigger_handled
+1
+update ai_update_value_diff.docs
+set id = case when id = 1 then 1 else 4 end,
+title = 'pk_check'
+where id in (1, 3);
+select (select max(ora_rowscn) from ai_update_value_diff.docs where id = 4) >
+(select max(ora_rowscn) from ai_update_value_diff.docs where id = 1) as rowkey_update_recomputes_only_changed_row;
+rowkey_update_recomputes_only_changed_row
+1
+update ai_update_value_diff.docs set title = 'align' where id in (1, 4);
+alter table ai_update_value_diff.docs retry ai column answer where id = 4;
+select (select max(ora_rowscn) from ai_update_value_diff.docs where id = 4) >
+(select max(ora_rowscn) from ai_update_value_diff.docs where id = 1) as retry_forces_recompute;
+retry_forces_recompute
+1
+drop database ai_update_value_diff;
+call DBMS_AI_SERVICE.DROP_AI_MODEL('ai_update_value_diff_model');
