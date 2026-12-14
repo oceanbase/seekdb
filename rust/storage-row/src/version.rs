@@ -14,13 +14,33 @@
 
 //! Physical identities and version tags shared by in-memory and persisted rows.
 
-use std::sync::Arc;
+use std::{num::NonZeroU64, ops::Bound, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TabletId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TxId(pub u64);
+
+/// The Tablet and table schema used to plan a write or a row lock.
+#[derive(Clone, Copy, Debug)]
+pub struct WriteTarget {
+    pub tablet: TabletId,
+    pub schema_version: Option<NonZeroU64>,
+}
+
+impl From<TabletId> for WriteTarget {
+    fn from(tablet: TabletId) -> Self {
+        Self { tablet, schema_version: None }
+    }
+}
+
+pub struct ScanRange<'a> {
+    pub lower: Bound<&'a [u8]>,
+    pub upper: Bound<&'a [u8]>,
+    pub reverse: bool,
+    pub limit: usize,
+}
 
 /// A tablet row payload suitable for physical materialization.
 #[derive(Debug, PartialEq, Eq)]

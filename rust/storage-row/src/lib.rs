@@ -15,8 +15,10 @@
 //! Borrowed access and transformations for rows ordered by physical column ID.
 mod encode;
 mod layout;
+mod mutation;
 mod version;
-pub use version::{FrozenRowVersion, FrozenTabletData, TabletId, TxId};
+pub use mutation::{Dml, Mutation, RowData};
+pub use version::{FrozenRowVersion, FrozenTabletData, ScanRange, TabletId, TxId, WriteTarget};
 pub use layout::{Column, Kind, Layout};
 pub use encode::{Encoder, Selection, IMAGE_HEADER_BYTES, field_size};
 

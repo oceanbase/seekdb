@@ -34,186 +34,7 @@ pub(crate) use image::ResidentImage;
 
 use crate::txn::{Error, Outcome, ReadView, Result, ScanPageBorrow, TransactionDirectory, TxId, TxVisibility};
 
-/// The payload of a row version.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RowData<T> {
-    /// A complete row.
-    Value(T),
-    /// Assigned columns. Omitted columns inherit from earlier visible versions.
-    Delta(T),
-    /// A deletion with optional lossless storage rowkey bytes.
-    Delete(Option<T>),
-}
-
-impl<T> RowData<T> {
-    pub(crate) fn map<U>(self, f: impl FnOnce(T) -> U) -> RowData<U> {
-        match self {
-            Self::Value(value) => RowData::Value(f(value)),
-            Self::Delta(value) => RowData::Delta(f(value)),
-            Self::Delete(row_key) => RowData::Delete(row_key.map(f)),
-        }
-    }
-
-    pub(crate) fn value(self) -> Option<T> {
-        match self {
-            Self::Value(value) => Some(value),
-            Self::Delta(_) | Self::Delete(_) => None,
-        }
-    }
-
-    pub(crate) fn is_present(&self) -> bool {
-        !matches!(self, Self::Delete(_))
-    }
-
-    pub(crate) fn payload(self) -> Option<T> {
-        match self {
-            Self::Value(value) | Self::Delta(value) => Some(value),
-            Self::Delete(row_key) => row_key,
-        }
-    }
-}
-
-impl<T: Deref> RowData<T> {
-    pub(crate) fn as_deref(&self) -> RowData<&T::Target> {
-        match self {
-            Self::Value(value) => RowData::Value(value),
-            Self::Delta(value) => RowData::Delta(value),
-            Self::Delete(row_key) => RowData::Delete(row_key.as_deref()),
-        }
-    }
-}
-
-/// Typed DML asserts whether the key existed before the mutation. A
-/// before-image uses the caller's row encoding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dml<T> {
-    Insert,
-    Update { before: T },
-    /// A column-ID delta paired with a complete column-ID row before the update.
-    UpdateColumns { before: T },
-    Delete { before: T },
-}
-
-impl<T> Dml<T> {
-    pub(crate) fn map<U>(self, f: impl FnOnce(T) -> U) -> Dml<U> {
-        match self {
-            Self::Insert => Dml::Insert,
-            Self::Update { before } => Dml::Update { before: f(before) },
-            Self::UpdateColumns { before } => Dml::UpdateColumns { before: f(before) },
-            Self::Delete { before } => Dml::Delete { before: f(before) },
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Mutation<'a> {
-    /// The ordered key used for comparison and conflict detection.
-    pub(crate) key: &'a [u8],
-    pub(crate) data: RowData<&'a [u8]>,
-    pub(crate) dml: Option<Dml<&'a [u8]>>,
-}
-
-impl<'a> Mutation<'a> {
-    pub fn key(&self) -> &'a [u8] {
-        self.key
-    }
-
-    /// Inserts must check the physical base as well as resident versions.
-    pub fn is_insert(&self) -> bool {
-        matches!(self.dml, Some(Dml::Insert))
-    }
-
-    pub fn full_value(&self) -> Option<&'a [u8]> {
-        self.data.value()
-    }
-
-    pub fn insert(key: &'a [u8], value: &'a [u8]) -> Self {
-        Self {
-            dml: Some(Dml::Insert),
-            ..Self::put(key, value)
-        }
-    }
-
-    pub fn update(key: &'a [u8], value: &'a [u8], before: &'a [u8]) -> Self {
-        Self {
-            dml: Some(Dml::Update { before }),
-            ..Self::put(key, value)
-        }
-    }
-
-    /// Update only the encoded columns in `delta`. The complete `before` image
-    /// makes the update independently replayable after its base is flushed.
-    pub fn update_columns(key: &'a [u8], delta: &'a [u8], before: &'a [u8]) -> Self {
-        Self {
-            dml: Some(Dml::UpdateColumns { before }),
-            ..Self::put(key, delta)
-        }
-    }
-
-    /// Update the assigned columns. The storage reader supplies inherited
-    /// columns from earlier visible versions. The before image is for CDC.
-    pub fn patch_columns(key: &'a [u8], delta: &'a [u8], before: &'a [u8]) -> Self {
-        Self {
-            key,
-            data: RowData::Delta(delta),
-            dml: Some(Dml::Update { before }),
-        }
-    }
-
-    pub fn delete_row(key: &'a [u8], row_key: Option<&'a [u8]>, before: &'a [u8]) -> Self {
-        Self {
-            key,
-            data: RowData::Delete(row_key),
-            dml: Some(Dml::Delete { before }),
-        }
-    }
-
-    pub fn put(key: &'a [u8], value: &'a [u8]) -> Self {
-        Self {
-            key,
-            data: RowData::Value(value),
-            dml: None,
-        }
-    }
-
-    /// Delete an ordered byte key whose storage rowkey is the same byte string.
-    pub fn delete_storage_key(key: &'a [u8]) -> Self {
-        Self { key, data: RowData::Delete(Some(key)), dml: None }
-    }
-
-    pub fn delete(key: &'a [u8]) -> Self {
-        Self {
-            key,
-            data: RowData::Delete(None),
-            dml: None,
-        }
-    }
-}
-
-pub use storage_row::{FrozenRowVersion, FrozenTabletData, TabletId};
-
-pub struct ScanRange<'a> {
-    pub lower: Bound<&'a [u8]>,
-    pub upper: Bound<&'a [u8]>,
-    pub reverse: bool,
-    pub limit: usize,
-}
-
-impl ScanRange<'_> {
-    pub(crate) fn is_empty(&self) -> Result<bool> {
-        match (self.lower, self.upper) {
-            (Bound::Included(lower) | Bound::Excluded(lower),
-             Bound::Included(upper) | Bound::Excluded(upper)) if lower > upper => {
-                Err(Error::InvalidBatch)
-            }
-            (Bound::Included(lower), Bound::Excluded(upper))
-            | (Bound::Excluded(lower), Bound::Included(upper) | Bound::Excluded(upper)) => {
-                Ok(lower == upper)
-            }
-            _ => Ok(false),
-        }
-    }
-}
+pub use storage_row::{Dml, FrozenRowVersion, FrozenTabletData, Mutation, RowData, ScanRange, TabletId};
 
 /// A visible version to merge with a separately stored, committed base row.
 #[derive(Debug, PartialEq, Eq)]
@@ -411,7 +232,7 @@ impl Version {
         sequence: u64, mutation: &Mutation<'_>, visibility: Arc<TxVisibility>,
         previous: Option<&mut Version>, retained: Option<&Arc<AtomicUsize>>,
     ) -> Self {
-        let data = match (mutation.dml, mutation.data) {
+        let data = match (mutation.dml(), mutation.data()) {
             (Some(Dml::UpdateColumns { before }), RowData::Value(delta)) => {
                 ResidentImage::columns(before, delta, previous.map(|row| &mut row.data), retained.expect("column allocation tracker"))
             }
@@ -419,11 +240,11 @@ impl Version {
             (Some(Dml::Update { .. }), data) => ResidentImage::replacement(
                 data, previous.map(|row| &mut row.data), retained.expect("column allocation tracker"),
             ),
-            _ => ResidentImage::Flat(mutation.data.map(Arc::from)),
+            _ => ResidentImage::Flat(mutation.data().map(Arc::from)),
         };
         Self {
             sequence, visibility, data,
-            was_present: mutation.dml.map(|dml| !matches!(dml, Dml::Insert)),
+            was_present: mutation.dml().map(|dml| !matches!(dml, Dml::Insert)),
             published_presence: None,
         }
     }
@@ -584,10 +405,10 @@ fn visible_delta(
 }
 
 fn reserved_bytes(row: &Mutation<'_>) -> usize {
-    size_of::<Version>() + match (row.dml, row.data) {
+    size_of::<Version>() + match (row.dml(), row.data()) {
         // Shared allocations own their charges.
         (Some(Dml::Update { .. } | Dml::UpdateColumns { .. }), RowData::Value(_)) => 0,
-        _ => row.data.payload().map_or(0, <[u8]>::len),
+        _ => row.data().payload().map_or(0, <[u8]>::len),
     }
 }
 
@@ -825,7 +646,7 @@ impl LockedChains<'_> {
         let mut pending = BTreeMap::new();
         let mut affected = 0;
         for row in mutations {
-            let chain = self.versions(row.key);
+            let chain = self.versions(row.key());
             if latest_writer(chain).is_some_and(|(owner, outcome)| {
                 owner != visibility.id() && !matches!(outcome, Outcome::Committed { version } if version <= view.version)
             }) {
@@ -840,7 +661,7 @@ impl LockedChains<'_> {
             }
         }
         for (index, row) in mutations.iter().enumerate() {
-            let chain = self.versions(row.key);
+            let chain = self.versions(row.key());
             let change = visible_row(chain.iter().rev(), view);
             if let Some(base) = base {
                 let covered = if let Some((_, VisibleVersion::Committed { version })) = change {
@@ -854,17 +675,17 @@ impl LockedChains<'_> {
                     Some((version, _)) if !covered => version.is_present(),
                     _ => base.rows[index] == crate::BaseRow::Present,
                 };
-                if exists || (mutations.len() > 1 && pending.insert(row.key, true).is_some()) {
+                if exists || (mutations.len() > 1 && pending.insert(row.key(), true).is_some()) {
                     return Err(Error::DuplicateKey { row: index });
                 }
             } else if count_affected {
-                let before = pending.insert(row.key, row.data.is_present())
+                let before = pending.insert(row.key(), row.data().is_present())
                     .unwrap_or(change.is_none_or(|(version, _)| version.is_present()));
                 affected += usize::from(before);
             }
         }
         for (index, row) in mutations.iter().enumerate() {
-            let chain = self.versions(row.key);
+            let chain = self.versions(row.key());
             let version = Version::from_mutation(first + index as u64, row, Arc::clone(visibility),
                 chain.last_mut(), retained);
             chain.push(version);
@@ -927,7 +748,7 @@ impl Rows {
     ) {
         for (index, mutation) in mutations.iter().enumerate() {
             self.ensure_tablet(tablet);
-            let chain = self.reserve_version(tablet, mutation.key, reserved_bytes(mutation), false);
+            let chain = self.reserve_version(tablet, mutation.key(), reserved_bytes(mutation), false);
             let mut versions = chain.lock().unwrap();
             let version = Version::from_mutation(sequence + index as u64, mutation, Arc::clone(visibility),
                 versions.last_mut(), Some(&self.retained_bytes));
@@ -966,14 +787,14 @@ impl Rows {
             Err(TryLockError::Poisoned(error)) => panic!("poisoned tablet index: {error}"),
         };
         let mut reserve = |row: &Mutation<'_>| {
-            self.reserve_in(&mut rows, row.key, reserved_bytes(row), matches!(row.dml, Some(Dml::Insert)))
+            self.reserve_in(&mut rows, row.key(), reserved_bytes(row), matches!(row.dml(), Some(Dml::Insert)))
         };
         if let [row] = mutations {
             return Ok(BatchChains::One(reserve(row)));
         }
         let mut chains = BTreeMap::new();
         for row in mutations {
-            chains.entry(row.key).or_insert(reserve(row));
+            chains.entry(row.key()).or_insert(reserve(row));
         }
         Ok(BatchChains::Many(chains))
     }
@@ -992,9 +813,9 @@ impl Rows {
     pub(crate) fn cancel_reservation(&mut self, tablet: TabletId, row: &Mutation<'_>) {
         self.retained_bytes.fetch_sub(reserved_bytes(row), Ordering::Relaxed);
         let Some(mut rows) = self.tablets.get(&tablet).map(|r| r.write().unwrap()) else { return };
-        if rows.get(row.key).is_some_and(|chain| chain.lock().unwrap().is_empty()) {
-            rows.remove(row.key);
-            self.retained_bytes.fetch_sub(resident_key_bytes(row.key), Ordering::Relaxed);
+        if rows.get(row.key()).is_some_and(|chain| chain.lock().unwrap().is_empty()) {
+            rows.remove(row.key());
+            self.retained_bytes.fetch_sub(resident_key_bytes(row.key()), Ordering::Relaxed);
             if rows.slots().is_empty() {
                 drop(rows);
                 self.tablets.remove(&tablet);
@@ -1019,7 +840,7 @@ impl Rows {
     ) {
         let mut rows = self.tablets[&tablet].write().unwrap();
         for mutation in mutations {
-            if let Some(chain) = rows.get(mutation.key) {
+            if let Some(chain) = rows.get(mutation.key()) {
                 let mut versions = chain.lock().unwrap();
                 let mut removed = Vec::new();
                 while versions
@@ -1033,8 +854,8 @@ impl Rows {
                 self.scan_borrows.retire_versions(removed);
                 if versions.is_empty() {
                     drop(versions);
-                    self.retained_bytes.fetch_sub(resident_key_bytes(mutation.key), Ordering::Relaxed);
-                    let (key, _) = rows.remove(mutation.key);
+                    self.retained_bytes.fetch_sub(resident_key_bytes(mutation.key()), Ordering::Relaxed);
+                    let (key, _) = rows.remove(mutation.key());
                     self.scan_borrows.retire_key(key);
                 }
             }

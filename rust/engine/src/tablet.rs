@@ -367,10 +367,7 @@ impl TabletRead {
         } else {
             change.value.map(Arc::from)
         };
-        Ok(value.map(|value| VisibleRow {
-            version: change.version,
-            value,
-        }))
+        Ok(value.map(|value| VisibleRow { value }))
     }
 
     /// Merge the pinned tablet's committed keys and paged MVCC changes.
@@ -790,17 +787,11 @@ fn visible_row(row: PhysicalRow) -> Option<VisibleRow> {
 
 fn visible_entry(row: PhysicalRow) -> Option<(Vec<u8>, VisibleRow)> {
     let FrozenTabletData::Value(value) = row.data else { return None };
-    let version = if row.version == u64::MAX {
-        VisibleVersion::OwnWrite
-    } else {
-        VisibleVersion::Committed { version: row.version }
-    };
-    Some((row.key, VisibleRow { version, value }))
+    Some((row.key, VisibleRow { value }))
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct VisibleRow {
-    pub version: VisibleVersion,
     pub value: Arc<[u8]>,
 }
 

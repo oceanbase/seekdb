@@ -41,33 +41,18 @@ pub(crate) fn max_branch_undo_ranges(max_body: usize) -> usize {
 fn redo_row_end(offset: usize, row: &Mutation<'_>) -> usize {
     offset
         .saturating_add(2 * size_of::<u32>())
-        .saturating_add(row.key.len())
-        .saturating_add(row.data.payload().map_or(0, <[u8]>::len))
-}
-
-fn is_valid_dml(row: &Mutation<'_>) -> bool {
-    match (row.dml, row.data) {
-        (None, RowData::Value(_) | RowData::Delete(_))
-        | (Some(Dml::Insert | Dml::Update { .. }), RowData::Value(_))
-        | (Some(Dml::Delete { .. }), RowData::Delete(_)) => true,
-        (Some(Dml::Update { before }), RowData::Delta(delta)) => {
-            crate::column_row::valid_delta(delta) && crate::column_row::valid_update(before, delta)
-        }
-        (Some(Dml::UpdateColumns { before }), RowData::Value(delta)) => {
-            crate::column_row::valid_update(before, delta)
-        }
-        _ => false,
-    }
+        .saturating_add(row.key().len())
+        .saturating_add(row.data().payload().map_or(0, <[u8]>::len))
 }
 
 fn dml_tag_and_image<'a>(row: &Mutation<'a>) -> (u8, Option<&'a [u8]>) {
-    match row.dml {
+    match row.dml() {
         None => (0, None),
         Some(Dml::Insert) => (1, None),
         Some(Dml::Update { before }) => (2, Some(before)),
         Some(Dml::UpdateColumns { before }) => (5, Some(before)),
         // A key-only SQL projection can share the lossless delete key bytes.
-        Some(Dml::Delete { before }) if row.data == RowData::Delete(Some(before)) => (4, None),
+        Some(Dml::Delete { before }) if row.data() == RowData::Delete(Some(before)) => (4, None),
         Some(Dml::Delete { before }) => (3, Some(before)),
     }
 }
@@ -556,7 +541,7 @@ pub(crate) fn encode(max_body: usize, id: TxId, part: u64, event: Event<'_>) -> 
     let capacity = match event {
         Event::Redo { rows: [row], .. } => {
             let mut len = redo_row_end(REDO_ROWS_OFFSET, row);
-            if row.dml.is_some() {
+            if row.dml().is_some() {
                 len = len.saturating_add(dml_encoded_len(dml_tag_and_image(row).1));
             }
             if len > redo_limit { return Err(Error::InvalidBatch); }
@@ -568,7 +553,7 @@ pub(crate) fn encode(max_body: usize, id: TxId, part: u64, event: Event<'_>) -> 
     let mut data = Vec::with_capacity(capacity);
     data.extend(MAGIC);
     let tag = match event {
-        Event::Redo { rows, .. } if rows.iter().any(|row| row.dml.is_some()) => REDO_WITH_DML,
+        Event::Redo { rows, .. } if rows.iter().any(|row| row.dml().is_some()) => REDO_WITH_DML,
         Event::Redo { .. } => REDO,
         Event::RedoChunk(_) => REDO_CHUNK,
         Event::Undo { .. } => 1,
@@ -598,7 +583,7 @@ pub(crate) fn encode(max_body: usize, id: TxId, part: u64, event: Event<'_>) -> 
             }
             data.extend(count.to_le_bytes());
             for row in rows {
-                let key_len = u32::try_from(row.key.len()).map_err(|_| Error::InvalidBatch)?;
+                let key_len = u32::try_from(row.key().len()).map_err(|_| Error::InvalidBatch)?;
                 let (dml_tag, image) = dml_tag_and_image(row);
                 let end = redo_row_end(data.len(), row);
                 let end = if tag == REDO_WITH_DML {
@@ -607,16 +592,16 @@ pub(crate) fn encode(max_body: usize, id: TxId, part: u64, event: Event<'_>) -> 
                     end
                 };
                 if key_len == 0
-                    || matches!(row.data, RowData::Delete(Some([])))
-                    || !is_valid_dml(row)
+                    || matches!(row.data(), RowData::Delete(Some([])))
+                    || !row.is_valid()
                     || end > redo_limit
                 {
                     return Err(Error::InvalidBatch);
                 }
                 data.extend(key_len.to_le_bytes());
-                data.extend((row_data_len(row.data, REDO_DELETE_FLAG) as u32).to_le_bytes());
-                data.extend(row.key);
-                if let Some(payload) = row.data.payload() {
+                data.extend((row_data_len(row.data(), REDO_DELETE_FLAG) as u32).to_le_bytes());
+                data.extend(row.key());
+                if let Some(payload) = row.data().payload() {
                     data.extend(payload);
                 }
                 if tag == REDO_WITH_DML {
@@ -749,14 +734,7 @@ fn decode_record(data: &[u8], size_limit: usize) -> Result<(TxId, u64, Decoded<'
                 } else {
                     None
                 };
-                let row = Mutation {
-                    key,
-                    data: row_data,
-                    dml,
-                };
-                if !is_valid_dml(&row) {
-                    return Err(Error::InvalidLog);
-                }
+                let row = Mutation::from_parts(key, row_data, dml).ok_or(Error::InvalidLog)?;
                 rows.push(row);
             }
             Decoded::Redo {

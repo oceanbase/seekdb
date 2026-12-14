@@ -64,6 +64,20 @@ use crate::{
 
 pub use storage_row::TxId;
 
+fn empty_range(range: &ScanRange<'_>) -> Result<bool> {
+    match (range.lower, range.upper) {
+        (Bound::Included(lower) | Bound::Excluded(lower),
+         Bound::Included(upper) | Bound::Excluded(upper)) if lower > upper => {
+            Err(Error::InvalidBatch)
+        }
+        (Bound::Included(lower), Bound::Excluded(upper))
+        | (Bound::Excluded(lower), Bound::Included(upper) | Bound::Excluded(upper)) => {
+            Ok(lower == upper)
+        }
+        _ => Ok(false),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Active,
@@ -177,24 +191,13 @@ pub struct InsertBase<'a> {
     pub rows: &'a [BaseRow],
 }
 
-/// The Tablet and table schema used to plan a write or a row lock.
-#[derive(Clone, Copy, Debug)]
-pub struct WriteTarget {
-    pub tablet: TabletId,
-    pub schema_version: Option<NonZeroU64>,
-}
+pub use storage_row::WriteTarget;
 
 /// The boundary before which Tablet writers must have decided.
 #[derive(Clone, Copy, Debug)]
 pub enum TabletWriteBarrier {
     Schema(NonZeroU64),
     Version(u64),
-}
-
-impl From<TabletId> for WriteTarget {
-    fn from(tablet: TabletId) -> Self {
-        Self { tablet, schema_version: None }
-    }
 }
 
 enum WriteMode<'a> {
@@ -690,7 +693,7 @@ impl PhysicalReadLease {
             return Ok((0, true));
         }
         state.require_physical_coverage(self.tablet, self.coverage)?;
-        if range.is_empty()? {
+        if empty_range(&range)? {
             return Ok((0, true));
         }
         Ok(state.rows.count_visible_rows(
@@ -1182,7 +1185,7 @@ impl DmlCounts {
     fn for_batch(rows: &[Mutation<'_>]) -> Self {
         let mut counts = Self::default();
         for row in rows {
-            match row.dml {
+            match row.dml() {
                 Some(Dml::Insert) => counts.inserted += 1,
                 Some(Dml::Update { .. } | Dml::UpdateColumns { .. }) => counts.updated += 1,
                 Some(Dml::Delete { .. }) => counts.deleted += 1,
@@ -2022,7 +2025,7 @@ impl Reader {
             });
         }
         state.require_physical_coverage(tablet, coverage)?;
-        if range.is_empty()? {
+        if empty_range(&range)? {
             return Ok(BorrowedScanPage {
                 rows: Vec::new(),
                 _borrow: ScanPageBorrow::new(Arc::clone(&self.state), state.rows.scan_borrow_tracker()),
@@ -2061,7 +2064,7 @@ impl Reader {
             return Ok(Vec::new());
         }
         state.require_physical_coverage(tablet, coverage)?;
-        if range.is_empty()? {
+        if empty_range(&range)? {
             return Ok(Vec::new());
         }
         state.rows.scan(tablet, snapshot.view_for(tablet), range, coverage, project)
@@ -3527,7 +3530,7 @@ impl Engine {
     ) -> Result<Option<LockRelease>> {
         self.watch_row_blocker(tx, |state| {
             self.validate_statement(state, tx.id, statement)?;
-            if range.is_empty()? {
+            if empty_range(&range)? {
                 return Ok(None);
             }
             if let Some(holder) = state.live.row_locks.get(&tablet).and_then(|locks| {
@@ -3649,7 +3652,7 @@ impl Engine {
         parallel: Option<&Arc<ParallelScope>>,
     ) -> Result<log::UndoRange> {
         if base.rows.len() != mutations.len()
-            || mutations.iter().any(|row| row.data.value().is_none())
+            || mutations.iter().any(|row| row.data().value().is_none())
         {
             return Err(Error::InvalidBatch);
         }
@@ -3734,7 +3737,7 @@ impl Engine {
             self.pin_repeatable_read(&state, tx)?;
             state.check_write_admission(tx, target)?;
             if let Some(locks) = state.live.row_locks.get(&tablet) {
-                if mutations.iter().any(|row| locks.get(row.key).is_some_and(|owner| *owner != tx.id)) {
+                if mutations.iter().any(|row| locks.get(row.key()).is_some_and(|owner| *owner != tx.id)) {
                     return Err(Error::Conflict);
                 }
             }
@@ -3769,7 +3772,7 @@ impl Engine {
                 transaction: Some(OwnWrites { tx: tx.id, sequence: entry.current_sequence(), view_clock }),
             };
 
-            let retained = mutations.iter().any(|row| matches!(row.dml, Some(Dml::Update { .. } | Dml::UpdateColumns { .. })))
+            let retained = mutations.iter().any(|row| matches!(row.dml(), Some(Dml::Update { .. } | Dml::UpdateColumns { .. })))
                 .then(|| Arc::clone(&state.rows.retained_bytes));
             let chains = match state.rows.try_reserve_batch(tablet, mutations) {
                 Ok(chains) => chains,
