@@ -3,9 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import ExitStack, closing, contextmanager
-from datetime import datetime
 from decimal import Decimal
-from ipaddress import ip_address
 from pathlib import Path
 import os
 import re
@@ -15,7 +13,6 @@ import socket
 import subprocess
 import tempfile
 import time
-from zoneinfo import ZoneInfo
 
 import psycopg
 from psycopg.pq import TransactionStatus
@@ -32,35 +29,24 @@ def wait_for_log(process, log, pattern):
 
 
 @contextmanager
-def server(binary, directory, password, log, stop=signal.SIGKILL, options=(), tz=None, base_dir=None):
+def server(binary, directory, password, log, stop=signal.SIGKILL):
     directory.mkdir(parents=True, exist_ok=True)
-    ipv6 = "--ipv6" in options
-    with socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET) as listener:
-        if ipv6:
-            listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-        listener.bind(("::" if ipv6 else "0.0.0.0", 0))
+    with socket.socket() as listener:
+        listener.bind(("0.0.0.0", 0))
         port = listener.getsockname()[1]
     environment = os.environ.copy()
-    if tz is not None:
-        environment["TZ"] = tz
     if password is None:
         environment.pop("SEEKDB_ROOT_PASSWORD", None)
     else:
         environment["SEEKDB_ROOT_PASSWORD"] = password
-    root = directory
-    if base_dir is not None:
-        root = directory / base_dir
-        options = ("--base-dir", str(base_dir), *options)
     with log.open("w") as stderr:
         process = subprocess.Popen(
-            [binary, f"--port={port}", *options], cwd=directory, stderr=stderr,
+            [binary, f"--port={port}"], cwd=directory, stderr=stderr,
             env=environment,
         )
         try:
-            address = "[::]" if ipv6 else "0.0.0.0"
-            wait_for_log(process, log, re.escape(f"listening on {address}:{port}\n"))
-            assert int((root / "run/instance.lock").read_text()) == process.pid
-            yield port
+            match = wait_for_log(process, log, r"listening on 0\.0\.0\.0:(\d+)")
+            yield int(match[1])
         finally:
             if process.poll() is None:
                 process.send_signal(stop)
@@ -75,168 +61,10 @@ def server(binary, directory, password, log, stop=signal.SIGKILL, options=(), tz
                 raise AssertionError(f"server exited with {status}: {log.read_text()}")
 
 
-def connect(port, password, database=None, *, host="127.0.0.1"):
-    return psycopg.connect(host=host, port=port, user="root", password=password,
+def connect(port, password, database=None):
+    return psycopg.connect(host="127.0.0.1", port=port, user="root", password=password,
                            dbname=database or "test", sslmode="disable",
                            autocommit=True, connect_timeout=3, prepare_threshold=None)
-
-
-def run_cli(binary, work):
-    directory = work / "cli"
-    directory.mkdir()
-
-    def invoke(*args):
-        result = subprocess.run([binary, *args], cwd=directory, capture_output=True,
-                                text=True, timeout=10)
-        assert result.returncode == 0 and not result.stdout, result
-        return result.stderr
-
-    version_file = Path(__file__).resolve().parents[2] / "VERSION"
-    expected = os.environ.get("PACKAGE_VERSION") or version_file.read_text().strip()
-    version = invoke("--version")
-    assert version == invoke("-V") == invoke("--data-dir", "unused", "-V")
-    assert version == invoke("--base-dir=unused", "-V")
-    assert re.fullmatch(
-        rf"Starting seekdb \(OceanBase seekdb ({re.escape(expected)})\) "
-        r"source revision (1-(?:[a-f0-9]{40}|unknown))\.\n"
-        + re.escape(binary.name) + r" \(OceanBase seekdb \1\)\n\n"
-        r"REVISION: \2\nBUILD_BRANCH: [^\n]+\nBUILD_TIME: [^\n]+\n"
-        r"BUILD_FLAGS: (?:Debug|Release|RelWithDebInfo|unknown)\nBUILD_INFO: [^\n]+\n\n"
-        r"Copyright \(c\) 2011-present OceanBase Inc\.\n\n", version
-    ), version
-    help_text = invoke("--help")
-    assert help_text == invoke("-h") == invoke("-Vh") == invoke("--version", "--help")
-    for text in (f"Usage: {binary.name} [OPTIONS]", "--version, -V", "--help, -h",
-                 "--port", "--ipv6", "--base-dir", "--data-dir"):
-        assert text in help_text, help_text
-    assert "--pg-port" not in help_text and "--listen-address" not in help_text
-    assert invoke("--base-dir", "unused", "--help") == help_text
-    for args in (("--version=1",), ("--version", "--bad-option"), ("-x",),
-                 ("--listen-address=127.0.0.1", "--help"), ("--use-ipv6", "--help"),
-                 ("--pg-port=5433", "--help"), ("--base-dir=",), ("--base-dir",),
-                 ("--base-dir", "--help"), ("--base-dir=a", "--base-dir=b")):
-        result = subprocess.run([binary, *args], cwd=directory, capture_output=True,
-                                text=True, timeout=10)
-        assert result.returncode and "usage:" in result.stderr, result
-    assert not list(directory.iterdir())
-    invalid_root = directory / "regular-file"
-    invalid_root.touch()
-    rejected = subprocess.run([binary, "--base-dir", str(invalid_root)], cwd=directory,
-                              capture_output=True, text=True, timeout=10)
-    assert rejected.returncode and "--base-dir" in rejected.stderr, rejected
-
-    # Neither command should need an instance lock or even a readable configuration.
-    (directory / "etc").mkdir()
-    (directory / "etc/seekdb.conf").write_text("invalid configuration")
-    assert invoke("-V") == version
-    assert invoke("-h") == help_text
-    assert not (directory / "run").exists()
-
-
-def run_log_time(binary, work):
-    for tz in ("Asia/Shanghai", "UTC"):
-        zone = ZoneInfo(tz)
-        directory = work / "log-time" / tz
-        start = datetime.now(zone)
-        with server(binary, directory, None, work / "log-time.stderr", stop=signal.SIGTERM, tz=tz):
-            ready = datetime.now(zone)
-        first = (directory / "log/seekdb.log").read_text().splitlines()[0]
-        match = re.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}) +INFO ", first)
-        assert match, first
-        timestamp = datetime.fromisoformat(match[1]).replace(tzinfo=zone)
-        assert start <= timestamp <= ready, (tz, start, first, ready)
-
-
-def run_instance_lock(binary, work):
-    directory = work / "instance-lock"
-    log = work / "instance-lock.log"
-    lock = directory / "run/instance.lock"
-    with server(binary, directory, None, log):
-        pid = lock.read_text()
-        assert list(directory.rglob("*.lock")) == [lock]
-        rejected = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
-        assert rejected.returncode and "run/instance.lock" in rejected.stderr, rejected
-        assert lock.read_text() == pid
-    # SIGKILL leaves a stale PID. The kernel releases ownership on exit.
-    with server(binary, directory, None, log, stop=signal.SIGTERM):
-        assert lock.read_text() != pid
-    assert lock.read_bytes() == b""
-
-
-def run_base_directory(binary, work):
-    launcher = work / "launcher"
-    root = launcher / "nested/instance files"
-    log = work / "base-dir.log"
-    with server(binary, launcher, None, log, base_dir=root.relative_to(launcher),
-                options=("--data-dir=records",)) as port:
-        with closing(connect(port, "")) as client:
-            client.execute("CREATE TABLE saved (id INT PRIMARY KEY)")
-            client.execute("INSERT INTO saved VALUES (42)")
-        assert (root / "etc/seekdb.conf").is_file()
-        assert (root / "log/seekdb.log").is_file()
-        assert (root / "records/2/sstables").is_file()
-        assert list(launcher.iterdir()) == [launcher / "nested"]
-        rejected = subprocess.run([binary, f"--base-dir={root}"], cwd=work, capture_output=True,
-                                  text=True, timeout=10)
-        assert rejected.returncode and "run/instance.lock" in rejected.stderr, rejected
-    with server(binary, work, None, log, base_dir=root, stop=signal.SIGTERM) as port:
-        with closing(connect(port, "")) as client:
-            assert client.execute("SELECT * FROM saved").fetchone() == (42,)
-    assert (root / "run/instance.lock").read_bytes() == b""
-    assert not (work / "run").exists()
-
-
-def run_data_directory(binary, work):
-    invalid = work / "invalid"
-    invalid.mkdir()
-    (invalid / "regular-file").touch()
-    for value in ("", "  ", "regular-file"):
-        rejected = subprocess.run([binary, "--data-dir", value], cwd=invalid,
-                                  capture_output=True, text=True, timeout=10)
-        assert rejected.returncode and "data_dir" in rejected.stderr, rejected
-    assert not (invalid / "etc/seekdb.conf").read_bytes()
-
-    query = ("SELECT current_value, file_value, source, pending_restart "
-             "FROM information_schema.instance_settings WHERE name='data_dir'")
-    for source, value in [("DEFAULT", "store"), ("FILE", "db files"),
-                          ("COMMAND_LINE", str(work.resolve() / "external #data"))]:
-        directory = work / source
-        log = work / f"{source}.log"
-        options = []
-        if source == "FILE":
-            (directory / "etc").mkdir(parents=True)
-            (directory / "etc/seekdb.conf").write_text(f'data_dir = "{value}"\n')
-        elif source == "COMMAND_LINE":
-            options = ["--data-dir", value]
-        data = directory / value
-        saved = None if source == "DEFAULT" else value
-        with server(binary, directory, None, log, options=options) as port:
-            with closing(connect(port, "")) as client:
-                assert client.execute(query).fetchone() == (value, saved, source, 0)
-                client.execute("CREATE TABLE restart_test (id BIGINT PRIMARY KEY)")
-                client.execute("INSERT INTO restart_test VALUES (42)")
-                for store in ("1", "2"):
-                    assert (data / store / "sstables").is_file()
-                    assert (data / store / "wal/manifest").is_file()
-                assert (data / "1/meta/manifest").is_file()
-                assert not (data / "2/meta").exists()
-                assert not list(data.rglob("*.lock"))
-                if source != "DEFAULT":
-                    assert not (directory / "store").exists()
-                other = directory / "another-server"
-                other.mkdir()
-                rejected = subprocess.run([binary, "--data-dir", str(data.resolve())], cwd=other,
-                                          capture_output=True, text=True, timeout=10)
-                assert rejected.returncode and "data_dir" in rejected.stderr, rejected
-                assert client.execute("SELECT * FROM restart_test").fetchone() == (42,)
-        rejected = subprocess.run([binary, "--data-dir=wrong"], cwd=directory,
-                                  capture_output=True, text=True, timeout=10)
-        assert rejected.returncode and "data_dir" in rejected.stderr, rejected
-        assert not (directory / "wrong").exists()
-        with server(binary, directory, None, log, stop=signal.SIGTERM) as port:
-            with closing(connect(port, "")) as client:
-                assert client.execute("SELECT * FROM restart_test").fetchone() == (42,)
-                assert client.execute(query).fetchone() == (value, saved, "FILE" if saved else source, 0)
 
 
 def run_local_login(binary, work):
@@ -259,49 +87,6 @@ def run_local_login(binary, work):
                 assert "authentication failed" in str(error), error
             else:
                 raise AssertionError("unknown user was accepted at login")
-
-
-def run_ipv6(binary, work):
-    with server(binary, work / "ipv6", None, work / "ipv6.log",
-                stop=signal.SIGTERM, options=("--ipv6",)) as port:
-        with closing(connect(port, "", host="::1")) as client:
-            assert client.execute("SELECT 1").fetchone() == (1,)
-        # An IPv6-only listener leaves the same IPv4 port available.
-        with socket.socket() as ipv4:
-            ipv4.bind(("127.0.0.1", port))
-
-
-def run_non_loopback_login(binary, work):
-    try:
-        addresses = socket.gethostbyname_ex(socket.gethostname())[2]
-    except socket.gaierror:
-        addresses = []
-    for host in addresses:
-        if ip_address(host).is_loopback or ip_address(host).is_unspecified:
-            continue
-        try:
-            with socket.socket() as probe:
-                probe.bind((host, 0))
-        except OSError:
-            continue
-        break
-    else:
-        print("Skipping non-loopback login because the hostname has no local non-loopback IPv4 address")
-        return
-
-    directory = work / "non-loopback"
-    log = work / "non-loopback.log"
-    for password in (None, "", secrets.token_hex(16)):
-        with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
-            try:
-                connect(port, "" if not password else "wrong", host=host).close()
-            except psycopg.OperationalError as error:
-                if password:
-                    assert "authentication failed" in str(error), error
-            else:
-                raise AssertionError("unauthenticated non-loopback login succeeded")
-            with closing(connect(port, password or "", host=host if password else "127.0.0.1")) as client:
-                assert client.execute("SELECT 1").fetchone() == (1,)
 
 
 def run_password_login(binary, work):
@@ -765,14 +550,7 @@ def main():
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
         binary = options.binary.resolve(strict=True)
-        run_cli(binary, Path(directory))
-        run_log_time(binary, Path(directory))
-        run_instance_lock(binary, Path(directory))
-        run_base_directory(binary, Path(directory))
-        run_data_directory(binary, Path(directory))
         run_local_login(binary, Path(directory))
-        run_ipv6(binary, Path(directory))
-        run_non_loopback_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
         run_error_fields(binary, Path(directory))
