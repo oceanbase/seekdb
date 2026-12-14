@@ -12,58 +12,99 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Client-visible SQL diagnostics. Storage and execution errors stay with their owners.
+//! SQL diagnostics. Only public fields are eligible for the client response.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SqlState(&'static str);
 
-impl SqlState {
-    pub const PROTOCOL_VIOLATION: Self = Self("08P01");
-    pub const FEATURE_NOT_SUPPORTED: Self = Self("0A000");
-    pub const CARDINALITY_VIOLATION: Self = Self("21000");
-    pub const DATA_EXCEPTION: Self = Self("22000");
-    pub const STRING_DATA_RIGHT_TRUNCATION: Self = Self("22001");
-    pub const NUMERIC_VALUE_OUT_OF_RANGE: Self = Self("22003");
-    pub const INVALID_DATETIME_FORMAT: Self = Self("22007");
-    pub const DIVISION_BY_ZERO: Self = Self("22012");
-    pub const INVALID_PARAMETER_VALUE: Self = Self("22023");
-    pub const INVALID_TEXT_REPRESENTATION: Self = Self("22P02");
-    pub const INVALID_BINARY_REPRESENTATION: Self = Self("22P03");
-    pub const NOT_NULL_VIOLATION: Self = Self("23502");
-    pub const UNIQUE_VIOLATION: Self = Self("23505");
-    pub const ACTIVE_SQL_TRANSACTION: Self = Self("25001");
-    pub const READ_ONLY_SQL_TRANSACTION: Self = Self("25006");
-    pub const IN_FAILED_SQL_TRANSACTION: Self = Self("25P02");
-    pub const INVALID_SAVEPOINT_SPECIFICATION: Self = Self("3B001");
-    pub const INVALID_CATALOG_NAME: Self = Self("3D000");
-    pub const SERIALIZATION_FAILURE: Self = Self("40001");
-    pub const STATEMENT_COMPLETION_UNKNOWN: Self = Self("40003");
-    pub const DEADLOCK_DETECTED: Self = Self("40P01");
-    pub const INSUFFICIENT_PRIVILEGE: Self = Self("42501");
-    pub const SYNTAX_ERROR: Self = Self("42601");
-    pub const DUPLICATE_COLUMN: Self = Self("42701");
-    pub const AMBIGUOUS_COLUMN: Self = Self("42702");
-    pub const DUPLICATE_ALIAS: Self = Self("42712");
-    pub const GROUPING_ERROR: Self = Self("42803");
-    pub const INVALID_RECURSION: Self = Self("42P19");
-    pub const WINDOWING_ERROR: Self = Self("42P20");
-    pub const GENERATED_ALWAYS: Self = Self("428C9");
-    pub const UNDEFINED_COLUMN: Self = Self("42703");
-    pub const UNDEFINED_OBJECT: Self = Self("42704");
-    pub const UNDEFINED_TABLE: Self = Self("42P01");
-    pub const DUPLICATE_DATABASE: Self = Self("42P04");
-    pub const DUPLICATE_TABLE: Self = Self("42P07");
-    pub const COLLATION_MISMATCH: Self = Self("42P21");
-    pub const DISK_FULL: Self = Self("53100");
-    pub const OUT_OF_MEMORY: Self = Self("53200");
-    pub const PROGRAM_LIMIT_EXCEEDED: Self = Self("54000");
-    pub const LOCK_NOT_AVAILABLE: Self = Self("55P03");
-    pub const QUERY_CANCELED: Self = Self("57014");
-    pub const INTERNAL_ERROR: Self = Self("XX000");
+// Generate both the typed codes used by SQL and the names used in server
+// logs, including errors supplied directly by the PostgreSQL protocol library.
+macro_rules! sql_states {
+    ($($name:ident => $code:literal;)+) => {
+        impl SqlState {
+            $(pub const $name: Self = Self($code);)+
 
-    pub const fn code(self) -> &'static str {
-        self.0
+            pub const fn code(self) -> &'static str {
+                self.0
+            }
+
+            #[deny(unreachable_patterns)]
+            pub fn condition(code: &str) -> Option<&'static str> {
+                match code {
+                    $($code => Some(stringify!($name)),)+
+                    _ => None,
+                }
+            }
+        }
+
+        const _: () = {
+            $(assert!(valid_code($code), concat!("invalid SQLSTATE for ", stringify!($name)));)+
+        };
+    };
+}
+
+const fn valid_code(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    if bytes.len() != 5 {
+        return false;
     }
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() && !bytes[i].is_ascii_uppercase() {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+sql_states! {
+    PROTOCOL_VIOLATION => "08P01";
+    FEATURE_NOT_SUPPORTED => "0A000";
+    CARDINALITY_VIOLATION => "21000";
+    DATA_EXCEPTION => "22000";
+    STRING_DATA_RIGHT_TRUNCATION => "22001";
+    NUMERIC_VALUE_OUT_OF_RANGE => "22003";
+    INVALID_DATETIME_FORMAT => "22007";
+    DIVISION_BY_ZERO => "22012";
+    INVALID_PARAMETER_VALUE => "22023";
+    INVALID_TEXT_REPRESENTATION => "22P02";
+    INVALID_BINARY_REPRESENTATION => "22P03";
+    NOT_NULL_VIOLATION => "23502";
+    UNIQUE_VIOLATION => "23505";
+    ACTIVE_SQL_TRANSACTION => "25001";
+    READ_ONLY_SQL_TRANSACTION => "25006";
+    IN_FAILED_SQL_TRANSACTION => "25P02";
+    INVALID_SQL_STATEMENT_NAME => "26000";
+    INVALID_AUTHORIZATION_SPECIFICATION => "28000";
+    INVALID_PASSWORD => "28P01";
+    INVALID_SAVEPOINT_SPECIFICATION => "3B001";
+    INVALID_CATALOG_NAME => "3D000";
+    SERIALIZATION_FAILURE => "40001";
+    STATEMENT_COMPLETION_UNKNOWN => "40003";
+    DEADLOCK_DETECTED => "40P01";
+    INSUFFICIENT_PRIVILEGE => "42501";
+    SYNTAX_ERROR => "42601";
+    DUPLICATE_COLUMN => "42701";
+    AMBIGUOUS_COLUMN => "42702";
+    UNDEFINED_COLUMN => "42703";
+    UNDEFINED_OBJECT => "42704";
+    DUPLICATE_ALIAS => "42712";
+    GROUPING_ERROR => "42803";
+    GENERATED_ALWAYS => "428C9";
+    UNDEFINED_TABLE => "42P01";
+    DUPLICATE_DATABASE => "42P04";
+    DUPLICATE_TABLE => "42P07";
+    INVALID_RECURSION => "42P19";
+    WINDOWING_ERROR => "42P20";
+    COLLATION_MISMATCH => "42P21";
+    DISK_FULL => "53100";
+    OUT_OF_MEMORY => "53200";
+    PROGRAM_LIMIT_EXCEEDED => "54000";
+    LOCK_NOT_AVAILABLE => "55P03";
+    QUERY_CANCELED => "57014";
+    IO_ERROR => "58030";
+    INTERNAL_ERROR => "XX000";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +128,8 @@ pub struct Diagnostic {
     pub column: Option<String>,
     pub datatype: Option<String>,
     pub constraint: Option<String>,
+    // Never include internal causes in Display, DETAIL, or any protocol field.
+    log_detail: Option<Box<str>>,
 }
 
 impl Diagnostic {
@@ -103,7 +146,17 @@ impl Diagnostic {
             column: None,
             datatype: None,
             constraint: None,
+            log_detail: None,
         }
+    }
+
+    pub fn with_log_detail(mut self, cause: impl Into<Box<str>>) -> Self {
+        self.log_detail = Some(cause.into());
+        self
+    }
+
+    pub fn log_detail(&self) -> Option<&str> {
+        self.log_detail.as_deref()
     }
 }
 
