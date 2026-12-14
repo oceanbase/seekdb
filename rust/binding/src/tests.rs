@@ -2456,8 +2456,8 @@ fn arithmetic_uses_unsigned_subtraction_mode() {
 }
 
 #[test]
-fn division_uses_session_precision_and_can_return_null() {
-    let sql = b"SELECT id/2, id DIV 2, id % 2, (id/2)*3 FROM db.tab";
+fn integer_division_preserves_integer_results_and_decimal_division_uses_session_precision() {
+    let sql = b"SELECT id/2, id DIV 2, id % 2, (id/2)*3, id/2.0 FROM db.tab";
     let parsed = parse_query(sql);
     let context = BindingContext {
         div_precision_increment: 2,
@@ -2471,12 +2471,11 @@ fn division_uses_session_precision_and_can_return_null() {
         .iter()
         .map(|output| output.expression.scalar_type().unwrap())
         .collect();
-    assert!(types[0].scalar == ScalarType::Decimal && types[0].scale == 2);
-    assert_eq!(types[0].precision, 13);
-    assert!(types[1..3]
+    assert!(types[..4]
         .iter()
         .all(|ty| ty.scalar == ScalarType::Integer(Signed(Bits64)) && ty.scale == 0));
-    assert!(types[3].scalar == ScalarType::Decimal && types[3].scale == 2);
+    assert!(types[4].scalar == ScalarType::Decimal && types[4].scale == 2);
+    assert_eq!(types[4].precision, 14);
     assert!(types.iter().all(|ty| ty.nullable));
 }
 

@@ -149,9 +149,9 @@ impl<'a> Lowering<'a> {
                     ArithmeticOperator::Add => BinaryOp::AddSigned,
                     ArithmeticOperator::Subtract => BinaryOp::SubSigned,
                     ArithmeticOperator::Multiply => BinaryOp::MulSigned,
+                    ArithmeticOperator::Divide => BinaryOp::DivSigned(DivisionByZero::Error),
                     ArithmeticOperator::IntegerDivide => BinaryOp::DivSigned(DivisionByZero::Statement),
-                    ArithmeticOperator::Modulo => BinaryOp::ModSigned(DivisionByZero::Statement),
-                    _ => return Err(LoweringError::Unsupported),
+                    ArithmeticOperator::Modulo => BinaryOp::ModSigned(DivisionByZero::Error),
                 };
                 let left = self.expression(&operation.left)?;
                 let right = self.expression(&operation.right)?;
