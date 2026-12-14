@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import ExitStack, closing, contextmanager
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 import os
@@ -13,6 +14,7 @@ import socket
 import subprocess
 import tempfile
 import time
+from zoneinfo import ZoneInfo
 
 import psycopg
 from psycopg.pq import TransactionStatus
@@ -29,12 +31,14 @@ def wait_for_log(process, log, pattern):
 
 
 @contextmanager
-def server(binary, directory, password, log, stop=signal.SIGKILL, options=()):
+def server(binary, directory, password, log, stop=signal.SIGKILL, options=(), tz=None):
     directory.mkdir(parents=True, exist_ok=True)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
     environment = os.environ.copy()
+    if tz is not None:
+        environment["TZ"] = tz
     if password is None:
         environment.pop("SEEKDB_ROOT_PASSWORD", None)
     else:
@@ -107,6 +111,20 @@ def run_cli(binary, work):
     assert invoke("-V") == version
     assert invoke("-h") == help_text
     assert not (directory / "run").exists()
+
+
+def run_log_time(binary, work):
+    for tz in ("Asia/Shanghai", "UTC"):
+        zone = ZoneInfo(tz)
+        directory = work / "log-time" / tz
+        start = datetime.now(zone)
+        with server(binary, directory, None, work / "log-time.stderr", stop=signal.SIGTERM, tz=tz):
+            ready = datetime.now(zone)
+        first = (directory / "log/seekdb.log").read_text().splitlines()[0]
+        match = re.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}) +INFO ", first)
+        assert match, first
+        timestamp = datetime.fromisoformat(match[1]).replace(tzinfo=zone)
+        assert start <= timestamp <= ready, (tz, start, first, ready)
 
 
 def run_instance_lock(binary, work):
@@ -670,6 +688,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
         binary = options.binary.resolve(strict=True)
         run_cli(binary, Path(directory))
+        run_log_time(binary, Path(directory))
         run_instance_lock(binary, Path(directory))
         run_data_directory(binary, Path(directory))
         run_local_login(binary, Path(directory))

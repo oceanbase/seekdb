@@ -108,6 +108,9 @@ The working directory is the instance root. The server creates
 acquiring the exclusive lock. A normal exit clears the PID. After a crash the
 PID can be stale, so leave the lock file in place for the next start.
 
+Timestamps in `log/seekdb.log` use the server process's local time zone
+and include six digits of fractional seconds, as in `2026-12-14 21:00:14.735959`.
+
 The default listener is `127.0.0.1:5432`. Use `--pg-port=5433`
 to override the port for one run. To change it on subsequent starts, set
 `pg_port = 5433` in that file or run `ALTER SYSTEM SET pg_port = 5433;` and
