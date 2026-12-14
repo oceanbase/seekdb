@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod cli;
+mod command_line;
 mod instance;
 mod postgres;
 mod shutdown;
@@ -32,7 +32,7 @@ use sql::RowStore;
 const MAX_CONNECTIONS: usize = 128;
 
 fn main() -> io::Result<()> {
-    let Some(values) = cli::startup_options()? else {
+    let Some(values) = command_line::startup_options()? else {
         return Ok(());
     };
     let _lock = InstanceLock::acquire()
