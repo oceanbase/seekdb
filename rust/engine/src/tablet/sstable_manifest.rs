@@ -33,7 +33,7 @@ use allocation::{Space, Delta, Install};
 const REFERENCE_SIZE: usize = 24;
 
 #[derive(Debug)]
-pub enum Error {
+pub(super) enum Error {
     Metadata(crate::kv::Error),
     Storage(storage::sstable::Error),
     Corrupt,
