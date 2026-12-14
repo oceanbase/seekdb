@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::namespace::LookupError;
 use parser::{
     query::{Limit, NullPlacement, SortDirection, SortKey},
     LiteralKind, NodeKind,
 };
 
 use crate::namespace::Namespace;
-use crate::{BindError, ColumnScope, BoundExpr, OperandInput, BindingContext};
+use crate::{ColumnScope, BoundExpr, OperandInput, BindingContext};
 
 #[derive(Clone, Copy)]
 pub enum OrderParameter {
@@ -135,12 +136,12 @@ impl<'sql> TailInput<'sql> {
         Some(Self { order: keys, limit })
     }
 
-    pub(crate) fn bind<E>(
+    pub(crate) fn bind(
         &self,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
-        parameters: &impl crate::BindingCatalog<Error = E>,
-    ) -> Result<Option<BoundTail>, BindError<E>> {
+        parameters: &impl crate::BindingCatalog,
+    ) -> error::Result<Option<BoundTail>> {
         let output = scope.output.unwrap_or_default();
         let mut order = Vec::with_capacity(self.order.len());
         for key in &self.order {
@@ -148,10 +149,8 @@ impl<'sql> TailInput<'sql> {
                 OrderInput::Position(pos) => {
                     let index = (*pos as usize).wrapping_sub(1);
                     let Some(column) = output.get(index) else {
-                        return Err(BindError::UnknownColumn(
-                            pos.to_string().into_bytes(),
-                            ColumnScope::Order,
-                        ));
+                        return Err(LookupError::UnknownColumn(pos.to_string().into_bytes(),
+                            ColumnScope::Order).into());
                     };
                     BoundExpr::OutputColumn {
                         index: crate::OutputOrdinal(index),
@@ -222,31 +221,31 @@ impl<'sql> TailInput<'sql> {
     }
 }
 
-pub(crate) fn output_column<E>(
+pub(crate) fn output_column(
     scope: &Namespace<'_, '_>,
     name: &[u8],
     location: ColumnScope,
-) -> Result<OutputReference, BindError<E>> {
+) -> error::Result<OutputReference> {
     find_output_column(scope, name, location, <[u8]>::eq_ignore_ascii_case)
 }
 
-pub(crate) fn catalog_output_column<E>(
+pub(crate) fn catalog_output_column(
     scope: &Namespace<'_, '_>,
     name: &[u8],
     location: ColumnScope,
-    catalog: &impl crate::BindingCatalog<Error = E>,
-) -> Result<OutputReference, BindError<E>> {
+    catalog: &impl crate::BindingCatalog,
+) -> error::Result<OutputReference> {
     find_output_column(scope, name, location, |left, right| {
         catalog.identifier_names_equal(left, right)
     })
 }
 
-fn find_output_column<E>(
+fn find_output_column(
     scope: &Namespace<'_, '_>,
     name: &[u8],
     location: ColumnScope,
     names_equal: impl Fn(&[u8], &[u8]) -> bool,
-) -> Result<OutputReference, BindError<E>> {
+) -> error::Result<OutputReference> {
     let Some(output) = scope.output else {
         return Ok(OutputReference::Missing);
     };
@@ -272,10 +271,8 @@ fn find_output_column<E>(
             {
                 return Ok(OutputReference::NeedsParameterEquality);
             }
-            return Err(BindError::AmbiguousColumn(
-                name.to_vec(),
-                location,
-            ));
+            return Err(LookupError::AmbiguousColumn(name.to_vec(),
+                location).into());
         }
     }
     let found = first.or_else(|| {

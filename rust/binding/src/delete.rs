@@ -18,15 +18,15 @@ use crate::{
     bind_write_from, bound_write_target, supported_identifier, table_name_matches,
     tail::{BoundTail, TailInput, TailScope},
     view::WriteTargetMode,
-    BindError, BoundRelation, BoundWriteFrom, CatalogSnapshot, ColumnScope, Conditions,
+    BoundRelation, BoundWriteFrom, CatalogSnapshot, ColumnScope, Conditions,
     ParameterFacts, BoundPredicate, BindingContext, RelationId, Scope, StatementContext, WriteScope,
 };
 
-pub struct BoundDelete<'sql, E> {
+pub struct BoundDelete<'sql> {
     pub from: BoundWriteFrom<'sql>,
     pub targets: Vec<RelationId>,
-    pub filter: Result<Option<Vec<BoundPredicate>>, BindError<E>>,
-    pub tail: Result<Option<BoundTail>, BindError<E>>,
+    pub filter: error::Result<Option<Vec<BoundPredicate>>>,
+    pub tail: error::Result<Option<BoundTail>>,
 }
 
 pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
@@ -34,7 +34,7 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     original_sql: &'sql [u8],
     context: StatementContext<'sql>,
     catalog: &C,
-) -> Result<Option<BoundDelete<'sql, C::Error>>, BindError<C::Error>> {
+) -> error::Result<Option<BoundDelete<'sql>>> {
     let Some(delete) = syntax.as_delete() else {
         return Ok(None);
     };
@@ -73,7 +73,7 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
     for id in target_ids {
         let relation = &from.scope[id.0].relation;
         if matches!(relation, BoundRelation::CommonTable { .. }) {
-            return Err(BindError::NonUpdatableDeleteTarget(relation.visible_name().to_vec()));
+            return Err(crate::diagnostic::unsupported_relation(relation.visible_name(), "cannot delete from this relation"));
         }
     }
     let namespace = from.write_namespace(frame);
@@ -103,7 +103,7 @@ pub(crate) fn bind_delete<'sql, C: CatalogSnapshot + ParameterFacts>(
             if context.safe_updates
                 && (conditions.is_empty() || (order.limit.is_some() && !has_column_filter))
             {
-                return Err(BindError::SafeUpdatesRequiresFilter);
+                return Err(sql_error::unsupported());
             }
             filter = Ok(Some(conditions));
             tail = Ok(Some(order));
@@ -138,11 +138,11 @@ pub(crate) fn classify_delete_target(
     }
 }
 
-fn delete_write_targets<'sql, E>(
+fn delete_write_targets<'sql>(
     targets: impl ExactSizeIterator<Item = RelationName<'sql>>,
     scope: &Scope<'sql>,
     context: BindingContext<'_>,
-) -> Result<Option<Vec<RelationId>>, BindError<E>> {
+) -> error::Result<Option<Vec<RelationId>>> {
     let mut bound = Vec::with_capacity(targets.len());
     for target in targets {
         let database = target.database.map(Node::as_text);
@@ -181,22 +181,18 @@ fn delete_write_targets<'sql, E>(
                 }
                 selected
             }
-            DeleteTargetAction::NoDatabase => return Err(BindError::NoDatabase),
+            DeleteTargetAction::NoDatabase => return Err(crate::diagnostic::no_database()),
             DeleteTargetAction::Unknown => None,
         };
-        let qualified = || {
-            let mut name = if let Some(database) = database {
-                [database, b".", name].concat()
-            } else {
-                name.to_vec()
-            };
+        let unknown_target = || {
+            let mut target = database.map_or_else(|| name.to_vec(), |db| [db, b".", name].concat());
             if context.lowercase_table_names {
-                name.make_ascii_lowercase();
+                target.make_ascii_lowercase();
             }
-            name
+            crate::diagnostic::unsupported_relation(&target, "unknown delete target")
         };
         let Some(selected) = selected else {
-            return Err(BindError::UnknownDeleteTarget(qualified()));
+            return Err(unknown_target());
         };
         let (base_name, has_alias) = match &selected.relation {
             BoundRelation::CommonTable { name, alias, .. } => (*name, alias.is_some()),
@@ -207,10 +203,10 @@ fn delete_write_targets<'sql, E>(
             _ => return Ok(None),
         };
         if database.is_some() && has_alias {
-            return Err(BindError::UnknownDeleteTarget(qualified()));
+            return Err(unknown_target());
         }
         if bound.contains(&selected.id) {
-            return Err(BindError::DuplicateTable(base_name.to_vec()));
+            return Err(crate::diagnostic::duplicate_table(base_name));
         }
         bound.push(selected.id);
     }

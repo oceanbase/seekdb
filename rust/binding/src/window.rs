@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::namespace::LookupError;
 use crate::scalar::ExpressionScope;
 use crate::aggregate::BindAggregate;
 use sql_types::{IntegerType::{Signed, Unsigned}, IntegerWidth::Bits64};
@@ -26,7 +27,7 @@ use crate::window_frame::{
     FrameInput,
 };
 use crate::{
-    BindError, BindingCatalog, BoundOrder, ColumnScope, BoundExpr, Namespace, BindingContext,
+    BindingCatalog, BoundOrder, ColumnScope, BoundExpr, Namespace, BindingContext,
     BoundColumnRef,
 };
 
@@ -65,23 +66,12 @@ pub use crate::bound::Window;
 
 pub use crate::bound::BoundWindowSpec;
 
-#[derive(Debug)]
-pub enum WindowError {
-    InvalidPlacement,
-    InvalidUse,
-    PositionalOrder,
-    ArgumentCount(Vec<u8>),
-    ArgumentQuantifier(Vec<u8>),
-    NonConstantPosition,
-    TooManyDefinitions,
-    MissingDefinition,
-    CyclicDefinition,
-    DuplicateDefinition,
-    UnknownDefinition(Vec<u8>),
-    InheritedFrame(Vec<u8>),
-    Frame(FrameError),
-    InheritedPartition,
-    InheritedOrder { name: Vec<u8>, parent: Vec<u8> },
+fn frame_error(error: FrameError) -> error::Error {
+    crate::diagnostic::window(match error {
+        FrameError::Syntax => "invalid window frame",
+        FrameError::RangeOrder => "invalid ORDER BY for RANGE frame",
+        FrameError::InvalidUse => "invalid use of a window frame",
+    })
 }
 
 pub(crate) trait WindowResultType: Sized {
@@ -224,30 +214,32 @@ impl<'sql> WindowInput<'sql> {
             || self.arguments.iter().any(OperandInput::references_column)
     }
 
-    pub(crate) fn bind<E>(
+    pub(crate) fn bind(
         &self,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        catalog: &impl BindingCatalog<Error = E>,
-    ) -> Result<Option<BoundExpr>, BindError<E>> {
+        catalog: &impl BindingCatalog,
+    ) -> error::Result<Option<BoundExpr>> {
         if scope.query.is_none() || scope.set_output {
             return Ok(None);
         }
         if !scope.query_windows || !matches!(location, ColumnScope::FieldList | ColumnScope::Order)
         {
-            return Err(BindError::Window(WindowError::InvalidPlacement));
+            return Err(crate::diagnostic::window("window functions are not allowed here"));
         }
         if !self.function.accepts_arguments(self.argument_count) {
-            return Err(BindError::Window(WindowError::ArgumentCount(
-                self.name.to_vec(),
+            return Err(crate::diagnostic::window(format!(
+                "wrong number of arguments for {}",
+                String::from_utf8_lossy(self.name)
             )));
         }
         if self.quantifier != AggregateQuantifier::Default
             && !matches!(self.function, WindowFunction::Aggregate(_))
         {
-            return Err(BindError::Window(WindowError::ArgumentQuantifier(
-                self.name.to_vec(),
+            return Err(crate::diagnostic::window(format!(
+                "invalid argument quantifier for {}",
+                String::from_utf8_lossy(self.name)
             )));
         }
         let distinct = self.quantifier == AggregateQuantifier::Distinct;
@@ -290,7 +282,7 @@ impl<'sql> WindowInput<'sql> {
             }
         }
         if self.nonconstant_position {
-            return Err(BindError::Window(WindowError::NonConstantPosition));
+            return Err(crate::diagnostic::window("window position must be constant"));
         }
         let specification = self.specification.bind(
             None,
@@ -385,13 +377,9 @@ fn offset_value_type(
     Some(Some(ty))
 }
 
-fn is_name_error<E>(error: &BindError<E>) -> bool {
-    matches!(
-        error,
-        BindError::UnknownColumn(..)
-            | BindError::AmbiguousColumn(..)
-            | BindError::QualifiedUsingColumn
-    )
+fn is_name_error(error: &error::Error) -> bool {
+    matches!(error.downcast_ref(), Some(LookupError::UnknownColumn(..)
+        | LookupError::AmbiguousColumn(..) | LookupError::QualifiedUsingColumn))
 }
 
 impl<'sql> WindowSpecInput<'sql> {
@@ -435,15 +423,15 @@ impl<'sql> WindowSpecInput<'sql> {
             .any(OperandInput::references_column)
     }
 
-    fn bind<E>(
+    fn bind(
         &self,
         name: Option<&[u8]>,
         ignores_frame: bool,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        catalog: &impl BindingCatalog<Error = E>,
-    ) -> Result<Option<ResolvedWindowSpec>, BindError<E>> {
+        catalog: &impl BindingCatalog,
+    ) -> error::Result<Option<ResolvedWindowSpec>> {
         let mut result = BoundWindowSpec::default();
         let mut inherited_frame = None;
         if let Some(reference) = self.reference {
@@ -452,21 +440,22 @@ impl<'sql> WindowSpecInput<'sql> {
                 .iter()
                 .find(|definition| catalog.identifier_names_equal(reference, definition.name))
                 .ok_or_else(|| {
-                    BindError::Window(WindowError::UnknownDefinition(reference.to_vec()))
+                    crate::diagnostic::window(format!("window {} does not exist", String::from_utf8_lossy(reference)))
                 })?;
             if inherited.frame.is_some() && (name.is_some() || self.frame.is_some()) {
-                return Err(BindError::Window(WindowError::InheritedFrame(
-                    reference.to_vec(),
+                return Err(crate::diagnostic::window(format!(
+                    "cannot override frame of window {}",
+                    String::from_utf8_lossy(reference)
                 )));
             }
             if !self.partition.is_empty() {
-                return Err(BindError::Window(WindowError::InheritedPartition));
+                return Err(crate::diagnostic::window("cannot override PARTITION BY of a window"));
             }
             if !self.order.is_empty() && !inherited.specification.order.is_empty() {
-                return Err(BindError::Window(WindowError::InheritedOrder {
-                    name: name.unwrap_or(b"<unnamed window>").to_vec(),
-                    parent: inherited.name.to_vec(),
-                }));
+                return Err(crate::diagnostic::window(format!(
+                    "cannot override ORDER BY of window {}",
+                    String::from_utf8_lossy(inherited.name)
+                )));
             }
             result = inherited.specification.clone();
             inherited_frame = inherited.frame.as_ref();
@@ -477,7 +466,7 @@ impl<'sql> WindowSpecInput<'sql> {
                 OperandInput::Constant(BoundExpr::SignedInteger { .. })
             )
         }) {
-            return Err(BindError::Window(WindowError::PositionalOrder));
+            return Err(crate::diagnostic::window("positional ORDER BY is not allowed in a window definition"));
         }
         let written = self.frame.is_some();
         let explicit = self
@@ -496,24 +485,24 @@ impl<'sql> WindowSpecInput<'sql> {
             ignores_frame,
         );
 
-        let bind = |input: &OperandInput<'sql>| -> Result<Option<BoundExpr>, BindError<E>> {
+        let bind = |input: &OperandInput<'sql>| -> error::Result<Option<BoundExpr>> {
             let expression = input
                 .bind(scope, context, location, catalog)
                 .map_err(|error| {
                     match (error, frame) {
-                        (error, Err(frame_error)) if is_name_error(&error) => {
+                        (error, Err(reason)) if is_name_error(&error) => {
                             // Frame checks run before resolving the names of partition and order keys.
-                            BindError::Window(WindowError::Frame(frame_error))
+                            frame_error(reason)
                         }
                         (error, _) => error,
                     }
                 })?;
             if let Some(value) = &expression {
                 if value.has_window(scope) {
-                    let error = frame
-                        .err()
-                        .map_or(WindowError::InvalidUse, WindowError::Frame);
-                    return Err(BindError::Window(error));
+                    return Err(match frame {
+                        Err(error) => frame_error(error),
+                        Ok(_) => crate::diagnostic::window("window function calls cannot be nested"),
+                    });
                 }
                 if location == ColumnScope::NamedWindow && value.uses_query_scope(scope) {
                     return Ok(None);
@@ -545,10 +534,10 @@ impl<'sql> WindowSpecInput<'sql> {
                 .original_sql;
             result.sort_text = sql
                 .get(span.start..span.end)
-                .ok_or(BindError::InvalidSourceSpan)?
+                .ok_or_else(crate::diagnostic::invalid_span)?
                 .to_vec();
         }
-        let frame = frame.map_err(|error| BindError::Window(WindowError::Frame(error)))?;
+        let frame = frame.map_err(frame_error)?;
         let mut offsets = [None, None];
         if !ignores_frame {
             if let Some(source) = &self.frame {
@@ -572,7 +561,7 @@ impl<'sql> WindowSpecInput<'sql> {
                             let span = node.span();
                             let spelling = sql
                                 .get(span.start..span.end)
-                                .ok_or(BindError::InvalidSourceSpan)?
+                                .ok_or_else(crate::diagnostic::invalid_span)?
                                 .to_vec();
                             Some(Box::new(BoundIntervalUnit { unit, spelling }))
                         } else {
@@ -655,12 +644,12 @@ pub(crate) fn named_window_columns(windows: &[NamedWindow<'_>]) -> Vec<BoundColu
     columns
 }
 
-pub(crate) fn bind_named_windows<'sql, E>(
+pub(crate) fn bind_named_windows<'sql>(
     definitions: &'sql [Node],
     scope: &Namespace<'_, 'sql>,
     context: BindingContext<'_>,
-    catalog: &impl BindingCatalog<Error = E>,
-) -> Result<Option<Vec<NamedWindow<'sql>>>, BindError<E>> {
+    catalog: &impl BindingCatalog,
+) -> error::Result<Option<Vec<NamedWindow<'sql>>>> {
     let (order, error) = named_window_order(definitions, |left, right| {
         catalog.identifier_names_equal(left, right)
     });
@@ -693,7 +682,7 @@ pub(crate) fn bind_named_windows<'sql, E>(
         });
     }
     if let Some(error) = error {
-        return Err(BindError::Window(error));
+        return Err(error);
     }
     Ok(Some(windows))
 }
@@ -713,10 +702,10 @@ enum DefinitionState {
 pub(crate) fn named_window_order(
     definitions: &[Node],
     equal: impl Fn(&[u8], &[u8]) -> bool,
-) -> (Vec<usize>, Option<WindowError>) {
+) -> (Vec<usize>, Option<error::Error>) {
     let mut order = Vec::new();
     if definitions.len() > 127 {
-        return (order, Some(WindowError::TooManyDefinitions));
+        return (order, Some(crate::diagnostic::window("too many window definitions")));
     }
     let mut states = vec![DefinitionState::Pending; definitions.len()];
     let mut pending = Vec::new();
@@ -734,7 +723,7 @@ pub(crate) fn named_window_order(
                     .iter()
                     .position(|node| equal(reference, named_window(node).0))
                 else {
-                    return (order, Some(WindowError::MissingDefinition));
+                    return (order, Some(crate::diagnostic::window("window definition does not exist")));
                 };
                 match states[parent] {
                     DefinitionState::Pending => {
@@ -743,7 +732,7 @@ pub(crate) fn named_window_order(
                         continue;
                     }
                     DefinitionState::Visiting => {
-                        return (order, Some(WindowError::CyclicDefinition));
+                        return (order, Some(crate::diagnostic::window("circular window definition")));
                     }
                     DefinitionState::Ordered => (),
                 }
@@ -752,7 +741,7 @@ pub(crate) fn named_window_order(
                 .iter()
                 .any(|&prior| equal(name, named_window(&definitions[prior]).0))
             {
-                return (order, Some(WindowError::DuplicateDefinition));
+                return (order, Some(crate::diagnostic::window("window is defined more than once")));
             }
             pending.pop();
             states[index] = DefinitionState::Ordered;

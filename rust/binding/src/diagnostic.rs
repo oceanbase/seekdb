@@ -12,123 +12,107 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::BindError;
+//! Client diagnostics shared by binding rules.
 use sql_error::{Diagnostic, SqlState};
 
-// The binder may recover from a lookup failure while resolving nested
-// scopes. Only failures that escape binding become client diagnostics.
-impl<C: Into<error::Error>> From<BindError<C>> for error::Error {
-    fn from(error: BindError<C>) -> Self {
-        use BindError::*;
-        let (state, message) = match error {
-            Catalog(error) => return error.into(),
-            UnknownColumn(name, _) => return sql_error::undefined_column(&name),
-            AmbiguousColumn(name, _) => {
-                return Diagnostic::error(
-                    SqlState::AMBIGUOUS_COLUMN,
-                    format!(
-                        "column reference \"{}\" is ambiguous",
-                        String::from_utf8_lossy(&name)
-                    ),
-                )
-                .into()
-            }
-            MissingTable { name, .. } | UnknownStarTable(name) => {
-                return Diagnostic::error(
-                    SqlState::UNDEFINED_TABLE,
-                    format!(
-                        "relation \"{}\" does not exist",
-                        String::from_utf8_lossy(&name)
-                    ),
-                )
-                .into()
-            }
-            DuplicateWriteColumn(name) | DuplicateDerivedColumn(name) => {
-                return Diagnostic::error(
-                    SqlState::DUPLICATE_COLUMN,
-                    format!(
-                        "column \"{}\" specified more than once",
-                        String::from_utf8_lossy(&name)
-                    ),
-                )
-                .into()
-            }
-            InsertColumnCount {
-                targets,
-                expressions,
-            } => (
-                SqlState::SYNTAX_ERROR,
-                if targets > expressions {
-                    "INSERT has more target columns than expressions"
-                } else {
-                    "INSERT has more expressions than target columns"
-                },
-            ),
-            DuplicateTable(name) => {
-                return Diagnostic::error(
-                    SqlState::DUPLICATE_ALIAS,
-                    format!(
-                        "table name \"{}\" specified more than once",
-                        String::from_utf8_lossy(&name)
-                    ),
-                )
-                .into()
-            }
-            InvalidAnnArgument => (SqlState::INVALID_PARAMETER_VALUE, "invalid argument"),
-            CollationConflict(..) => (SqlState::COLLATION_MISMATCH, "collation mismatch"),
-            NoDatabase => (SqlState::INVALID_CATALOG_NAME, "no database selected"),
-            ValuesTargetColumnCount(_) | EmptyValuesRow | TooManyValuesColumns => (
-                SqlState::SYNTAX_ERROR,
-                "VALUES row has the wrong number of columns",
-            ),
-            SetColumnCount
-            | DerivedColumnCount
-            | CommonTableColumnCount
-            | SubqueryColumnCount(_) => (
-                SqlState::SYNTAX_ERROR,
-                "query has the wrong number of columns",
-            ),
-            GeneratedValuesTarget { .. } => (
-                SqlState::GENERATED_ALWAYS,
-                "cannot insert a non-DEFAULT value into a generated column",
-            ),
-            RecursiveCteRequiresUnion
-            | RecursiveCteRequiresAnchor
-            | RecursiveCteMultipleBranches
-            | RecursiveCteOneReference
-            | RecursiveCteNestedReference
-            | RecursiveCteDistinct
-            | RecursiveCteInvalidBranch
-            | RecursiveCteJoin => (SqlState::INVALID_RECURSION, "invalid recursive query"),
-            InvalidAggregate | InvalidGroupKey(_) | NestedGroupRow => (
-                SqlState::GROUPING_ERROR,
-                "invalid use of aggregate or grouping expression",
-            ),
-            Window(_) => (SqlState::WINDOWING_ERROR, "invalid window specification"),
-            TemporalConversion(_) => (SqlState::INVALID_DATETIME_FORMAT, "invalid date or time"),
-            MissingParameter => return sql_error::invalid_parameters(),
-            InappropriateInto | DistinctNotAllowed | DuplicateStar | QualifiedUsingColumn
-            | SelectOptions(_) => (SqlState::SYNTAX_ERROR, "invalid SQL"),
-            InvalidSourceSpan => (SqlState::INTERNAL_ERROR, "internal error"),
-            InvalidView { .. }
-            | RecursiveView { .. }
-            | ViewVariable
-            | JsonValueDefaultNull
-            | UndeclaredIntoVariable(_)
-            | UnsupportedPreparedIntoVariable
-            | ViewInto
-            | SafeUpdatesRequiresFilter
-            | UnknownDeleteTarget(_)
-            | NonUpdatableUpdateTarget(_)
-            | NonUpdatableDeleteTarget(_)
-            | SetOrderTable(_)
-            | NoTablesUsed
-            | UnsupportedNaturalJoinSource
-            | DuplicateLambdaParameter
-            | LambdaArgumentCount
-            | MapArgumentCount
-            | UnnestColumnCount => return sql_error::unsupported(),
-        };
-        Diagnostic::error(state, message).into()
-    }
+pub(crate) fn undefined_table(name: &[u8]) -> error::Error {
+    Diagnostic::error(
+        SqlState::UNDEFINED_TABLE,
+        format!(
+            "relation \"{}\" does not exist",
+            String::from_utf8_lossy(name)
+        ),
+    )
+    .into()
+}
+
+pub(crate) fn duplicate_column(name: &[u8]) -> error::Error {
+    Diagnostic::error(
+        SqlState::DUPLICATE_COLUMN,
+        format!(
+            "column \"{}\" specified more than once",
+            String::from_utf8_lossy(name)
+        ),
+    )
+    .into()
+}
+
+pub(crate) fn duplicate_table(name: &[u8]) -> error::Error {
+    Diagnostic::error(
+        SqlState::DUPLICATE_ALIAS,
+        format!(
+            "table name \"{}\" specified more than once",
+            String::from_utf8_lossy(name)
+        ),
+    )
+    .into()
+}
+
+pub(crate) fn insert_width(targets: usize, expressions: usize) -> error::Error {
+    let message = if targets > expressions {
+        "INSERT has more target columns than expressions"
+    } else {
+        "INSERT has more expressions than target columns"
+    };
+    Diagnostic::error(SqlState::SYNTAX_ERROR, message).into()
+}
+
+pub(crate) fn invalid_span() -> error::Error {
+    Diagnostic::error(SqlState::INTERNAL_ERROR, "internal error").into()
+}
+
+pub(crate) fn invalid_recursion(message: &'static str) -> error::Error {
+    Diagnostic::error(SqlState::INVALID_RECURSION, message).into()
+}
+
+pub(crate) fn collation() -> error::Error {
+    Diagnostic::error(SqlState::COLLATION_MISMATCH, "collation mismatch").into()
+}
+
+pub(crate) fn no_database() -> error::Error {
+    Diagnostic::error(SqlState::INVALID_CATALOG_NAME, "no database selected").into()
+}
+
+pub(crate) fn values_width() -> error::Error {
+    Diagnostic::error(
+        SqlState::SYNTAX_ERROR,
+        "VALUES row has the wrong number of columns",
+    )
+    .into()
+}
+
+pub(crate) fn query_width() -> error::Error {
+    Diagnostic::error(
+        SqlState::SYNTAX_ERROR,
+        "query has the wrong number of columns",
+    )
+    .into()
+}
+
+pub(crate) fn generated_column(table: &[u8], column: &[u8]) -> error::Error {
+    let mut report = Diagnostic::error(
+        SqlState::GENERATED_ALWAYS,
+        "cannot insert a non-DEFAULT value into a generated column",
+    );
+    report.table = Some(String::from_utf8_lossy(table).into_owned());
+    report.column = Some(String::from_utf8_lossy(column).into_owned());
+    report.into()
+}
+
+pub(crate) fn grouping() -> error::Error {
+    Diagnostic::error(
+        SqlState::GROUPING_ERROR,
+        "invalid use of aggregate or grouping expression",
+    )
+    .into()
+}
+
+pub(crate) fn window(message: impl Into<String>) -> error::Error {
+    Diagnostic::error(SqlState::WINDOWING_ERROR, message).into()
+}
+
+pub(crate) fn unsupported_relation(name: &[u8], message: &'static str) -> error::Error {
+    let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, message);
+    report.table = Some(String::from_utf8_lossy(name).into_owned());
+    report.into()
 }

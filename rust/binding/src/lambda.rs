@@ -17,7 +17,7 @@ use parser::{Node, NodeKind};
 
 use crate::scalar::OperandInput;
 use crate::types::{ColumnType, ScalarType};
-use crate::{BindError, BindingCatalog, ColumnScope, BoundExpr, Namespace, BindingContext};
+use crate::{BindingCatalog, ColumnScope, BoundExpr, Namespace, BindingContext};
 
 pub use crate::bound::LambdaFunction;
 
@@ -59,15 +59,15 @@ impl<'sql> LambdaInput<'sql> {
             || self.arrays.iter().any(OperandInput::references_column)
     }
 
-    pub(crate) fn bind<E>(
+    pub(crate) fn bind(
         &self,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
-        catalog: &impl BindingCatalog<Error = E>,
-    ) -> Result<Option<BoundExpr>, BindError<E>> {
+        catalog: &impl BindingCatalog,
+    ) -> error::Result<Option<BoundExpr>> {
         if self.definition.has_duplicate_lambda_parameters() {
-            return Err(BindError::DuplicateLambdaParameter);
+            return Err(sql_error::unsupported());
         }
         let locals = Namespace {
             lambda: Some(self.definition),
@@ -77,7 +77,7 @@ impl<'sql> LambdaInput<'sql> {
         let body = self.body.bind(&locals, context, location, catalog);
         if parameters.len() != self.arrays.len() {
             return match body {
-                Ok(Some(body)) if valid_body(&body, &locals) => Err(BindError::LambdaArgumentCount),
+                Ok(Some(body)) if valid_body(&body, &locals) => Err(sql_error::unsupported()),
                 _ => Ok(None),
             };
         }
