@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+thiserror = { workspace = true }
 storage-row = { workspace = true }
 checksum = { workspace = true }
 wal = { workspace = true }

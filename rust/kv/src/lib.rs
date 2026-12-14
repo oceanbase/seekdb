@@ -62,9 +62,9 @@ impl fmt::Display for Error {
             Self::Io(error) => write!(output, "KV I/O error: {error}"),
             Self::Corrupt(message) => write!(output, "corrupt KV storage: {message}"),
             Self::Conflict => output.write_str("concurrent KV transaction conflict"),
-            Self::Engine(e) => write!(output, "KV transaction error: {e:?}"),
-            Self::Storage(error) => write!(output, "KV storage error: {error:?}"),
-            Self::Tablet(error) => write!(output, "KV tablet error: {error:?}"),
+            Self::Engine(e) => write!(output, "KV transaction error: {e}"),
+            Self::Storage(error) => write!(output, "KV storage error: {error}"),
+            Self::Tablet(error) => write!(output, "KV tablet error: {error}"),
             Self::Busy => output.write_str("KV storage is already open"),
             Self::KeyTooLarge => output.write_str("KV key exceeds the size limit"),
             Self::ValueTooLarge => output.write_str("KV value exceeds the size limit"),
@@ -78,6 +78,9 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
+            Self::Engine(error) => Some(error),
+            Self::Storage(error) => Some(error),
+            Self::Tablet(error) => Some(error),
             _ => None,
         }
     }

@@ -43,6 +43,7 @@ default-members = ["rust/server"]
 exclude = ["rust/legacy"]
 
 [workspace.dependencies]
+thiserror = "2"
 binding = { path = "rust/binding" }
 catalog-metadata = { path = "rust/catalog-metadata" }
 checksum = { path = "rust/checksum" }

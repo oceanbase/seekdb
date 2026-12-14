@@ -33,14 +33,21 @@ pub use write::{
 };
 
 /// Errors produced while validating or transforming one micro-block.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum Error {
+    #[error("invalid micro-block argument")]
     InvalidArgument,
+    #[error("invalid micro-block data")]
     InvalidData,
+    #[error("micro-block checksum mismatch")]
     ChecksumMismatch,
+    #[error("unsupported micro-block format")]
     Unsupported,
+    #[error("micro-block output too small")]
     OutputTooSmall,
+    #[error("micro-block size overflow")]
     SizeOverflow,
+    #[error("micro-block is frozen")]
     Frozen,
 }
 

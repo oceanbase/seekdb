@@ -324,6 +324,7 @@ dependencies = [
  "storage",
  "storage-row",
  "tempfile",
+ "thiserror",
  "transaction",
  "wal",
 ]
@@ -738,6 +739,7 @@ version = "0.1.0"
 dependencies = [
  "catalog-metadata",
  "engine",
+ "thiserror",
 ]
 
 [[package]]
@@ -1385,6 +1387,7 @@ dependencies = [
  "file-io",
  "smallvec",
  "storage-row",
+ "thiserror",
  "tokio",
 ]
 
@@ -1527,6 +1530,7 @@ dependencies = [
  "checksum",
  "storage-row",
  "tempfile",
+ "thiserror",
  "wal",
 ]
 
