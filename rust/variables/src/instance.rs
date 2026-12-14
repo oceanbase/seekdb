@@ -120,28 +120,31 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn install(path: &Path, values: Values) -> io::Result<()> {
-        let file = parse_inputs(&values)?;
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::other("configuration path needs a parent"))?;
-        fs::create_dir_all(parent)?;
-        persist(path, &file, true)??;
-        if let Some(directory) = parent.parent() {
-            let directory = if directory.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                directory
-            };
-            File::open(directory)?.sync_all()?;
-        }
-        Ok(())
-    }
-
     pub fn open(path: &Path, overrides: Values) -> io::Result<Self> {
+        let overrides = parse_inputs(&overrides)?;
+        if !path.try_exists()? {
+            let parent = path
+                .parent()
+                .ok_or_else(|| io::Error::other("configuration path needs a parent"))?;
+            fs::create_dir_all(parent)?;
+            // Another starter may have created the file since the existence check.
+            match File::create_new(path) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+            // Persist the new directory before later writes sync its entries.
+            if let Some(root) = parent.parent() {
+                let root = if root.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    root
+                };
+                File::open(root)?.sync_all()?;
+            }
+        }
         let file = parse(&fs::read_to_string(path)?)?;
         let mut effective = Settings::from_values(file.clone());
-        let overrides = parse_inputs(&overrides)?;
         for (&key, value) in &overrides {
             effective.set(key, value.clone());
         }
@@ -226,7 +229,7 @@ impl Config {
             }
         }
         let durability = if write_file {
-            persist(&self.path, &file, false)?
+            persist(&self.path, &file)?
         } else {
             Ok(())
         };
@@ -318,7 +321,7 @@ fn read_value(source: &str) -> Result<String, &'static str> {
     Err("unterminated quoted value")
 }
 
-fn persist(path: &Path, values: &FileValues, install: bool) -> io::Result<io::Result<()>> {
+fn persist(path: &Path, values: &FileValues) -> io::Result<io::Result<()>> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -356,13 +359,9 @@ fn persist(path: &Path, values: &FileValues, install: bool) -> io::Result<io::Re
             }
         }
         file.sync_all()?;
-        if install {
-            fs::hard_link(&temporary, path)
-        } else {
-            fs::rename(&temporary, path)
-        }
+        fs::rename(&temporary, path)
     })();
-    if install || published.is_err() {
+    if published.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     published?;
@@ -401,10 +400,21 @@ mod tests {
     }
 
     #[test]
+    fn first_start_keeps_command_line_values_out_of_the_file() {
+        let directory = Directory::new();
+        let path = directory.0.join(PATH);
+        let config = Config::open(&path, Values::from([(Key::PgPort, "2882".into())])).unwrap();
+        assert_eq!(config.snapshot().effective.port(), 2882);
+        assert!(fs::read(&path).unwrap().is_empty());
+        let restarted = Config::open(&path, Values::new()).unwrap().snapshot();
+        assert_eq!(restarted.effective.port(), 5432);
+        assert_eq!(restarted.source(Key::PgPort), "DEFAULT");
+    }
+
+    #[test]
     fn failed_batch_leaves_the_file_and_live_snapshot_unchanged() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
-        Config::install(&path, Values::new()).unwrap();
         let config = Config::open(&path, Values::new()).unwrap();
 
         let changes = [
@@ -421,7 +431,6 @@ mod tests {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
         let key = Key::SyslogLevel;
-        Config::install(&path, Values::new()).unwrap();
         let config = Config::open(&path, Values::new()).unwrap();
         let change = |scope, level: &str| Change {
             key,
@@ -449,7 +458,8 @@ mod tests {
     fn startup_override_never_replaces_the_saved_value() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
-        Config::install(&path, Values::from([(Key::PgPort, "2881".to_owned())])).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "pg_port = 2881\n").unwrap();
         let config = Config::open(&path, Values::from([(Key::PgPort, "2882".to_owned())])).unwrap();
 
         config
@@ -468,12 +478,14 @@ mod tests {
         assert_eq!(restarted.effective.port(), 2883);
         assert!(!restarted.pending_restart(Key::PgPort));
     }
+
     #[test]
     fn null_cannot_clear_a_saved_setting() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
         let key = Key::SyslogLevel;
-        Config::install(&path, Values::from([(key, "DEBUG".into())])).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "syslog_level = DEBUG\n").unwrap();
         let config = Config::open(&path, Values::new()).unwrap();
         assert!(config
             .update(&[Change::both(key, Some(Input::Null))])
@@ -488,7 +500,10 @@ mod tests {
         let path = directory.0.join(PATH);
         let key = Key::SyslogLevel;
         let value = "INFO, engine::tablet=DEBUG, transaction=TRACE";
-        Config::install(&path, Values::from([(key, value.into())])).unwrap();
+        Config::open(&path, Values::new())
+            .unwrap()
+            .update(&[Change::both(key, Some(Input::Text(value.into())))])
+            .unwrap();
         let reopened = Config::open(&path, Values::new()).unwrap();
         assert_eq!(reopened.snapshot().effective.text(key), value);
     }

@@ -32,17 +32,10 @@ const MAX_CONNECTIONS: usize = 128;
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let (install, options) = match args.split_first() {
-        Some((command, options)) if command == "init" => (true, options),
-        _ => (false, args.as_slice()),
-    };
-    let values = parse_options(options)?;
+    let values = parse_options(&args)?;
     let configuration = Path::new(variables::instance::PATH);
-    let config_error = |error| io::Error::other(format!("{}: {error}", configuration.display()));
-    if install {
-        return Config::install(configuration, values).map_err(config_error);
-    }
-    let mut config = Config::open(configuration, values).map_err(config_error)?;
+    let mut config = Config::open(configuration, values)
+        .map_err(|error| io::Error::other(format!("{}: {error}", configuration.display())))?;
     let directory = engine::StorageDirectory::open(Path::new("."), true)
         .map_err(|error| io::Error::other(format!("lock instance: {error:?}")))?;
     configure_logging(&mut config);
@@ -149,9 +142,7 @@ fn parse_options(args: &[std::ffi::OsString]) -> io::Result<Values> {
 }
 
 fn usage() -> io::Error {
-    io::Error::other(
-        "usage: seekdb [--pg-port PORT] [--listen-address IP]\n       seekdb init [--pg-port PORT] [--listen-address IP]",
-    )
+    io::Error::other("usage: seekdb [--pg-port PORT] [--listen-address IP]")
 }
 
 struct WorkerConnection {

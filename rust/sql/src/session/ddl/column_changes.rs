@@ -113,7 +113,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let Instance { main, kv } = Instance::open(dir.path()).unwrap();
         let config_path = dir.path().join("etc/test.conf");
-        Config::install(&config_path, Default::default()).unwrap();
         let config = Arc::new(Config::open(&config_path, Default::default()).unwrap());
         let mut session = Session::new(main.clone(), config, || false, 1);
         query(&mut session, "CREATE TABLE people(id BIGINT PRIMARY KEY, city BIGINT, age BIGINT)");
@@ -175,7 +174,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let instance = Instance::open(dir.path()).unwrap().main;
         let config_path = dir.path().join("etc/test.conf");
-        Config::install(&config_path, Default::default()).unwrap();
         let config = Arc::new(Config::open(&config_path, Default::default()).unwrap());
         let mut session = Session::new(instance.clone(), config, || false, 1);
 

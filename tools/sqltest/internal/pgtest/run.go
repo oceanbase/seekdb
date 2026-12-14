@@ -272,7 +272,7 @@ func (r *interpreter) step(ctx context.Context, item statement, depth int) error
 		setting, message, _ := strings.Cut(arg, " ")
 		message = strings.TrimSpace(message)
 		if setting == "" || message == "" || len(r.expect) > 0 || r.sendNext {
-			return scriptErrorf("expected --expect_start_error [--]name=value diagnostic")
+			return scriptErrorf("expected --expect_start_error argument diagnostic")
 		}
 		return r.instance.ExpectStartError(ctx, setting, message)
 	}

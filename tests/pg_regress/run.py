@@ -516,18 +516,6 @@ def main() -> int:
             host = "127.0.0.1"
             port = args.pg_port if args.pg_port > 0 else find_free_port(host)
             seekdb_bin = str(Path(args.seekdb).resolve())
-            if not (run_dir / "etc" / "seekdb.conf").is_file():
-                init_cmd = [seekdb_bin, "init", f"--listen-address={host}", f"--pg-port={port}"] + list(args.seekdb_arg)
-                init_res = subprocess.run(
-                    init_cmd,
-                    cwd=str(run_dir),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    universal_newlines=True,
-                    timeout=30,
-                )
-                if init_res.returncode != 0:
-                    raise RuntimeError(f"seekdb init failed with code {init_res.returncode}: {init_res.stdout.strip()}")
             seekdb_cmd = [seekdb_bin, f"--listen-address={host}", f"--pg-port={port}"] + list(args.seekdb_arg)
             server_log_path = run_dir / "seekdb_server.log"
             server_log_fh = server_log_path.open("w", encoding="utf-8")

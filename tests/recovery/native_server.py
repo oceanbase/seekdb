@@ -28,19 +28,12 @@ def wait_for_log(process, log, pattern):
     raise AssertionError(f"did not observe {pattern!r} in {log.read_text()}")
 
 
-def initialize(binary, directory):
-    directory.mkdir(parents=True, exist_ok=True)
-    if not (directory / "etc" / "seekdb.conf").is_file():
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            port = listener.getsockname()[1]
-        subprocess.run([binary, "init", f"--pg-port={port}"], cwd=directory,
-                       capture_output=True, text=True, check=True, timeout=10)
-
-
 @contextmanager
 def server(binary, directory, password, log, stop=signal.SIGKILL):
-    initialize(binary, directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
     environment = os.environ.copy()
     if password is None:
         environment.pop("SEEKDB_ROOT_PASSWORD", None)
@@ -48,7 +41,7 @@ def server(binary, directory, password, log, stop=signal.SIGKILL):
         environment["SEEKDB_ROOT_PASSWORD"] = password
     with log.open("w") as stderr:
         process = subprocess.Popen(
-            [binary], cwd=directory, stderr=stderr,
+            [binary, f"--pg-port={port}"], cwd=directory, stderr=stderr,
             env=environment,
         )
         try:
