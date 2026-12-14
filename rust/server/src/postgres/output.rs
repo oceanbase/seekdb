@@ -27,7 +27,7 @@ use pgwire::messages::Message;
 use row_data::Value;
 use sql::SelectColumn;
 
-use sql::QueryError;
+use sql::OutputError;
 
 use super::types;
 
@@ -60,7 +60,7 @@ impl<'a> Rows<'a> {
         self.count
     }
 
-    pub(super) fn notice(&mut self, message: &str) -> Result<(), QueryError> {
+    pub(super) fn notice(&mut self, message: &str) -> Result<(), OutputError> {
         self.send(&NoticeResponse::from(ErrorInfo::new(
             "NOTICE".into(),
             "42P07".into(),
@@ -72,7 +72,7 @@ impl<'a> Rows<'a> {
         &mut self,
         columns: &[SelectColumn],
         batch: Vec<Vec<Value>>,
-    ) -> Result<(), QueryError> {
+    ) -> Result<(), OutputError> {
         if self.encoder.is_none() {
             let fields = types::fields(columns, self.format)?;
             if let Some(expected) = self.expected {
@@ -82,7 +82,7 @@ impl<'a> Rows<'a> {
                         .zip(columns)
                         .any(|(old, new)| old.descriptor.ty != new.descriptor.ty)
                 {
-                    return Err(QueryError::ChangedResultType);
+                    return Err(OutputError::ChangedResultType);
                 }
             } else {
                 self.send(&RowDescription::new(
@@ -101,11 +101,11 @@ impl<'a> Rows<'a> {
 
     // The handler flushes pgwire before entering SQL execution. It is the only
     // writer on this worker until the synchronous executor returns.
-    fn send(&mut self, message: &impl Message) -> Result<(), QueryError> {
+    fn send(&mut self, message: &impl Message) -> Result<(), OutputError> {
         self.frame.clear();
         message
             .encode(&mut self.frame)
-            .map_err(|_| QueryError::InvalidRow)?;
+            .map_err(|_| OutputError::InvalidRow)?;
         if let Err(error) = write_frame(self.socket, &self.frame) {
             // A partial frame cannot be followed by a protocol error response.
             let _ = self.socket.shutdown(Shutdown::Both);

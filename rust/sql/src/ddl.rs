@@ -14,7 +14,7 @@
 
 use parser::{AlterTableOptionSyntax, DatabaseDefinitionSyntax, IndexKind, IndexMethod, Node, NodeKind, TableIndexSource, TableMutationSyntax, TableNameSyntax};
 
-pub use binding::ddl::CreateIndex;
+pub(crate) use binding::ddl::CreateIndex;
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 
 use crate::{StatementError, TableReference};

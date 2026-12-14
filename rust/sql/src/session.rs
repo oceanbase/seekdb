@@ -55,7 +55,7 @@ mod write;
 use point_reads::PointReads;
 
 #[derive(Debug, Clone)]
-pub enum QueryError {
+pub(crate) enum QueryError {
     Syntax,
     InvalidParameters,
     ChangedResultType,
@@ -315,7 +315,11 @@ struct TransactionOverrides {
 }
 
 impl RowStore {
-    pub fn database_exists(&self, database: &str) -> Result<bool, QueryError> {
+    pub fn database_exists(&self, database: &str) -> Result<bool, crate::QueryError> {
+        self.has_database(database).map_err(crate::QueryError::report)
+    }
+
+    fn has_database(&self, database: &str) -> Result<bool, QueryError> {
         let snapshot = self.engine().snapshot(None).map_err(QueryError::Transaction)?;
         Catalog::new(self.engine())
             .database_exists(&snapshot, database)
@@ -354,10 +358,10 @@ impl Session {
         }
     }
 
-    pub fn start(&mut self, database: Option<&str>) -> Result<(), QueryError> {
+    pub fn start(&mut self, database: Option<&str>) -> Result<(), crate::QueryError> {
         if !self.started {
             if let Some(database) = database {
-                self.select_database(database.as_bytes())?;
+                self.select_database(database.as_bytes()).map_err(crate::QueryError::report)?;
             }
             self.started = true;
         }
@@ -366,7 +370,7 @@ impl Session {
 
     fn select_database(&mut self, database: &[u8]) -> Result<(), QueryError> {
         let database = std::str::from_utf8(database).map_err(|_| QueryError::Syntax)?;
-        if !self.instance.database_exists(database)? {
+        if !self.instance.has_database(database)? {
             return Err(QueryError::catalog(native_catalog::Error::DatabaseNotFound));
         }
         self.database = database.to_owned();
@@ -391,7 +395,11 @@ impl Session {
         std::mem::take(&mut self.notices)
     }
 
-    pub fn describe_prepared(&self, source: &[u8]) -> Result<PreparedMetadata, QueryError> {
+    pub fn describe_prepared(&self, source: &[u8]) -> Result<PreparedMetadata, crate::QueryError> {
+        self.prepare(source).map_err(crate::QueryError::report)
+    }
+
+    fn prepare(&self, source: &[u8]) -> Result<PreparedMetadata, QueryError> {
         let parsed = parse(source, self.compile_settings())?;
         let count = usize::from(parsed.parameter_count().map_err(|error| match error {
             crate::PrepareError::Unsupported => QueryError::Unsupported,
@@ -476,6 +484,21 @@ impl Session {
     }
 
     pub fn query(
+        &mut self,
+        query: &[u8],
+        prepared: Option<(&PreparedMetadata, &[Value])>,
+        failed_transaction: bool,
+        mut emit: impl FnMut(
+            &[crate::SelectColumn],
+            Vec<Vec<Value>>,
+        ) -> Result<(), crate::OutputError>,
+    ) -> Result<Reply, crate::QueryError> {
+        self.execute(query, prepared, failed_transaction, |columns, rows| {
+            emit(columns, rows).map_err(QueryError::from)
+        }).map_err(crate::QueryError::report)
+    }
+
+    fn execute(
         &mut self,
         query: &[u8],
         prepared: Option<(&PreparedMetadata, &[Value])>,
@@ -1573,38 +1596,4 @@ fn matches_pattern(name: &[u8], pattern: &[u8], escape: &[u8]) -> Result<bool, Q
         }
     }
     Ok(matched[name.len()])
-}
-
-impl QueryError {
-    pub fn evaluation_diagnostic(&self) -> Option<(&'static str, &'static str)> {
-        use scalar::{Error as Eval, ExecutionInterruption};
-        Some(match self {
-        QueryError::Evaluation(Eval::Interrupted(ExecutionInterruption::TransactionTimedOut)) => {
-            ("57014", "transaction timeout")
-        }
-        QueryError::Evaluation(Eval::Interrupted(ExecutionInterruption::TimedOut)) => {
-            ("57014", "statement timeout")
-        }
-        QueryError::Evaluation(Eval::Interrupted(_)) => ("57014", "query canceled"),
-        QueryError::Evaluation(Eval::Assignment(scalar::AssignmentDiagnostic {
-            issue: scalar::AssignmentIssue::OutOfRange, ..
-        })) => ("22003", "numeric value out of range"),
-        QueryError::Evaluation(Eval::InvalidTemporal | Eval::Assignment(scalar::AssignmentDiagnostic {
-            issue: scalar::AssignmentIssue::InvalidDateTime, ..
-        })) => ("22007", "invalid input syntax for type timestamp"),
-        QueryError::Evaluation(Eval::DataTruncated) => ("22P02", "invalid input syntax"),
-        QueryError::Evaluation(Eval::DivisionByZero) => ("22012", "division by zero"),
-        QueryError::Evaluation(
-            Eval::Overflow { .. }
-            | Eval::UnsignedOverflow { .. }
-            | Eval::NegationOverflow
-            | Eval::NumericFunctionOverflow
-            | Eval::FloatOutOfRange
-            | Eval::FloatingOverflow { .. }
-            | Eval::SignedSubtractOverflow { .. }
-            | Eval::MixedIntegerOverflow { .. },
-        ) => ("22003", "numeric value out of range"),
-        _ => return None,
-        })
-    }
 }

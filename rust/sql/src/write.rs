@@ -19,8 +19,8 @@ use executor::plan::write::WriteOperation;
 
 use crate::{catalog::Snapshot, StatementError, TableReference, WriteSource};
 
-pub use binding::WriteKind;
-pub use codegen::{ColumnDefault, WriteColumn};
+pub(crate) use binding::WriteKind;
+pub(crate) use codegen::{ColumnDefault, WriteColumn};
 
 pub struct WriteTable<T> {
     pub handle: T,

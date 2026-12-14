@@ -16,6 +16,7 @@
 
 mod catalog;
 mod ddl;
+mod error;
 mod point_read;
 mod row_store;
 mod rows;
@@ -34,7 +35,8 @@ mod write;
 
 pub use row_store::RowStore;
 pub use select::SelectColumn;
-pub use session::{PreparedMetadata, QueryError, Reply, Session};
+pub use error::{OutputError, QueryError};
+pub use session::{PreparedMetadata, Reply, Session};
 
 use ddl::{ColumnChange, DdlStatement};
 use parser::{TransactionAccess, TransactionIsolation, TransactionSetting, VariableScope};

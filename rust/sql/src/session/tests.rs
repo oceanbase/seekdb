@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{QueryError, RowStore, Session};
+use crate::{QueryError, RowStore, Session};
 use engine::{kv::Store, Error, StorageDirectory, StorageEngine};
 use kv::KVStore;
 use row_data::Value;
@@ -70,9 +70,7 @@ fn failed_statement_does_not_publish_partial_writes() {
     run("INSERT INTO t VALUES (1)").unwrap();
     assert!(matches!(
         run("INSERT INTO t VALUES (2), (1)"),
-        Err(QueryError::Transaction(
-            engine::TransactionError::DuplicateKey { .. }
-        ))
+        Err(QueryError::Diagnostic { code: "23505", .. })
     ));
     run("BEGIN").unwrap();
     run("INSERT INTO t VALUES (2)").unwrap();
@@ -124,9 +122,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         assert_eq!(read(lookup).unwrap(), [vec![Value::Signed(1)]]);
         assert!(matches!(
             read("UPDATE events SET amount=100 WHERE id=1"),
-            Err(QueryError::Transaction(
-                engine::TransactionError::StaleWrite
-            ))
+            Err(QueryError::Diagnostic { code: "40001", .. })
         ));
         read("ROLLBACK").unwrap();
         assert!(read(lookup).unwrap().is_empty());

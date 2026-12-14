@@ -23,7 +23,7 @@ use sql_types::{
     TextType,
 };
 
-use sql::QueryError;
+use sql::OutputError;
 
 use super::errors::error;
 use super::numeric::Numeric;
@@ -64,21 +64,21 @@ fn data_type(ty: SqlType) -> Option<Type> {
 pub(super) fn fields(
     columns: &[SelectColumn],
     format: &Format,
-) -> Result<Vec<FieldInfo>, QueryError> {
+) -> Result<Vec<FieldInfo>, OutputError> {
     if columns.len() > i16::MAX as usize {
-        return Err(QueryError::Unsupported);
+        return Err(OutputError::Unsupported);
     }
     if matches!(format, Format::Individual(codes) if codes.len() != columns.len() || codes.iter().any(|c| !matches!(c, 0 | 1)))
     {
-        return Err(QueryError::InvalidParameters);
+        return Err(OutputError::InvalidParameters);
     }
     columns
         .iter()
         .enumerate()
         .map(|(index, column)| {
-            let ty = data_type(column.descriptor.ty).ok_or(QueryError::Unsupported)?;
+            let ty = data_type(column.descriptor.ty).ok_or(OutputError::Unsupported)?;
             let name =
-                String::from_utf8(column.name.clone()).map_err(|_| QueryError::InvalidRow)?;
+                String::from_utf8(column.name.clone()).map_err(|_| OutputError::InvalidRow)?;
             let size = match ty {
                 Type::INT2 => 2,
                 Type::INT4 | Type::FLOAT4 => 4,
@@ -95,9 +95,9 @@ pub(super) fn encode(
     encoder: &mut DataRowEncoder,
     columns: &[SelectColumn],
     values: Vec<Value>,
-) -> Result<DataRow, QueryError> {
+) -> Result<DataRow, OutputError> {
     if columns.len() != values.len() {
-        return Err(QueryError::InvalidRow);
+        return Err(OutputError::InvalidRow);
     }
     for (column, value) in columns.iter().zip(values) {
         let result = match value {
@@ -113,16 +113,16 @@ pub(super) fn encode(
             Value::Text(bytes, _) if column.descriptor.ty == SqlType::Domain(sql_types::DomainType::Boolean) =>
                 encoder.encode_field(&(bytes.as_ref() == b"t")),
             Value::Text(bytes, _) => {
-                let text = std::str::from_utf8(&bytes).map_err(|_| QueryError::InvalidRow)?;
+                let text = std::str::from_utf8(&bytes).map_err(|_| OutputError::InvalidRow)?;
                 if text.contains('\0') {
-                    return Err(QueryError::InvalidRow);
+                    return Err(OutputError::InvalidRow);
                 }
                 encoder.encode_field(&text)
             }
             Value::Binary(bytes) => encoder.encode_field(&bytes.as_ref()),
-            _ => return Err(QueryError::Unsupported),
+            _ => return Err(OutputError::Unsupported),
         };
-        result.map_err(|_| QueryError::InvalidRow)?;
+        result.map_err(|_| OutputError::InvalidRow)?;
     }
     Ok(encoder.take_row())
 }
@@ -131,19 +131,19 @@ fn encode_integer(
     encoder: &mut DataRowEncoder,
     ty: SqlType,
     value: i128,
-) -> Result<PgWireResult<()>, QueryError> {
+) -> Result<PgWireResult<()>, OutputError> {
     Ok(match data_type(ty) {
         Some(Type::INT2) => {
-            encoder.encode_field(&i16::try_from(value).map_err(|_| QueryError::InvalidRow)?)
+            encoder.encode_field(&i16::try_from(value).map_err(|_| OutputError::InvalidRow)?)
         }
         Some(Type::INT4) => {
-            encoder.encode_field(&i32::try_from(value).map_err(|_| QueryError::InvalidRow)?)
+            encoder.encode_field(&i32::try_from(value).map_err(|_| OutputError::InvalidRow)?)
         }
         Some(Type::INT8) => {
-            encoder.encode_field(&i64::try_from(value).map_err(|_| QueryError::InvalidRow)?)
+            encoder.encode_field(&i64::try_from(value).map_err(|_| OutputError::InvalidRow)?)
         }
         Some(Type::NUMERIC) => encoder.encode_field(&Numeric(value.to_string())),
-        _ => return Err(QueryError::InvalidRow),
+        _ => return Err(OutputError::InvalidRow),
     })
 }
 
