@@ -24,6 +24,22 @@ Cargo writes the executable to `target/release/seekdb`. Set `CARGO_TARGET_DIR`
 or use `--target-dir` to select a different output directory. After populating
 the registry cache, add `--offline` for a local build.
 
+### Build a smaller executable
+
+The optional `release-small` profile uses `opt-level = "z"` and fat LTO.
+It keeps the release debug information for the separate symbol archive.
+On Linux, measure a stripped copy with the same flags as the packager.
+
+```bash
+cargo build --locked --profile release-small -p server
+strip --strip-unneeded --remove-section=.gnu_debugdata --remove-section=.debug_gdb_scripts \
+  -o target/release-small/seekdb.stripped target/release-small/seekdb
+wc -c target/release-small/seekdb.stripped
+```
+
+Size optimization can slow down queries. See the [release size measurements](rust-release-size.md)
+for the trade-offs before choosing a profile.
+
 ## Rust build declarations
 
 Declare server dependencies in `rust/server/Cargo.toml` and update
