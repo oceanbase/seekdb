@@ -1,0 +1,64 @@
+--disable_query_log
+--let $log_setting = SELECT current_value, file_value, source, pending_restart FROM information_schema.instance_settings WHERE name='syslog_level'
+--connect observer
+--switch default
+--enable_command_tag ONCE
+ALTER SYSTEM SET syslog_level='INFO,engine=DEBUG';
+--switch observer
+--eval $log_setting
+
+-- A bad assignment must leave the whole batch unapplied.
+--switch default
+--error 22023
+ALTER SYSTEM SET syslog_level='WARN', pg_port=70000;
+--error 22023
+ALTER SYSTEM SET syslog_level='bogus';
+--error 42704
+ALTER SYSTEM SET missing_parameter=1;
+--error 22023
+ALTER SYSTEM SET version='bogus';
+--error 22023
+ALTER SYSTEM SET syslog_level=NULL;
+--error 22023
+ALTER SYSTEM SET pg_port=5555 SCOPE=MEMORY;
+--switch observer
+SELECT @@global.syslog_level AS level;
+
+-- A memory override must disappear even after an abrupt restart.
+--switch default
+ALTER SYSTEM SET syslog_level='DEBUG' SCOPE=MEMORY;
+--switch observer
+--eval $log_setting
+--kill
+--start
+--eval $log_setting
+
+-- Existing sessions keep their transaction defaults. New sessions inherit the change.
+--connect observer
+--switch default
+ALTER SYSTEM SET syslog_level='DEBUG' SCOPE=MEMORY;
+ALTER SYSTEM SET syslog_level='WARN' SCOPE=SPFILE, transaction_read_only=true SCOPE=BOTH;
+--switch observer
+SELECT @@global.transaction_read_only AS global_ro, @@session.transaction_read_only AS session_ro;
+--connect new_session
+SELECT @@session.transaction_read_only AS session_ro;
+--switch default
+SET GLOBAL transaction_read_only=false;
+--switch observer
+--eval $log_setting
+--kill
+--start
+--eval $log_setting
+
+ALTER SYSTEM SET syslog_level=DEFAULT;
+--eval $log_setting
+SET GLOBAL syslog_level='DEBUG';
+ALTER SYSTEM RESET syslog_level SCOPE=SPFILE;
+--eval $log_setting
+ALTER SYSTEM SET syslog_level=@@global.syslog_level;
+--eval $log_setting
+ALTER SYSTEM RESET syslog_level, transaction_read_only;
+--eval $log_setting
+--kill
+--start
+--eval $log_setting

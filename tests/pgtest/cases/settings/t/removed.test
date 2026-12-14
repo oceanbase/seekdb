@@ -1,0 +1,14 @@
+--disable_query_log
+--error 42704
+ALTER SYSTEM SET _enable_parallel_ddl=false;
+--error 42704
+SET GLOBAL memory_budget='1G';
+--error 42704
+SET SESSION time_zone='+00:00';
+--error 42704
+SELECT @@global.sql_mode;
+SHOW VARIABLES LIKE 'time_zone';
+SHOW GLOBAL VARIABLES LIKE 'memory_budget';
+
+--expect_start_error --memory-budget=1G usage:
+--expect_start_error memory_budget=1G unknown configuration key

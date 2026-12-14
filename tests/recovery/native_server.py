@@ -177,66 +177,6 @@ def expect_error(cursor, sql, code, message=None):
         raise AssertionError(f"expected PostgreSQL SQLSTATE {code} executing {sql}")
 
 
-def run_instance_settings(binary, work):
-    directory = work / "settings"
-    log = work / "settings.log"
-    path = directory / "etc" / "seekdb.conf"
-    query = ("SELECT current_value, file_value, source, pending_restart "
-             "FROM information_schema.instance_settings WHERE name='syslog_level'")
-    with server(binary, directory, None, log) as port:
-        with connect(port, None) as client, connect(port, None) as observer:
-            result = client.execute("ALTER SYSTEM SET syslog_level='INFO,engine=DEBUG'")
-            assert result.statusmessage == "ALTER SYSTEM", result.statusmessage
-            assert observer.execute(query).fetchone() == (
-                "INFO,engine=DEBUG", "INFO,engine=DEBUG", "FILE", 0)
-            saved = path.read_bytes()
-            expect_error(client, "ALTER SYSTEM SET syslog_level='WARN', pg_port=70000", "22023")
-            expect_error(client, "ALTER SYSTEM SET syslog_level='bogus'", "22023")
-            expect_error(client, "ALTER SYSTEM SET missing_parameter=1", "42704")
-            expect_error(client, "ALTER SYSTEM SET version='bogus'", "22023")
-            expect_error(client, "ALTER SYSTEM SET _enable_parallel_ddl=false", "42704")
-            expect_error(client, "ALTER SYSTEM SET syslog_level=NULL", "22023")
-            expect_error(client, "SET GLOBAL memory_budget='1G'", "42704")
-            expect_error(client, "SET SESSION time_zone='+00:00'", "42704")
-            expect_error(client, "SELECT @@global.sql_mode", "42704")
-            assert client.execute("SHOW VARIABLES LIKE 'time_zone'").fetchall() == []
-            assert client.execute("SHOW GLOBAL VARIABLES LIKE 'memory_budget'").fetchall() == []
-            expect_error(client, "ALTER SYSTEM SET pg_port=5555 SCOPE=MEMORY", "22023")
-            assert observer.execute("SELECT @@GLOBAL.syslog_level").fetchone() == (
-                "INFO,engine=DEBUG",)
-            client.execute("ALTER SYSTEM SET syslog_level='DEBUG' SCOPE=MEMORY")
-            assert path.read_bytes() == saved
-            client.execute("ALTER SYSTEM SET syslog_level='WARN' SCOPE=SPFILE, "
-                           "transaction_read_only=true SCOPE=BOTH")
-            assert observer.execute("SELECT @@global.transaction_read_only, "
-                                    "@@session.transaction_read_only").fetchone() == (1, 0)
-            with connect(port, None) as new_session:
-                assert new_session.execute("SELECT @@session.transaction_read_only").fetchone() == (1,)
-            client.execute("SET GLOBAL transaction_read_only=false")
-            assert observer.execute(query).fetchone() == ("DEBUG", "WARN", "MEMORY", 1)
-    with server(binary, directory, None, log) as port, connect(port, None) as client:
-        assert client.execute(query).fetchone() == ("WARN", "WARN", "FILE", 0)
-        client.execute("ALTER SYSTEM SET syslog_level=DEFAULT")
-        assert client.execute(query).fetchone() == ("INFO", None, "DEFAULT", 0)
-        client.execute("SET GLOBAL syslog_level='DEBUG'")
-        client.execute("ALTER SYSTEM RESET syslog_level SCOPE=SPFILE")
-        assert client.execute(query).fetchone() == ("DEBUG", None, "MEMORY", 1)
-        client.execute("ALTER SYSTEM SET syslog_level=@@global.syslog_level")
-        assert client.execute(query).fetchone() == ("DEBUG", "DEBUG", "FILE", 0)
-        client.execute("ALTER SYSTEM RESET syslog_level, transaction_read_only")
-        assert client.execute(query).fetchone() == ("INFO", None, "DEFAULT", 0)
-    with server(binary, directory, None, log) as port, connect(port, None) as client:
-        assert client.execute(query).fetchone() == ("INFO", None, "DEFAULT", 0)
-
-    rejected = subprocess.run([binary, "--memory-budget=1G"], cwd=directory,
-                              capture_output=True, text=True, timeout=10)
-    assert rejected.returncode and "usage:" in rejected.stderr, rejected
-    with path.open("a") as file:
-        file.write("memory_budget = 1G\n")
-    rejected = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
-    assert rejected.returncode and "unknown configuration key" in rejected.stderr, rejected
-
-
 def run_error_fields(binary, work):
     password = secrets.token_hex(16)
     with server(binary, work / "diagnostics", password, work / "diagnostics.log") as port:
@@ -628,7 +568,6 @@ def main():
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
-        run_instance_settings(binary, Path(directory))
         run_error_fields(binary, Path(directory))
         run_database_login(binary, Path(directory))
         run_catalog(binary, Path(directory))
@@ -638,7 +577,7 @@ def main():
         run_char_defaults(binary, Path(directory))
         run_unique_index_race(binary, Path(directory))
         run_concurrent_clients(binary, Path(directory))
-    print("Native PostgreSQL login, instance settings, streamed LOBs, catalog identity, command tags, "
+    print("Native PostgreSQL login, streamed LOBs, catalog identity, command tags, "
           "row lock waits, prepared statements, unique index contention and concurrent writes passed")
 
 
