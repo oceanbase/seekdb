@@ -1,0 +1,35 @@
+# Exercise durable AI writeback in an ordinary database without a mock endpoint.
+# An unconfigured model produces a failed result, which still has to commit.
+create database ai_backfill_commit;
+call DBMS_AI_SERVICE.CREATE_AI_MODEL('ai_backfill_commit_model',
+  '{"type":"completion","model_name":"unused"}');
+create table ai_backfill_commit.docs(id int primary key, body varchar(80));
+insert into ai_backfill_commit.docs values (1, 'historical');
+alter table ai_backfill_commit.docs add column answer varchar(100) AI COLUMN (
+  AI_COMPLETE('ai_backfill_commit_model', body)
+) WITH (sync_mode='async', max_retries=0);
+
+let $wait_condition = SELECT COUNT(*) = 1 FROM oceanbase.__all_ai_column a
+  JOIN oceanbase.__all_table t ON t.table_id = a.table_id
+  JOIN oceanbase.__all_database d ON d.database_id = t.database_id
+  WHERE d.database_name = 'ai_backfill_commit' AND t.table_name = 'docs'
+    AND a.scan_spec = a.spec_version AND a.backfilled_spec = a.spec_version
+    AND a.scan_fence > 0
+    AND a.scan_fence <= (SELECT CAST(column_value AS UNSIGNED) FROM oceanbase.__all_core_table
+      WHERE table_name = '__all_global_stat' AND column_name = 'change_stream_applied_scn');
+--disable_query_log
+--source include/wait_condition.inc
+--enable_query_log
+select id, body, answer from ai_backfill_commit.docs;
+
+alter table ai_backfill_commit.docs modify column answer varchar(100) AI COLUMN (
+  AI_COMPLETE('ai_backfill_commit_model', concat('new:', body))
+) WITH (sync_mode='async', max_retries=0);
+
+--disable_query_log
+--source include/wait_condition.inc
+--enable_query_log
+select id, body, answer from ai_backfill_commit.docs;
+
+drop database ai_backfill_commit;
+call DBMS_AI_SERVICE.DROP_AI_MODEL('ai_backfill_commit_model');

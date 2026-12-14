@@ -1,0 +1,19 @@
+create database ai_backfill_commit;
+call DBMS_AI_SERVICE.CREATE_AI_MODEL('ai_backfill_commit_model',
+'{"type":"completion","model_name":"unused"}');
+create table ai_backfill_commit.docs(id int primary key, body varchar(80));
+insert into ai_backfill_commit.docs values (1, 'historical');
+alter table ai_backfill_commit.docs add column answer varchar(100) AI COLUMN (
+AI_COMPLETE('ai_backfill_commit_model', body)
+) WITH (sync_mode='async', max_retries=0);
+select id, body, answer from ai_backfill_commit.docs;
+id	body	answer
+1	historical	NULL
+alter table ai_backfill_commit.docs modify column answer varchar(100) AI COLUMN (
+AI_COMPLETE('ai_backfill_commit_model', concat('new:', body))
+) WITH (sync_mode='async', max_retries=0);
+select id, body, answer from ai_backfill_commit.docs;
+id	body	answer
+1	historical	NULL
+drop database ai_backfill_commit;
+call DBMS_AI_SERVICE.DROP_AI_MODEL('ai_backfill_commit_model');
