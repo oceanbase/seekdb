@@ -102,10 +102,12 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
         return Ok(assignment.diagnostic());
     }
     if let Some(failure) = engine::transaction_failure(&error) {
-        if failure == Failure::CommitUnknown {
-            tracing::error!(%error, "SQL commit outcome unknown");
-        }
-        return Ok(transaction(failure));
+        let report = transaction(failure);
+        return Ok(if failure == Failure::CommitUnknown {
+            report.with_log_detail(error.to_string())
+        } else {
+            report
+        });
     }
     if let Some(catalog) = error.downcast_ref::<Catalog>() {
         let state = match catalog {
@@ -121,21 +123,16 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
         }
     }
 
-    tracing::error!(%error, "SQL execution failed");
-    if error.find::<error::resource::DiskFull>().is_some()
+    let report = if error.find::<error::resource::DiskFull>().is_some()
         || error
             .find::<io::Error>()
             .is_some_and(|e| e.kind() == io::ErrorKind::StorageFull)
     {
-        return Ok(Diagnostic::error(
-            SqlState::DISK_FULL,
-            "no space left on device",
-        ));
-    }
-    Ok(Diagnostic::error(
-        SqlState::INTERNAL_ERROR,
-        "internal error",
-    ))
+        Diagnostic::error(SqlState::DISK_FULL, "no space left on device")
+    } else {
+        Diagnostic::error(SqlState::INTERNAL_ERROR, "internal error")
+    };
+    Ok(report.with_log_detail(error.to_string()))
 }
 
 fn transaction(failure: Failure) -> Diagnostic {

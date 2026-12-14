@@ -12,29 +12,70 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use pgwire::api::{ClientInfo, ErrorHandler};
 use pgwire::error::{ErrorInfo, PgWireError};
 use sql_error::{Diagnostic, Severity, SqlState};
 
+pub(super) struct ProtocolErrors;
+
+impl ErrorHandler for ProtocolErrors {
+    fn on_error<C: ClientInfo>(&self, _client: &C, error: &mut PgWireError) {
+        // pgwire calls this hook before deciding whether to close the session.
+        // UserError is also used by pgwire itself (e.g. invalid Bind messages).
+        if let PgWireError::ApiError(source) = error {
+            if let Some(diagnostic) = source.downcast_mut::<Diagnostic>() {
+                *error = encode(diagnostic);
+                return;
+            }
+        }
+        report(error.code(), error.severity(), None);
+    }
+}
+
+fn report(sqlstate: &str, severity: &str, cause: Option<&str>) {
+    // Message and detail can include SQL text, credentials, or row values.
+    let condition = SqlState::condition(sqlstate).unwrap_or("UNKNOWN");
+    if cause.is_some()
+        || sqlstate == SqlState::INTERNAL_ERROR.code()
+        || sqlstate == SqlState::STATEMENT_COMPLETION_UNKNOWN.code()
+        || sqlstate == SqlState::DISK_FULL.code()
+    {
+        tracing::error!(sqlstate, condition, severity, cause, "SQL request failed");
+    } else if severity == "FATAL"
+        || sqlstate == SqlState::PROTOCOL_VIOLATION.code()
+        || sqlstate == SqlState::DEADLOCK_DETECTED.code()
+        || sqlstate == SqlState::OUT_OF_MEMORY.code()
+    {
+        tracing::warn!(sqlstate, condition, severity, "SQL request failed");
+    } else {
+        tracing::debug!(sqlstate, condition, severity, "SQL request failed");
+    }
+}
+
 pub(super) fn diagnostic(diagnostic: Diagnostic) -> PgWireError {
+    PgWireError::ApiError(Box::new(diagnostic))
+}
+
+fn encode(diagnostic: &mut Diagnostic) -> PgWireError {
     let severity = match diagnostic.severity {
         Severity::Error => "ERROR",
         Severity::Fatal => "FATAL",
     };
-    tracing::warn!(sqlstate = diagnostic.state.code(), severity, "SQL request failed");
+    report(diagnostic.state.code(), severity, diagnostic.log_detail());
     let mut info = ErrorInfo::new(
         severity.into(),
         diagnostic.state.code().into(),
-        diagnostic.message,
+        std::mem::take(&mut diagnostic.message),
     );
     info.severity_nonlocalized = Some(severity.into());
-    info.detail = diagnostic.detail;
-    info.hint = diagnostic.hint;
+    info.detail = diagnostic.detail.take();
+    info.hint = diagnostic.hint.take();
     info.position = diagnostic.position.map(|offset| offset.to_string());
-    info.schema = diagnostic.schema;
-    info.table = diagnostic.table;
-    info.column = diagnostic.column;
-    info.datatype = diagnostic.datatype;
-    info.constraint = diagnostic.constraint;
+    info.schema = diagnostic.schema.take();
+    info.table = diagnostic.table.take();
+    info.column = diagnostic.column.take();
+    info.datatype = diagnostic.datatype.take();
+    info.constraint = diagnostic.constraint.take();
     PgWireError::UserError(Box::new(info))
 }
 

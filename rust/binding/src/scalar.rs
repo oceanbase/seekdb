@@ -825,10 +825,14 @@ impl<'sql> OperandInput<'sql> {
                     )
                 })?;
                 let decoded = converter.convert(*kind, text).map_err(|error| {
-                    if let TemporalConversionError::System(code) = error {
-                        tracing::error!(code, "temporal conversion failed");
+                    let report = sql_error::Diagnostic::error(
+                        sql_error::SqlState::INVALID_DATETIME_FORMAT, "invalid date or time",
+                    );
+                    match error {
+                        TemporalConversionError::System(code) => report
+                            .with_log_detail(format!("temporal conversion failed with code {code}")),
+                        TemporalConversionError::Unavailable => report,
                     }
-                    sql_error::Diagnostic::error(sql_error::SqlState::INVALID_DATETIME_FORMAT, "invalid date or time")
                 })?;
                 let (value, scale) = match decoded {
                     TemporalValue::Valid { value, scale } => (crate::TemporalLiteralValue::Encoded(value), scale),

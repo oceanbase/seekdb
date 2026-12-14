@@ -163,6 +163,8 @@ fn sql_diagnostics_preserve_commit_uncertainty_and_hide_storage_details() {
     let private = Error::Io(io::Error::other("/private/path"));
     let error = crate::into_diagnostic(private.into()).unwrap();
     assert_eq!(error.state, SqlState::INTERNAL_ERROR);
+    assert!(error.log_detail().is_some_and(|cause| cause.contains("/private/path")));
+    assert!(!error.to_string().contains("/private/path"));
     assert!(!error.message.contains("/private/path"));
     assert!(error.detail.is_none());
 

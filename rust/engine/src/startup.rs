@@ -75,7 +75,7 @@ impl StorageEngine {
         let tablet_path = directory.metadata_path();
         let StorageDirectory { path: directory, lock, allow_create, .. } = directory;
         let wal_path = directory.join("wal");
-        let _recovery = tracing::info_span!("recovery", path = %directory.display()).entered();
+        let _recovery = tracing::error_span!("recovery", path = %directory.display()).entered();
         tracing::info!("opening storage");
         let tablets = TabletStore::open_with_layout(
             &tablet_path, metadata, options.table_layout, durability, summary,

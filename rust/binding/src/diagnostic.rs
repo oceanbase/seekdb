@@ -58,7 +58,9 @@ pub(crate) fn insert_width(targets: usize, expressions: usize) -> error::Error {
 }
 
 pub(crate) fn invalid_span() -> error::Error {
-    Diagnostic::error(SqlState::INTERNAL_ERROR, "internal error").into()
+    Diagnostic::error(SqlState::INTERNAL_ERROR, "internal error")
+        .with_log_detail("expression span is outside the SQL source")
+        .into()
 }
 
 pub(crate) fn invalid_recursion(message: &'static str) -> error::Error {
