@@ -54,7 +54,7 @@ fn payload_width_excludes_null_bits_and_logical_parameters() {
         LogicalType::char(character),
         LogicalType::varchar(character),
     ] {
-        assert_eq!(text.physical_type(), PhysicalType::Utf8);
+        assert_eq!(text.physical_type(), PhysicalType::Bytes);
         assert_eq!(text.physical_type().fixed_width(), None);
     }
 }
@@ -228,7 +228,7 @@ fn byte_layout_keeps_distinct_sql_kinds_and_limits() {
         let logical_type = LogicalType::text(lob);
         assert_eq!(logical_type.id(), text);
         assert_eq!(logical_type.as_text_lob(), Some(lob));
-        assert_eq!(logical_type.physical_type(), PhysicalType::Utf8);
+        assert_eq!(logical_type.physical_type(), PhysicalType::Bytes);
         assert_eq!(LogicalType::blob(kind).physical_type(), PhysicalType::Bytes);
         assert_eq!(logical_type.text_type(), Some(TEXT));
         assert!(logical_type.as_character().is_none());

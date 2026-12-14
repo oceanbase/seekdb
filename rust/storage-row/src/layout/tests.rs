@@ -18,6 +18,7 @@ fn column(id: u32, physical_type: PhysicalType) -> Column {
     Column {
         id,
         physical_type,
+        validate_utf8: false,
         nullable: id != 1,
         added: 0,
         dropped: None,
@@ -39,13 +40,16 @@ fn stored_layouts_keep_their_format_tags_and_reject_unknown_codecs() {
         &[
             column(1, PhysicalType::I64),
             column(2, PhysicalType::Bytes),
-            column(3, PhysicalType::Utf8),
+            Column { validate_utf8: true, ..column(3, PhysicalType::Bytes) },
         ]
     );
     assert_eq!(layout.encode(), bytes);
     bytes[12] = 99;
     assert!(Layout::decode(&bytes).is_none());
     assert!(Layout::new(0, vec![column(1, PhysicalType::F64)]).is_none());
+    let mut key = column(1, PhysicalType::I64);
+    key.validate_utf8 = true;
+    assert!(Layout::new(0, vec![key]).is_none());
 }
 
 #[test]
@@ -55,7 +59,7 @@ fn rows_validate_fixed_width_and_utf8_but_allow_arbitrary_binary() {
         vec![
             column(1, PhysicalType::I64),
             column(2, PhysicalType::I64),
-            column(3, PhysicalType::Utf8),
+            Column { validate_utf8: true, ..column(3, PhysicalType::Bytes) },
             column(4, PhysicalType::Bytes),
         ],
     )

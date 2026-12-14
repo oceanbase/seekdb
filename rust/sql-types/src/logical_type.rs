@@ -119,8 +119,8 @@ impl LogicalTypeId {
             DateTime | Time | Timestamp => PhysicalType::I64,
             Year | Enum => PhysicalType::U16,
             Set => PhysicalType::U64,
-            Char | Varchar | TinyText | Text | MediumText | LongText => PhysicalType::Utf8,
-            Binary | Varbinary | TinyBlob | Blob | MediumBlob | LongBlob
+            Char | Varchar | TinyText | Text | MediumText | LongText
+            | Binary | Varbinary | TinyBlob | Blob | MediumBlob | LongBlob
             | Json | Geometry => PhysicalType::Bytes,
         }
     }

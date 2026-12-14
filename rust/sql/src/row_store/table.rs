@@ -290,7 +290,7 @@ impl Table {
                     integer = value.to_le_bytes();
                     Some(&integer)
                 }
-                (PhysicalType::Utf8, Value::Text(value, _))
+                (PhysicalType::Bytes, Value::Text(value, _))
                     if let Some(character_type) = logical_type.as_character() =>
                 {
                     let text = std::str::from_utf8(value).map_err(|_| Error::InvalidRow)?;
@@ -306,7 +306,7 @@ impl Table {
                         .as_bytes(),
                     )
                 }
-                (PhysicalType::Utf8, Value::Text(value, _))
+                (PhysicalType::Bytes, Value::Text(value, _))
                     if let Some(lob) = logical_type.as_text_lob() =>
                 {
                     if value.len() > lob.kind.max_bytes() as usize || std::str::from_utf8(value).is_err() {
@@ -405,6 +405,7 @@ impl Table {
             columns.push(Column {
                 id: u32::try_from(column.definition.storage.id).map_err(|_| Error::Unsupported)?,
                 physical_type,
+                validate_utf8: descriptor.logical_type.text_type().is_some(),
                 nullable: descriptor.nullable,
                 added: column.lifetime.added,
                 dropped: column.lifetime.dropped,
@@ -460,7 +461,9 @@ fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &ColumnDesc) -> Option<Valu
         (Some(bytes), PhysicalType::I64) if logical_type.id().is_signed_integer() => {
             ValueRef::Signed(i64::from_le_bytes(bytes.try_into().ok()?))
         }
-        (Some(bytes), PhysicalType::Utf8) => ValueRef::Text(bytes, logical_type.text_type()?),
+        (Some(bytes), PhysicalType::Bytes) if let Some(text) = logical_type.text_type() => {
+            ValueRef::Text(bytes, text)
+        }
         (Some(bytes), PhysicalType::Bytes)
             if logical_type.as_blob().is_some() || logical_type.id() == LogicalTypeId::Varbinary =>
         {

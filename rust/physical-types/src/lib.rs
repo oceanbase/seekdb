@@ -29,8 +29,7 @@ pub enum PhysicalType {
     F64,
     /// Arbitrary-precision signed coefficient and base-ten scale.
     BigDecimal,
-    /// UTF-8 encoded bytes. Length limits and collation belong to SQL.
-    Utf8,
+    /// Variable-length bytes. Encoding and collation are column properties.
     Bytes,
 }
 
@@ -45,7 +44,7 @@ impl PhysicalType {
             Self::U64 => Some(size_of::<u64>()),
             Self::F32 => Some(size_of::<f32>()),
             Self::F64 => Some(size_of::<f64>()),
-            Self::BigDecimal | Self::Utf8 | Self::Bytes => None,
+            Self::BigDecimal | Self::Bytes => None,
         }
     }
 }

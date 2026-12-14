@@ -22,11 +22,11 @@ mod tests;
 
 // These tags are part of the persisted layout. New execution types require
 // an explicit codec before a layout can refer to them.
-fn storage_tag(physical_type: PhysicalType) -> Option<u8> {
-    match physical_type {
-        PhysicalType::Bytes => Some(1),
-        PhysicalType::I64 => Some(2),
-        PhysicalType::Utf8 => Some(3),
+fn storage_tag(column: &Column) -> Option<u8> {
+    match (column.physical_type, column.validate_utf8) {
+        (PhysicalType::Bytes, false) => Some(1),
+        (PhysicalType::I64, false) => Some(2),
+        (PhysicalType::Bytes, true) => Some(3),
         _ => None,
     }
 }
@@ -35,6 +35,8 @@ fn storage_tag(physical_type: PhysicalType) -> Option<u8> {
 pub struct Column {
     pub id: u32,
     pub physical_type: PhysicalType,
+    /// Only byte columns can require valid UTF-8, including their missing value.
+    pub validate_utf8: bool,
     pub nullable: bool,
     pub added: u32,
     pub dropped: Option<u32>,
@@ -51,8 +53,7 @@ impl Column {
         match value {
             None => self.nullable,
             Some(bytes) => match self.physical_type {
-                PhysicalType::Bytes => true,
-                PhysicalType::Utf8 => std::str::from_utf8(bytes).is_ok(),
+                PhysicalType::Bytes => !self.validate_utf8 || std::str::from_utf8(bytes).is_ok(),
                 fixed => fixed.fixed_width() == Some(bytes.len()),
             },
         }
@@ -77,7 +78,7 @@ impl Layout {
         }
         let mut previous = 0;
         for c in &columns {
-            storage_tag(c.physical_type)?;
+            storage_tag(c)?;
             if c.id <= previous
                 || c.id == Self::GENERATION
                 || c.added > generation
@@ -108,7 +109,7 @@ impl Layout {
         bytes.extend_from_slice(&(self.columns.len() as u32).to_le_bytes());
         for c in &self.columns {
             bytes.extend_from_slice(&c.id.to_le_bytes());
-            let tag = storage_tag(c.physical_type).expect("validated by Layout::new");
+            let tag = storage_tag(c).expect("validated by Layout::new");
             bytes.extend_from_slice(&[tag, c.nullable as u8]);
             bytes.extend_from_slice(&c.added.to_le_bytes());
             bytes.extend_from_slice(&c.dropped.unwrap_or_default().to_le_bytes());
@@ -133,10 +134,10 @@ impl Layout {
         let mut columns = Vec::with_capacity(count);
         for _ in 0..count {
             let id = number(&mut bytes)?;
-            let physical_type = match bytes.split_off_first()? {
-                1 => PhysicalType::Bytes,
-                2 => PhysicalType::I64,
-                3 => PhysicalType::Utf8,
+            let (physical_type, validate_utf8) = match bytes.split_off_first()? {
+                1 => (PhysicalType::Bytes, false),
+                2 => (PhysicalType::I64, false),
+                3 => (PhysicalType::Bytes, true),
                 _ => return None,
             };
             let nullable = match bytes.split_off_first()? {
@@ -153,6 +154,7 @@ impl Layout {
             columns.push(Column {
                 id,
                 physical_type,
+                validate_utf8,
                 nullable,
                 added,
                 dropped,

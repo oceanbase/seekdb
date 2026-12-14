@@ -1264,7 +1264,7 @@ impl<T> PhysicalExprKind<T> {
             },
             F32 | F64 => Self::AssignFloating { input, target: target.as_floating()?, overflow },
             BigDecimal => Self::AssignDecimal { input, target: target.as_decimal()?, overflow },
-            Utf8 if let Some(character) = target.as_character() => Self::AssignCharacter {
+            Bytes if let Some(character) = target.as_character() => Self::AssignCharacter {
                 input, target: character, overflow,
                 assignment: if target.id() == LogicalTypeId::Char {
                     CharacterAssignment::Fixed { pad: false }
@@ -1272,7 +1272,7 @@ impl<T> PhysicalExprKind<T> {
                     CharacterAssignment::Varying
                 },
             },
-            Utf8 => Self::AssignText { input, target: target.as_text_lob()?, overflow },
+            Bytes if let Some(target) = target.as_text_lob() => Self::AssignText { input, target, overflow },
             Bytes => match target.id() {
                 LogicalTypeId::Json => Self::AssignJson(input),
                 LogicalTypeId::Geometry => Self::AssignGeometry(input),

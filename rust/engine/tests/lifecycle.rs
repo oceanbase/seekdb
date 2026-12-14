@@ -589,6 +589,7 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
     let key = Column {
         id: 16,
         physical_type: PhysicalType::I64,
+        validate_utf8: false,
         nullable: false,
         added: 0,
         dropped: None,
@@ -602,6 +603,7 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
             Column {
                 id: 17,
                 physical_type: PhysicalType::Bytes,
+                validate_utf8: false,
                 nullable: false,
                 added: 1,
                 dropped: None,

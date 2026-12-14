@@ -59,7 +59,6 @@ impl Numbers {
             PhysicalType::F64 => Self::Float64(Vec::new()),
             PhysicalType::Null
             | PhysicalType::Bytes
-            | PhysicalType::Utf8
             | PhysicalType::BigDecimal => return None,
         })
     }
