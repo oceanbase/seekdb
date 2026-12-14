@@ -229,6 +229,7 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(feature = "test-support")]
     pub(crate) fn pin_all(&self) -> std::result::Result<Vec<PhysicalTablet>, super::Error> {
         let _publish = self.publication()?;
         let snapshot = Arc::new(self.metadata.snapshot()?);
