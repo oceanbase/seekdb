@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Batch operators over candidate indexes and snapshot-bound row lookups.
+//! ColumnBatch operators over candidate indexes and snapshot-bound row lookups.
 
 use fulltext::ranker::{self, DocId, Hit, MatchRule, Mode, Query, Ranker, Source};
-use row_data::Value;
+use row_data::TypedValue;
 use std::num::NonZeroUsize;
 
 use crate::{BatchSource, ExecContext, ReadInterruption};
@@ -26,7 +26,7 @@ const BATCH_ROWS: usize = 64;
 pub trait CandidateLookup {
     type Error: From<ReadInterruption>;
 
-    fn lookup(&mut self, key: u64) -> Result<Option<Value>, Self::Error>;
+    fn lookup(&mut self, key: u64) -> Result<Option<TypedValue>, Self::Error>;
 }
 
 /// An analyzed query and its physical posting streams on one snapshot.
@@ -34,7 +34,7 @@ pub trait FulltextSource: Source {
     type Error: From<ReadInterruption>;
 
     fn terms(&self) -> usize;
-    fn lookup_document(&mut self, id: DocId) -> Result<Option<Value>, Self::Error>;
+    fn lookup_document(&mut self, id: DocId) -> Result<Option<TypedValue>, Self::Error>;
     fn rank_error(&self, error: ranker::Error) -> Self::Error;
 }
 
@@ -66,7 +66,7 @@ impl<'a, S: FulltextSource> FulltextScan<'a, S> {
 }
 
 impl<S: FulltextSource> BatchSource for FulltextScan<'_, S> {
-    type Row = Value;
+    type Row = TypedValue;
     type Error = S::Error;
 
     fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, S::Error> {
@@ -104,7 +104,7 @@ impl<'a, S> AnnScan<'a, S> {
 }
 
 impl<S: CandidateLookup> BatchSource for AnnScan<'_, S> {
-    type Row = Value;
+    type Row = TypedValue;
     type Error = S::Error;
 
     fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, S::Error> {

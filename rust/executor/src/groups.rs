@@ -15,34 +15,30 @@
 //! Ordered grouping and window operators compare bound slots in the incoming batch.
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
-use crate::MemoryLimit;
 use crate::plan::{AggregateExpr, SortKey};
-use row_data::{Batch, BatchWriter, NullOrder, Value, ValueRef};
+use crate::MemoryLimit;
+use row_data::{ColumnBatch, ColumnBatchWriter, NullOrder, ScalarView, TypedValue};
 use scalar::{Decimal, Error, InputSlot};
 use std::cmp::Ordering;
 
 fn same_group(
-    previous: &[Value],
-    batch: &Batch,
+    previous: &[TypedValue],
+    batch: &ColumnBatch,
     row: usize,
     keys: &[SortKey],
 ) -> Result<bool, Error> {
     for (value, key) in previous.iter().zip(keys) {
         let next = batch.column(key.slot.0)?.get(row)?;
-        if value
-            .as_ref()
-            .compare_for_ordering(next, NullOrder::First)?
-            != Ordering::Equal
-        {
+        if value.view().compare_for_ordering(next, NullOrder::First)? != Ordering::Equal {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
-fn group_keys(batch: &Batch, row: usize, keys: &[SortKey]) -> Result<Vec<Value>, Error> {
+fn group_keys(batch: &ColumnBatch, row: usize, keys: &[SortKey]) -> Result<Vec<TypedValue>, Error> {
     keys.iter()
-        .map(|k| Ok(batch.column(k.slot.0)?.get_owned(row)?))
+        .map(|k| Ok(batch.column(k.slot.0)?.get_value(row)?))
         .collect()
 }
 
@@ -52,7 +48,7 @@ pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    let mut previous: Option<Vec<Value>> = None;
+    let mut previous: Option<Vec<TypedValue>> = None;
     let mut memory = budget.reserve();
     run(&mut |max| loop {
         let Some(batch) = child(max)? else {
@@ -87,14 +83,14 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     let mut number = 0_u64;
-    let mut previous: Option<Vec<Value>> = None;
+    let mut previous: Option<Vec<TypedValue>> = None;
     let mut memory = budget.reserve();
     run(&mut |max| {
         let Some(batch) = child(max)? else {
             return Ok(None);
         };
-        let mut out = BatchWriter::new(batch.row_count(), batch.width());
-        for slot in 0..batch.width() {
+        let mut out = ColumnBatchWriter::new(batch.row_count(), batch.column_count());
+        for slot in 0..batch.column_count() {
             if slot != output.0 {
                 out.forward(slot, &batch, slot).map_err(Error::from)?;
             }
@@ -117,7 +113,7 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
                 .checked_add(1)
                 .ok_or(Error::IntegerDomainOutOfRange)?;
             column
-                .set(row, Value::Unsigned(number))
+                .set(row, TypedValue::unsigned(number))
                 .map_err(Error::from)?;
         }
         Ok(Some(out.finish().map_err(Error::from)?))
@@ -125,15 +121,15 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
 }
 
 struct Group {
-    key: Vec<Value>,
+    key: Vec<TypedValue>,
     // Only GROUP BY outputs and accumulator states survive an input batch.
-    output_keys: Vec<Value>,
+    output_keys: Vec<TypedValue>,
     states: Vec<Option<i128>>,
 }
 
 impl Group {
     fn new(
-        batch: &Batch,
+        batch: &ColumnBatch,
         row: usize,
         keys: &[SortKey],
         expressions: &[AggregateExpr],
@@ -143,7 +139,7 @@ impl Group {
             .iter()
             .filter_map(|expr| match expr {
                 AggregateExpr::GroupKey(slot) => {
-                    Some(batch.column(slot.0).and_then(|c| c.get_owned(row)))
+                    Some(batch.column(slot.0).and_then(|c| c.get_value(row)))
                 }
                 _ => None,
             })
@@ -167,7 +163,7 @@ impl Group {
 
     fn accumulate(
         &mut self,
-        batch: &Batch,
+        batch: &ColumnBatch,
         row: usize,
         expressions: &[AggregateExpr],
     ) -> Result<(), Error> {
@@ -176,13 +172,13 @@ impl Group {
                 AggregateExpr::GroupKey(_) => continue,
                 AggregateExpr::CountAll => 1,
                 AggregateExpr::Count(slot) => match batch.column(slot.0)?.get(row)? {
-                    ValueRef::Null => continue,
+                    ScalarView::Null(_) => continue,
                     _ => 1,
                 },
                 AggregateExpr::Sum { slot, .. } => match batch.column(slot.0)?.get(row)? {
-                    ValueRef::Null => continue,
-                    ValueRef::Signed(x) => i128::from(x),
-                    ValueRef::Unsigned(x) => i128::from(x),
+                    ScalarView::Null(_) => continue,
+                    ScalarView::Signed(x, _) => i128::from(x),
+                    ScalarView::Unsigned(x, _) => i128::from(x),
                     _ => return Err(Error::TypeMismatch),
                 },
             };
@@ -198,7 +194,7 @@ impl Group {
 
     fn emit(
         self,
-        out: &mut BatchWriter,
+        out: &mut ColumnBatchWriter,
         row: usize,
         expressions: &[AggregateExpr],
     ) -> Result<(), Error> {
@@ -206,17 +202,20 @@ impl Group {
         for (slot, (expr, state)) in expressions.iter().zip(self.states).enumerate() {
             let value = match expr {
                 AggregateExpr::GroupKey(_) => keys.next().ok_or(Error::InvalidRow)?,
-                AggregateExpr::CountAll | AggregateExpr::Count(_) => Value::Signed(
+                AggregateExpr::CountAll | AggregateExpr::Count(_) => TypedValue::bigint(
                     i64::try_from(state.unwrap_or_default())
                         .map_err(|_| Error::IntegerDomainOutOfRange)?,
                 ),
-                AggregateExpr::Sum { result_decimal_type, .. } => match state {
-                    Some(n) => Value::Decimal(
+                AggregateExpr::Sum {
+                    result_decimal_type,
+                    ..
+                } => match state {
+                    Some(n) => TypedValue::decimal_with_type(
+                        *result_decimal_type,
                         Decimal::parse_literal(n.to_string().as_bytes(), *result_decimal_type)
-                            .map_err(Error::Decimal)?
-                            .into(),
-                    ),
-                    None => Value::Null,
+                            .map_err(Error::Decimal)?,
+                    )?,
+                    None => TypedValue::null(scalar::LogicalType::decimal(*result_decimal_type)),
                 },
             };
             out.column(slot)?.set(row, value)?;
@@ -233,7 +232,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    let mut pending = Batch::empty_columns(0);
+    let mut pending = ColumnBatch::empty_columns(0);
     let mut next = 0;
     let mut group: Option<Group> = None;
     let mut end = false;
@@ -242,7 +241,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
         if end {
             return Ok(None);
         }
-        let mut out = BatchWriter::new(max.get(), exprs.len());
+        let mut out = ColumnBatchWriter::new(max.get(), exprs.len());
         let mut count = 0;
         while count < max.get() {
             if next == pending.row_count() {

@@ -19,7 +19,7 @@ use binding::bound::{BoundColumnRef, BoundExpr, BoundTable, CatalogColumnId};
 use catalog_metadata::{FulltextIndex};
 use crate::codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
-use row_data::{ColumnDesc, Value};
+use row_data::{ColumnDesc, TypedValue};
 use sql_types::LogicalType;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -137,7 +137,7 @@ impl<T, I> CompiledQuery<T, I> {
     }
 
     pub fn execute<R>(
-        &self, parameters: &[Value], reader: &R, control: ExecContext<'_>,
+        &self, parameters: &[TypedValue], reader: &R, control: ExecContext<'_>,
         eval: scalar::EvalContext<'_>,
         consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
     ) -> Result<(), R::Error>

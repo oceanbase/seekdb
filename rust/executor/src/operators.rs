@@ -17,19 +17,19 @@ use std::num::NonZeroUsize;
 use std::vec::IntoIter;
 
 use crate::plan::SortKey;
-use row_data::{NullOrder, Value, ValueRef};
+use row_data::{NullOrder, TypedValue, ScalarView};
 use scalar::Error;
 
 use crate::{BatchSource, MemoryLimit, memory::{MemoryBudget, Reservation}};
 use crate::spill::{SortRow, Spill, SpillBudget};
 
-type Row = Vec<Value>;
+type SortValues = Vec<TypedValue>;
 type Check<'a, E> = &'a dyn Fn() -> Result<(), E>;
 
-fn compare(left: &Row, right: &Row, keys: &[SortKey]) -> Result<Ordering, Error> {
+fn compare(left: &SortValues, right: &SortValues, keys: &[SortKey]) -> Result<Ordering, Error> {
     for key in keys {
-        let left = left.get(key.slot.0).ok_or(Error::InvalidRow)?.as_ref();
-        let right = right.get(key.slot.0).ok_or(Error::InvalidRow)?.as_ref();
+        let left = left.get(key.slot.0).ok_or(Error::InvalidRow)?.view();
+        let right = right.get(key.slot.0).ok_or(Error::InvalidRow)?.view();
         let nulls = if key.nulls_first {
             NullOrder::First
         } else {
@@ -39,8 +39,8 @@ fn compare(left: &Row, right: &Row, keys: &[SortKey]) -> Result<Ordering, Error>
         if order != Ordering::Equal {
             return Ok(
                 if key.descending
-                    && !matches!(left, ValueRef::Null)
-                    && !matches!(right, ValueRef::Null)
+                    && !matches!(left, ScalarView::Null(_))
+                    && !matches!(right, ScalarView::Null(_))
                 {
                     order.reverse()
                 } else {
@@ -114,7 +114,7 @@ impl<'a, S: BatchSource> Sort<'a, S> {
     }
 }
 
-impl<S: BatchSource<Row = Row>> Sort<'_, S>
+impl<S: BatchSource<Row = SortValues>> Sort<'_, S>
 where
     S::Error: From<Error> + From<MemoryLimit>,
 {
@@ -155,14 +155,14 @@ where
     }
 }
 
-impl<S: BatchSource<Row = Row>> BatchSource for Sort<'_, S>
+impl<S: BatchSource<Row = SortValues>> BatchSource for Sort<'_, S>
 where
     S::Error: From<Error> + From<MemoryLimit>,
 {
-    type Row = Row;
+    type Row = SortValues;
     type Error = S::Error;
 
-    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Row>>, S::Error> {
+    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<SortValues>>, S::Error> {
         if let Some(mut input) = self.input.take() {
             let mut rows = Vec::new();
             while let Some(batch) = input.next_batch(max_rows)? {

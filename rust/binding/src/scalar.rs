@@ -2257,7 +2257,9 @@ fn concat_type(
             }
             Decimal if operand_type.precision() >= 0 && operand_type.scale() >= 0 => {
                 numeric = true;
-                i32::from(operand_type.precision()) + i32::from(operand_type.scale() > 0) + 1
+                // DECIMAL(p,p) prints a leading zero, e.g. -0.20.
+                i32::from(operand_type.precision()) + i32::from(operand_type.scale() > 0)
+                    + i32::from(operand_type.precision() == operand_type.scale()) + 1
             }
             _ => return None,
         };

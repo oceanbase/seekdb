@@ -24,7 +24,7 @@ use executor::{
     PartitionReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader,
 };
 use executor::plan::{AnnSearch, FulltextSearch};
-use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
+use row_data::{ColumnDesc, Row, RowAccess, RowLayout, TypedValue};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
 use sql_types::{CollationCoercibility, LogicalType};
 use variables::{instance::Snapshot, Key};
@@ -125,32 +125,22 @@ fn text_type(nullable: bool) -> ExpressionType {
     }), nullable)
 }
 
-fn integer_type() -> LogicalType {
-    LogicalType::BIGINT
-}
-
-pub(crate) fn text(value: impl AsRef<[u8]>) -> Value {
+pub(crate) fn text(value: impl AsRef<[u8]>) -> TypedValue {
     let kind = text_type(false)
         .logical_type.as_character()
         .expect("system view text is VARCHAR");
-    Value::Text(value.as_ref().into(), kind.text)
+    TypedValue::text(value.as_ref().into(), kind.text)
 }
 
-pub(crate) fn column(name: &[u8], value: &Value) -> SelectColumn {
-    let logical_type = match value {
-        Value::Signed(_) => integer_type(),
-        Value::Unsigned(_) => LogicalType::UNSIGNED_BIGINT,
-        Value::Decimal(value) => LogicalType::decimal(value.exact_type()),
-        _ => text_type(false)
-            .logical_type,
-    };
+pub(crate) fn column(name: &[u8], value: &TypedValue) -> SelectColumn {
+    let logical_type=if value.is_null() || value.logical_type().text_type().is_some(){text_type(false).logical_type}else{value.logical_type()};
     SelectColumn {
         display_length: None,
         computed: true,
         primary_key: false,
         descriptor: ColumnDesc {
             logical_type,
-            nullable: matches!(value, Value::Null),
+            nullable: value.is_null(),
         },
         database: Vec::new(),
         table: Vec::new(),
@@ -179,7 +169,7 @@ pub(crate) fn select(
     query: QuerySource<'_>,
     relation: Relation,
     config: &Snapshot,
-    parameters: Option<&[Value]>,
+    parameters: Option<&[TypedValue]>,
 ) -> Result<QueryRows, QueryError> {
     let plan = select_plan(query, relation, parameters.is_some())?;
     let view = View {
@@ -193,9 +183,9 @@ pub(crate) fn select(
                         text(config.effective.get(key).to_string()),
                         config
                             .file_value(key)
-                            .map_or(Value::Null, |value| text(value.to_string())),
+                            .map_or(TypedValue::NULL, |value| text(value.to_string())),
                         text(config.source(key)),
-                        Value::Signed(i64::from(config.pending_restart(key))),
+                        TypedValue::bigint(i64::from(config.pending_restart(key))),
                     ]
                 })
                 .collect(),
@@ -208,17 +198,17 @@ pub(crate) fn select(
                     .into_iter()
                     .map(|(name, oid)| {
                         vec![
-                            Value::Signed(i64::from(oid)),
+                            TypedValue::bigint(i64::from(oid)),
                             text(name),
-                            Value::Signed(PUBLIC_NAMESPACE_OID),
+                            TypedValue::bigint(PUBLIC_NAMESPACE_OID),
                             text("r"),
                         ]
                     })
                     .collect()
             }
             Relation::Namespace => vec![
-                vec![Value::Signed(PUBLIC_NAMESPACE_OID), text("public")],
-                vec![Value::Signed(PG_CATALOG_NAMESPACE_OID), text("pg_catalog")],
+                vec![TypedValue::bigint(PUBLIC_NAMESPACE_OID), text("public")],
+                vec![TypedValue::bigint(PG_CATALOG_NAMESPACE_OID), text("pg_catalog")],
             ],
         },
     };
@@ -240,7 +230,7 @@ pub(crate) fn select(
 
 struct View {
     relation: Relation,
-    rows: Vec<Vec<Value>>,
+    rows: Vec<Vec<TypedValue>>,
 }
 
 impl ReadCatalog for View {
@@ -314,17 +304,17 @@ impl ReadCatalog for View {
 }
 
 struct ViewCursor<'a> {
-    rows: std::slice::Iter<'a, Vec<Value>>,
+    rows: std::slice::Iter<'a, Vec<TypedValue>>,
     layout: &'static RowLayout,
 }
 
 impl Cursor for ViewCursor<'_> {
     type Error = QueryError;
 
-    fn advance(&mut self) -> Result<Option<impl Row + '_>, QueryError> {
+    fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, QueryError> {
         self.rows
             .next()
-            .map(|row| OwnedRow::new(self.layout, row.clone()).map_err(|_| QueryError::InvalidRow))
+            .map(|row| Row::new(self.layout, row.clone()).map_err(|_| QueryError::InvalidRow))
             .transpose()
     }
 }
@@ -381,7 +371,7 @@ impl IndexReader for View {
         &'a self,
         _: &'a Relation,
         _: &'a (),
-        _: &Value,
+        _: &TypedValue,
     ) -> Result<ViewCursor<'a>, QueryError> {
         Err(QueryError::Unsupported)
     }

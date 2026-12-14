@@ -122,7 +122,7 @@ pub(super) fn project_query<'sql, T, I>(
                 window = Some((scalar::InputSlot(slots.len()), &expression.specification));
                 // The window operator fills this output slot after sorting.
                 columns.push(ColumnDesc { logical_type: LogicalType::NULL, nullable: true });
-                slots.push(scalar::PhysicalExpr::constant(row_data::Value::Null));
+                slots.push(scalar::PhysicalExpr::constant(row_data::TypedValue::NULL));
                 slot_expressions.push(&item.expression);
                 continue;
             }
@@ -306,7 +306,7 @@ pub use write::{generate_write, ColumnDefault, LoweredWrite, WriteColumn};
 mod tests {
     use binding::bound::{ColumnRef, Comparison, BoundExpr, BoundPredicate, RelationId, BoundColumnRef};
     use sql_types::column::{ExpressionType, LogicalTypeId};
-    use row_data::Value;
+    use row_data::TypedValue;
     use super::Lowering;
     use sql_types::{TextCollation, TextType, CollationCoercibility};
 
@@ -328,8 +328,8 @@ mod tests {
             operator: Comparison::Equal, left: text(16), right: text(21),
         }).unwrap();
         let projection = compiler.expression(&text(16)).unwrap();
-        let row = [Value::Signed(5), Value::Text(b"e"[..].into(), text_type),
-            Value::Text("É ".as_bytes().into(), text_type)];
+        let row = [TypedValue::bigint(5), TypedValue::text(b"e"[..].into(), text_type),
+            TypedValue::text("É ".as_bytes().into(), text_type)];
         assert_eq!(equivalent.evaluate(&row).unwrap().truth(), Ok(row_data::Truth::True));
         assert_eq!(projection.evaluate(&row).unwrap(), row[2]);
     }

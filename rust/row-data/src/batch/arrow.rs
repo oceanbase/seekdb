@@ -15,8 +15,8 @@
 //! Positional exchange with Arrow. The caller owns the result names and SQL
 //! metadata and can reuse one Arrow schema for all batches of a query.
 
-use super::{Batch, BatchWriter, ByteKind, ColumnData, ColumnReader, NumberArray};
-use crate::{RowLayout, Value, ValueRef};
+use super::{ByteKind, ColumnBatch, ColumnBatchWriter, ColumnData, NumberArray, Vector};
+use crate::{RowLayout, ScalarView, TypedValue};
 use arrow_array::{
     Array, ArrayRef, BinaryArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
     Int8Array, NullArray, RecordBatch, RecordBatchOptions, StringArray, UInt16Array, UInt32Array,
@@ -218,9 +218,9 @@ fn character(field: &Field) -> Result<CharacterType, ArrowError> {
     })
 }
 
-impl Batch {
+impl ColumnBatch {
     pub fn to_arrow(&self, schema: SchemaRef) -> Result<RecordBatch, ArrowError> {
-        if schema.fields.len() != self.width() {
+        if schema.fields.len() != self.column_count() {
             return Err(invalid("column count differs from Arrow schema"));
         }
         let arrays = self
@@ -240,13 +240,13 @@ impl Batch {
         )
     }
 
-    /// The caller retains the boundary schema when SQL declarations or result
-    /// names are required. Only lossless payload mappings are accepted.
+    /// Restore the SQL declaration per vector. Names and nullability belong
+    /// to the result schema retained by the caller.
     pub fn from_arrow(input: &RecordBatch) -> Result<Self, ArrowError> {
-        let mut out = BatchWriter::new(input.num_rows(), input.num_columns());
+        let mut out = ColumnBatchWriter::new(input.num_rows(), input.num_columns());
         for (slot, array) in input.columns().iter().enumerate() {
             check_declaration(input.schema_ref().field(slot), array)?;
-            let column = ColumnReader::from_arrow(array, input.schema_ref().field(slot))?;
+            let column = Vector::from_arrow(array, input.schema_ref().field(slot))?;
             out.attach(slot, column)
                 .map_err(|_| invalid("invalid Arrow column length"))?;
         }
@@ -255,7 +255,7 @@ impl Batch {
     }
 }
 
-impl ColumnReader {
+impl Vector {
     fn to_arrow(&self, field: &Field) -> Result<ArrayRef, ArrowError> {
         let arrow_type = field.data_type();
         if self.indices.is_none() {
@@ -287,11 +287,11 @@ impl ColumnReader {
             ($array:ty, $variant:ident, $native:ty) => {{
                 let values = (0..self.len)
                     .map(|i| match self.get(i) {
-                        Ok(ValueRef::$variant(x)) => Ok(Some(
+                        Ok(ScalarView::$variant(x, _)) => Ok(Some(
                             <$native>::try_from(x)
                                 .map_err(|_| invalid("integer exceeds Arrow width"))?,
                         )),
-                        Ok(ValueRef::Null) => Ok(None),
+                        Ok(ScalarView::Null(_)) => Ok(None),
                         _ => Err(invalid("SQL integer payload mismatch")),
                     })
                     .collect::<Result<Vec<_>, ArrowError>>()?;
@@ -302,8 +302,8 @@ impl ColumnReader {
             ($array:ty, $variant:ident) => {{
                 let values = (0..self.len)
                     .map(|row| match self.get(row) {
-                        Ok(ValueRef::$variant(x)) => Ok(Some(x)),
-                        Ok(ValueRef::Null) => Ok(None),
+                        Ok(ScalarView::$variant(x, _)) => Ok(Some(x)),
+                        Ok(ScalarView::Null(_)) => Ok(None),
                         _ => Err(invalid("SQL payload does not match Arrow field type")),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -324,8 +324,8 @@ impl ColumnReader {
             DataType::Binary => {
                 let values = (0..self.len)
                     .map(|i| match self.get(i) {
-                        Ok(ValueRef::Binary(b)) => Ok(Some(b)),
-                        Ok(ValueRef::Null) => Ok(None),
+                        Ok(ScalarView::Binary(b, _)) => Ok(Some(b)),
+                        Ok(ScalarView::Null(_)) => Ok(None),
                         _ => Err(invalid("invalid SQL binary payload")),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -346,7 +346,7 @@ impl ColumnReader {
                 }
                 let values = (0..self.len)
                     .map(|i| match self.get(i) {
-                        Ok(ValueRef::Text(bytes, t)) if t == c.text => {
+                        Ok(ScalarView::Text(bytes, t, _)) if t == c.text => {
                             let s = std::str::from_utf8(bytes)
                                 .map_err(|_| invalid("invalid UTF8 in SQL text"))?;
                             if s.chars().count() > c.max_chars as usize {
@@ -354,14 +354,16 @@ impl ColumnReader {
                             }
                             Ok(Some(s))
                         }
-                        Ok(ValueRef::Null) => Ok(None),
+                        Ok(ScalarView::Null(_)) => Ok(None),
                         _ => Err(invalid("SQL text metadata mismatch")),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 check_offsets(values.iter().flatten().map(|s| s.as_bytes()))?;
                 Arc::new(StringArray::from(values))
             }
-            DataType::Null if (0..self.len).all(|i| matches!(self.get(i), Ok(ValueRef::Null))) => {
+            DataType::Null
+                if (0..self.len).all(|i| matches!(self.get(i), Ok(ScalarView::Null(_)))) =>
+            {
                 Arc::new(NullArray::new(self.len))
             }
             _ => return Err(invalid("unsupported SQL to Arrow payload mapping")),
@@ -392,7 +394,7 @@ impl ColumnReader {
             DataType::Int64 => {
                 ColumnData::Numeric(NumberArray::Signed(downcast!(Int64Array).clone()))
             }
-            DataType::Null => ColumnData::Constant(Value::Null),
+            DataType::Null => ColumnData::Constant(TypedValue::NULL),
             DataType::Int8 => widen!(Int8Array, Int64Array, Signed),
             DataType::Int16 => widen!(Int16Array, Int64Array, Signed),
             DataType::Int32 => widen!(Int32Array, Int64Array, Signed),
@@ -417,6 +419,60 @@ impl ColumnReader {
             }
             _ => return Err(invalid("unsupported Arrow to SQL payload mapping")),
         };
-        Ok(Self::new(data, len))
+        let medium = field.metadata().contains_key("seekdb.sql.integer_bits");
+        let declaration = match array.data_type() {
+            DataType::Null => LogicalType::NULL,
+            DataType::Int8 => LogicalType::TINYINT,
+            DataType::Int16 => LogicalType::SMALLINT,
+            DataType::Int32 if medium => LogicalType::MEDIUMINT,
+            DataType::Int32 => LogicalType::INTEGER,
+            DataType::Int64 => LogicalType::BIGINT,
+            DataType::UInt8 => LogicalType::UNSIGNED_TINYINT,
+            DataType::UInt16 => LogicalType::UNSIGNED_SMALLINT,
+            DataType::UInt32 if medium => LogicalType::UNSIGNED_MEDIUMINT,
+            DataType::UInt32 => LogicalType::UNSIGNED_INTEGER,
+            DataType::UInt64 => LogicalType::UNSIGNED_BIGINT,
+            DataType::Float32 => LogicalType::FLOAT,
+            DataType::Float64 => LogicalType::DOUBLE,
+            DataType::Binary => {
+                let metadata = field.metadata();
+                let max_bytes = metadata
+                    .get("seekdb.sql.max_bytes")
+                    .map_or(Ok(u32::MAX), |s| {
+                        s.parse().map_err(|_| invalid("invalid SQL binary length"))
+                    })?;
+                let coercibility = metadata.get("seekdb.sql.coercibility").map_or(
+                    Ok(CollationCoercibility::Coercible),
+                    |s| {
+                        s.parse::<u8>()
+                            .ok()
+                            .and_then(|n| CollationCoercibility::try_from(n).ok())
+                            .ok_or_else(|| invalid("invalid SQL coercibility"))
+                    },
+                )?;
+                let b = sql_types::BinaryStringType {
+                    max_bytes,
+                    coercibility,
+                };
+                if metadata
+                    .get("seekdb.sql.type")
+                    .is_some_and(|kind| kind == "BINARY")
+                {
+                    LogicalType::binary(b)
+                } else {
+                    LogicalType::varbinary(b)
+                }
+            }
+            DataType::Utf8 => {
+                let c = character(field)?;
+                if field.metadata()["seekdb.sql.type"] == "CHAR" {
+                    LogicalType::char(c)
+                } else {
+                    LogicalType::varchar(c)
+                }
+            }
+            _ => return Err(invalid("unsupported Arrow to SQL payload mapping")),
+        };
+        Ok(Self::new(data, len, declaration))
     }
 }

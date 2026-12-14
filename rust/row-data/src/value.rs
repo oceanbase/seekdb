@@ -12,81 +12,30 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! A borrowed read retains the complete SQL declaration. It can refer to an
+//! inline scalar or a native vector without allocating another owned value.
+
+use crate::{BinaryKind, DecimalRef, Error, Temporal, TextKind, TypedValue};
+use sql_types::{
+    BitType, CharacterType, DecimalType, FloatingType, IntegerType, IntegerWidth, LogicalType,
+    LogicalTypeId as Id, PhysicalType, TemporalType, TextLobType, TextType,
+};
 use std::cmp::Ordering;
-use std::sync::Arc;
 
-use sql_decimal::Decimal;
-use sql_types::TextType;
-
-use crate::{DecimalRef, Error, Temporal};
-
-/// An owned scalar payload for evaluation or as input to a typed write.
-/// The slot's logical type carries width and nullability, even for NULL.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Value {
-    Null,
-    Signed(i64),
-    Unsigned(u64),
-    Bit(u64),
-    Float32(f32),
-    Float64(f64),
-    Temporal(Temporal),
-    Decimal(Arc<Decimal>),
-    Enum(u16),
-    Set(u64),
-    Binary(Arc<[u8]>),
-    Text(Arc<[u8]>, TextType),
-    /// A document in SeekDB's binary JSON format.
-    Json(Arc<[u8]>),
-    /// Spatial well-known binary, including its spatial reference header.
-    Geometry(Arc<[u8]>),
-}
-
-impl Value {
-    pub fn as_ref(&self) -> ValueRef<'_> {
-        match self {
-            Self::Null => ValueRef::Null,
-            Self::Signed(value) => ValueRef::Signed(*value),
-            Self::Unsigned(value) => ValueRef::Unsigned(*value),
-            Self::Bit(value) => ValueRef::Bit(*value),
-            Self::Float32(value) => ValueRef::Float32(*value),
-            Self::Float64(value) => ValueRef::Float64(*value),
-            Self::Temporal(value) => ValueRef::Temporal(*value),
-            Self::Decimal(value) => ValueRef::Decimal(DecimalRef::Scalar(value)),
-            Self::Enum(value) => ValueRef::Enum(*value),
-            Self::Set(value) => ValueRef::Set(*value),
-            Self::Binary(value) => ValueRef::Binary(value),
-            Self::Text(value, collation) => ValueRef::Text(value, *collation),
-            Self::Json(value) => ValueRef::Json(value),
-            Self::Geometry(value) => ValueRef::Geometry(value),
-        }
-    }
-
-    pub fn truth(&self) -> Result<Truth, Error> {
-        self.as_ref().truth()
-    }
-
-    pub fn is_null(&self) -> bool {
-        matches!(self, Self::Null)
-    }
-}
-
-/// An inline scalar or variable-width payload borrowed from its row or value.
-/// Use [`Self::into_owned`] to retain the payload beyond that borrow.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ValueRef<'a> {
-    Null,
-    Signed(i64),
-    Unsigned(u64),
-    Bit(u64),
-    Float32(f32),
-    Float64(f64),
-    Temporal(Temporal),
-    Decimal(DecimalRef<'a>),
-    Enum(u16),
-    Set(u64),
-    Binary(&'a [u8]),
-    Text(&'a [u8], TextType),
+pub enum ScalarView<'a> {
+    Null(&'a LogicalType),
+    Signed(i64, IntegerWidth),
+    Unsigned(u64, IntegerWidth),
+    Bit(u64, BitType),
+    Float32(f32, FloatingType),
+    Float64(f64, FloatingType),
+    Temporal(Temporal, TemporalType),
+    Decimal(DecimalRef<'a>, DecimalType),
+    Enum(u16, &'a LogicalType),
+    Set(u64, &'a LogicalType),
+    Binary(&'a [u8], BinaryKind),
+    Text(&'a [u8], TextType, TextKind),
     Json(&'a [u8]),
     Geometry(&'a [u8]),
 }
@@ -97,64 +46,196 @@ pub enum NullOrder {
     Last,
 }
 
-impl ValueRef<'_> {
+impl<'a> ScalarView<'a> {
     pub fn is_null(self) -> bool {
-        matches!(self, Self::Null)
+        matches!(self, Self::Null(_))
     }
 
-    pub fn into_owned(self) -> Value {
+    pub(crate) fn from_bytes(t: &LogicalType, bytes: &'a [u8]) -> Self {
+        if let Some(c) = t.as_character() {
+            let kind = if t.id() == Id::Char {
+                TextKind::Char(c.max_chars)
+            } else {
+                TextKind::Varchar(c.max_chars)
+            };
+            return Self::Text(bytes, c.text, kind);
+        }
+        if let Some(lob) = t.as_text_lob() {
+            return Self::Text(bytes, lob.text, TextKind::Text(lob.kind));
+        }
+        if let Some(declaration) = t.as_binary() {
+            return Self::Binary(
+                bytes,
+                BinaryKind::String {
+                    fixed: t.id() == Id::Binary,
+                    declaration,
+                },
+            );
+        }
+        if let Some(kind) = t.as_blob() {
+            return Self::Binary(bytes, BinaryKind::Blob(kind));
+        }
+        match t.id() {
+            Id::Json => Self::Json(bytes),
+            Id::Geometry => Self::Geometry(bytes),
+            _ => unreachable!("byte storage requires a byte declaration"),
+        }
+    }
+
+    pub fn logical_type(self) -> LogicalType {
         match self {
-            Self::Null => Value::Null,
-            Self::Signed(value) => Value::Signed(value),
-            Self::Unsigned(value) => Value::Unsigned(value),
-            Self::Bit(value) => Value::Bit(value),
-            Self::Float32(value) => Value::Float32(value),
-            Self::Float64(value) => Value::Float64(value),
-            Self::Temporal(value) => Value::Temporal(value),
-            Self::Decimal(value) => Value::Decimal(Arc::new(value.as_decimal().into_owned())),
-            Self::Enum(value) => Value::Enum(value),
-            Self::Set(value) => Value::Set(value),
-            Self::Binary(value) => Value::Binary(Arc::from(value)),
-            Self::Text(value, collation) => Value::Text(Arc::from(value), collation),
-            Self::Json(value) => Value::Json(Arc::from(value)),
-            Self::Geometry(value) => Value::Geometry(Arc::from(value)),
+            Self::Null(t) | Self::Enum(_, t) | Self::Set(_, t) => t.clone(),
+            Self::Signed(_, w) => LogicalType::integer(IntegerType::Signed(w)),
+            Self::Unsigned(_, w) => LogicalType::integer(IntegerType::Unsigned(w)),
+            Self::Float32(_, t) | Self::Float64(_, t) => LogicalType::floating(t),
+            Self::Temporal(_, t) => LogicalType::temporal(t),
+            Self::Decimal(_, t) => LogicalType::decimal(t),
+            Self::Bit(_, t) => LogicalType::bit(t),
+            Self::Text(_, text, TextKind::Char(max_chars)) => {
+                LogicalType::char(CharacterType { max_chars, text })
+            }
+            Self::Text(_, text, TextKind::Varchar(max_chars)) => {
+                LogicalType::varchar(CharacterType { max_chars, text })
+            }
+            Self::Text(_, text, TextKind::Text(kind)) => {
+                LogicalType::text(TextLobType { kind, text })
+            }
+            Self::Binary(
+                _,
+                BinaryKind::String {
+                    fixed: true,
+                    declaration,
+                },
+            ) => LogicalType::binary(declaration),
+            Self::Binary(
+                _,
+                BinaryKind::String {
+                    fixed: false,
+                    declaration,
+                },
+            ) => LogicalType::varbinary(declaration),
+            Self::Binary(_, BinaryKind::Blob(kind)) => LogicalType::blob(kind),
+            Self::Json(_) => LogicalType::JSON,
+            Self::Geometry(_) => LogicalType::GEOMETRY,
+        }
+    }
+
+    pub fn type_id(self) -> Id {
+        match self {
+            Self::Null(t) | Self::Enum(_, t) | Self::Set(_, t) => t.id(),
+            Self::Bit(..) => Id::Bit,
+            Self::Decimal(..) => Id::Decimal,
+            Self::Float32(_, t) => {
+                if t.unsigned {
+                    Id::UnsignedFloat
+                } else {
+                    Id::Float
+                }
+            }
+            Self::Float64(_, t) => {
+                if t.unsigned {
+                    Id::UnsignedDouble
+                } else {
+                    Id::Double
+                }
+            }
+            Self::Temporal(_, kind) => match kind {
+                TemporalType::Date => Id::Date,
+                TemporalType::DateTime(_) => Id::DateTime,
+                TemporalType::Time(_) => Id::Time,
+                TemporalType::Timestamp(_) => Id::Timestamp,
+                TemporalType::Year => Id::Year,
+            },
+            Self::Binary(_, BinaryKind::String { fixed, .. }) => {
+                if fixed {
+                    Id::Binary
+                } else {
+                    Id::Varbinary
+                }
+            }
+            Self::Text(_, _, TextKind::Char(_)) => Id::Char,
+            Self::Text(_, _, TextKind::Varchar(_)) => Id::Varchar,
+            Self::Text(_, _, TextKind::Text(kind)) => match kind {
+                sql_types::LobKind::Tiny => Id::TinyText,
+                sql_types::LobKind::Regular => Id::Text,
+                sql_types::LobKind::Medium => Id::MediumText,
+                sql_types::LobKind::Long => Id::LongText,
+            },
+            _ => self.logical_type().id(),
+        }
+    }
+
+    pub fn physical_type(self) -> PhysicalType {
+        match self {
+            Self::Null(t) => t.physical_type(),
+            Self::Signed(..) => PhysicalType::I64,
+            Self::Unsigned(..) | Self::Bit(..) | Self::Set(..) => PhysicalType::U64,
+            Self::Float32(..) => PhysicalType::F32,
+            Self::Float64(..) => PhysicalType::F64,
+            Self::Enum(..) | Self::Temporal(_, TemporalType::Year) => PhysicalType::U16,
+            Self::Temporal(_, TemporalType::Date) => PhysicalType::I32,
+            Self::Temporal(..) => PhysicalType::I64,
+            Self::Decimal(_, t) => LogicalType::decimal_physical_type(t),
+            _ => PhysicalType::Bytes,
+        }
+    }
+
+    pub fn as_i64(self) -> Result<Option<i64>, Error> {
+        match self {
+            Self::Signed(n, _) => Ok(Some(n)),
+            Self::Null(t) if t.id().is_signed_integer() => Ok(None),
+            _ => Err(Error::TypeMismatch),
+        }
+    }
+    pub fn as_bytes(self) -> Result<Option<&'a [u8]>, Error> {
+        match self {
+            Self::Binary(bytes, _) | Self::Text(bytes, ..) => Ok(Some(bytes)),
+            Self::Null(t)
+                if t.text_type().is_some() || t.as_binary().is_some() || t.as_blob().is_some() =>
+            {
+                Ok(None)
+            }
+            _ => Err(Error::TypeMismatch),
         }
     }
 
     pub fn truth(self) -> Result<Truth, Error> {
         match self {
-            Self::Null => Ok(Truth::Unknown),
-            Self::Signed(value) => Ok(Truth::from(value != 0)),
-            Self::Unsigned(value) | Self::Bit(value) => Ok(Truth::from(value != 0)),
-            Self::Float32(value) => Ok(Truth::from(value != 0.0)),
-            Self::Float64(value) => Ok(Truth::from(value != 0.0)),
-            Self::Decimal(value) => Ok(Truth::from(!value.is_zero())),
+            Self::Null(_) => Ok(Truth::Unknown),
+            Self::Signed(value, _) => Ok(Truth::from(value != 0)),
+            Self::Unsigned(value, _) | Self::Bit(value, _) => Ok(Truth::from(value != 0)),
+            Self::Float32(value, _) => Ok(Truth::from(value != 0.0)),
+            Self::Float64(value, _) => Ok(Truth::from(value != 0.0)),
+            Self::Decimal(value, _) => Ok(Truth::from(!value.is_zero())),
             _ => Err(Error::TypeMismatch),
         }
     }
 
     /// Compare resolved non-NULL values. Arithmetic coercion and NULL placement
     /// belong to the consuming operator.
-    pub fn compare(self, right: ValueRef<'_>) -> Result<Ordering, Error> {
+    pub fn compare(self, right: ScalarView<'_>) -> Result<Ordering, Error> {
         Ok(match (self, right) {
-            (Self::Signed(left), ValueRef::Signed(right)) => left.cmp(&right),
-            (Self::Unsigned(left) | Self::Bit(left), ValueRef::Unsigned(right) | ValueRef::Bit(right)) => {
-                left.cmp(&right)
-            }
-            (Self::Signed(left), ValueRef::Unsigned(right) | ValueRef::Bit(right)) => {
+            (Self::Signed(left, _), ScalarView::Signed(right, _)) => left.cmp(&right),
+            (
+                Self::Unsigned(left, _) | Self::Bit(left, _),
+                ScalarView::Unsigned(right, _) | ScalarView::Bit(right, _),
+            ) => left.cmp(&right),
+            (Self::Signed(left, _), ScalarView::Unsigned(right, _) | ScalarView::Bit(right, _)) => {
                 compare_signed_unsigned(left, right)
             }
-            (Self::Unsigned(left) | Self::Bit(left), ValueRef::Signed(right)) => {
+            (Self::Unsigned(left, _) | Self::Bit(left, _), ScalarView::Signed(right, _)) => {
                 compare_signed_unsigned(right, left).reverse()
             }
-            (Self::Float32(left), ValueRef::Float32(right)) => {
+            (Self::Float32(left, _), ScalarView::Float32(right, _)) => {
                 compare_float(f64::from(left), f64::from(right))
             }
-            (Self::Float64(left), ValueRef::Float64(right)) => compare_float(left, right),
-            (Self::Temporal(left), ValueRef::Temporal(right)) => left.compare(right).ok_or(Error::TypeMismatch)?,
-            (Self::Decimal(left), ValueRef::Decimal(right)) => left.compare(right),
-            (Self::Binary(left), ValueRef::Binary(right)) => left.cmp(right),
-            (Self::Text(left, left_text_type), ValueRef::Text(right, right_text_type))
+            (Self::Float64(left, _), ScalarView::Float64(right, _)) => compare_float(left, right),
+            (Self::Temporal(left, _), ScalarView::Temporal(right, _)) => {
+                left.compare(right).ok_or(Error::TypeMismatch)?
+            }
+            (Self::Decimal(left, _), ScalarView::Decimal(right, _)) => left.compare(right),
+            (Self::Binary(left, _), ScalarView::Binary(right, _)) => left.cmp(right),
+            (Self::Text(left, left_text_type, _), ScalarView::Text(right, right_text_type, _))
                 if left_text_type.collation == right_text_type.collation =>
             {
                 left_text_type.collation.compare(left, right)
@@ -167,7 +248,7 @@ impl ValueRef<'_> {
     /// order two different byte sequences as equal.
     pub fn compare_for_ordering(
         self,
-        right: ValueRef<'_>,
+        right: ScalarView<'_>,
         nulls: NullOrder,
     ) -> Result<Ordering, Error> {
         let null_order = match nulls {
@@ -175,29 +256,35 @@ impl ValueRef<'_> {
             NullOrder::Last => Ordering::Greater,
         };
         match (self, right) {
-            (Self::Null, ValueRef::Null) => Ok(Ordering::Equal),
-            (Self::Null, _) => Ok(null_order),
-            (_, ValueRef::Null) => Ok(null_order.reverse()),
+            (Self::Null(_), ScalarView::Null(_)) => Ok(Ordering::Equal),
+            (Self::Null(_), _) => Ok(null_order),
+            (_, ScalarView::Null(_)) => Ok(null_order.reverse()),
             _ => self.compare(right),
         }
     }
 
     pub fn to_double(self) -> Result<f64, Error> {
         match self {
-            Self::Signed(value) => Ok(value as f64),
-            Self::Unsigned(value) | Self::Bit(value) | Self::Set(value) => Ok(value as f64),
-            Self::Enum(value) => Ok(f64::from(value)),
-            Self::Float32(value) => Ok(f64::from(value)),
-            Self::Float64(value) => Ok(value),
-            Self::Decimal(value) => value.as_decimal().to_sql_text().parse().map_err(|_| Error::FloatOutOfRange),
+            Self::Signed(value, _) => Ok(value as f64),
+            Self::Unsigned(value, _) | Self::Bit(value, _) | Self::Set(value, _) => {
+                Ok(value as f64)
+            }
+            Self::Enum(value, _) => Ok(f64::from(value)),
+            Self::Float32(value, _) => Ok(f64::from(value)),
+            Self::Float64(value, _) => Ok(value),
+            Self::Decimal(value, _) => value
+                .as_decimal()
+                .to_sql_text()
+                .parse()
+                .map_err(|_| Error::FloatOutOfRange),
             _ => Err(Error::TypeMismatch),
         }
     }
 
     pub fn integer_bits(self) -> Result<u64, Error> {
         match self {
-            Self::Signed(value) => Ok(value as u64),
-            Self::Unsigned(value) | Self::Bit(value) => Ok(value),
+            Self::Signed(value, _) => Ok(value as u64),
+            Self::Unsigned(value, _) | Self::Bit(value, _) => Ok(value),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -230,12 +317,12 @@ impl From<bool> for Truth {
     }
 }
 
-impl From<Truth> for Value {
+impl From<Truth> for TypedValue {
     fn from(truth: Truth) -> Self {
         match truth {
-            Truth::False => Self::Signed(0),
-            Truth::True => Self::Signed(1),
-            Truth::Unknown => Self::Null,
+            Truth::False => Self::bigint(0),
+            Truth::True => Self::bigint(1),
+            Truth::Unknown => Self::NULL,
         }
     }
 }

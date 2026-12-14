@@ -16,7 +16,7 @@ use pgwire::api::results::{DataRowEncoder, FieldFormat, FieldInfo};
 use pgwire::api::Type;
 use pgwire::error::PgWireResult;
 use pgwire::messages::data::DataRow;
-use row_data::Value;
+use row_data::{RowView, ScalarView, TypedValue};
 use sql::SelectColumn;
 use sql_types::{
     CollationCoercibility, IntegerType, LogicalType, LogicalTypeId, TextCollation, TextType,
@@ -83,31 +83,34 @@ pub(super) fn fields(
 pub(super) fn encode(
     encoder: &mut DataRowEncoder,
     columns: &[SelectColumn],
-    values: Vec<Value>,
+    values: RowView<'_>,
 ) -> Result<DataRow, QueryError> {
-    if columns.len() != values.len() {
+    if columns.len() != values.column_count() {
         return Err(QueryError::InvalidRow);
     }
-    for (column, value) in columns.iter().zip(values) {
+    for (index, column) in columns.iter().enumerate() {
+        let value = values.value(index).map_err(|_| QueryError::InvalidRow)?;
         let result = match value {
-            Value::Null => encoder.encode_field(&Option::<i64>::None),
-            Value::Signed(value) => {
+            ScalarView::Null(_) => encoder.encode_field(&Option::<i64>::None),
+            ScalarView::Signed(value, _) => {
                 encode_integer(encoder, &column.descriptor.logical_type, value.into())?
             }
-            Value::Unsigned(value) => {
+            ScalarView::Unsigned(value, _) => {
                 encode_integer(encoder, &column.descriptor.logical_type, value.into())?
             }
-            Value::Float32(value) => encoder.encode_field(&value),
-            Value::Float64(value) => encoder.encode_field(&value),
-            Value::Decimal(value) => encoder.encode_field(&Numeric(value.to_sql_text())),
-            Value::Text(bytes, _) => {
-                let text = std::str::from_utf8(&bytes).map_err(|_| QueryError::InvalidRow)?;
+            ScalarView::Float32(value, _) => encoder.encode_field(&value),
+            ScalarView::Float64(value, _) => encoder.encode_field(&value),
+            ScalarView::Decimal(value, _) => {
+                encoder.encode_field(&Numeric(value.as_decimal().to_sql_text()))
+            }
+            ScalarView::Text(bytes, _, _) => {
+                let text = std::str::from_utf8(bytes).map_err(|_| QueryError::InvalidRow)?;
                 if text.contains('\0') {
                     return Err(QueryError::InvalidRow);
                 }
                 encoder.encode_field(&text)
             }
-            Value::Binary(bytes) => encoder.encode_field(&bytes.as_ref()),
+            ScalarView::Binary(bytes, _) => encoder.encode_field(&bytes),
             _ => return Err(QueryError::Unsupported),
         };
         result.map_err(|_| QueryError::InvalidRow)?;
@@ -135,7 +138,31 @@ fn encode_integer(
     })
 }
 
-pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> {
+fn wire_declaration(pg_type: &Type) -> LogicalType {
+    match *pg_type {
+        Type::INT2 => LogicalType::SMALLINT,
+        Type::INT4 => LogicalType::INTEGER,
+        Type::INT8 | Type::BOOL => LogicalType::BIGINT,
+        Type::FLOAT4 => LogicalType::FLOAT,
+        Type::FLOAT8 => LogicalType::DOUBLE,
+        Type::BYTEA => LogicalType::varbinary(sql_types::BinaryStringType {
+            max_bytes: u32::MAX,
+            coercibility: CollationCoercibility::Coercible,
+        }),
+        Type::VARCHAR | Type::TEXT | Type::BPCHAR => {
+            LogicalType::varchar(sql_types::CharacterType {
+                max_chars: u32::MAX,
+                text: TextType::utf8mb4(
+                    TextCollation::Utf8mb4Bin,
+                    CollationCoercibility::Coercible,
+                ),
+            })
+        }
+        _ => LogicalType::NULL,
+    }
+}
+
+pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<TypedValue>> {
     let statement = &portal.statement.statement;
     let expected = &statement.metadata.parameters;
     if expected.len() != portal.parameter_len()
@@ -158,27 +185,36 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                 .cloned()
                 .unwrap_or_else(|| parameter_type(expected_type.as_ref()));
             if portal.parameters[i].is_none() {
-                return Ok(Value::Null);
+                return Ok(TypedValue::null(
+                    expected_type
+                        .clone()
+                        .unwrap_or_else(|| wire_declaration(&pg_type)),
+                ));
             }
             let value = match pg_type {
                 Type::INT2 => portal
                     .parameter::<i16>(i, &pg_type)?
-                    .map(|n| Value::Signed(n.into())),
+                    .map(|n| TypedValue::bigint(n.into())),
                 Type::INT4 => portal
                     .parameter::<i32>(i, &pg_type)?
-                    .map(|n| Value::Signed(n.into())),
-                Type::INT8 => portal.parameter::<i64>(i, &pg_type)?.map(Value::Signed),
-                Type::FLOAT4 => portal.parameter::<f32>(i, &pg_type)?.map(Value::Float32),
-                Type::FLOAT8 => portal.parameter::<f64>(i, &pg_type)?.map(Value::Float64),
+                    .map(|n| TypedValue::bigint(n.into())),
+                Type::INT8 => portal
+                    .parameter::<i64>(i, &pg_type)?
+                    .map(TypedValue::bigint),
+                Type::FLOAT4 => portal.parameter::<f32>(i, &pg_type)?.map(TypedValue::float),
+                Type::FLOAT8 => portal
+                    .parameter::<f64>(i, &pg_type)?
+                    .map(TypedValue::double),
                 Type::BOOL => portal
                     .parameter::<bool>(i, &pg_type)?
-                    .map(|b| Value::Signed(i64::from(b))),
+                    .map(|b| TypedValue::bigint(i64::from(b))),
                 Type::BYTEA => portal
                     .parameter::<Vec<u8>>(i, &pg_type)?
-                    .map(|bytes| Value::Binary(bytes.into())),
+                    .map(|bytes| TypedValue::binary(bytes.into())),
                 Type::TEXT | Type::VARCHAR | Type::BPCHAR => {
                     let text = expected_type
-                        .as_ref().and_then(LogicalType::text_type)
+                        .as_ref()
+                        .and_then(LogicalType::text_type)
                         .unwrap_or_else(|| {
                             TextType::utf8mb4(
                                 TextCollation::Utf8mb4Bin,
@@ -187,7 +223,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                         });
                     portal
                         .parameter::<String>(i, &pg_type)?
-                        .map(|s| Value::Text(s.into_bytes().into(), text))
+                        .map(|s| TypedValue::text(s.into_bytes().into(), text))
                 }
                 Type::NUMERIC => {
                     let bytes = portal.parameters[i].as_ref().unwrap();
@@ -209,9 +245,9 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                             .ok_or_else(|| {
                                 error("22003", "unsigned integer parameter is out of range")
                             })?;
-                        Some(Value::Unsigned(value))
+                        Some(TypedValue::unsigned(value))
                     } else {
-                        Some(Value::Decimal(
+                        Some(TypedValue::decimal(
                             sql_decimal::Decimal::from_sql_text(bytes)
                                 .map_err(|_| error("22P02", "invalid numeric parameter"))?
                                 .into(),
@@ -225,7 +261,13 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                     ))
                 }
             };
-            Ok(value.unwrap_or(Value::Null))
+            Ok(value.unwrap_or_else(|| {
+                TypedValue::null(
+                    expected_type
+                        .clone()
+                        .unwrap_or_else(|| wire_declaration(&pg_type)),
+                )
+            }))
         })
         .collect()
 }

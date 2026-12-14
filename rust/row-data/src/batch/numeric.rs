@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::decimal::{coefficient_256, DecimalRef};
-use crate::{Temporal, Value, ValueRef};
+use crate::{ScalarView, Temporal};
 use arrow_array::types::{
     Decimal128Type, Decimal256Type, Decimal32Type, Decimal64Type, DecimalType as _,
 };
@@ -23,6 +23,7 @@ use arrow_array::{
 };
 use arrow_buffer::{i256, NullBuffer};
 use sql_decimal::{Decimal, DecimalDisplay, DecimalType};
+use sql_types::{IntegerType, IntegerWidth};
 use sql_types::{LogicalType, LogicalTypeId as Id, PhysicalType};
 
 fn buffer<T: Default + Clone>(nulls: usize, capacity: usize) -> Vec<T> {
@@ -83,7 +84,7 @@ impl Numbers {
 
 macro_rules! numeric_columns {
     ($( $kind:ident($native:ty, $array:ty) {
-        $pattern:pat $(if $guard:expr)? => $encode:expr, $decode:expr
+        $pattern:pat $(if $guard:expr)? => $encode:expr, |$v:ident,$t:ident| $decode:expr
     } )+
     ; $( $width:ident($integer:ty, $arrow_type:ty, $coefficient:expr) )+) => {
         pub(super) enum Numbers {
@@ -97,57 +98,39 @@ macro_rules! numeric_columns {
         }
 
         impl Numbers {
-            pub(super) fn start(
-                declaration: Option<&LogicalType>, value: &Value, nulls: usize, capacity: usize,
-            ) -> Option<Self> {
-                if let Some(declaration) = declaration {
-                    let mut data = Self::for_type(declaration)?;
-                    match &mut data {
-                        $( Self::$kind(values) => *values = buffer(nulls, capacity), )+
-                        $( Self::$width(values, _) => *values = buffer(nulls, capacity), )+
-                    }
-                    return data.push(value).then_some(data);
+            pub(super) fn start(declaration:&LogicalType, nulls:usize, capacity:usize)->Option<Self>{
+                let mut data=Self::for_type(declaration)?;
+                match &mut data {
+                    $(Self::$kind(values)=>*values=buffer(nulls,capacity),)+
+                    $(Self::$width(values,_)=>*values=buffer(nulls,capacity),)+
                 }
-                // Rows without a declaration infer their representation from the payload.
-                match value.as_ref() {
-                    $( $pattern $(if $guard)? => {
-                        let mut data = buffer(nulls, capacity);
-                        data.push($encode);
-                        Some(Self::$kind(data))
-                    } )+
-                    _ => None,
+                Some(data)
+            }
+            pub(super) fn len(&self)->usize{
+                match self {
+                    $( Self::$kind(values)=>values.len(), )+
+                    $( Self::$width(values,_)=>values.len(), )+
                 }
             }
-
-            pub(super) fn push(&mut self, value: &Value) -> bool {
-                match (self, value.as_ref()) {
+            pub(super) fn push(&mut self, value:ScalarView<'_>)->bool {
+                match (self,value) {
                     $( (Self::$kind(data), $pattern) $(if $guard)? => data.push($encode),
-                       (Self::$kind(data), ValueRef::Null) => data.push(<$native>::default()), )+
-                    // A declaration guides packing. SQL casts and rounding have already
-                    // happened. Keep exceptional inputs losslessly in the value column.
-                    $( (Self::$width(data, declaration), ValueRef::Decimal(DecimalRef::Scalar(value)))
-                            if value.scale() == declaration.scale()
-                                && value.display() == DecimalDisplay::Inferred => {
-                            let Some(n) = ($coefficient)(value) else { return false };
+                       (Self::$kind(data), ScalarView::Null(_)) => data.push(<$native>::default()), )+
+                    $( (Self::$width(data, declaration), ScalarView::Decimal(DecimalRef::$width(n,scale),_))
+                        if scale==declaration.scale() && <$arrow_type>::is_valid_decimal_precision(*n,declaration.precision()) => data.push(*n),
+                       (Self::$width(data, declaration), ScalarView::Decimal(value,_)) => {
+                            let value=value.as_decimal();
+                            if value.scale()!=declaration.scale() || value.display()!=DecimalDisplay::Inferred {return false}
+                            let Some(n) = ($coefficient)(&value) else { return false };
                             if !<$arrow_type>::is_valid_decimal_precision(n, declaration.precision()) {
                                 return false;
                             }
                             data.push(n);
-                        }
-                        (Self::$width(data, _), ValueRef::Null) => data.push(<$integer>::default()),
-                    )+
-                    _ => return false,
+                       }
+                       (Self::$width(data,_), ScalarView::Null(_)) =>data.push(<$integer>::default()), )+
+                    _=>return false,
                 }
                 true
-            }
-
-            pub(super) fn value(&self, i: usize) -> Value {
-                match self {
-                    $( Self::$kind(data) => ($decode)(data[i]).into_owned(), )+
-                    $( Self::$width(data, declaration) => {
-                        ValueRef::Decimal(DecimalRef::$width(&data[i], declaration.scale())).into_owned()
-                    } )+
-                }
             }
 
             pub(super) fn finish(self, validity: Option<NullBuffer>) -> NumberArray {
@@ -163,13 +146,13 @@ macro_rules! numeric_columns {
         }
 
         impl NumberArray {
-            pub(super) fn get(&self, i: usize) -> ValueRef<'_> {
+            pub(super) fn get<'a>(&'a self, i: usize, declaration:&'a LogicalType) -> ScalarView<'a> {
                 match self {
-                    $( Self::$kind(a) if a.is_valid(i) => ($decode)(a.value(i)), )+
+                    $( Self::$kind(a) if a.is_valid(i) => {let $v=a.value(i); let $t=declaration; $decode}, )+
                     $( Self::$width(a) if a.is_valid(i) => {
-                        ValueRef::Decimal(DecimalRef::$width(&a.values()[i], a.scale() as u8))
+                        ScalarView::Decimal(DecimalRef::$width(&a.values()[i], a.scale() as u8),declaration.as_decimal().unwrap())
                     } )+
-                    _ => ValueRef::Null,
+                    _ => ScalarView::Null(declaration),
                 }
             }
         }
@@ -179,31 +162,33 @@ macro_rules! numeric_columns {
 // MIN lies outside the SQL epoch range and denotes a non-null zero date.
 // A raw MIN supplied by a caller, or a calendar value with zero components,
 // stays lossless in the general value column. SQL NULL uses only the bitmap.
+fn integer_width(t: &LogicalType) -> IntegerWidth {
+    match t.as_integer().unwrap() {
+        IntegerType::Signed(w) | IntegerType::Unsigned(w) => w,
+    }
+}
+
 numeric_columns! {
-    Signed(i64, Int64Array) { ValueRef::Signed(x) => x, ValueRef::Signed }
-    Unsigned(u64, UInt64Array) { ValueRef::Unsigned(x) => x, ValueRef::Unsigned }
-    Float32(f32, Float32Array) { ValueRef::Float32(x) => x, ValueRef::Float32 }
-    Float64(f64, Float64Array) { ValueRef::Float64(x) => x, ValueRef::Float64 }
-    Bit(u64, UInt64Array) { ValueRef::Bit(x) => x, ValueRef::Bit }
-    Enum(u16, UInt16Array) { ValueRef::Enum(x) => x, ValueRef::Enum }
-    Set(u64, UInt64Array) { ValueRef::Set(x) => x, ValueRef::Set }
-    Year(u16, UInt16Array) {
-        ValueRef::Temporal(Temporal::Year(x)) => x, |x| ValueRef::Temporal(Temporal::Year(x))
-    }
-    Time(i64, Int64Array) {
-        ValueRef::Temporal(Temporal::Time(x)) => x, |x| ValueRef::Temporal(Temporal::Time(x))
-    }
+    Signed(i64, Int64Array) { ScalarView::Signed(x,_) => x, |x,t| ScalarView::Signed(x,integer_width(t)) }
+    Unsigned(u64, UInt64Array) { ScalarView::Unsigned(x,_) => x, |x,t| ScalarView::Unsigned(x,integer_width(t)) }
+    Float32(f32, Float32Array) { ScalarView::Float32(x,_) => x, |x,t| ScalarView::Float32(x,t.as_floating().unwrap()) }
+    Float64(f64, Float64Array) { ScalarView::Float64(x,_) => x, |x,t| ScalarView::Float64(x,t.as_floating().unwrap()) }
+    Bit(u64, UInt64Array) { ScalarView::Bit(x,_) => x, |x,t| ScalarView::Bit(x,t.as_bit().unwrap()) }
+    Enum(u16, UInt16Array) { ScalarView::Enum(x,_) => x, |x,t| ScalarView::Enum(x,t) }
+    Set(u64, UInt64Array) { ScalarView::Set(x,_) => x, |x,t| ScalarView::Set(x,t) }
+    Year(u16, UInt16Array) { ScalarView::Temporal(Temporal::Year(x),_)=>x, |x,t|ScalarView::Temporal(Temporal::Year(x),t.as_temporal().unwrap()) }
+    Time(i64, Int64Array) { ScalarView::Temporal(Temporal::Time(x),_)=>x, |x,t|ScalarView::Temporal(Temporal::Time(x),t.as_temporal().unwrap()) }
     Date(i32, Int32Array) {
-        ValueRef::Temporal(Temporal::Date(x)) if x != Some(i32::MIN) => x.unwrap_or(i32::MIN),
-        |x| ValueRef::Temporal(Temporal::Date((x != i32::MIN).then_some(x)))
+        ScalarView::Temporal(Temporal::Date(x),_) if x!=Some(i32::MIN) => x.unwrap_or(i32::MIN),
+        |x,t| ScalarView::Temporal(Temporal::Date((x!=i32::MIN).then_some(x)),t.as_temporal().unwrap())
     }
     DateTime(i64, Int64Array) {
-        ValueRef::Temporal(Temporal::DateTime(x)) if x != Some(i64::MIN) => x.unwrap_or(i64::MIN),
-        |x| ValueRef::Temporal(Temporal::DateTime((x != i64::MIN).then_some(x)))
+        ScalarView::Temporal(Temporal::DateTime(x),_) if x != Some(i64::MIN) => x.unwrap_or(i64::MIN),
+        |x,t| ScalarView::Temporal(Temporal::DateTime((x != i64::MIN).then_some(x)),t.as_temporal().unwrap())
     }
     Timestamp(i64, Int64Array) {
-        ValueRef::Temporal(Temporal::Timestamp(x)) if x != Some(i64::MIN) => x.unwrap_or(i64::MIN),
-        |x| ValueRef::Temporal(Temporal::Timestamp((x != i64::MIN).then_some(x)))
+        ScalarView::Temporal(Temporal::Timestamp(x),_) if x != Some(i64::MIN) => x.unwrap_or(i64::MIN),
+        |x,t| ScalarView::Temporal(Temporal::Timestamp((x != i64::MIN).then_some(x)),t.as_temporal().unwrap())
     }
     ;
     I32(i32, Decimal32Type, |value: &Decimal| i32::try_from(value.coefficient()).ok())

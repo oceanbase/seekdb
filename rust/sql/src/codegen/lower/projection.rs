@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use executor::plan::Projection;
 use scalar::{BinaryOp, Error, InputSlot, PhysicalExpr, PhysicalExprKind};
-use row_data::Value;
+use row_data::ScalarView;
 use sql_types::{DecimalType, IntegerType, TextType};
 
 /// Each child was already interned using its own operation and inputs.
@@ -49,11 +49,14 @@ impl Key {
         Some(match kind {
             Input(slot) => Self::Input(slot.0),
             Parameter { slot, .. } => Self::Parameter(*slot),
-            Constant(Value::Null) => Self::Null,
-            Constant(Value::Signed(value)) => Self::Signed(*value),
-            Constant(Value::Unsigned(value)) => Self::Unsigned(*value),
-            Constant(Value::Binary(value)) => Self::BinaryLiteral(value.clone()),
-            Constant(Value::Text(value, text)) => Self::TextLiteral(value.clone(), *text),
+            Constant(value)=>match value.view(){
+                ScalarView::Null(_)=>Self::Null,
+                ScalarView::Signed(n,_)=>Self::Signed(n),
+                ScalarView::Unsigned(n,_)=>Self::Unsigned(n),
+                ScalarView::Binary(bytes,_)=>Self::BinaryLiteral(bytes.into()),
+                ScalarView::Text(bytes,text,_)=>Self::TextLiteral(bytes.into(),text),
+                _=>return None,
+            },
             Binary(op, left, right) => Self::Binary(*op, identity(left), identity(right)),
             Absolute { input, result } if let Some(integer_type) = result.as_integer() => {
                 Self::AbsoluteInteger(identity(input), integer_type)

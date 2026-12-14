@@ -12,17 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Error, OverflowPolicy, TextType, Value, ValueRef};
+use crate::{Error, OverflowPolicy, TextType, TypedValue, ScalarView};
 use sql_types::{EnumSetKind, EnumSetType};
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-pub(crate) fn cast(definition: &EnumSetType, value: ValueRef<'_>, policy: OverflowPolicy) -> Result<Value, Error> {
+pub(crate) fn cast(definition: &EnumSetType, value: ScalarView<'_>, policy: OverflowPolicy) -> Result<TypedValue, Error> {
     match value {
-        ValueRef::Null => Ok(Value::Null),
-        ValueRef::Signed(value) => cast_integer(definition, value as u64, policy),
-        ValueRef::Unsigned(value) => cast_integer(definition, value, policy),
-        ValueRef::Text(bytes, _) => {
+        ScalarView::Null(_) => Ok(TypedValue::NULL),
+        ScalarView::Signed(value, _) => cast_integer(definition, value as u64, policy),
+        ScalarView::Unsigned(value, _) => cast_integer(definition, value, policy),
+        ScalarView::Text(bytes, _, _) => {
             match definition.kind() {
                 EnumSetKind::Enum => parse_enum(definition, bytes, policy),
                 EnumSetKind::Set => parse_set(definition, bytes, policy),
@@ -32,14 +32,14 @@ pub(crate) fn cast(definition: &EnumSetType, value: ValueRef<'_>, policy: Overfl
     }
 }
 
-pub(crate) fn to_text(definition: &EnumSetType, value: ValueRef<'_>, text_type: TextType) -> Result<Value, Error> {
+pub(crate) fn to_text(definition: &EnumSetType, value: ScalarView<'_>, text_type: TextType) -> Result<TypedValue, Error> {
     let bytes = match (definition.kind(), value) {
-        (_, ValueRef::Null) => return Ok(Value::Null),
-        (EnumSetKind::Enum, ValueRef::Enum(index)) => enum_label(definition, index)?,
-        (EnumSetKind::Set, ValueRef::Set(mask)) => set_labels(definition, mask)?,
+        (_, ScalarView::Null(_)) => return Ok(TypedValue::NULL),
+        (EnumSetKind::Enum, ScalarView::Enum(index, _)) => enum_label(definition, index)?,
+        (EnumSetKind::Set, ScalarView::Set(mask, _)) => set_labels(definition, mask)?,
         _ => return Err(Error::TypeMismatch),
     };
-    Ok(Value::Text(bytes, text_type))
+    Ok(TypedValue::text(bytes, text_type))
 }
 
 fn enum_label(definition: &EnumSetType, index: u16) -> Result<Arc<[u8]>, Error> {
@@ -67,30 +67,30 @@ fn set_labels(definition: &EnumSetType, mask: u64) -> Result<Arc<[u8]>, Error> {
     Ok(Arc::from(bytes))
 }
 
-fn cast_integer(definition: &EnumSetType, value: u64, policy: OverflowPolicy) -> Result<Value, Error> {
+fn cast_integer(definition: &EnumSetType, value: u64, policy: OverflowPolicy) -> Result<TypedValue, Error> {
     match definition.kind() {
         EnumSetKind::Enum if value != 0 && value <= definition.labels().len() as u64 => {
-            Ok(Value::Enum(value as u16))
+            Ok(TypedValue::enumeration(&sql_types::LogicalType::enum_set(definition.clone()),value as u16)?)
         }
-        EnumSetKind::Enum => truncated(Value::Enum(0), policy),
-        EnumSetKind::Set if value <= mask_limit(definition) => Ok(Value::Set(value)),
-        EnumSetKind::Set => truncated(Value::Set(value & mask_limit(definition)), policy),
+        EnumSetKind::Enum => truncated(TypedValue::enumeration(&sql_types::LogicalType::enum_set(definition.clone()),0)?, policy),
+        EnumSetKind::Set if value <= mask_limit(definition) => Ok(TypedValue::set(&sql_types::LogicalType::enum_set(definition.clone()),value)?),
+        EnumSetKind::Set => truncated(TypedValue::set(&sql_types::LogicalType::enum_set(definition.clone()),value & mask_limit(definition))?, policy),
     }
 }
 
-fn parse_enum(definition: &EnumSetType, bytes: &[u8], policy: OverflowPolicy) -> Result<Value, Error> {
+fn parse_enum(definition: &EnumSetType, bytes: &[u8], policy: OverflowPolicy) -> Result<TypedValue, Error> {
     if let Some(index) = find_label(definition, trim_spaces(bytes)) {
-        Ok(Value::Enum((index + 1) as u16))
+        Ok(TypedValue::enumeration(&sql_types::LogicalType::enum_set(definition.clone()),(index + 1) as u16)?)
     } else if let Some(value) = parse_unsigned(bytes).filter(|&n| n <= definition.labels().len() as u64) {
-        Ok(Value::Enum(value as u16))
+        Ok(TypedValue::enumeration(&sql_types::LogicalType::enum_set(definition.clone()),value as u16)?)
     } else {
-        truncated(Value::Enum(0), policy)
+        truncated(TypedValue::enumeration(&sql_types::LogicalType::enum_set(definition.clone()),0)?, policy)
     }
 }
 
-fn parse_set(definition: &EnumSetType, bytes: &[u8], policy: OverflowPolicy) -> Result<Value, Error> {
+fn parse_set(definition: &EnumSetType, bytes: &[u8], policy: OverflowPolicy) -> Result<TypedValue, Error> {
     if bytes.is_empty() {
-        return Ok(Value::Set(0));
+        return Ok(TypedValue::set(&sql_types::LogicalType::enum_set(definition.clone()),0)?);
     }
     let mut mask = 0;
     let mut unmatched = false;
@@ -102,15 +102,15 @@ fn parse_set(definition: &EnumSetType, bytes: &[u8], policy: OverflowPolicy) -> 
         }
     }
     if !unmatched {
-        Ok(Value::Set(mask))
+        Ok(TypedValue::set(&sql_types::LogicalType::enum_set(definition.clone()),mask)?)
     } else if let Some(value) = parse_unsigned(bytes) {
         if value <= mask_limit(definition) {
-            Ok(Value::Set(value))
+            Ok(TypedValue::set(&sql_types::LogicalType::enum_set(definition.clone()),value)?)
         } else {
-            truncated(Value::Set(0), policy)
+            truncated(TypedValue::set(&sql_types::LogicalType::enum_set(definition.clone()),0)?, policy)
         }
     } else {
-        truncated(Value::Set(mask), policy)
+        truncated(TypedValue::set(&sql_types::LogicalType::enum_set(definition.clone()),mask)?, policy)
     }
 }
 
@@ -137,7 +137,7 @@ fn parse_unsigned(bytes: &[u8]) -> Option<u64> {
     })
 }
 
-fn truncated(value: Value, policy: OverflowPolicy) -> Result<Value, Error> {
+fn truncated(value: TypedValue, policy: OverflowPolicy) -> Result<TypedValue, Error> {
     match policy {
         OverflowPolicy::Clamp => Ok(value),
         OverflowPolicy::Error => Err(Error::DataTruncated),

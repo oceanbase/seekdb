@@ -14,7 +14,7 @@
 
 use std::{cell::Cell, mem::size_of};
 
-use row_data::Value;
+use row_data::{TypedValue,ScalarView};
 
 pub(super) const DEFAULT_MEMORY_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
@@ -67,12 +67,12 @@ impl Drop for Reservation<'_> {
     }
 }
 
-pub(super) fn row_bytes(row: &Vec<Value>) -> usize {
-    row.iter().fold(row.capacity().saturating_mul(size_of::<Value>()), |bytes, value| {
-        let payload = match value {
-            Value::Text(value, _) | Value::Binary(value) | Value::Json(value) | Value::Geometry(value) => value.len(),
+pub(super) fn row_bytes(row: &Vec<TypedValue>) -> usize {
+    row.iter().fold(row.capacity().saturating_mul(size_of::<TypedValue>()), |bytes, value| {
+        let payload = match value.view() {
+            ScalarView::Text(value, _, _) | ScalarView::Binary(value, _) | ScalarView::Json(value) | ScalarView::Geometry(value) => value.len(),
             // SQL decimals have at most 65 digits. Charge space for the coefficient allocation.
-            Value::Decimal(_) => size_of::<scalar::Decimal>() + 64,
+            ScalarView::Decimal(_, _) => size_of::<scalar::Decimal>() + 64,
             _ => 0,
         };
         bytes.saturating_add(payload)

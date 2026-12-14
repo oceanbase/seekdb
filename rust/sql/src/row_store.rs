@@ -15,7 +15,7 @@
 use std::ops::Bound::{Included, Unbounded};
 use std::sync::Arc;
 
-use row_data::{ColumnDesc, OwnedRow, RowLayout, Value};
+use row_data::{ColumnDesc, Row, RowLayout, TypedValue};
 use sql_types::LogicalType;
 use engine::{
     DirectoryDurability, SegmentSize, StorageDirectory, StorageEngine, StorageOptions,
@@ -178,7 +178,7 @@ pub struct RowCursor<'a> {
 }
 
 impl<'a> RowCursor<'a> {
-    pub fn advance(&mut self) -> Result<Option<OwnedRow<'a>>, Error> {
+    pub fn advance(&mut self) -> Result<Option<Row>, Error> {
         let Some((key, row)) = self.rows.next().transpose()? else {
             return Ok(None);
         };
@@ -189,11 +189,11 @@ impl<'a> RowCursor<'a> {
                     .try_into()
                     .map_err(|_| Error::InvalidRow)?,
             );
-            return OwnedRow::new(
+            return Row::new(
                 &INDEX_LAYOUT,
                 vec![
-                    Value::Signed(secondary),
-                    Value::Signed((primary ^ (1 << 63)) as i64),
+                    TypedValue::bigint(secondary),
+                    TypedValue::bigint((primary ^ (1 << 63)) as i64),
                 ],
             )
             .map(Some)

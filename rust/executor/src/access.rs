@@ -24,15 +24,15 @@ pub enum ScanBounds {
 
 fn resolve_key(
     key: PrimaryKeyOperand,
-    parameters: &[scalar::Value],
+    parameters: &[scalar::TypedValue],
 ) -> Result<Option<i128>, scalar::Error> {
-    use scalar::{Error, Value};
+    use scalar::{Error, ScalarView};
     match key {
         PrimaryKeyOperand::Signed(value) => Ok(Some(i128::from(value))),
-        PrimaryKeyOperand::Parameter(slot) => match parameters.get(slot).ok_or(Error::MissingInput)? {
-            Value::Null => Ok(None),
-            Value::Signed(value) => Ok(Some(i128::from(*value))),
-            Value::Unsigned(value) => Ok(Some(i128::from(*value))),
+        PrimaryKeyOperand::Parameter(slot) => match &parameters.get(slot).ok_or(Error::MissingInput)?.view() {
+            ScalarView::Null(_) => Ok(None),
+            ScalarView::Signed(value, _) => Ok(Some(i128::from(*value))),
+            ScalarView::Unsigned(value, _) => Ok(Some(i128::from(*value))),
             _ => Err(Error::TypeMismatch),
         },
     }
@@ -40,7 +40,7 @@ fn resolve_key(
 
 pub(super) fn resolve(
     access: PrimaryKeySelection,
-    parameters: &[scalar::Value],
+    parameters: &[scalar::TypedValue],
 ) -> Result<Option<ScanBounds>, scalar::Error> {
     match access {
         PrimaryKeySelection::Full => Ok(Some(ScanBounds::Full)),

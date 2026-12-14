@@ -15,7 +15,7 @@
 use super::{QueryError, RowStore, Session};
 use engine::{kv::Store, Error, StorageDirectory};
 use kv::KVStore;
-use row_data::Value;
+use row_data::TypedValue;
 use std::path::Path;
 use std::sync::Arc;
 use variables::instance::Config;
@@ -47,10 +47,10 @@ impl Instance {
     }
 }
 
-fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<Value>>, QueryError> {
+fn query(session: &mut Session, sql: &str) -> Result<Vec<Vec<TypedValue>>, QueryError> {
     let mut rows = Vec::new();
     session.query(sql.as_bytes(), None, false, |_, batch| {
-        rows.extend(batch);
+        rows.extend(batch.into_rows());
         Ok(())
     })?;
     Ok(rows)
@@ -78,7 +78,7 @@ fn failed_statement_does_not_publish_partial_writes() {
     run("ROLLBACK").unwrap();
     assert_eq!(
         run("SELECT id FROM t").unwrap(),
-        [vec![Value::Signed(1)]]
+        [vec![TypedValue::bigint(1)]]
     );
 }
 
@@ -88,7 +88,7 @@ fn index_snapshot_survives_main_wal_recycling() {
     let path = dir.path().join("etc/test.conf");
     Config::install(&path, Default::default()).unwrap();
     let config = Arc::new(Config::open(&path, Default::default()).unwrap());
-    let payload = Value::Binary([0, 0xff].repeat(512 * 1024).into());
+    let payload = TypedValue::binary([0, 0xff].repeat(512 * 1024).into());
     {
         let db = Instance::open(dir.path()).unwrap();
         let mut writer = Session::new(db.main.clone(), config.clone(), || false, 1);
@@ -102,7 +102,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         read("START TRANSACTION").unwrap();
         assert_eq!(
             read("SELECT amount FROM events WHERE id=1").unwrap(),
-            [vec![Value::Signed(10)]]
+            [vec![TypedValue::bigint(10)]]
         );
         write("UPDATE events SET amount=11 WHERE id=1");
 
@@ -110,7 +110,7 @@ fn index_snapshot_survives_main_wal_recycling() {
         let insert = b"INSERT INTO payloads VALUES (?, ?)";
         let prepared = writer.describe_prepared(insert).unwrap();
         for id in 1..=20 {
-            let values = [Value::Signed(id), payload.clone()];
+            let values = [TypedValue::bigint(id), payload.clone()];
             writer
                 .query(insert, Some((&prepared, &values)), false, |_, _| Ok(()))
                 .unwrap();
@@ -120,7 +120,7 @@ fn index_snapshot_survives_main_wal_recycling() {
             "main WAL did not recycle"
         );
         let lookup = "SELECT id FROM events WHERE amount=10";
-        assert_eq!(read(lookup).unwrap(), [vec![Value::Signed(1)]]);
+        assert_eq!(read(lookup).unwrap(), [vec![TypedValue::bigint(1)]]);
         assert!(matches!(
             read("UPDATE events SET amount=100 WHERE id=1"),
             Err(QueryError::Transaction(
@@ -134,8 +134,8 @@ fn index_snapshot_survives_main_wal_recycling() {
     let mut reader = Session::new(db.main, config, || false, 3);
     assert_eq!(
         query(&mut reader, "SELECT id FROM events WHERE amount=11").unwrap(),
-        [vec![Value::Signed(1)]]
+        [vec![TypedValue::bigint(1)]]
     );
     let rows = query(&mut reader, "SELECT data FROM payloads WHERE id=20").unwrap();
-    assert!(rows == [vec![payload]]);
+    assert!(rows == [vec![payload.with_type(&sql_types::LogicalType::blob(sql_types::LobKind::Long)).unwrap()]]);
 }

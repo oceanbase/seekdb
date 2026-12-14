@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::plan::{Projection, ProjectionItem};
-use row_data::{Batch, BatchWriter, ColumnReader, ColumnWriter, I64View, Truth, Value};
+use row_data::{ColumnBatch, ColumnBatchWriter, I64View, Truth, TypedValue, Vector, VectorWriter};
 use scalar::{BinaryOp, Error, EvalContext, IntegerOperation, PhysicalExpr, PhysicalExprKind};
 use std::sync::Arc;
 #[cfg(test)]
@@ -127,17 +127,16 @@ impl<'a> Project<'a> {
     pub(super) fn new(projection: &'a Projection) -> Self {
         let mut computed = Vec::new();
         let mut double = None;
-        if let Projection::Expressions { items, types, .. } = projection {
+        if let Projection::Expressions { items, .. } = projection {
             for (out, item) in items.iter().enumerate() {
                 if let ProjectionItem::Compute {
                     expr, result_type, ..
                 } = item
                 {
                     computed.push((out, expr.as_ref()));
-                    if types.get(*result_type).is_some_and(|result| {
-                        result.physical_type() == scalar::PhysicalType::I64
-                            && result.id().is_signed_integer()
-                    }) {
+                    if result_type.physical_type() == scalar::PhysicalType::I64
+                        && result_type.id().is_signed_integer()
+                    {
                         double = double_input(expr).map(|(slot, reversed)| (out, slot, reversed));
                     }
                 }
@@ -155,22 +154,18 @@ impl<'a> Project<'a> {
 
     pub(super) fn apply(
         &self,
-        input: Batch,
-        params: &[Value],
+        input: ColumnBatch,
+        params: &[TypedValue],
         eval: EvalContext<'_>,
-    ) -> Result<Batch, Error> {
-        let (items, types, memo) = match self.projection {
+    ) -> Result<ColumnBatch, Error> {
+        let (items, memo) = match self.projection {
             Projection::Prefix(width) => return Ok(input.prefix(*width)?),
-            Projection::Expressions {
-                items,
-                types,
-                memo_slots,
-            } => (items, types, *memo_slots),
+            Projection::Expressions { items, memo_slots } => (items, *memo_slots),
         };
-        let mut out = BatchWriter::with_types(
+        let mut out = ColumnBatchWriter::with_types(
             input.row_count(),
             items.iter().map(|item| match item {
-                ProjectionItem::Compute { result_type, .. } => types.get(*result_type),
+                ProjectionItem::Compute { result_type, .. } => Some(result_type),
                 _ => None,
             }),
         );
@@ -178,10 +173,9 @@ impl<'a> Project<'a> {
             eval.check_iteration(slot)?;
             match item {
                 ProjectionItem::Forward(src) => out.forward(slot, &input, src.0)?,
-                ProjectionItem::Constant(value) => out.attach(
-                    slot,
-                    ColumnReader::constant(value.to_value(), input.row_count()),
-                )?,
+                ProjectionItem::Constant(value) => {
+                    out.attach(slot, Vector::constant(value.clone(), input.row_count()))?
+                }
                 ProjectionItem::Compute { .. } => {}
             }
         }
@@ -215,7 +209,7 @@ fn double_input(expr: &PhysicalExpr) -> Option<(usize, bool)> {
         .into_iter()
         .find_map(|(column, literal, reversed)| {
             let slot = column.input_slot()?;
-            matches!(literal.kind(), PhysicalExprKind::Constant(Value::Signed(2)))
+            matches!(literal.kind(), PhysicalExprKind::Constant(value) if value.as_i64()==Ok(Some(2)))
                 .then_some((slot.0, reversed))
         })
 }
@@ -223,8 +217,8 @@ fn double_input(expr: &PhysicalExpr) -> Option<(usize, bool)> {
 /// The overflow reduction lets LLVM vectorize the dense loop. Only an
 /// overflowing block needs scalar replay to report the first SQL operand pair.
 fn dense_double(
-    input: &ColumnReader,
-    output: &mut ColumnWriter,
+    input: &Vector,
+    output: &mut VectorWriter,
     reversed: bool,
     eval: EvalContext<'_>,
 ) -> Result<bool, Error> {
@@ -266,11 +260,11 @@ fn dense_double(
 }
 
 pub(super) fn filter(
-    input: Batch,
+    input: ColumnBatch,
     predicates: &[Arc<PhysicalExpr>],
-    params: &[Value],
+    params: &[TypedValue],
     eval: EvalContext<'_>,
-) -> Result<Batch, Error> {
+) -> Result<ColumnBatch, Error> {
     let mut selected: Option<Vec<usize>> = None;
     for row in 0..input.row_count() {
         eval.check_iteration(row)?;

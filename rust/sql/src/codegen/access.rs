@@ -19,7 +19,7 @@ pub(super) use fulltext::{fulltext_search, match_predicate};
 use crate::logical_plan::Unsupported;
 use catalog_metadata::{column_history::ColumnKind, FulltextIndex};
 use executor::plan::{PrimaryKeySelection, PrimaryKeyOperand};
-use row_data::Value;
+use row_data::TypedValue;
 use binding::bound::{
     BoundParameter, ColumnRef, Comparison, BoundExpr, LiteralForm, BoundPredicate, RelationId,
     BoundColumnRef,
@@ -29,7 +29,7 @@ use sql_types::{CollationCoercibility, TextCollation, TextType};
 
 pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
-    Index { storage: I, value: Value },
+    Index { storage: I, value: TypedValue },
     ParallelScan,
     Fulltext { index: FulltextIndex, matched: binding::bound::FulltextMatch, output: u64 },
 }
@@ -48,7 +48,7 @@ pub(super) fn read_access<I, E>(
     filter: &[BoundPredicate],
     base_key: Option<u64>,
     policy: IndexPolicy,
-    find_index: impl FnOnce(u64) -> Result<Option<(I, Value)>, E>,
+    find_index: impl FnOnce(u64) -> Result<Option<(I, TypedValue)>, E>,
 ) -> Result<Option<AccessStrategy<I>>, E> {
     let base = primary_access(filter, base_key);
     if !matches!(base, PrimaryKeySelection::Full) && matches!(policy, IndexPolicy::Automatic) {
@@ -128,21 +128,21 @@ fn primary_range(filter: &[BoundPredicate], id: u64) -> Option<PrimaryKeySelecti
     })
 }
 
-pub(super) fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Option<Value> {
+pub(super) fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Option<TypedValue> {
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
-        BoundExpr::SignedInteger { value, .. } => Some(Value::Signed(*value)),
+        BoundExpr::SignedInteger { value, .. } => Some(TypedValue::bigint(*value)),
         BoundExpr::Literal(literal)
             if column.column_type.id() == LogicalTypeId::Varchar
                 && column.column_type.collation() == literal.column_type.collation() =>
         {
             match (literal.column_type.collation(), literal.form) {
                 (BINARY_COLLATION, LiteralForm::Hex | LiteralForm::Text) => {
-                    Some(Value::Binary(literal.bytes.as_ref().into()))
+                    Some(TypedValue::binary(literal.bytes.as_ref().into()))
                 }
                 (id, LiteralForm::Text) => {
                     let rule = TextCollation::from_catalog_id(id)?;
                     ColumnKind::Utf8mb4(rule).supports_native_index_key().then(|| {
-                        Value::Text(
+                        TypedValue::text(
                             literal.bytes.as_ref().into(),
                             TextType::utf8mb4(rule, CollationCoercibility::Coercible),
                         )
@@ -208,8 +208,8 @@ mod tests {
             };
             index_search_key(&[predicate], 17)
         };
-        assert!(matches!(lookup(TextCollation::Utf8mb4GeneralCi), Some(Value::Text(bytes, text_type))
-            if bytes.as_ref() == "É".as_bytes() && text_type.collation == TextCollation::Utf8mb4GeneralCi));
+        assert!(matches!(lookup(TextCollation::Utf8mb4GeneralCi).as_ref().map(TypedValue::view), Some(row_data::ScalarView::Text(bytes, text_type,_))
+            if bytes == "É".as_bytes() && text_type.collation == TextCollation::Utf8mb4GeneralCi));
         assert!(lookup(TextCollation::Utf8mb4UnicodeCi).is_none());
         assert!(lookup(TextCollation::Utf8mb4Bin).is_none());
     }

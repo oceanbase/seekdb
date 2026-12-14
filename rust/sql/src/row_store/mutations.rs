@@ -16,7 +16,7 @@ use engine::{Mutation, Statement, TabletId, Transaction, WriteTarget};
 
 use super::table::row_key;
 use super::{Error, RowStore, Table};
-use row_data::Value;
+use row_data::TypedValue;
 
 enum RowWrite<'a> {
     Insert {
@@ -107,8 +107,8 @@ impl RowStore {
 fn index_keys<'a>(
     table: &'a Table,
     primary: &'a [u8],
-    before: Option<&'a [Value]>,
-    after: Option<&'a [Value]>,
+    before: Option<&'a [TypedValue]>,
+    after: Option<&'a [TypedValue]>,
 ) -> impl Iterator<Item = Result<IndexKeys, Error>> + 'a {
     table.indexes.iter().map(move |index| {
         let encode = |row| table.index_key(index.column, index.unique, primary, row);
@@ -127,7 +127,7 @@ impl RowStore {
         tx: &Transaction,
         statement: &Statement,
         table: &Table,
-        row: &[Value],
+        row: &[TypedValue],
     ) -> Result<(), Error> {
         let key = row_key(row)?;
         let value = table.encode(row, None)?;
@@ -148,7 +148,7 @@ impl RowStore {
         tx: &Transaction,
         statement: &Statement,
         table: &Table,
-        row: &[Value],
+        row: &[TypedValue],
     ) -> Result<(), Error> {
         let key = row_key(row)?;
         let old = table.encode(row, None)?;
@@ -169,8 +169,8 @@ impl RowStore {
         tx: &Transaction,
         statement: &Statement,
         table: &Table,
-        before: &[Value],
-        after: &[Value],
+        before: &[TypedValue],
+        after: &[TypedValue],
         assigned: &[u64],
     ) -> Result<(), Error> {
         let key = row_key(before)?;

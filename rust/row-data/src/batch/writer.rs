@@ -13,42 +13,73 @@
 // limitations under the License.
 
 use super::numeric::Numbers;
-use super::{Batch, ByteKind, ColumnData, ColumnReader};
-use crate::{Error, Value};
+use super::{ByteKind, ColumnBatch, ColumnData, Vector};
+use crate::{Error, ScalarView, Temporal, TypedValue};
 use arrow_array::builder::{ArrayBuilder, BinaryBuilder};
-use arrow_buffer::NullBufferBuilder;
+use arrow_buffer::{BooleanBufferBuilder, NullBuffer};
+
+// Numbers already knows the row count. Allocate bits only for a nullable vector.
+#[derive(Default)]
+struct Validity(Option<BooleanBufferBuilder>);
+impl Validity {
+    fn with_nulls(count: usize, capacity: usize) -> Self {
+        if count == 0 {
+            return Self::default();
+        }
+        let mut bits = BooleanBufferBuilder::new(capacity);
+        bits.append_n(count, false);
+        Self(Some(bits))
+    }
+    fn fill(&mut self, len: usize) -> &mut BooleanBufferBuilder {
+        self.0.get_or_insert_with(|| {
+            let mut bits = BooleanBufferBuilder::new(len);
+            bits.append_n(len, true);
+            bits
+        })
+    }
+    fn append(&mut self, row: usize, valid: bool) {
+        if !valid || self.0.is_some() {
+            self.fill(row).append(valid)
+        }
+    }
+    fn build(self) -> Option<NullBuffer> {
+        self.0.map(|mut bits| NullBuffer::new(bits.finish()))
+    }
+}
 use sql_types::LogicalType;
 
 /// A column is private until every logical row has a value and the batch is sealed.
-pub struct BatchWriter {
+pub struct ColumnBatchWriter {
     rows: usize,
     columns: Vec<Output>,
 }
 
 enum Output {
-    Write(ColumnWriter),
-    Ready(ColumnReader),
+    Write(VectorWriter),
+    Ready(Vector),
 }
 
-pub struct ColumnWriter {
+pub struct VectorWriter {
     rows: usize,
+    declaration: Option<LogicalType>,
     values: Values,
 }
 
 enum Values {
-    Nulls(usize, Option<LogicalType>),
-    Numeric(Numbers, NullBufferBuilder),
+    Nulls(usize),
+    Numeric(Numbers, Validity),
     // Keep the offsets builder out of every numeric and still-empty writer.
     Bytes(ByteKind, Box<BinaryBuilder>),
-    Single(Value),
-    Other(Vec<Value>),
+    Single(TypedValue),
+    Calendar(Vec<Option<Temporal>>),
+    Decimal(Vec<Option<sql_decimal::Decimal>>),
 }
 
 pub type I64Output<'a> = NumericOutput<'a, i64>;
 
 pub struct NumericOutput<'a, T> {
     pub values: &'a mut [T],
-    validity: &'a mut NullBufferBuilder,
+    validity: &'a mut Validity,
 }
 
 impl<T> NumericOutput<'_, T> {
@@ -56,12 +87,14 @@ impl<T> NumericOutput<'_, T> {
         if row >= self.values.len() {
             return Err(Error::InvalidRow);
         }
-        self.validity.set_bit(row, valid);
+        if !valid || self.validity.0.is_some() {
+            self.validity.fill(self.values.len()).set_bit(row, valid);
+        }
         Ok(())
     }
 }
 
-impl BatchWriter {
+impl ColumnBatchWriter {
     pub fn new(rows: usize, width: usize) -> Self {
         Self::with_types(rows, std::iter::repeat_n(None, width))
     }
@@ -74,41 +107,49 @@ impl BatchWriter {
     ) -> Self {
         let columns = types
             .map(|logical_type| {
-                Output::Write(ColumnWriter {
+                Output::Write(VectorWriter {
                     rows,
-                    values: Values::Nulls(0, logical_type.cloned()),
+                    values: Values::Nulls(0),
+                    declaration: logical_type.cloned(),
                 })
             })
             .collect();
         Self { rows, columns }
     }
 
-    pub fn column(&mut self, slot: usize) -> Result<&mut ColumnWriter, Error> {
+    pub fn column(&mut self, slot: usize) -> Result<&mut VectorWriter, Error> {
         match self.columns.get_mut(slot).ok_or(Error::MissingInput)? {
             Output::Write(writer) => Ok(writer),
             Output::Ready(_) => Err(Error::InvalidRow),
         }
     }
 
-    pub fn attach(&mut self, slot: usize, column: ColumnReader) -> Result<(), Error> {
-        if column.len() != self.rows || self.column(slot)?.written() != 0 {
+    pub fn attach(&mut self, slot: usize, column: Vector) -> Result<(), Error> {
+        if column.row_count() != self.rows || self.column(slot)?.written() != 0 {
             return Err(Error::InvalidRow);
+        }
+        if self
+            .column(slot)?
+            .logical_type()
+            .is_some_and(|t| t != column.logical_type())
+        {
+            return Err(Error::TypeMismatch);
         }
         self.columns[slot] = Output::Ready(column);
         Ok(())
     }
 
-    pub fn forward(&mut self, out: usize, input: &Batch, src: usize) -> Result<(), Error> {
+    pub fn forward(&mut self, out: usize, input: &ColumnBatch, src: usize) -> Result<(), Error> {
         self.attach(out, input.column(src)?.clone())
     }
 
-    pub fn finish(self) -> Result<Batch, Error> {
+    pub fn finish(self) -> Result<ColumnBatch, Error> {
         let rows = self.rows;
         self.finish_rows(rows)
     }
 
     /// Seal a short read when the cursor reaches EOF before the requested capacity.
-    pub fn finish_rows(self, rows: usize) -> Result<Batch, Error> {
+    pub fn finish_rows(self, rows: usize) -> Result<ColumnBatch, Error> {
         if rows > self.rows {
             return Err(Error::InvalidRow);
         }
@@ -120,28 +161,28 @@ impl BatchWriter {
                     writer.rows = rows;
                     writer.finish()
                 }
-                Output::Ready(col) if col.len() == rows => Ok(col),
+                Output::Ready(col) if col.row_count() == rows => Ok(col),
                 Output::Ready(_) => Err(Error::InvalidRow),
             })
             .collect::<Result<_, _>>()?;
-        Ok(Batch { rows, columns })
+        Ok(ColumnBatch { rows, columns })
     }
 }
 
 macro_rules! numeric_output {
-    ($method:ident, $native_type:ty, $kind:ident) => {
+    ($method:ident, $native_type:ty, $kind:ident,$default:ident) => {
         /// Borrow an exclusive initialized output. The kernel marks SQL NULLs with set_valid.
         pub fn $method(&mut self) -> Option<NumericOutput<'_, $native_type>> {
-            let mut numbers = match self.values {
-                Values::Nulls(0, Some(ref declaration)) => Numbers::for_type(declaration)?,
-                Values::Nulls(0, None) => Numbers::$kind(Vec::new()),
-                _ => return None,
-            };
+            if !matches!(self.values, Values::Nulls(0)) {
+                return None;
+            }
+            let mut numbers =
+                Numbers::for_type(self.declaration.get_or_insert(LogicalType::$default))?;
             let Numbers::$kind(values) = &mut numbers else {
                 return None;
             };
             values.resize(self.rows, <$native_type>::default());
-            self.values = Values::Numeric(numbers, NullBufferBuilder::new_with_len(self.rows));
+            self.values = Values::Numeric(numbers, Validity::default());
             let Values::Numeric(Numbers::$kind(values), validity) = &mut self.values else {
                 unreachable!()
             };
@@ -150,108 +191,168 @@ macro_rules! numeric_output {
     };
 }
 
-impl ColumnWriter {
+impl VectorWriter {
     fn written(&self) -> usize {
         match &self.values {
-            Values::Nulls(n, _) => *n,
-            Values::Numeric(_, validity) => validity.len(),
+            Values::Nulls(n) => *n,
+            Values::Numeric(numbers, _) => numbers.len(),
             Values::Bytes(_, data) => data.len(),
             Values::Single(_) => 1,
-            Values::Other(v) => v.len(),
+            Values::Calendar(v) => v.len(),
+            Values::Decimal(v) => v.len(),
         }
     }
 
-    /// Write logical rows in order. Untyped NULLs acquire their physical
-    /// representation when the first non-NULL value arrives.
-    pub fn set(&mut self, row: usize, value: Value) -> Result<(), Error> {
+    pub fn logical_type(&self) -> Option<&LogicalType> {
+        self.declaration.as_ref()
+    }
+
+    pub fn set(&mut self, row: usize, value: TypedValue) -> Result<(), Error> {
+        if self.rows == 1
+            && row == 0
+            && self.written() == 0
+            && matches!(
+                value.view(),
+                ScalarView::Text(..)
+                    | ScalarView::Binary(..)
+                    | ScalarView::Json(_)
+                    | ScalarView::Geometry(_)
+            )
+        {
+            let t = self.declaration.get_or_insert_with(|| value.logical_type());
+            self.values = Values::Single(value.with_type(t)?);
+            return Ok(());
+        }
+        self.set_view(row, value.view())
+    }
+
+    /// Append in logical order. A borrowed cursor may advance after this call.
+    pub fn set_view(&mut self, row: usize, value: ScalarView<'_>) -> Result<(), Error> {
         if row != self.written() || row >= self.rows {
             return Err(Error::InvalidRow);
         }
+        if self.declaration.is_none() && value.type_id() != sql_types::LogicalTypeId::Null {
+            self.declaration = Some(value.logical_type());
+        }
+        if let Values::Nulls(n) = &mut self.values {
+            if value.is_null() {
+                *n += 1;
+                return Ok(());
+            }
+        }
+        let declaration = self.declaration.as_ref().ok_or(Error::TypeMismatch)?;
+        let converted;
+        let value = if value.is_null() || value.matches_declaration(declaration) {
+            value
+        } else {
+            converted = value.into_owned().with_type(declaration)?;
+            converted.view()
+        };
+        if let Values::Nulls(n) = self.values {
+            let capacity = self.rows.min(64).max(n + 1);
+            if let Some(data) = Numbers::start(declaration, n, capacity) {
+                let validity = Validity::with_nulls(n, capacity);
+                self.values = Values::Numeric(data, validity);
+            } else if let Some(kind) = ByteKind::for_type(declaration) {
+                let mut data = BinaryBuilder::with_capacity(capacity, 0);
+                data.append_nulls(n);
+                self.values = Values::Bytes(kind, Box::new(data));
+            } else {
+                return Err(Error::TypeMismatch);
+            }
+        }
         match (&mut self.values, value) {
-            (Values::Nulls(n, _), Value::Null) => *n += 1,
-            (Values::Nulls(n, declaration), value) => {
-                let capacity = self.rows.min(64).max(*n + 1);
-                if let Some(data) = Numbers::start(declaration.as_ref(), &value, *n, capacity) {
-                    let mut validity = NullBufferBuilder::new(capacity);
-                    validity.append_n_nulls(*n);
-                    validity.append_non_null();
-                    self.values = Values::Numeric(data, validity);
-                } else if self.rows == 1 {
-                    // Keep shared expression results alive. Copying a single string into
-                    // offsets and data buffers would break sharing with other outputs.
-                    self.values = Values::Single(value);
-                } else if let Some((kind, data)) =
-                    ByteKind::start(declaration.as_ref(), &value, *n, capacity)
-                {
-                    self.values = Values::Bytes(kind, Box::new(data));
-                } else {
-                    let mut values = Vec::with_capacity(capacity);
-                    values.resize(*n, Value::Null);
-                    values.push(value);
-                    self.values = Values::Other(values);
+            (Values::Numeric(data, validity), v) => {
+                if data.push(v) {
+                    validity.append(row, !v.is_null());
+                    return Ok(());
+                }
+                // Calendar dates and display-sensitive decimals have no lossless
+                // primitive representation. Rebuild only this column once.
+                if !matches!(v, ScalarView::Temporal(..) | ScalarView::Decimal(..)) {
+                    return Err(Error::TypeMismatch);
+                }
+                let Values::Numeric(data, validity) =
+                    std::mem::replace(&mut self.values, Values::Nulls(0))
+                else {
+                    unreachable!()
+                };
+                let packed = data.finish(validity.build());
+                self.values = match v {
+                    ScalarView::Temporal(x, _) => {
+                        let mut items = Vec::with_capacity(row + 1);
+                        items.extend((0..row).map(|i| match packed.get(i, declaration) {
+                            ScalarView::Temporal(x, _) => Some(x),
+                            _ => None,
+                        }));
+                        items.push(Some(x));
+                        Values::Calendar(items)
+                    }
+                    ScalarView::Decimal(x, _) => {
+                        let mut items = Vec::with_capacity(row + 1);
+                        items.extend((0..row).map(|i| match packed.get(i, declaration) {
+                            ScalarView::Decimal(x, _) => Some(x.as_decimal().into_owned()),
+                            _ => None,
+                        }));
+                        items.push(Some(x.as_decimal().into_owned()));
+                        Values::Decimal(items)
+                    }
+                    _ => unreachable!(),
+                };
+            }
+            (Values::Bytes(kind, data), v) => {
+                if !kind.push(data, v) {
+                    return Err(Error::TypeMismatch);
                 }
             }
-            (Values::Numeric(values, validity), value) => {
-                if values.push(&value) {
-                    validity.append(!value.is_null());
-                } else {
-                    // Untyped SQL expressions can change their payload kind between rows.
-                    let mut mixed: Vec<_> = (0..row)
-                        .map(|i| {
-                            if validity.is_valid(i) {
-                                values.value(i)
-                            } else {
-                                Value::Null
-                            }
-                        })
-                        .collect();
-                    mixed.push(value);
-                    self.values = Values::Other(mixed);
-                }
+            (Values::Calendar(items), ScalarView::Temporal(v, _)) => items.push(Some(v)),
+            (Values::Calendar(items), ScalarView::Null(_)) => items.push(None),
+            (Values::Decimal(items), ScalarView::Decimal(v, _)) => {
+                items.push(Some(v.as_decimal().into_owned()))
             }
-            (Values::Bytes(kind, data), value) => {
-                if !kind.push(data, &value) {
-                    let packed = data.finish();
-                    let mut mixed = Vec::with_capacity(row + 1);
-                    mixed.extend((0..row).map(|i| kind.get(&packed, i).into_owned()));
-                    mixed.push(value);
-                    self.values = Values::Other(mixed);
-                }
-            }
-            (Values::Single(_), _) => return Err(Error::InvalidRow),
-            (Values::Other(values), value) => values.push(value),
+            (Values::Decimal(items), ScalarView::Null(_)) => items.push(None),
+            _ => return Err(Error::TypeMismatch),
         }
         Ok(())
     }
 
     pub fn set_i64(&mut self, row: usize, value: i64) -> Result<(), Error> {
-        self.set(row, Value::Signed(value))
+        self.set(row, TypedValue::bigint(value))
     }
     pub fn set_null(&mut self, row: usize) -> Result<(), Error> {
-        self.set(row, Value::Null)
+        self.set(row, TypedValue::NULL)
     }
     pub fn set_bytes(&mut self, row: usize, value: &[u8]) -> Result<(), Error> {
-        self.set(row, Value::Binary(value.into()))
+        let Some(t) = self.declaration.clone() else {
+            return self.set(row, TypedValue::binary(value.into()));
+        };
+        if t.physical_type() != sql_types::PhysicalType::Bytes {
+            return Err(Error::TypeMismatch);
+        }
+        TypedValue::validate_bytes(&t, value)?;
+        self.set_view(row, ScalarView::from_bytes(&t, value))
     }
 
-    numeric_output!(i64_output, i64, Signed);
-    numeric_output!(u64_output, u64, Unsigned);
-    numeric_output!(f32_output, f32, Float32);
-    numeric_output!(f64_output, f64, Float64);
+    numeric_output!(i64_output, i64, Signed, BIGINT);
+    numeric_output!(u64_output, u64, Unsigned, UNSIGNED_BIGINT);
+    numeric_output!(f32_output, f32, Float32, FLOAT);
+    numeric_output!(f64_output, f64, Float64, DOUBLE);
 
-    fn finish(self) -> Result<ColumnReader, Error> {
+    fn finish(self) -> Result<Vector, Error> {
         if self.written() != self.rows {
             return Err(Error::InvalidRow);
         }
+        let declaration = self.declaration.unwrap_or(LogicalType::NULL);
         let data = match self.values {
-            Values::Nulls(..) => ColumnData::Constant(Value::Null),
+            Values::Nulls(..) => ColumnData::Constant(TypedValue::null(declaration.clone())),
             Values::Numeric(numbers, validity) => {
                 ColumnData::Numeric(numbers.finish(validity.build()))
             }
             Values::Bytes(kind, mut data) => ColumnData::Bytes(kind, data.finish()),
             Values::Single(value) => ColumnData::Constant(value),
-            Values::Other(values) => ColumnData::Values(values.into_boxed_slice()),
+            Values::Calendar(values) => ColumnData::Calendar(values.into_boxed_slice()),
+            Values::Decimal(values) => ColumnData::Decimal(values.into_boxed_slice()),
         };
-        Ok(ColumnReader::new(data, self.rows))
+        Ok(Vector::new(data, self.rows, declaration))
     }
 }

@@ -15,7 +15,7 @@
 use crate::rows::{Access, RelationDependency};
 use variables::instance::{Config, Input};
 use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
-use row_data::Value;
+use row_data::{TypedValue,ColumnBatch,ColumnBatchWriter};
 use std::cell::RefCell;
 use std::time::Instant;
 use std::{io, num::NonZeroUsize, sync::Arc};
@@ -107,7 +107,21 @@ pub enum Reply {
     Rows,
 }
 
-pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<Value>>);
+fn result_writer(columns:&[crate::SelectColumn], rows:usize)->ColumnBatchWriter {
+    ColumnBatchWriter::with_types(rows,columns.iter().map(|c| Some(&c.descriptor.logical_type)))
+}
+
+// Bound the data pulled before the next socket write. Variable-width results
+// and computations with statement diagnostics retain single-row backpressure.
+fn output_batch_size(columns:&[crate::SelectColumn])->NonZeroUsize {
+    if columns.iter().any(|c| c.computed || c.descriptor.logical_type.physical_type()==sql_types::PhysicalType::Bytes) {
+        return NonZeroUsize::MIN;
+    }
+    let row_bytes=columns.len().max(1).saturating_mul(33);
+    NonZeroUsize::new((64*1024/row_bytes).min(1024)).unwrap_or(NonZeroUsize::MIN)
+}
+
+pub(crate) type QueryRows = (Vec<crate::SelectColumn>, Vec<Vec<TypedValue>>);
 
 impl From<io::Error> for QueryError {
     fn from(error: io::Error) -> Self {
@@ -169,12 +183,12 @@ fn parse(source: &[u8], settings: crate::CompileSettings) -> Result<crate::Parse
 type ReadPlan = crate::CompiledQuery<Table, engine::TabletId>;
 
 enum ReadExecution {
-    Ordinary(ReadPlan, Vec<Value>),
-    Point(Arc<ReadPlan>, Value),
+    Ordinary(ReadPlan, Vec<TypedValue>),
+    Point(Arc<ReadPlan>, TypedValue),
 }
 
 impl ReadExecution {
-    fn parts(&self) -> (&ReadPlan, &[Value]) {
+    fn parts(&self) -> (&ReadPlan, &[TypedValue]) {
         match self {
             Self::Ordinary(plan, values) => (plan, values),
             Self::Point(plan, value) => (plan, std::slice::from_ref(value)),
@@ -338,11 +352,11 @@ impl Session {
     pub fn query(
         &mut self,
         query: &[u8],
-        prepared: Option<(&PreparedMetadata, &[Value])>,
+        prepared: Option<(&PreparedMetadata, &[TypedValue])>,
         failed_transaction: bool,
         mut emit: impl FnMut(
             &[crate::SelectColumn],
-            Vec<Vec<Value>>,
+            ColumnBatch,
         ) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
         let settings = self.compile_settings();
@@ -445,12 +459,12 @@ impl Session {
         &mut self,
         database: &[u8],
         query: crate::QuerySource<'_>,
-        parameters: Option<&[Value]>,
+        parameters: Option<&[TypedValue]>,
         dependencies: &[RelationDependency],
         point: Option<PointRead<'_>>,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
-            Vec<Vec<Value>>,
+            ColumnBatch,
         ) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
         if let Some(relation) = query.single_table().and_then(system_view::resolve) {
@@ -482,7 +496,7 @@ impl Session {
         database: &[u8],
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
-            Vec<Vec<Value>>,
+            ColumnBatch,
         ) -> Result<(), QueryError>,
         compile: impl FnOnce(&Access<'_>, &mut PointReads) -> Result<ReadExecution, QueryError>,
     ) -> Result<Reply, QueryError> {
@@ -493,14 +507,15 @@ impl Session {
             // suspend the scan before the executor materializes the next row.
             let columns = plan.columns();
             plan.execute(parameters, access, Default::default(), Default::default(), |mut batches| {
-                while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
+                let limit=output_batch_size(columns);
+                while let Some(batch) = batches.next_columns(limit)? {
                     emit(columns, batch)?;
                 }
                 Ok(())
             })?;
             Ok(columns.to_vec())
         })?;
-        emit(&columns, Vec::new())?;
+        emit(&columns, result_writer(&columns,0).finish().map_err(|_|QueryError::InvalidRow)?)?;
         Ok(Reply::Rows)
     }
 
@@ -581,9 +596,16 @@ impl Session {
     fn emit_rows(
         &self,
         (columns, rows): QueryRows,
-        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<Value>>) -> Result<(), QueryError>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], ColumnBatch) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
-        emit(&columns, rows)?;
+        let mut batch=result_writer(&columns,rows.len());
+        for (row_index,row) in rows.into_iter().enumerate(){
+            if row.len()!=columns.len(){return Err(QueryError::InvalidRow)}
+            for (slot,value) in row.into_iter().enumerate(){
+                batch.column(slot).and_then(|column|column.set(row_index,value)).map_err(|_|QueryError::InvalidRow)?;
+            }
+        }
+        emit(&columns, batch.finish().map_err(|_|QueryError::InvalidRow)?)?;
         Ok(Reply::Rows)
     }
 
@@ -781,20 +803,20 @@ fn setting_input(value: VariableValue<'_>) -> Result<Option<Input>, QueryError> 
     Ok(Some(Input::Text(text)))
 }
 
-fn sql_value(value: &Setting) -> Value {
+fn sql_value(value: &Setting) -> TypedValue {
     match value {
-        Setting::Null => Value::Null,
+        Setting::Null => TypedValue::NULL,
         Setting::Charset(charset) => {
-            Value::Signed(i64::from(charset.default_collation().catalog_id()))
+            TypedValue::bigint(i64::from(charset.default_collation().catalog_id()))
         }
-        Setting::Collation(rule) => Value::Signed(i64::from(rule.catalog_id())),
-        Setting::Signed(value) => Value::Signed(*value),
-        Setting::Decimal(value) => Value::Decimal(Arc::new(
+        Setting::Collation(rule) => TypedValue::bigint(i64::from(rule.catalog_id())),
+        Setting::Signed(value) => TypedValue::bigint(*value),
+        Setting::Decimal(value) => TypedValue::decimal(
             Decimal::from_sql_text(value.as_bytes()).expect("validated variable decimal"),
-        )),
-        Setting::Bool(value) => Value::Signed(i64::from(*value)),
+        ),
+        Setting::Bool(value) => TypedValue::bigint(i64::from(*value)),
         Setting::Integer(value) | Setting::DurationMicros(value) => {
-            i64::try_from(*value).map_or(Value::Unsigned(*value), Value::Signed)
+            i64::try_from(*value).map_or(TypedValue::unsigned(*value), TypedValue::bigint)
         }
         Setting::Text(value) => system_view::text(value.as_bytes()),
         other => system_view::text(other.to_string()),

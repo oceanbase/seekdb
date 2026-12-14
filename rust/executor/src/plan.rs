@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, TypeHandle, TypeTable, TypedValue};
+use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, LogicalType, TypedValue};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -50,7 +50,7 @@ pub struct FulltextSearch {
 
 pub enum ScanAccess<I> {
     Table(PrimaryScan),
-    Secondary { index: I, key: scalar::Value },
+    Secondary { index: I, key: scalar::TypedValue },
     Ann(AnnSearch),
     Fulltext(FulltextSearch),
 }
@@ -91,7 +91,7 @@ pub struct IndexNestedLoopJoin<T, I> {
 }
 
 pub enum Projection {
-    Expressions { items: Vec<ProjectionItem>, types: TypeTable, memo_slots: usize },
+    Expressions { items: Vec<ProjectionItem>, memo_slots: usize },
     /// Keep the leading output columns, discarding hidden sort keys.
     Prefix(usize),
 }
@@ -100,7 +100,7 @@ pub enum Projection {
 pub enum ProjectionItem {
     Forward(InputSlot),
     Constant(TypedValue),
-    Compute { expr: Arc<PhysicalExpr>, result_type: TypeHandle, nullable: bool },
+    Compute { expr: Arc<PhysicalExpr>, result_type: LogicalType, nullable: bool },
 }
 
 impl Projection {
@@ -108,17 +108,16 @@ impl Projection {
         -> Result<Self, scalar::Error>
     {
         if expressions.len() != columns.len() { return Err(scalar::Error::InvalidRow); }
-        let mut types = TypeTable::default();
         let items = expressions.into_iter().zip(columns).map(|(expr, column)| {
             if let Some(slot) = expr.input_slot() { return Ok(ProjectionItem::Forward(slot)); }
-            let result_type = types.intern(&column.logical_type).ok_or(scalar::Error::ProgramLimit)?;
+            let result_type = column.logical_type.clone();
             Ok(match expr.kind() {
                 scalar::PhysicalExprKind::Constant(value) =>
-                    ProjectionItem::Constant(TypedValue::new(result_type, value.clone())),
+                    ProjectionItem::Constant(value.clone().with_type(&result_type)?),
                 _ => ProjectionItem::Compute { expr, result_type, nullable: column.nullable },
             })
         }).collect::<Result<_, scalar::Error>>()?;
-        Ok(Self::Expressions { items, types, memo_slots })
+        Ok(Self::Expressions { items, memo_slots })
     }
 }
 

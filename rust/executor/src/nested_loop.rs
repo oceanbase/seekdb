@@ -15,7 +15,7 @@
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
 use crate::{BatchSource, MemoryLimit};
-use row_data::{Batch, BatchWriter, ColumnReader, Value};
+use row_data::{ColumnBatch, ColumnBatchWriter, TypedValue, Vector};
 use scalar::{Error, InputSlot};
 use std::num::NonZeroUsize;
 
@@ -24,28 +24,28 @@ use std::num::NonZeroUsize;
 pub(super) fn join<S, E>(
     outer: &mut Pull<'_, E>,
     slot: InputSlot,
-    mut probe: impl FnMut(&Value) -> Result<S, E>,
+    mut probe: impl FnMut(&TypedValue) -> Result<S, E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E>
 where
-    S: BatchSource<Row = Vec<Value>, Error = E>,
+    S: BatchSource<Row = Vec<TypedValue>, Error = E>,
     E: From<Error> + From<MemoryLimit>,
 {
     let mut inner: Option<S> = None;
-    let mut held = Vec::<Value>::new();
+    let mut held = Vec::<TypedValue>::new();
     let mut reservation = budget.reserve();
     run(&mut |max| loop {
         if let Some(source) = &mut inner {
             if let Some(rows) = source.next_batch(max)? {
-                let batch = Batch::from_rows(rows).map_err(Error::from)?;
+                let batch = ColumnBatch::from_rows(rows).map_err(Error::from)?;
                 let n = batch.row_count();
-                let mut out = BatchWriter::new(n, held.len() + batch.width());
+                let mut out = ColumnBatchWriter::new(n, held.len() + batch.column_count());
                 for (dst, value) in held.iter().enumerate() {
-                    out.attach(dst, ColumnReader::constant(value.clone(), n))
+                    out.attach(dst, Vector::constant(value.clone(), n))
                         .map_err(Error::from)?;
                 }
-                for i in 0..batch.width() {
+                for i in 0..batch.column_count() {
                     out.forward(held.len() + i, &batch, i)
                         .map_err(Error::from)?;
                 }
@@ -60,12 +60,16 @@ where
         };
         let key = batch
             .column(slot.0)
-            .and_then(|col| col.get_owned(0))
+            .and_then(|col| col.get_value(0))
             .map_err(Error::from)?;
         if key.is_null() {
             continue;
         }
-        held = batch.row(0).map_err(Error::from)?;
+        held = batch
+            .row(0)
+            .and_then(|row| row.to_owned_row())
+            .map_err(Error::from)?
+            .into_values();
         reservation.resize(row_bytes(&held))?;
         inner = Some(probe(&key)?);
     })
@@ -92,16 +96,16 @@ mod tests {
     #[test]
     fn preserves_both_cursors_across_short_and_full_batches() {
         let mut keys = [
-            Value::Null,
-            Value::Signed(1),
-            Value::Signed(2),
-            Value::Signed(3),
+            TypedValue::NULL,
+            TypedValue::bigint(1),
+            TypedValue::bigint(2),
+            TypedValue::bigint(3),
         ]
         .into_iter();
         let mut outer = |_| {
             Ok::<_, TestError>(
                 keys.next()
-                    .map(|v| Batch::from_rows(vec![vec![v]]).unwrap()),
+                    .map(|v| ColumnBatch::from_rows(vec![vec![v]]).unwrap()),
             )
         };
         let mut result = Vec::new();
@@ -109,15 +113,15 @@ mod tests {
             &mut outer,
             InputSlot(0),
             |key| {
-                let n = match key {
-                    Value::Signed(1) => 5,
-                    Value::Signed(2) => 0,
-                    Value::Signed(3) => 3,
+                let n = match key.view() {
+                    row_data::ScalarView::Signed(1, _) => 5,
+                    row_data::ScalarView::Signed(2, _) => 0,
+                    row_data::ScalarView::Signed(3, _) => 3,
                     _ => panic!(),
                 };
                 let mut matches = 0..n;
                 Ok(Scan(move || {
-                    Ok(matches.next().map(|i| vec![Value::Signed(i)]))
+                    Ok(matches.next().map(|i| vec![TypedValue::bigint(i)]))
                 }))
             },
             &MemoryBudget::new(1 << 16, None),

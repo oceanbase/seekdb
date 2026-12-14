@@ -42,7 +42,7 @@ use pgwire::messages::extendedquery::Execute;
 use pgwire::messages::response::TransactionStatus;
 use pgwire::messages::simplequery::Query;
 use pgwire::messages::{PgWireBackendMessage, PgWireFrontendMessage};
-use row_data::Value;
+use row_data::TypedValue;
 use variables::instance::Config;
 
 use sql::{PreparedMetadata, Reply, Session};
@@ -227,7 +227,7 @@ impl QueryHandler {
     fn execute(
         &self,
         sql: &str,
-        prepared: Option<(&Prepared, &[Value])>,
+        prepared: Option<(&Prepared, &[TypedValue])>,
         database: Option<&str>,
         format: &Format,
         failed: bool,

@@ -15,7 +15,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use native_catalog::{Catalog, TableName};
-use row_data::Value;
+use row_data::TypedValue;
 use crate::{CompileSettings, PointRead, QuerySource, Statement};
 use sql_types::{IntegerType, LogicalType};
 
@@ -89,7 +89,7 @@ impl PointReads {
                 if point.value() as u64 <= entry.max_key {
                     return Ok(ReadExecution::Point(
                         Arc::clone(&entry.plan),
-                        Value::Signed(point.value()),
+                        TypedValue::bigint(point.value()),
                     ));
                 }
                 return compile_literal(access, point, query, settings);
@@ -99,7 +99,7 @@ impl PointReads {
 
         if let Some(entry) = compile_template(access, point, settings) {
             let execution =
-                ReadExecution::Point(Arc::clone(&entry.plan), Value::Signed(point.value()));
+                ReadExecution::Point(Arc::clone(&entry.plan), TypedValue::bigint(point.value()));
             if self.0.len() == MAX_PLANS {
                 self.0.pop_front();
             }
@@ -241,16 +241,18 @@ mod tests {
                 )
                 .unwrap()
         };
-        let ReadExecution::Point(first, Value::Signed(1)) =
+        let ReadExecution::Point(first, value) =
             compile(b"SELECT c FROM items WHERE id=1")
         else {
             panic!("expected a compiled primary point plan")
         };
-        let ReadExecution::Point(second, Value::Signed(42)) =
+        assert_eq!(value.as_i64(),Ok(Some(1)));
+        let ReadExecution::Point(second, value) =
             compile(b"SELECT c FROM items WHERE id=42")
         else {
             panic!("expected reuse with the current literal")
         };
+        assert_eq!(value.as_i64(),Ok(Some(42)));
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(first.primary_point_table().unwrap().identity().0, tablet);
 
@@ -261,11 +263,12 @@ mod tests {
         let replacement = Ddl::new(instance.engine())
             .create_table("items", &columns(b"CREATE TABLE items(id BIGINT PRIMARY KEY, c INT)"))
             .unwrap();
-        let ReadExecution::Point(third, Value::Signed(2)) =
+        let ReadExecution::Point(third, value) =
             compile(b"SELECT c FROM items WHERE id=2")
         else {
             panic!("expected a new plan for the replacement table")
         };
+        assert_eq!(value.as_i64(),Ok(Some(2)));
         assert!(!Arc::ptr_eq(&first, &third));
         assert_eq!(
             third.primary_point_table().unwrap().identity().0,

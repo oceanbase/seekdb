@@ -21,13 +21,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::plan::SortKey;
-use row_data::Value;
-use scalar::{Error, TextType};
+use row_data::{TypedValue,ScalarView};
+use scalar::{Error, LogicalType};
 
 use crate::memory::row_bytes;
 
 pub(super) struct SortRow {
-    pub(crate) values: Vec<Value>,
+    pub(crate) values: Vec<TypedValue>,
     pub(super) ordinal: usize,
     payloads: Vec<Payload>,
 }
@@ -36,11 +36,11 @@ struct Payload {
     slot: usize,
     offset: u64,
     len: usize,
-    text: Option<TextType>,
+    declaration: LogicalType,
 }
 
 impl SortRow {
-    pub(super) fn new(values: Vec<Value>, ordinal: usize) -> Self {
+    pub(super) fn new(values: Vec<TypedValue>, ordinal: usize) -> Self {
         Self { values, ordinal, payloads: Vec::new() }
     }
 
@@ -56,14 +56,12 @@ impl SortRow {
             if !eligible(slot, value, keys) {
                 continue;
             }
-            let (bytes, text) = match value {
-                Value::Binary(bytes) => (bytes, None),
-                Value::Text(bytes, text_type) => (bytes, Some(*text_type)),
-                _ => unreachable!(),
-            };
+            let declaration=value.logical_type();
+            let bytes=value.as_bytes()?.ok_or(Error::InvalidRow)?;
             let offset = file.append(bytes)?;
-            self.payloads.push(Payload { slot, offset, len: bytes.len(), text });
-            *value = Value::Null;
+            self.payloads.push(Payload { slot, offset, len: bytes.len(), declaration });
+            // Only entries in payloads are restored. SQL NULL has no spill record.
+            *value = TypedValue::NULL;
         }
         Ok(())
     }
@@ -72,24 +70,21 @@ impl SortRow {
         self.values.iter().enumerate().any(|(slot, value)| eligible(slot, value, keys))
     }
 
-    pub(super) fn restore(mut self, file: Option<&mut Spill>) -> Result<Vec<Value>, Error> {
+    pub(super) fn restore(mut self, file: Option<&mut Spill>) -> Result<Vec<TypedValue>, Error> {
         if self.payloads.is_empty() {
             return Ok(self.values);
         }
         let file = file.ok_or(Error::InvalidRow)?;
         for payload in self.payloads {
             let bytes = file.read(payload.offset, payload.len)?;
-            self.values[payload.slot] = match payload.text {
-                Some(text_type) => Value::Text(bytes.into(), text_type),
-                None => Value::Binary(bytes.into()),
-            };
+            self.values[payload.slot]=TypedValue::bytes(&payload.declaration,bytes.into())?;
         }
         Ok(self.values)
     }
 }
 
-fn eligible(slot: usize, value: &Value, keys: &[SortKey]) -> bool {
-    matches!(value, Value::Binary(bytes) | Value::Text(bytes, _) if bytes.len() > size_of::<Payload>())
+fn eligible(slot: usize, value: &TypedValue, keys: &[SortKey]) -> bool {
+    matches!(value.view(), ScalarView::Binary(bytes,_) | ScalarView::Text(bytes,..) if bytes.len() > size_of::<Payload>())
         && !keys.iter().any(|key| key.slot.0 == slot)
 }
 

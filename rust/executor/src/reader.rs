@@ -15,7 +15,7 @@
 //! Read capabilities of one SQL statement snapshot.
 
 use crate::plan::{AnnSearch, FulltextSearch};
-use row_data::{Row, RowLayout, Value};
+use row_data::{RowAccess, RowLayout, TypedValue};
 use std::ops::RangeInclusive;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -78,7 +78,7 @@ impl<'a> ExecContext<'a> {
 /// Advancing invalidates values borrowed from the preceding row.
 pub trait Cursor {
     type Error;
-    fn advance(&mut self) -> Result<Option<impl Row + '_>, Self::Error>;
+    fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, Self::Error>;
 }
 
 pub trait ReadTypes {
@@ -110,7 +110,7 @@ pub trait IndexReader: ScanReader {
     const INVALID_ROW: Self::Error;
 
     fn lookup<'a>(
-        &'a self, table: &'a Self::Storage, index: &'a Self::Index, key: &Value,
+        &'a self, table: &'a Self::Storage, index: &'a Self::Index, key: &TypedValue,
     ) -> Result<Self::Cursor<'a>, Self::Error>;
 }
 

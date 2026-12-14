@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scalar::{
-    BinaryOp, Comparison, Decimal, DivisionByZero, PhysicalExpr, PhysicalExprKind, OverflowPolicy, Truth, Value,
+    BinaryOp, Comparison, Decimal, DivisionByZero, PhysicalExpr, PhysicalExprKind, OverflowPolicy, Truth, TypedValue,
 };
 use sql_types::{CollationCoercibility, IntegerType, LogicalType, LogicalTypeId, TextType};
 
@@ -78,7 +78,7 @@ impl<'a> Lowering<'a> {
 
     pub fn expression(&mut self, expression: &BoundExpr) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let node = match expression {
-            BoundExpr::Null => PhysicalExprKind::Constant(Value::Null),
+            BoundExpr::Null => PhysicalExprKind::Constant(TypedValue::NULL),
             BoundExpr::StatementTimestamp { utc, precision } => PhysicalExprKind::StatementTimestamp {
                 utc: *utc, precision: *precision, dates: scalar::DateRepresentation::Epoch,
             },
@@ -93,7 +93,7 @@ impl<'a> Lowering<'a> {
                 let binding::bound::TemporalLiteralValue::Encoded(value) = literal.value else {
                     return Err(LoweringError::Unsupported);
                 };
-                PhysicalExprKind::Constant(Value::Temporal(scalar::Temporal::DateTime(Some(value))))
+                PhysicalExprKind::Constant(TypedValue::temporal(scalar::Temporal::DateTime(Some(value))))
             }
             BoundExpr::Cast { value, target: sql_types::cast::CastTarget::Temporal { kind: sql_types::cast::TemporalCastKind::DateTime, scale }, .. } => {
                 let precision = scalar::FractionalSecondsPrecision::new(u64::try_from(*scale).map_err(|_| LoweringError::Unsupported)?)
@@ -105,16 +105,16 @@ impl<'a> Lowering<'a> {
             BoundExpr::Parameter(BoundParameter::Value { index, .. }) =>
                 PhysicalExprKind::Parameter { slot: *index, expected: None },
             BoundExpr::Boolean(value) => PhysicalExprKind::Constant(Truth::from(*value).into()),
-            BoundExpr::SignedInteger { value, .. } => PhysicalExprKind::Constant(Value::Signed(*value)),
-            BoundExpr::UnsignedInteger { value, .. } => PhysicalExprKind::Constant(Value::Unsigned(*value)),
+            BoundExpr::SignedInteger { value, .. } => PhysicalExprKind::Constant(TypedValue::bigint(*value)),
+            BoundExpr::UnsignedInteger { value, .. } => PhysicalExprKind::Constant(TypedValue::unsigned(*value)),
             BoundExpr::Literal(literal)
                 if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
             {
                 let bytes: Arc<[u8]> = Arc::from(literal.bytes.as_ref());
                 let value = if let Some(text) = literal.column_type.logical_type.text_type() {
-                    Value::Text(bytes, TextType::utf8mb4(text.collation, CollationCoercibility::Coercible))
+                    TypedValue::text(bytes, TextType::utf8mb4(text.collation, CollationCoercibility::Coercible))
                 } else if literal.column_type.logical_type.is_binary_string() {
-                    Value::Binary(bytes)
+                    TypedValue::binary(bytes)
                 } else {
                     return Err(LoweringError::Unsupported);
                 };
@@ -161,7 +161,7 @@ impl<'a> Lowering<'a> {
                     decimal_literal(literal, true)?
                 }
                 _ => {
-                    let zero = PhysicalExpr::constant(Value::Signed(0));
+                    let zero = PhysicalExpr::constant(TypedValue::bigint(0));
                     let operand = self.expression(operand)?;
                     PhysicalExprKind::Binary(BinaryOp::SubSigned, zero, operand)
                 }
@@ -197,7 +197,7 @@ impl<'a> Lowering<'a> {
                     (Some(rule), _) => Some(rule.sql_name()),
                 };
                 let text_type = string_type(expression)?.0.ok_or(LoweringError::Unsupported)?;
-                let label = name.map_or(Value::Null, |name| Value::Text(Arc::from(name.as_bytes()), text_type));
+                let label = name.map_or(TypedValue::NULL, |name| TypedValue::text(Arc::from(name.as_bytes()), text_type));
                 PhysicalExprKind::CollationLabel { input: self.expression(arg)?, label }
             }
             BoundExpr::StringEdit { function: StringEditFunction::ConvertCharset, operands, .. } => {
@@ -347,7 +347,7 @@ impl<'a> Lowering<'a> {
 
     pub(crate) fn constant_assignment(
         &mut self,
-        value: Value,
+        value: TypedValue,
         target: LogicalType,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let input = PhysicalExpr::constant(value);
@@ -414,5 +414,5 @@ fn decimal_literal(literal: &BoundLiteral, negative: bool) -> Result<PhysicalExp
         literal.bytes.as_ref()
     };
     let value = Decimal::parse_literal(bytes, decimal_type).map_err(scalar::Error::Decimal)?;
-    Ok(PhysicalExprKind::Constant(Value::Decimal(Arc::new(value))))
+    Ok(PhysicalExprKind::Constant(TypedValue::decimal(value)))
 }

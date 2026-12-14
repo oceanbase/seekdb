@@ -17,7 +17,7 @@ use scalar::{ColumnDesc, InputSlot, LogicalType};
 
 fn double(reversed: bool) -> Projection {
     let number = PhysicalExpr::input(InputSlot(0));
-    let two = PhysicalExpr::constant(Value::Signed(2));
+    let two = PhysicalExpr::constant(TypedValue::bigint(2));
     let (l, r) = if reversed {
         (two, number)
     } else {
@@ -37,10 +37,10 @@ fn double(reversed: bool) -> Projection {
 
 #[test]
 fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
-    let mut rows = vec![vec![Value::Signed(3)]; 1026];
-    rows[1024][0] = Value::Signed(i64::MIN);
-    rows[1025][0] = Value::Signed(i64::MAX);
-    let batch = Batch::from_rows(rows).unwrap();
+    let mut rows = vec![vec![TypedValue::bigint(3)]; 1026];
+    rows[1024][0] = TypedValue::bigint(i64::MIN);
+    rows[1025][0] = TypedValue::bigint(i64::MAX);
+    let batch = ColumnBatch::from_rows(rows).unwrap();
     for reversed in [false, true] {
         let projection = double(reversed);
         let p = Project::new(&projection);
@@ -62,14 +62,14 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
             p.apply(selected, &[], Default::default())
                 .unwrap()
                 .into_rows(),
-            vec![vec![Value::Signed(6)]; 3]
+            vec![vec![TypedValue::bigint(6)]; 3]
         );
-        let nullable = Batch::from_rows(vec![vec![Value::Signed(-3)], vec![Value::Null]]).unwrap();
+        let nullable = ColumnBatch::from_rows(vec![vec![TypedValue::bigint(-3)], vec![TypedValue::NULL]]).unwrap();
         assert_eq!(
             p.apply(nullable, &[], Default::default())
                 .unwrap()
                 .into_rows(),
-            [vec![Value::Signed(-6)], vec![Value::Null]]
+            [vec![TypedValue::bigint(-6)], vec![TypedValue::null(scalar::LogicalType::BIGINT)]]
         );
     }
 }

@@ -17,7 +17,8 @@ use std::sync::Arc;
 use arrow_array::{types::ArrowPrimitiveType, Array, BinaryArray, PrimitiveArray};
 use arrow_buffer::NullBuffer;
 
-use crate::{Error, Value, ValueRef};
+use crate::{Error, LogicalType, RowView, ScalarView, Temporal, TypedValue};
+use sql_types::{LogicalTypeId, PhysicalType};
 
 mod bytes;
 use bytes::ByteKind;
@@ -26,7 +27,7 @@ pub use decimal::{DecimalRef, DecimalView};
 mod numeric;
 use numeric::NumberArray;
 mod writer;
-pub use writer::{BatchWriter, ColumnWriter, I64Output, NumericOutput};
+pub use writer::{ColumnBatchWriter, I64Output, NumericOutput, VectorWriter};
 pub mod arrow;
 #[cfg(test)]
 mod tests;
@@ -34,13 +35,14 @@ mod tests;
 /// Immutable data in logical row order. Columns may reference different backing
 /// allocations and selections. A zero-column batch still has a cardinality.
 #[derive(Clone, Debug)]
-pub struct Batch {
+pub struct ColumnBatch {
     rows: usize,
-    columns: Vec<ColumnReader>,
+    columns: Vec<Vector>,
 }
 
 #[derive(Clone, Debug)]
-pub struct ColumnReader {
+pub struct Vector {
+    logical_type: LogicalType,
     data: Arc<ColumnData>,
     // A slice of either the backing values or the shared selection.
     start: usize,
@@ -52,8 +54,9 @@ pub struct ColumnReader {
 enum ColumnData {
     Numeric(NumberArray),
     Bytes(ByteKind, BinaryArray),
-    Constant(Value),
-    Values(Box<[Value]>),
+    Constant(TypedValue),
+    Calendar(Box<[Option<Temporal>]>),
+    Decimal(Box<[Option<sql_decimal::Decimal>]>),
 }
 
 pub type I64View<'a> = NumericView<'a, i64>;
@@ -77,17 +80,28 @@ macro_rules! numeric_reader {
         pub fn $method(&self) -> Option<NumericView<'_, $native>> {
             match self.data.as_ref() {
                 ColumnData::Numeric(NumberArray::$kind(a)) => Some(self.numeric_view(a)),
-                ColumnData::Constant(Value::$kind(x)) => Some(NumericView::Constant(Some(*x))),
-                ColumnData::Constant(Value::Null) => Some(NumericView::Constant(None)),
+                ColumnData::Constant(v) => match v.view() {
+                    ScalarView::$kind(x, _) => Some(NumericView::Constant(Some(x))),
+                    ScalarView::Null(t)
+                        if matches!(
+                            numeric::Numbers::for_type(t),
+                            Some(numeric::Numbers::$kind(_))
+                        ) =>
+                    {
+                        Some(NumericView::Constant(None))
+                    }
+                    _ => None,
+                },
                 _ => None,
             }
         }
     };
 }
 
-impl ColumnReader {
-    fn new(data: ColumnData, len: usize) -> Self {
+impl Vector {
+    fn new(data: ColumnData, len: usize, logical_type: LogicalType) -> Self {
         Self {
+            logical_type,
             data: Arc::new(data),
             start: 0,
             len,
@@ -95,11 +109,21 @@ impl ColumnReader {
         }
     }
 
-    pub fn constant(value: Value, rows: usize) -> Self {
-        Self::new(ColumnData::Constant(value), rows)
+    pub fn constant(value: TypedValue, rows: usize) -> Self {
+        let declaration = value.logical_type();
+        Self::new(ColumnData::Constant(value), rows, declaration)
     }
 
-    pub fn len(&self) -> usize {
+    pub fn logical_type(&self) -> &LogicalType {
+        &self.logical_type
+    }
+    pub fn type_id(&self) -> LogicalTypeId {
+        self.logical_type.id()
+    }
+    pub fn physical_type(&self) -> PhysicalType {
+        self.logical_type.physical_type()
+    }
+    pub fn row_count(&self) -> usize {
         self.len
     }
     pub fn is_empty(&self) -> bool {
@@ -114,22 +138,38 @@ impl ColumnReader {
         Ok(self.indices.as_ref().map_or(i, |indices| indices[i]))
     }
 
-    pub fn get(&self, row: usize) -> Result<ValueRef<'_>, Error> {
+    pub fn get(&self, row: usize) -> Result<ScalarView<'_>, Error> {
         let i = self.index(row)?;
         Ok(match self.data.as_ref() {
-            ColumnData::Numeric(array) => array.get(i),
-            ColumnData::Bytes(kind, a) => kind.get(a, i),
-            ColumnData::Constant(value) => value.as_ref(),
-            ColumnData::Values(values) => values[i].as_ref(),
+            ColumnData::Numeric(array) => array.get(i, &self.logical_type),
+            ColumnData::Bytes(_, a) if a.is_null(i) => ScalarView::Null(&self.logical_type),
+            ColumnData::Bytes(_, a) => ScalarView::from_bytes(&self.logical_type, a.value(i)),
+            ColumnData::Constant(value) => value.view(),
+            ColumnData::Calendar(values) => values[i]
+                .map_or(ScalarView::Null(&self.logical_type), |v| {
+                    ScalarView::Temporal(v, self.logical_type.as_temporal().unwrap())
+                }),
+            ColumnData::Decimal(values) => {
+                values[i]
+                    .as_ref()
+                    .map_or(ScalarView::Null(&self.logical_type), |v| {
+                        ScalarView::Decimal(
+                            DecimalRef::Scalar(v),
+                            self.logical_type.as_decimal().unwrap(),
+                        )
+                    })
+            }
         })
     }
 
     pub fn read_i64(&self, row: usize) -> Result<Option<i64>, Error> {
-        match self.get(row)? {
-            ValueRef::Signed(x) => Ok(Some(x)),
-            ValueRef::Null => Ok(None),
-            _ => Err(Error::TypeMismatch),
-        }
+        self.get(row)?.as_i64()
+    }
+    pub fn read_bytes(&self, row: usize) -> Result<Option<&[u8]>, Error> {
+        self.get(row)?.as_bytes()
+    }
+    pub fn is_null(&self, row: usize) -> Result<bool, Error> {
+        Ok(self.get(row)?.is_null())
     }
 
     fn numeric_view<'a, T: ArrowPrimitiveType>(
@@ -155,9 +195,8 @@ impl ColumnReader {
     numeric_reader!(f32_view, f32, Float32);
     numeric_reader!(f64_view, f64, Float64);
 
-    pub fn get_owned(&self, row: usize) -> Result<Value, Error> {
+    pub fn get_value(&self, row: usize) -> Result<TypedValue, Error> {
         match self.data.as_ref() {
-            ColumnData::Values(values) => Ok(values[self.index(row)?].clone()),
             ColumnData::Constant(value) => {
                 self.index(row)?;
                 Ok(value.clone())
@@ -167,7 +206,7 @@ impl ColumnReader {
     }
 }
 
-impl Batch {
+impl ColumnBatch {
     pub fn empty_columns(rows: usize) -> Self {
         Self {
             rows,
@@ -178,16 +217,16 @@ impl Batch {
     pub fn row_count(&self) -> usize {
         self.rows
     }
-    pub fn width(&self) -> usize {
+    pub fn column_count(&self) -> usize {
         self.columns.len()
     }
-    pub fn column(&self, slot: usize) -> Result<&ColumnReader, Error> {
+    pub fn column(&self, slot: usize) -> Result<&Vector, Error> {
         self.columns.get(slot).ok_or(Error::MissingInput)
     }
 
-    pub fn from_rows(rows: Vec<Vec<Value>>) -> Result<Self, Error> {
+    pub fn from_rows(rows: Vec<Vec<TypedValue>>) -> Result<Self, Error> {
         let width = rows.first().map_or(0, Vec::len);
-        let mut out = BatchWriter::new(rows.len(), width);
+        let mut out = ColumnBatchWriter::new(rows.len(), width);
         for (i, row) in rows.into_iter().enumerate() {
             if row.len() != width {
                 return Err(Error::InvalidRow);
@@ -199,21 +238,29 @@ impl Batch {
         out.finish()
     }
 
-    pub fn row(&self, row: usize) -> Result<Vec<Value>, Error> {
+    pub fn row(&self, row: usize) -> Result<RowView<'_>, Error> {
         if row >= self.rows {
             return Err(Error::InvalidRow);
         }
-        self.columns.iter().map(|col| col.get_owned(row)).collect()
+        Ok(RowView {
+            batch: self,
+            row_index: row,
+        })
     }
 
-    pub fn into_rows(self) -> Vec<Vec<Value>> {
+    pub fn into_rows(self) -> Vec<Vec<TypedValue>> {
         (0..self.rows)
-            .map(|row| self.row(row).expect("validated batch dimensions"))
+            .map(|row| {
+                self.row(row)
+                    .and_then(RowView::to_owned_row)
+                    .expect("validated batch dimensions")
+                    .into_values()
+            })
             .collect()
     }
 
     pub fn prefix(mut self, width: usize) -> Result<Self, Error> {
-        if width > self.width() {
+        if width > self.column_count() {
             return Err(Error::MissingInput);
         }
         self.columns.truncate(width);
@@ -240,7 +287,9 @@ impl Batch {
         }
         let indices: Arc<[usize]> = indices.into();
         for col in &mut self.columns {
-            if col.indices.is_none() && col.start == 0 {
+            if matches!(&*col.data, ColumnData::Constant(_)) {
+                col.start = 0;
+            } else if col.indices.is_none() && col.start == 0 {
                 col.indices = Some(indices.clone());
             } else {
                 let composed = indices
@@ -259,21 +308,28 @@ impl Batch {
         if batches.len() == 1 {
             return Ok(batches.pop().unwrap());
         }
-        let width = batches.first().map_or(0, Self::width);
+        let width = batches.first().map_or(0, Self::column_count);
         let rows = batches
             .iter()
             .try_fold(0usize, |n, b| n.checked_add(b.rows))
             .ok_or(Error::InvalidRow)?;
-        let mut out = BatchWriter::new(rows, width);
+        let types = batches
+            .first()
+            .into_iter()
+            .flat_map(|b| b.columns.iter().map(|v| Some(v.logical_type())));
+        let mut out = ColumnBatchWriter::with_types(rows, types);
         let mut offset = 0;
         for batch in batches {
-            if batch.width() != width {
+            if batch.column_count() != width {
                 return Err(Error::InvalidRow);
             }
             for (slot, col) in batch.columns.iter().enumerate() {
                 let dst = out.column(slot)?;
+                if dst.logical_type() != Some(col.logical_type()) {
+                    return Err(Error::TypeMismatch);
+                }
                 for i in 0..batch.rows {
-                    dst.set(offset + i, col.get_owned(i)?)?;
+                    dst.set_view(offset + i, col.get(i)?)?;
                 }
             }
             offset += batch.rows;

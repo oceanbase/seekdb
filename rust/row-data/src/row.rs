@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Error, LogicalType, Value, ValueRef};
+use crate::{Error, LogicalType, ScalarView, TypedValue};
 
 /// Logical metadata for one slot, independent of how its value is stored.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -47,76 +47,121 @@ impl RowLayout {
 
 /// A read-only row. Borrowed values stay valid for the borrow of this row.
 /// A missing slot or failed read is distinct from a SQL NULL.
-pub trait Row {
-    fn layout(&self) -> &RowLayout;
-    fn value(&self, slot: usize) -> Result<ValueRef<'_>, Error>;
+pub trait RowAccess {
+    fn column_count(&self) -> usize;
+    fn value(&self, slot: usize) -> Result<ScalarView<'_>, Error>;
 
     /// Move an owned cursor row or retain a borrowing cursor's values before it advances.
-    fn into_row_values(self) -> Result<Vec<Value>, Error> where Self: Sized {
-        (0..self.layout().len()).map(|i| self.value(i).map(ValueRef::into_owned)).collect()
+    fn into_row_values(self) -> Result<Vec<TypedValue>, Error>
+    where
+        Self: Sized,
+    {
+        (0..self.column_count())
+            .map(|i| self.value(i).map(ScalarView::into_owned))
+            .collect()
     }
 }
 
 /// Owns the values, shares the layout, and can outlive its source row or cursor.
 /// Assignment coercion and nullability checks belong to the caller's write path.
-#[derive(Clone)]
-pub struct OwnedRow<'layout> {
-    layout: &'layout RowLayout,
-    values: Vec<Value>,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    values: Vec<TypedValue>,
 }
 
-impl<'layout> OwnedRow<'layout> {
-    pub fn new(layout: &'layout RowLayout, values: Vec<Value>) -> Result<Self, Error> {
+impl Row {
+    pub fn new(layout: &RowLayout, values: Vec<TypedValue>) -> Result<Self, Error> {
         if values.len() != layout.len() {
             return Err(Error::InvalidRow);
         }
-        Ok(Self { layout, values })
+        let values = values
+            .into_iter()
+            .zip(&layout.columns)
+            .map(|(value, column)| value.with_type(&column.logical_type))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { values })
     }
 
     /// Work buffer for a row under construction, prior to write validation.
-    pub fn nulls(layout: &'layout RowLayout) -> Self {
+    pub fn nulls(layout: &RowLayout) -> Self {
         Self {
-            layout,
-            values: vec![Value::Null; layout.len()],
+            values: layout
+                .columns
+                .iter()
+                .map(|c| TypedValue::null(c.logical_type.clone()))
+                .collect(),
         }
     }
 
-    pub fn materialize(layout: &'layout RowLayout, row: &impl Row) -> Result<Self, Error> {
-        let source = row.layout();
-        if !std::ptr::eq(layout, source) && layout != source {
+    pub fn materialize(layout: &RowLayout, row: &impl RowAccess) -> Result<Self, Error> {
+        if row.column_count() != layout.len() {
             return Err(Error::InvalidRow);
         }
         let values = (0..layout.len())
-            .map(|slot| row.value(slot).map(ValueRef::into_owned))
+            .map(|slot| row.value(slot).map(ScalarView::into_owned))
             .collect::<Result<_, _>>()?;
-        Ok(Self { layout, values })
+        Self::new(layout, values)
     }
 
-    pub fn into_values(self) -> Vec<Value> {
+    pub fn into_values(self) -> Vec<TypedValue> {
         self.values
     }
 
-    pub fn values(&self) -> &[Value] {
+    pub fn values(&self) -> &[TypedValue] {
         &self.values
     }
 
-    pub fn set(&mut self, slot: usize, value: Value) -> Result<(), Error> {
-        *self.values.get_mut(slot).ok_or(Error::MissingInput)? = value;
+    pub fn set(&mut self, slot: usize, value: TypedValue) -> Result<(), Error> {
+        let cell = self.values.get_mut(slot).ok_or(Error::MissingInput)?;
+        *cell = value.with_type(&cell.logical_type())?;
         Ok(())
     }
 }
 
-impl Row for OwnedRow<'_> {
-    fn into_row_values(self) -> Result<Vec<Value>, Error> { Ok(self.values) }
-
-    fn layout(&self) -> &RowLayout {
-        self.layout
+impl RowAccess for Row {
+    fn into_row_values(self) -> Result<Vec<TypedValue>, Error> {
+        Ok(self.values)
     }
 
-    fn value(&self, slot: usize) -> Result<ValueRef<'_>, Error> {
+    fn column_count(&self) -> usize {
+        self.values.len()
+    }
+
+    fn value(&self, slot: usize) -> Result<ScalarView<'_>, Error> {
         self.values
             .get(slot)
-            .map(Value::as_ref)
+            .map(TypedValue::view)
             .ok_or(Error::MissingInput)
+    }
+}
+
+/// An index in a live batch. Each vector resolves its own selection.
+#[derive(Clone, Copy, Debug)]
+pub struct RowView<'a> {
+    pub(crate) batch: &'a crate::ColumnBatch,
+    pub(crate) row_index: usize,
+}
+
+impl<'a> RowView<'a> {
+    pub fn column_count(self) -> usize {
+        self.batch.column_count()
+    }
+    pub fn value(self, column_index: usize) -> Result<ScalarView<'a>, Error> {
+        self.batch.column(column_index)?.get(self.row_index)
+    }
+    pub fn to_owned_row(self) -> Result<Row, Error> {
+        let values = (0..self.column_count())
+            .map(|index| self.batch.column(index)?.get_value(self.row_index))
+            .collect::<Result<_, _>>()?;
+        Ok(Row { values })
+    }
+}
+
+impl RowAccess for RowView<'_> {
+    fn column_count(&self) -> usize {
+        self.batch.column_count()
+    }
+    fn value(&self, column_index: usize) -> Result<ScalarView<'_>, Error> {
+        (*self).value(column_index)
     }
 }

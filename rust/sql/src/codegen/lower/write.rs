@@ -17,7 +17,7 @@ use executor::plan::{
     PrimaryKeySelection,
 };
 use binding::bound::{AssignmentValue, BoundWrite};
-use scalar::{PhysicalExpr, Value};
+use scalar::{PhysicalExpr, TypedValue};
 use std::sync::Arc;
 use sql_types::LogicalType;
 
@@ -31,7 +31,7 @@ pub struct WriteColumn {
 
 pub enum ColumnDefault {
     Absent,
-    Constant(Value),
+    Constant(TypedValue),
     Unsupported,
 }
 
@@ -132,7 +132,7 @@ fn lower_default(
     column: &WriteColumn,
 ) -> Result<Arc<PhysicalExpr>, LoweringError> {
     let value = match &column.default {
-        ColumnDefault::Absent => Value::Null,
+        ColumnDefault::Absent => TypedValue::NULL,
         ColumnDefault::Constant(value) => value.clone(),
         ColumnDefault::Unsupported => return Err(LoweringError::Unsupported),
     };

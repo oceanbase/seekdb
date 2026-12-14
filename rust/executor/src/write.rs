@@ -16,13 +16,13 @@ use crate::plan::{
     write::{WriteOperation, WriteRows},
 };
 use crate::{ExecContext, ReadInterruption, ScanBounds};
-use row_data::{OwnedRow, Row, RowLayout, Value};
+use row_data::{Row, RowAccess, RowLayout, TypedValue};
 use scalar::{AssignmentSite, Error, EvalContext};
 
 /// Writes through a statement-owned snapshot and savepoint.
 pub trait StatementWriter {
     type Storage;
-    type Row<'row>: Row;
+    type Row<'row>: RowAccess;
     type Error: From<Error> + From<ReadInterruption>;
 
     fn layout(storage: &Self::Storage) -> &RowLayout;
@@ -35,20 +35,20 @@ pub trait StatementWriter {
         consume: impl FnMut(Self::Row<'_>) -> Result<(), Self::Error>,
     ) -> Result<(), Self::Error>;
 
-    fn insert(&mut self, storage: &Self::Storage, row: &[Value]) -> Result<(), Self::Error>;
-    fn delete(&mut self, storage: &Self::Storage, row: &[Value]) -> Result<(), Self::Error>;
+    fn insert(&mut self, storage: &Self::Storage, row: &[TypedValue]) -> Result<(), Self::Error>;
+    fn delete(&mut self, storage: &Self::Storage, row: &[TypedValue]) -> Result<(), Self::Error>;
     fn update(
         &mut self,
         storage: &Self::Storage,
-        before: &[Value],
-        after: &[Value],
+        before: &[TypedValue],
+        after: &[TypedValue],
         columns: &[u64],
     ) -> Result<(), Self::Error>;
 }
 
 pub fn execute_write<W: StatementWriter>(
     operation: &WriteOperation,
-    parameters: &[Value],
+    parameters: &[TypedValue],
     writer: &mut W,
     storage: &W::Storage,
     eval: EvalContext<'_>,
@@ -61,7 +61,7 @@ pub fn execute_write<W: StatementWriter>(
             let count = rows.len() as u64;
             for (index, assignments) in rows.iter().enumerate() {
                 control.check()?;
-                let mut row = OwnedRow::nulls(W::layout(storage));
+                let mut row = Row::nulls(W::layout(storage));
                 for assignment in assignments {
                     let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: index as u64 + 1 });
                     let value = assignment.value.evaluate_without_row(parameters, EvalContext { assignment_site, ..eval })?;
@@ -114,10 +114,10 @@ fn read_images<'a, W: StatementWriter>(
     input: &WriteRows,
     writer: &mut W,
     storage: &'a W::Storage,
-    parameters: &[Value],
+    parameters: &[TypedValue],
     eval: EvalContext<'_>,
     control: ExecContext<'_>,
-) -> Result<Vec<OwnedRow<'a>>, W::Error> {
+) -> Result<Vec<Row>, W::Error> {
     // Release the cursor before applying changes to its source.
     let mut rows = Vec::new();
     let Some(selection) = crate::access::resolve(input.selection, parameters)? else {
@@ -126,7 +126,7 @@ fn read_images<'a, W: StatementWriter>(
     writer.visit(storage, selection, |row| {
         control.check()?;
         if scalar::matches_filter(&input.condition, &row, parameters, eval)? {
-            rows.push(OwnedRow::materialize(W::layout(storage), &row).map_err(Error::from)?);
+            rows.push(Row::materialize(W::layout(storage), &row).map_err(Error::from)?);
         }
         Ok(())
     })?;

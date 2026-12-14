@@ -18,7 +18,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
 
 use crate::plan::{IndexNestedLoopJoin, PhysicalNode, PhysicalPlan, PrimaryScan, ScanAccess};
-use row_data::{Batch, BatchWriter, Row, RowLayout, Value, ValueRef};
+use row_data::{ColumnBatch, ColumnBatchWriter, RowAccess, RowLayout, ScalarView, TypedValue};
 use scalar::{Error, EvalContext};
 
 use crate::memory::MemoryBudget;
@@ -30,13 +30,13 @@ use crate::{
     ReadInterruption, Scan, ScanBounds, StatementReader,
 };
 
-pub(super) type Pull<'a, E> = dyn FnMut(NonZeroUsize) -> Result<Option<Batch>, E> + 'a;
+pub(super) type Pull<'a, E> = dyn FnMut(NonZeroUsize) -> Result<Option<ColumnBatch>, E> + 'a;
 pub(super) type Run<'a, E> = dyn FnMut(&mut Pull<'_, E>) -> Result<(), E> + 'a;
 
 pub(super) fn collect_batches<E: From<Error>>(
     max: NonZeroUsize,
-    mut pull: impl FnMut(NonZeroUsize) -> Result<Option<Batch>, E>,
-) -> Result<Option<Batch>, E> {
+    mut pull: impl FnMut(NonZeroUsize) -> Result<Option<ColumnBatch>, E>,
+) -> Result<Option<ColumnBatch>, E> {
     let mut remaining = max.get();
     let mut pieces = Vec::new();
     while let Some(request) = NonZeroUsize::new(remaining) {
@@ -54,7 +54,7 @@ pub(super) fn collect_batches<E: From<Error>>(
     if pieces.is_empty() {
         Ok(None)
     } else {
-        Ok(Some(Batch::concat(pieces).map_err(Error::from)?))
+        Ok(Some(ColumnBatch::concat(pieces).map_err(Error::from)?))
     }
 }
 
@@ -62,7 +62,7 @@ pub(super) fn limited<E>(
     child: &mut Pull<'_, E>,
     remaining: &mut u64,
     max: NonZeroUsize,
-) -> Result<Option<Batch>, E> {
+) -> Result<Option<ColumnBatch>, E> {
     let Some(request) = NonZeroUsize::new(usize::try_from(*remaining).unwrap_or(usize::MAX)) else {
         return Ok(None);
     };
@@ -75,21 +75,21 @@ pub(super) fn limited<E>(
 struct Rows<'a, 'b, E>(&'a mut Pull<'b, E>);
 
 impl<E> BatchSource for Rows<'_, '_, E> {
-    type Row = Vec<Value>;
+    type Row = Vec<TypedValue>;
     type Error = E;
     fn next_batch(&mut self, max: NonZeroUsize) -> Result<Option<Vec<Self::Row>>, E> {
-        Ok((self.0)(max)?.map(Batch::into_rows))
+        Ok((self.0)(max)?.map(ColumnBatch::into_rows))
     }
 }
 
 fn send_rows<E: From<Error>>(
-    mut source: impl BatchSource<Row = Vec<Value>, Error = E>,
+    mut source: impl BatchSource<Row = Vec<TypedValue>, Error = E>,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     run(&mut |max| {
         source
             .next_batch(max)?
-            .map(Batch::from_rows)
+            .map(ColumnBatch::from_rows)
             .transpose()
             .map_err(|e| E::from(e.into()))
     })
@@ -107,7 +107,7 @@ impl<E: From<ReadInterruption>> QueryBatches<'_, E> {
     }
 
     /// Pull one immutable, positionally addressed batch. An error closes the stream.
-    pub fn next_columns(&mut self, max: NonZeroUsize) -> Result<Option<Batch>, E> {
+    pub fn next_columns(&mut self, max: NonZeroUsize) -> Result<Option<ColumnBatch>, E> {
         let Some(root) = &mut self.root else {
             return Ok(None);
         };
@@ -123,14 +123,14 @@ impl<E: From<ReadInterruption>> QueryBatches<'_, E> {
     }
 
     /// Row result adapter for consumers that serialize individual records.
-    pub fn next_batch(&mut self, max: NonZeroUsize) -> Result<Option<Vec<Vec<Value>>>, E> {
-        Ok(self.next_columns(max)?.map(Batch::into_rows))
+    pub fn next_batch(&mut self, max: NonZeroUsize) -> Result<Option<Vec<Vec<TypedValue>>>, E> {
+        Ok(self.next_columns(max)?.map(ColumnBatch::into_rows))
     }
 }
 
 pub fn execute<R: StatementReader>(
     plan: &PhysicalPlan<R::Table, R::Index>,
-    parameters: &[Value],
+    parameters: &[TypedValue],
     reader: &R,
     control: ExecContext<'_>,
     eval: EvalContext<'_>,
@@ -174,7 +174,7 @@ pub fn execute<R: StatementReader>(
 
 #[derive(Clone, Copy)]
 struct Inputs<'a> {
-    parameters: &'a [Value],
+    parameters: &'a [TypedValue],
     scan_slots: Option<&'a [usize]>,
 }
 
@@ -215,7 +215,7 @@ fn instantiate<R: StatementReader>(
             })
         }
         PhysicalNode::OneRow => {
-            let mut pending = Some(Batch::empty_columns(1));
+            let mut pending = Some(ColumnBatch::empty_columns(1));
             run(&mut |_| Ok(pending.take()))
         }
         PhysicalNode::Values { rows } => {
@@ -245,10 +245,11 @@ fn instantiate<R: StatementReader>(
                     check()?;
                     let Some(result) = child(NonZeroUsize::MIN)? else {
                         return Ok(Some(
-                            Batch::from_rows(vec![vec![Value::Null]]).map_err(Error::from)?,
+                            ColumnBatch::from_rows(vec![vec![TypedValue::NULL]])
+                                .map_err(Error::from)?,
                         ));
                     };
-                    if result.width() != 1 {
+                    if result.column_count() != 1 {
                         return Err(Error::InvalidRow.into());
                     }
                     if result.row_count() != 1 || child(NonZeroUsize::MIN)?.is_some() {
@@ -330,9 +331,9 @@ fn index_rows<'a, R: IndexReader>(
     reader: &'a R,
     table: &'a R::Storage,
     index: &'a R::Index,
-    key: &Value,
+    key: &TypedValue,
     control: ExecContext<'a>,
-) -> Result<impl BatchSource<Row = Vec<Value>, Error = R::Error> + 'a, R::Error> {
+) -> Result<impl BatchSource<Row = Vec<TypedValue>, Error = R::Error> + 'a, R::Error> {
     control.check()?;
     let mut keys = reader.lookup(table, index, key)?;
     Ok(Scan(move || loop {
@@ -340,7 +341,7 @@ fn index_rows<'a, R: IndexReader>(
         let Some(entry) = keys.advance()? else {
             return Ok(None);
         };
-        let ValueRef::Signed(key) = entry.value(1).map_err(Error::from)? else {
+        let ScalarView::Signed(key, _) = entry.value(1).map_err(Error::from)? else {
             return Err(R::INVALID_ROW);
         };
         let mut point = reader.scan(table, ScanBounds::PrimaryKey(key))?;
@@ -386,7 +387,7 @@ fn scan<R: StatementReader>(
                     Some(c) => c,
                     None => cursor.insert(reader.scan(&storage, selection)?),
                 };
-                let mut out = BatchWriter::with_types(
+                let mut out = ColumnBatchWriter::with_types(
                     max.get(),
                     (0..width).map(|slot| layout.column(slot).map(|column| &column.logical_type)),
                 );
@@ -394,13 +395,13 @@ fn scan<R: StatementReader>(
                 while count < max.get() {
                     control.check()?;
                     let Some(row) = cursor.advance()? else { break };
-                    let values = row.into_row_values().map_err(Error::from)?;
-                    if values.len() != width {
+                    if row.column_count() != width {
                         return Err(R::INVALID_ROW);
                     }
-                    for (slot, value) in values.into_iter().enumerate() {
+                    for slot in 0..width {
+                        let value = row.value(slot).map_err(Error::from)?;
                         out.column(slot)
-                            .and_then(|col| col.set(count, value))
+                            .and_then(|col| col.set_view(count, value))
                             .map_err(Error::from)?;
                     }
                     count += 1;
@@ -445,14 +446,14 @@ fn scan<R: StatementReader>(
 }
 
 fn retrieval_rows<E: From<Error>>(
-    mut source: impl BatchSource<Row = Value, Error = E>,
+    mut source: impl BatchSource<Row = TypedValue, Error = E>,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     run(&mut |max| {
         source
             .next_batch(max)?
             .map(|values| {
-                let mut out = row_data::BatchWriter::new(values.len(), 1);
+                let mut out = row_data::ColumnBatchWriter::new(values.len(), 1);
                 let col = out.column(0)?;
                 for (i, v) in values.into_iter().enumerate() {
                     col.set(i, v)?;

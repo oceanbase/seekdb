@@ -16,7 +16,7 @@ use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_metadata::native_table::VersionedColumns;
 use catalog_metadata::{Column, ExpressionType, ColumnVisibility};
-use row_data::{ColumnDesc, OwnedRow, RowLayout, Value, ValueRef};
+use row_data::{ColumnDesc, Row, RowLayout, TypedValue, ScalarView};
 use sql_types::{CollationCoercibility, IntegerType, LobKind, LogicalType, LogicalTypeId, PhysicalType};
 use storage_row::{Encoder, Layout, Selection};
 use engine::TabletId;
@@ -26,7 +26,7 @@ use super::Error;
 struct TableLayout {
     layout: RowLayout,
     columns: Vec<Column>,
-    defaults: Vec<Option<Value>>,
+    defaults: Vec<Option<TypedValue>>,
 }
 
 #[derive(Clone)]
@@ -38,7 +38,7 @@ pub struct Table {
     pub(super) indexes: Vec<native_catalog::Index>,
     layout: RowLayout,
     columns: Vec<Column>,
-    defaults: Vec<Option<Value>>,
+    defaults: Vec<Option<TypedValue>>,
     physical: std::sync::Arc<Layout>,
 }
 
@@ -82,7 +82,7 @@ impl Table {
             && slots.strip_prefix(&[0]).unwrap_or(slots).iter().copied().eq(1..width)
     }
 
-    pub fn default_value(&self, slot: usize) -> Option<&Value> {
+    pub fn default_value(&self, slot: usize) -> Option<&TypedValue> {
         self.defaults.get(slot)?.as_ref()
     }
 
@@ -152,12 +152,12 @@ impl Table {
                 let raw = &c.storage.current_default;
                 let value = match &logical_type {
                     default_type if let Some(kind) = default_type.as_integer() => match decode_integer(kind, raw) {
-                        Ok(IntegerDefault::Signed(value)) => Value::Signed(value),
+                        Ok(IntegerDefault::Signed(value)) => TypedValue::bigint(value),
                         _ => return Err(Error::Unsupported),
                     },
                     default_type if let Some(character_type) = default_type.as_character() => {
                         std::str::from_utf8(raw).map_err(|_| Error::Unsupported)?;
-                        Value::Text(raw.as_slice().into(), character_type.text)
+                        TypedValue::text(raw.as_slice().into(), character_type.text)
                     }
                     _ => return Err(Error::Unsupported),
                 };
@@ -228,18 +228,18 @@ impl Table {
         column: u64,
         unique: bool,
         primary: &[u8],
-        row: &[Value],
+        row: &[TypedValue],
     ) -> Result<Option<Vec<u8>>, Error> {
         let slot = self
             .columns
             .iter()
             .position(|item| item.id == column)
             .ok_or(Error::InvalidRow)?;
-        match row.get(slot) {
-            Some(Value::Null) => Ok(None),
-            Some(Value::Signed(value)) => {
+        match row.get(slot).map(TypedValue::view) {
+            Some(ScalarView::Null(_)) => Ok(None),
+            Some(ScalarView::Signed(value, _)) => {
                 let mut encoded = Vec::with_capacity(16);
-                encoded.extend_from_slice(&key(*value));
+                encoded.extend_from_slice(&key(value));
                 if !unique {
                     encoded.extend_from_slice(primary);
                 }
@@ -260,7 +260,7 @@ impl Table {
 
     pub(super) fn encode(
         &self,
-        values: &[Value],
+        values: &[TypedValue],
         assigned: Option<&[u64]>,
     ) -> Result<Vec<u8>, Error> {
         if values.len() != self.columns.len()
@@ -278,19 +278,19 @@ impl Table {
             let column = self.layout.column(slot).ok_or(Error::InvalidRow)?;
             let integer;
             let logical_type = &column.logical_type;
-            let bytes: Option<&[u8]> = match (logical_type.physical_type(), value) {
-                (_, Value::Null) if column.nullable => None,
-                (PhysicalType::I64, Value::Signed(value))
+            let bytes: Option<&[u8]> = match (logical_type.physical_type(), value.view()) {
+                (_, ScalarView::Null(_)) if column.nullable => None,
+                (PhysicalType::I64, ScalarView::Signed(value, _))
                     if let Some(IntegerType::Signed(width)) = logical_type.as_integer() =>
                 {
                     let shift = 64 - width as u32;
-                    if (*value << shift) >> shift != *value {
+                    if (value << shift) >> shift != value {
                         return Err(Error::InvalidRow);
                     }
                     integer = value.to_le_bytes();
                     Some(&integer)
                 }
-                (PhysicalType::Bytes, Value::Text(value, _))
+                (PhysicalType::Bytes, ScalarView::Text(value, _, _))
                     if let Some(character_type) = logical_type.as_character() =>
                 {
                     let text = std::str::from_utf8(value).map_err(|_| Error::InvalidRow)?;
@@ -306,7 +306,7 @@ impl Table {
                         .as_bytes(),
                     )
                 }
-                (PhysicalType::Bytes, Value::Text(value, _))
+                (PhysicalType::Bytes, ScalarView::Text(value, _, _))
                     if let Some(lob) = logical_type.as_text_lob() =>
                 {
                     if value.len() > lob.kind.max_bytes() as usize || std::str::from_utf8(value).is_err() {
@@ -314,7 +314,7 @@ impl Table {
                     }
                     Some(value)
                 }
-                (PhysicalType::Bytes, Value::Binary(value)) => {
+                (PhysicalType::Bytes, ScalarView::Binary(value, _)) => {
                     let limit = match logical_type.id() {
                         LogicalTypeId::Varbinary => logical_type.as_binary().map(|b| b.max_bytes),
                         _ => logical_type.as_blob().map(LobKind::max_bytes),
@@ -349,16 +349,16 @@ impl Table {
         }
     }
 
-    pub(super) fn decode(&self, key: &[u8], row: &[u8], selected: Option<&[u32]>) -> Result<OwnedRow<'_>, Error> {
+    pub(super) fn decode(&self, key: &[u8], row: &[u8], selected: Option<&[u32]>) -> Result<Row, Error> {
         let primary = u64::from_be_bytes(key.try_into().map_err(|_| Error::InvalidRow)?);
-        let mut values = OwnedRow::nulls(&self.layout);
-        values.set(0, Value::Signed((primary ^ (1 << 63)) as i64)).map_err(|_| Error::InvalidRow)?;
+        let mut values = Row::nulls(&self.layout);
+        values.set(0, TypedValue::bigint((primary ^ (1 << 63)) as i64)).map_err(|_| Error::InvalidRow)?;
         let mut slot = 1;
         let emit = |id: u32, bytes: Option<&[u8]>| {
             while self.columns.get(slot)?.id < u64::from(id) { slot += 1; }
             if self.columns.get(slot)?.id != u64::from(id) { return None; }
             let column = self.layout.column(slot)?;
-            values.set(slot, decode_value(bytes, column)?.into_owned()).ok()?;
+            values.set(slot, decode_value(bytes, column)?).ok()?;
             slot += 1;
             Some(())
         };
@@ -454,32 +454,25 @@ impl Table {
     }
 }
 
-fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &ColumnDesc) -> Option<ValueRef<'a>> {
-    let logical_type = &column.logical_type;
-    Some(match (bytes, logical_type.physical_type()) {
-        (None, _) if column.nullable => ValueRef::Null,
-        (Some(bytes), PhysicalType::I64) if logical_type.id().is_signed_integer() => {
-            ValueRef::Signed(i64::from_le_bytes(bytes.try_into().ok()?))
-        }
-        (Some(bytes), PhysicalType::Bytes) if let Some(text) = logical_type.text_type() => {
-            ValueRef::Text(bytes, text)
-        }
-        (Some(bytes), PhysicalType::Bytes)
-            if logical_type.as_blob().is_some() || logical_type.id() == LogicalTypeId::Varbinary =>
-        {
-            ValueRef::Binary(bytes)
-        }
-        _ => return None,
-    })
+fn decode_value(bytes:Option<&[u8]>,column:&ColumnDesc)->Option<TypedValue>{
+    let declaration=&column.logical_type;
+    match (bytes,declaration.physical_type()) {
+        (None,_) if column.nullable=>Some(TypedValue::null(declaration.clone())),
+        (Some(bytes),PhysicalType::I64) if let Some(IntegerType::Signed(width))=declaration.as_integer()=>
+            TypedValue::signed_integer(width,i64::from_le_bytes(bytes.try_into().ok()?)).ok(),
+        (Some(bytes),PhysicalType::Bytes) if declaration.text_type().is_some() || declaration.as_blob().is_some() || declaration.id()==LogicalTypeId::Varbinary=>
+            TypedValue::from_bytes(declaration,bytes).ok(),
+        _=>None,
+    }
 }
 
 pub(super) fn key(value: i64) -> [u8; 8] {
     ((value as u64) ^ (1 << 63)).to_be_bytes()
 }
 
-pub(super) fn row_key(row: &[Value]) -> Result<[u8; 8], Error> {
-    match row.first() {
-        Some(Value::Signed(value)) => Ok(key(*value)),
+pub(super) fn row_key(row: &[TypedValue]) -> Result<[u8; 8], Error> {
+    match row.first().map(TypedValue::view) {
+        Some(ScalarView::Signed(value, _)) => Ok(key(value)),
         _ => Err(Error::InvalidRow),
     }
 }
@@ -518,7 +511,7 @@ mod tests {
         schema.generation = 1;
         let schema = VersionedColumns::decode(&schema.encode().unwrap()).unwrap();
         let (logical, layout) = Table::versioned_layout(schema).unwrap();
-        assert_eq!(logical.defaults[1], Some(Value::Signed(7)));
+        assert_eq!(logical.defaults[1], Some(TypedValue::bigint(7)));
         let original = Encoder::with_capacity(20).finish_image(0).unwrap();
         let mut seen = Vec::new();
         layout

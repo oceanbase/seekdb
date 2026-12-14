@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::{
-    CharacterAssignment, Error, EvalContext, Value, ValueRef, Warning, assign_character,
+    CharacterAssignment, Error, EvalContext, TypedValue, ScalarView, Warning, assign_character,
     canonical_datetime, cast_integer,
 };
 use row_data::{DateRepresentation, FractionalSecondsMode, OverflowPolicy, Temporal};
@@ -56,13 +56,13 @@ pub struct AssignmentDiagnostic {
 }
 
 pub(super) fn apply(
-    value: Value,
+    value: TypedValue,
     target_type: &LogicalType,
     context: EvalContext<'_>,
-) -> Result<Value, Error> {
-    match value {
-        Value::Null => Ok(Value::Null),
-        value if let Some(target) = target_type.as_integer() => apply_policy(
+) -> Result<TypedValue, Error> {
+    match value.view() {
+        ScalarView::Null(_) => Ok(TypedValue::NULL),
+        _ if let Some(target) = target_type.as_integer() => apply_policy(
             context,
             AssignmentIssue::OutOfRange,
             |error| {
@@ -76,7 +76,8 @@ pub(super) fn apply(
             },
             |overflow| cast_integer(target, &value, overflow),
         ),
-        Value::Text(bytes, _) if let Some(target) = target_type.as_character() => {
+        ScalarView::Text(..) if let Some(target) = target_type.as_character() => {
+            let bytes=value.into_bytes()?;
             let assignment = if target_type.id() == LogicalTypeId::Char {
                 CharacterAssignment::Fixed { pad: false }
             } else {
@@ -89,10 +90,10 @@ pub(super) fn apply(
                 |overflow| assign_character(bytes.clone(), target, overflow, assignment),
             )
         }
-        Value::Binary(bytes) if target_type.id() == LogicalTypeId::Varbinary => {
+        ScalarView::Binary(bytes, _) if target_type.id() == LogicalTypeId::Varbinary => {
             let target = target_type.as_binary().ok_or(Error::TypeMismatch)?;
             if bytes.len() <= target.max_bytes as usize {
-                return Ok(Value::Binary(bytes));
+                return Ok(TypedValue::from_bytes(target_type,bytes)?);
             }
             apply_policy(
                 context,
@@ -102,12 +103,12 @@ pub(super) fn apply(
                     if overflow == OverflowPolicy::Error {
                         Err(Error::ValueTooLong)
                     } else {
-                        Ok(Value::Binary(bytes[..target.max_bytes as usize].into()))
+                        Ok(TypedValue::binary(bytes[..target.max_bytes as usize].into()))
                     }
                 },
             )
         }
-        value if let Some(target) = target_type.as_temporal() => assign_temporal(value.as_ref(), target, context)
+        value if let Some(target) = target_type.as_temporal() => assign_temporal(value, target, context)
             .map_err(|error| match (error, context.assignment_site) {
                 (Error::InvalidTemporal | Error::UnexpectedTimeZoneTransition, Some(site)) => {
                     Error::Assignment(AssignmentDiagnostic {
@@ -118,15 +119,15 @@ pub(super) fn apply(
                 _ => error,
             }),
         _ => Err(Error::TypeMismatch),
-    }
+    }.and_then(|v|Ok(v.with_type(target_type)?))
 }
 
 fn apply_policy(
     context: EvalContext<'_>,
     issue: AssignmentIssue,
     is_conversion_issue: impl FnOnce(Error) -> bool,
-    convert: impl Fn(OverflowPolicy) -> Result<Value, Error>,
-) -> Result<Value, Error> {
+    convert: impl Fn(OverflowPolicy) -> Result<TypedValue, Error>,
+) -> Result<TypedValue, Error> {
     let error = match convert(OverflowPolicy::Error) {
         Ok(value) => return Ok(value),
         Err(error) => error,
@@ -149,10 +150,10 @@ fn apply_policy(
 }
 
 fn assign_temporal(
-    input: ValueRef<'_>,
+    input: ScalarView<'_>,
     target: TemporalType,
     context: EvalContext<'_>,
-) -> Result<Value, Error> {
+) -> Result<TypedValue, Error> {
     let policy = context.assignment_mode;
     let mode = if policy.truncate_fraction {
         FractionalSecondsMode::Truncate
@@ -160,9 +161,9 @@ fn assign_temporal(
         FractionalSecondsMode::Round
     };
     let temporal = match input {
-        ValueRef::Null => return Ok(Value::Null),
-        ValueRef::Temporal(value) => Some(value),
-        ValueRef::Binary(bytes) | ValueRef::Text(bytes, _) => {
+        ScalarView::Null(_) => return Ok(TypedValue::NULL),
+        ScalarView::Temporal(value, _) => Some(value),
+        ScalarView::Binary(bytes, _) | ScalarView::Text(bytes, _, _) => {
             let full = FractionalSecondsPrecision::new(6).unwrap();
             canonical_datetime(bytes, full, mode)
         }
@@ -190,11 +191,11 @@ fn assign_temporal(
         Ok(value) if value == zero && policy.strict && policy.reject_zero_dates => {
             Err(Error::InvalidTemporal)
         }
-        Ok(value) => Ok(Value::Temporal(value)),
+        Ok(value) => Ok(TypedValue::temporal(value)),
         Err(row_data::Error::InvalidTemporal | row_data::Error::UnexpectedTimeZoneTransition)
             if !policy.strict =>
         {
-            Ok(Value::Temporal(zero))
+            Ok(TypedValue::temporal(zero))
         }
         Err(error) => Err(error.into()),
     }

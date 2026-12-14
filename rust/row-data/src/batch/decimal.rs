@@ -15,7 +15,7 @@
 //! Fixed-width decimal coefficients share the column's scale. A borrowed
 //! read does not need to allocate a BigInt, even for a 65-digit coefficient.
 
-use super::{ColumnData, ColumnReader, NumberArray, NumericView};
+use super::{ColumnData, Vector, NumberArray, NumericView};
 use arrow_buffer::i256;
 use sql_decimal::Decimal;
 use std::{borrow::Cow, cmp::Ordering};
@@ -78,7 +78,7 @@ pub enum DecimalView<'a> {
     I256(NumericView<'a, i256>, u8),
 }
 
-impl ColumnReader {
+impl Vector {
     pub fn decimal_view(&self) -> Option<DecimalView<'_>> {
         let ColumnData::Numeric(array) = self.data.as_ref() else {
             return None;

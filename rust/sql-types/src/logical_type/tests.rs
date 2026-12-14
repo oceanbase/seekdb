@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::{CollationCoercibility, TextCollation, TypeHandle, TypeTable};
+use crate::{CollationCoercibility, TextCollation};
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -30,7 +30,6 @@ fn declarations_are_compact_and_thread_safe() {
     assert_eq!(size_of::<PhysicalType>(), 1);
     assert_eq!(size_of::<LogicalType>(), size_of::<usize>());
     assert_eq!(size_of::<Option<LogicalType>>(), size_of::<usize>());
-    assert_eq!(size_of::<TypeHandle>(), 4);
     assert_eq!(
         size_of::<crate::column::ExpressionType>(),
         size_of::<usize>() + 8
@@ -92,8 +91,6 @@ fn integer_identity_is_independent_of_execution_width() {
             assert_eq!(logical.id(), id);
             assert_eq!(logical.as_integer(), Some(integer_type));
             assert_eq!(logical.physical_type(), layout);
-            let handle = TypeTable::default().intern(&logical).unwrap();
-            assert_eq!(TypeTable::default().get(handle), Some(&logical));
         }
     }
     let width = BitType::declare(64).unwrap();
@@ -105,8 +102,7 @@ fn integer_identity_is_independent_of_execution_width() {
 }
 
 #[test]
-fn interning_preserves_length_and_text_metadata_for_the_same_kind() {
-    let mut table = TypeTable::default();
+fn logical_type_preserves_length_and_text_metadata_for_the_same_kind() {
     let varchar = |max_chars, text| LogicalType::varchar(CharacterType { max_chars, text });
     let a = varchar(20, TEXT);
     let b = varchar(21, TEXT);
@@ -124,16 +120,10 @@ fn interning_preserves_length_and_text_metadata_for_the_same_kind() {
             ..TEXT
         },
     );
-    let original = table.intern(&a).unwrap();
-    assert_eq!(table.intern(&a), Some(original));
     for logical_type in [b, c, d] {
         assert_eq!(logical_type.id(), a.id());
         assert_ne!(logical_type, a);
-        let handle = table.intern(&logical_type).unwrap();
-        assert_ne!(handle, original);
-        assert_eq!(table.get(handle), Some(&logical_type));
     }
-    assert_eq!(table.get(original), Some(&a));
     assert_eq!(a.as_character().unwrap().max_chars, 20);
     assert_eq!(a.text_type(), Some(TEXT));
     assert!(a.as_text_lob().is_none());
@@ -261,10 +251,8 @@ fn byte_layout_keeps_distinct_sql_kinds_and_limits() {
 fn enum_set_types_preserve_labels_beyond_their_original_plan() {
     for (kind, id) in [(EnumSetKind::Enum, Id::Enum), (EnumSetKind::Set, Id::Set)] {
         let retained = {
-            let mut table = TypeTable::default();
             let declaration = domain(kind, [b"z", b"a"], TEXT.collation);
-            let handle = table.intern(&declaration).unwrap();
-            table.get(handle).unwrap().clone()
+            declaration.clone()
         };
         let first_label = Arc::downgrade(&retained.as_enum_set().unwrap().labels()[0]);
         std::thread::spawn(move || {
@@ -292,23 +280,16 @@ fn domain(kind: EnumSetKind, labels: [&[u8]; 2], collation: TextCollation) -> Lo
 }
 
 #[test]
-fn interning_uses_ordered_labels_kind_and_collation_across_plans() {
-    let declared = |kind, labels, collation| {
-        let mut table = TypeTable::default();
-        let handle = table.intern(&domain(kind, labels, collation)).unwrap();
-        table.get(handle).unwrap().clone()
-    };
+fn domain_identity_uses_ordered_labels_kind_and_collation_across_plans() {
+    let declared=domain;
     let original = declared(EnumSetKind::Enum, [b"a", b"b"], TEXT.collation);
     let equal = declared(EnumSetKind::Enum, [b"a", b"b"], TEXT.collation);
-    let mut table = TypeTable::default();
-    let handle = table.intern(&original).unwrap();
-    let shared = table.get(handle).unwrap();
+    let shared = original.clone();
     assert!(std::ptr::eq(
         original.as_enum_set().unwrap(),
         shared.as_enum_set().unwrap(),
     ));
     assert_eq!(original, equal);
-    assert_eq!(table.intern(&equal), Some(handle));
     for different in [
         declared(EnumSetKind::Set, [b"a", b"b"], TEXT.collation),
         declared(EnumSetKind::Enum, [b"b", b"a"], TEXT.collation),
@@ -316,6 +297,5 @@ fn interning_uses_ordered_labels_kind_and_collation_across_plans() {
         declared(EnumSetKind::Enum, [b"a", b"b"], TextCollation::Utf8mb4Bin),
     ] {
         assert_ne!(original, different);
-        assert_ne!(table.intern(&different).unwrap(), handle);
     }
 }

@@ -21,16 +21,16 @@ mod typed_value;
 mod value;
 
 pub use batch::{
-    Batch, BatchWriter, ColumnReader, ColumnWriter, DecimalRef, DecimalView, I64Output, I64View,
-    NumericOutput, NumericView,
+    ColumnBatch, ColumnBatchWriter, DecimalRef, DecimalView, I64Output, I64View, NumericOutput,
+    NumericView, Vector, VectorWriter,
 };
-pub use row::{ColumnDesc, OwnedRow, Row, RowLayout};
-pub use typed_value::TypedValue;
+pub use row::{ColumnDesc, Row, RowAccess, RowLayout, RowView};
 pub use temporal::{
     CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsMode, Temporal,
     TemporalInputs, TimestampTimeZone,
 };
-pub use value::{NullOrder, Truth, Value, ValueRef};
+pub use typed_value::{BinaryKind, TextKind, TypedValue};
+pub use value::{NullOrder, ScalarView, Truth};
 
 use sql_types::LogicalType;
 
