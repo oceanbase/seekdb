@@ -24,7 +24,7 @@ use super::{Error, TabletStore};
 // Stable WAL tags owned by the engine’s tablet module.
 pub(super) const STAGE_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(8).unwrap());
 pub(super) const FINISH_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(9).unwrap());
-pub(crate) const RESERVE_SEQUENCE: EffectKind = EffectKind::External(ExternalEffectId::new(10).unwrap());
+pub(super) const RESERVE_SEQUENCE: EffectKind = EffectKind::External(ExternalEffectId::new(10).unwrap());
 
 impl TabletStore {
     /// Install the same operation on a live durable commit or during WAL replay.

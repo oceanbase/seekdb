@@ -26,16 +26,7 @@ impl Session {
     ) -> Result<(), QueryError> {
         self.check_ddl_access()?;
         if let Some(tx) = &self.active {
-            let engine = self.instance.engine().transaction_engine();
-            let point = engine.savepoint(tx).map_err(QueryError::Transaction)?;
-            let result = operation(self, tx);
-            if result.is_err() {
-                engine.rollback_to(tx, &point).map_err(QueryError::Transaction)?;
-            }
-            engine
-                .release_savepoint(tx, &point)
-                .map_err(QueryError::Transaction)?;
-            result
+            self.instance.engine().with_savepoint(tx, || operation(self, tx))
         } else {
             let tx = self.begin_transaction(false)?;
             let result = operation(self, &tx)

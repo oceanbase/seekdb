@@ -4175,11 +4175,16 @@ impl Engine {
         Ok(())
     }
 
-    /// A new root has no durable sequence yet. Install its high water mark
-    /// after the root in the same commit, including during WAL replay.
-    pub fn reserve_pending_sequence(
-        &self, tx: &Transaction, tablet: TabletId, count: NonZeroU64, kind: log::EffectKind,
-    ) -> Result<Option<std::ops::Range<u64>>> {
+    /// Inspect and append an effect atomically if this transaction creates the tablet.
+    /// The callback runs under the transaction state lock. It must only process
+    /// the supplied payloads and must not re-enter the engine.
+    pub fn stage_pending_tablet_effect<T, B: AsRef<[u8]>>(
+        &self,
+        tx: &Transaction,
+        tablet: TabletId,
+        kind: log::EffectKind,
+        prepare: impl FnOnce(&mut dyn Iterator<Item = &[u8]>) -> Result<(B, T)>,
+    ) -> Result<Option<T>> {
         self.reader.check_owner(&tx.owner)?;
         let _operation = self.lock_active_operation(tx)?;
         let mut state = self.reader.state.write().unwrap();
@@ -4187,22 +4192,14 @@ impl Engine {
         if !entry.creates_tablet(tablet) {
             return Ok(None);
         }
-        let id = tablet.0.to_be_bytes();
-        let mut start = 1;
-        for effect in entry.workspace().effects.iter().flat_map(|batch| batch.iter()) {
-            if effect.kind == kind && effect.payload.starts_with(&id) {
-                let end = effect.payload[8..].try_into().map_err(|_| Error::InvalidBatch)?;
-                start = start.max(u64::from_be_bytes(end));
-            }
-        }
-        let end = start.checked_add(count.get()).ok_or(Error::InvalidBatch)?;
-        let mut payload = [0; 16];
-        payload[..8].copy_from_slice(&id);
-        payload[8..].copy_from_slice(&end.to_be_bytes());
-        self.stage_effect(&mut state, tx.id, StorageEffect {
-            kind, payload: &payload,
-        })?;
-        Ok(Some(start..end))
+        let mut payloads = entry.workspace().effects.iter()
+            .flat_map(|batch| batch.iter())
+            .filter(|effect| effect.kind == kind)
+            .map(|effect| effect.payload.as_ref());
+        let (payload, result) = prepare(&mut payloads)?;
+        drop(payloads);
+        self.stage_effect(&mut state, tx.id, StorageEffect { kind, payload: payload.as_ref() })?;
+        Ok(Some(result))
     }
 
     /// Stage a native tablet root group for installation at the commit version.

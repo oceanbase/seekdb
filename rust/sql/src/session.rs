@@ -90,6 +90,12 @@ pub enum QueryError {
     },
 }
 
+impl From<engine::TransactionError> for QueryError {
+    fn from(error: engine::TransactionError) -> Self {
+        Self::Transaction(error)
+    }
+}
+
 impl QueryError {
     pub(crate) fn semantic(code: &'static str, message: impl Into<String>) -> Self {
         Self::Semantic { code, message: message.into(), detail: None, hint: None, position: None, context: None }

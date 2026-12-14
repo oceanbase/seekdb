@@ -17,10 +17,47 @@ use std::ops::Range;
 use std::sync::{Arc, MutexGuard};
 use std::time::Instant;
 
-use transaction::{Engine, StorageEffect, TabletId};
+use transaction::{Engine, StorageEffect, TabletId, Transaction};
 
 use super::{Error, TabletStore, effects::RESERVE_SEQUENCE, metadata::Key};
 
+
+fn sequence_payload(tablet: TabletId, end: u64) -> [u8; 16] {
+    let mut payload = [0; 16];
+    payload[..8].copy_from_slice(&tablet.0.to_be_bytes());
+    payload[8..].copy_from_slice(&end.to_be_bytes());
+    payload
+}
+
+impl crate::StorageEngine {
+    pub fn reserve_row_ids(
+        &self,
+        tx: &Transaction,
+        tablet: TabletId,
+        count: NonZeroU64,
+        deadline: Option<Instant>,
+    ) -> Result<Range<u64>, Error> {
+        let error = match self.tablets.reserve_sequence(&self.engine, tablet, count, deadline) {
+            Err(error @ Error::UnregisteredTablet(_)) => error,
+            result => return result,
+        };
+        // A pending root has no durable sequence. Publish its watermark after
+        // the root in the same commit, including during WAL replay.
+        self.engine
+            .stage_pending_tablet_effect(tx, tablet, RESERVE_SEQUENCE, |payloads| {
+                let id = tablet.0.to_be_bytes();
+                let mut start = 1;
+                for payload in payloads.filter(|bytes| bytes.starts_with(&id)) {
+                    let end = payload[8..].try_into().map_err(|_| transaction::Error::InvalidBatch)?;
+                    start = start.max(u64::from_be_bytes(end));
+                }
+                let end = start.checked_add(count.get()).ok_or(transaction::Error::InvalidBatch)?;
+                Ok((sequence_payload(tablet, end), start..end))
+            })
+            .map_err(Error::Transaction)?
+            .ok_or(error)
+    }
+}
 
 pub(crate) fn next_sequence(snapshot: &crate::kv::Snapshot, tablet: TabletId) -> Result<u64, Error> {
     snapshot.get(&Key::Sequence.for_tablet(tablet))?
@@ -78,9 +115,7 @@ impl TabletStore {
     fn commit_sequence_upper_bound(
         &self, engine: &Arc<Engine>, tablet: TabletId, end: u64, deadline: Option<Instant>,
     ) -> Result<(), Error> {
-        let mut payload = [0; 16];
-        payload[..8].copy_from_slice(&tablet.0.to_be_bytes());
-        payload[8..].copy_from_slice(&end.to_be_bytes());
+        let payload = sequence_payload(tablet, end);
         self.commit_storage_effect(engine, deadline,
             StorageEffect { kind: RESERVE_SEQUENCE, payload: &payload })
     }

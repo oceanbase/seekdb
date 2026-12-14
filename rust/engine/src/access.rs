@@ -59,6 +59,21 @@ impl StorageEngine {
         self.engine.update_idle_isolation(tx, isolation)
     }
 
+    /// Undo the operation on failure without ending the caller's transaction.
+    pub fn with_savepoint<T, E: From<TransactionError>>(
+        &self,
+        tx: &Transaction,
+        operation: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let point = self.engine.savepoint(tx)?;
+        let result = operation();
+        if result.is_err() {
+            self.engine.rollback_to(tx, &point)?;
+        }
+        self.engine.release_savepoint(tx, &point)?;
+        result
+    }
+
     pub fn savepoint_named(&self, tx: &Transaction, name: &[u8]) -> Result<(), TransactionError> {
         self.engine.savepoint_named(tx, name)
     }
@@ -175,18 +190,6 @@ impl StorageEngine {
                 Err(WriteError::Conflict(release))
             }
             result => result.map_err(WriteError::Tablet),
-        }
-    }
-}
-
-impl StorageEngine {
-    pub fn reserve_row_ids(&self, tx: &Transaction, tablet: TabletId, count: std::num::NonZeroU64,
-        deadline: Option<std::time::Instant>) -> Result<std::ops::Range<u64>, TabletError> {
-        match self.tablets.reserve_sequence(&self.engine, tablet, count, deadline) {
-            Err(error @ TabletError::UnregisteredTablet(_)) => self.engine.reserve_pending_sequence(
-                tx, tablet, count, crate::tablet::effects::RESERVE_SEQUENCE
-            ).map_err(TabletError::Transaction)?.ok_or(error),
-            result => result,
         }
     }
 }

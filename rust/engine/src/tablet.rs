@@ -15,7 +15,7 @@
 //! Durable committed tablet versions and their publication boundary.
 
 mod backfill_log;
-pub(crate) mod effects;
+mod effects;
 mod committed_scan;
 mod flush;
 mod fork;
