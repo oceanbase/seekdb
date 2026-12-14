@@ -17,7 +17,8 @@ use sql_types::{IntegerWidth, LobKind, TextCollation};
 use crate::column_history::{ColumnDefinition, ColumnKind};
 
 const LEGACY_FORMAT: &[u8] = b"NTB3";
-const FORMAT: &[u8] = b"NTB5";
+const NUMERIC_FORMAT: &[u8] = b"NTB5";
+const FORMAT: &[u8] = b"NTB6";
 const VERSIONED_FORMAT: &[u8] = b"NTB4";
 
 #[derive(Clone, Copy)]
@@ -87,15 +88,17 @@ impl VersionedColumns {
     pub fn decode(bytes: &[u8]) -> Result<Self, InvalidDefinition> {
         let Some(mut input) = bytes.strip_prefix(VERSIONED_FORMAT) else {
             let (default_collation, columns) = decode_columns(bytes)?;
-            return Ok(Self { default_collation, ..Self::initial(columns) });
+            return Ok(Self {
+                default_collation,
+                ..Self::initial(columns)
+            });
         };
         let generation = u32::from_le_bytes(take(&mut input)?);
         let count = u32::from_le_bytes(take(&mut input)?) as usize;
         let length = count.checked_mul(8).ok_or(InvalidDefinition)?;
         let (mut lifetimes, definitions) =
             input.split_at_checked(length).ok_or(InvalidDefinition)?;
-        let (default_collation, definitions) =
-            decode_columns(definitions)?;
+        let (default_collation, definitions) = decode_columns(definitions)?;
         if definitions.len() != count || generation == 0 {
             return Err(InvalidDefinition);
         }
@@ -131,7 +134,8 @@ fn encode_columns<'a>(
     columns: impl IntoIterator<Item = &'a ColumnDefinition>,
 ) -> Result<(), InvalidDefinition> {
     output.extend_from_slice(FORMAT);
-    output.extend_from_slice(&default_collation.catalog_id().to_le_bytes());
+    put_collation(output, default_collation)?;
+    let mut rules = TableCollations::new(default_collation);
     for column in columns {
         output.extend_from_slice(&column.storage.id.to_le_bytes());
         output.extend_from_slice(&column.size.to_le_bytes());
@@ -144,7 +148,7 @@ fn encode_columns<'a>(
         | ColumnKind::Utf8mb4Char(rule)
         | ColumnKind::Text(_, rule) = column.data_type
         {
-            output.extend_from_slice(&rule.catalog_id().to_le_bytes());
+            rules.write_column(output, rule)?;
         }
         put_bytes(output, &column.name)?;
         output.push(u8::from(column.storage.has_original_default));
@@ -161,22 +165,103 @@ fn encode_columns<'a>(
     Ok(())
 }
 
-fn read_collation(input: &mut &[u8]) -> Result<TextCollation, InvalidDefinition> {
+// NTB6 stores each canonical name once, in order of first use. Slot zero
+// is the table default. A new slot is immediately followed by its name.
+// The supported set bounds the scratch space even for untrusted input.
+struct TableCollations {
+    rules: [TextCollation; TextCollation::ALL.len()],
+    len: usize,
+}
+
+impl TableCollations {
+    fn new(default: TextCollation) -> Self {
+        Self {
+            rules: [default; TextCollation::ALL.len()],
+            len: 1,
+        }
+    }
+
+    fn append(&mut self, rule: TextCollation) -> Result<(), InvalidDefinition> {
+        *self.rules.get_mut(self.len).ok_or(InvalidDefinition)? = rule;
+        self.len += 1;
+        Ok(())
+    }
+
+    fn write_column(
+        &mut self,
+        output: &mut Vec<u8>,
+        rule: TextCollation,
+    ) -> Result<(), InvalidDefinition> {
+        let slot = self.rules[..self.len]
+            .iter()
+            .position(|&r| r == rule)
+            .unwrap_or(self.len);
+        output.push(u8::try_from(slot).map_err(|_| InvalidDefinition)?);
+        if slot == self.len {
+            self.append(rule)?;
+            put_collation(output, rule)?;
+        }
+        Ok(())
+    }
+
+    fn read_column(&mut self, input: &mut &[u8]) -> Result<TextCollation, InvalidDefinition> {
+        let [slot] = take(input)?;
+        let slot = usize::from(slot);
+        if slot < self.len {
+            return Ok(self.rules[slot]);
+        }
+        if slot != self.len {
+            return Err(InvalidDefinition);
+        }
+        let rule = read_named_collation(input)?;
+        if self.rules[..self.len].contains(&rule) {
+            return Err(InvalidDefinition);
+        }
+        self.append(rule)?;
+        Ok(rule)
+    }
+}
+
+fn put_collation(output: &mut Vec<u8>, rule: TextCollation) -> Result<(), InvalidDefinition> {
+    let name = rule.sql_name().as_bytes();
+    output.push(u8::try_from(name.len()).map_err(|_| InvalidDefinition)?);
+    output.extend_from_slice(name);
+    Ok(())
+}
+
+fn read_named_collation(input: &mut &[u8]) -> Result<TextCollation, InvalidDefinition> {
+    let [len] = take(input)?;
+    let (name, rest) = input
+        .split_at_checked(usize::from(len))
+        .ok_or(InvalidDefinition)?;
+    *input = rest;
+    TextCollation::from_catalog_name(name).ok_or(InvalidDefinition)
+}
+
+fn read_numeric_collation(input: &mut &[u8]) -> Result<TextCollation, InvalidDefinition> {
     TextCollation::from_catalog_id(u16::from_le_bytes(take(input)?)).ok_or(InvalidDefinition)
 }
 
 fn decode_columns(
     bytes: &[u8],
 ) -> Result<(TextCollation, Vec<ColumnDefinition>), InvalidDefinition> {
-    let (mut input, default_collation, legacy) = if let Some(mut input) = bytes.strip_prefix(FORMAT)
-    {
-        let default = read_collation(&mut input)?;
-        (input, default, false)
-    } else if let Some(input) = bytes.strip_prefix(LEGACY_FORMAT) {
-        (input, TextCollation::DEFAULT, true)
-    } else {
-        return Err(InvalidDefinition);
-    };
+    enum Rules {
+        Named(TableCollations),
+        Numeric,
+        Implicit,
+    }
+    let (mut input, default_collation, mut rules) =
+        if let Some(mut input) = bytes.strip_prefix(FORMAT) {
+            let default = read_named_collation(&mut input)?;
+            (input, default, Rules::Named(TableCollations::new(default)))
+        } else if let Some(mut input) = bytes.strip_prefix(NUMERIC_FORMAT) {
+            let default = read_numeric_collation(&mut input)?;
+            (input, default, Rules::Numeric)
+        } else if let Some(input) = bytes.strip_prefix(LEGACY_FORMAT) {
+            (input, TextCollation::DEFAULT, Rules::Implicit)
+        } else {
+            return Err(InvalidDefinition);
+        };
     let mut columns = Vec::new();
     while !input.is_empty() {
         let id = i64::from_le_bytes(take(&mut input)?);
@@ -184,12 +269,10 @@ fn decode_columns(
         let precision = i16::from_le_bytes(take(&mut input)?);
         let scale = i16::from_le_bytes(take(&mut input)?);
         let [kind, key_position, nullable] = take(&mut input)?;
-        let kind = decode_kind(kind, || {
-            if legacy {
-                Ok(TextCollation::DEFAULT)
-            } else {
-                read_collation(&mut input)
-            }
+        let kind = decode_kind(kind, || match &mut rules {
+            Rules::Named(names) => names.read_column(&mut input),
+            Rules::Numeric => read_numeric_collation(&mut input),
+            Rules::Implicit => Ok(default_collation),
         })?;
         let name = bytes_field(&mut input)?.to_vec();
         let mut column = ColumnDefinition::for_create(
@@ -303,6 +386,8 @@ mod tests {
             ColumnKind::Utf8mb4Char(Utf8mb4Bin),
             ColumnKind::Blob(LobKind::Tiny),
             ColumnKind::Text(LobKind::Regular, Utf8mb4UnicodeCi),
+            ColumnKind::Utf8mb4(Utf8mb4GeneralCi),
+            ColumnKind::Utf8mb4(Utf8mb4UnicodeCi),
         ];
         let columns = kinds
             .iter()
@@ -323,6 +408,10 @@ mod tests {
             ..VersionedColumns::initial(columns)
         };
         let bytes = initial.encode().unwrap();
+        for rule in [Utf8mb4GeneralCi, Utf8mb4Bin, Utf8mb4UnicodeCi] {
+            let name = rule.sql_name().as_bytes();
+            assert_eq!(bytes.windows(name.len()).filter(|s| *s == name).count(), 1);
+        }
         let mut schema = VersionedColumns::decode(&bytes).unwrap();
         schema.generation = 1;
         schema.columns[1].lifetime.dropped = Some(1);
@@ -338,8 +427,39 @@ mod tests {
     }
 
     #[test]
+    fn numeric_table_and_column_defaults_survive_reencoding() {
+        // NTB5, default utf8mb4_unicode_ci, one nullable VARCHAR(4) COLLATE utf8mb4_bin.
+        let bytes =
+            b"NTB5\xe0\0\x10\0\0\0\0\0\0\0\x04\0\0\0\0\0\0\0\x02\0\x01\x2e\0\x01\0\0\0c\0\0";
+        let old = VersionedColumns::decode(bytes).unwrap();
+        let encoded = old.encode().unwrap();
+        let read = VersionedColumns::decode(&encoded).unwrap();
+        assert_eq!(read.default_collation, Utf8mb4UnicodeCi);
+        assert!(read.columns[0].definition.data_type == ColumnKind::Utf8mb4(Utf8mb4Bin));
+    }
+
+    #[test]
+    fn invalid_table_rule_or_column_reference_is_rejected() {
+        assert!(VersionedColumns::decode(b"NTB6\x0butf8mb4_bad").is_err());
+        assert!(VersionedColumns::decode(b"NTB6\x0butf8mb4_bi").is_err());
+        let column = ColumnDefinition::for_create(
+            16,
+            b"c".to_vec(),
+            ColumnKind::Utf8mb4(Utf8mb4Bin),
+            4,
+            0,
+            true,
+        );
+        let mut bytes = VersionedColumns::initial(vec![column]).encode().unwrap();
+        let name = Utf8mb4Bin.sql_name().as_bytes();
+        let offset = bytes.windows(name.len()).position(|n| n == name).unwrap();
+        bytes[offset - 2] = 2; // Slot 1 was never defined.
+        assert!(VersionedColumns::decode(&bytes).is_err());
+    }
+
+    #[test]
     fn raw_byte_marker_is_not_a_table_text_default() {
-        let mut bytes = FORMAT.to_vec();
+        let mut bytes = NUMERIC_FORMAT.to_vec();
         bytes.extend_from_slice(&sql_types::column::BINARY_COLLATION.to_le_bytes());
         assert!(VersionedColumns::decode(&bytes).is_err());
     }

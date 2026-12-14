@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use catalog_metadata::native_table::VersionedColumns;
+use catalog_metadata::{native_table::VersionedColumns, TextCollation};
 use std::{
     num::{NonZeroU32, NonZeroU64},
     ops::Bound::{Excluded, Included, Unbounded},
@@ -45,16 +45,24 @@ pub const DEFAULT_DATABASE: &str = "test";
 const TABLE_FORMAT: &[u8; 4] = b"STB3";
 const TABLE_WITH_IDENTITY: &[u8; 4] = b"STB4";
 const DATABASE_MARKER: &[u8] = b"SDB1";
-const DATABASE_WITH_COLLATION: &[u8] = b"SDB2";
+const DATABASE_WITH_ID: &[u8] = b"SDB2";
+const DATABASE_WITH_NAME: &[u8] = b"SDB3";
 const OID_COUNTER: &[u8] = &[2];
 const FIRST_USER_OID: u32 = 16384;
 // Reserve the upper half for projecting table identities in STB3 records.
 const LEGACY_OID_START: u32 = 1 << 31;
 
-/// The SQL layer owns the meaning of the persisted collation ID.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct DatabaseOptions {
-    pub collation_id: Option<u16>,
+    pub default_collation: TextCollation,
+}
+
+impl Default for DatabaseOptions {
+    fn default() -> Self {
+        Self {
+            default_collation: TextCollation::DEFAULT,
+        }
+    }
 }
 
 impl DatabaseOptions {
@@ -62,16 +70,24 @@ impl DatabaseOptions {
         if bytes == DATABASE_MARKER {
             return Ok(Self::default());
         }
-        let id = bytes.strip_prefix(DATABASE_WITH_COLLATION)
-            .and_then(|bytes| bytes.try_into().ok()).ok_or(Error::InvalidCatalog)?;
-        Ok(Self { collation_id: Some(u16::from_le_bytes(id)) })
+        let default_collation = if let Some(name) = bytes.strip_prefix(DATABASE_WITH_NAME) {
+            TextCollation::from_catalog_name(name)
+        } else if let Some(id) = bytes.strip_prefix(DATABASE_WITH_ID) {
+            let id = id.try_into().map_err(|_| Error::InvalidCatalog)?;
+            TextCollation::from_catalog_id(u16::from_le_bytes(id))
+        } else {
+            None
+        }
+        .ok_or(Error::InvalidCatalog)?;
+        Ok(Self { default_collation })
     }
 
     fn encode(self) -> Vec<u8> {
-        match self.collation_id {
-            Some(id) => [DATABASE_WITH_COLLATION, &id.to_le_bytes()].concat(),
-            None => DATABASE_MARKER.to_vec(),
-        }
+        [
+            DATABASE_WITH_NAME,
+            self.default_collation.sql_name().as_bytes(),
+        ]
+        .concat()
     }
 }
 
@@ -291,17 +307,28 @@ fn has_database(read: &engine::TabletRead, database: &str) -> Result<bool, Error
     Ok(database_options(read, database)?.is_some())
 }
 
-fn database_options(read: &engine::TabletRead, database: &str) -> Result<Option<DatabaseOptions>, Error> {
+fn database_options(
+    read: &engine::TabletRead,
+    database: &str,
+) -> Result<Option<DatabaseOptions>, Error> {
     if database == DEFAULT_DATABASE {
         return Ok(Some(DatabaseOptions::default()));
     }
-    let key = database_key(database)?;
+    database_record(read, &database_key(database)?)?
+        .map(|value| DatabaseOptions::decode(&value))
+        .transpose()
+}
+
+fn database_record(
+    read: &engine::TabletRead,
+    key: &[u8],
+) -> Result<Option<std::sync::Arc<[u8]>>, Error> {
     let [row] = read
-        .get_many(&[&key])
+        .get_many(&[key])
         .map_err(Error::Tablet)?
         .try_into()
         .map_err(|_| Error::InvalidCatalog)?;
-    row.map(|row| DatabaseOptions::decode(&row.value)).transpose()
+    Ok(row.map(|row| row.value))
 }
 
 impl<'storage> Catalog<'storage> {
@@ -396,4 +423,30 @@ fn decode_tablet(payload: &[u8]) -> Result<TabletId, Error> {
         return Err(Error::InvalidCatalog);
     }
     Ok(TabletId(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn database_default_is_persisted_by_name() {
+        let options = DatabaseOptions::decode(b"SDB2\xe0\0").unwrap();
+        assert_eq!(options.default_collation, TextCollation::Utf8mb4UnicodeCi);
+        let bytes = options.encode();
+        assert_eq!(bytes, b"SDB3utf8mb4_unicode_ci");
+        let read = DatabaseOptions::decode(&bytes).unwrap();
+        assert_eq!(read.default_collation, options.default_collation);
+        for invalid in [
+            b"SDB2\x3f\0".as_slice(),
+            b"SDB3utf8_bin",
+            b"SDB3",
+            b"SDB345",
+        ] {
+            assert!(matches!(
+                DatabaseOptions::decode(invalid),
+                Err(Error::InvalidCatalog)
+            ));
+        }
+    }
 }

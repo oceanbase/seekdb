@@ -21,7 +21,7 @@ pub mod integer_defaults;
 pub mod native_table;
 pub mod revision;
 
-pub use sql_types::column::ColumnType;
+pub use sql_types::{column::ColumnType, TextCollation};
 
 #[derive(Clone, Copy)]
 pub struct TableName<'a> {

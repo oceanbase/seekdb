@@ -243,7 +243,7 @@ impl<'a> Ddl<'a> {
         self.execute(|catalog, _| {
             catalog
                 .stage_create_database(name, native_catalog::DatabaseOptions {
-                    collation_id: Some(collation.catalog_id()),
+                    default_collation: collation,
                 })
                 .map_err(QueryError::catalog)
         })
@@ -279,11 +279,7 @@ impl<'a> Ddl<'a> {
             let options = catalog
                 .require_vacant_table(name)
                 .map_err(QueryError::catalog)?;
-            let default = match options.collation_id {
-                Some(id) => TextCollation::from_catalog_id(id).ok_or(QueryError::InvalidRow)?,
-                None => TextCollation::DEFAULT,
-            };
-            let schema = bind(default)?;
+            let schema = bind(options.default_collation)?;
             let schema = schema.borrow();
             let tablet = self
                 .storage

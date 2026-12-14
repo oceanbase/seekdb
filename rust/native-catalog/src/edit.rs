@@ -22,7 +22,7 @@ use catalog_metadata::native_table::VersionedColumns;
 use engine::{Mutation, ScanRange, Snapshot, TabletId, Transaction};
 
 use super::{
-    database_key, database_options, decode_oid_counter, table_prefix, Catalog, DatabaseOptions, Error, Index,
+    database_key, database_record, decode_oid_counter, table_prefix, Catalog, DatabaseOptions, Error, Index,
     RelationId, Table, TableName, DEFAULT_DATABASE, FIRST_USER_OID,
     LEGACY_OID_START, OID_COUNTER, TABLET,
 };
@@ -49,7 +49,8 @@ pub struct CatalogEdit<'a> {
 }
 
 pub struct DatabaseDrop {
-    options: DatabaseOptions,
+    // A conditional delete must match the stored bytes, including the format version.
+    before: Arc<[u8]>,
     key: Vec<u8>,
     tables: Vec<(Vec<u8>, Arc<[u8]>)>,
     tablets: Vec<TabletId>,
@@ -158,7 +159,8 @@ impl CatalogEdit<'_> {
             .engine
             .read(TABLET, self.snapshot, None)
             .map_err(Error::Tablet)?;
-        let options = database_options(&read, database)?.ok_or(Error::DatabaseNotFound)?;
+        let before = database_record(&read, &key)?.ok_or(Error::DatabaseNotFound)?;
+        DatabaseOptions::decode(&before)?;
         let prefix = table_prefix(database)?;
         let mut upper = prefix.clone();
         *upper.last_mut().unwrap() = 1;
@@ -178,7 +180,7 @@ impl CatalogEdit<'_> {
             tables.push((key, row.value));
         }
         Ok(DatabaseDrop {
-            options,
+            before,
             key,
             tables,
             tablets,
@@ -189,7 +191,7 @@ impl CatalogEdit<'_> {
         for (key, value) in drop.tables {
             self.stage_record(&key, Some(&value), None)?;
         }
-        self.stage_record(&drop.key, Some(&drop.options.encode()), None)
+        self.stage_record(&drop.key, Some(&drop.before), None)
     }
 
     pub fn stage_rename_table(&self, from: TableName<'_>, to: TableName<'_>) -> Result<(), Error> {
