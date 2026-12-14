@@ -10,10 +10,10 @@ Use a separate crate when consumers need an independent dependency boundary.
 
 | Area | Packages and boundaries |
 | --- | --- |
-| Service | `server` owns process lifetime, PostgreSQL connections, authentication and wire encoding. `variables` owns settings and their generated registry. |
+| Service | `server` owns process lifetime, PostgreSQL connections, authentication and wire encoding. `variables` declares settings and manages their live and persisted values. |
 | [Logging](logger/src/lib.rs) | Producers use `tracing` events. The server initializes one `logger` worker and controls filtering through the instance settings. |
 | [SQL](sql/src/lib.rs) | `sql::Session` owns statement execution, DDL and transaction state. Queries pass through `parser`, `binding`, `rewrite`, `optimizer`, `codegen` and `executor`. Writes go from binding to code generation. `scalar` evaluates expressions and `pl-runtime` runs stored programs. |
-| Shared SQL data | `sql-types` defines logical types, `row-data` owns runtime values and rows, and `sql-decimal` provides decimal arithmetic, including for the settings generator. |
+| Shared SQL data | `sql-types` defines logical types, `row-data` owns runtime values and rows, and `sql-decimal` provides decimal arithmetic. |
 | Catalog | `catalog-metadata` defines descriptions used by binding without opening storage. `native-catalog` owns the encoded definitions, returns typed columns on demand and stages catalog records through `engine`. |
 | [Transactions and storage](engine/src/lib.rs) | `engine` coordinates `transaction`, `storage` and `wal`. `kv` provides ordered byte keys and the file backend. The KV contract lives in `engine::kv`. `storage-row` defines physical rows and version identifiers. `checksum` provides CRC32C and CRC64. |
 | Local services | `file-io` supplies filesystem operations. `local` uses KV for persistent local records. `path-utils` handles path matching and traversal. |
@@ -31,6 +31,21 @@ The `legacy/` directory holds inactive packages and C++ adapters for
 reference. Cargo excludes it from the workspace.
 
 ## Instance settings
+
+The [settings declaration](variables/src/variables.rs) lists the variables
+used by the native server. Declare a setting together with the code that
+uses it. The `settings!` macro defines the Rust key, SQL name, mode, type
+and default in one place. Keep names in ascending lowercase order.
+
+| Mode | Variables |
+| --- | --- |
+| Dynamic | `syslog_level`, `maintenance_interval_ms`, `maintenance_workers` |
+| Restart | `listen_address`, `pg_port`, `max_syslog_file_size`, `max_syslog_file_count` |
+| Session default | `autocommit`, `transaction_isolation`, `transaction_read_only`, `ob_query_timeout`, `ob_trx_lock_timeout`, `ob_trx_timeout` |
+| Read only | `version`, `version_comment` |
+
+The server rejects unknown names in SQL, command-line options and
+`etc/seekdb.conf`. Remove obsolete entries from the file before startup.
 
 Use `ALTER SYSTEM SET` to update one or more global settings. The server
 validates the entire statement before publishing any change. The default
