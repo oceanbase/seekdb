@@ -39,15 +39,10 @@ impl Drop for MaintenanceWorker {
 pub(super) fn supervised(name: &str, run: impl FnOnce() -> Result<(), Error>) {
     let _worker = tracing::error_span!("maintenance", worker = name).entered();
     match catch_unwind(AssertUnwindSafe(run)) {
-        Ok(Ok(())) => return,
-        Ok(Err(error)) => {
-            tracing::error!(?error, "maintenance failed");
-        }
-        Err(_) => {
-            tracing::error!("maintenance panicked");
-        }
+        Ok(Ok(())) => (),
+        Ok(Err(error)) => logger::fatal!(?error, "maintenance failed"),
+        Err(_) => logger::fatal!("maintenance panicked"),
     }
-    std::process::abort();
 }
 
 impl StorageEngine {

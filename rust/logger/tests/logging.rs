@@ -47,3 +47,38 @@ fn reload_rotate_and_drain() {
     );
     assert_eq!(fs::read_dir(path).unwrap().count(), 3);
 }
+
+#[test]
+fn fatal_drains_before_aborting() {
+    const CHILD: &str = "LOGGER_FATAL_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let _logger =
+            Logger::start(std::path::Path::new("."), "info".parse().unwrap(), 65536, 2).unwrap();
+        tracing::info!("before failure");
+        std::thread::spawn(|| {
+            let _span = tracing::error_span!("maintenance", worker = "test").entered();
+            logger::fatal!(code = 42, "maintenance failed");
+        })
+        .join()
+        .unwrap();
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "fatal_drains_before_aborting"])
+        .env(CHILD, "1")
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(!status.success());
+    #[cfg(unix)]
+    assert_eq!(status.code(), None);
+    let log = fs::read_to_string(dir.path().join("seekdb.log")).unwrap();
+    let (before, fatal) = log.split_once("before failure").unwrap();
+    assert!(!before.contains("maintenance failed"));
+    assert!(fatal.contains("maintenance failed"));
+    assert!(fatal.contains("worker=\"test\""));
+    assert!(fatal.contains("fatal=true"));
+    assert!(fatal.contains("code=42"));
+}

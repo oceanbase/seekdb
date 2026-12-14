@@ -348,6 +348,7 @@ dependencies = [
  "error",
  "file-io",
  "kv",
+ "logger",
  "storage",
  "storage-row",
  "tempfile",

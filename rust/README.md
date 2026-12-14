@@ -94,6 +94,13 @@ values and credentials out of events. Logging is best effort. A full queue
 drops events at any severity, failed writes are discarded, and an unavailable
 log directory at startup leaves logging disabled until restart.
 
+Use `logger::fatal!(?error, "maintenance failed")` only when the entire
+process must stop. It emits an `ERROR` event with `fatal=true`, waits for
+the logging worker's bounded, best-effort drain and calls `abort()` even
+if logging is disabled. System settings determine whether a core dump is
+saved. PostgreSQL `FATAL` ends a client session and uses the ordinary
+protocol error handler.
+
 ## SQL errors
 
 Declare each SQLSTATE once in [`sql_states!`](sql-error/src/lib.rs). It

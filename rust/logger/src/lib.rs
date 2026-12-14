@@ -12,16 +12,45 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Process-wide logging. The server owns the guard and drops it after its workers.
+//! Process-wide logging. Normal shutdown and fatal errors share the same drain.
 mod files;
 
 use std::io;
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::Mutex;
 
 use tracing_appender::non_blocking::{NonBlockingBuilder, WorkerGuard};
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::{fmt, prelude::*, reload, Registry};
+
+// Only startup and shutdown touch this lock. Keep it until the bounded
+// WorkerGuard drain ends so a second fatal caller cannot abort mid-drain.
+static WORKER: Mutex<Option<WorkerGuard>> = Mutex::new(None);
+
+fn drain() {
+    let mut worker = WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    drop(worker.take());
+}
+
+#[doc(hidden)]
+pub use tracing::error as emit_error;
+
+#[doc(hidden)]
+pub fn abort_after_drain() -> ! {
+    drain();
+    std::process::abort()
+}
+
+/// Report a fatal failure, attempt to drain queued logs, then abort the process.
+/// Filtering or dropping the event never suppresses termination.
+#[macro_export]
+macro_rules! fatal {
+    ($($fields:tt)+) => {{
+        $crate::emit_error!(fatal = true, $($fields)+);
+        $crate::abort_after_drain()
+    }};
+}
 
 pub struct Filter(Targets);
 
@@ -58,7 +87,12 @@ impl FromStr for Filter {
 #[must_use = "hold the logger until all producers have stopped"]
 pub struct Logger {
     reload: reload::Handle<Targets, Registry>,
-    _worker: WorkerGuard,
+}
+
+impl Drop for Logger {
+    fn drop(&mut self) {
+        drain();
+    }
 }
 
 impl Logger {
@@ -75,15 +109,14 @@ impl Logger {
             .thread_name("log-writer")
             .finish(output);
         let (layer, reload) = reload::Layer::new(filter.0);
+        let mut guard = WORKER.lock().unwrap_or_else(|e| e.into_inner());
         tracing_subscriber::registry()
             .with(layer)
             .with(fmt::layer().with_writer(writer).log_internal_errors(false))
             .try_init()
             .map_err(io::Error::other)?;
-        Ok(Self {
-            reload,
-            _worker: worker,
-        })
+        *guard = Some(worker);
+        Ok(Self { reload })
     }
 
     pub fn set_filter(&self, filter: Filter) {
