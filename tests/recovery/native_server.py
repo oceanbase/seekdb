@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime
 from decimal import Decimal
+from ipaddress import ip_address
 from pathlib import Path
 import os
 import re
@@ -33,8 +34,11 @@ def wait_for_log(process, log, pattern):
 @contextmanager
 def server(binary, directory, password, log, stop=signal.SIGKILL, options=(), tz=None, base_dir=None):
     directory.mkdir(parents=True, exist_ok=True)
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
+    ipv6 = "--ipv6" in options
+    with socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET) as listener:
+        if ipv6:
+            listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        listener.bind(("::" if ipv6 else "0.0.0.0", 0))
         port = listener.getsockname()[1]
     environment = os.environ.copy()
     if tz is not None:
@@ -53,9 +57,10 @@ def server(binary, directory, password, log, stop=signal.SIGKILL, options=(), tz
             env=environment,
         )
         try:
-            match = wait_for_log(process, log, r"listening on 127\.0\.0\.1:(\d+)")
+            address = "[::]" if ipv6 else "0.0.0.0"
+            wait_for_log(process, log, re.escape(f"listening on {address}:{port}\n"))
             assert int((root / "run/instance.lock").read_text()) == process.pid
-            yield int(match[1])
+            yield port
         finally:
             if process.poll() is None:
                 process.send_signal(stop)
@@ -70,8 +75,8 @@ def server(binary, directory, password, log, stop=signal.SIGKILL, options=(), tz
                 raise AssertionError(f"server exited with {status}: {log.read_text()}")
 
 
-def connect(port, password, database=None):
-    return psycopg.connect(host="127.0.0.1", port=port, user="root", password=password,
+def connect(port, password, database=None, *, host="127.0.0.1"):
+    return psycopg.connect(host=host, port=port, user="root", password=password,
                            dbname=database or "test", sslmode="disable",
                            autocommit=True, connect_timeout=3, prepare_threshold=None)
 
@@ -102,11 +107,12 @@ def run_cli(binary, work):
     help_text = invoke("--help")
     assert help_text == invoke("-h") == invoke("-Vh") == invoke("--version", "--help")
     for text in (f"Usage: {binary.name} [OPTIONS]", "--version, -V", "--help, -h",
-                 "--port", "--listen-address", "--base-dir", "--data-dir"):
+                 "--port", "--ipv6", "--base-dir", "--data-dir"):
         assert text in help_text, help_text
-    assert "--pg-port" not in help_text
+    assert "--pg-port" not in help_text and "--listen-address" not in help_text
     assert invoke("--base-dir", "unused", "--help") == help_text
     for args in (("--version=1",), ("--version", "--bad-option"), ("-x",),
+                 ("--listen-address=127.0.0.1", "--help"), ("--use-ipv6", "--help"),
                  ("--pg-port=5433", "--help"), ("--base-dir=",), ("--base-dir",),
                  ("--base-dir", "--help"), ("--base-dir=a", "--base-dir=b")):
         result = subprocess.run([binary, *args], cwd=directory, capture_output=True,
@@ -254,13 +260,48 @@ def run_local_login(binary, work):
             else:
                 raise AssertionError("unknown user was accepted at login")
 
-    environment = os.environ.copy()
-    environment.pop("SEEKDB_ROOT_PASSWORD", None)
-    rejected = subprocess.run(
-        [binary, "--listen-address=0.0.0.0"], cwd=directory, env=environment,
-        capture_output=True, text=True, timeout=10,
-    )
-    assert rejected.returncode and "non-loopback address" in rejected.stderr, rejected
+
+def run_ipv6(binary, work):
+    with server(binary, work / "ipv6", None, work / "ipv6.log",
+                stop=signal.SIGTERM, options=("--ipv6",)) as port:
+        with closing(connect(port, "", host="::1")) as client:
+            assert client.execute("SELECT 1").fetchone() == (1,)
+        # An IPv6-only listener leaves the same IPv4 port available.
+        with socket.socket() as ipv4:
+            ipv4.bind(("127.0.0.1", port))
+
+
+def run_non_loopback_login(binary, work):
+    try:
+        addresses = socket.gethostbyname_ex(socket.gethostname())[2]
+    except socket.gaierror:
+        addresses = []
+    for host in addresses:
+        if ip_address(host).is_loopback or ip_address(host).is_unspecified:
+            continue
+        try:
+            with socket.socket() as probe:
+                probe.bind((host, 0))
+        except OSError:
+            continue
+        break
+    else:
+        print("Skipping non-loopback login because the hostname has no local non-loopback IPv4 address")
+        return
+
+    directory = work / "non-loopback"
+    log = work / "non-loopback.log"
+    for password in (None, "", secrets.token_hex(16)):
+        with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
+            try:
+                connect(port, "" if not password else "wrong", host=host).close()
+            except psycopg.OperationalError as error:
+                if password:
+                    assert "authentication failed" in str(error), error
+            else:
+                raise AssertionError("unauthenticated non-loopback login succeeded")
+            with closing(connect(port, password or "", host=host if password else "127.0.0.1")) as client:
+                assert client.execute("SELECT 1").fetchone() == (1,)
 
 
 def run_password_login(binary, work):
@@ -730,6 +771,8 @@ def main():
         run_base_directory(binary, Path(directory))
         run_data_directory(binary, Path(directory))
         run_local_login(binary, Path(directory))
+        run_ipv6(binary, Path(directory))
+        run_non_loopback_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
         run_error_fields(binary, Path(directory))

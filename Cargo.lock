@@ -1288,6 +1288,7 @@ dependencies = [
  "rand",
  "refpact",
  "row-data",
+ "socket2",
  "sql",
  "sql-decimal",
  "sql-error",

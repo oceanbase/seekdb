@@ -19,7 +19,7 @@ mod shutdown;
 
 use std::env;
 use std::io;
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -88,12 +88,6 @@ fn run(config: Arc<Config>) -> io::Result<()> {
         Err(env::VarError::NotPresent) => None,
         Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidInput, error)),
     };
-    if password.is_none() && !address.ip().is_loopback() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "set SEEKDB_ROOT_PASSWORD to listen on a non-loopback address",
-        ));
-    }
     shutdown::install()?;
     let data_dir = Path::new(settings.effective.text(Key::DataDir));
     let instance = Instance::start(data_dir)?;
@@ -103,8 +97,7 @@ fn run(config: Arc<Config>) -> io::Result<()> {
         .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
     let authentication = postgres::authentication(password.as_deref(), database.clone());
     drop(password);
-    let listener = TcpListener::bind(address)?;
-    listener.set_nonblocking(true)?;
+    let listener = listen(address)?;
     let settings = Arc::clone(&config);
     let maintenance = database.engine().start_maintenance("storage-maintenance", move || {
         let config = settings.snapshot();
@@ -135,6 +128,20 @@ fn run(config: Arc<Config>) -> io::Result<()> {
     Ok(())
 }
 
+fn listen(address: SocketAddr) -> io::Result<TcpListener> {
+    use socket2::{Domain, Socket, Type};
+
+    let socket = Socket::new(Domain::for_address(address), Type::STREAM, None)?;
+    socket.set_reuse_address(true)?;
+    if address.is_ipv6() {
+        socket.set_only_v6(true)?;
+    }
+    socket.bind(&address.into())?;
+    socket.listen(libc::SOMAXCONN)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket.into())
+}
+
 struct WorkerConnection {
     socket: TcpStream,
     worker: JoinHandle<()>,
@@ -159,7 +166,7 @@ impl Connections {
             if shutdown::requested() {
                 break;
             }
-            let (stream, _) = match listener.accept() {
+            let (stream, peer) = match listener.accept() {
                 Ok(connection) => connection,
                 Err(error)
                     if matches!(
@@ -171,6 +178,9 @@ impl Connections {
                 }
                 Err(error) => return Err(error),
             };
+            if !authentication.allows_peer(peer.ip()) {
+                continue;
+            }
             if self.0.len() < MAX_CONNECTIONS {
                 if let Err(error) = self.spawn(
                     stream,

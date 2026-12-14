@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
-use std::net::IpAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -84,7 +84,7 @@ const fn validate(entries: &[Definition]) {
 settings! {
     Autocommit => autocommit: SessionDefault, Bool(true);
     DataDir => data_dir: Bootstrap, Text(Cow::Borrowed("store"));
-    ListenAddress => listen_address: Restart, Address(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    Ipv6 => ipv6: Restart, Bool(false);
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false };
     MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false };
     MaxSyslogFileCount => max_syslog_file_count: Restart, Integer(2) { min: 0, max: u64::MAX, bytes: false };
@@ -185,7 +185,6 @@ pub enum Value {
     Bool(bool),
     Signed(i64),
     Integer(u64),
-    Address(IpAddr),
     Isolation(Isolation),
     Text(Cow<'static, str>),
 }
@@ -196,7 +195,6 @@ impl fmt::Display for Value {
             Self::Signed(value) => value.fmt(formatter),
             Self::Bool(value) => value.fmt(formatter),
             Self::Integer(value) => value.fmt(formatter),
-            Self::Address(value) => value.fmt(formatter),
             Self::Isolation(value) => formatter.write_str(value.name()),
             Self::Text(value) => formatter.write_str(value),
         }
@@ -237,7 +235,6 @@ enum Kind {
     Bool,
     Signed,
     Integer { min: u64, max: u64, bytes: bool },
-    Address,
     Isolation,
     Text,
 }
@@ -259,7 +256,6 @@ impl Kind {
                 };
                 Value::Integer((min..=max).contains(&value).then_some(value)?)
             }
-            Self::Address => Value::Address(text.parse().ok()?),
             Self::Isolation => {
                 Value::Isolation(match text.to_ascii_uppercase().replace(' ', "-").as_str() {
                     "READ-COMMITTED" => Isolation::ReadCommitted,
@@ -327,11 +323,12 @@ impl Settings {
             .expect("validated port")
     }
 
-    pub fn socket_address(&self) -> std::net::SocketAddr {
-        let Value::Address(address) = self.get(Key::ListenAddress) else {
-            unreachable!()
-        };
-        std::net::SocketAddr::new(*address, self.port())
+    pub fn socket_address(&self) -> SocketAddr {
+        if self.boolean(Key::Ipv6) {
+            SocketAddr::from((Ipv6Addr::UNSPECIFIED, self.port()))
+        } else {
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, self.port()))
+        }
     }
 
     pub(crate) fn set(&mut self, key: Key, value: Value) {

@@ -110,14 +110,16 @@ PID can be stale, so leave the lock file in place for the next start.
 Timestamps in `log/seekdb.log` use the server process's local time zone
 and include six digits of fractional seconds, as in `2026-12-14 21:00:14.735959`.
 
-The default listener is `127.0.0.1:5432`. Use `--listen-address=::1` for
-IPv6 loopback. Use `--port=5433`
-to override the port for one run. To change it on subsequent starts, set
+The server listens on all IPv4 interfaces (`0.0.0.0:5432`) by default.
+Use `--ipv6` or set `ipv6 = true` in `etc/seekdb.conf` to listen on IPv6
+only (`[::]:5432`). Use `--port=5433` to override the port for one run.
+To change it on subsequent starts, set
 `port = 5433` in `etc/seekdb.conf` or run `ALTER SYSTEM SET port = 5433;` and
 restart the server.
 
-Connect from another terminal. On a loopback address, `root` can connect
-without a password by default.
+With `SEEKDB_ROOT_PASSWORD` unset or empty, the server drops connections
+from non-loopback addresses before authentication. Connect locally as `root`
+using `127.0.0.1` for IPv4 or `::1` for IPv6.
 
 ```bash
 psql 'host=127.0.0.1 port=5432 user=root dbname=test sslmode=disable' -w
@@ -127,8 +129,9 @@ psql 'host=127.0.0.1 port=5432 user=root dbname=test sslmode=disable' -w
 SELECT 1;
 ```
 
-To require a password, set `SEEKDB_ROOT_PASSWORD` when starting the server and
-use `psql -W` to enter it. A non-loopback listener requires this setting.
+To accept remote connections, set a nonempty `SEEKDB_ROOT_PASSWORD` when
+starting the server. All clients, including local ones, must then authenticate.
+Use `psql -W` to enter the password.
 
 ### Choose a data directory
 

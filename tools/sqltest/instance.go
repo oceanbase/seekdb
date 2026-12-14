@@ -40,7 +40,7 @@ type process struct {
 func workerPorts(count int) ([]int, error) {
 	ports := make([]int, count)
 	for i := range ports {
-		listener, err := net.Listen("tcp4", "127.0.0.1:0")
+		listener, err := net.Listen("tcp4", "0.0.0.0:0")
 		if err != nil {
 			return nil, err
 		}
@@ -76,7 +76,7 @@ func openInstance(ctx context.Context, binary, dir string, port int, parameters 
 	for _, param := range parameters {
 		key, value, _ := strings.Cut(param, "=")
 		key = strings.ReplaceAll(strings.ToLower(key), "-", "_")
-		if !parameterPattern.MatchString(param) || key == "port" || key == "listen_address" {
+		if !parameterPattern.MatchString(param) || key == "port" || key == "ipv6" {
 			return nil, fmt.Errorf("invalid or reserved seekdb parameter %q", param)
 		}
 		entry := key + "=" + value
@@ -165,7 +165,7 @@ func (s *instance) Start(ctx context.Context) error {
 		return err
 	}
 	defer log.Close()
-	cmd := exec.Command(s.binary, "--listen-address=127.0.0.1", "--port="+strconv.Itoa(s.port))
+	cmd := exec.Command(s.binary, "--port="+strconv.Itoa(s.port))
 	cmd.Dir = s.dir
 	isolateProcess(cmd)
 	cmd.Env = append(os.Environ(), "SEEKDB_ROOT_PASSWORD="+s.password)
@@ -180,7 +180,7 @@ func (s *instance) Start(ctx context.Context) error {
 		close(p.done)
 	}()
 
-	ready := []byte(fmt.Sprintf("listening on 127.0.0.1:%d\n", s.port))
+	ready := []byte(fmt.Sprintf("listening on 0.0.0.0:%d\n", s.port))
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {

@@ -45,6 +45,7 @@ pub(crate) fn startup_options() -> io::Result<Option<StartupOptions>> {
             _ if argument.starts_with("--") => {
                 let option = &argument[2..];
                 let (name, value) = match option.split_once('=') {
+                    None if option == "ipv6" => (option, "true".to_owned()),
                     Some((name, value)) => (name, value.to_owned()),
                     None => (
                         option,
@@ -101,7 +102,7 @@ pub(crate) fn startup_options() -> io::Result<Option<StartupOptions>> {
 }
 
 fn usage() -> io::Error {
-    io::Error::other("usage: seekdb [--base-dir PATH] [--port PORT] [--listen-address IP] [--data-dir PATH] [--help] [--version]")
+    io::Error::other("usage: seekdb [--base-dir PATH] [--port PORT] [--ipv6] [--data-dir PATH] [--help] [--version]")
 }
 
 fn print_version(name: &str, version: &str) {
@@ -139,7 +140,10 @@ fn print_help(name: &str) {
         let description = match key {
             Key::Autocommit => "commit each statement automatically",
             Key::DataDir => "data directory for the instance",
-            Key::ListenAddress => "IPv4 or IPv6 address to listen on",
+            Key::Ipv6 => {
+                eprintln!("  {:<36}listen on IPv6 only (default IPv4)", "--ipv6");
+                continue;
+            }
             Key::MaintenanceIntervalMs => "storage maintenance interval in milliseconds",
             Key::MaintenanceWorkers => "number of storage maintenance workers",
             Key::MaxSyslogFileCount => "maximum number of server log files",
