@@ -334,14 +334,14 @@ impl VectorWriter {
         self.set(row, TypedValue::NULL)
     }
     pub fn set_bytes(&mut self, row: usize, value: &[u8]) -> Result<(), Error> {
-        let Some(t) = self.declaration.clone() else {
+        let Some(declaration) = self.declaration.as_ref() else {
             return self.set(row, TypedValue::binary(value.into()));
         };
-        if t.physical_type() != sql_types::PhysicalType::Bytes {
+        if declaration.physical_type() != sql_types::PhysicalType::Bytes {
             return Err(Error::TypeMismatch);
         }
-        TypedValue::validate_bytes(&t, value)?;
-        self.set_view(row, ScalarView::from_bytes(&t, value))
+        TypedValue::validate_bytes(declaration, value)?;
+        self.set_view(row, ScalarView::from_bytes(declaration, value))
     }
 
     numeric_output!(i64_output, i64, Signed, I64);
