@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT);
+CREATE UNIQUE INDEX by_amount ON events(amount);
+BEGIN;
+SAVEPOINT before_insert;
+INSERT INTO events VALUES (9, 90);
+ROLLBACK TO SAVEPOINT before_insert;
+INSERT INTO events VALUES (2, 200);
+SAVEPOINT before_duplicate;
+--error 23505
+INSERT INTO events VALUES (91, 200);
+ROLLBACK TO SAVEPOINT before_duplicate;
+SELECT id FROM events WHERE amount=200;
+COMMIT;
+SELECT id, amount FROM events ORDER BY id;
+
+INSERT INTO events VALUES (1, 10);
+--connect reader
+START TRANSACTION;
+SELECT amount FROM events WHERE id=1;
+--switch default
+UPDATE events SET amount=11 WHERE id=1;
+--switch reader
+SELECT id FROM events WHERE amount=10;
+INSERT INTO events VALUES (90, 900);
+SAVEPOINT before_duplicate;
+--error 23505
+INSERT INTO events VALUES (91, 200);
+ROLLBACK TO SAVEPOINT before_duplicate;
+SELECT id FROM events WHERE amount=900;
+SELECT id FROM events WHERE amount=200;
+--error 40001
+UPDATE events SET amount=100 WHERE id=1;
+ROLLBACK;
+SELECT id, amount FROM events ORDER BY id;
+--kill
+--start
+SELECT id, amount FROM events ORDER BY id;
+SELECT id FROM events WHERE amount=11;
+
+DROP TABLE events;

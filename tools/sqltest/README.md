@@ -1,50 +1,103 @@
-# PostgreSQL regression tests
+# SeekDB SQL regression tests
 
-Put `psql` on your path before running cases. On Linux x86-64, run the
-bundled binary from the repository root.
-
-```sh
-tools/sqltest/bin/linux-amd64/sqltest --list-cases
-tools/sqltest/bin/linux-amd64/sqltest basic.select_one
-```
-
-To build from source, use Go 1.24 or later.
+Use Go 1.25 or later. From the repository root, run the client from source.
+Go builds the runner once per invocation and caches build artifacts.
+Each worker starts a local SeekDB instance. Each case opens a fresh pgx session
+named `default` in database `test` as `root`. Running cases requires
+`--seekdb`. Listing them does not.
 
 ```sh
-mkdir -p build
-go -C tools/sqltest build -o "$PWD/build/sqltest" .
+go -C tools/sqltest run . --test-root ../../tests/pgtest --list-cases
+go -C tools/sqltest run . --test-root ../../tests/pgtest -j 24 --seekdb "$PWD/target/release/seekdb"
+go -C tools/sqltest run . --test-root ../../tests/pgtest --seekdb "$PWD/target/release/seekdb" basic.select_one index/
 ```
 
-By default the runner connects to `127.0.0.1:5432` as `root` in database
-`test` with SSL disabled. Use `--host`, `--port`, `--user`, `--database`
-and `--sslmode` to test another PostgreSQL endpoint. For a connection that
-requires a password, use a libpq password file.
+`go -C tools/sqltest` changes the working directory before running the client.
+Relative paths such as `../../tests/pgtest` resolve from that directory.
 
-Pass the standalone Rust binary to start a disposable SeekDB instance per case.
+Pass a qualified case name, a suite ending in `/`, or `--case-list FILE`
+with one selector per line. Relative list paths start at `--test-root`
+(default `tests/pgtest`). Put flags before selectors. With no selectors the
+runner discovers every case.
 
-```sh
-tools/sqltest/bin/linux-amd64/sqltest --seekdb target/release/seekdb basic.select_one
-```
+Cases run one at a time by default. Use `-j N` to run up to N cases in parallel.
+Each worker has a distinct port and reuses its instance across successful cases.
+Close transactions and drop objects created by your case. Use `--init-files`
+for SQL files to run on every new instance. Use `--query 'SELECT 1'` for a
+single query outside the case runner.
 
-Put each case in `cases/<suite>/t/<name>.test` and its expected output in
-`cases/<suite>/r/<name>.result`. Write SQL that `psql` can execute. The runner
-compares unaligned output with tab-separated columns, column headers and
-`NULL` for null values. A SQL error fails the case. A result mismatch shows the
-first differing line and saves the actual output as `output.reject` in the
-case's artifact directory. The runner keeps artifacts on failure, and also
-keeps them on success if you pass `--run-dir`.
+Worker startup gets up to three attempts. Ordinary failures, including
+timeouts and mismatches, get one retry on a fresh instance. Script errors,
+skips and cancellation do not trigger a retry. The default limit is ten
+minutes per case attempt, excluding worker startup. Set it with
+`--case-timeout 2m` or `--timeout 2m`.
 
-Pass a qualified case name or a suite ending in `/` to select cases. With
-no selectors, the runner discovers every case in this directory.
+Use `--run-dir DIR` to choose the parent of the temporary run directory.
+Successful runs clean it up. A mismatch saves actual output to
+`<test-root>/rejects/<suite>/<name>.reject`. The terminal shows a progress
+table. Redirected output includes worker and attempt numbers on stderr.
+The summary counts startup errors, retries and recoveries separately.
 
-The runner in `tools/sqltest` is adapted from the case selection, result
-diff and instance lifecycle code in `seekdb_test/tools/sqltest` at
-`f3d7e8d2c06cd513e121527a3ba3ea87e022e5aa`.
+The optional `<test-root>/sqltest.yaml` accepts `user`, `password`,
+`init-files`, `suite-session-sql`, `ignore-trailing-space`,
+`score-result-decimals` and `suite-score-result-decimals`. Paths in
+`init-files` are relative to the test root. Explicit command line flags
+override the corresponding settings.
 
-To rebuild the bundled Linux binary, run the following command from the
-repository root and update its checksum in `tools/sqltest/THIRD_PARTY_NOTICES`.
+## Write a case
 
-```sh
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go -C tools/sqltest build \
-  -trimpath -buildvcs=false -ldflags='-s -w' -o bin/linux-amd64/sqltest .
-```
+Put SQL in `cases/<suite>/t/<name>.test` and expected output in
+`cases/<suite>/r/<name>.result`. Use semicolons between statements.
+Strings and quoted identifiers follow SeekDB's default quoting rules.
+SQL comments can use `-- ` (with a space), `#` or `/* ... */`.
+Place each control directive on its own line between statements.
+
+The runner uses the PostgreSQL simple query protocol. By default it logs
+SQL text with its delimiter. Use `--disable_query_log` for results alone. Each result set
+starts with column names, even for zero rows. Columns are tab-separated
+and nulls print as `NULL`. Statements without a result set add no rows. An unexpected SQL error fails the case.
+
+| Directive | Action |
+| --- | --- |
+| `--connect c1` | Open a new session named `c1` and select it. |
+| `--switch c1` or `--connection c1` | Select an existing session without changing its transaction. |
+| `--disconnect c1` | Close that session. If it was current, switch or connect before issuing SQL. |
+| `--send` | Send the next SQL statement without reading its response. |
+| `--reap` | Read the current session's pending response and append its output here. |
+| `--error 23505` | Require the next statement to fail with exactly this SQLSTATE. A match produces no output. |
+| `--kill` | Send SIGKILL and wait for the process to exit. |
+| `--shutdown` | Send SIGTERM and require a clean exit. |
+| `--start` | Start the stopped instance using the same data directory and a fresh `default` session. |
+
+A session may have one outstanding request. Reap it before reusing or
+disconnecting that session, or finishing the case. Combine `--error` and
+`--send` in either order to check an error at `--reap`. Sending a query
+flushes it to the connection. It does not guarantee that the server has
+already acquired a lock.
+
+Stopping the instance terminates the process before closing clients, so an
+open transaction can survive until the crash. Both stop commands discard
+all sessions and outstanding requests. An unchecked `--error` expectation
+still fails the case. Only `--start` is valid while the instance is stopped.
+
+The [script case](../../tests/pgtest/cases/runner/t/script.test) combines
+`--let`, `query_get_value`, `if`, `while`, `--eval`, file commands, `--source`,
+sorting and replacements. Session variables include `$current_connection`,
+`$pg_port` and `$sqlstate`. Legacy connection variable aliases refer to the
+same worker. For SQL errors use PostgreSQL SQLSTATE codes. Metadata comes
+from RowDescription, notices from the server and transaction state changes
+from ReadyForQuery. Connections are limited to the worker's TCP endpoint.
+
+See [concurrent writes](../../tests/pgtest/cases/concurrency/t/row_lock.test)
+and [crash recovery](../../tests/pgtest/cases/recovery/t/open_transaction.test).
+Keep protocol assertions, timing checks and concurrent client retries in
+[the native server suite](../../tests/recovery/native_server.py).
+Test missing files and WAL recovery in [engine lifecycle tests](../../rust/engine/tests/lifecycle.rs).
+Use [SQL session tests](../../rust/sql/src/session/tests.rs) when a SQL assertion
+requires observing the engine's WAL recycling progress.
+
+## Origins
+
+The scheduler, interpreter and comparison logic come from
+`seekdb_test/tools/sqltest` at `327ed00f1d`, adapted for PostgreSQL and
+SeekDB's local instance lifecycle.

@@ -1,15 +1,16 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"sqltest/internal/pgtest"
 )
 
-func resultDiff(m *resultMismatch, reject string) string {
+func resultDiff(m *pgtest.ResultMismatch, reject string, color bool) string {
 	want, got := m.ExpectedLine, m.ActualLine
 	common := 0
 	for common < len(want) && common < len(got) && want[common] == got[common] {
@@ -31,7 +32,7 @@ func resultDiff(m *resultMismatch, reject string) string {
 		"+++ " + reject,
 		fmt.Sprintf("@@ -%s +%s @@", hunkRange(want), hunkRange(got)),
 	}
-	addLine := func(prefix, value string) {
+	addLine := func(prefix, value, ansi string) {
 		if value == "" {
 			return
 		}
@@ -41,6 +42,9 @@ func resultDiff(m *resultMismatch, reject string) string {
 			end++
 		}
 		var b strings.Builder
+		if color {
+			b.WriteString(ansi)
+		}
 		b.WriteString(prefix)
 		if start > 0 {
 			b.WriteString("…")
@@ -55,42 +59,15 @@ func resultDiff(m *resultMismatch, reject string) string {
 		if end < len(content) {
 			b.WriteString("…")
 		}
+		if color {
+			b.WriteString("\x1b[0m")
+		}
 		lines = append(lines, b.String())
 		if content == value {
 			lines = append(lines, "\\ No newline at end of file")
 		}
 	}
-	addLine("-", want)
-	addLine("+", got)
+	addLine("-", want, "\x1b[91m")
+	addLine("+", got, "\x1b[92m")
 	return strings.Join(lines, "\n")
-}
-
-type resultMismatch struct {
-	ExpectedFile             string
-	LineNumber               int
-	ExpectedLine, ActualLine string
-}
-
-func compareResult(path string, expected, actual []byte) *resultMismatch {
-	if bytes.Equal(expected, actual) {
-		return nil
-	}
-	want, got := string(expected), string(actual)
-	for line := 1; want != "" || got != ""; line++ {
-		wantLine, remainingWant := firstLine(want)
-		gotLine, remainingGot := firstLine(got)
-		if wantLine != gotLine {
-			return &resultMismatch{path, line, wantLine, gotLine}
-		}
-		want, got = remainingWant, remainingGot
-	}
-	return nil
-}
-
-func firstLine(text string) (string, string) {
-	at := strings.IndexByte(text, '\n')
-	if at == -1 {
-		return text, ""
-	}
-	return text[:at+1], text[at+1:]
 }

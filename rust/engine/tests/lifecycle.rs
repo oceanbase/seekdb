@@ -14,6 +14,7 @@
 
 use kv::KVStore;
 use std::{
+    fs,
     num::{NonZeroU64, NonZeroUsize},
     ops::Bound,
     path::Path,
@@ -33,13 +34,17 @@ use transaction::{
 };
 
 fn open(root: &Path, create: bool) -> StorageEngine {
-    let dir = StorageDirectory::open(root, create).unwrap();
+    try_open(root, create).unwrap()
+}
+
+fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
+    let dir = StorageDirectory::open(root, create)?;
     let metadata = if dir.can_create_metadata() {
         KVStore::open(dir.metadata_path())
     } else {
         KVStore::open_existing(dir.metadata_path())
     }
-    .unwrap();
+    .map_err(engine::kv::Error::from)?;
     let options = StorageOptions {
         wal_segment_size: SegmentSize::Standard,
         table_layout: TableLayout::default().with_root(METADATA_TABLET, None),
@@ -51,7 +56,6 @@ fn open(root: &Path, create: bool) -> StorageEngine {
         engine::kv::Store::new(metadata),
         &mut Default::default(),
     )
-    .unwrap()
 }
 
 fn begin(db: &StorageEngine) -> Transaction {
@@ -103,6 +107,110 @@ fn flush(db: &StorageEngine, id: TabletId) {
         .expect("writes ready to flush")
         .evict(engine, NonZeroUsize::MAX)
         .unwrap();
+}
+
+// Use the same create-if-empty policy as startup. A strict reopen alone
+// would not catch a damaged instance being mistaken for a new one.
+fn reject_missing(root: &Path, relative: &str) {
+    let path = root.join(relative);
+    let saved = root.join("saved");
+    fs::rename(&path, &saved).unwrap();
+    let error = try_open(root, true).err().expect("opened damaged storage");
+    if relative == "wal" {
+        assert!(matches!(error, engine::Error::MissingWal), "{error:?}");
+    } else {
+        assert!(
+            format!("{error:?}").contains("NotFound"),
+            "{relative}: {error:?}"
+        );
+    }
+    assert!(!path.try_exists().unwrap(), "recreated {relative}");
+    fs::rename(saved, path).unwrap();
+}
+
+#[test]
+fn startup_preserves_missing_storage_until_restored() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let db = open(root, true);
+    let id = create(&db);
+    put(&db, id, b"committed");
+    drop(db);
+
+    for component in ["wal", "tablet", "tablet/tablet/manifest"] {
+        reject_missing(root, component);
+    }
+    assert_eq!(latest(&open(root, false), id).unwrap(), b"committed");
+}
+
+#[test]
+fn large_rows_recover_after_wal_recycling_and_an_unfinished_write() {
+    const ROOT: &str = "STORAGE_LARGE_ROW_TEST_DIR";
+    // Leave room for row metadata while spanning a standard WAL segment.
+    let payload = [0, 0xff].repeat(((16 << 20) - 512) / 2);
+    if let Some(root) = std::env::var_os(ROOT) {
+        let db = open(Path::new(&root), true);
+        let id = create(&db);
+        put(&db, id, &payload);
+        let tx = begin(&db);
+        db.write(&tx, id, Mutation::put(b"tail", b"B")).unwrap();
+        db.commit(&tx).unwrap();
+        assert!(db.checkpoint().unwrap() > 0, "main WAL did not recycle");
+
+        // Force a fragmented redo into the WAL without publishing a commit.
+        let tx = begin(&db);
+        let pending = vec![0xab; 4 << 20];
+        db.write(&tx, id, Mutation::insert(b"pending", &pending))
+            .unwrap();
+        let snapshot = db.snapshot(Some(&tx)).unwrap();
+        let read = db.read(id, &snapshot, None).unwrap();
+        let rows = read.get_many(&[b"pending"]).unwrap();
+        assert!(rows[0].as_ref().unwrap().value.as_ref() == pending.as_slice());
+        std::process::exit(42);
+    }
+
+    let dir = tempdir().unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "large_rows_recover_after_wal_recycling_and_an_unfinished_write",
+        ])
+        .env(ROOT, dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    reject_missing(dir.path(), "tablet/sstables");
+
+    for after_reinsert in [false, true] {
+        let db = open(dir.path(), false);
+        let id = db
+            .tablets()
+            .pin_all()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id())
+            .find(|&id| id != METADATA_TABLET)
+            .unwrap();
+        let snapshot = db.snapshot(None).unwrap();
+        let read = db.read(id, &snapshot, None).unwrap();
+        let rows = read.get_many(&[b"k", b"tail", b"pending"]).unwrap();
+        assert!(rows[0].as_ref().unwrap().value.as_ref() == payload.as_slice());
+        assert_eq!(&*rows[1].as_ref().unwrap().value, b"B");
+        if after_reinsert {
+            assert_eq!(&*rows[2].as_ref().unwrap().value, b"new");
+        } else {
+            assert!(rows[2].is_none());
+            let tx = begin(&db);
+            db.write(&tx, id, Mutation::insert(b"pending", b"new"))
+                .unwrap();
+            db.commit(&tx).unwrap();
+        }
+    }
 }
 
 #[test]

@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT);
+INSERT INTO events VALUES (1, 10), (2, 20);
+CREATE INDEX by_value ON events(value);
+--connect writer
+START TRANSACTION;
+UPDATE events SET value=11 WHERE id=1;
+--switch default
+--error 55P03
+DROP INDEX by_value ON events;
+--switch writer
+ROLLBACK;
+--disconnect writer
+--switch default
+DROP INDEX BY_VALUE ON events;
+--error 42704
+DROP INDEX by_value ON events;
+UPDATE events SET value=30 WHERE id=2;
+--kill
+--start
+CREATE INDEX by_value ON events(value);
+SELECT id FROM events WHERE value=30;
+SELECT id FROM events WHERE value=20;
+
+DROP TABLE events;

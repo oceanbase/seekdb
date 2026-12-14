@@ -53,7 +53,7 @@ def server(binary, directory, password, log, stop=signal.SIGKILL):
         )
         try:
             match = wait_for_log(process, log, r"listening on 127\.0\.0\.1:(\d+)")
-            yield process, int(match[1])
+            yield int(match[1])
         finally:
             if process.poll() is None:
                 process.send_signal(stop)
@@ -74,20 +74,11 @@ def connect(port, password, database=None):
                            autocommit=True, connect_timeout=3, prepare_threshold=None)
 
 
-def reject_start(binary, directory, password, reason):
-    initialize(binary, directory)
-    rejected = subprocess.run(
-        [binary], cwd=directory, env={**os.environ, "SEEKDB_ROOT_PASSWORD": password},
-        capture_output=True, text=True, timeout=10,
-    )
-    assert rejected.returncode and reason in rejected.stderr, rejected
-
-
 def run_local_login(binary, work):
     directory = work / "local-login"
     log = work / "local-login.log"
     for password in (None, ""):
-        with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+        with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
             with closing(connect(port, "")) as client:
                 assert client.execute("SELECT 1").fetchone() == (1,)
             try:
@@ -113,11 +104,11 @@ def run_local_login(binary, work):
     assert rejected.returncode and "non-loopback address" in rejected.stderr, rejected
 
 
-def run_startup_validation(binary, work):
+def run_password_login(binary, work):
     password = secrets.token_hex(16)
-    directory = work / "startup-validation"
-    log = work / "startup-validation.log"
-    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+    directory = work / "password-login"
+    log = work / "password-login.log"
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         try:
             connect(port, "wrong-password").close()
         except psycopg.OperationalError as error:
@@ -127,90 +118,6 @@ def run_startup_validation(binary, work):
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT 1")
             assert cursor.fetchone() == (1,)
-            cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT)")
-            cursor.execute("INSERT INTO events VALUES (1, 10)")
-
-    wal = directory / "wal"
-    saved_wal = work / "saved-wal"
-    wal.rename(saved_wal)
-    reject_start(binary, directory, password, "MissingWal")
-    assert not wal.exists(), "recovery must leave the missing WAL directory absent"
-    saved_wal.rename(wal)
-
-    tablets = directory / "tablet"
-    saved = work / "saved-tablets"
-    tablets.rename(saved)
-    reject_start(binary, directory, password, "NotFound")
-    assert not tablets.exists(), "recovery must leave the missing tablet directory absent"
-    saved.rename(tablets)
-
-    metadata = tablets / "tablet" / "manifest"
-    saved_metadata = work / "saved-tablet-metadata"
-    metadata.rename(saved_metadata)
-    reject_start(binary, directory, password, "NotFound")
-    assert not metadata.exists(), "recovery must leave the missing tablet metadata absent"
-    saved_metadata.rename(metadata)
-
-    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
-        with closing(connect(port, password)) as client, client.cursor() as cursor:
-            cursor.execute("SELECT value FROM events WHERE id=1")
-            assert cursor.fetchall() == [(10,),]
-
-
-def run_crash_with_open_transaction(binary, work):
-    password = secrets.token_hex(16)
-    directory = work / "open-transaction"
-    log = work / "open-transaction.log"
-    with ExitStack() as sessions:
-        with server(binary, directory, password, log) as (_, port):
-            writer = sessions.enter_context(closing(connect(port, password)))
-            with writer.cursor() as cursor:
-                cursor.execute("CREATE TABLE recovery(id BIGINT PRIMARY KEY, data LONGBLOB)")
-                cursor.execute("INSERT INTO recovery VALUES (1, X'01')")
-                cursor.execute("START TRANSACTION")
-                # The row is larger than one WAL record and cannot remain in the redo buffer.
-                payload = "ab" * (4 * 1024 * 1024)
-                cursor.execute(f"INSERT INTO recovery VALUES (2, X'{payload}')")
-                cursor.execute("SELECT id FROM recovery WHERE id=2")
-                assert cursor.fetchall() == [(2,),]
-
-    select = "SELECT id, data FROM recovery ORDER BY id"
-    with server(binary, directory, password, log) as (_, port):
-        with closing(connect(port, password)) as client, client.cursor() as cursor:
-            cursor.execute(select)
-            assert cursor.fetchall() == [(1, b"\x01"),]
-            cursor.execute("INSERT INTO recovery VALUES (2, X'02')")
-
-    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
-        with closing(connect(port, password)) as client, client.cursor() as cursor:
-            cursor.execute(select)
-            assert cursor.fetchall() == [(1, b"\x01"), (2, b"\x02")]
-
-
-def run_lob_after_recycling(binary, work):
-    password = secrets.token_hex(16)
-    directory = work / "recycled-lob"
-    log = work / "recycled-lob.log"
-    # Leave room for the encoded row while crossing a WAL segment boundary.
-    payload = b"\x00\xff" * ((16 * 1024 * 1024 - 512) // 2)
-    with server(binary, directory, password, log) as (process, port):
-        with closing(connect(port, password)) as client, client.cursor() as cursor:
-            cursor.execute("CREATE TABLE payloads(id BIGINT PRIMARY KEY, data LONGBLOB)")
-            cursor.execute(f"INSERT INTO payloads VALUES (1, X'{payload.hex()}')")
-            cursor.execute("INSERT INTO payloads VALUES (2, X'42')")
-            wait_for_log(process, log, r"recycled WAL through [1-9]\d*")
-
-    data = directory / "tablet" / "sstables"
-    saved = work / "saved-lob-sstables"
-    data.rename(saved)
-    reject_start(binary, directory, password, "NotFound")
-    assert not data.exists(), "recovery must leave the missing SSTable file absent"
-    saved.rename(data)
-
-    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
-        with closing(connect(port, password)) as client, client.cursor() as cursor:
-            cursor.execute("SELECT id, data FROM payloads ORDER BY id")
-            assert cursor.fetchall() == [(1, payload), (2, b"B")]
 
 
 def run_streamed_lobs(binary, work):
@@ -218,14 +125,14 @@ def run_streamed_lobs(binary, work):
     directory = work / "streamed-results"
     log = work / "streamed-results.log"
     payload = b"\x00\xff" * (4 * 1024 * 1024)
-    with server(binary, directory, password, log) as (_, port):
+    with server(binary, directory, password, log) as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("CREATE TABLE payloads(id BIGINT PRIMARY KEY, data LONGBLOB)")
             literal = "X'" + payload.hex() + "'"
             for number in range(1, 4):
                 cursor.execute(f"INSERT INTO payloads VALUES ({number}, {literal})")
 
-    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         read = "SELECT id, data, data FROM payloads"
         with closing(connect(port, password)) as client:
             with client.cursor() as stream:
@@ -269,64 +176,33 @@ def expect_error(cursor, sql, code, message=None):
         raise AssertionError(f"expected PostgreSQL SQLSTATE {code} executing {sql}")
 
 
-def run_databases(binary, work):
+def run_database_login(binary, work):
+    # Database selection in the startup packet is distinct from a SQL USE.
+    directory = work / "database-login"
     password = secrets.token_hex(16)
-    directory = work / "databases"
-    log = work / "databases.log"
-    with server(binary, directory, password, log) as (_, port):
-        with closing(connect(port, password)) as admin, admin.cursor() as ddl:
-            ddl.execute("CREATE DATABASE app")
-            ddl.execute("CREATE DATABASE app_next")
-            expect_error(ddl, "CREATE DATABASE app", '42P04')
-            ddl.execute("CREATE DATABASE IF NOT EXISTS app")
-            ddl.execute("CREATE TABLE app.events(id BIGINT PRIMARY KEY, value BIGINT)")
-            ddl.execute("CREATE TABLE app.archive(id BIGINT PRIMARY KEY)")
-            ddl.execute("CREATE TABLE app_next.events(id BIGINT PRIMARY KEY, value BIGINT)")
-            ddl.execute("CREATE UNIQUE INDEX event_value ON app.events(value)")
-            ddl.execute("INSERT INTO app_next.events VALUES (1, 20)")
-            ddl.execute("USE app")
-            ddl.execute("INSERT INTO events VALUES (1, 10)")
-            ddl.execute("INSERT INTO archive VALUES (7)")
-            with closing(connect(port, password, "app")) as app, app.cursor() as reader:
-                reader.execute("SELECT value FROM events WHERE id=1")
-                assert reader.fetchall() == [(10,),]
-                reader.execute("USE app_next")
-                reader.execute("SELECT value FROM events WHERE id=1")
-                assert reader.fetchall() == [(20,),]
+    log = work / "database-login.log"
+    with server(binary, directory, password, log) as port:
+        with closing(connect(port, password)) as admin:
+            admin.execute("CREATE DATABASE app")
+            admin.execute("CREATE DATABASE app_next")
+            for database, value in (("app", 10), ("app_next", 20)):
+                admin.execute(f"CREATE TABLE {database}.events(id BIGINT PRIMARY KEY, value BIGINT)")
+                admin.execute(f"INSERT INTO {database}.events VALUES (1, {value})")
+            with closing(connect(port, password, "app")) as client:
+                assert client.execute("SELECT value FROM events WHERE id=1").fetchall() == [(10,)]
+                client.execute("USE app_next")
+                assert client.execute("SELECT value FROM events WHERE id=1").fetchall() == [(20,)]
+            admin.execute("DROP DATABASE app")
 
-                reader.execute("USE app")
-                reader.execute("START TRANSACTION")
-                reader.execute("UPDATE events SET value=11 WHERE id=1")
-                expect_error(ddl, "DROP DATABASE app", '55P03')
-                reader.execute("ROLLBACK")
-
-                reader.execute("START TRANSACTION")
-                reader.execute("SELECT id FROM events WHERE value=10")
-                assert reader.fetchall() == [(1,),]
-                ddl.execute("DROP DATABASE app")
-                expect_error(ddl, "USE app", '3D000')
-                reader.execute("SELECT id FROM archive WHERE id=7")
-                assert reader.fetchall() == [(7,),]
-                reader.execute("SELECT id FROM events WHERE value=10")
-                assert reader.fetchall() == [(1,),]
-                reader.execute("ROLLBACK")
-                expect_error(reader, "SELECT id FROM events", '3D000')
-
-    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         try:
             connect(port, password, "app").close()
         except psycopg.Error as error:
             assert 'does not exist' in str(error), error
         else:
             raise AssertionError("a dropped database was accepted at login")
-        with closing(connect(port, password, "app_next")) as client, client.cursor() as cursor:
-            cursor.execute("SELECT value FROM events WHERE id=1")
-            assert cursor.fetchall() == [(20,),]
-            cursor.execute("CREATE DATABASE app")
-            cursor.execute("USE app")
-            expect_error(cursor, "SELECT id FROM events", '42P01')
-            cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY)")
-            cursor.execute("INSERT INTO events VALUES (1)")
+        with closing(connect(port, password, "app_next")) as client:
+            assert client.execute("SELECT value FROM events WHERE id=1").fetchall() == [(20,)]
 
 
 def run_catalog(binary, work):
@@ -335,7 +211,7 @@ def run_catalog(binary, work):
     lookup = "SELECT oid, relnamespace, relkind FROM pg_class WHERE relname = %s"
     query = "SELECT payload FROM public.renamed_events WHERE id = %s"
     update = "UPDATE public.renamed_events SET payload = 'stale' WHERE id = %s"
-    with server(binary, directory, None, log) as (_, port):
+    with server(binary, directory, None, log) as port:
         with closing(connect(port, "")) as client:
             client.prepare_threshold = 5
             client.execute(
@@ -364,7 +240,7 @@ def run_catalog(binary, work):
             assert client.execute(lookup, ("renamed_events",), prepare=True).fetchone() == relation
             assert client.execute(query, (1,)).fetchone() == ("kept",)
 
-    with server(binary, directory, None, log, stop=signal.SIGTERM) as (_, port):
+    with server(binary, directory, None, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, "")) as client, closing(connect(port, "")) as ddl:
             client.prepare_threshold = 5
             assert client.execute(lookup, ("renamed_events",)).fetchone() == relation
@@ -387,67 +263,9 @@ def run_catalog(binary, work):
             assert ddl.execute(query, (1,)).fetchone() == ("replacement",)
 
 
-def run_column_changes(binary, work):
-    directory = work / "column-changes"
-    log = work / "column-changes.log"
-    select = "SELECT id, payload, score FROM public.events ORDER BY id"
-    with server(binary, directory, None, log) as (_, port):
-        with closing(connect(port, "")) as client, closing(connect(port, "")) as old:
-            client.execute("CREATE TABLE public.events (id BIGINT PRIMARY KEY, payload VARCHAR(30) NOT NULL)")
-            client.execute("INSERT INTO public.events VALUES (1, 'old')")
-            point_read = "SELECT payload FROM events WHERE id=1"
-            assert client.execute(point_read).fetchone() == ("old",)
-            old.execute("SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ")
-            old.execute("START TRANSACTION")
-            assert old.execute("SELECT * FROM public.events").fetchall() == [(1, "old")]
-
-            client.execute("ALTER TABLE public.events ADD COLUMN score BIGINT NOT NULL DEFAULT 7")
-            assert client.execute(select).fetchall() == [(1, "old", 7)]
-            client.execute("INSERT INTO public.events VALUES (2, 'new', 19)")
-            client.execute("INSERT INTO public.events (id, payload) VALUES (3, 'default')")
-            assert client.execute(select).fetchall() == [
-                (1, "old", 7), (2, "new", 19), (3, "default", 7),
-            ]
-            client.execute("CREATE INDEX by_score ON public.events(score)")
-            with client.cursor() as cursor:
-                expect_error(cursor, "ALTER TABLE public.events ADD COLUMN score BIGINT", "42701")
-                expect_error(cursor, "ALTER TABLE public.events DROP COLUMN missing", "42703")
-                expect_error(cursor, "ALTER TABLE public.events DROP COLUMN id", "0A000")
-                expect_error(cursor, "ALTER TABLE public.events ADD COLUMN invalid BIGINT NOT NULL", "0A000")
-            client.execute("ALTER TABLE public.events ADD COLUMN indexed BIGINT DEFAULT 12")
-            client.execute("CREATE INDEX by_indexed ON public.events(indexed)")
-            client.execute("ALTER TABLE public.events DROP COLUMN indexed")
-            with client.cursor() as cursor:
-                expect_error(cursor, "DROP INDEX by_indexed ON public.events", "42704")
-            client.execute("ALTER TABLE public.events DROP COLUMN payload")
-            assert client.execute("SELECT * FROM public.events ORDER BY id").fetchall() == [
-                (1, 7), (2, 19), (3, 7),
-            ]
-            with client.cursor() as cursor:
-                expect_error(cursor, point_read, "42703")
-            client.execute("ALTER TABLE public.events ADD COLUMN payload BIGINT")
-            client.execute("INSERT INTO public.events VALUES (4, 8, 44)")
-            client.execute("UPDATE public.events SET score = 9 WHERE id = 1")
-            assert old.execute(point_read).fetchone() == ("old",)
-            old.execute("ROLLBACK")
-            assert client.execute(point_read).fetchone() == (None,)
-            assert client.execute("SELECT id FROM public.events WHERE score = 19").fetchall() == [(2,)]
-            assert client.execute(select).fetchall() == [
-                (1, None, 9), (2, None, 19), (3, None, 7), (4, 44, 8),
-            ]
-
-    with server(binary, directory, None, log, stop=signal.SIGTERM) as (_, port):
-        with closing(connect(port, "")) as client:
-            assert client.execute(select).fetchall() == [
-                (1, None, 9), (2, None, 19), (3, None, 7), (4, 44, 8),
-            ]
-            client.execute("DELETE FROM public.events WHERE id = 2")
-            assert client.execute("SELECT id FROM public.events WHERE score = 19").fetchall() == []
-
-
 def run_prepared_statements(binary, work):
     password = secrets.token_hex(16)
-    with server(binary, work / "prepared", password, work / "prepared.log", stop=signal.SIGTERM) as (_, port):
+    with server(binary, work / "prepared", password, work / "prepared.log", stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as connection, closing(connect(port, password)) as observer:
             with connection.cursor(binary=True) as prepared, observer.cursor() as read:
                 connection.execute("CREATE TABLE prepared_rows(id BIGINT PRIMARY KEY, payload LONGBLOB)")
@@ -497,7 +315,7 @@ def run_prepared_statements(binary, work):
 
 def run_char_defaults(binary, work):
     password = secrets.token_hex(16)
-    with server(binary, work / "char-defaults", password, work / "char-defaults.log") as (_, port):
+    with server(binary, work / "char-defaults", password, work / "char-defaults.log") as port:
         with closing(connect(port, password)) as connection, connection.cursor(binary=True) as cursor:
             connection.execute(
                 "CREATE TABLE fixed_defaults (id INT NOT NULL, k INT DEFAULT '0' NOT NULL, "
@@ -515,74 +333,17 @@ def run_char_defaults(binary, work):
             connection.execute("DROP TABLE fixed_defaults")
 
 
-def run_transaction_modes(binary, work):
-    password = secrets.token_hex(16)
-    directory = work / "transaction-modes"
-    log = work / "transaction-modes.log"
-    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
-        with ExitStack() as sessions:
-            reader = sessions.enter_context(closing(connect(port, password)))
-            writer = sessions.enter_context(closing(connect(port, password)))
-            read = sessions.enter_context(reader.cursor())
-            write = sessions.enter_context(writer.cursor())
-            write.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT)")
-            write.execute("INSERT INTO events VALUES (1, 10)")
-            select = "SELECT amount FROM events WHERE id=1"
-
-            read.execute("SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ")
-            read.execute("START TRANSACTION")
-            read.execute(select)
-            assert read.fetchall() == [(10,),]
-            write.execute("UPDATE events SET amount=20 WHERE id=1")
-            read.execute(select)
-            assert read.fetchall() == [(10,),]
-            expect_error(read, "SET TRANSACTION READ WRITE", '25001')
-            expect_error(read, "SELECT 1", "25P02")
-            read.execute("ROLLBACK")
-            read.execute("SET TRANSACTION READ ONLY, ISOLATION LEVEL REPEATABLE READ")
-            read.execute("BEGIN")
-            read.execute("SAVEPOINT read_only")
-            expect_error(read, "UPDATE events SET amount=0 WHERE id=99", '25006')
-            read.execute("ROLLBACK TO SAVEPOINT read_only")
-            expect_error(read, "INSERT INTO events VALUES (2, 20)", '25006')
-            read.execute("ROLLBACK")
-
-            read.execute("SET SESSION TRANSACTION READ ONLY, ISOLATION LEVEL READ COMMITTED")
-            read.execute("START TRANSACTION")
-            read.execute(select)
-            assert read.fetchall() == [(20,),]
-            write.execute("START TRANSACTION")
-            write.execute("UPDATE events SET amount=30 WHERE id=1")
-            read.execute(select)
-            assert read.fetchall() == [(20,),]
-            write.execute("COMMIT")
-            read.execute(select)
-            assert read.fetchall() == [(30,),]
-            read.execute("SET SESSION TRANSACTION READ WRITE")
-            expect_error(read, "DELETE FROM events WHERE id=99", '25006')
-            read.execute("COMMIT")
-            read.execute("INSERT INTO events VALUES (2, 20)")
-
-            read.execute("SET SESSION TRANSACTION READ ONLY")
-            read.execute("SET TRANSACTION READ WRITE")
-            read.execute("INSERT INTO events VALUES (3, 30)")
-            expect_error(read, "INSERT INTO events VALUES (4, 40)", '25006')
-            expect_error(read, "DROP TABLE events", '25006')
-            read.execute("SELECT id, amount FROM events ORDER BY id")
-            assert read.fetchall() == [(1, 30), (2, 20), (3, 30)]
-
-            read.execute("SET SESSION TRANSACTION READ WRITE")
-            read.execute("SET TRANSACTION READ ONLY")
-            expect_error(read, "DELETE FROM events WHERE id=3", '25006')
-            read.execute("DELETE FROM events WHERE id=3")
-            assert read.rowcount == 1
-
-            read.execute("SET autocommit=0")
-            read.execute("SET SESSION TRANSACTION READ ONLY")
-            expect_error(read, "DELETE FROM events WHERE id=2", '25006')
-            read.execute("SET SESSION TRANSACTION READ WRITE")
-            expect_error(read, "CREATE TABLE blocked(id BIGINT PRIMARY KEY)", '25006')
-            read.execute("CREATE TABLE allowed(id BIGINT PRIMARY KEY)")
+def run_delete_tag(binary, work):
+    # Check the command tag as well as the row contents covered by transaction.modes.
+    with server(binary, work / "delete-tag", None, work / "delete-tag.log", stop=signal.SIGTERM) as port:
+        with closing(connect(port, "")) as client, client.cursor() as cursor:
+            cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT)")
+            cursor.execute("INSERT INTO events VALUES (3, 30)")
+            cursor.execute("SET SESSION TRANSACTION READ WRITE")
+            cursor.execute("SET TRANSACTION READ ONLY")
+            expect_error(cursor, "DELETE FROM events WHERE id=3", '25006')
+            cursor.execute("DELETE FROM events WHERE id=3")
+            assert cursor.rowcount == 1
 
 
 def run_row_lock_waits(binary, work):
@@ -595,7 +356,7 @@ def run_row_lock_waits(binary, work):
             return
         raise AssertionError("conflicting write completed before the holder released its lock")
 
-    with server(binary, work / "row-locks", password, work / "row-locks.log", stop=signal.SIGTERM) as (_, port):
+    with server(binary, work / "row-locks", password, work / "row-locks.log", stop=signal.SIGTERM) as port:
         with ExitStack() as resources:
             connections = [resources.enter_context(closing(connect(port, password))) for _ in range(3)]
             holder, waiter, observer = [resources.enter_context(c.cursor()) for c in connections]
@@ -699,51 +460,15 @@ def run_row_lock_waits(binary, work):
             holder.execute("ROLLBACK")
 
 
-def run_index_lifecycle(binary, work):
-    password = secrets.token_hex(16)
-    directory = work / "index-lifecycle"
-    log = work / "index-lifecycle.log"
-    with server(binary, directory, password, log) as (_, port):
-        with closing(connect(port, password)) as client, client.cursor() as cursor:
-            cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT)")
-            cursor.execute("INSERT INTO events VALUES (1, 10), (2, 20)")
-            cursor.execute("CREATE INDEX by_value ON events(value)")
-            with closing(connect(port, password)) as other, other.cursor() as writer:
-                writer.execute("START TRANSACTION")
-                writer.execute("UPDATE events SET value=11 WHERE id=1")
-                expect_error(cursor, "DROP INDEX by_value ON events", '55P03')
-                writer.execute("ROLLBACK")
-            cursor.execute("DROP INDEX BY_VALUE ON events")
-            expect_error(cursor, "DROP INDEX by_value ON events", '42704')
-            cursor.execute("UPDATE events SET value=30 WHERE id=2")
-
-    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
-        with closing(connect(port, password)) as client, client.cursor() as cursor:
-            cursor.execute("CREATE INDEX by_value ON events(value)")
-            cursor.execute("SELECT id FROM events WHERE value=30")
-            assert cursor.fetchall() == [(2,),]
-            cursor.execute("SELECT id FROM events WHERE value=20")
-            assert cursor.fetchall() == []
-
-
-def run_unique_index(binary, work):
+def run_unique_index_race(binary, work):
     password = secrets.token_hex(16)
     directory = work / "unique-index"
     log = work / "unique-index.log"
-    with server(binary, directory, password, log) as (_, port):
+    with server(binary, directory, password, log) as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, value BIGINT)")
-            cursor.execute("INSERT INTO events VALUES (1, 10), (2, 10), (3, NULL), (4, NULL)")
-            ddl = "CREATE UNIQUE INDEX by_value ON events(value)"
-            expect_error(cursor, ddl, '23505')
-            cursor.execute("UPDATE events SET value=20 WHERE id=2")
-            cursor.execute(ddl)
-            expect_error(cursor, "UPDATE events SET value=10 WHERE id=2", '23505')
-            expect_error(cursor, "INSERT INTO events VALUES (5, 50), (6, 10)", '23505')
-            cursor.execute("SELECT id FROM events WHERE value=20")
-            assert cursor.fetchall() == [(2,),]
-            cursor.execute("SELECT id FROM events WHERE value=50")
-            assert cursor.fetchall() == []
+            cursor.execute("INSERT INTO events VALUES (1, 10), (2, 20), (3, NULL), (4, NULL)")
+            cursor.execute("CREATE UNIQUE INDEX by_value ON events(value)")
 
         def claim(number):
             with closing(connect(port, password)) as client, client.cursor() as cursor:
@@ -758,21 +483,11 @@ def run_unique_index(binary, work):
             winners = [number for number in pool.map(claim, (7, 8)) if number is not None]
         assert len(winners) == 1
 
-    with server(binary, directory, password, log, stop=signal.SIGTERM) as (_, port):
+    with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id FROM events WHERE value=30")
             assert cursor.fetchall() == [(winners[0],),]
             expect_error(cursor, "INSERT INTO events VALUES (9, 30)", '23505')
-            cursor.execute("START TRANSACTION")
-            cursor.execute("SAVEPOINT before_transfer")
-            cursor.execute("DELETE FROM events WHERE value=30")
-            cursor.execute("INSERT INTO events VALUES (9, 30)")
-            cursor.execute("ROLLBACK TO SAVEPOINT before_transfer")
-            cursor.execute("COMMIT")
-            cursor.execute("SELECT id FROM events WHERE value=30")
-            assert cursor.fetchall() == [(winners[0],),]
-            cursor.execute("DROP INDEX by_value ON events")
-            cursor.execute("INSERT INTO events VALUES (9, 30)")
 
 
 def increment_with_retry(cursor):
@@ -790,50 +505,17 @@ def increment_with_retry(cursor):
             return
 
 
-def run(binary, work):
-    primary = work / "primary"
+def run_concurrent_clients(binary, work):
+    primary = work / "concurrent-clients"
     password = secrets.token_hex(16)
-    log = work / "server.log"
-    payload = b"\x00\xff" * (512 * 1024)
-
-    with server(binary, primary, password, log) as (process, port):
-        with ExitStack() as sessions:
-            client = sessions.enter_context(closing(connect(port, password)))
-            reader = sessions.enter_context(closing(connect(port, password)))
-            cursor = sessions.enter_context(client.cursor())
-            old = sessions.enter_context(reader.cursor())
+    log = work / "concurrent-clients.log"
+    with server(binary, primary, password, log) as port:
+        with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("CREATE TABLE events(id BIGINT PRIMARY KEY, amount BIGINT)")
-            cursor.execute("INSERT INTO events VALUES (1, 10)")
-            cursor.execute("START TRANSACTION")
-            cursor.execute("SAVEPOINT before_insert")
-            cursor.execute("INSERT INTO events VALUES (9, 90)")
-            cursor.execute("ROLLBACK TO SAVEPOINT before_insert")
-            cursor.execute("INSERT INTO events VALUES (2, 200)")
-            cursor.execute("COMMIT")
+            cursor.execute("INSERT INTO events VALUES (1, 11), (2, 200)")
             cursor.execute("CREATE UNIQUE INDEX by_amount ON events(amount)")
-            cursor.execute("CREATE TABLE payloads(id BIGINT PRIMARY KEY, data LONGBLOB)")
-            old.execute("START TRANSACTION")
-            old.execute("SELECT amount FROM events WHERE id=1")
-            assert old.fetchall() == [(10,),]
-            cursor.execute("UPDATE events SET amount=11 WHERE id=1")
-            literal = "X'" + payload.hex() + "'"
-            for number in range(1, 21):
-                cursor.execute(f"INSERT INTO payloads VALUES ({number}, {literal})")
-            wait_for_log(process, log, r"recycled WAL through [1-9]\d*")
-            old.execute("SELECT id FROM events WHERE amount=10")
-            assert old.fetchall() == [(1,),]
-            old.execute("INSERT INTO events VALUES (90, 900)")
-            old.execute("SAVEPOINT before_duplicate")
-            expect_error(old, "INSERT INTO events VALUES (91, 200)", '23505')
-            old.execute("ROLLBACK TO SAVEPOINT before_duplicate")
-            old.execute("SELECT id FROM events WHERE amount=900")
-            assert old.fetchall() == [(90,),]
-            expect_error(old, "UPDATE events SET amount=100 WHERE id=1", '40001')
-            old.execute("ROLLBACK")
-            old.execute("SELECT id, amount FROM events ORDER BY id")
-            assert old.fetchall() == [(1, 11), (2, 200)]
 
-    with server(binary, primary, password, log) as (_, port):
+    with server(binary, primary, password, log) as port:
         def increment(_):
             with closing(connect(port, password)) as client, client.cursor() as cursor:
                 for _ in range(20):
@@ -841,28 +523,13 @@ def run(binary, work):
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(increment, range(8)))
-    with server(binary, primary, password, log) as (_, port):
+    with server(binary, primary, password, log) as port:
         with closing(connect(port, password)) as client, client.cursor() as cursor:
             cursor.execute("SELECT id, amount FROM events ORDER BY id")
             assert cursor.fetchall() == [(1, 171), (2, 200)]
             cursor.execute("SELECT id FROM events WHERE amount=200")
             assert cursor.fetchall() == [(2,),]
             expect_error(cursor, "INSERT INTO events VALUES (7, 200)", '23505')
-            cursor.execute("SELECT data FROM payloads WHERE id=20")
-            assert cursor.fetchall() == [(payload,),]
-            cursor.execute("INSERT INTO events VALUES (3, 30)")
-
-    with ExitStack() as sessions:
-        with server(binary, primary, password, log, stop=signal.SIGTERM) as (_, port):
-            client = sessions.enter_context(closing(connect(port, password)))
-            with client.cursor() as cursor:
-                cursor.execute("START TRANSACTION")
-                cursor.execute("INSERT INTO events VALUES (4, 40)")
-
-    with server(binary, primary, password, log) as (_, port):
-        with closing(connect(port, password)) as client, client.cursor() as cursor:
-            cursor.execute("SELECT id, amount FROM events ORDER BY id")
-            assert cursor.fetchall() == [(1, 171), (2, 200), (3, 30)]
 
 
 def main():
@@ -872,23 +539,18 @@ def main():
     with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
         binary = options.binary.resolve(strict=True)
         run_local_login(binary, Path(directory))
-        run_startup_validation(binary, Path(directory))
-        run_crash_with_open_transaction(binary, Path(directory))
+        run_password_login(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))
-        run_lob_after_recycling(binary, Path(directory))
-        run_databases(binary, Path(directory))
+        run_database_login(binary, Path(directory))
         run_catalog(binary, Path(directory))
-        run_column_changes(binary, Path(directory))
-        run_transaction_modes(binary, Path(directory))
+        run_delete_tag(binary, Path(directory))
         run_row_lock_waits(binary, Path(directory))
         run_prepared_statements(binary, Path(directory))
         run_char_defaults(binary, Path(directory))
-        run_index_lifecycle(binary, Path(directory))
-        run_unique_index(binary, Path(directory))
-        run(binary, Path(directory))
-    print("Native PostgreSQL startup validation, open-transaction crash, streamed LOBs, database "
-          "namespaces, catalog identity, column changes, transaction modes, row lock waits, prepared statements, index lifecycle, savepoints, concurrent writes, "
-          "WAL recycling with a near-limit LOB, single-node recovery, and shutdown passed")
+        run_unique_index_race(binary, Path(directory))
+        run_concurrent_clients(binary, Path(directory))
+    print("Native PostgreSQL login, streamed LOBs, catalog identity, command tags, "
+          "row lock waits, prepared statements, unique index contention and concurrent writes passed")
 
 
 if __name__ == "__main__":
