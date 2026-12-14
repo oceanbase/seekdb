@@ -116,7 +116,9 @@ impl BindPredicate for BoundPredicate {
                     function: parser::expression::StringEditFunction::Replace,
                     name: b"replace".as_slice().into(),
                     operands: Box::new([pattern, escape.clone(), literal(replacement)?]),
-                    return_type: None, nullable: true, length: -1,
+                    return_type: None,
+                    nullable: true,
+                    length: -1,
                 };
             }
             escape

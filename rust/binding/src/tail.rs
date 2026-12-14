@@ -286,7 +286,9 @@ fn find_output_column<E>(
         })
     });
     Ok(match found {
-        Some((index, column)) => OutputReference::Found(column.reference(crate::OutputOrdinal(index))),
+        Some((index, column)) => {
+            OutputReference::Found(column.reference(crate::OutputOrdinal(index)))
+        }
         None => OutputReference::Missing,
     })
 }

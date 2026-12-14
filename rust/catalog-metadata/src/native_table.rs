@@ -302,12 +302,19 @@ fn decode_columns(
 
 fn encode_kind(kind: ColumnKind) -> Result<u8, InvalidDefinition> {
     Ok(match kind {
-        ColumnKind::Signed(width) => width.integer_bits().filter(|_| width.is_signed_integer()).ok_or(InvalidDefinition)?,
+        ColumnKind::Signed(width) => width
+            .integer_bits()
+            .filter(|_| width.is_signed_integer())
+            .ok_or(InvalidDefinition)?,
         ColumnKind::Varbinary => 1,
         ColumnKind::Utf8mb4(_) => 2,
         ColumnKind::Utf8mb4Char(_) => 3,
-        ColumnKind::Text(tier, _) => lob_code(tier).filter(|_|tier.is_text_lob()).ok_or(InvalidDefinition)?,
-        ColumnKind::Blob(tier) => lob_code(tier).filter(|_|tier.is_blob()).ok_or(InvalidDefinition)?,
+        ColumnKind::Text(tier, _) => lob_code(tier)
+            .filter(|_| tier.is_text_lob())
+            .ok_or(InvalidDefinition)?,
+        ColumnKind::Blob(tier) => lob_code(tier)
+            .filter(|_| tier.is_blob())
+            .ok_or(InvalidDefinition)?,
         _ => return Err(InvalidDefinition),
     })
 }
@@ -322,7 +329,9 @@ fn decode_kind(
         3 => ColumnKind::Utf8mb4Char(collation()?),
         40..=43 => ColumnKind::Text(lob_kind(code)?, collation()?),
         44..=47 => ColumnKind::Blob(lob_kind(code)?),
-        _ => ColumnKind::Signed(sql_types::LogicalTypeId::from_integer_bits(code, false).ok_or(InvalidDefinition)?),
+        _ => ColumnKind::Signed(
+            sql_types::LogicalTypeId::from_integer_bits(code, false).ok_or(InvalidDefinition)?,
+        ),
     })
 }
 
@@ -480,18 +489,32 @@ fn native_column_codes_are_independent_of_logical_id_order() {
     use LogicalTypeId::*;
     let text = TextCollation::DEFAULT;
     for (code, kind) in [
-        (1, ColumnKind::Varbinary), (2, ColumnKind::Utf8mb4(text)), (3, ColumnKind::Utf8mb4Char(text)),
-        (8, ColumnKind::Signed(I8)), (16, ColumnKind::Signed(I16)), (24, ColumnKind::Signed(I24)),
-        (32, ColumnKind::Signed(I32)), (64, ColumnKind::Signed(I64)),
-        (40, ColumnKind::Text(TinyText, text)), (41, ColumnKind::Text(Text, text)),
-        (42, ColumnKind::Text(MediumText, text)), (43, ColumnKind::Text(LongText, text)),
-        (44, ColumnKind::Blob(TinyBlob)), (45, ColumnKind::Blob(Blob)),
-        (46, ColumnKind::Blob(MediumBlob)), (47, ColumnKind::Blob(LongBlob)),
+        (1, ColumnKind::Varbinary),
+        (2, ColumnKind::Utf8mb4(text)),
+        (3, ColumnKind::Utf8mb4Char(text)),
+        (8, ColumnKind::Signed(I8)),
+        (16, ColumnKind::Signed(I16)),
+        (24, ColumnKind::Signed(I24)),
+        (32, ColumnKind::Signed(I32)),
+        (64, ColumnKind::Signed(I64)),
+        (40, ColumnKind::Text(TinyText, text)),
+        (41, ColumnKind::Text(Text, text)),
+        (42, ColumnKind::Text(MediumText, text)),
+        (43, ColumnKind::Text(LongText, text)),
+        (44, ColumnKind::Blob(TinyBlob)),
+        (45, ColumnKind::Blob(Blob)),
+        (46, ColumnKind::Blob(MediumBlob)),
+        (47, ColumnKind::Blob(LongBlob)),
     ] {
         assert_eq!(encode_kind(kind).unwrap(), code);
         assert!(decode_kind(code, || Ok(text)).unwrap() == kind);
     }
-    for invalid in [ColumnKind::Signed(U24), ColumnKind::Signed(Timestamp), ColumnKind::Text(Blob, text), ColumnKind::Blob(Text)] {
+    for invalid in [
+        ColumnKind::Signed(U24),
+        ColumnKind::Signed(Timestamp),
+        ColumnKind::Text(Blob, text),
+        ColumnKind::Blob(Text),
+    ] {
         assert!(encode_kind(invalid).is_err());
     }
     for code in [0, 4, 23, 39, 48, 255] {

@@ -13,8 +13,10 @@
 // limitations under the License.
 
 use catalog_metadata::FulltextIndex;
-use binding::bound::{LiteralForm, FulltextMatch, FulltextMode, BoundPredicate,BoundExpr, OutputColumn, RelationId, BoundColumnRef};
-
+use binding::bound::{
+    LiteralForm, FulltextMatch, FulltextMode, BoundPredicate, BoundExpr, OutputColumn, RelationId,
+    BoundColumnRef,
+};
 
 use crate::logical_plan::Unsupported;
 use super::AccessStrategy;
@@ -29,7 +31,8 @@ pub(crate) fn fulltext_search<I>(
     };
     if output.generated
         || output.relation != relation
-        || !matches!(output.column_type.logical_type.integer_id(), Some(id) if id.is_signed_integer()) {
+        || !matches!(output.column_type.logical_type.integer_id(), Some(id) if id.is_signed_integer())
+    {
         return Err(Unsupported);
     }
     let output = output.catalog_id().ok_or(Unsupported)?.0;

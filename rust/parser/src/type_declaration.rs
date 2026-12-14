@@ -20,10 +20,7 @@ use crate::{
     NodeKind, TypeName, TypeSyntax,
 };
 use sql_types::cast::{CastDeclaration, StringCastKind, TemporalCastKind};
-use sql_types::declaration::{
-    FloatingDeclaration, IntegerDeclarationInput, StringDeclarationInput,
-};
-
+use sql_types::declaration::{FloatingDeclaration, IntegerDeclarationInput, StringDeclarationInput};
 
 impl<'a> TypeSyntax<'a> {
     /// Read the declared integer type independently of its display width.
@@ -211,8 +208,7 @@ mod tests {
         routine::{block_declarations, declaration_type},
         ParseMode, SqlMode, StackBounds,
     };
-    use sql_types::{
-        declaration::TemporalDeclarationError, };
+    use sql_types::{declaration::TemporalDeclarationError};
 
     fn parse_declaration(source: &[u8]) -> crate::Parsed {
         parse(
@@ -266,14 +262,23 @@ mod tests {
                     IntegerDeclarationError::InvalidParameter(b"18446744073709551616"),
                 )),
             ),
-            ("TIME", Ok(Some(sql_types::LogicalType::time(u64::from(precision(0))).unwrap()))),
+            (
+                "TIME",
+                Ok(Some(
+                    sql_types::LogicalType::time(u64::from(precision(0))).unwrap(),
+                )),
+            ),
             (
                 "DATETIME(6)",
-                Ok(Some(sql_types::LogicalType::datetime(u64::from(precision(6))).unwrap())),
+                Ok(Some(
+                    sql_types::LogicalType::datetime(u64::from(precision(6))).unwrap(),
+                )),
             ),
             (
                 "TIMESTAMP(3)",
-                Ok(Some(sql_types::LogicalType::timestamp(u64::from(precision(3))).unwrap())),
+                Ok(Some(
+                    sql_types::LogicalType::timestamp(u64::from(precision(3))).unwrap(),
+                )),
             ),
             (
                 "TIME(7)",

@@ -14,9 +14,7 @@
 
 //! Bind and validate type declarations after SQL syntax has been decoded.
 
-use crate::{
-    FloatingDeclarationError, LogicalType, LogicalTypeId,
-};
+use crate::{FloatingDeclarationError, LogicalType, LogicalTypeId};
 
 pub const INTEGER_DISPLAY_WIDTH_LIMIT: i16 = 255;
 

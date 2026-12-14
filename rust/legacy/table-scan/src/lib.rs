@@ -33,7 +33,9 @@ impl<'row> TryFrom<row_data::ScalarView<'row>> for Cell<'row> {
         match value {
             ScalarView::Null(_) => Ok(Self::Null),
             ScalarView::Signed { value: integer, .. } => Ok(Self::Signed(integer)),
-            ScalarView::Text { bytes, .. } | ScalarView::Binary { bytes, .. } => Ok(Self::Bytes(bytes)),
+            ScalarView::Text { bytes, .. } | ScalarView::Binary { bytes, .. } => {
+                Ok(Self::Bytes(bytes))
+            }
             _ => Err(row_data::Error::InvalidRow),
         }
     }

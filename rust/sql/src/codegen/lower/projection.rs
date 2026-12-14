@@ -19,7 +19,7 @@ use std::sync::Arc;
 use executor::plan::Projection;
 use scalar::{BinaryOp, Error, InputSlot, PhysicalExpr, PhysicalExprKind};
 use row_data::ScalarView;
-use sql_types::{TextCollation, };
+use sql_types::{TextCollation};
 
 /// Each child was already interned using its own operation and inputs.
 #[derive(Eq, Hash, PartialEq)]
@@ -54,7 +54,11 @@ impl Key {
                 ScalarView::Signed { value: n, .. } => Self::Signed(n),
                 ScalarView::Unsigned { value: n, .. } => Self::Unsigned(n),
                 ScalarView::Binary { bytes, .. } => Self::BinaryLiteral(bytes.into()),
-                ScalarView::Text { bytes, collation: text, .. } => Self::TextLiteral(bytes.into(), text),
+                ScalarView::Text {
+                    bytes,
+                    collation: text,
+                    ..
+                } => Self::TextLiteral(bytes.into(), text),
                 _ => return None,
             },
             Binary(op, left, right) => Self::Binary(op.clone(), identity(left), identity(right)),

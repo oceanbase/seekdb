@@ -74,7 +74,10 @@ pub enum AggregateExpr {
     GroupKey(InputSlot),
     CountAll,
     Count(InputSlot),
-    Sum { slot: InputSlot, result_decimal_type: LogicalType },
+    Sum {
+        slot: InputSlot,
+        result_decimal_type: LogicalType,
+    },
 }
 
 /// The inner child of an index nested loop is a correlated scan. Its key
@@ -100,7 +103,10 @@ pub enum Projection {
 pub enum ProjectionItem {
     Forward(InputSlot),
     Constant(TypedValue),
-    Compute { expr: Arc<PhysicalExpr>, result_type: LogicalType },
+    Compute {
+        expr: Arc<PhysicalExpr>,
+        result_type: LogicalType,
+    },
 }
 
 impl Projection {
@@ -124,10 +130,7 @@ impl Projection {
                     scalar::PhysicalExprKind::Constant(value) => {
                         ProjectionItem::Constant(value.clone().with_type(&result_type)?)
                     }
-                    _ => ProjectionItem::Compute {
-                        expr,
-                        result_type,
-                    },
+                    _ => ProjectionItem::Compute { expr, result_type },
                 })
             })
             .collect::<Result<_, scalar::Error>>()?;

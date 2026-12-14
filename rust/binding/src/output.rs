@@ -14,11 +14,14 @@
 
 use parser::{
     BinaryNotation, ExternalFormatKind, FileOptionKind, FileOutputDefinition, IntoKind,
-    LiteralKind, LoadFormatKind, Node, NodeKind, decode_binary_literal,
-    external_format_option, file_option, load_format_option,
+    LiteralKind, LoadFormatKind, Node, NodeKind, decode_binary_literal, external_format_option,
+    file_option, load_format_option,
 };
 
-use crate::{BindError, BindingContext, types::{ColumnDesc, LogicalTypeId}};
+use crate::{
+    BindError, BindingContext,
+    types::{ColumnDesc, LogicalTypeId},
+};
 
 pub(crate) fn into_placement_error<E>(nested: bool, view_definition: bool) -> Option<BindError<E>> {
     if nested {
@@ -41,7 +44,8 @@ pub(crate) fn variable_projection_type(mut column_type: ColumnDesc, collation: u
         return column_type;
     }
     // Match the implicit temporal cast applied while materializing INTO.
-    column_type.logical_type = crate::types::string(LogicalTypeId::Varchar, 64, collation).expect("validated connection collation");
+    column_type.logical_type = crate::types::string(LogicalTypeId::Varchar, 64, collation)
+        .expect("validated connection collation");
     column_type
 }
 

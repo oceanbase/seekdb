@@ -14,7 +14,10 @@
 
 //! Bind the table and index syntax accepted by the native SQL service.
 
-use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node, NodeKind, TypeName};
+use parser::{
+    ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node,
+    NodeKind, TypeName,
+};
 use sql_types::{declaration::IntegerDeclarationInput, TemporalDeclaration, TextCollation};
 use catalog_metadata::change::FIRST_USER_COLUMN_ID;
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
@@ -168,21 +171,31 @@ fn bind_column_definitions<'a>(
             return Err(ColumnError::Unsupported);
         }
         let syntax = parser::expression::type_syntax(column.data_type);
-        let integer = syntax.integer_declaration()
+        let integer = syntax
+            .integer_declaration()
             .and_then(|input| input.map(IntegerDeclarationInput::bind).transpose())
             .map_err(|_| ColumnError::Unsupported)?;
-        let temporal = match parser::temporal_declaration(&syntax).map_err(|_| ColumnError::Unsupported)? {
-            Some(TemporalDeclaration::Timestamp(digits)) =>
-                Some((ColumnKind::Timestamp, digits)),
-            Some(TemporalDeclaration::DateTime(digits)) =>
-                Some((ColumnKind::MysqlDateTime, digits)),
+        let temporal = match parser::temporal_declaration(&syntax)
+            .map_err(|_| ColumnError::Unsupported)?
+        {
+            Some(TemporalDeclaration::Timestamp(digits)) => Some((ColumnKind::Timestamp, digits)),
+            Some(TemporalDeclaration::DateTime(digits)) => {
+                Some((ColumnKind::MysqlDateTime, digits))
+            }
             _ => None,
-        }.map(|(kind, digits)| {
-            let precision = sql_types::LogicalType::check_fractional_seconds(digits).ok_or(ColumnError::Unsupported)?;
+        }
+        .map(|(kind, digits)| {
+            let precision = sql_types::LogicalType::check_fractional_seconds(digits)
+                .ok_or(ColumnError::Unsupported)?;
             Ok((kind, precision))
-        }).transpose()?;
+        })
+        .transpose()?;
         let mut declared = syntax.has_collation.then_some(syntax.collation);
-        for attr in column.attributes.iter().filter(|attr| attr.kind() == NodeKind::Collation) {
+        for attr in column
+            .attributes
+            .iter()
+            .filter(|attr| attr.kind() == NodeKind::Collation)
+        {
             let name = attr.as_text();
             if let Some(previous) = declared {
                 if !previous.eq_ignore_ascii_case(name)
@@ -205,18 +218,27 @@ fn bind_column_definitions<'a>(
         let (kind, size) = match (integer, temporal, lob) {
             (Some(integer), _, _) => {
                 let width = integer.integer_type;
-                if !width.is_signed_integer() { return Err(ColumnError::Unsupported); }
+                if !width.is_signed_integer() {
+                    return Err(ColumnError::Unsupported);
+                }
                 let kind = ColumnKind::Signed(width);
-                let size = sql_types::column::integer_display_precision(integer.integer_type) as u32;
-                (kind, integer.declared_display_width.map_or(size, |width| width as u32))
+                let size =
+                    sql_types::column::integer_display_precision(integer.integer_type) as u32;
+                (
+                    kind,
+                    integer
+                        .declared_display_width
+                        .map_or(size, |width| width as u32),
+                )
             }
-            (None, Some((kind, precision)), _) => (
-                kind,
-                19 + u32::from(precision) + u32::from(precision > 0),
-            ),
+            (None, Some((kind, precision)), _) => {
+                (kind, 19 + u32::from(precision) + u32::from(precision > 0))
+            }
             (None, None, Some(lob)) => lob,
             (None, None, None) => {
-                if !syntax.has_length || syntax.argument_count != 1 || syntax.length == 0
+                if !syntax.has_length
+                    || syntax.argument_count != 1
+                    || syntax.length == 0
                     || syntax.length > u64::from(sql_types::LogicalType::MAX_VARBINARY_BYTES)
                 {
                     return Err(ColumnError::Unsupported);
@@ -368,10 +390,11 @@ fn column_default(kind: ColumnKind, size: u32, attribute: &Node) -> Result<Vec<u
         }
         _ => return Err(ColumnError::Unsupported),
     };
-    let IntegerDefault::Signed(value) = decode_integer(width, text.as_bytes())
-        .map_err(|_| ColumnError::Unsupported)? else {
-            return Err(ColumnError::Unsupported);
-        };
+    let IntegerDefault::Signed(value) =
+        decode_integer(width, text.as_bytes()).map_err(|_| ColumnError::Unsupported)?
+    else {
+        return Err(ColumnError::Unsupported);
+    };
     Ok(value.to_string().into_bytes())
 }
 

@@ -15,8 +15,8 @@
 //! Comparison admissibility and prepared parameter types.
 
 use crate::bound::{
-    Assignment, AssignmentValue, BoundParameter, ComparisonType, BoundExpr,
-    BoundColumnRef, same_comparison_type,
+    Assignment, AssignmentValue, BoundParameter, ComparisonType, BoundExpr, BoundColumnRef,
+    same_comparison_type,
 };
 use sql_types::{
     CollationCoercibility, LogicalType, TextCollation,
@@ -44,7 +44,8 @@ pub(crate) fn explicit_collation<'a, E>(
         if value.collation_coercibility() != CollationCoercibility::Explicit {
             continue;
         }
-        let Some(collation) = value.operand_type()
+        let Some(collation) = value
+            .operand_type()
             .and_then(|column_type| column_type.text_collation())
         else {
             continue;
@@ -105,7 +106,10 @@ fn constrain_parameter(expression: &mut BoundExpr, expected_type: Option<Logical
 }
 
 fn comparison_input_type(expression: &BoundExpr) -> Option<LogicalType> {
-    expression.try_return_type().filter(|t| t.id() != LogicalTypeId::Null).cloned()
+    expression
+        .try_return_type()
+        .filter(|t| t.id() != LogicalTypeId::Null)
+        .cloned()
 }
 
 pub(crate) fn bind_assignment(
@@ -127,7 +131,9 @@ pub(crate) fn bind_assignment(
 pub(crate) fn bind_projection_parameter(expression: &mut BoundExpr) {
     constrain_parameter(
         expression,
-        Some(LogicalType::varbinary(sql_types::LogicalType::MAX_VARBINARY_BYTES)),
+        Some(LogicalType::varbinary(
+            sql_types::LogicalType::MAX_VARBINARY_BYTES,
+        )),
     );
 }
 
@@ -174,7 +180,10 @@ fn expression_text_collation(operand: &BoundExpr) -> Option<(u16, Option<u8>)> {
         _ => operand.try_return_type()?,
     };
     operand_type.max_chars()?;
-    Some((operand_type.text_collation()?.catalog_id(), Some(operand.collation_coercibility() as u8)))
+    Some((
+        operand_type.text_collation()?.catalog_id(),
+        Some(operand.collation_coercibility() as u8),
+    ))
 }
 
 pub(crate) fn common_text_collation<'a>(
@@ -223,7 +232,10 @@ fn comparable_membership_operands(left: &BoundExpr, right: &BoundExpr) -> bool {
 }
 
 pub(crate) fn comparable_columns(left: &BoundColumnRef, right: &BoundColumnRef) -> bool {
-    let (left, right) = (&left.descriptor().logical_type, &right.descriptor().logical_type);
+    let (left, right) = (
+        &left.descriptor().logical_type,
+        &right.descriptor().logical_type,
+    );
     same_comparison_type(left, right) || enum_set_comparison(left.id(), right.id())
 }
 

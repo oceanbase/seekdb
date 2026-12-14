@@ -88,7 +88,7 @@ pub(crate) trait WindowResultType: Sized {
         self,
         arguments: &[BoundExpr],
         context: BindingContext<'_>,
-    ) -> Option<(LogicalType,ColumnWidth)>;
+    ) -> Option<(LogicalType, ColumnWidth)>;
 }
 
 impl WindowResultType for WindowFunction {
@@ -96,7 +96,7 @@ impl WindowResultType for WindowFunction {
         self,
         arguments: &[BoundExpr],
         context: BindingContext<'_>,
-    ) -> Option<(LogicalType,ColumnWidth)> {
+    ) -> Option<(LogicalType, ColumnWidth)> {
         let logical_type = match self {
             Self::PercentRank | Self::CumeDist => LogicalType::F64,
             Self::Ntile => LogicalType::I64,
@@ -107,9 +107,7 @@ impl WindowResultType for WindowFunction {
             Self::Aggregate(function) => {
                 return aggregate::result_type(function, arguments.first(), context);
             }
-            Self::RowNumber | Self::Rank | Self::DenseRank => {
-                LogicalType::U64
-            }
+            Self::RowNumber | Self::Rank | Self::DenseRank => LogicalType::U64,
         };
         Some((logical_type, ColumnWidth::Default))
     }
@@ -314,14 +312,23 @@ impl<'sql> WindowInput<'sql> {
         } else {
             self.function.result_type(&arguments, context)
         };
-        let nullable = result.is_none() || !matches!(self.function, WindowFunction::PercentRank | WindowFunction::CumeDist
-            | WindowFunction::RowNumber | WindowFunction::Rank | WindowFunction::DenseRank);
+        let nullable = result.is_none()
+            || !matches!(
+                self.function,
+                WindowFunction::PercentRank
+                    | WindowFunction::CumeDist
+                    | WindowFunction::RowNumber
+                    | WindowFunction::Rank
+                    | WindowFunction::DenseRank
+            );
         let (return_type, width) = result.unzip();
         Ok(Some(BoundExpr::Window(Box::new(Window {
             function: self.function,
             arguments,
             distinct,
-            nullable, display_width: width.unwrap_or_default(), return_type,
+            nullable,
+            display_width: width.unwrap_or_default(),
+            return_type,
             specification: specification.keys,
             frame: specification.frame.shape,
             frame_offsets: specification.frame.offsets,
@@ -335,14 +342,14 @@ impl<'sql> WindowInput<'sql> {
 fn offset_value_type(
     arguments: &[BoundExpr],
     connection_collation: u16,
-) -> Option<Option<(LogicalType,ColumnWidth)>> {
+) -> Option<Option<(LogicalType, ColumnWidth)>> {
     let [value, _, default] = arguments else {
         return None;
     };
-    if let Some((declaration,_)) =
+    if let Some((declaration, _)) =
         crate::scalar::conditional_label_type([value, default].into_iter(), connection_collation)
     {
-        return Some(Some((declaration,ColumnWidth::Default)));
+        return Some(Some((declaration, ColumnWidth::Default)));
     }
     let input = |value: &BoundExpr| {
         if crate::set::is_null_output(value) {
@@ -354,10 +361,7 @@ fn offset_value_type(
     let left = input(value)?;
     let right = input(default)?;
     if left.iter().chain(&right).any(|(column_type, _)| {
-        !matches!(
-            column_type.id(),
-            LogicalTypeId::Decimal
-        ) && column_type.integer_id().is_none()
+        !matches!(column_type.id(), LogicalTypeId::Decimal) && column_type.integer_id().is_none()
     }) {
         return None;
     }

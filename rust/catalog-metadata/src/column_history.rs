@@ -54,8 +54,6 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
 }
 
 pub fn catalog_integer_type(physical_id: i64) -> Option<sql_types::LogicalTypeId> {
-
-
     Some(match physical_id {
         1 => sql_types::LogicalTypeId::I8,
         2 => sql_types::LogicalTypeId::I16,

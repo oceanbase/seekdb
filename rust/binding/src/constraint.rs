@@ -128,35 +128,58 @@ fn is_text_expression(expression: &BoundExpr) -> bool {
 
 fn is_integer_expression(expression: &BoundExpr) -> bool {
     match expression {
-        BoundExpr::Null | BoundExpr::SignedInteger { .. } | BoundExpr::UnsignedInteger { .. } => true,
-        BoundExpr::Column(_) => expression.operand_type()
+        BoundExpr::Null | BoundExpr::SignedInteger { .. } | BoundExpr::UnsignedInteger { .. } => {
+            true
+        }
+        BoundExpr::Column(_) => expression
+            .operand_type()
             .is_some_and(|column_type| column_type.is_integer()),
-        BoundExpr::Arithmetic(arithmetic) => is_integer_expression(&arithmetic.left)
-            && is_integer_expression(&arithmetic.right),
+        BoundExpr::Arithmetic(arithmetic) => {
+            is_integer_expression(&arithmetic.left) && is_integer_expression(&arithmetic.right)
+        }
         _ => false,
     }
 }
 
 fn supported_operand(expression: &BoundExpr) -> bool {
     match expression {
-        BoundExpr::Null | BoundExpr::Boolean(_)
-        | BoundExpr::SignedInteger { .. } | BoundExpr::UnsignedInteger { .. } => true,
-        BoundExpr::Column(_) => expression.operand_type()
-            .is_some_and(|column| column.is_integer()) || is_text(expression),
+        BoundExpr::Null
+        | BoundExpr::Boolean(_)
+        | BoundExpr::SignedInteger { .. }
+        | BoundExpr::UnsignedInteger { .. } => true,
+        BoundExpr::Column(_) => {
+            expression
+                .operand_type()
+                .is_some_and(|column| column.is_integer())
+                || is_text(expression)
+        }
         BoundExpr::Literal(_) => is_text(expression),
-        BoundExpr::StringLength { operands, .. } => operands.iter()
+        BoundExpr::StringLength { operands, .. } => operands
+            .iter()
             .all(|operand| matches!(operand, BoundExpr::Null) || is_text(operand)),
-        BoundExpr::Arithmetic(arithmetic) => [&arithmetic.left, &arithmetic.right].into_iter()
+        BoundExpr::Arithmetic(arithmetic) => [&arithmetic.left, &arithmetic.right]
+            .into_iter()
             .all(|operand| !is_text(operand) && supported_operand(operand)),
-        BoundExpr::Predicate(predicate) => !predicate.any_operand(|operand| !supported_operand(operand)),
+        BoundExpr::Predicate(predicate) => {
+            !predicate.any_operand(|operand| !supported_operand(operand))
+        }
         _ => false,
     }
 }
 
 fn is_text(expression: &BoundExpr) -> bool {
-    expression.operand_type().is_some_and(|column_type| matches!(column_type.id(),
-        LogicalTypeId::Char | LogicalTypeId::Varchar | LogicalTypeId::Varbinary
-        | LogicalTypeId::TinyText | LogicalTypeId::Text | LogicalTypeId::MediumText | LogicalTypeId::LongText))
+    expression.operand_type().is_some_and(|column_type| {
+        matches!(
+            column_type.id(),
+            LogicalTypeId::Char
+                | LogicalTypeId::Varchar
+                | LogicalTypeId::Varbinary
+                | LogicalTypeId::TinyText
+                | LogicalTypeId::Text
+                | LogicalTypeId::MediumText
+                | LogicalTypeId::LongText
+        )
+    })
 }
 
 #[cfg(test)]

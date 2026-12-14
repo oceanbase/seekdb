@@ -852,8 +852,6 @@ impl Node {
     }
 
     pub fn integer_cast(&self) -> Option<(&Node, sql_types::LogicalTypeId)> {
-
-
         let (argument, target) = self.cast_parts()?;
         let integer = match target.name {
             TypeName::Signed => sql_types::LogicalTypeId::I64,

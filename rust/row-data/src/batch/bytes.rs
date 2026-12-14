@@ -17,7 +17,7 @@
 
 use crate::ScalarView;
 use arrow_array::builder::BinaryBuilder;
-use sql_types::{TextCollation, LogicalType, LogicalTypeId, PhysicalType, };
+use sql_types::{TextCollation, LogicalType, LogicalTypeId, PhysicalType};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ByteKind {
@@ -35,7 +35,9 @@ impl ByteKind {
         Some(match declaration.id() {
             LogicalTypeId::Json => Self::Json,
             LogicalTypeId::Geometry => Self::Geometry,
-            _ => declaration.text_collation().map_or(Self::Binary, Self::Text),
+            _ => declaration
+                .text_collation()
+                .map_or(Self::Binary, Self::Text),
         })
     }
 
@@ -48,11 +50,14 @@ impl ByteKind {
             (Self::Binary, ScalarView::Binary { bytes, .. })
             | (Self::Json, ScalarView::Json(bytes))
             | (Self::Geometry, ScalarView::Geometry(bytes)) => bytes,
-            (Self::Text(text), ScalarView::Text { bytes, collation: actual, .. })
-                if text == actual && std::str::from_utf8(bytes).is_ok() =>
-            {
-                bytes
-            }
+            (
+                Self::Text(text),
+                ScalarView::Text {
+                    bytes,
+                    collation: actual,
+                    ..
+                },
+            ) if text == actual && std::str::from_utf8(bytes).is_ok() => bytes,
             _ => return false,
         };
         // Reject overflow before BinaryBuilder updates its i32 offsets.

@@ -18,9 +18,9 @@ use parser::{InsertSource, Node, NodeKind};
 
 use crate::{namespace::QueryScope, update::AssignmentInput};
 use crate::{
-    AssignmentValue, BindError, BindingCatalog, BoundAssignment, BoundRelation, Column,
-    ColumnRef, ColumnScope, ColumnVisibility, BoundExpr, Namespace, OperandInput, BindingContext,
-    RelationId, RelationLookup, ScopedTable, BoundColumnRef, bind_catalog_write_target, bind_write_target,
+    AssignmentValue, BindError, BindingCatalog, BoundAssignment, BoundRelation, Column, ColumnRef,
+    ColumnScope, ColumnVisibility, BoundExpr, Namespace, OperandInput, BindingContext, RelationId,
+    RelationLookup, ScopedTable, BoundColumnRef, bind_catalog_write_target, bind_write_target,
     ordinary_identifier, qualified_name, source_names, table_name_matches, unicode_identifier,
 };
 
@@ -122,11 +122,14 @@ impl DuplicateKeyScope<'_, '_> {
             return Ok(None);
         }
         let mut columns = select.columns.borrow_mut();
-        let index = columns.iter().position(|prior| *prior == column).unwrap_or_else(|| {
-            let index = columns.len();
-            columns.push(column);
-            index
-        });
+        let index = columns
+            .iter()
+            .position(|prior| *prior == column)
+            .unwrap_or_else(|| {
+                let index = columns.len();
+                columns.push(column);
+                index
+            });
         let source = &columns[index];
         Ok(Some(BoundExpr::InsertSelectColumn {
             index,

@@ -211,7 +211,9 @@ pub(crate) fn bind_subquery<'sql, E>(
     Ok(Some(BoundExpr::Subquery {
         index,
         width,
-        nullable: true, display_width, return_type,
+        nullable: true,
+        display_width,
+        return_type,
         set: usage != QueryUse::Scalar,
     }))
 }
@@ -265,13 +267,25 @@ pub(crate) fn bind_outer_column<E>(
         }
         if let [name] = path {
             match output_column(current.namespace, name.as_text(), location)? {
-                OutputReference::Found(BoundExpr::OutputColumn { index, return_type, nullable, display_width }) => {
+                OutputReference::Found(BoundExpr::OutputColumn {
+                    index,
+                    return_type,
+                    nullable,
+                    display_width,
+                }) => {
                     let expression = &current.namespace.output.unwrap()[index.0].expression;
                     if expression.has_aggregate(current.namespace)
-                        || expression.has_window(current.namespace) {
+                        || expression.has_window(current.namespace)
+                    {
                         return Ok(None);
                     }
-                    return Ok(Some(BoundExpr::OuterOutput { levels, index, return_type, nullable, display_width }));
+                    return Ok(Some(BoundExpr::OuterOutput {
+                        levels,
+                        index,
+                        return_type,
+                        nullable,
+                        display_width,
+                    }));
                 }
                 OutputReference::NeedsParameterEquality => return Ok(None),
                 OutputReference::Missing => (),

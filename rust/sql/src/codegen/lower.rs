@@ -20,11 +20,13 @@ mod set;
 pub(super) use set::generate_set_values;
 
 use executor::plan::{
-    AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey,
-    PrimaryScan, ScanAccess,
+    AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey, PrimaryScan,
+    ScanAccess,
 };
 use row_data::{ColumnDesc, RowLayout};
-use binding::bound::{AggregateFunction, BoundExpr, BoundOrder, BoundPredicate, OutputColumn, WindowFunction};
+use binding::bound::{
+    AggregateFunction, BoundExpr, BoundOrder, BoundPredicate, OutputColumn, WindowFunction,
+};
 use super::access::AccessStrategy;
 mod projection;
 use projection::share_projection;
@@ -131,7 +133,11 @@ pub(super) fn project_query<'sql, T, I>(
                     return Err(LoweringError::Unsupported);
                 }
                 let slot = scalar::InputSlot(slots.len());
-                match (aggregate.function, aggregate.arguments.as_slice(), descriptor.logical_type.decimal_parts()) {
+                match (
+                    aggregate.function,
+                    aggregate.arguments.as_slice(),
+                    descriptor.logical_type.decimal_parts(),
+                ) {
                     (AggregateFunction::Count, [], _) => {
                         aggregates.push(AggregateExpr::CountAll);
                         continue;
@@ -143,7 +149,10 @@ pub(super) fn project_query<'sql, T, I>(
                     (AggregateFunction::Sum, [argument], Some(_))
                         if output_column(argument)?.logical_type.is_integer() =>
                     {
-                        aggregates.push(AggregateExpr::Sum { slot, result_decimal_type: descriptor.logical_type.clone() });
+                        aggregates.push(AggregateExpr::Sum {
+                            slot,
+                            result_decimal_type: descriptor.logical_type.clone(),
+                        });
                         argument
                     }
                     _ => return Err(LoweringError::Unsupported),
@@ -288,9 +297,12 @@ fn check_projection(expression: &BoundExpr) -> Result<(), LoweringError> {
 fn output_column(expression: &BoundExpr) -> Result<ColumnDesc, LoweringError> {
     check_projection(expression)?;
     let logical_type = match expression {
-        BoundExpr::Parameter(binding::bound::BoundParameter::Prepare { expected, .. }) => expected.as_ref(),
+        BoundExpr::Parameter(binding::bound::BoundParameter::Prepare { expected, .. }) => {
+            expected.as_ref()
+        }
         _ => expression.try_return_type(),
-    }.ok_or(LoweringError::Unsupported)?;
+    }
+    .ok_or(LoweringError::Unsupported)?;
     Ok(ColumnDesc::new(logical_type.clone(), expression.nullable()))
 }
 
@@ -311,9 +323,14 @@ mod tests {
         let text = |id| {
             BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
                 relation: RelationId(0),
-                identity: binding::bound::ColumnIdentity::Catalog(binding::bound::CatalogColumnId(id)),
+                identity: binding::bound::ColumnIdentity::Catalog(binding::bound::CatalogColumnId(
+                    id,
+                )),
                 generated: false,
-                column_type: sql_types::ColumnDesc::new(sql_types::LogicalType::varchar(20, rule), true),
+                column_type: sql_types::ColumnDesc::new(
+                    sql_types::LogicalType::varchar(20, rule),
+                    true,
+                ),
                 width: sql_types::ColumnWidth::Default,
             }))
         };

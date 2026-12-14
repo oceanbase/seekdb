@@ -16,7 +16,6 @@
 
 //! Function identities shared by binding and execution.
 
-
 #[derive(Clone, Copy, PartialEq)]
 pub enum NumericFunction {
     Abs,

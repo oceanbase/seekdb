@@ -33,9 +33,9 @@ use crate::predicate::{Comparison, Conditions, BoundPredicate};
 use crate::type_rules::comparable_columns;
 use crate::{
     append_relation, bind_query_block, ordinary_identifier, read_catalog_tables, source_names,
-    table_name_matches, BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnVisibility,
-    BoundExpr, OperandInput, OutputColumn, ParameterFacts, BindingContext, QueryUse, RelationId, Scope, ScopedTable,
-    BoundColumnRef,
+    table_name_matches, BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope,
+    ColumnVisibility, BoundExpr, OperandInput, OutputColumn, ParameterFacts, BindingContext,
+    QueryUse, RelationId, Scope, ScopedTable, BoundColumnRef,
 };
 
 #[derive(Clone, Copy)]
@@ -114,9 +114,21 @@ pub(crate) fn bind_json_table_columns(
                 (Some(descriptor), width)
             };
             layout.push(JsonTableColumn {
-                source: crate::source_range(if kind == JsonColumnKind::Nested { json_path(syntax) } else { syntax }),
-                column_type, width,
-                id, parent, output: *output, end: index + 1, kind, name, name_quoted, name_status,
+                source: crate::source_range(if kind == JsonColumnKind::Nested {
+                    json_path(syntax)
+                } else {
+                    syntax
+                }),
+                column_type,
+                width,
+                id,
+                parent,
+                output: *output,
+                end: index + 1,
+                kind,
+                name,
+                name_quoted,
+                name_status,
             });
             if kind == JsonColumnKind::Nested {
                 append(json_nested_columns(syntax), id, output, layout, names_equal);
@@ -133,12 +145,20 @@ pub(crate) fn bind_json_table_columns(
     layout
 }
 
-fn coalesced_column_type(left: &BoundColumnRef, right: &BoundColumnRef, collation: u16) -> Option<(ColumnDesc,ColumnWidth)> {
+fn coalesced_column_type(
+    left: &BoundColumnRef,
+    right: &BoundColumnRef,
+    collation: u16,
+) -> Option<(ColumnDesc, ColumnWidth)> {
     let mut output = left.descriptor().clone();
     let other = right.descriptor();
     if output.id().is_enum_or_set() || other.id().is_enum_or_set() {
-        let values = [BoundExpr::Column(left.clone()), BoundExpr::Column(right.clone())];
-        let (declaration, nullable) = crate::scalar::conditional_label_type(values.iter(), collation)?;
+        let values = [
+            BoundExpr::Column(left.clone()),
+            BoundExpr::Column(right.clone()),
+        ];
+        let (declaration, nullable) =
+            crate::scalar::conditional_label_type(values.iter(), collation)?;
         return Some((ColumnDesc::new(declaration, nullable), ColumnWidth::Default));
     }
     let width = left.width().widest(right.width(), &output.logical_type);
@@ -586,15 +606,27 @@ impl<'sql> SourceInput<'sql> {
                     let relation = RelationId(scope.len());
                     scope.push(ScopedTable {
                         id: relation,
-                        relation: BoundRelation::Generator { argument, alias, name: table.name, generated_id },
+                        relation: BoundRelation::Generator {
+                            argument,
+                            alias,
+                            name: table.name,
+                            generated_id,
+                        },
                         columns: vec![Column {
-                            id: 0, name: b"COLUMN_VALUE".to_vec(), visibility: ColumnVisibility::Visible,
-                            generated: false, not_null_for_read: false,
+                            id: 0,
+                            name: b"COLUMN_VALUE".to_vec(),
+                            visibility: ColumnVisibility::Visible,
+                            generated: false,
+                            not_null_for_read: false,
                             auto_increment: false,
-                            column_type: sql_types::ColumnDesc::new(sql_types::LogicalType::I64, true),
+                            column_type: sql_types::ColumnDesc::new(
+                                sql_types::LogicalType::I64,
+                                true,
+                            ),
                             width: sql_types::ColumnWidth::declared(20, 0),
                         }],
-                        has_triggers: false, null_extended: false,
+                        has_triggers: false,
+                        null_extended: false,
                     });
                     Source::Table(relation)
                 }
@@ -835,7 +867,9 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
                     operator,
                     left,
                     right,
-                    return_type: None, nullable: true, precision: -1,
+                    return_type: None,
+                    nullable: true,
+                    precision: -1,
                 }))));
             }
         }
@@ -931,18 +965,23 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
         Err(error) => return Err(error),
     };
     check_table_alias(scope, &[], name, context)?;
-    let layout = bind_json_table_columns(table.syntax, |left, right| catalog.identifier_names_equal(left, right));
-    let columns = layout.iter()
-        .filter_map(|column| column.column_type.clone().map(|column_type| Column {
-            id: column.output as u64,
-            name: column.name.to_vec(),
-            visibility: ColumnVisibility::Visible,
-            not_null_for_read: false,
-            auto_increment: false,
-            generated: false,
-            width: column.width,
-            column_type,
-        }))
+    let layout = bind_json_table_columns(table.syntax, |left, right| {
+        catalog.identifier_names_equal(left, right)
+    });
+    let columns = layout
+        .iter()
+        .filter_map(|column| {
+            column.column_type.clone().map(|column_type| Column {
+                id: column.output as u64,
+                name: column.name.to_vec(),
+                visibility: ColumnVisibility::Visible,
+                not_null_for_read: false,
+                auto_increment: false,
+                generated: false,
+                width: column.width,
+                column_type,
+            })
+        })
         .collect();
     // SQL type construction and path validation can fail before a projection diagnostic.
     frame.deferred_child_checks.set(true);
@@ -958,10 +997,12 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
 fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> (ColumnDesc, ColumnWidth) {
     use parser::{JsonColumnKind, TypeName};
 
-
     if kind == JsonColumnKind::Ordinality {
         let precision = crate::types::integer_display_precision(sql_types::LogicalTypeId::I32);
-        return (ColumnDesc::new(sql_types::LogicalType::I64, true), ColumnWidth::declared(precision, precision.into()));
+        return (
+            ColumnDesc::new(sql_types::LogicalType::I64, true),
+            ColumnWidth::declared(precision, precision.into()),
+        );
     }
     let syntax = parser::expression::type_syntax(parser::expression::json_column_type(node));
     let width = match syntax.name {
@@ -970,9 +1011,16 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> (ColumnD
         TypeName::MediumInteger => 24,
         TypeName::Integer => 32,
         TypeName::BigInteger => 64,
-        _ => return (ColumnDesc::new(sql_types::LogicalType::NULL, true), ColumnWidth::Default),
+        _ => {
+            return (
+                ColumnDesc::new(sql_types::LogicalType::NULL, true),
+                ColumnWidth::Default,
+            )
+        }
     };
-    let integer = sql_types::LogicalTypeId::from_integer_bits(width, syntax.is_unsigned || syntax.zerofill).expect("SQL integer width");
+    let integer =
+        sql_types::LogicalTypeId::from_integer_bits(width, syntax.is_unsigned || syntax.zerofill)
+            .expect("SQL integer width");
     let precision = if syntax.name == TypeName::Boolean {
         1
     } else if syntax.has_length && (1..=255).contains(&syntax.length) {
@@ -980,7 +1028,13 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> (ColumnD
     } else {
         crate::types::integer_display_precision(integer)
     };
-    (ColumnDesc::new(sql_types::LogicalType::integer(integer).expect("integer"), true), ColumnWidth::declared(precision, precision.into()))
+    (
+        ColumnDesc::new(
+            sql_types::LogicalType::integer(integer).expect("integer"),
+            true,
+        ),
+        ColumnWidth::declared(precision, precision.into()),
+    )
 }
 
 pub(crate) enum OutputNames<'a> {
@@ -1018,8 +1072,13 @@ pub(crate) fn query_output_column(
     rollup: bool,
 ) -> Column {
     let expression = &output.expression;
-    let column_type = ColumnDesc::new(expression.try_return_type().cloned().unwrap_or(sql_types::LogicalType::NULL),
-        rollup || expression.nullable());
+    let column_type = ColumnDesc::new(
+        expression
+            .try_return_type()
+            .cloned()
+            .unwrap_or(sql_types::LogicalType::NULL),
+        rollup || expression.nullable(),
+    );
     Column {
         id: index as u64,
         name: name.to_vec(),
@@ -1204,12 +1263,20 @@ impl<'sql> JoinInput<'sql> {
                 return Ok(None);
             }
             let coalesced = if self.kind == JoinKind::Full {
-                let Some((column_type, width)) = coalesced_column_type(&left, &right, context.connection_collation) else {
+                let Some((column_type, width)) =
+                    coalesced_column_type(&left, &right, context.connection_collation)
+                else {
                     return Ok(None);
                 };
                 let index = *next_coalesced;
                 *next_coalesced += 1;
-                Some(CoalescedColumn { index, left: left.clone(), right: right.clone(), column_type, width })
+                Some(CoalescedColumn {
+                    index,
+                    left: left.clone(),
+                    right: right.clone(),
+                    column_type,
+                    width,
+                })
             } else {
                 None
             };

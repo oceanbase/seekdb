@@ -856,7 +856,10 @@ fn sql_value(value: &Setting) -> TypedValue {
         }
         Setting::Collation(rule) => TypedValue::bigint(i64::from(rule.catalog_id())),
         Setting::Signed(value) => TypedValue::bigint(*value),
-        Setting::Decimal(value) => TypedValue::decimal(Decimal::from_sql_text(value.as_bytes()).expect("validated variable decimal")).expect("validated variable decimal"),
+        Setting::Decimal(value) => TypedValue::decimal(
+            Decimal::from_sql_text(value.as_bytes()).expect("validated variable decimal"),
+        )
+        .expect("validated variable decimal"),
         Setting::Bool(value) => TypedValue::bigint(i64::from(*value)),
         Setting::Integer(value) | Setting::DurationMicros(value) => {
             i64::try_from(*value).map_or(TypedValue::unsigned(*value), TypedValue::bigint)

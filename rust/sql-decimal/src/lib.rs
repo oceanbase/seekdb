@@ -98,13 +98,22 @@ impl Decimal {
         digits
     }
 
-    pub fn from_coefficient(coefficient: BigInt, target: &LogicalType) -> Result<Self, DecimalError> {
+    pub fn from_coefficient(
+        coefficient: BigInt,
+        target: &LogicalType,
+    ) -> Result<Self, DecimalError> {
         let (precision, scale) = limits(target)?;
         Self::checked_coefficient(coefficient, precision, scale)
     }
 
-    fn checked_coefficient(coefficient: BigInt, precision: u8, scale: u8) -> Result<Self, DecimalError> {
-        if scale > MAX_SCALE { return Err(DecimalError::InvalidType); }
+    fn checked_coefficient(
+        coefficient: BigInt,
+        precision: u8,
+        scale: u8,
+    ) -> Result<Self, DecimalError> {
+        if scale > MAX_SCALE {
+            return Err(DecimalError::InvalidType);
+        }
         if coefficient.magnitude() >= power(precision).magnitude() {
             return Err(DecimalError::OutOfRange);
         }
@@ -121,7 +130,9 @@ impl Decimal {
     }
 
     fn parse_at(input: &[u8], precision: u8, target_scale: u8) -> Result<Self, DecimalError> {
-        if target_scale > MAX_SCALE { return Err(DecimalError::InvalidType); }
+        if target_scale > MAX_SCALE {
+            return Err(DecimalError::InvalidType);
+        }
         // Carry at most one digit beyond the legal precision to detect
         // overflow without allocating in proportion to untrusted input.
         let (sign, magnitude) = match input {
@@ -170,7 +181,8 @@ impl Decimal {
     }
 
     pub fn required_precision(&self) -> u8 {
-        let digits = u8::try_from(self.coefficient.magnitude().to_str_radix(10).len()).unwrap_or(u8::MAX);
+        let digits =
+            u8::try_from(self.coefficient.magnitude().to_str_radix(10).len()).unwrap_or(u8::MAX);
         digits.max(self.scale)
     }
 
@@ -182,10 +194,7 @@ impl Decimal {
         if bytes.len() > 28 {
             return Err(DecimalError::OutOfRange);
         }
-        Self::checked_coefficient(
-            BigInt::from_signed_bytes_be(bytes),
-            MAX_PRECISION, scale,
-        )
+        Self::checked_coefficient(BigInt::from_signed_bytes_be(bytes), MAX_PRECISION, scale)
     }
 
     /// Decode a physical coefficient before the assignment imposes target precision.
@@ -272,7 +281,13 @@ impl Decimal {
             return Self::from_coefficient(BigInt::from(0), result_type);
         }
         if places >= 0 {
-            return Self::quantize_at(self.coefficient.clone(), self.scale, precision, places as u8)?.cast(result_type);
+            return Self::quantize_at(
+                self.coefficient.clone(),
+                self.scale,
+                precision,
+                places as u8,
+            )?
+            .cast(result_type);
         }
         let exponent = places.unsigned_abs() as u8;
         let integral = round_quotient(self.coefficient.clone(), &power(self.scale + exponent))
@@ -314,8 +329,14 @@ impl Decimal {
         self.divide_with(rhs, result_type, round_quotient)
     }
 
-    pub fn div_truncate(&self, rhs: &Self, result_type: &LogicalType) -> Result<Self, DecimalError> {
-        self.divide_with(rhs, result_type, |numerator, denominator| numerator / denominator)
+    pub fn div_truncate(
+        &self,
+        rhs: &Self,
+        result_type: &LogicalType,
+    ) -> Result<Self, DecimalError> {
+        self.divide_with(rhs, result_type, |numerator, denominator| {
+            numerator / denominator
+        })
     }
 
     fn divide_with(
@@ -345,12 +366,21 @@ impl Decimal {
         &self.coefficient * power(scale - self.scale)
     }
 
-    fn quantize(coefficient: BigInt, scale: u8, target_type: &LogicalType) -> Result<Self, DecimalError> {
+    fn quantize(
+        coefficient: BigInt,
+        scale: u8,
+        target_type: &LogicalType,
+    ) -> Result<Self, DecimalError> {
         let (precision, target_scale) = limits(target_type)?;
         Self::quantize_at(coefficient, scale, precision, target_scale)
     }
 
-    fn quantize_at(coefficient: BigInt, scale: u8, precision: u8, target_scale: u8) -> Result<Self, DecimalError> {
+    fn quantize_at(
+        coefficient: BigInt,
+        scale: u8,
+        precision: u8,
+        target_scale: u8,
+    ) -> Result<Self, DecimalError> {
         let adjusted = match target_scale.cmp(&scale) {
             Ordering::Equal => coefficient,
             Ordering::Greater => coefficient * power(target_scale - scale),
@@ -368,7 +398,10 @@ pub fn assign_decimal(
     context: AssignmentContext,
 ) -> Assignment {
     let Some(scale) = target.decimal_scale() else {
-        return Assignment { value: Err(DecimalError::InvalidType), warning: None };
+        return Assignment {
+            value: Err(DecimalError::InvalidType),
+            warning: None,
+        };
     };
     let Some(input) = input else {
         return Assignment {

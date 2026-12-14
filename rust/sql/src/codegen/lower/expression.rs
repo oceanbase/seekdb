@@ -18,13 +18,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scalar::{
-    BinaryOp, Comparison, Decimal, DivisionByZero, PhysicalExpr, PhysicalExprKind, OverflowPolicy, Truth, TypedValue,
+    BinaryOp, Comparison, Decimal, DivisionByZero, PhysicalExpr, PhysicalExprKind, OverflowPolicy,
+    Truth, TypedValue,
 };
-use sql_types::{TextCollation, LogicalType, LogicalTypeId, };
+use sql_types::{TextCollation, LogicalType, LogicalTypeId};
 
 use binding::bound::{
-    ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison, ComparisonType, ConcatSyntax, BoundExpr, LiteralForm, LogicalOperator,
-    BoundPredicate, RelationId, BoundColumnRef,
+    ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison,
+    ComparisonType, ConcatSyntax, BoundExpr, LiteralForm, LogicalOperator, BoundPredicate,
+    RelationId, BoundColumnRef,
 };
 use sql_types::expression::{NumericFunction, StringEditFunction, StringLengthKind};
 
@@ -76,41 +78,83 @@ impl<'a> Lowering<'a> {
         Ok(PhysicalExpr::try_new(kind)?)
     }
 
-    pub fn expression(&mut self, expression: &BoundExpr) -> Result<Arc<PhysicalExpr>, LoweringError> {
+    pub fn expression(
+        &mut self,
+        expression: &BoundExpr,
+    ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let node = match expression {
             BoundExpr::Null => PhysicalExprKind::Constant(TypedValue::NULL),
-            BoundExpr::StatementTimestamp { utc, return_type } => PhysicalExprKind::StatementTimestamp {
-                utc: *utc, precision: return_type.fractional_seconds_precision().ok_or(LoweringError::Unsupported)?, dates: scalar::DateRepresentation::Epoch,
-            },
-            BoundExpr::FromUnixTime { seconds, return_type } => PhysicalExprKind::FromUnixTime {
-                seconds: self.expression(seconds)?, precision: return_type.fractional_seconds_precision().ok_or(LoweringError::Unsupported)?,
+            BoundExpr::StatementTimestamp { utc, return_type } => {
+                PhysicalExprKind::StatementTimestamp {
+                    utc: *utc,
+                    precision: return_type
+                        .fractional_seconds_precision()
+                        .ok_or(LoweringError::Unsupported)?,
+                    dates: scalar::DateRepresentation::Epoch,
+                }
+            }
+            BoundExpr::FromUnixTime {
+                seconds,
+                return_type,
+            } => PhysicalExprKind::FromUnixTime {
+                seconds: self.expression(seconds)?,
+                precision: return_type
+                    .fractional_seconds_precision()
+                    .ok_or(LoweringError::Unsupported)?,
             },
             BoundExpr::UnixTimestamp { local, return_type } => PhysicalExprKind::UnixTimestamp {
-                local: local.as_deref().map(|value| self.expression(value)).transpose()?,
-                decimal: (return_type.id() == LogicalTypeId::Decimal).then(||return_type.clone()),
+                local: local
+                    .as_deref()
+                    .map(|value| self.expression(value))
+                    .transpose()?,
+                decimal: (return_type.id() == LogicalTypeId::Decimal).then(|| return_type.clone()),
             },
-            BoundExpr::TemporalLiteral(literal) if matches!(literal.kind, binding::bound::TemporalKind::DateTime) => {
+            BoundExpr::TemporalLiteral(literal)
+                if matches!(literal.kind, binding::bound::TemporalKind::DateTime) =>
+            {
                 let binding::bound::TemporalLiteralValue::Encoded(value) = literal.value else {
                     return Err(LoweringError::Unsupported);
                 };
-                PhysicalExprKind::Constant(TypedValue::temporal(scalar::Temporal::DateTime(Some(value))))
+                PhysicalExprKind::Constant(TypedValue::temporal(scalar::Temporal::DateTime(Some(
+                    value,
+                ))))
             }
-            BoundExpr::Cast { value, output: binding::CastOutput::Known {return_type, ..} }
-                if return_type.id()==LogicalTypeId::DateTime => {
-                let precision = return_type.fractional_seconds_precision().ok_or(LoweringError::Unsupported)?;
-                PhysicalExprKind::CastDateTime { input: self.expression(value)?, precision }
+            BoundExpr::Cast {
+                value,
+                output: binding::CastOutput::Known { return_type, .. },
+            } if return_type.id() == LogicalTypeId::DateTime => {
+                let precision = return_type
+                    .fractional_seconds_precision()
+                    .ok_or(LoweringError::Unsupported)?;
+                PhysicalExprKind::CastDateTime {
+                    input: self.expression(value)?,
+                    precision,
+                }
             }
-            BoundExpr::Parameter(BoundParameter::Prepare { index, expected }) =>
-                PhysicalExprKind::Parameter { slot: *index, expected: expected.clone() },
-            BoundExpr::Parameter(BoundParameter::Value { index, .. }) =>
-                PhysicalExprKind::Parameter { slot: *index, expected: None },
+            BoundExpr::Parameter(BoundParameter::Prepare { index, expected }) => {
+                PhysicalExprKind::Parameter {
+                    slot: *index,
+                    expected: expected.clone(),
+                }
+            }
+            BoundExpr::Parameter(BoundParameter::Value { index, .. }) => {
+                PhysicalExprKind::Parameter {
+                    slot: *index,
+                    expected: None,
+                }
+            }
             BoundExpr::Boolean(value) => PhysicalExprKind::Constant(Truth::from(*value).into()),
-            BoundExpr::SignedInteger { value, .. } => PhysicalExprKind::Constant(TypedValue::bigint(*value)),
-            BoundExpr::UnsignedInteger { value, .. } => PhysicalExprKind::Constant(TypedValue::unsigned(*value)),
+            BoundExpr::SignedInteger { value, .. } => {
+                PhysicalExprKind::Constant(TypedValue::bigint(*value))
+            }
+            BoundExpr::UnsignedInteger { value, .. } => {
+                PhysicalExprKind::Constant(TypedValue::unsigned(*value))
+            }
             BoundExpr::Literal(literal)
                 if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
             {
-                let value=TypedValue::from_bytes(&literal.return_type,literal.bytes.as_ref()).map_err(scalar::Error::from)?;
+                let value = TypedValue::from_bytes(&literal.return_type, literal.bytes.as_ref())
+                    .map_err(scalar::Error::from)?;
                 PhysicalExprKind::Constant(value)
             }
             BoundExpr::Literal(literal) if literal.form == LiteralForm::Decimal => {
@@ -177,9 +221,14 @@ impl<'a> Lowering<'a> {
                 }
             }
             BoundExpr::StringEdit {
-                function: function @ (StringEditFunction::Charset | StringEditFunction::CollationName), operands, ..
+                function:
+                    function @ (StringEditFunction::Charset | StringEditFunction::CollationName),
+                operands,
+                ..
             } => {
-                let [arg] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
+                let [arg] = operands.as_ref() else {
+                    return Err(LoweringError::Unsupported);
+                };
                 let collation = arg.try_return_type().and_then(LogicalType::text_collation);
                 let name = match (collation, *function) {
                     (None, StringEditFunction::Charset) => None,
@@ -251,7 +300,9 @@ impl<'a> Lowering<'a> {
     }
 
     fn string_operand(
-        &mut self, operand: &BoundExpr, target: Option<TextCollation>,
+        &mut self,
+        operand: &BoundExpr,
+        target: Option<TextCollation>,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let input = self.expression(operand)?;
         let node = match target {
@@ -372,7 +423,10 @@ fn numeric_function_result(expression: &BoundExpr) -> Result<LogicalType, Loweri
 }
 
 fn resolved_type(expression: &BoundExpr) -> Result<LogicalType, LoweringError> {
-    expression.try_return_type().cloned().ok_or(LoweringError::Unsupported)
+    expression
+        .try_return_type()
+        .cloned()
+        .ok_or(LoweringError::Unsupported)
 }
 
 fn string_type(expression: &BoundExpr) -> Result<(Option<TextCollation>, usize), LoweringError> {

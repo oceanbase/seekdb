@@ -145,15 +145,25 @@ impl Vector {
             ColumnData::Bytes(_, a) if a.is_null(i) => ScalarView::Null(&self.logical_type),
             ColumnData::Bytes(_, a) => ScalarView::from_bytes(&self.logical_type, a.value(i)),
             ColumnData::Constant(value) => value.view(),
-            ColumnData::Calendar(values) => values[i]
-                .map_or(ScalarView::Null(&self.logical_type), |v| {
-                    ScalarView::Temporal { value: v, precision: self.logical_type.fractional_seconds_precision().unwrap_or(0) }
-                }),
+            ColumnData::Calendar(values) => {
+                values[i].map_or(ScalarView::Null(&self.logical_type), |v| {
+                    ScalarView::Temporal {
+                        value: v,
+                        precision: self
+                            .logical_type
+                            .fractional_seconds_precision()
+                            .unwrap_or(0),
+                    }
+                })
+            }
             ColumnData::Decimal(values) => {
                 values[i]
                     .as_ref()
                     .map_or(ScalarView::Null(&self.logical_type), |v| {
-                        ScalarView::Decimal { value: DecimalRef::Scalar(v), declaration: &self.logical_type }
+                        ScalarView::Decimal {
+                            value: DecimalRef::Scalar(v),
+                            declaration: &self.logical_type,
+                        }
                     })
             }
         })
@@ -368,8 +378,12 @@ impl ColumnarBatch {
 // SQL equality would collapse distinct payloads such as -0.0 and +0.0.
 fn identical_constant(left: &TypedValue, right: &TypedValue) -> bool {
     match (left.view(), right.view()) {
-        (ScalarView::Float32 { value: x, .. }, ScalarView::Float32 { value: y, .. }) => x.to_bits() == y.to_bits(),
-        (ScalarView::Float64 { value: x, .. }, ScalarView::Float64 { value: y, .. }) => x.to_bits() == y.to_bits(),
+        (ScalarView::Float32 { value: x, .. }, ScalarView::Float32 { value: y, .. }) => {
+            x.to_bits() == y.to_bits()
+        }
+        (ScalarView::Float64 { value: x, .. }, ScalarView::Float64 { value: y, .. }) => {
+            x.to_bits() == y.to_bits()
+        }
         _ => left == right,
     }
 }

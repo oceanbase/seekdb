@@ -127,11 +127,17 @@ impl WeightString {
             function: StringEditFunction::WeightString,
             name: b"weight_string".as_slice().into(),
             operands: values.into_boxed_slice(),
-            nullable: true, length: -1, return_type,
+            nullable: true,
+            length: -1,
+            return_type,
         })
     }
 
-    fn result_type(self, input: &BoundExpr, connection_collation: u16) -> Option<sql_types::LogicalType> {
+    fn result_type(
+        self,
+        input: &BoundExpr,
+        connection_collation: u16,
+    ) -> Option<sql_types::LogicalType> {
         let source = input.operand_type();
         let length = if let Some(length) = source.and_then(temporal_width) {
             length
@@ -145,7 +151,11 @@ impl WeightString {
             let width = u64::try_from(encoding_input_width(input, connection_collation)?).ok()?;
             bytes.checked_mul(self.weights.max(width.checked_mul(bytes)?))?
         };
-        crate::types::string(LogicalTypeId::Varbinary, i32::try_from(length).ok()?, BINARY_COLLATION)
+        crate::types::string(
+            LogicalTypeId::Varbinary,
+            i32::try_from(length).ok()?,
+            BINARY_COLLATION,
+        )
     }
 }
 

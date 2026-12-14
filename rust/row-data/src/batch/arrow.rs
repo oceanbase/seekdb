@@ -23,9 +23,7 @@ use arrow_array::{
     UInt64Array, UInt8Array,
 };
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
-use sql_types::{
-    CharacterSet, CollationCoercibility, LogicalType, LogicalTypeId, TextCollation,
-    };
+use sql_types::{CharacterSet, CollationCoercibility, LogicalType, LogicalTypeId, TextCollation};
 use std::sync::Arc;
 
 fn invalid(message: &str) -> ArrowError {
@@ -43,7 +41,10 @@ fn check_offsets<'a>(lengths: impl Iterator<Item = &'a [u8]>) -> Result<(), Arro
     Ok(())
 }
 
-fn check_text_width(strings: &StringArray, declaration: (u32, TextCollation)) -> Result<(), ArrowError> {
+fn check_text_width(
+    strings: &StringArray,
+    declaration: (u32, TextCollation),
+) -> Result<(), ArrowError> {
     if strings
         .iter()
         .flatten()
@@ -122,15 +123,23 @@ impl RowLayout {
     /// Collation precedence belongs to the output expression. Pass ranks in
     /// projection order, and reuse the schema across all batches.
     pub fn arrow_schema_with_coercibility(
-        &self, names: &[impl AsRef<str>], ranks: &[CollationCoercibility],
+        &self,
+        names: &[impl AsRef<str>],
+        ranks: &[CollationCoercibility],
     ) -> Result<SchemaRef, ArrowError> {
         if ranks.len() != self.len() {
-            return Err(invalid("SQL result and collation ranks have different widths"));
+            return Err(invalid(
+                "SQL result and collation ranks have different widths",
+            ));
         }
         self.make_arrow_schema(names, Some(ranks))
     }
 
-    fn make_arrow_schema(&self, names: &[impl AsRef<str>], ranks: Option<&[CollationCoercibility]>) -> Result<SchemaRef, ArrowError> {
+    fn make_arrow_schema(
+        &self,
+        names: &[impl AsRef<str>],
+        ranks: Option<&[CollationCoercibility]>,
+    ) -> Result<SchemaRef, ArrowError> {
         if names.len() != self.len() {
             return Err(invalid("SQL result and Arrow names have different widths"));
         }
@@ -166,7 +175,8 @@ impl RowLayout {
                         metadata.insert("seekdb.sql.max_bytes".into(), b.to_string());
                         metadata.insert(
                             "seekdb.sql.coercibility".into(),
-                            (ranks.map_or(CollationCoercibility::Coercible, |r| r[i]) as u8).to_string(),
+                            (ranks.map_or(CollationCoercibility::Coercible, |r| r[i]) as u8)
+                                .to_string(),
                         );
                         DataType::Binary
                     }
@@ -186,7 +196,8 @@ impl RowLayout {
                         metadata.insert("seekdb.sql.collation".into(), collation.sql_name().into());
                         metadata.insert(
                             "seekdb.sql.coercibility".into(),
-                            (ranks.map_or(CollationCoercibility::Implicit, |r| r[i]) as u8).to_string(),
+                            (ranks.map_or(CollationCoercibility::Implicit, |r| r[i]) as u8)
+                                .to_string(),
                         );
                         DataType::Utf8
                     }
@@ -202,7 +213,10 @@ impl RowLayout {
 /// Read binding metadata from a retained field, without changing the logical type.
 pub fn field_coercibility(field: &Field) -> Result<CollationCoercibility, ArrowError> {
     match field.metadata().get("seekdb.sql.coercibility") {
-        Some(s) => s.parse::<u8>().ok().and_then(|n| CollationCoercibility::try_from(n).ok())
+        Some(s) => s
+            .parse::<u8>()
+            .ok()
+            .and_then(|n| CollationCoercibility::try_from(n).ok())
             .ok_or_else(|| invalid("invalid SQL coercibility")),
         None if *field.data_type() == DataType::Binary => Ok(CollationCoercibility::Coercible),
         None => Err(invalid("missing SQL coercibility")),
@@ -363,7 +377,11 @@ impl Vector {
                 }
                 let values = (0..self.len)
                     .map(|i| match self.get(i) {
-                        Ok(ScalarView::Text { bytes, collation: t, .. }) if t == c.1 => {
+                        Ok(ScalarView::Text {
+                            bytes,
+                            collation: t,
+                            ..
+                        }) if t == c.1 => {
                             let s = std::str::from_utf8(bytes)
                                 .map_err(|_| invalid("invalid UTF8 in SQL text"))?;
                             if s.chars().count() > c.0 as usize {

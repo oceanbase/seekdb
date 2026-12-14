@@ -29,8 +29,7 @@ pub(crate) fn generate_set_values<T, I>(
         .iter()
         .map(|column| match &column.expression {
             BoundExpr::OutputColumn {
-                return_type: None,
-                ..
+                return_type: None, ..
             } => Ok(ColumnDesc {
                 logical_type: LogicalType::NULL,
                 nullable: true,

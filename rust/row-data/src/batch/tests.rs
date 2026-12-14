@@ -128,7 +128,6 @@ fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
 fn arrow_schema_preserves_integer_width_and_rejects_lossy_float_declarations() {
     use crate::{ColumnDesc, RowLayout};
 
-
     let field = |logical_type| {
         RowLayout::new(vec![ColumnDesc {
             logical_type,
@@ -139,11 +138,7 @@ fn arrow_schema_preserves_integer_width_and_rejects_lossy_float_declarations() {
     for (logical_type, expected, bits) in [
         (LogicalType::I24, DataType::Int32, Some("24")),
         (LogicalType::I32, DataType::Int32, None),
-        (
-            LogicalType::U24,
-            DataType::UInt32,
-            Some("24"),
-        ),
+        (LogicalType::U24, DataType::UInt32, Some("24")),
         (LogicalType::U32, DataType::UInt32, None),
         (LogicalType::F32, DataType::Float32, None),
         (LogicalType::F64, DataType::Float64, None),
@@ -171,7 +166,7 @@ fn arrow_schema_preserves_integer_width_and_rejects_lossy_float_declarations() {
 #[test]
 fn arrow_text_metadata_accepts_aliases_and_rejects_unknown_encodings() {
     use crate::{ColumnDesc, RowLayout};
-    use sql_types::{TextCollation, };
+    use sql_types::{TextCollation};
 
     for rule in [
         TextCollation::Utf8mb4GeneralCi,
@@ -209,7 +204,11 @@ fn arrow_text_metadata_accepts_aliases_and_rejects_unknown_encodings() {
                 .unwrap()
                 .get(0)
                 .unwrap(),
-            ScalarView::Text { bytes: "猫😀".as_bytes(), collation: text, kind: crate::TextKind::Varchar(8) }
+            ScalarView::Text {
+                bytes: "猫😀".as_bytes(),
+                collation: text,
+                kind: crate::TextKind::Varchar(8)
+            }
         );
         assert!(import("latin1", &alias).is_err());
         assert!(import("binary", &alias).is_err());
@@ -247,10 +246,13 @@ fn arrow_binary_keeps_arbitrary_bytes_and_checks_its_sql_declaration() {
             .unwrap()
             .get(0)
             .unwrap(),
-        ScalarView::Binary { bytes: &[0xff, 0x20], kind: crate::BinaryKind::String {
+        ScalarView::Binary {
+            bytes: &[0xff, 0x20],
+            kind: crate::BinaryKind::String {
                 fixed: false,
                 declaration: bytes
-            } }
+            }
+        }
     );
     for (key, value) in [
         ("seekdb.sql.max_bytes", "1"),
@@ -275,7 +277,7 @@ fn arrow_binary_keeps_arbitrary_bytes_and_checks_its_sql_declaration() {
 #[test]
 fn arrow_varchar_checks_the_bound_character_limit_and_collation() {
     use crate::{ColumnDesc, RowLayout};
-    use sql_types::{TextCollation, };
+    use sql_types::{TextCollation};
     let text = TextCollation::Utf8mb4Bin;
     let logical_type = LogicalType::varchar(2, text);
     let schema = RowLayout::new(vec![ColumnDesc {
@@ -286,11 +288,7 @@ fn arrow_varchar_checks_the_bound_character_limit_and_collation() {
     .unwrap();
     assert_eq!(schema.field(0).metadata()["seekdb.sql.max_chars"], "2");
     let input = ColumnarBatch::from_rows(vec![
-        vec![TypedValue::from_bytes(
-            &LogicalType::varchar(2, text),
-            "你好".as_bytes(),
-        )
-        .unwrap()],
+        vec![TypedValue::from_bytes(&LogicalType::varchar(2, text), "你好".as_bytes()).unwrap()],
         vec![TypedValue::NULL],
     ])
     .unwrap();
@@ -462,7 +460,12 @@ fn calendar_and_out_of_range_values_survive_fallback_from_packed_columns() {
 fn equal_widths_do_not_turn_bit_enum_and_set_into_integer_columns() {
     use sql_types::{TextCollation};
     let labeled = |kind| {
-        (if kind == sql_types::LogicalTypeId::Enum { LogicalType::enumeration } else { LogicalType::set })(vec![Arc::from(&b"x"[..])], TextCollation::DEFAULT).unwrap()
+        (if kind == sql_types::LogicalTypeId::Enum {
+            LogicalType::enumeration
+        } else {
+            LogicalType::set
+        })(vec![Arc::from(&b"x"[..])], TextCollation::DEFAULT)
+        .unwrap()
     };
     let types = [
         LogicalType::bit(1).unwrap(),
@@ -508,7 +511,8 @@ fn decimal_value(text: &str) -> TypedValue {
 
 fn decimal_column(precision: u8, scale: u8, values: &[TypedValue]) -> ColumnarBatch {
     let declaration = LogicalType::decimal(precision, scale).unwrap();
-    let mut output = ColumnarBatchWriter::with_types(values.len(), [Some(&declaration)].into_iter());
+    let mut output =
+        ColumnarBatchWriter::with_types(values.len(), [Some(&declaration)].into_iter());
     let column = output.column(0).unwrap();
     assert!(column.i64_output().is_none());
     for (row, value) in values.iter().enumerate() {
@@ -622,7 +626,9 @@ fn packing_a_decimal_column_never_rounds_or_truncates_an_input() {
     use sql_decimal::{Decimal, DecimalDisplay};
     // Coefficients too wide for any SQL declaration fail before column packing.
     for bytes in [29, 33, 120] {
-        assert!(TypedValue::decimal(Decimal::from_storage_coefficient(&vec![0x7f; bytes], 2)).is_err());
+        assert!(
+            TypedValue::decimal(Decimal::from_storage_coefficient(&vec![0x7f; bytes], 2)).is_err()
+        );
     }
     let displayed = Decimal::from_sql_text(b"3.50")
         .unwrap()
@@ -672,9 +678,7 @@ fn packing_a_decimal_column_never_rounds_or_truncates_an_input() {
 #[test]
 fn byte_columns_share_offsets_and_keep_their_sql_payload_kinds() {
     use crate::{ColumnDesc, RowLayout};
-    use sql_types::{
-        TextCollation,
-        };
+    use sql_types::{TextCollation};
     let text = TextCollation::Utf8mb4GeneralCi;
     let types = [
         LogicalType::char(2, text),
@@ -748,7 +752,7 @@ fn byte_columns_share_offsets_and_keep_their_sql_payload_kinds() {
 #[test]
 fn byte_packing_never_relabels_mixed_values_or_bypasses_utf8_checks() {
     use crate::{ColumnDesc, RowLayout};
-    use sql_types::{TextCollation, };
+    use sql_types::{TextCollation};
     let text = TextCollation::Utf8mb4GeneralCi;
     let other = TextCollation::Utf8mb4Bin;
     let logical_type = LogicalType::varchar(1, text);
@@ -781,8 +785,7 @@ fn byte_packing_never_relabels_mixed_values_or_bypasses_utf8_checks() {
 
 #[test]
 fn declarations_and_cells_survive_the_original_batch() {
-    use sql_types::{
-        TextCollation, };
+    use sql_types::{TextCollation};
     let text = TextCollation::Utf8mb4Bin;
     let row = {
         let labels = vec![
@@ -832,10 +835,7 @@ fn declarations_and_cells_survive_the_original_batch() {
         values[1].as_bytes(),
         Ok(Some(b"longer than inline".as_slice()))
     );
-    assert_eq!(
-        values[1].logical_type(),
-        LogicalType::varchar(20, text)
-    );
+    assert_eq!(values[1].logical_type(), LogicalType::varchar(20, text));
     assert_eq!(
         values[2].logical_type().labels().unwrap()[1].as_ref(),
         b"second"
@@ -852,17 +852,11 @@ fn empty_and_null_vectors_check_their_declared_types() {
             .unwrap()
     };
     let ints = empty(&LogicalType::I32);
-    assert_eq!(
-        ints.column(0).unwrap().logical_type(),
-        &LogicalType::I32
-    );
+    assert_eq!(ints.column(0).unwrap().logical_type(), &LogicalType::I32);
     assert!(ColumnarBatch::concat(vec![ints, empty(&LogicalType::I64)]).is_err());
     let mut out = ColumnarBatchWriter::with_types(1, std::iter::once(Some(&LogicalType::I8)));
     assert!(out
-        .attach(
-            0,
-            Vector::constant(TypedValue::null(LogicalType::I64), 1)
-        )
+        .attach(0, Vector::constant(TypedValue::null(LogicalType::I64), 1))
         .is_err());
     assert_eq!(
         out.column(0).unwrap().set_i64(0, 128),
@@ -873,10 +867,7 @@ fn empty_and_null_vectors_check_their_declared_types() {
     let column = batch.column(0).unwrap();
     assert_eq!(column.read_i64(0), Ok(None));
     assert_eq!(column.read_bytes(0), Err(Error::TypeMismatch));
-    assert_eq!(
-        column.get_value(0).unwrap().logical_type(),
-        LogicalType::I8
-    );
+    assert_eq!(column.get_value(0).unwrap().logical_type(), LogicalType::I8);
 }
 
 #[test]
@@ -922,10 +913,11 @@ fn concatenation_preserves_constants_signed_zero_and_sparse_validity() {
 fn checked_construction_rejects_wrong_ranges_and_label_domains() {
     use sql_types::{TextCollation};
     let domain = |labels: [&[u8]; 2]| {
-        LogicalType::enumeration(labels.into_iter().map(Arc::from).collect(),
-                TextCollation::DEFAULT,
-            )
-            .unwrap()
+        LogicalType::enumeration(
+            labels.into_iter().map(Arc::from).collect(),
+            TextCollation::DEFAULT,
+        )
+        .unwrap()
     };
     let first = domain([b"a", b"b"]);
     let reverse = domain([b"b", b"a"]);
@@ -933,7 +925,10 @@ fn checked_construction_rejects_wrong_ranges_and_label_domains() {
     assert_ne!(value, TypedValue::enumeration(&reverse, 2).unwrap());
     assert_eq!(value.with_type(&reverse), Err(Error::TypeMismatch));
     assert!(TypedValue::enumeration(&first, 3).is_err());
-    assert!(TypedValue::bit_value(LogicalType::declare_bit(3).unwrap().bit_width().unwrap(), 8).is_err());
+    assert!(
+        TypedValue::bit_value(LogicalType::declare_bit(3).unwrap().bit_width().unwrap(), 8)
+            .is_err()
+    );
     assert!(TypedValue::unsigned_integer(sql_types::LogicalTypeId::U8, 256).is_err());
     assert_eq!(
         TypedValue::unsigned(u64::MAX).view().integer_bits(),
@@ -946,19 +941,15 @@ fn checked_construction_rejects_wrong_ranges_and_label_domains() {
 
 #[test]
 fn byte_boundary_roundtrips_keep_limits_and_collation() {
-    use sql_types::{
-        TextCollation, };
+    use sql_types::{TextCollation};
     let text = TextCollation::Utf8mb4UnicodeCi;
     for (t, limit) in [
+        (LogicalType::varchar(20, text), 8),
+        (LogicalType::varbinary(32), 10),
         (
-            LogicalType::varchar(20, text),
-            8,
+            LogicalType::blob(sql_types::LogicalTypeId::Blob).unwrap(),
+            12,
         ),
-        (
-            LogicalType::varbinary(32),
-            10,
-        ),
-        (LogicalType::blob(sql_types::LogicalTypeId::Blob).unwrap(), 12),
     ] {
         for len in [limit - 1, limit, limit + 1] {
             let bytes = vec![b'x'; len];
@@ -974,29 +965,52 @@ fn byte_boundary_roundtrips_keep_limits_and_collation() {
 #[test]
 fn arrow_collation_ranks_follow_projected_fields_not_values() {
     use crate::{field_coercibility, ColumnDesc, RowLayout};
-    use sql_types::{CollationCoercibility::{Explicit, Implicit, Coercible}, TextCollation};
+    use sql_types::{
+        CollationCoercibility::{Explicit, Implicit, Coercible},
+        TextCollation,
+    };
     let t = LogicalType::varchar(20, TextCollation::DEFAULT);
-    let col = ColumnDesc { logical_type: t.clone(), nullable: true };
+    let col = ColumnDesc {
+        logical_type: t.clone(),
+        nullable: true,
+    };
     let layout = RowLayout::new(vec![col.clone(), col]);
     let names = ["column", "literal"];
-    assert!(layout.arrow_schema_with_coercibility(&names, &[Explicit]).is_err());
-    let schema = layout.arrow_schema_with_coercibility(&names, &[Implicit, Coercible]).unwrap();
-    let empty = ColumnarBatchWriter::with_types(0, [Some(&t),Some(&t)].into_iter()).finish().unwrap();
+    assert!(layout
+        .arrow_schema_with_coercibility(&names, &[Explicit])
+        .is_err());
+    let schema = layout
+        .arrow_schema_with_coercibility(&names, &[Implicit, Coercible])
+        .unwrap();
+    let empty = ColumnarBatchWriter::with_types(0, [Some(&t), Some(&t)].into_iter())
+        .finish()
+        .unwrap();
     let batch = empty.to_arrow(schema.clone()).unwrap();
     let projected = batch.project(&[1, 0]).unwrap();
-    assert_eq!(field_coercibility(projected.schema_ref().field(0)).unwrap(), Coercible);
-    assert_eq!(field_coercibility(projected.schema_ref().field(1)).unwrap(), Implicit);
+    assert_eq!(
+        field_coercibility(projected.schema_ref().field(0)).unwrap(),
+        Coercible
+    );
+    assert_eq!(
+        field_coercibility(projected.schema_ref().field(1)).unwrap(),
+        Implicit
+    );
     let restored = ColumnarBatch::from_arrow(&projected).unwrap();
     assert_eq!(restored.column(0).unwrap().logical_type(), &t);
     let field = schema.field(0);
     for bad in [None, Some("99")] {
         let mut metadata = field.metadata().clone();
         metadata.remove("seekdb.sql.coercibility");
-        if let Some(value) = bad { metadata.insert("seekdb.sql.coercibility", value); }
+        if let Some(value) = bad {
+            metadata.insert("seekdb.sql.coercibility", value);
+        }
         let invalid = field.clone().with_metadata(metadata);
         assert!(field_coercibility(&invalid).is_err());
         let batch = RecordBatch::new_empty(Arc::new(Schema::new(vec![invalid])));
         assert!(ColumnarBatch::from_arrow(&batch).is_err());
     }
-    assert_eq!(field_coercibility(&Field::new("bytes", DataType::Binary, true)).unwrap(),Coercible);
+    assert_eq!(
+        field_coercibility(&Field::new("bytes", DataType::Binary, true)).unwrap(),
+        Coercible
+    );
 }

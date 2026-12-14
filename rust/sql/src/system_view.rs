@@ -119,12 +119,16 @@ pub(crate) fn resolve(source: TableReference<'_>) -> Option<Relation> {
 }
 
 fn text_type(nullable: bool) -> ColumnDesc {
-    ColumnDesc::new(LogicalType::varchar(256, sql_types::TextCollation::DEFAULT), nullable)
+    ColumnDesc::new(
+        LogicalType::varchar(256, sql_types::TextCollation::DEFAULT),
+        nullable,
+    )
 }
 
 pub(crate) fn text(value: impl AsRef<[u8]>) -> TypedValue {
     let kind = text_type(false)
-        .logical_type.text_collation()
+        .logical_type
+        .text_collation()
         .expect("system view text is VARCHAR");
     TypedValue::text(value.as_ref().into(), kind)
 }

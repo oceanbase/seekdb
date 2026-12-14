@@ -67,11 +67,17 @@ use physical_types::PhysicalType;
 
 impl LogicalTypeId {
     pub const fn is_text_lob(self) -> bool {
-        matches!(self, Id::TinyText | Id::Text | Id::MediumText | Id::LongText)
+        matches!(
+            self,
+            Id::TinyText | Id::Text | Id::MediumText | Id::LongText
+        )
     }
 
     pub const fn is_blob(self) -> bool {
-        matches!(self, Id::TinyBlob | Id::Blob | Id::MediumBlob | Id::LongBlob)
+        matches!(
+            self,
+            Id::TinyBlob | Id::Blob | Id::MediumBlob | Id::LongBlob
+        )
     }
 
     pub const fn lob_max_bytes(self) -> Option<u32> {
@@ -89,11 +95,21 @@ impl LogicalTypeId {
     pub fn lob_for_width(width: u32, binary: bool) -> Result<Self, u32> {
         let unit = if binary { 1 } else { 4 };
         let limit = (Id::LongBlob.lob_max_bytes().unwrap() + 1) / unit;
-        if width > limit { return Err(limit); }
-        if width == 0 { return Ok(if binary { Id::Blob } else { Id::Text }); }
-        let tiers = if binary { [Id::TinyBlob, Id::Blob, Id::MediumBlob, Id::LongBlob] }
-            else { [Id::TinyText, Id::Text, Id::MediumText, Id::LongText] };
-        tiers.into_iter().find(|id| width * unit <= id.lob_max_bytes().unwrap() + 1).ok_or(limit)
+        if width > limit {
+            return Err(limit);
+        }
+        if width == 0 {
+            return Ok(if binary { Id::Blob } else { Id::Text });
+        }
+        let tiers = if binary {
+            [Id::TinyBlob, Id::Blob, Id::MediumBlob, Id::LongBlob]
+        } else {
+            [Id::TinyText, Id::Text, Id::MediumText, Id::LongText]
+        };
+        tiers
+            .into_iter()
+            .find(|id| width * unit <= id.lob_max_bytes().unwrap() + 1)
+            .ok_or(limit)
     }
 
     pub const fn blob_id(self) -> Option<Self> {
@@ -112,7 +128,10 @@ impl LogicalTypeId {
 
     pub const fn is_numeric(self) -> bool {
         self.integer_id().is_some()
-            || matches!(self, Id::F32 | Id::F64 | Id::UnsignedF32 | Id::UnsignedF64 | Id::Decimal)
+            || matches!(
+                self,
+                Id::F32 | Id::F64 | Id::UnsignedF32 | Id::UnsignedF64 | Id::Decimal
+            )
     }
 
     pub const fn is_signed_integer(self) -> bool {
@@ -151,13 +170,23 @@ impl LogicalTypeId {
     }
 
     pub const fn integer_bounds(self) -> Option<(i128, i128)> {
-        let Some(bits) = self.integer_bits() else { return None };
+        let Some(bits) = self.integer_bits() else {
+            return None;
+        };
         let limit = 1_i128 << bits;
-        Some(if self.is_signed_integer() { (-limit / 2, limit / 2 - 1) } else { (0, limit - 1) })
+        Some(if self.is_signed_integer() {
+            (-limit / 2, limit / 2 - 1)
+        } else {
+            (0, limit - 1)
+        })
     }
 
     pub const fn integer_id(self) -> Option<Self> {
-        if self.integer_bits().is_some() { Some(self) } else { None }
+        if self.integer_bits().is_some() {
+            Some(self)
+        } else {
+            None
+        }
     }
 }
 
@@ -169,15 +198,37 @@ use definition::{Definition, TypeRef};
 #[derive(Debug, Eq, PartialEq, Hash)]
 enum LogicalTypeInfo {
     None,
-    Bit { width: u8 },
-    Decimal { precision: u8, scale: u8 },
-    FloatingFixed { digits: u8, scale: u8 },
-    FloatingExpression { scale: u8 },
-    FractionalSeconds { precision: u8 },
-    Character { max_chars: u32, collation: TextCollation },
-    Binary { max_bytes: u32 },
-    Text { collation: TextCollation },
-    EnumSet { labels: Arc<[Arc<[u8]>]>, collation: TextCollation },
+    Bit {
+        width: u8,
+    },
+    Decimal {
+        precision: u8,
+        scale: u8,
+    },
+    FloatingFixed {
+        digits: u8,
+        scale: u8,
+    },
+    FloatingExpression {
+        scale: u8,
+    },
+    FractionalSeconds {
+        precision: u8,
+    },
+    Character {
+        max_chars: u32,
+        collation: TextCollation,
+    },
+    Binary {
+        max_bytes: u32,
+    },
+    Text {
+        collation: TextCollation,
+    },
+    EnumSet {
+        labels: Arc<[Arc<[u8]>]>,
+        collation: TextCollation,
+    },
 }
 
 /// An immutable SQL declaration. Built-ins borrow permanent definitions.
@@ -252,19 +303,19 @@ impl LogicalType {
         match self.id() {
             Null => PhysicalType::Null,
             I8 | I16 | I24 | I32 | I64 => PhysicalType::I64,
-            U8 | U16 | U24 | U32
-            | U64 | Bit => PhysicalType::U64,
+            U8 | U16 | U24 | U32 | U64 | Bit => PhysicalType::U64,
             F32 | UnsignedF32 => PhysicalType::F32,
             F64 | UnsignedF64 => PhysicalType::F64,
-            Decimal => Self::decimal_physical_type(self.decimal_precision().expect("DECIMAL has a declaration")),
+            Decimal => Self::decimal_physical_type(
+                self.decimal_precision().expect("DECIMAL has a declaration"),
+            ),
             // Native date offsets count days, times and timestamps use microseconds.
             Date => PhysicalType::I32,
             DateTime | Time | Timestamp => PhysicalType::I64,
             Year | Enum => PhysicalType::U16,
             Set => PhysicalType::U64,
-            Char | Varchar | TinyText | Text | MediumText | LongText
-            | Binary | Varbinary | TinyBlob | Blob | MediumBlob | LongBlob
-            | Json | Geometry => PhysicalType::Bytes,
+            Char | Varchar | TinyText | Text | MediumText | LongText | Binary | Varbinary
+            | TinyBlob | Blob | MediumBlob | LongBlob | Json | Geometry => PhysicalType::Bytes,
         }
     }
 
@@ -286,20 +337,28 @@ impl LogicalType {
         )
     }
 
-    pub const fn is_lob(&self) -> bool { self.id().lob_max_bytes().is_some() }
+    pub const fn is_lob(&self) -> bool {
+        self.id().lob_max_bytes().is_some()
+    }
     pub const fn is_binary_string(&self) -> bool {
         self.binary_width().is_some() || self.id().is_blob()
     }
 
     pub const fn text_collation(&self) -> Option<TextCollation> {
         match self.definition.get().info {
-            LogicalTypeInfo::Character { collation, .. } | LogicalTypeInfo::Text { collation } => Some(collation),
+            LogicalTypeInfo::Character { collation, .. } | LogicalTypeInfo::Text { collation } => {
+                Some(collation)
+            }
             _ => None,
         }
     }
 
-    pub const fn integer_bits(&self) -> Option<u8> { self.id().integer_bits() }
-    pub const fn integer_bounds(&self) -> Option<(i128, i128)> { self.id().integer_bounds() }
+    pub const fn integer_bits(&self) -> Option<u8> {
+        self.id().integer_bits()
+    }
+    pub const fn integer_bounds(&self) -> Option<(i128, i128)> {
+        self.id().integer_bounds()
+    }
 
     pub const fn integer(id: LogicalTypeId) -> Option<Self> {
         Some(match id {
@@ -331,7 +390,11 @@ impl LogicalType {
     }
 
     pub const fn bit_max(width: u8) -> Option<u64> {
-        if width == 0 || width > 64 { None } else { Some(u64::MAX >> (64 - width)) }
+        if width == 0 || width > 64 {
+            None
+        } else {
+            Some(u64::MAX >> (64 - width))
+        }
     }
 
     pub const fn bit_width(&self) -> Option<u8> {
@@ -354,7 +417,13 @@ impl LogicalType {
             return Err(ScaleExceedsPrecision);
         }
         let precision = if precision == 0 { 10 } else { precision as u8 };
-        Ok(Self::with_info(Id::Decimal, LogicalTypeInfo::Decimal { precision, scale: scale as u8 }))
+        Ok(Self::with_info(
+            Id::Decimal,
+            LogicalTypeInfo::Decimal {
+                precision,
+                scale: scale as u8,
+            },
+        ))
     }
 
     pub fn decimal(precision: u8, scale: u8) -> Result<Self, DecimalDeclarationError> {
@@ -372,7 +441,10 @@ impl LogicalType {
     }
 
     pub const fn decimal_precision(&self) -> Option<u8> {
-        match self.decimal_parts() { Some((precision, _)) => Some(precision), None => None }
+        match self.decimal_parts() {
+            Some((precision, _)) => Some(precision),
+            None => None,
+        }
     }
 
     pub fn decimal_scale(&self) -> Option<u8> {
@@ -394,29 +466,56 @@ impl LogicalType {
         })
     }
 
-    pub fn declare_floating(id: Id, precision: u64, scale: Option<u64>) -> Result<Self, FloatingDeclarationError> {
+    pub fn declare_floating(
+        id: Id,
+        precision: u64,
+        scale: Option<u64>,
+    ) -> Result<Self, FloatingDeclarationError> {
         use FloatingDeclarationError::*;
         let unscaled = Self::unscaled_float(id).ok_or(BinaryPrecision)?;
         if let Some(scale) = scale {
-            if scale > u64::from(Self::MAX_FLOATING_SCALE) { return Err(ScaleTooLarge); }
-            if precision > u64::from(u8::MAX) || precision == 0 && scale == 0 { return Err(DisplayWidth); }
-            if precision < scale { return Err(ScaleExceedsPrecision); }
-            return Ok(Self::with_info(id, LogicalTypeInfo::FloatingFixed { digits: precision as u8, scale: scale as u8 }));
+            if scale > u64::from(Self::MAX_FLOATING_SCALE) {
+                return Err(ScaleTooLarge);
+            }
+            if precision > u64::from(u8::MAX) || precision == 0 && scale == 0 {
+                return Err(DisplayWidth);
+            }
+            if precision < scale {
+                return Err(ScaleExceedsPrecision);
+            }
+            return Ok(Self::with_info(
+                id,
+                LogicalTypeInfo::FloatingFixed {
+                    digits: precision as u8,
+                    scale: scale as u8,
+                },
+            ));
         }
-        if precision > 53 { return Err(BinaryPrecision); }
-        Ok(if id == Id::F32 && precision > 24 { Self::F64 } else { unscaled })
+        if precision > 53 {
+            return Err(BinaryPrecision);
+        }
+        Ok(if id == Id::F32 && precision > 24 {
+            Self::F64
+        } else {
+            unscaled
+        })
     }
 
     pub fn computed_floating(id: Id, scale: Option<u8>) -> Option<Self> {
         let unscaled = Self::unscaled_float(id)?;
-        Some(if let Some(scale) = scale.filter(|&s| s <= Self::MAX_FLOATING_SCALE) {
-            Self::with_info(id, LogicalTypeInfo::FloatingExpression { scale })
-        } else { unscaled })
+        Some(
+            if let Some(scale) = scale.filter(|&s| s <= Self::MAX_FLOATING_SCALE) {
+                Self::with_info(id, LogicalTypeInfo::FloatingExpression { scale })
+            } else {
+                unscaled
+            },
+        )
     }
 
     pub const fn floating_scale(&self) -> Option<u8> {
         match self.definition.get().info {
-            LogicalTypeInfo::FloatingFixed { scale, .. } | LogicalTypeInfo::FloatingExpression { scale } => Some(scale),
+            LogicalTypeInfo::FloatingFixed { scale, .. }
+            | LogicalTypeInfo::FloatingExpression { scale } => Some(scale),
             _ => None,
         }
     }
@@ -434,12 +533,21 @@ impl LogicalType {
 
     fn fractional(id: Id, digits: u64) -> Option<Self> {
         let precision = Self::check_fractional_seconds(digits)?;
-        Some(Self::with_info(id, LogicalTypeInfo::FractionalSeconds { precision }))
+        Some(Self::with_info(
+            id,
+            LogicalTypeInfo::FractionalSeconds { precision },
+        ))
     }
 
-    pub fn datetime(digits: u64) -> Option<Self> { Self::fractional(Id::DateTime, digits) }
-    pub fn timestamp(digits: u64) -> Option<Self> { Self::fractional(Id::Timestamp, digits) }
-    pub fn time(digits: u64) -> Option<Self> { Self::fractional(Id::Time, digits) }
+    pub fn datetime(digits: u64) -> Option<Self> {
+        Self::fractional(Id::DateTime, digits)
+    }
+    pub fn timestamp(digits: u64) -> Option<Self> {
+        Self::fractional(Id::Timestamp, digits)
+    }
+    pub fn time(digits: u64) -> Option<Self> {
+        Self::fractional(Id::Time, digits)
+    }
 
     pub const fn fractional_seconds_precision(&self) -> Option<u8> {
         match self.definition.get().info {
@@ -450,12 +558,17 @@ impl LogicalType {
 
     pub fn common_temporal_type(&self, other: &Self) -> Option<Self> {
         use LogicalTypeId::*;
-        let precision = self.fractional_seconds_precision().max(other.fractional_seconds_precision()).unwrap_or(0);
+        let precision = self
+            .fractional_seconds_precision()
+            .max(other.fractional_seconds_precision())
+            .unwrap_or(0);
         match (self.id(), other.id()) {
             (Date, Date) | (Year, Year) => Some(self.clone()),
             (Time, Time) => Self::time(precision.into()),
             (Timestamp, Timestamp) => Self::timestamp(precision.into()),
-            (Date | DateTime | Timestamp, Date | DateTime | Timestamp) => Self::datetime(precision.into()),
+            (Date | DateTime | Timestamp, Date | DateTime | Timestamp) => {
+                Self::datetime(precision.into())
+            }
             _ => None,
         }
     }
@@ -464,11 +577,23 @@ impl LogicalType {
     pub const MAX_VARBINARY_BYTES: u32 = 65_535;
 
     pub fn char(max_chars: u32, collation: TextCollation) -> Self {
-        Self::with_info(Id::Char, LogicalTypeInfo::Character { max_chars, collation })
+        Self::with_info(
+            Id::Char,
+            LogicalTypeInfo::Character {
+                max_chars,
+                collation,
+            },
+        )
     }
 
     pub fn varchar(max_chars: u32, collation: TextCollation) -> Self {
-        Self::with_info(Id::Varchar, LogicalTypeInfo::Character { max_chars, collation })
+        Self::with_info(
+            Id::Varchar,
+            LogicalTypeInfo::Character {
+                max_chars,
+                collation,
+            },
+        )
     }
 
     pub const fn max_chars(&self) -> Option<u32> {
@@ -503,7 +628,8 @@ impl LogicalType {
     }
 
     pub fn text(id: Id, collation: TextCollation) -> Option<Self> {
-        id.is_text_lob().then(|| Self::with_info(id, LogicalTypeInfo::Text { collation }))
+        id.is_text_lob()
+            .then(|| Self::with_info(id, LogicalTypeInfo::Text { collation }))
     }
 
     pub const fn blob(id: Id) -> Option<Self> {
@@ -517,20 +643,38 @@ impl LogicalType {
     }
 
     pub fn enumeration(labels: Vec<Arc<[u8]>>, collation: TextCollation) -> Option<Self> {
-        if labels.is_empty() || labels.len() > u16::MAX as usize { return None; }
-        Some(Self::with_info(Id::Enum, LogicalTypeInfo::EnumSet { labels: labels.into(), collation }))
+        if labels.is_empty() || labels.len() > u16::MAX as usize {
+            return None;
+        }
+        Some(Self::with_info(
+            Id::Enum,
+            LogicalTypeInfo::EnumSet {
+                labels: labels.into(),
+                collation,
+            },
+        ))
     }
 
     pub fn set(labels: Vec<Arc<[u8]>>, collation: TextCollation) -> Option<Self> {
-        if labels.is_empty() || labels.len() > u64::BITS as usize { return None; }
-        Some(Self::with_info(Id::Set, LogicalTypeInfo::EnumSet { labels: labels.into(), collation }))
+        if labels.is_empty() || labels.len() > u64::BITS as usize {
+            return None;
+        }
+        Some(Self::with_info(
+            Id::Set,
+            LogicalTypeInfo::EnumSet {
+                labels: labels.into(),
+                collation,
+            },
+        ))
     }
 
     /// Label positions are local to this ordered domain.
     pub fn labels(&self) -> Option<&[Arc<[u8]>]> {
         if let LogicalTypeInfo::EnumSet { labels, .. } = &self.definition.get().info {
             Some(labels)
-        } else { None }
+        } else {
+            None
+        }
     }
 
     pub fn collation(&self) -> Option<TextCollation> {

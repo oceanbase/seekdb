@@ -135,9 +135,7 @@ impl TextCollation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        column::BINARY_COLLATION,
-    };
+    use crate::{column::BINARY_COLLATION};
 
     #[test]
     fn utf8_names_and_catalog_ids_resolve_to_the_same_rules() {

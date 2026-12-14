@@ -133,5 +133,8 @@ fn column_truncation_is_reported_independently_of_range_failure() {
 fn decimal_operations_require_decimal_targets() {
     let x = Decimal::from_integer(12);
     assert_eq!(x.cast(&LogicalType::DATE), Err(DecimalError::InvalidType));
-    assert_eq!(x.add(&x, &LogicalType::DATE), Err(DecimalError::InvalidType));
+    assert_eq!(
+        x.add(&x, &LogicalType::DATE),
+        Err(DecimalError::InvalidType)
+    );
 }

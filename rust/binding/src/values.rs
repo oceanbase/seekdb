@@ -86,9 +86,12 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
             if crate::set::is_null_output(&value) {
                 nullable[index] = true;
             } else {
-                let Some(declaration) = value.operand_type() else { return Ok(None) };
+                let Some(declaration) = value.operand_type() else {
+                    return Ok(None);
+                };
                 if !matches!(declaration.integer_id(), Some(id) if id.is_signed_integer())
-                    && !(declaration.id() == LogicalTypeId::Varchar && matches!(value, BoundExpr::Literal(_)))
+                    && !(declaration.id() == LogicalTypeId::Varchar
+                        && matches!(value, BoundExpr::Literal(_)))
                 {
                     return Ok(None);
                 }
@@ -104,7 +107,10 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
                 } else {
                     column_types[index] = Some(BoundValuesColumn {
                         type_cell: cells.len(),
-                        column_type: sql_types::ColumnDesc::new(declaration.clone(), value.nullable()),
+                        column_type: sql_types::ColumnDesc::new(
+                            declaration.clone(),
+                            value.nullable(),
+                        ),
                         width: value.width(),
                     });
                 }
@@ -112,24 +118,41 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
             cells.push(value);
         }
     }
-    let Some(mut column_types) = column_types.into_iter().collect::<Option<Vec<_>>>() else { return Ok(None) };
-    let columns = column_types.iter_mut().zip(nullable).enumerate().map(|(index, (column, nullable))| {
-        column.column_type.nullable |= nullable;
-        if rows.len() > 1 && column.column_type.logical_type.is_integer() {
-            let declaration = &column.column_type.logical_type;
-            let precision = crate::set::numeric_accuracy(declaration, column.width).0;
-            column.width = sql_types::ColumnWidth::declared(precision, column.width.length(declaration));
-        }
-        Column {
-            id: index as u64, name: values_column_name(index), visibility: ColumnVisibility::Visible,
-            not_null_for_read: !column.column_type.nullable,
-            auto_increment: false,
-            generated: false,
-            width: column.width,
-            column_type: column.column_type.clone(),
-        }
-    }).collect();
-    Ok(Some((crate::BoundRelation::Values { column_types, cells, generated: None }, columns)))
+    let Some(mut column_types) = column_types.into_iter().collect::<Option<Vec<_>>>() else {
+        return Ok(None);
+    };
+    let columns = column_types
+        .iter_mut()
+        .zip(nullable)
+        .enumerate()
+        .map(|(index, (column, nullable))| {
+            column.column_type.nullable |= nullable;
+            if rows.len() > 1 && column.column_type.logical_type.is_integer() {
+                let declaration = &column.column_type.logical_type;
+                let precision = crate::set::numeric_accuracy(declaration, column.width).0;
+                column.width =
+                    sql_types::ColumnWidth::declared(precision, column.width.length(declaration));
+            }
+            Column {
+                id: index as u64,
+                name: values_column_name(index),
+                visibility: ColumnVisibility::Visible,
+                not_null_for_read: !column.column_type.nullable,
+                auto_increment: false,
+                generated: false,
+                width: column.width,
+                column_type: column.column_type.clone(),
+            }
+        })
+        .collect();
+    Ok(Some((
+        crate::BoundRelation::Values {
+            column_types,
+            cells,
+            generated: None,
+        },
+        columns,
+    )))
 }
 
 #[cfg(test)]

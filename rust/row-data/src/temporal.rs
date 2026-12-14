@@ -124,7 +124,9 @@ impl Temporal {
                 }
             }
             LogicalTypeId::Time => {
-                let (clock, sign) = text.strip_prefix(b"-").map_or((text, 1), |clock| (clock, -1));
+                let (clock, sign) = text
+                    .strip_prefix(b"-")
+                    .map_or((text, 1), |clock| (clock, -1));
                 let (hour, minute, second, microsecond) = parse_clock(clock, 3)?;
                 let seconds = i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second);
                 let magnitude = seconds * MICROS_PER_SECOND + i64::from(microsecond);
@@ -135,7 +137,16 @@ impl Temporal {
             }
             _ => return None,
         };
-        value.assign(target, precision, mode, dates, TemporalInputs::default(), OverflowPolicy::Error).ok()?
+        value
+            .assign(
+                target,
+                precision,
+                mode,
+                dates,
+                TemporalInputs::default(),
+                OverflowPolicy::Error,
+            )
+            .ok()?
     }
 
     /// Date-time and timestamp offsets are in microseconds. Timestamp offsets
@@ -162,7 +173,9 @@ impl Temporal {
         context: TemporalInputs<'_>,
         overflow: OverflowPolicy,
     ) -> Result<Option<Self>, Error> {
-        if precision > LogicalType::MAX_FRACTIONAL_SECONDS { return Err(Error::TypeMismatch); }
+        if precision > LogicalType::MAX_FRACTIONAL_SECONDS {
+            return Err(Error::TypeMismatch);
+        }
         let zone = context.time_zone;
         let value = match (self, target) {
             (Self::Date(_) | Self::CalendarDate(_), LogicalTypeId::Date)
@@ -178,35 +191,50 @@ impl Temporal {
                 }
             }
             (Self::CalendarDate(date), LogicalTypeId::DateTime | LogicalTypeId::Timestamp) => {
-                let midnight = Self::CalendarDateTime(CalendarDateTime { date, ..CalendarDateTime::default() });
+                let midnight = Self::CalendarDateTime(CalendarDateTime {
+                    date,
+                    ..CalendarDateTime::default()
+                });
                 if matches!(target, LogicalTypeId::Timestamp) {
                     return midnight.assign(target, precision, mode, dates, context, overflow);
                 }
                 Some(midnight)
             }
             (Self::DateTime(value), LogicalTypeId::Date) => Some(Self::Date(
-                value.map(|value| i32::try_from(value.div_euclid(MICROS_PER_DAY)))
-                    .transpose().map_err(|_| Error::TypeMismatch)?,
+                value
+                    .map(|value| i32::try_from(value.div_euclid(MICROS_PER_DAY)))
+                    .transpose()
+                    .map_err(|_| Error::TypeMismatch)?,
             )),
-            (Self::CalendarDateTime(value), LogicalTypeId::Date) => Some(Self::CalendarDate(value.date)),
+            (Self::CalendarDateTime(value), LogicalTypeId::Date) => {
+                Some(Self::CalendarDate(value.date))
+            }
             (Self::Date(_) | Self::CalendarDate(_), LogicalTypeId::Time) => Some(Self::Time(0)),
             (Self::DateTime(value), LogicalTypeId::Time) => {
                 let clock = value.map_or(0, |value| value.rem_euclid(MICROS_PER_DAY));
                 Some(Self::Time(mode.adjust(clock, precision)?))
             }
-            (Self::CalendarDateTime(value), LogicalTypeId::Time) => {
-                Some(Self::Time(mode.adjust(value.microseconds_since_midnight(), precision)?))
-            }
+            (Self::CalendarDateTime(value), LogicalTypeId::Time) => Some(Self::Time(
+                mode.adjust(value.microseconds_since_midnight(), precision)?,
+            )),
             (Self::DateTime(value), LogicalTypeId::DateTime) => {
                 adjust_epoch(value, precision, mode, Self::DateTime)?
             }
             (Self::Timestamp(value), LogicalTypeId::Timestamp) => {
                 adjust_epoch(value, precision, mode, Self::Timestamp)?
             }
-            (Self::Timestamp(value), LogicalTypeId::Date | LogicalTypeId::DateTime | LogicalTypeId::Time) => {
-                let local = value.map(|value| shift_by_zone(value, zone, true)).transpose()?;
+            (
+                Self::Timestamp(value),
+                LogicalTypeId::Date | LogicalTypeId::DateTime | LogicalTypeId::Time,
+            ) => {
+                let local = value
+                    .map(|value| shift_by_zone(value, zone, true))
+                    .transpose()?;
                 let value = match (dates, target) {
-                    (DateRepresentation::Calendar, LogicalTypeId::Date | LogicalTypeId::DateTime) => {
+                    (
+                        DateRepresentation::Calendar,
+                        LogicalTypeId::Date | LogicalTypeId::DateTime,
+                    ) => {
                         let Some(local) = CalendarDateTime::from_epoch(local) else {
                             return Ok(None);
                         };
@@ -230,7 +258,10 @@ impl Temporal {
             (Self::CalendarDateTime(value), LogicalTypeId::DateTime) => {
                 value.adjust(precision, mode)?.map(Self::CalendarDateTime)
             }
-            (Self::Time(duration), LogicalTypeId::Date | LogicalTypeId::DateTime | LogicalTypeId::Timestamp) => {
+            (
+                Self::Time(duration),
+                LogicalTypeId::Date | LogicalTypeId::DateTime | LogicalTypeId::Timestamp,
+            ) => {
                 let local = local_datetime_from_time(duration, context)?;
                 if let LogicalTypeId::Timestamp = target {
                     let utc = shift_by_zone(local, zone, false).map_err(|error| match error {
@@ -342,7 +373,9 @@ fn local_to_timestamp(
 
 impl FractionalSecondsMode {
     fn adjust(self, value: i64, precision: u8) -> Result<i64, Error> {
-        let unit = 10_i64.pow(u32::from(sql_types::LogicalType::MAX_FRACTIONAL_SECONDS - precision));
+        let unit = 10_i64.pow(u32::from(
+            sql_types::LogicalType::MAX_FRACTIONAL_SECONDS - precision,
+        ));
         let adjustment = match self {
             Self::Truncate => -(value % unit),
             Self::Round => {
@@ -406,11 +439,7 @@ impl CalendarDateTime {
         seconds * 1_000_000 + i64::from(self.microsecond)
     }
 
-    fn adjust(
-        mut self,
-        precision: u8,
-        mode: FractionalSecondsMode,
-    ) -> Result<Option<Self>, Error> {
+    fn adjust(mut self, precision: u8, mode: FractionalSecondsMode) -> Result<Option<Self>, Error> {
         if self.date.year > 9999 {
             return Ok(None);
         }

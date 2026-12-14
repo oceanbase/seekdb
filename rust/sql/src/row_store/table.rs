@@ -124,7 +124,9 @@ impl Table {
             let nullable = c.nullable && slot != 0;
             let length = i32::try_from(c.size).map_err(|_| Error::Unsupported)?;
             let logical_type = match c.data_type {
-                ColumnKind::Signed(id) if id.is_signed_integer() => LogicalType::integer(id).ok_or(Error::Unsupported)?,
+                ColumnKind::Signed(id) if id.is_signed_integer() => {
+                    LogicalType::integer(id).ok_or(Error::Unsupported)?
+                }
                 ColumnKind::Utf8mb4(rule) | ColumnKind::Utf8mb4Char(rule) if slot != 0 => {
                     let max_chars = length.try_into().map_err(|_| Error::Unsupported)?;
                     if matches!(c.data_type, ColumnKind::Utf8mb4Char(_)) {
@@ -133,19 +135,27 @@ impl Table {
                         LogicalType::varchar(max_chars, rule)
                     }
                 }
-                ColumnKind::Varbinary if slot != 0 => LogicalType::varbinary(length.try_into().map_err(|_| Error::Unsupported)?),
-                ColumnKind::Text(id, rule) if slot != 0 => LogicalType::text(id, rule).ok_or(Error::Unsupported)?,
-                ColumnKind::Blob(id) if slot != 0 => LogicalType::blob(id).ok_or(Error::Unsupported)?,
+                ColumnKind::Varbinary if slot != 0 => {
+                    LogicalType::varbinary(length.try_into().map_err(|_| Error::Unsupported)?)
+                }
+                ColumnKind::Text(id, rule) if slot != 0 => {
+                    LogicalType::text(id, rule).ok_or(Error::Unsupported)?
+                }
+                ColumnKind::Blob(id) if slot != 0 => {
+                    LogicalType::blob(id).ok_or(Error::Unsupported)?
+                }
                 _ => return Err(Error::Unsupported),
             };
             let column_type = ColumnDesc::new(logical_type.clone(), nullable);
             let default = if c.storage.has_current_default {
                 let raw = &c.storage.current_default;
                 let value = match &logical_type {
-                    default_type if let Some(kind) = default_type.integer_id() => match decode_integer(kind, raw) {
-                        Ok(IntegerDefault::Signed(value)) => TypedValue::bigint(value),
-                        _ => return Err(Error::Unsupported),
-                    },
+                    default_type if let Some(kind) = default_type.integer_id() => {
+                        match decode_integer(kind, raw) {
+                            Ok(IntegerDefault::Signed(value)) => TypedValue::bigint(value),
+                            _ => return Err(Error::Unsupported),
+                        }
+                    }
                     default_type if default_type.max_chars().is_some() => {
                         std::str::from_utf8(raw).map_err(|_| Error::Unsupported)?;
                         TypedValue::from_bytes(default_type, raw).map_err(|_| Error::Unsupported)?
@@ -273,7 +283,9 @@ impl Table {
             let bytes: Option<&[u8]> = match (logical_type.physical_type(), value.view()) {
                 (_, ScalarView::Null(_)) if column.nullable => None,
                 (PhysicalType::I64, ScalarView::Signed { value, .. })
-                    if let Some(width) = logical_type.integer_id().filter(|id| id.is_signed_integer()) =>
+                    if let Some(width) = logical_type
+                        .integer_id()
+                        .filter(|id| id.is_signed_integer()) =>
                 {
                     let shift = 64 - u32::from(width.integer_bits().expect("signed integer"));
                     if (value << shift) >> shift != value {
@@ -301,13 +313,18 @@ impl Table {
                 (PhysicalType::Bytes, ScalarView::Text { bytes: value, .. })
                     if logical_type.id().is_text_lob() =>
                 {
-                    if value.len() > logical_type.max_bytes().ok_or(Error::InvalidRow)? as usize || std::str::from_utf8(value).is_err() {
+                    if value.len() > logical_type.max_bytes().ok_or(Error::InvalidRow)? as usize
+                        || std::str::from_utf8(value).is_err()
+                    {
                         return Err(Error::InvalidRow);
                     }
                     Some(value)
                 }
                 (PhysicalType::Bytes, ScalarView::Binary { bytes: value, .. }) => {
-                    let limit = logical_type.max_bytes().filter(|_| logical_type.is_binary_string()).ok_or(Error::InvalidRow)?;
+                    let limit = logical_type
+                        .max_bytes()
+                        .filter(|_| logical_type.is_binary_string())
+                        .ok_or(Error::InvalidRow)?;
                     if value.len() > limit as usize {
                         return Err(Error::InvalidRow);
                     }
@@ -442,15 +459,19 @@ impl Table {
             } else {
                 let raw = &storage.original_default;
                 Some(match &descriptor.logical_type {
-                    logical_type if let Some(kind) = logical_type.integer_id() => match decode_integer(kind, raw) {
-                        Ok(IntegerDefault::Signed(v)) => v.to_le_bytes().to_vec(),
-                        _ => return Err(Error::Unsupported),
-                    },
-                    logical_type if logical_type.id() == LogicalTypeId::Char => std::str::from_utf8(raw)
-                        .map_err(|_| Error::InvalidRow)?
-                        .trim_end_matches(' ')
-                        .as_bytes()
-                        .to_vec(),
+                    logical_type if let Some(kind) = logical_type.integer_id() => {
+                        match decode_integer(kind, raw) {
+                            Ok(IntegerDefault::Signed(v)) => v.to_le_bytes().to_vec(),
+                            _ => return Err(Error::Unsupported),
+                        }
+                    }
+                    logical_type if logical_type.id() == LogicalTypeId::Char => {
+                        std::str::from_utf8(raw)
+                            .map_err(|_| Error::InvalidRow)?
+                            .trim_end_matches(' ')
+                            .as_bytes()
+                            .to_vec()
+                    }
                     _ => raw.clone(),
                 })
             };
@@ -541,7 +562,6 @@ pub(super) fn row_key(row: &[TypedValue]) -> Result<[u8; 8], Error> {
 mod tests {
     use super::*;
     use catalog_metadata::native_table::{ColumnLifetime, VersionedColumn};
-
 
     #[test]
     fn default_changes_do_not_reinterpret_older_images() {

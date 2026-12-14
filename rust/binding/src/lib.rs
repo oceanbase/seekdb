@@ -60,7 +60,6 @@ use std::{
     cell::{Cell, RefCell},
 };
 
-
 use catalog::{CatalogSnapshot, Column, ColumnVisibility, RelationLookup, TableName};
 pub use delete::BoundDelete;
 pub use cte::{BoundCommonTable, CommonTableRef};

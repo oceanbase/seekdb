@@ -300,7 +300,9 @@ impl VectorWriter {
                     ScalarView::Decimal { value: x, .. } => {
                         let mut items = Vec::with_capacity(row + 1);
                         items.extend((0..row).map(|i| match packed.get(i, declaration) {
-                            ScalarView::Decimal { value: x, .. } => Some(x.as_decimal().into_owned()),
+                            ScalarView::Decimal { value: x, .. } => {
+                                Some(x.as_decimal().into_owned())
+                            }
                             _ => None,
                         }));
                         items.push(Some(x.as_decimal().into_owned()));

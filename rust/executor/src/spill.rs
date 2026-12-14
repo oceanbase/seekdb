@@ -193,7 +193,7 @@ impl Drop for Spill<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scalar::{TextCollation,};
+    use scalar::{TextCollation};
 
     #[test]
     fn restore_keeps_declarations_nulls_order_and_arbitrary_bytes() {

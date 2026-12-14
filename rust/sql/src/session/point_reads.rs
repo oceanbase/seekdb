@@ -127,8 +127,14 @@ fn compile_template(
     };
     let plan = compile_read(access, query, true).ok()?;
     let table = plan.primary_point_table()?;
-    let Some(width) =
-        plan.parameter_types(1).into_iter().next().flatten().as_ref().and_then(LogicalType::integer_id).filter(|id| id.is_signed_integer())
+    let Some(width) = plan
+        .parameter_types(1)
+        .into_iter()
+        .next()
+        .flatten()
+        .as_ref()
+        .and_then(LogicalType::integer_id)
+        .filter(|id| id.is_signed_integer())
     else {
         return None;
     };

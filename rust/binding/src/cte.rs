@@ -170,7 +170,10 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             frame.deferred_child_checks.set(true);
         }
         if has_variable_projection_casts(&query)
-            && query.projection.iter().any(|column| column.expression.operand_type().is_none())
+            && query
+                .projection
+                .iter()
+                .any(|column| column.expression.operand_type().is_none())
         {
             return Ok(None);
         }
@@ -337,7 +340,8 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     }
     for (column, output) in working_columns.iter_mut().zip(&anchor.projection) {
         if crate::set::is_null_output(&output.expression) {
-            column.column_type = sql_types::ColumnDesc::new(sql_types::LogicalType::varbinary(0), true);
+            column.column_type =
+                sql_types::ColumnDesc::new(sql_types::LogicalType::varbinary(0), true);
         } else if column.column_type.id() == LogicalTypeId::Null {
             return Ok(None);
         }

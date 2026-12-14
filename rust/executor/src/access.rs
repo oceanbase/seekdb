@@ -29,12 +29,14 @@ fn resolve_key(
     use scalar::{Error, ScalarView};
     match key {
         PrimaryKeyOperand::Signed(value) => Ok(Some(i128::from(value))),
-        PrimaryKeyOperand::Parameter(slot) => match &parameters.get(slot).ok_or(Error::MissingInput)?.view() {
-            ScalarView::Null(_) => Ok(None),
-            ScalarView::Signed { value, .. } => Ok(Some(i128::from(*value))),
-            ScalarView::Unsigned { value, .. } => Ok(Some(i128::from(*value))),
-            _ => Err(Error::TypeMismatch),
-        },
+        PrimaryKeyOperand::Parameter(slot) => {
+            match &parameters.get(slot).ok_or(Error::MissingInput)?.view() {
+                ScalarView::Null(_) => Ok(None),
+                ScalarView::Signed { value, .. } => Ok(Some(i128::from(*value))),
+                ScalarView::Unsigned { value, .. } => Ok(Some(i128::from(*value))),
+                _ => Err(Error::TypeMismatch),
+            }
+        }
     }
 }
 

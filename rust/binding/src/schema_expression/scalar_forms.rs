@@ -17,7 +17,6 @@ use parser::expression;
 use sql_types::cast::{CastSyntax, StringCastKind, TemporalCastKind};
 use parser::{Node, NodeKind};
 
-
 pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>), Error>> {
     let mut cast = SchemaCastType::default();
     let mut charset = String::new();
@@ -41,7 +40,9 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
         let operation = match target {
             CastSyntax::Integer(id) if id.is_signed_integer() => Op::CastSigned,
             CastSyntax::Integer(_) => Op::CastUnsigned,
-            CastSyntax::Decimal { precision, scale, .. } => {
+            CastSyntax::Decimal {
+                precision, scale, ..
+            } => {
                 cast.precision = i16::from(precision);
                 cast.scale = i16::from(scale);
                 Op::CastDecimal
@@ -51,7 +52,11 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
                 cast.scale = -1;
                 Op::CastFloat
             }
-            CastSyntax::Double => { cast.precision = -1; cast.scale = -1; Op::CastDouble }
+            CastSyntax::Double => {
+                cast.precision = -1;
+                cast.scale = -1;
+                Op::CastDouble
+            }
             CastSyntax::Json => Op::CastJson,
             CastSyntax::Temporal { kind, scale } => {
                 cast.scale = scale;

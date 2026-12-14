@@ -15,10 +15,13 @@
 use super::*;
 use std::sync::Arc;
 fn binary(bytes: &[u8]) -> ScalarView<'_> {
-    ScalarView::Binary { bytes, kind: BinaryKind::String {
+    ScalarView::Binary {
+        bytes,
+        kind: BinaryKind::String {
             fixed: false,
             declaration: 2,
-        } }
+        },
+    }
 }
 use crate::{CalendarDate, CalendarDateTime};
 use sql_types::{TextCollation};
@@ -51,8 +54,16 @@ fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
 #[test]
 fn sql_ordering_can_equate_distinct_text_bytes() {
     let text_type = TextCollation::Utf8mb4GeneralCi;
-    let left = ScalarView::Text { bytes: b"A ", collation: text_type, kind: TextKind::Varchar(2) };
-    let right = ScalarView::Text { bytes: b"a", collation: text_type, kind: TextKind::Varchar(2) };
+    let left = ScalarView::Text {
+        bytes: b"A ",
+        collation: text_type,
+        kind: TextKind::Varchar(2),
+    };
+    let right = ScalarView::Text {
+        bytes: b"a",
+        collation: text_type,
+        kind: TextKind::Varchar(2),
+    };
     assert_eq!(
         left.compare_for_ordering(right, NullOrder::First),
         Ok(Ordering::Equal)
@@ -84,8 +95,14 @@ fn floating_values_order_nan_after_numbers_and_treat_signed_zero_as_equal() {
 
 #[test]
 fn calendar_zero_values_and_nulls_have_separate_ordering() {
-    let zero = ScalarView::Temporal { value: Temporal::Date(None), precision: 0 };
-    let before_epoch = ScalarView::Temporal { value: Temporal::Date(Some(-1)), precision: 0 };
+    let zero = ScalarView::Temporal {
+        value: Temporal::Date(None),
+        precision: 0,
+    };
+    let before_epoch = ScalarView::Temporal {
+        value: Temporal::Date(Some(-1)),
+        precision: 0,
+    };
     assert_eq!(zero.compare(before_epoch), Ok(Ordering::Less));
     assert_eq!(
         zero.compare_for_ordering(ScalarView::Null(&LogicalType::NULL), NullOrder::First),

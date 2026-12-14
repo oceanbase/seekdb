@@ -11,7 +11,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-
 use std::num::IntErrorKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +47,10 @@ impl StoredDefaults<'_> {
     }
 }
 
-pub fn decode_integer(kind: sql_types::LogicalTypeId, raw: &[u8]) -> Result<IntegerDefault, DecodeError> {
+pub fn decode_integer(
+    kind: sql_types::LogicalTypeId,
+    raw: &[u8],
+) -> Result<IntegerDefault, DecodeError> {
     let text = std::str::from_utf8(raw).map_err(|_| DecodeError::Invalid)?;
     let value = text.parse::<i128>().map_err(|error| match error.kind() {
         IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => DecodeError::OutOfRange,
@@ -69,15 +71,23 @@ pub fn decode_integer(kind: sql_types::LogicalTypeId, raw: &[u8]) -> Result<Inte
 mod tests {
     use super::*;
 
-
     #[test]
     fn integer_defaults_validate_width_without_datetime_context() {
         let tiny = sql_types::LogicalTypeId::I8;
         let big = sql_types::LogicalTypeId::U64;
-        assert_eq!(decode_integer(tiny, b"-128"), Ok(IntegerDefault::Signed(-128)));
+        assert_eq!(
+            decode_integer(tiny, b"-128"),
+            Ok(IntegerDefault::Signed(-128))
+        );
         assert_eq!(decode_integer(tiny, b"128"), Err(DecodeError::OutOfRange));
-        assert_eq!(decode_integer(big, b"18446744073709551615"), Ok(IntegerDefault::Unsigned(u64::MAX)));
-        assert_eq!(decode_integer(big, b"18446744073709551616"), Err(DecodeError::OutOfRange));
+        assert_eq!(
+            decode_integer(big, b"18446744073709551615"),
+            Ok(IntegerDefault::Unsigned(u64::MAX))
+        );
+        assert_eq!(
+            decode_integer(big, b"18446744073709551616"),
+            Err(DecodeError::OutOfRange)
+        );
         assert_eq!(decode_integer(big, b"-1"), Err(DecodeError::OutOfRange));
     }
 

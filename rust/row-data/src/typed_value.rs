@@ -17,9 +17,7 @@
 
 use crate::{CalendarDate, CalendarDateTime, DecimalRef, Error, ScalarView, Temporal, Truth};
 use sql_decimal::Decimal;
-use sql_types::{TextCollation,
-    LogicalType,
-    LogicalTypeId as Id, PhysicalType, };
+use sql_types::{TextCollation, LogicalType, LogicalTypeId as Id, PhysicalType};
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -115,7 +113,9 @@ impl TypedValue {
     }
 
     pub fn unsigned_integer(width: sql_types::LogicalTypeId, n: u64) -> Result<Self, Error> {
-        if !width.is_unsigned_integer() || i128::from(n) > width.integer_bounds().ok_or(Error::TypeMismatch)?.1 {
+        if !width.is_unsigned_integer()
+            || i128::from(n) > width.integer_bounds().ok_or(Error::TypeMismatch)?.1
+        {
             return Err(Error::TypeMismatch);
         }
         Ok(Self(Repr::Unsigned(width, n)))
@@ -138,9 +138,7 @@ impl TypedValue {
 
     pub fn set(declaration: &LogicalType, mask: u64) -> Result<Self, Error> {
         let domain = declaration.labels().ok_or(Error::TypeMismatch)?;
-        if declaration.id() != Id::Set
-            || mask.checked_shr(domain.len() as u32).unwrap_or(0) != 0
-        {
+        if declaration.id() != Id::Set || mask.checked_shr(domain.len() as u32).unwrap_or(0) != 0 {
             return Err(Error::TypeMismatch);
         }
         Ok(Self(Repr::Set(Arc::new((declaration.clone(), mask)))))
@@ -155,8 +153,7 @@ impl TypedValue {
 
     pub fn decimal_with_type(declaration: &LogicalType, value: Decimal) -> Result<Self, Error> {
         let (precision, scale) = declaration.decimal_parts().ok_or(Error::TypeMismatch)?;
-        if value.scale() != scale || value.required_precision() > precision
-        {
+        if value.scale() != scale || value.required_precision() > precision {
             return Err(Error::TypeMismatch);
         }
         Ok(Self(Repr::Decimal(Arc::new((declaration.clone(), value)))))
@@ -167,7 +164,9 @@ impl TypedValue {
     }
 
     pub fn temporal_at(value: Temporal, precision: u8) -> Result<Self, Error> {
-        if precision > LogicalType::MAX_FRACTIONAL_SECONDS { return Err(Error::TypeMismatch); }
+        if precision > LogicalType::MAX_FRACTIONAL_SECONDS {
+            return Err(Error::TypeMismatch);
+        }
         Ok(Self(match value {
             Temporal::Date(v) => Repr::Date(v),
             Temporal::CalendarDate(v) => Repr::CalendarDate(v),
@@ -265,7 +264,9 @@ impl TypedValue {
             return Ok(());
         }
         if let Some(limit) = declaration.id().lob_max_bytes() {
-            if bytes.len() > limit as usize || (declaration.id().is_text_lob() && std::str::from_utf8(bytes).is_err()) {
+            if bytes.len() > limit as usize
+                || (declaration.id().is_text_lob() && std::str::from_utf8(bytes).is_err())
+            {
                 return Err(Error::TypeMismatch);
             }
         } else if !matches!(declaration.id(), Id::Json | Id::Geometry) {
@@ -290,9 +291,7 @@ impl TypedValue {
     }
     fn fits_inline(t: &LogicalType, len: usize) -> bool {
         (len <= 8 && t.max_chars().is_some())
-            || (len <= 10
-                && t.binary_width()
-                    .is_some_and(|b| b <= u16::MAX.into()))
+            || (len <= 10 && t.binary_width().is_some_and(|b| b <= u16::MAX.into()))
             || (len <= 12 && t.id().is_blob())
     }
 
@@ -315,7 +314,15 @@ impl TypedValue {
     }
 
     pub fn with_text_type(self, target: Option<TextCollation>) -> Self {
-        if let (ScalarView::Text { bytes, collation: actual, .. }, Some(text)) = (self.view(), target) {
+        if let (
+            ScalarView::Text {
+                bytes,
+                collation: actual,
+                ..
+            },
+            Some(text),
+        ) = (self.view(), target)
+        {
             if actual != text {
                 if let Repr::Long(pair) = &self.0 {
                     return Self::text(pair.1.clone(), text);
@@ -387,67 +394,111 @@ impl TypedValue {
             Repr::Null(t) => V::Null(t),
             Repr::Signed(w, n) => V::Signed { value: *n, id: *w },
             Repr::Unsigned(w, n) => V::Unsigned { value: *n, id: *w },
-            Repr::Bit(t, n) => V::Bit { value: *n, width: *t },
-            Repr::Float32(t, n) => V::Float32 { value: *n, format: *t },
-            Repr::Float64(t, n) => V::Float64 { value: *n, format: *t },
-            Repr::Decimal(pair) => V::Decimal { value: DecimalRef::Scalar(&pair.1), declaration: &pair.0 },
-            Repr::Enum(index, t) => V::Enum { index: *index, declaration: t },
-            Repr::Set(pair) => V::Set { mask: pair.1, declaration: &pair.0 },
+            Repr::Bit(t, n) => V::Bit {
+                value: *n,
+                width: *t,
+            },
+            Repr::Float32(t, n) => V::Float32 {
+                value: *n,
+                format: *t,
+            },
+            Repr::Float64(t, n) => V::Float64 {
+                value: *n,
+                format: *t,
+            },
+            Repr::Decimal(pair) => V::Decimal {
+                value: DecimalRef::Scalar(&pair.1),
+                declaration: &pair.0,
+            },
+            Repr::Enum(index, t) => V::Enum {
+                index: *index,
+                declaration: t,
+            },
+            Repr::Set(pair) => V::Set {
+                mask: pair.1,
+                declaration: &pair.0,
+            },
             Repr::ShortBinary {
                 len,
                 max_bytes,
                 fixed,
 
                 bytes,
-            } => V::Binary { bytes: &bytes[..*len as usize], kind: BinaryKind::String {
+            } => V::Binary {
+                bytes: &bytes[..*len as usize],
+                kind: BinaryKind::String {
                     fixed: *fixed,
                     declaration: u32::from(*max_bytes),
-                } },
-            Repr::ShortBlob { len, kind, bytes } => {
-                V::Binary { bytes: &bytes[..*len as usize], kind: BinaryKind::Blob(*kind) }
-            }
+                },
+            },
+            Repr::ShortBlob { len, kind, bytes } => V::Binary {
+                bytes: &bytes[..*len as usize],
+                kind: BinaryKind::Blob(*kind),
+            },
             Repr::ShortChar {
                 len,
                 text,
                 max_chars,
                 bytes,
-            } => V::Text { bytes: &bytes[..*len as usize], collation: *text, kind: TextKind::Char(*max_chars) },
+            } => V::Text {
+                bytes: &bytes[..*len as usize],
+                collation: *text,
+                kind: TextKind::Char(*max_chars),
+            },
             Repr::ShortVarchar {
                 len,
                 text,
                 max_chars,
                 bytes,
-            } => V::Text { bytes: &bytes[..*len as usize], collation: *text, kind: TextKind::Varchar(*max_chars) },
+            } => V::Text {
+                bytes: &bytes[..*len as usize],
+                collation: *text,
+                kind: TextKind::Varchar(*max_chars),
+            },
             Repr::Long(pair) => V::from_bytes(&pair.0, &pair.1),
-            Repr::Date(v) => V::Temporal { value: Temporal::Date(*v), precision: 0 },
-            Repr::Year(v) => V::Temporal { value: Temporal::Year(*v), precision: 0 },
-            Repr::CalendarDate(v) => V::Temporal { value: Temporal::CalendarDate(*v), precision: 0 },
-            Repr::CalendarDateTime(f, v) => {
-                V::Temporal { value: Temporal::CalendarDateTime(*v), precision: *f }
-            }
-            Repr::ZeroDateTime(f) => {
-                V::Temporal { value: Temporal::DateTime(None), precision: *f }
-            }
-            Repr::DateTime(f, v) => {
-                V::Temporal { value: Temporal::DateTime(Some(*v)), precision: *f }
-            }
-            Repr::ZeroTimestamp(f) => {
-                V::Temporal { value: Temporal::Timestamp(None), precision: *f }
-            }
-            Repr::Timestamp(f, v) => {
-                V::Temporal { value: Temporal::Timestamp(Some(*v)), precision: *f }
-            }
-            Repr::Time(f, v) => V::Temporal { value: Temporal::Time(*v), precision: *f },
+            Repr::Date(v) => V::Temporal {
+                value: Temporal::Date(*v),
+                precision: 0,
+            },
+            Repr::Year(v) => V::Temporal {
+                value: Temporal::Year(*v),
+                precision: 0,
+            },
+            Repr::CalendarDate(v) => V::Temporal {
+                value: Temporal::CalendarDate(*v),
+                precision: 0,
+            },
+            Repr::CalendarDateTime(f, v) => V::Temporal {
+                value: Temporal::CalendarDateTime(*v),
+                precision: *f,
+            },
+            Repr::ZeroDateTime(f) => V::Temporal {
+                value: Temporal::DateTime(None),
+                precision: *f,
+            },
+            Repr::DateTime(f, v) => V::Temporal {
+                value: Temporal::DateTime(Some(*v)),
+                precision: *f,
+            },
+            Repr::ZeroTimestamp(f) => V::Temporal {
+                value: Temporal::Timestamp(None),
+                precision: *f,
+            },
+            Repr::Timestamp(f, v) => V::Temporal {
+                value: Temporal::Timestamp(Some(*v)),
+                precision: *f,
+            },
+            Repr::Time(f, v) => V::Temporal {
+                value: Temporal::Time(*v),
+                precision: *f,
+            },
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryKind {
-    String {
-        fixed: bool,
-        declaration: u32,
-    },
+    String { fixed: bool, declaration: u32 },
     Blob(Id),
 }
 
@@ -464,21 +515,54 @@ impl ScalarView<'_> {
             Self::Signed { id: w, .. } => t.id() == w && w.is_signed_integer(),
             Self::Unsigned { id: w, .. } => t.id() == w && w.is_unsigned_integer(),
             Self::Bit { width: b, .. } => t.bit_width() == Some(b),
-            Self::Float32 { format: f, .. } | Self::Float64 { format: f, .. } => self.type_id() == t.id() && f == crate::value::FloatFormat::from_type(t),
-            Self::Temporal { value: v, precision: p } => v.id() == t.id() && p == t.fractional_seconds_precision().unwrap_or(0),
+            Self::Float32 { format: f, .. } | Self::Float64 { format: f, .. } => {
+                self.type_id() == t.id() && f == crate::value::FloatFormat::from_type(t)
+            }
+            Self::Temporal {
+                value: v,
+                precision: p,
+            } => v.id() == t.id() && p == t.fractional_seconds_precision().unwrap_or(0),
             Self::Decimal { declaration: d, .. } => t == d,
-            Self::Enum { declaration: domain, .. } | Self::Set { declaration: domain, .. } | Self::Null(domain) => domain == t,
-            Self::Text { collation: text, kind: TextKind::Varchar(max_chars), .. } => {
-                t.id() == Id::Varchar && t.max_chars() == Some(max_chars) && t.collation() == Some(text)
+            Self::Enum {
+                declaration: domain,
+                ..
             }
-            Self::Text { collation: text, kind: TextKind::Char(max_chars), .. } => {
-                t.id() == Id::Char && t.max_chars() == Some(max_chars) && t.collation() == Some(text)
+            | Self::Set {
+                declaration: domain,
+                ..
             }
-            Self::Text { collation: text, kind: TextKind::Text(id), .. } => t.id() == id && t.text_collation() == Some(text),
-            Self::Binary { kind: BinaryKind::Blob(id), .. } => t.id() == id,
-            Self::Binary { kind: BinaryKind::String { fixed, declaration }, .. } => {
-                (t.id() == Id::Binary) == fixed && t.binary_width() == Some(declaration)
+            | Self::Null(domain) => domain == t,
+            Self::Text {
+                collation: text,
+                kind: TextKind::Varchar(max_chars),
+                ..
+            } => {
+                t.id() == Id::Varchar
+                    && t.max_chars() == Some(max_chars)
+                    && t.collation() == Some(text)
             }
+            Self::Text {
+                collation: text,
+                kind: TextKind::Char(max_chars),
+                ..
+            } => {
+                t.id() == Id::Char
+                    && t.max_chars() == Some(max_chars)
+                    && t.collation() == Some(text)
+            }
+            Self::Text {
+                collation: text,
+                kind: TextKind::Text(id),
+                ..
+            } => t.id() == id && t.text_collation() == Some(text),
+            Self::Binary {
+                kind: BinaryKind::Blob(id),
+                ..
+            } => t.id() == id,
+            Self::Binary {
+                kind: BinaryKind::String { fixed, declaration },
+                ..
+            } => (t.id() == Id::Binary) == fixed && t.binary_width() == Some(declaration),
             Self::Json(_) => t.id() == Id::Json,
             Self::Geometry(_) => t.id() == Id::Geometry,
         }
@@ -490,44 +574,64 @@ impl ScalarView<'_> {
             Self::Signed { value: n, id: w } => Repr::Signed(w, n),
             Self::Unsigned { value: n, id: w } => Repr::Unsigned(w, n),
             Self::Bit { value: n, width: t } => Repr::Bit(t, n),
-            Self::Float32 { value: n, format: t } => Repr::Float32(t, n),
-            Self::Float64 { value: n, format: t } => Repr::Float64(t, n),
-            Self::Enum { index: n, declaration: t } => Repr::Enum(n, t.clone()),
-            Self::Set { mask: n, declaration: t } => Repr::Set(Arc::new((t.clone(), n))),
-            Self::Decimal { value, declaration: t } => {
-                Repr::Decimal(Arc::new((t.clone(), value.as_decimal().into_owned())))
-            }
-            Self::Temporal { value, precision: t } => {
-                return TypedValue::temporal_at(value, t).expect("checked precision")
-            }
-            Self::Text { bytes, collation: text, kind: TextKind::Varchar(max_chars) } if bytes.len() <= 8 => {
-                Repr::ShortVarchar {
-                    len: bytes.len() as u8,
-                    text,
-                    max_chars,
-                    bytes: inline(bytes),
-                }
-            }
-            Self::Text { bytes, collation: text, kind: TextKind::Char(max_chars) } if bytes.len() <= 8 => {
-                Repr::ShortChar {
-                    len: bytes.len() as u8,
-                    text,
-                    max_chars,
-                    bytes: inline(bytes),
-                }
-            }
-            Self::Binary { bytes, kind: BinaryKind::String { fixed, declaration } }
-                if bytes.len() <= 10 && declaration <= u16::MAX.into() =>
-            {
-                Repr::ShortBinary {
-                    len: bytes.len() as u8,
-                    fixed,
-                    max_bytes: declaration as u16,
+            Self::Float32 {
+                value: n,
+                format: t,
+            } => Repr::Float32(t, n),
+            Self::Float64 {
+                value: n,
+                format: t,
+            } => Repr::Float64(t, n),
+            Self::Enum {
+                index: n,
+                declaration: t,
+            } => Repr::Enum(n, t.clone()),
+            Self::Set {
+                mask: n,
+                declaration: t,
+            } => Repr::Set(Arc::new((t.clone(), n))),
+            Self::Decimal {
+                value,
+                declaration: t,
+            } => Repr::Decimal(Arc::new((t.clone(), value.as_decimal().into_owned()))),
+            Self::Temporal {
+                value,
+                precision: t,
+            } => return TypedValue::temporal_at(value, t).expect("checked precision"),
+            Self::Text {
+                bytes,
+                collation: text,
+                kind: TextKind::Varchar(max_chars),
+            } if bytes.len() <= 8 => Repr::ShortVarchar {
+                len: bytes.len() as u8,
+                text,
+                max_chars,
+                bytes: inline(bytes),
+            },
+            Self::Text {
+                bytes,
+                collation: text,
+                kind: TextKind::Char(max_chars),
+            } if bytes.len() <= 8 => Repr::ShortChar {
+                len: bytes.len() as u8,
+                text,
+                max_chars,
+                bytes: inline(bytes),
+            },
+            Self::Binary {
+                bytes,
+                kind: BinaryKind::String { fixed, declaration },
+            } if bytes.len() <= 10 && declaration <= u16::MAX.into() => Repr::ShortBinary {
+                len: bytes.len() as u8,
+                fixed,
+                max_bytes: declaration as u16,
 
-                    bytes: inline(bytes),
-                }
-            }
-            Self::Binary { bytes, kind: BinaryKind::Blob(kind) } if bytes.len() <= 12 => Repr::ShortBlob {
+                bytes: inline(bytes),
+            },
+            Self::Binary {
+                bytes,
+                kind: BinaryKind::Blob(kind),
+            } if bytes.len() <= 12 => Repr::ShortBlob {
                 len: bytes.len() as u8,
                 kind,
                 bytes: inline(bytes),
@@ -561,15 +665,28 @@ impl TypedValue {
             {
                 Self::unsigned_integer(width, n)
             }
-            ScalarView::Bit { value: n, .. } => Self::bit_value(target.bit_width().ok_or(mismatch)?, n),
-            ScalarView::Float32 { value: n, .. } if target.id() == Id::F32 || target.id() == Id::UnsignedF32 && n >= 0. => {
-                Ok(Self(Repr::Float32(crate::value::FloatFormat::from_type(target), n)))
+            ScalarView::Bit { value: n, .. } => {
+                Self::bit_value(target.bit_width().ok_or(mismatch)?, n)
             }
-            ScalarView::Float64 { value: n, .. } if target.id() == Id::F64 || target.id() == Id::UnsignedF64 && n >= 0. => {
-                Ok(Self(Repr::Float64(crate::value::FloatFormat::from_type(target), n)))
+            ScalarView::Float32 { value: n, .. }
+                if target.id() == Id::F32 || target.id() == Id::UnsignedF32 && n >= 0. =>
+            {
+                Ok(Self(Repr::Float32(
+                    crate::value::FloatFormat::from_type(target),
+                    n,
+                )))
             }
-            ScalarView::Temporal { value: v, .. } if v.id() == target.id() =>
-                Self::temporal_at(v, target.fractional_seconds_precision().unwrap_or(0)),
+            ScalarView::Float64 { value: n, .. }
+                if target.id() == Id::F64 || target.id() == Id::UnsignedF64 && n >= 0. =>
+            {
+                Ok(Self(Repr::Float64(
+                    crate::value::FloatFormat::from_type(target),
+                    n,
+                )))
+            }
+            ScalarView::Temporal { value: v, .. } if v.id() == target.id() => {
+                Self::temporal_at(v, target.fractional_seconds_precision().unwrap_or(0))
+            }
             ScalarView::Decimal { declaration, .. } if target.id() == Id::Decimal => {
                 if declaration == target {
                     return Ok(self);
@@ -579,15 +696,19 @@ impl TypedValue {
                 };
                 Self::decimal_with_type(target, Arc::unwrap_or_clone(pair).1)
             }
-            ScalarView::Text { collation: actual, .. } if target.text_collation() == Some(actual) => {
-                self.bind_bytes(target)
-            }
+            ScalarView::Text {
+                collation: actual, ..
+            } if target.text_collation() == Some(actual) => self.bind_bytes(target),
             ScalarView::Binary { .. }
                 if target.id().is_blob() || target.binary_width().is_some() =>
             {
                 self.bind_bytes(target)
             }
-            ScalarView::Enum { declaration: t, .. } | ScalarView::Set { declaration: t, .. } if t == target => Ok(self),
+            ScalarView::Enum { declaration: t, .. } | ScalarView::Set { declaration: t, .. }
+                if t == target =>
+            {
+                Ok(self)
+            }
             ScalarView::Json(_) | ScalarView::Geometry(_) if self.type_id() == target.id() => {
                 Ok(self)
             }

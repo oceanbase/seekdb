@@ -107,7 +107,10 @@ mod enum_set_tests {
         let original = en(vec![a.clone(), b.clone()], ci);
         assert_eq!(original, original.clone());
         assert_ne!(original, en(vec![b.clone(), a.clone()], ci));
-        assert_ne!(original, en(vec![a.clone(), b.clone()], TextCollation::Utf8mb4Bin));
+        assert_ne!(
+            original,
+            en(vec![a.clone(), b.clone()], TextCollation::Utf8mb4Bin)
+        );
         assert_ne!(original, LogicalType::set(vec![a, b], ci).unwrap());
     }
 }
@@ -119,16 +122,29 @@ mod lob_tests {
     fn width_thresholds_include_one_byte_above_the_assignment_limit() {
         use LogicalTypeId::*;
         for (width, binary, id) in [
-            (0,true,Blob), (256,true,TinyBlob), (257,true,Blob),
-            (65_536,true,Blob), (65_537,true,MediumBlob),
-            (0,false,Text), (64,false,TinyText), (65,false,Text),
-            (16_384,false,Text), (16_385,false,MediumText),
-            (4_194_304,false,MediumText), (4_194_305,false,LongText),
-            (134_217_727,false,LongText),
+            (0, true, Blob),
+            (256, true, TinyBlob),
+            (257, true, Blob),
+            (65_536, true, Blob),
+            (65_537, true, MediumBlob),
+            (0, false, Text),
+            (64, false, TinyText),
+            (65, false, Text),
+            (16_384, false, Text),
+            (16_385, false, MediumText),
+            (4_194_304, false, MediumText),
+            (4_194_305, false, LongText),
+            (134_217_727, false, LongText),
         ] {
             assert_eq!(LogicalTypeId::lob_for_width(width, binary), Ok(id));
         }
-        assert_eq!(LogicalTypeId::lob_for_width(134_217_728,false),Err(134_217_727));
-        assert_eq!(LogicalTypeId::lob_for_width(u32::MAX,true),Err(536_870_911));
+        assert_eq!(
+            LogicalTypeId::lob_for_width(134_217_728, false),
+            Err(134_217_727)
+        );
+        assert_eq!(
+            LogicalTypeId::lob_for_width(u32::MAX, true),
+            Err(536_870_911)
+        );
     }
 }

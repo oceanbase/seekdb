@@ -109,7 +109,12 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let mut operands = vec![document, path];
         operands.extend(arguments.map(crate::scalar::json_option_integer));
         return Ok(crate::scalar::json_returning(
-            parser::expression::JsonDocumentFunction::Query,target, "json_query", operands.into_boxed_slice(), context, collation,
+            parser::expression::JsonDocumentFunction::Query,
+            target,
+            "json_query",
+            operands.into_boxed_slice(),
+            context,
+            collation,
         ));
     }
     if let Some(input) = crate::scalar::json_value_input(input) {
@@ -130,7 +135,12 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             operands.push(value);
         }
         return Ok(crate::scalar::json_returning(
-            parser::expression::JsonDocumentFunction::Value,target, "json_value", operands.into_boxed_slice(), context, collation,
+            parser::expression::JsonDocumentFunction::Value,
+            target,
+            "json_value",
+            operands.into_boxed_slice(),
+            context,
+            collation,
         ));
     }
     if let Some((function, name, arguments)) = input.scalar_function() {
@@ -146,34 +156,65 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         // The LOAD executor supplies the file variable types after resolution.
         return Ok(Some(match function {
             ScalarFunction::Numeric(function) => BoundExpr::Numeric {
-                function, name: name.as_bytes().into(), operands, return_type: None, nullable: true, precision: -1,
+                function,
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                precision: -1,
             },
             ScalarFunction::Round => BoundExpr::Round {
                 name: name.as_bytes().into(),
                 operands,
-                return_type: None, nullable: true, precision: -1,
+                return_type: None,
+                nullable: true,
+                precision: -1,
             },
             ScalarFunction::Truncate => BoundExpr::Truncate {
                 operands,
-                return_type: None, nullable: true, precision: -1,
+                return_type: None,
+                nullable: true,
+                precision: -1,
             },
             ScalarFunction::Power => BoundExpr::Power {
                 name: name.as_bytes().into(),
                 operands,
-                return_type: None, nullable: true, precision: -1,
+                return_type: None,
+                nullable: true,
+                precision: -1,
             },
             ScalarFunction::Logarithm => crate::scalar::logarithm(name, operands.into_vec(), None),
             ScalarFunction::StringEdit(function) => BoundExpr::StringEdit {
-                function, name: name.as_bytes().into(), operands, return_type: None, nullable: true, length: -1,
+                function,
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                length: -1,
             },
             ScalarFunction::Trim(function) => BoundExpr::Trim {
-                function, name: name.as_bytes().into(), operands, return_type: None, nullable: true, length: -1,
+                function,
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                length: -1,
             },
             ScalarFunction::StringLength(kind) => BoundExpr::StringLength {
-                kind, name: name.as_bytes().into(), operands, return_type: None, nullable: true, precision: -1,
+                kind,
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                precision: -1,
             },
             ScalarFunction::StringInteger(function) => BoundExpr::StringInteger {
-                function, name: name.as_bytes().into(), operands, return_type: None, nullable: true, precision: -1,
+                function,
+                name: name.as_bytes().into(),
+                operands,
+                return_type: None,
+                nullable: true,
+                precision: -1,
             },
             ScalarFunction::JsonDocument(function) => {
                 let Some(value) = crate::scalar::json_document(function, name, operands) else {
@@ -185,27 +226,43 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
                 uppercase: matches!(function, ScalarFunction::Upper),
                 name: name.as_bytes().into(),
                 operands,
-                return_type: None, nullable: true, length: -1,
+                return_type: None,
+                nullable: true,
+                length: -1,
             },
             ScalarFunction::Concat => BoundExpr::Concat {
-                syntax: crate::ConcatSyntax::Function(name).own_names(), operands, return_type: None, nullable: true, length: -1,
+                syntax: crate::ConcatSyntax::Function(name).own_names(),
+                operands,
+                return_type: None,
+                nullable: true,
+                length: -1,
             },
             ScalarFunction::ConcatWs => BoundExpr::Concat {
-                syntax: crate::ConcatSyntax::WithSeparator(name).own_names(), operands, return_type: None, nullable: true, length: -1,
+                syntax: crate::ConcatSyntax::WithSeparator(name).own_names(),
+                operands,
+                return_type: None,
+                nullable: true,
+                length: -1,
             },
             ScalarFunction::IfNull => BoundExpr::IfNull {
                 name: name.as_bytes().into(),
                 operands,
-                return_type: None, nullable: true, display_width: sql_types::ColumnWidth::Default,
+                return_type: None,
+                nullable: true,
+                display_width: sql_types::ColumnWidth::Default,
             },
             ScalarFunction::Coalesce => BoundExpr::Coalesce {
                 operands,
-                return_type: None, nullable: true, display_width: sql_types::ColumnWidth::Default,
+                return_type: None,
+                nullable: true,
+                display_width: sql_types::ColumnWidth::Default,
             },
             ScalarFunction::NullIf => BoundExpr::NullIf {
                 name: name.as_bytes().into(),
                 operands,
-                return_type: None, nullable: true, display_width: sql_types::ColumnWidth::Default,
+                return_type: None,
+                nullable: true,
+                display_width: sql_types::ColumnWidth::Default,
             },
         }));
     }
@@ -279,11 +336,21 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         return Ok(Some(BoundExpr::Predicate(Box::new(predicate))));
     }
     if let Some((value, name)) = input.explicit_collation() {
-        let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else { return Ok(None) };
+        let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else {
+            return Ok(None);
+        };
         let Some(name) = name_case_collation(name, Some(context.case_sensitive_table_names), false)
-            .catalog_name(name) else { return Ok(None) };
-        let Some(collation) = catalog.explicit_collation(name, 0) else { return Ok(None) };
-        return Ok(Some(BoundExpr::Collate { value: Box::new(value), target: crate::bound::CollationTarget::Deferred(collation) }));
+            .catalog_name(name)
+        else {
+            return Ok(None);
+        };
+        let Some(collation) = catalog.explicit_collation(name, 0) else {
+            return Ok(None);
+        };
+        return Ok(Some(BoundExpr::Collate {
+            value: Box::new(value),
+            target: crate::bound::CollationTarget::Deferred(collation),
+        }));
     }
     if let Some((operand, target, charset)) = crate::scalar::scalar_cast(input) {
         let Some(value) = bind_set_value(operand, context, catalog, depth + 1)? else {
@@ -295,7 +362,10 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         };
         return Ok(Some(BoundExpr::Cast {
             value: Box::new(value),
-            output: CastOutput::Deferred { syntax: target, collation },
+            output: CastOutput::Deferred {
+                syntax: target,
+                collation,
+            },
         }));
     }
     if let Some(signs) = input.numeric_signs() {
@@ -318,13 +388,14 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         return Ok(operand.map(|value| value.with_numeric_signs(signs.negations)));
     }
     if let Some(value) = input.bitwise_negation() {
-        return Ok(bind_set_value(value, context, catalog, depth + 1)?.map(|operand| {
-            BoundExpr::Bitwise {
+        return Ok(
+            bind_set_value(value, context, catalog, depth + 1)?.map(|operand| BoundExpr::Bitwise {
                 operator: BitwiseOperator::Not,
                 operands: Box::new([operand]),
-                return_type: None, nullable: true,
-            }
-        }));
+                return_type: None,
+                nullable: true,
+            }),
+        );
     }
     if let Some((operator, left, right)) = input.binary_expression() {
         if let Some((operator, inputs)) = logical_operands(operator, left, right) {
@@ -361,20 +432,35 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             return Ok(None);
         };
         let value = match operator {
-            Operator::Arithmetic(operator) => {
-                BoundExpr::Arithmetic(Box::new(Arithmetic { operator, left, right, return_type: None, nullable: true, precision: -1 }))
-            }
+            Operator::Arithmetic(operator) => BoundExpr::Arithmetic(Box::new(Arithmetic {
+                operator,
+                left,
+                right,
+                return_type: None,
+                nullable: true,
+                precision: -1,
+            })),
             Operator::Bitwise(operator) => BoundExpr::Bitwise {
                 operator,
                 operands: Box::new([left, right]),
-                return_type: None, nullable: true,
+                return_type: None,
+                nullable: true,
             },
             Operator::Comparison(operator) => {
                 let comparison_type = crate::type_rules::comparison_type(&left, &right);
-                BoundExpr::Predicate(Box::new(BoundPredicate::Compare { operator, comparison_type, left, right }))
+                BoundExpr::Predicate(Box::new(BoundPredicate::Compare {
+                    operator,
+                    comparison_type,
+                    left,
+                    right,
+                }))
             }
             Operator::Concat => BoundExpr::Concat {
-                syntax: crate::ConcatSyntax::Operator, operands: Box::new([left, right]), return_type: None, nullable: true, length: -1,
+                syntax: crate::ConcatSyntax::Operator,
+                operands: Box::new([left, right]),
+                return_type: None,
+                nullable: true,
+                length: -1,
             },
         };
         return Ok(Some(value));

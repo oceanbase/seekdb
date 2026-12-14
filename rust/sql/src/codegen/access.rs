@@ -25,7 +25,7 @@ use binding::bound::{
     BoundColumnRef,
 };
 use sql_types::column::{LogicalTypeId, BINARY_COLLATION};
-use sql_types::{TextCollation, };
+use sql_types::{TextCollation};
 
 pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
@@ -133,20 +133,27 @@ pub(super) fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Opt
         BoundExpr::SignedInteger { value, .. } => Some(TypedValue::bigint(*value)),
         BoundExpr::Literal(literal)
             if column.column_type.id() == LogicalTypeId::Varchar
-                && column.column_type.collation() == literal.return_type.collation().map_or(BINARY_COLLATION, TextCollation::catalog_id) =>
+                && column.column_type.collation()
+                    == literal
+                        .return_type
+                        .collation()
+                        .map_or(BINARY_COLLATION, TextCollation::catalog_id) =>
         {
-            match (literal.return_type.collation().map_or(BINARY_COLLATION, TextCollation::catalog_id), literal.form) {
+            match (
+                literal
+                    .return_type
+                    .collation()
+                    .map_or(BINARY_COLLATION, TextCollation::catalog_id),
+                literal.form,
+            ) {
                 (BINARY_COLLATION, LiteralForm::Hex | LiteralForm::Text) => {
                     Some(TypedValue::binary(literal.bytes.as_ref().into()))
                 }
                 (id, LiteralForm::Text) => {
                     let rule = TextCollation::from_catalog_id(id)?;
-                    ColumnKind::Utf8mb4(rule).supports_native_index_key().then(|| {
-                        TypedValue::text(
-                            literal.bytes.as_ref().into(),
-                            rule,
-                        )
-                    })
+                    ColumnKind::Utf8mb4(rule)
+                        .supports_native_index_key()
+                        .then(|| TypedValue::text(literal.bytes.as_ref().into(), rule))
                 }
                 _ => None,
             }
@@ -186,11 +193,11 @@ mod tests {
     use super::*;
     use binding::bound::{BoundLiteral, CatalogColumnId, ColumnIdentity, ComparisonType};
 
-
     #[test]
     fn text_index_lookup_preserves_the_supported_collation() {
         let lookup = |rule: TextCollation| {
-            let column_type = sql_types::ColumnDesc::new(sql_types::LogicalType::varchar(12, rule), false);
+            let column_type =
+                sql_types::ColumnDesc::new(sql_types::LogicalType::varchar(12, rule), false);
             let predicate = BoundPredicate::Compare {
                 operator: Comparison::Equal,
                 comparison_type: ComparisonType::Text(rule),
@@ -209,8 +216,10 @@ mod tests {
             };
             index_search_key(&[predicate], 17)
         };
-        assert!(matches!(lookup(TextCollation::Utf8mb4GeneralCi).as_ref().map(TypedValue::view), Some(row_data::ScalarView::Text { bytes, collation: text_type, .. })
-            if bytes == "É".as_bytes() && text_type == TextCollation::Utf8mb4GeneralCi));
+        assert!(
+            matches!(lookup(TextCollation::Utf8mb4GeneralCi).as_ref().map(TypedValue::view), Some(row_data::ScalarView::Text { bytes, collation: text_type, .. })
+            if bytes == "É".as_bytes() && text_type == TextCollation::Utf8mb4GeneralCi)
+        );
         assert!(lookup(TextCollation::Utf8mb4UnicodeCi).is_none());
         assert!(lookup(TextCollation::Utf8mb4Bin).is_none());
     }

@@ -18,8 +18,7 @@ use pgwire::error::PgWireResult;
 use pgwire::messages::data::DataRow;
 use row_data::{RowView, ScalarView, TypedValue};
 use sql::SelectColumn;
-use sql_types::{
-    LogicalType, LogicalTypeId, TextCollation, };
+use sql_types::{LogicalType, LogicalTypeId, TextCollation};
 
 use sql::QueryError;
 
@@ -232,8 +231,13 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<TypedVal
                             })?;
                         Some(TypedValue::unsigned(value))
                     } else {
-                        Some(TypedValue::decimal(sql_decimal::Decimal::from_sql_text(bytes)
-                                .map_err(|_| error("22P02", "invalid numeric parameter"))?).map_err(|_| error("22003", "numeric parameter out of range"))?)
+                        Some(
+                            TypedValue::decimal(
+                                sql_decimal::Decimal::from_sql_text(bytes)
+                                    .map_err(|_| error("22P02", "invalid numeric parameter"))?,
+                            )
+                            .map_err(|_| error("22003", "numeric parameter out of range"))?,
+                        )
                     }
                 }
                 _ => {

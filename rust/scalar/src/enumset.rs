@@ -27,9 +27,18 @@ pub(crate) fn cast(
         ScalarView::Null(_) => Ok(TypedValue::null(declaration.clone())),
         ScalarView::Signed { value, .. } => cast_integer(declaration, value as u64, policy),
         ScalarView::Unsigned { value, .. } => cast_integer(declaration, value, policy),
-        ScalarView::Enum { index, declaration: source, .. } if source.id() == LogicalTypeId::Enum && declaration.id() == LogicalTypeId::Enum => {
-            if index == 0 { return Ok(TypedValue::enumeration(declaration, 0)?); }
-            let label = source.labels().and_then(|labels| labels.get(usize::from(index - 1))).ok_or(Error::DataTruncated)?;
+        ScalarView::Enum {
+            index,
+            declaration: source,
+            ..
+        } if source.id() == LogicalTypeId::Enum && declaration.id() == LogicalTypeId::Enum => {
+            if index == 0 {
+                return Ok(TypedValue::enumeration(declaration, 0)?);
+            }
+            let label = source
+                .labels()
+                .and_then(|labels| labels.get(usize::from(index - 1)))
+                .ok_or(Error::DataTruncated)?;
             parse_enum(declaration, label, policy)
         }
         ScalarView::Text { bytes, .. } => match declaration.id() {
@@ -48,12 +57,22 @@ pub(crate) fn to_text(
 ) -> Result<TypedValue, Error> {
     let bytes = match (declaration.id(), value) {
         (_, ScalarView::Null(_)) => return Ok(TypedValue::NULL),
-        (LogicalTypeId::Enum, ScalarView::Enum { index, declaration: t, .. }) if t == declaration => {
-            enum_label(declaration, index)?
-        }
-        (LogicalTypeId::Set, ScalarView::Set { mask, declaration: t, .. }) if t == declaration => {
-            set_labels(declaration, mask)?
-        }
+        (
+            LogicalTypeId::Enum,
+            ScalarView::Enum {
+                index,
+                declaration: t,
+                ..
+            },
+        ) if t == declaration => enum_label(declaration, index)?,
+        (
+            LogicalTypeId::Set,
+            ScalarView::Set {
+                mask,
+                declaration: t,
+                ..
+            },
+        ) if t == declaration => set_labels(declaration, mask)?,
         _ => return Err(Error::TypeMismatch),
     };
     Ok(TypedValue::text(bytes, text_type))
@@ -63,7 +82,8 @@ fn enum_label(declaration: &LogicalType, index: u16) -> Result<Arc<[u8]>, Error>
     match index.checked_sub(1) {
         None => Ok(Arc::from([])),
         Some(index) => declaration
-            .labels().ok_or(Error::TypeMismatch)?
+            .labels()
+            .ok_or(Error::TypeMismatch)?
             .get(usize::from(index))
             .cloned()
             .ok_or(Error::DataTruncated),
@@ -76,7 +96,12 @@ fn set_labels(declaration: &LogicalType, mask: u64) -> Result<Arc<[u8]>, Error> 
     }
     let mut bytes = Vec::new();
     let count = declaration.labels().expect("label domain").len();
-    for (index, label) in declaration.labels().expect("label domain").iter().enumerate() {
+    for (index, label) in declaration
+        .labels()
+        .expect("label domain")
+        .iter()
+        .enumerate()
+    {
         let bit = 1_u64 << index;
         if mask & bit != 0 && !label.is_empty() {
             bytes.extend_from_slice(label);
@@ -94,7 +119,9 @@ fn cast_integer(
     policy: OverflowPolicy,
 ) -> Result<TypedValue, Error> {
     match declaration.id() {
-        LogicalTypeId::Enum if value != 0 && value <= declaration.labels().expect("label domain").len() as u64 => {
+        LogicalTypeId::Enum
+            if value != 0 && value <= declaration.labels().expect("label domain").len() as u64 =>
+        {
             Ok(TypedValue::enumeration(declaration, value as u16)?)
         }
         LogicalTypeId::Enum => truncated(TypedValue::enumeration(declaration, 0)?, policy),
@@ -116,8 +143,8 @@ fn parse_enum(
 ) -> Result<TypedValue, Error> {
     if let Some(index) = find_label(declaration, trim_spaces(bytes)) {
         Ok(TypedValue::enumeration(declaration, (index + 1) as u16)?)
-    } else if let Some(value) =
-        parse_unsigned(bytes).filter(|&n| n <= declaration.labels().expect("label domain").len() as u64)
+    } else if let Some(value) = parse_unsigned(bytes)
+        .filter(|&n| n <= declaration.labels().expect("label domain").len() as u64)
     {
         Ok(TypedValue::enumeration(declaration, value as u16)?)
     } else {
@@ -163,7 +190,8 @@ fn mask_limit(declaration: &LogicalType) -> u64 {
 
 fn find_label(declaration: &LogicalType, bytes: &[u8]) -> Option<usize> {
     let collation = declaration.collation()?;
-    declaration.labels()?
+    declaration
+        .labels()?
         .iter()
         .position(|label| collation.compare_no_pad(bytes, label) == Ordering::Equal)
 }

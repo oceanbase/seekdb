@@ -63,7 +63,14 @@ impl BindCase for BoundCase {
         } else {
             BoundExpr::Null
         };
-        Ok(Some(Self { operand, arms: bound_arms, otherwise, return_type: None, nullable: true, display_width: sql_types::ColumnWidth::Default }))
+        Ok(Some(Self {
+            operand,
+            arms: bound_arms,
+            otherwise,
+            return_type: None,
+            nullable: true,
+            display_width: sql_types::ColumnWidth::Default,
+        }))
     }
 }
 
@@ -121,22 +128,34 @@ impl<'sql> CaseInput<'sql> {
         };
         let Some(mut bound) = BoundCase::bind_parts(
             self.operand.as_ref(),
-            self.arms.iter().map(|[condition, value]| (condition, value)),
+            self.arms
+                .iter()
+                .map(|[condition, value]| (condition, value)),
             Some(&self.otherwise),
             bind,
-        )? else {
+        )?
+        else {
             return Ok(None);
         };
-        let values = bound.arms.iter().map(|arm| &arm[1])
+        let values = bound
+            .arms
+            .iter()
+            .map(|arm| &arm[1])
             .chain(std::iter::once(&bound.otherwise));
         crate::type_rules::explicit_collation(values.clone())?;
-        let Some(result) = result_type(values, context.connection_collation) else { return Ok(None); };
+        let Some(result) = result_type(values, context.connection_collation) else {
+            return Ok(None);
+        };
         if let Some((declaration, width, nullable)) = result {
             bound.nullable = nullable;
             bound.display_width = width;
             bound.return_type = Some(declaration);
         } else if matches!(bound.otherwise, BoundExpr::Null)
-            && bound.arms.iter().all(|[_, value]| matches!(value, BoundExpr::Null)) {
+            && bound
+                .arms
+                .iter()
+                .all(|[_, value]| matches!(value, BoundExpr::Null))
+        {
             bound.return_type = Some(LogicalType::NULL);
         }
         Ok(Some(BoundExpr::Case(Box::new(bound))))
@@ -146,11 +165,13 @@ impl<'sql> CaseInput<'sql> {
 pub(crate) fn result_type<'a>(
     values: impl Iterator<Item = &'a BoundExpr> + Clone,
     connection_collation: u16,
-) -> Option<Option<(LogicalType,ColumnWidth,bool)>> {
-    if let Some((declaration,nullable)) = crate::scalar::conditional_label_type(values.clone(), connection_collation) {
+) -> Option<Option<(LogicalType, ColumnWidth, bool)>> {
+    if let Some((declaration, nullable)) =
+        crate::scalar::conditional_label_type(values.clone(), connection_collation)
+    {
         return Some(Some((declaration, ColumnWidth::Default, nullable)));
     }
-    let mut merged: Option<(LogicalType,ColumnWidth)> = None;
+    let mut merged: Option<(LogicalType, ColumnWidth)> = None;
     let mut nullable = false;
     let mut integral = 0;
     let mut fractional = 0;
@@ -167,8 +188,14 @@ pub(crate) fn result_type<'a>(
             }
         }
         let exact = arm_type.is_integer() || arm_type.id() == LogicalTypeId::Decimal;
-        if (!exact && !matches!(arm_type.id(), LogicalTypeId::Varchar | LogicalTypeId::Varbinary))
-            || merged.as_ref().is_some_and(|(previous,_)| previous.id().is_numeric() != exact)
+        if (!exact
+            && !matches!(
+                arm_type.id(),
+                LogicalTypeId::Varchar | LogicalTypeId::Varbinary
+            ))
+            || merged
+                .as_ref()
+                .is_some_and(|(previous, _)| previous.id().is_numeric() != exact)
         {
             return None;
         }
@@ -187,7 +214,9 @@ pub(crate) fn result_type<'a>(
             Some((arm_type, value.width()))
         };
     }
-    let Some((mut declaration, mut width)) = merged else { return Some(None); };
+    let Some((mut declaration, mut width)) = merged else {
+        return Some(None);
+    };
     if declaration.id().is_numeric() {
         promote_small_integer(&mut declaration);
         let precision = integral.checked_add(fractional)?.min(65);

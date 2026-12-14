@@ -17,12 +17,10 @@ use parser::{
     query::{Query, SetQuery},
 };
 
-
-
 use sql_types::{ColumnWidth, LogicalType};
 use crate::{
-    BindError, BindingCatalog, BoundQuery, BoundExpr, OutputColumn,
-    BindingContext, QueryUse, SelectOptions, Sources, bind_query_block,
+    BindError, BindingCatalog, BoundQuery, BoundExpr, OutputColumn, BindingContext, QueryUse,
+    SelectOptions, Sources, bind_query_block,
     cte::{CteScope, bind_common_tables},
     namespace::{Namespace, QueryScope, defer_host_group_checks},
     tail::{TailInput, TailScope},
@@ -113,7 +111,11 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                     return Ok(None);
                 };
                 projection.push(OutputColumn {
-                    expression: set_output(index, input_type, set_nullable(&column.expression, pull_up)),
+                    expression: set_output(
+                        index,
+                        input_type,
+                        set_nullable(&column.expression, pull_up),
+                    ),
                     source_name: column.source_name.clone(),
                     original_name: None,
                     display_name: column.display_name.clone(),
@@ -128,10 +130,17 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             for (index, (column, input)) in
                 projection.iter_mut().zip(&branch.projection).enumerate()
             {
-                let left = column.expression.operand_type().map(|declaration| (declaration.clone(), column.expression.width()));
-                let Some(merged) = set_input_type(&input.expression).and_then(|right| merge_types(left, right))
-                else { return Ok(None) };
-                let nullable = column.expression.nullable() || set_nullable(&input.expression, pull_up);
+                let left = column
+                    .expression
+                    .operand_type()
+                    .map(|declaration| (declaration.clone(), column.expression.width()));
+                let Some(merged) =
+                    set_input_type(&input.expression).and_then(|right| merge_types(left, right))
+                else {
+                    return Ok(None);
+                };
+                let nullable =
+                    column.expression.nullable() || set_nullable(&input.expression, pull_up);
                 column.expression = set_output(index, merged, nullable);
             }
         }
@@ -239,34 +248,41 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
 // Only these specific empty results contribute a NULL input to set inference.
 // A missing parameter constraint alone must never be treated as NULL.
 pub(crate) fn is_null_output(expression: &BoundExpr) -> bool {
-    expression.is_null_literal() || matches!(expression, BoundExpr::JsonDocument { .. } | BoundExpr::StringLength { .. } if expression.try_return_type().is_some_and(|declaration|declaration.id()==LogicalTypeId::Null)) || matches!(
-        expression,
-        BoundExpr::IfNull {
+    expression.is_null_literal()
+        || matches!(expression, BoundExpr::JsonDocument { .. } | BoundExpr::StringLength { .. } if expression.try_return_type().is_some_and(|declaration|declaration.id()==LogicalTypeId::Null))
+        || matches!(
+            expression,
+            BoundExpr::IfNull {
                 return_type: None,
                 ..
-            }
-            | BoundExpr::Coalesce {
+            } | BoundExpr::Coalesce {
                 return_type: None,
                 ..
-            }
-            | BoundExpr::Truncate {
+            } | BoundExpr::Truncate {
                 return_type: None,
                 ..
-            }
-            | BoundExpr::StringLength {
+            } | BoundExpr::StringLength {
                 kind: parser::expression::StringLengthKind::Characters,
                 return_type: None,
                 ..
+            } | BoundExpr::OutputColumn {
+                return_type: None,
+                ..
             }
-            | BoundExpr::OutputColumn { return_type: None, .. }
-    )
+        )
 }
 
 fn set_nullable(expression: &BoundExpr, pull_up: bool) -> bool {
-    expression.nullable() || is_null_output(expression) || (!pull_up && !matches!(expression, BoundExpr::Column(_)))
+    expression.nullable()
+        || is_null_output(expression)
+        || (!pull_up && !matches!(expression, BoundExpr::Column(_)))
 }
 
-fn set_output(index: usize, output: Option<(LogicalType, ColumnWidth)>, nullable: bool) -> BoundExpr {
+fn set_output(
+    index: usize,
+    output: Option<(LogicalType, ColumnWidth)>,
+    nullable: bool,
+) -> BoundExpr {
     let (return_type, display_width) = output.unzip();
     BoundExpr::OutputColumn {
         index: crate::OutputOrdinal(index),
@@ -276,7 +292,7 @@ fn set_output(index: usize, output: Option<(LogicalType, ColumnWidth)>, nullable
     }
 }
 
-fn set_input_type(expression: &BoundExpr) -> Option<Option<(LogicalType,ColumnWidth)>> {
+fn set_input_type(expression: &BoundExpr) -> Option<Option<(LogicalType, ColumnWidth)>> {
     if is_null_output(expression) {
         return Some(None);
     }
@@ -289,8 +305,10 @@ fn set_input_type(expression: &BoundExpr) -> Option<Option<(LogicalType,ColumnWi
 /// Widen a compatible string bound without changing the collation or the
 /// display attributes of an unrelated type.
 pub(crate) fn widen_string(left: &mut LogicalType, right: &LogicalType) {
-    if left.id() == right.id() && left.collation() == right.collation()
-        && (right.max_chars() > left.max_chars() || right.binary_width() > left.binary_width()) {
+    if left.id() == right.id()
+        && left.collation() == right.collation()
+        && (right.max_chars() > left.max_chars() || right.binary_width() > left.binary_width())
+    {
         *left = right.clone();
     }
 }
@@ -298,8 +316,12 @@ pub(crate) fn widen_string(left: &mut LogicalType, right: &LogicalType) {
 pub(crate) fn merge_types(
     left: Option<(LogicalType, ColumnWidth)>,
     right: Option<(LogicalType, ColumnWidth)>,
-) -> Option<Option<(LogicalType,ColumnWidth)>> {
-    if left.iter().chain(&right).any(|(declaration,_)| declaration.id().is_enum_or_set()) {
+) -> Option<Option<(LogicalType, ColumnWidth)>> {
+    if left
+        .iter()
+        .chain(&right)
+        .any(|(declaration, _)| declaration.id().is_enum_or_set())
+    {
         // The caller decides whether to project ENUM and SET as label strings.
         return None;
     }
@@ -316,9 +338,14 @@ pub(crate) fn merge_types(
         return Some(Some((left, width)));
     }
     if let (Some(a), Some(b)) = (left.integer_id(), right.integer_id()) {
-        let precision = numeric_accuracy(&left, left_width).0.max(numeric_accuracy(&right, right_width).0);
+        let precision = numeric_accuracy(&left, left_width)
+            .0
+            .max(numeric_accuracy(&right, right_width).0);
         let merged = crate::types::number(merge_integers(a, b), precision, 0)?;
-        return Some(Some((merged, ColumnWidth::declared(precision,precision.into()))));
+        return Some(Some((
+            merged,
+            ColumnWidth::declared(precision, precision.into()),
+        )));
     }
     let exact = |value: &LogicalType| value.is_integer() || value.decimal_parts().is_some();
     if exact(&left) && exact(&right) {
@@ -326,16 +353,27 @@ pub(crate) fn merge_types(
         let (right_digits, right_scale) = numeric_accuracy(&right, right_width);
         let scale = left_scale.max(right_scale).min(30);
         let precision = (left_digits.max(right_digits) + scale).min(65);
-        return Some(Some((crate::types::number(LogicalTypeId::Decimal, precision, scale)?, ColumnWidth::Length(precision.into()))));
+        return Some(Some((
+            crate::types::number(LogicalTypeId::Decimal, precision, scale)?,
+            ColumnWidth::Length(precision.into()),
+        )));
     }
-    let (mut string, other, width) = if left.id() == LogicalTypeId::Varchar { (left, right, right_width) } else { (right, left, left_width) };
+    let (mut string, other, width) = if left.id() == LogicalTypeId::Varchar {
+        (left, right, right_width)
+    } else {
+        (right, left, left_width)
+    };
     if string.id() == LogicalTypeId::Varchar && other.is_integer() {
         let length = u32::try_from(numeric_accuracy(&other, width).0).ok()?;
         if length > string.max_chars()? {
             string = LogicalType::varchar(length, string.collation()?);
         }
-    } else if string.id() == other.id() && string.collation() == other.collation()
-        && matches!(string.id(), LogicalTypeId::Varchar | LogicalTypeId::Varbinary)
+    } else if string.id() == other.id()
+        && string.collation() == other.collation()
+        && matches!(
+            string.id(),
+            LogicalTypeId::Varchar | LogicalTypeId::Varbinary
+        )
     {
         widen_string(&mut string, &other);
     } else {
@@ -347,7 +385,10 @@ pub(crate) fn merge_types(
 pub(crate) fn numeric_accuracy(declaration: &LogicalType, width: ColumnWidth) -> (i16, i16) {
     let precision = width.precision(declaration);
     match declaration.integer_id() {
-        Some(integer) => (precision.max(crate::types::integer_display_precision(integer)), 0),
+        Some(integer) => (
+            precision.max(crate::types::integer_display_precision(integer)),
+            0,
+        ),
         None => (precision - declaration.scale(), declaration.scale()),
     }
 }
@@ -361,14 +402,27 @@ pub(crate) fn promote_small_integer(declaration: &mut LogicalType) {
     }
 }
 
-fn merge_integers(left: sql_types::LogicalTypeId, right: sql_types::LogicalTypeId) -> LogicalTypeId {
+fn merge_integers(
+    left: sql_types::LogicalTypeId,
+    right: sql_types::LogicalTypeId,
+) -> LogicalTypeId {
     use LogicalTypeId::*;
-    if left == right { return left; }
+    if left == right {
+        return left;
+    }
     let has = |id| left == id || right == id;
     if left.is_signed_integer() && right.is_signed_integer() {
-        if has(I64) { I64 } else { I32 }
+        if has(I64) {
+            I64
+        } else {
+            I32
+        }
     } else if left.is_unsigned_integer() && right.is_unsigned_integer() {
-        if has(U64) { U64 } else { U32 }
+        if has(U64) {
+            U64
+        } else {
+            U32
+        }
     } else if has(U64) {
         Decimal
     } else if has(I64) || has(U32) {

@@ -17,7 +17,7 @@ use crate::{
     canonical_datetime, cast_integer,
 };
 use row_data::{DateRepresentation, FractionalSecondsMode, OverflowPolicy, Temporal};
-use sql_types::{LogicalType, LogicalTypeId, };
+use sql_types::{LogicalType, LogicalTypeId};
 
 #[derive(Clone, Copy)]
 pub struct AssignmentMode {
@@ -103,9 +103,7 @@ pub(super) fn apply(
                     if overflow == OverflowPolicy::Error {
                         Err(Error::ValueTooLong)
                     } else {
-                        Ok(TypedValue::binary(
-                            bytes[..target as usize].into(),
-                        ))
+                        Ok(TypedValue::binary(bytes[..target as usize].into()))
                     }
                 },
             )
@@ -185,7 +183,8 @@ fn assign_temporal(
         .and_then(|temporal| {
             temporal
                 .assign(
-                    target.id(), target.fractional_seconds_precision().unwrap_or(0),
+                    target.id(),
+                    target.fractional_seconds_precision().unwrap_or(0),
                     mode,
                     DateRepresentation::Epoch,
                     context.temporal(),
