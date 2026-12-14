@@ -98,6 +98,9 @@ impl RowStore {
     ) -> Result<(), Error> {
         self.0.write_or_watch(tx, statement, target, mutation)
             .map_err(|error| match error {
+                engine::WriteError::Tablet(engine::TabletError::Transaction(
+                    engine::TransactionError::DuplicateKey { .. },
+                )) => Error::DuplicateKey { tablet: target.tablet },
                 engine::WriteError::Tablet(error) => error.into(),
                 engine::WriteError::Conflict(release) => Error::RowConflict(release),
             })
@@ -129,8 +132,8 @@ impl RowStore {
         table: &Table,
         row: &[Value],
     ) -> Result<(), Error> {
-        let key = row_key(row)?;
         let value = table.encode(row, None)?;
+        let key = row_key(row)?;
         self.write_row(
             tx,
             statement,

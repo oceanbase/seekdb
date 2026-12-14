@@ -67,12 +67,9 @@ fn failed_statement_does_not_publish_partial_writes() {
     let mut run = |sql: &str| query(&mut session, sql);
     run("CREATE TABLE t (id BIGINT PRIMARY KEY)").unwrap();
     run("INSERT INTO t VALUES (1)").unwrap();
-    assert!(matches!(
-        run("INSERT INTO t VALUES (2), (1)"),
-        Err(QueryError::Transaction(
-            engine::TransactionError::DuplicateKey { .. }
-        ))
-    ));
+    let error = run("INSERT INTO t VALUES (2), (1)").unwrap_err().into_diagnostic().unwrap();
+    assert_eq!(error.state, sql_error::SqlState::UNIQUE_VIOLATION);
+    assert_eq!(error.detail.as_deref(), Some("Key (id)=(1) already exists."));
     run("BEGIN").unwrap();
     run("INSERT INTO t VALUES (2)").unwrap();
     run("ROLLBACK").unwrap();

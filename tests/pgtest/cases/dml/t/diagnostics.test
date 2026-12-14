@@ -1,0 +1,37 @@
+--disable_query_log
+CREATE TABLE checked_rows(id BIGINT PRIMARY KEY, label VARCHAR(3) NOT NULL, n BIGINT);
+INSERT INTO checked_rows VALUES (1,'a',7), (2,'b',8);
+CREATE UNIQUE INDEX by_n ON checked_rows(n);
+--error 23502
+INSERT INTO checked_rows VALUES (NULL,'c',9);
+--error 23502
+INSERT INTO checked_rows VALUES (3,'c',9), (4,NULL,10);
+--error 23502
+UPDATE checked_rows SET label=NULL WHERE id=2;
+--error 22001
+INSERT INTO checked_rows VALUES (3,'abcd',9);
+--error 22001
+UPDATE checked_rows SET label='abcd' WHERE id=2;
+--error 23505
+INSERT INTO checked_rows VALUES (2,'c',9);
+--error 23505
+UPDATE checked_rows SET n=7 WHERE id=2;
+--error 22003
+SELECT 9223372036854775807+1;
+--error 22012
+SELECT 1/0;
+--error 22012
+SELECT 5%0;
+--error 22012
+INSERT INTO checked_rows VALUES (3,'c',1/(2-2));
+BEGIN;
+SAVEPOINT ok;
+--error 22012
+SELECT n / (id-1) FROM checked_rows WHERE id=1;
+--error 25P02
+SELECT 1;
+ROLLBACK TO SAVEPOINT ok;
+SELECT id, label, n, n/2 AS half FROM checked_rows ORDER BY id;
+COMMIT;
+SELECT -7/2 AS quotient, 10%3 AS remainder_value, NULL/0 AS empty_value;
+DROP TABLE checked_rows;

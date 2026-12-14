@@ -31,6 +31,7 @@ struct TableLayout {
 
 #[derive(Clone)]
 pub struct Table {
+    pub(crate) name: std::sync::Arc<str>,
     relation: native_catalog::RelationId,
     pub(super) tablet: TabletId,
     pub(super) write_target: engine::WriteTarget,
@@ -43,7 +44,7 @@ pub struct Table {
 }
 
 impl Table {
-    pub(crate) fn new(table: native_catalog::Table) -> Result<Self, Error> {
+    pub(crate) fn new(name: &str, table: native_catalog::Table) -> Result<Self, Error> {
         let schema = table.columns().map_err(|_| Error::InvalidRow)?;
         let (
             TableLayout {
@@ -54,6 +55,7 @@ impl Table {
             physical,
         ) = Self::versioned_layout(schema)?;
         Ok(Table {
+            name: name.into(),
             relation: table.id,
             tablet: table.tablet,
             write_target: table.write_target(),
@@ -277,6 +279,7 @@ impl Table {
             let integer;
             let bytes: Option<&[u8]> = match (column.ty, value) {
                 (_, Value::Null) if column.nullable => None,
+                (_, Value::Null) => return Err(Error::NotNull { slot }),
                 (SqlType::Integer(IntegerType::Signed(width)), Value::Signed(value))
                     if (*value << (64 - width as u32)) >> (64 - width as u32) == *value =>
                 {
