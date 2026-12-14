@@ -32,26 +32,20 @@ use allocation::{Space, Delta, Install};
 
 const REFERENCE_SIZE: usize = 24;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
-    Metadata(crate::kv::Error),
-    Storage(storage::sstable::Error),
+    #[error("manifest metadata failure: {0}")]
+    Metadata(#[from] crate::kv::Error),
+    #[error("manifest storage failure: {0}")]
+    Storage(#[from] storage::sstable::Error),
+    #[error("corrupt manifest")]
     Corrupt,
+    #[error("stale manifest")]
     Stale,
+    #[error("manifest fenced")]
     Fenced,
-    CommitUnknown(Box<Error>),
-}
-
-impl From<crate::kv::Error> for Error {
-    fn from(error: crate::kv::Error) -> Self {
-        Self::Metadata(error)
-    }
-}
-
-impl From<storage::sstable::Error> for Error {
-    fn from(error: storage::sstable::Error) -> Self {
-        Self::Storage(error)
-    }
+    #[error("manifest commit outcome unknown: {0}")]
+    CommitUnknown(#[source] Box<Error>),
 }
 
 impl From<BlockError> for Error {

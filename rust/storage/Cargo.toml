@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+thiserror = { workspace = true }
 compression = { workspace = true }
 smallvec = "1.16.2"
 file-io = { workspace = true }

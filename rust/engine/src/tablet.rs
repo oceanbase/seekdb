@@ -56,21 +56,35 @@ use transaction::{
     TabletFreezeBoundary, TabletId, TabletPublication, VisibleVersion,
 };
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Error {
-    Store(crate::kv::Error),
-    Sstable(storage::sstable::Error),
-    Manifest(sstable_manifest::Error),
-    Transaction(transaction::Error),
-    CommitUnknown(Box<Error>),
+    #[error("tablet metadata failure: {0}")]
+    Store(#[from] crate::kv::Error),
+    #[error("tablet SSTable failure: {0}")]
+    Sstable(#[from] storage::sstable::Error),
+    #[error("tablet manifest failure: {0}")]
+    Manifest(#[source] sstable_manifest::Error),
+    #[error("tablet transaction failure: {0}")]
+    Transaction(#[source] transaction::Error),
+    #[error("tablet commit outcome unknown: {0}")]
+    CommitUnknown(#[source] Box<Error>),
+    #[error("invalid tablet")]
     InvalidTablet,
+    #[error("unregistered tablet {0:?}")]
     UnregisteredTablet(TabletId),
+    #[error("stale tablet root")]
     StaleRoot,
+    #[error("tablet cutoff pending")]
     CutoffPending,
+    #[error("invalid tablet export")]
     InvalidExport,
+    #[error("tablet deadline expired")]
     DeadlineExpired,
-    Transfer(std::io::Error),
+    #[error("tablet transfer failure: {0}")]
+    Transfer(#[source] std::io::Error),
+    #[error("unsupported tablet row")]
     UnsupportedRow,
+    #[error("corrupt tablet")]
     Corrupt,
 }
 
@@ -84,17 +98,7 @@ impl Error {
     }
 }
 
-impl From<crate::kv::Error> for Error {
-    fn from(error: crate::kv::Error) -> Self {
-        Self::Store(error)
-    }
-}
 
-impl From<storage::sstable::Error> for Error {
-    fn from(error: storage::sstable::Error) -> Self {
-        Self::Sstable(error)
-    }
-}
 
 impl From<sstable_manifest::Error> for Error {
     fn from(error: sstable_manifest::Error) -> Self {

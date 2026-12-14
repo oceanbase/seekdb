@@ -109,40 +109,69 @@ pub enum SchemaLockMode {
     Exclusive,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    #[error("invalid transaction handle")]
     InvalidHandle,
+    #[error("invalid savepoint")]
     InvalidSavepoint,
+    #[error("invalid savepoint name")]
     InvalidSavepointName,
+    #[error("invalid snapshot")]
     InvalidSnapshot,
+    #[error("snapshot is not readable yet")]
     SnapshotNotYetReadable,
+    #[error("snapshot expired")]
     SnapshotExpired,
+    #[error("invalid statement")]
     InvalidStatement,
+    #[error("rollback required")]
     RollbackRequired,
     /// A submitted commit could not be confirmed before this engine stopped publishing.
+    #[error("transaction commit outcome unknown")]
     CommitUnknown,
+    #[error("invalid version")]
     InvalidVersion,
+    #[error("invalid write batch")]
     InvalidBatch,
+    #[error("invalid transaction log")]
     InvalidLog,
+    #[error("invalid transaction checkpoint")]
     InvalidCheckpoint,
     /// An applied, durable row still requires its resident image for recovery.
+    #[error("checkpoint rows pending")]
     CheckpointRowsPending,
+    #[error("replay incomplete")]
     ReplayIncomplete,
+    #[error("transaction effects pending")]
     EffectsPending,
+    #[error("transaction admission closed")]
     AdmissionClosed,
+    #[error("write conflict")]
     Conflict,
+    #[error("deadlock detected")]
     Deadlock,
+    #[error("stale write")]
     StaleWrite,
+    #[error("stale schema")]
     StaleSchema,
     /// Zero-based position of the conflicting row in the input insert batch.
+    #[error("duplicate key at batch offset {row}")]
     DuplicateKey { row: usize },
+    #[error("read-only transaction")]
     ReadOnly,
+    #[error("physical merge required")]
     PhysicalMergeRequired,
+    #[error("transaction finished")]
     Finished,
+    #[error("transaction timed out")]
     TimedOut,
+    #[error("transaction engine fenced")]
     Fenced,
+    #[error("transaction resources exhausted")]
     Exhausted,
-    Wal(wal::Error),
+    #[error("transaction WAL failure: {0}")]
+    Wal(#[source] wal::Error),
 }
 
 impl Error {
