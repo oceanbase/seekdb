@@ -228,7 +228,7 @@ fn table_columns<E>(
         }
         let mut column = query_output_column(output, index, name, rollup);
         if casts_into_variables {
-            column.column_type = variable_projection_type(column.column_type, context.connection_collation);
+            column.column_type = variable_projection_type(ExpressionType::from_column(&column.column_type, column.width), context.connection_collation).into_column();
         }
         columns.push(column);
     }
@@ -337,7 +337,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     }
     for (column, output) in working_columns.iter_mut().zip(&anchor.projection) {
         if crate::set::is_null_output(&output.expression) {
-            column.column_type = ExpressionType::new(sql_types::LogicalType::varbinary(0), true);
+            column.column_type = sql_types::ColumnDesc::new(sql_types::LogicalType::varbinary(0), true);
         } else if column.column_type.id() == LogicalTypeId::Null {
             return Ok(None);
         }
@@ -413,7 +413,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         .map(|(index, (column, output))| OutputColumn {
             expression: BoundExpr::OutputColumn {
                 index: crate::OutputOrdinal(index),
-                result_column_type: Some(column.column_type),
+                result_column_type: Some(ExpressionType::from_column(&column.column_type,column.width)),
             },
             source_name: output.source_name.clone(),
             original_name: None,

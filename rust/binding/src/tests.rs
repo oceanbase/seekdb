@@ -69,7 +69,7 @@ fn accepts_generated_query_hint_after_the_host_enables_the_rowid() {
                 let mut body = table.columns[0].clone();
                 body.id = 21;
                 body.name = b"body".to_vec();
-                body.column_type = ExpressionType::string(LogicalTypeId::Varchar, 4, 45, true).unwrap();
+                body.column_type = ExpressionType::string(LogicalTypeId::Varchar, 4, 45, true).unwrap().into_column();
                 table.columns.push(body);
                 table.columns[1].name = b"__pk_increment".to_vec();
                 table.columns[1].visibility = ColumnVisibility::Hidden;
@@ -204,7 +204,8 @@ fn resolved_columns_keep_their_declared_type_when_null_extended() {
         let mut column = BoundColumnRef::Column(ColumnRef {
             relation: RelationId(0),
             identity: ColumnIdentity::Catalog(CatalogColumnId(1)),
-            column_type: ExpressionType::new(logical_type.clone(), false),
+            column_type: sql_types::ColumnDesc::new(logical_type.clone(), false),
+            width: sql_types::ColumnWidth::Default,
             generated: false,
         });
         column.extend_null();
@@ -1076,7 +1077,8 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: !nullable,
                     auto_increment: false,
                     generated: false,
-                    column_type: ExpressionType::integer(integer, precision, nullable),
+                    column_type: sql_types::ColumnDesc::new(sql_types::LogicalType::integer(integer).unwrap(), nullable),
+                    width: sql_types::ColumnWidth::declared(precision, precision.into()),
                 })
                 .collect(),
         })
@@ -1090,7 +1092,7 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
         RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"dates" {
         let RelationLookup::Table(mut table) = test_table(TableName { database: b"db", name: b"tab" }) else { unreachable!() };
-        table.columns[0].column_type = ExpressionType::temporal(LogicalTypeId::DateTime, 0, true).unwrap();
+        table.columns[0].column_type = ExpressionType::temporal(LogicalTypeId::DateTime, 0, true).unwrap().into_column();
         table.columns[0].not_null_for_read = true;
         RelationLookup::Table(table)
     } else if name.database == b"db" && name.name == b"auto_id" {
@@ -1112,7 +1114,8 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: false,
                     auto_increment: false,
                     generated: false,
-                    column_type: ExpressionType::new(sql_types::LogicalType::I32, true).with_display(11, 4),
+                    column_type: sql_types::ColumnDesc::new(sql_types::LogicalType::I32, true),
+                    width: sql_types::ColumnWidth::declared(11, 4),
                 },
                 Column {
                     id: 20,
@@ -1121,7 +1124,8 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
                     not_null_for_read: true,
                     auto_increment: false,
                     generated: true,
-                    column_type: ExpressionType::new(sql_types::LogicalType::I64, false).with_display(20, 8),
+                    column_type: sql_types::ColumnDesc::new(sql_types::LogicalType::I64, false),
+                    width: sql_types::ColumnWidth::declared(20, 8),
                 },
             ],
         })
@@ -1354,8 +1358,9 @@ fn binds_visible_column_and_keeps_spelling_and_dependency() {
             relation: RelationId(0),
             identity: ColumnIdentity::Catalog(CatalogColumnId(19)),
             ref column_type,
+            width: sql_types::ColumnWidth::Numeric { precision: 11, .. },
             ..
-        })) if column_type.id() == LogicalTypeId::I32 && column_type.nullable && column_type.precision() == 11
+        })) if column_type.id() == LogicalTypeId::I32 && column_type.nullable
     ));
 }
 

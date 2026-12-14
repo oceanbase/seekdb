@@ -16,6 +16,7 @@
 
 pub mod cast;
 pub mod column;
+pub use column::{ColumnDesc, ColumnWidth};
 pub mod declaration;
 mod charset;
 pub use charset::{CharacterSet, TextCollation};

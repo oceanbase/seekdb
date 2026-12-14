@@ -60,7 +60,8 @@ use std::{
     cell::{Cell, RefCell},
 };
 
-use catalog::{CatalogSnapshot, Column, ExpressionType, ColumnVisibility, RelationLookup, TableName};
+use types::ExpressionType;
+use catalog::{CatalogSnapshot, Column, ColumnVisibility, RelationLookup, TableName};
 pub use delete::BoundDelete;
 pub use cte::{BoundCommonTable, CommonTableRef};
 use cte::CteScope;
@@ -854,6 +855,7 @@ impl ScopedTable<'_> {
                 _ => ColumnIdentity::Output(OutputOrdinal(column.id as usize)),
             },
             column_type,
+            width: column.width,
             generated: column.generated,
         }
     }

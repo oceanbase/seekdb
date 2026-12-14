@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 use crate::rows::Access;
 use native_catalog::Catalog;
 
-use catalog_metadata::{Column, ExpressionType, ColumnVisibility, FulltextIndex, Table};
+use catalog_metadata::{Column, ColumnVisibility, FulltextIndex, Table};
 use executor::{
     AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
     PartitionReader, PartitionedReader, ReadTypes, ScanBounds, ScanReader,
@@ -75,10 +75,10 @@ impl Relation {
         }
     }
 
-    fn field_type(self, slot: usize) -> ExpressionType {
+    fn field_type(self, slot: usize) -> ColumnDesc {
         match (self, slot) {
             (Self::InstanceSettings, 4) | (Self::Class, 0 | 2) | (Self::Namespace, 0) => {
-                ExpressionType::new(LogicalType::I64, false)
+                ColumnDesc::new(LogicalType::I64, false)
             }
             (Self::InstanceSettings, 2) => text_type(true),
             _ => text_type(false),
@@ -118,8 +118,8 @@ pub(crate) fn resolve(source: TableReference<'_>) -> Option<Relation> {
     })
 }
 
-fn text_type(nullable: bool) -> ExpressionType {
-    ExpressionType::new(LogicalType::varchar(256, sql_types::TextCollation::DEFAULT), nullable)
+fn text_type(nullable: bool) -> ColumnDesc {
+    ColumnDesc::new(LogicalType::varchar(256, sql_types::TextCollation::DEFAULT), nullable)
 }
 
 pub(crate) fn text(value: impl AsRef<[u8]>) -> TypedValue {
@@ -136,7 +136,6 @@ pub(crate) fn column(name: &[u8], value: &TypedValue) -> SelectColumn {
         value.logical_type()
     };
     SelectColumn {
-        display_length: None,
         computed: true,
         primary_key: false,
         descriptor: ColumnDesc {
@@ -263,6 +262,7 @@ impl ReadCatalog for View {
                     auto_increment: false,
                     generated: false,
                     column_type,
+                    width: sql_types::ColumnWidth::Default,
                 }
             })
             .collect();

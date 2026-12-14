@@ -113,7 +113,7 @@ fn comparison_input_type(expression: &BoundExpr) -> Option<LogicalType> {
 
 pub(crate) fn bind_assignment(
     column: crate::CatalogColumnId,
-    declared_type: ExpressionType,
+    declared_type: sql_types::ColumnDesc,
     mut value: AssignmentValue,
 ) -> Option<Assignment> {
     let target_type = declared_type.logical_type;

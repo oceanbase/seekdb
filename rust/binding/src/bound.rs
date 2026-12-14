@@ -54,7 +54,8 @@ pub enum ColumnIdentity {
 pub struct ColumnRef {
     pub relation: RelationId,
     pub identity: ColumnIdentity,
-    pub column_type: ExpressionType,
+    pub column_type: sql_types::ColumnDesc,
+    pub width: sql_types::ColumnWidth,
     pub generated: bool,
 }
 
@@ -79,7 +80,7 @@ pub enum BoundColumnRef {
 impl BoundColumnRef {
     pub fn column_type(&self) -> ExpressionType {
         match self {
-            Self::Column(column) => column.column_type.clone(),
+            Self::Column(column) => ExpressionType::from_column(&column.column_type, column.width),
             Self::Coalesced { column_type, .. } => column_type.clone(),
         }
     }

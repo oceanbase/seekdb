@@ -197,7 +197,8 @@ mod tests {
                 left: BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
                     relation: RelationId(0),
                     identity: ColumnIdentity::Catalog(CatalogColumnId(17)),
-                    column_type: column_type.clone(),
+                    column_type: column_type.clone().into_column(),
+                    width: column_type.width(),
                     generated: false,
                 })),
                 right: BoundExpr::Literal(Box::new(BoundLiteral {

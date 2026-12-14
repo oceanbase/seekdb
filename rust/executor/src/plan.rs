@@ -100,7 +100,7 @@ pub enum Projection {
 pub enum ProjectionItem {
     Forward(InputSlot),
     Constant(TypedValue),
-    Compute { expr: Arc<PhysicalExpr>, result_type: LogicalType, nullable: bool },
+    Compute { expr: Arc<PhysicalExpr>, result_type: LogicalType },
 }
 
 impl Projection {
@@ -127,7 +127,6 @@ impl Projection {
                     _ => ProjectionItem::Compute {
                         expr,
                         result_type,
-                        nullable: column.nullable,
                     },
                 })
             })

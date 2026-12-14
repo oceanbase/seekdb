@@ -69,7 +69,6 @@ impl<M> ReadTable<M> {
 #[derive(Clone)]
 pub struct SelectColumn {
     pub descriptor: ColumnDesc,
-    pub display_length: Option<u32>,
     pub computed: bool,
     pub primary_key: bool,
     pub database: Vec<u8>,
@@ -296,15 +295,8 @@ fn make_plan<T, I, E>(
             BoundExpr::Column(BoundColumnRef::Column(column)) => column.catalog_id(),
             _ => None,
         };
-        let display_length = match &item.expression {
-            BoundExpr::Predicate(_) | BoundExpr::UnixTimestamp { decimal: None, .. } => {
-                item.expression.expression_type().and_then(|column_type| u32::try_from(column_type.precision()).ok())
-            }
-            _ => None,
-        };
         Ok(SelectColumn {
             descriptor: descriptor.clone(),
-            display_length,
             computed: !matches!(item.expression, BoundExpr::Column(_) | BoundExpr::OutputColumn { .. }),
             primary_key: catalog_id.is_some() && catalog_id == primary_key.map(CatalogColumnId),
             database,

@@ -582,7 +582,8 @@ impl<'sql> SourceInput<'sql> {
                             id: 0, name: b"COLUMN_VALUE".to_vec(), visibility: ColumnVisibility::Visible,
                             generated: false, not_null_for_read: false,
                             auto_increment: false,
-                            column_type: ExpressionType::new(sql_types::LogicalType::I64, true).with_display(20, 0),
+                            column_type: sql_types::ColumnDesc::new(sql_types::LogicalType::I64, true),
+                            width: sql_types::ColumnWidth::declared(20, 0),
                         }],
                         has_triggers: false, null_extended: false,
                     });
@@ -930,7 +931,8 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
             not_null_for_read: false,
             auto_increment: false,
             generated: false,
-            column_type,
+            width: column_type.width(),
+            column_type: column_type.into_column(),
         }))
         .collect();
     // SQL type construction and path validation can fail before a projection diagnostic.
@@ -1014,7 +1016,8 @@ pub(crate) fn query_output_column(
         not_null_for_read: !column_type.nullable,
         auto_increment: false,
         generated: false,
-        column_type,
+        width: column_type.width(),
+        column_type: column_type.into_column(),
     }
 }
 

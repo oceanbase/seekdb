@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use catalog_metadata::{Column, ExpressionType, ColumnVisibility, FulltextIndex, Table};
+use catalog_metadata::{Column, ColumnVisibility, FulltextIndex, Table};
 use executor::{
     AnnReader, CandidateLookup, Cursor, FulltextReader, FulltextSource, IndexReader,
     PartitionReader, PartitionedReader, ExecContext, ReadInterruption, ReadTypes, ScanBounds, ScanReader,
@@ -76,7 +76,8 @@ impl ReadCatalog for LocalCatalog {
                     not_null_for_read: true,
                     auto_increment: false,
                     generated: false,
-                    column_type: ExpressionType::new(LogicalType::I32, false),
+                    column_type: sql_types::ColumnDesc::new(LogicalType::I32, false),
+                    width: sql_types::ColumnWidth::Default,
                 }],
             },
             slots: vec![16],

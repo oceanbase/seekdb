@@ -29,6 +29,43 @@ pub fn max_bytes_per_unit(collation: u16) -> Option<u8> {
     }
 }
 
+/// A catalog column or execution slot, independent of the value buffer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ColumnDesc {
+    pub logical_type: LogicalType,
+    pub nullable: bool,
+}
+
+impl ColumnDesc {
+    pub const fn new(logical_type: LogicalType, nullable: bool) -> Self {
+        Self { logical_type, nullable }
+    }
+
+    pub const fn id(&self) -> LogicalTypeId { self.logical_type.id() }
+
+    pub fn collation(&self) -> u16 {
+        self.logical_type.collation().map_or(BINARY_COLLATION, TextCollation::catalog_id)
+    }
+}
+
+/// Display information that survives column aliases. Never copied to an
+/// execution slot or used to determine the storage or arithmetic range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColumnWidth {
+    #[default]
+    Default,
+    Numeric { precision: i16, length: i32 },
+    Length(i32),
+}
+
+impl ColumnWidth {
+    pub fn declared(precision: i16, length: i32) -> Self {
+        if precision >= 0 { Self::Numeric { precision, length } }
+        else if length >= 0 { Self::Length(length) }
+        else { Self::Default }
+    }
+}
+
 /// A value's SQL type and the properties of this particular occurrence.
 /// For example, 1 and 001 have the same type but different display widths.
 /// Decimal precision, scale, string bounds and collation live in LogicalType.
@@ -41,6 +78,19 @@ pub struct ExpressionType {
 }
 
 impl ExpressionType {
+    pub fn from_column(column: &ColumnDesc, width: ColumnWidth) -> Self {
+        let value = Self::new(column.logical_type.clone(), column.nullable);
+        match width {
+            ColumnWidth::Default => value,
+            ColumnWidth::Numeric { precision, length } => value.with_display(precision, length),
+            ColumnWidth::Length(length) => value.with_display(-1, length),
+        }
+    }
+    pub fn width(&self) -> ColumnWidth {
+        ColumnWidth::declared(self.display_precision, self.display_length)
+    }
+    pub fn into_column(self) -> ColumnDesc { ColumnDesc::new(self.logical_type, self.nullable) }
+
     pub fn new(logical_type: LogicalType, nullable: bool) -> Self {
         let display_precision = logical_type.integer_id().map_or(-1, integer_display_precision);
         Self {

@@ -12,14 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Error, LogicalType, ScalarView, TypedValue};
+use crate::{Error, ScalarView, TypedValue};
 
-/// Logical metadata for one slot, independent of how its value is stored.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ColumnDesc {
-    pub logical_type: LogicalType,
-    pub nullable: bool,
-}
+pub use sql_types::ColumnDesc;
 
 /// Columns in the slot order expected by a bound expression or its consumer.
 #[derive(Clone, Debug, Eq, PartialEq)]

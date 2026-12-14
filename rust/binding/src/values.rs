@@ -118,7 +118,8 @@ pub(crate) fn bind_values_table<'sql, C: crate::BindingCatalog>(
             not_null_for_read: !column.column_type.nullable,
             auto_increment: false,
             generated: false,
-            column_type: column.column_type.clone(),
+            width: column.column_type.width(),
+            column_type: column.column_type.clone().into_column(),
         }
     }).collect();
     Ok(Some((crate::BoundRelation::Values { column_types, cells, generated: None }, columns)))

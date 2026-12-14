@@ -318,7 +318,8 @@ mod tests {
                 relation: RelationId(0),
                 identity: binding::bound::ColumnIdentity::Catalog(binding::bound::CatalogColumnId(id)),
                 generated: false,
-                column_type: ExpressionType::string(LogicalTypeId::Varchar, 20, rule.catalog_id(), true).unwrap(),
+                column_type: ExpressionType::string(LogicalTypeId::Varchar, 20, rule.catalog_id(), true).unwrap().into_column(),
+                width: sql_types::ColumnWidth::Default,
             }))
         };
         let text_type = rule;

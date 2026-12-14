@@ -710,7 +710,7 @@ impl BoundExpr {
     pub fn expression_type(&self) -> Option<ExpressionType> {
         let (scalar, length, precision) = match self {
             Self::DefaultColumn(column) => return column.expression_type(),
-            Self::InsertedValue(column) => return Some(column.column_type.clone()),
+            Self::InsertedValue(column) => return Some(ExpressionType::from_column(&column.column_type, column.width)),
             Self::InsertSelectColumn { result_column_type, .. } => return result_column_type.clone(),
             Self::Column(value) | Self::OuterColumn { value, .. } => {
                 let column_type = value.column_type();

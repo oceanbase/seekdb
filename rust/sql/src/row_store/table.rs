@@ -15,7 +15,7 @@
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_metadata::native_table::VersionedColumns;
-use catalog_metadata::{Column, ExpressionType, ColumnVisibility};
+use catalog_metadata::{Column, ColumnWidth, ColumnVisibility};
 use row_data::{ColumnDesc, Row, RowLayout, TypedValue, ScalarView};
 use sql_types::{LogicalType, LogicalTypeId, PhysicalType};
 use storage_row::{Encoder, Layout, Selection};
@@ -138,8 +138,7 @@ impl Table {
                 ColumnKind::Blob(id) if slot != 0 => LogicalType::blob(id).ok_or(Error::Unsupported)?,
                 _ => return Err(Error::Unsupported),
             };
-            let column_type = ExpressionType::new(logical_type.clone(), nullable)
-                .with_display(c.storage.precision, length);
+            let column_type = ColumnDesc::new(logical_type.clone(), nullable);
             let default = if c.storage.has_current_default {
                 let raw = &c.storage.current_default;
                 let value = match &logical_type {
@@ -170,6 +169,7 @@ impl Table {
                 auto_increment: false,
                 generated: false,
                 column_type,
+                width: ColumnWidth::declared(c.storage.precision, length),
             });
         }
         if typed.is_empty() {
