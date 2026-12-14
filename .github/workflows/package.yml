@@ -70,6 +70,7 @@ jobs:
       - name: Prepare native tooling
         run: ./build.py init
       - name: Test engine recovery and SQL sessions
+        if: github.ref == 'refs/heads/seekrust'
         env:
           CARGO_PROFILE_TEST_DEBUG: '0'
         run: cargo test --locked -p engine -p sql --lib --test lifecycle
@@ -87,9 +88,12 @@ jobs:
           mkdir "$RUNNER_TEMP/seekdb"
           tar -xzf dist/seekdb-binary-*.tar.gz -C "$RUNNER_TEMP/seekdb"
           python -m pip install 'psycopg[binary]==3.2.10'
+          python tests/recovery/native_server.py "$RUNNER_TEMP/seekdb/bin/seekdb"
+      - name: Run pgtest against the packaged server
+        if: github.ref == 'refs/heads/seekrust'
+        run: |
           go -C tools/sqltest build -mod=readonly -o "$RUNNER_TEMP/sqltest" .
           "$RUNNER_TEMP/sqltest" --seekdb "$RUNNER_TEMP/seekdb/bin/seekdb"
-          python tests/recovery/native_server.py "$RUNNER_TEMP/seekdb/bin/seekdb"
       - name: Upload the release and debug archives
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

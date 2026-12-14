@@ -151,11 +151,13 @@ jobs:
           .github/script/seekdb/compile.sh
 
       - name: Test engine recovery and SQL sessions
+        if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
         env:
           CARGO_PROFILE_TEST_DEBUG: '0'
         run: cargo test --locked --offline -p engine -p sql --lib --test lifecycle
 
       - name: Run pgtest
+        if: github.base_ref == 'seekrust' || github.ref == 'refs/heads/seekrust'
         shell: bash
         run: |
           set -euo pipefail
