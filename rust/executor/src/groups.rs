@@ -17,13 +17,13 @@ use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
 use crate::plan::{AggregateExpr, SortKey};
 use crate::MemoryLimit;
-use row_data::{ColumnBatch, ColumnBatchWriter, NullOrder, ScalarView, TypedValue};
+use row_data::{ColumnarBatch, ColumnarBatchWriter, NullOrder, ScalarView, TypedValue};
 use scalar::{Decimal, Error, InputSlot};
 use std::cmp::Ordering;
 
 fn same_group(
     previous: &[TypedValue],
-    batch: &ColumnBatch,
+    batch: &ColumnarBatch,
     row: usize,
     keys: &[SortKey],
 ) -> Result<bool, Error> {
@@ -36,7 +36,7 @@ fn same_group(
     Ok(true)
 }
 
-fn group_keys(batch: &ColumnBatch, row: usize, keys: &[SortKey]) -> Result<Vec<TypedValue>, Error> {
+fn group_keys(batch: &ColumnarBatch, row: usize, keys: &[SortKey]) -> Result<Vec<TypedValue>, Error> {
     keys.iter()
         .map(|k| Ok(batch.column(k.slot.0)?.get_value(row)?))
         .collect()
@@ -89,7 +89,7 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
         let Some(batch) = child(max)? else {
             return Ok(None);
         };
-        let mut out = ColumnBatchWriter::new(batch.row_count(), batch.column_count());
+        let mut out = ColumnarBatchWriter::new(batch.row_count(), batch.column_count());
         for slot in 0..batch.column_count() {
             if slot != output.0 {
                 out.forward(slot, &batch, slot).map_err(Error::from)?;
@@ -129,7 +129,7 @@ struct Group {
 
 impl Group {
     fn new(
-        batch: &ColumnBatch,
+        batch: &ColumnarBatch,
         row: usize,
         keys: &[SortKey],
         expressions: &[AggregateExpr],
@@ -163,7 +163,7 @@ impl Group {
 
     fn accumulate(
         &mut self,
-        batch: &ColumnBatch,
+        batch: &ColumnarBatch,
         row: usize,
         expressions: &[AggregateExpr],
     ) -> Result<(), Error> {
@@ -194,7 +194,7 @@ impl Group {
 
     fn emit(
         self,
-        out: &mut ColumnBatchWriter,
+        out: &mut ColumnarBatchWriter,
         row: usize,
         expressions: &[AggregateExpr],
     ) -> Result<(), Error> {
@@ -232,7 +232,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    let mut pending = ColumnBatch::empty_columns(0);
+    let mut pending = ColumnarBatch::empty_columns(0);
     let mut next = 0;
     let mut group: Option<Group> = None;
     let mut end = false;
@@ -241,7 +241,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
         if end {
             return Ok(None);
         }
-        let mut out = ColumnBatchWriter::new(max.get(), exprs.len());
+        let mut out = ColumnarBatchWriter::new(max.get(), exprs.len());
         let mut count = 0;
         while count < max.get() {
             if next == pending.row_count() {

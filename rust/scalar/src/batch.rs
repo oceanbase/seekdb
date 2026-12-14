@@ -17,7 +17,7 @@ use crate::{
     BinaryOp, Error, EvalContext, IntegerOperation, PhysicalExpr, PhysicalExprKind, Truth,
     TypedValue,
 };
-use row_data::{ColumnBatch, ColumnBatchWriter, I64View, Vector, VectorWriter};
+use row_data::{ColumnarBatch, ColumnarBatchWriter, I64View, Vector, VectorWriter};
 use std::sync::Arc;
 
 impl PhysicalExpr {
@@ -31,10 +31,10 @@ impl PhysicalExpr {
     pub fn evaluate_batch(
         expressions: &[(usize, &Self)],
         memo_slots: usize,
-        input: &ColumnBatch,
+        input: &ColumnarBatch,
         parameters: &[TypedValue],
         eval: EvalContext<'_>,
-        out: &mut ColumnBatchWriter,
+        out: &mut ColumnarBatchWriter,
     ) -> Result<(), Error> {
         if expressions.is_empty() {
             return Ok(());
@@ -63,11 +63,11 @@ impl PhysicalExpr {
 
     /// Preserve logical row order and share the backing buffers when filtering.
     pub fn filter_batch(
-        input: ColumnBatch,
+        input: ColumnarBatch,
         predicates: &[Arc<PhysicalExpr>],
         params: &[TypedValue],
         eval: EvalContext<'_>,
-    ) -> Result<ColumnBatch, Error> {
+    ) -> Result<ColumnarBatch, Error> {
         let mut selected: Option<Vec<usize>> = None;
         for row in 0..input.row_count() {
             eval.check_iteration(row)?;

@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn selective_limit_stops_after_the_last_qualifying_row() {
-        use row_data::{ColumnBatch, TypedValue};
+        use row_data::{ColumnarBatch, TypedValue};
         let mut reads = 0i64;
         {
             let mut filtered = |max| execute::collect_batches(max, |request| {
@@ -93,7 +93,7 @@ mod tests {
                     reads += 1;
                     if reads % 3 == 0 { rows.push(vec![TypedValue::bigint(reads)]); }
                 }
-                Ok::<_, scalar::Error>(Some(ColumnBatch::from_rows(rows)?))
+                Ok::<_, scalar::Error>(Some(ColumnarBatch::from_rows(rows)?))
             });
             let mut remaining = 2;
             for expected in [3, 6] {

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! ColumnBatch operators over candidate indexes and snapshot-bound row lookups.
+//! ColumnarBatch operators over candidate indexes and snapshot-bound row lookups.
 
 use fulltext::ranker::{self, DocId, Hit, MatchRule, Mode, Query, Ranker, Source};
 use row_data::TypedValue;

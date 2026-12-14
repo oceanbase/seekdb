@@ -375,7 +375,7 @@ impl Table {
         key: &[u8],
         row: &[u8],
         selected: Option<&[u32]>,
-        output: &mut row_data::ColumnBatchWriter,
+        output: &mut row_data::ColumnarBatchWriter,
         row_index: usize,
     ) -> Result<(), Error> {
         if output.column_count() != self.layout.len() {

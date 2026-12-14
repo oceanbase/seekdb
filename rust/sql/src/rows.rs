@@ -221,7 +221,7 @@ impl Cursor for QueryCursor<'_> {
 
     fn advance_into(
         &mut self,
-        output: &mut row_data::ColumnBatchWriter,
+        output: &mut row_data::ColumnarBatchWriter,
         row_index: usize,
     ) -> Result<bool, QueryError> {
         Ok(self.0.advance_into(output, row_index)?)

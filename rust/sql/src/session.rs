@@ -15,7 +15,7 @@
 use crate::rows::{Access, RelationDependency};
 use variables::instance::{Config, Input};
 use variables::{Decimal, Key, Isolation as ConfigIsolation, SessionSettings, Value as Setting};
-use row_data::{TypedValue,ColumnBatch,ColumnBatchWriter};
+use row_data::{TypedValue,ColumnarBatch,ColumnarBatchWriter};
 use std::cell::RefCell;
 use std::time::Instant;
 use std::{io, num::NonZeroUsize, sync::Arc};
@@ -107,8 +107,8 @@ pub enum Reply {
     Rows,
 }
 
-fn result_writer(columns: &[crate::SelectColumn], rows: usize) -> ColumnBatchWriter {
-    ColumnBatchWriter::with_types(
+fn result_writer(columns: &[crate::SelectColumn], rows: usize) -> ColumnarBatchWriter {
+    ColumnarBatchWriter::with_types(
         rows,
         columns.iter().map(|c| Some(&c.descriptor.logical_type)),
     )
@@ -385,7 +385,7 @@ impl Session {
         failed_transaction: bool,
         mut emit: impl FnMut(
             &[crate::SelectColumn],
-            ColumnBatch,
+            ColumnarBatch,
         ) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
         let settings = self.compile_settings();
@@ -493,7 +493,7 @@ impl Session {
         point: Option<PointRead<'_>>,
         emit: &mut impl FnMut(
             &[crate::SelectColumn],
-            ColumnBatch,
+            ColumnarBatch,
         ) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
         if let Some(relation) = query.single_table().and_then(system_view::resolve) {
@@ -523,7 +523,7 @@ impl Session {
     fn execute_read(
         &mut self,
         database: &[u8],
-        emit: &mut impl FnMut(&[crate::SelectColumn], ColumnBatch) -> Result<(), QueryError>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], ColumnarBatch) -> Result<(), QueryError>,
         compile: impl FnOnce(&Access<'_>, &mut PointReads) -> Result<ReadExecution, QueryError>,
     ) -> Result<Reply, QueryError> {
         let columns = self.with_read_access(database, |access, cache| {
@@ -633,7 +633,7 @@ impl Session {
     fn emit_rows(
         &self,
         (columns, rows): QueryRows,
-        emit: &mut impl FnMut(&[crate::SelectColumn], ColumnBatch) -> Result<(), QueryError>,
+        emit: &mut impl FnMut(&[crate::SelectColumn], ColumnarBatch) -> Result<(), QueryError>,
     ) -> Result<Reply, QueryError> {
         let mut batch = result_writer(&columns, rows.len());
         for (row_index, row) in rows.into_iter().enumerate() {

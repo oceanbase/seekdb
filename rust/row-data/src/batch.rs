@@ -27,7 +27,7 @@ pub use decimal::{DecimalRef, DecimalView};
 mod numeric;
 use numeric::NumberArray;
 mod writer;
-pub use writer::{ColumnBatchWriter, I64Output, NumericOutput, VectorWriter};
+pub use writer::{ColumnarBatchWriter, I64Output, NumericOutput, VectorWriter};
 pub mod arrow;
 #[cfg(test)]
 mod tests;
@@ -35,7 +35,7 @@ mod tests;
 /// Immutable data in logical row order. Columns may reference different backing
 /// allocations and selections. A zero-column batch still has a cardinality.
 #[derive(Clone, Debug)]
-pub struct ColumnBatch {
+pub struct ColumnarBatch {
     rows: usize,
     columns: Vec<Vector>,
 }
@@ -217,7 +217,7 @@ impl Vector {
     }
 }
 
-impl ColumnBatch {
+impl ColumnarBatch {
     pub fn empty_columns(rows: usize) -> Self {
         Self {
             rows,
@@ -237,7 +237,7 @@ impl ColumnBatch {
 
     pub fn from_rows(rows: Vec<Vec<TypedValue>>) -> Result<Self, Error> {
         let width = rows.first().map_or(0, Vec::len);
-        let mut out = ColumnBatchWriter::new(rows.len(), width);
+        let mut out = ColumnarBatchWriter::new(rows.len(), width);
         for (i, row) in rows.into_iter().enumerate() {
             if row.len() != width {
                 return Err(Error::InvalidRow);
@@ -340,7 +340,7 @@ impl ColumnBatch {
                 return Err(Error::TypeMismatch);
             }
         }
-        let mut out = ColumnBatchWriter::with_types(
+        let mut out = ColumnarBatchWriter::with_types(
             rows,
             first.columns.iter().map(|v| Some(v.logical_type())),
         );

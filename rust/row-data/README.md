@@ -1,4 +1,4 @@
-# Values and column batches
+# Values and columnar batches
 
 Use a [`TypedValue`](src/typed_value.rs) for a value that must outlive its
 source. It preserves its SQL declaration, including the type of a null,
@@ -8,18 +8,18 @@ declarations and share the same physical width. Use SQL comparison and
 assignment rules when coercion is required.
 
 A [`Vector`](src/batch.rs) holds one declaration and a logical sequence of
-values. A `ColumnBatch` groups equally long vectors by position. Output names
+values. A `ColumnarBatch` groups equally long vectors by position. Output names
 belong to the result descriptor. A batch can have rows even with zero columns.
 
 ## Write and read a batch
 
 ```rust
-use row_data::{ColumnBatchWriter, Error, TypedValue, Vector};
+use row_data::{ColumnarBatchWriter, Error, TypedValue, Vector};
 use sql_types::LogicalType;
 
 fn main() -> Result<(), Error> {
     let declarations = [LogicalType::BIGINT, LogicalType::BIGINT];
-    let mut out = ColumnBatchWriter::with_types(3, declarations.iter().map(Some));
+    let mut out = ColumnarBatchWriter::with_types(3, declarations.iter().map(Some));
     let totals = out.column(0)?;
     totals.set_i64(0, 20)?;
     totals.set_null(1)?;
@@ -50,10 +50,10 @@ Choose one way to populate each [output slot](src/batch/writer.rs).
 | --- | --- |
 | Inspect one value | `TypedValue::view` or `Vector::get` returns a borrowed `ScalarView`. |
 | Keep a value | `Vector::get_value` returns a `TypedValue` with the column declaration. |
-| Process a row before releasing the batch | `ColumnBatch::row` returns a `RowView`. Call `value(column_index)` on it. |
+| Process a row before releasing the batch | `ColumnarBatch::row` returns a `RowView`. Call `value(column_index)` on it. |
 | Keep a row | `RowView::to_owned_row` makes a `Row`. `RowAccess` is the common reader trait. |
 | Read a numeric column | `i64_view` and the other typed views expose dense, indexed or constant input when available. |
-| Exchange Arrow data | [`ColumnBatch::from_arrow` and `to_arrow`](src/batch/arrow.rs) check the supported SQL and Arrow declarations. |
+| Exchange Arrow data | [`ColumnarBatch::from_arrow` and `to_arrow`](src/batch/arrow.rs) check the supported SQL and Arrow declarations. |
 
 Each column resolves its own logical row index. For example, filtering can
 leave the source IDs indexed, the computed totals dense and a marker constant.
@@ -70,7 +70,7 @@ typed null with `TypedValue::null(declaration)`. For bytes use
 `TypedValue::from_bytes(&declaration, bytes)` after SQL assignment has applied
 padding or truncation. Replace `ValueRef` with `ScalarView`, `OwnedRow` with
 `Row`, `ColumnReader` with `Vector`, `ColumnWriter` with `VectorWriter`,
-`Batch` with `ColumnBatch` and `BatchWriter` with `ColumnBatchWriter`.
+`Batch` with `ColumnarBatch` and `BatchWriter` with `ColumnarBatchWriter`.
 
 Pull `QueryBatches::next_columns` when the consumer accepts a batch.
 `next_batch` materializes owned rows. [The SQL session](../sql/src/session.rs)

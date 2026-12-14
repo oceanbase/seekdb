@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::plan::{Projection, ProjectionItem};
-use row_data::{ColumnBatch, ColumnBatchWriter, TypedValue, Vector};
+use row_data::{ColumnarBatch, ColumnarBatchWriter, TypedValue, Vector};
 use scalar::{BinaryOp, Error, EvalContext, PhysicalExpr, PhysicalExprKind};
 use std::sync::Arc;
 #[cfg(test)]
@@ -146,15 +146,15 @@ impl<'a> Project<'a> {
 
     pub(super) fn apply(
         &self,
-        input: ColumnBatch,
+        input: ColumnarBatch,
         params: &[TypedValue],
         eval: EvalContext<'_>,
-    ) -> Result<ColumnBatch, Error> {
+    ) -> Result<ColumnarBatch, Error> {
         let (items, memo) = match self.projection {
             Projection::Prefix(width) => return Ok(input.prefix(*width)?),
             Projection::Expressions { items, memo_slots } => (items, *memo_slots),
         };
-        let mut out = ColumnBatchWriter::with_types(
+        let mut out = ColumnarBatchWriter::with_types(
             input.row_count(),
             items.iter().map(|item| match item {
                 ProjectionItem::Compute { result_type, .. } => Some(result_type),
@@ -177,10 +177,10 @@ impl<'a> Project<'a> {
 }
 
 pub(super) fn filter(
-    input: ColumnBatch,
+    input: ColumnarBatch,
     predicates: &[Arc<PhysicalExpr>],
     params: &[TypedValue],
     eval: EvalContext<'_>,
-) -> Result<ColumnBatch, Error> {
+) -> Result<ColumnarBatch, Error> {
     PhysicalExpr::filter_batch(input, predicates, params, eval)
 }

@@ -15,7 +15,7 @@
 //! Positional exchange with Arrow. The caller owns the result names and SQL
 //! metadata and can reuse one Arrow schema for all batches of a query.
 
-use super::{ByteKind, ColumnBatch, ColumnBatchWriter, ColumnData, NumberArray, Vector};
+use super::{ByteKind, ColumnarBatch, ColumnarBatchWriter, ColumnData, NumberArray, Vector};
 use crate::{RowLayout, ScalarView, TypedValue};
 use arrow_array::{
     Array, ArrayRef, BinaryArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
@@ -218,7 +218,7 @@ fn character(field: &Field) -> Result<CharacterType, ArrowError> {
     })
 }
 
-impl ColumnBatch {
+impl ColumnarBatch {
     pub fn to_arrow(&self, schema: SchemaRef) -> Result<RecordBatch, ArrowError> {
         if schema.fields.len() != self.column_count() {
             return Err(invalid("column count differs from Arrow schema"));
@@ -243,7 +243,7 @@ impl ColumnBatch {
     /// Restore the SQL declaration per vector. Names and nullability belong
     /// to the result schema retained by the caller.
     pub fn from_arrow(input: &RecordBatch) -> Result<Self, ArrowError> {
-        let mut out = ColumnBatchWriter::new(input.num_rows(), input.num_columns());
+        let mut out = ColumnarBatchWriter::new(input.num_rows(), input.num_columns());
         for (slot, array) in input.columns().iter().enumerate() {
             check_declaration(input.schema_ref().field(slot), array)?;
             let column = Vector::from_arrow(array, input.schema_ref().field(slot))?;

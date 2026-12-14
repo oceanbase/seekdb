@@ -40,7 +40,7 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
     let mut rows = vec![vec![TypedValue::bigint(3)]; 1026];
     rows[1024][0] = TypedValue::bigint(i64::MIN);
     rows[1025][0] = TypedValue::bigint(i64::MAX);
-    let batch = ColumnBatch::from_rows(rows).unwrap();
+    let batch = ColumnarBatch::from_rows(rows).unwrap();
     for reversed in [false, true] {
         let projection = double(reversed);
         let p = Project::new(&projection);
@@ -65,7 +65,7 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
             vec![vec![TypedValue::bigint(6)]; 3]
         );
         let nullable =
-            ColumnBatch::from_rows(vec![vec![TypedValue::bigint(-3)], vec![TypedValue::NULL]])
+            ColumnarBatch::from_rows(vec![vec![TypedValue::bigint(-3)], vec![TypedValue::NULL]])
                 .unwrap();
         assert_eq!(
             p.apply(nullable, &[], Default::default())
@@ -81,7 +81,7 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
 
 #[test]
 fn reselecting_mixed_projected_columns_preserves_logical_order() {
-    let input = ColumnBatch::from_rows(vec![
+    let input = ColumnarBatch::from_rows(vec![
         vec![TypedValue::bigint(1), TypedValue::bigint(10)],
         vec![TypedValue::bigint(2), TypedValue::bigint(i64::MAX)],
         vec![TypedValue::bigint(3), TypedValue::null(LogicalType::BIGINT)],

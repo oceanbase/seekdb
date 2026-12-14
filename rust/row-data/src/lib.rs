@@ -21,7 +21,7 @@ mod typed_value;
 mod value;
 
 pub use batch::{
-    ColumnBatch, ColumnBatchWriter, DecimalRef, DecimalView, I64Output, I64View, NumericOutput,
+    ColumnarBatch, ColumnarBatchWriter, DecimalRef, DecimalView, I64Output, I64View, NumericOutput,
     NumericView, Vector, VectorWriter,
 };
 pub use row::{ColumnDesc, Row, RowAccess, RowLayout, RowView};

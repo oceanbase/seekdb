@@ -138,7 +138,7 @@ impl RowAccess for Row {
 /// An index in a live batch. Each vector resolves its own selection.
 #[derive(Clone, Copy, Debug)]
 pub struct RowView<'a> {
-    pub(crate) batch: &'a crate::ColumnBatch,
+    pub(crate) batch: &'a crate::ColumnarBatch,
     pub(crate) row_index: usize,
 }
 

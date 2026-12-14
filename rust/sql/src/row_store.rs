@@ -180,7 +180,7 @@ pub struct RowCursor<'a> {
 impl<'a> RowCursor<'a> {
     pub(super) fn advance_into(
         &mut self,
-        output: &mut row_data::ColumnBatchWriter,
+        output: &mut row_data::ColumnarBatchWriter,
         row_index: usize,
     ) -> Result<bool, Error> {
         if self.index_key.is_some() {

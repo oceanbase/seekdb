@@ -15,7 +15,7 @@
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
 use crate::{BatchSource, MemoryLimit};
-use row_data::{ColumnBatch, ColumnBatchWriter, TypedValue, Vector};
+use row_data::{ColumnarBatch, ColumnarBatchWriter, TypedValue, Vector};
 use scalar::{Error, InputSlot};
 use std::num::NonZeroUsize;
 
@@ -38,9 +38,9 @@ where
     run(&mut |max| loop {
         if let Some(source) = &mut inner {
             if let Some(rows) = source.next_batch(max)? {
-                let batch = ColumnBatch::from_rows(rows).map_err(Error::from)?;
+                let batch = ColumnarBatch::from_rows(rows).map_err(Error::from)?;
                 let n = batch.row_count();
-                let mut out = ColumnBatchWriter::new(n, held.len() + batch.column_count());
+                let mut out = ColumnarBatchWriter::new(n, held.len() + batch.column_count());
                 for (dst, value) in held.iter().enumerate() {
                     out.attach(dst, Vector::constant(value.clone(), n))
                         .map_err(Error::from)?;
@@ -105,7 +105,7 @@ mod tests {
         let mut outer = |_| {
             Ok::<_, TestError>(
                 keys.next()
-                    .map(|v| ColumnBatch::from_rows(vec![vec![v]]).unwrap()),
+                    .map(|v| ColumnarBatch::from_rows(vec![vec![v]]).unwrap()),
             )
         };
         let mut result = Vec::new();

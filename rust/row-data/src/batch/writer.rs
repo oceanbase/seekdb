@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::numeric::Numbers;
-use super::{ByteKind, ColumnBatch, ColumnData, Vector};
+use super::{ByteKind, ColumnarBatch, ColumnData, Vector};
 use crate::{Error, ScalarView, Temporal, TypedValue};
 use arrow_array::builder::{ArrayBuilder, BinaryBuilder};
 use arrow_buffer::{BooleanBufferBuilder, NullBuffer};
@@ -49,7 +49,7 @@ impl Validity {
 use sql_types::LogicalType;
 
 /// A column is private until every logical row has a value and the batch is sealed.
-pub struct ColumnBatchWriter {
+pub struct ColumnarBatchWriter {
     rows: usize,
     columns: Vec<Output>,
 }
@@ -94,7 +94,7 @@ impl<T> NumericOutput<'_, T> {
     }
 }
 
-impl ColumnBatchWriter {
+impl ColumnarBatchWriter {
     pub fn new(rows: usize, width: usize) -> Self {
         Self::with_types(rows, std::iter::repeat_n(None, width))
     }
@@ -143,17 +143,17 @@ impl ColumnBatchWriter {
         Ok(())
     }
 
-    pub fn forward(&mut self, out: usize, input: &ColumnBatch, src: usize) -> Result<(), Error> {
+    pub fn forward(&mut self, out: usize, input: &ColumnarBatch, src: usize) -> Result<(), Error> {
         self.attach(out, input.column(src)?.clone())
     }
 
-    pub fn finish(self) -> Result<ColumnBatch, Error> {
+    pub fn finish(self) -> Result<ColumnarBatch, Error> {
         let rows = self.rows;
         self.finish_rows(rows)
     }
 
     /// Seal a short read when the cursor reaches EOF before the requested capacity.
-    pub fn finish_rows(self, rows: usize) -> Result<ColumnBatch, Error> {
+    pub fn finish_rows(self, rows: usize) -> Result<ColumnarBatch, Error> {
         if rows > self.rows {
             return Err(Error::InvalidRow);
         }
@@ -169,7 +169,7 @@ impl ColumnBatchWriter {
                 Output::Ready(_) => Err(Error::InvalidRow),
             })
             .collect::<Result<_, _>>()?;
-        Ok(ColumnBatch { rows, columns })
+        Ok(ColumnarBatch { rows, columns })
     }
 }
 
