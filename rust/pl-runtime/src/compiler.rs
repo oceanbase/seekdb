@@ -5743,6 +5743,10 @@ pub enum CompiledParameterDefault {
 
 /// Recognize equivalent declarations without evaluating their SQL expressions.
 pub fn equivalent_parameter_defaults(left: &Node, right: &Node, target: LogicalType) -> bool {
+    if let Some(domain) = target.as_enum_set() {
+        // Equal text can still be invalid. Compare converted ordinals or masks.
+        return equivalent_enum_set_parameter_defaults(left, right, domain, Some(domain.collation()));
+    }
     if parser::expression::equivalent_expressions(left, right) {
         return true;
     }
@@ -5797,7 +5801,7 @@ pub fn compile_parameter_default(
 
 pub(crate) fn compile_enum_set_parameter_default(
     syntax: &Node,
-    target: EnumSetType,
+    target: &EnumSetType,
     source_collation: Option<TextCollation>,
 ) -> Option<Value> {
     let value = match Input::decode(syntax)? {
@@ -5810,17 +5814,17 @@ pub(crate) fn compile_enum_set_parameter_default(
         _ => return None,
     };
     let input = PhysicalExpr::constant(value);
-    PhysicalExpr::try_new(Expr::CastEnumSet { input, target, overflow: OverflowPolicy::Error })
+    PhysicalExpr::try_new(Expr::CastEnumSet { input, target: target.clone(), overflow: OverflowPolicy::Error })
         .ok()?.evaluate(&[]).ok()
 }
 
 pub(crate) fn equivalent_enum_set_parameter_defaults(
     left: &Node,
     right: &Node,
-    target: EnumSetType,
+    target: &EnumSetType,
     source_collation: Option<TextCollation>,
 ) -> bool {
-    compile_enum_set_parameter_default(left, target.clone(), source_collation)
+    compile_enum_set_parameter_default(left, target, source_collation)
         .zip(compile_enum_set_parameter_default(right, target, source_collation))
         .is_some_and(|(left, right)| left == right)
 }
@@ -5833,6 +5837,12 @@ pub(crate) fn compile_constant_parameter_default(
     dates: DateRepresentation,
 ) -> Option<Value> {
     use sql_decimal::{AssignmentContext, AssignmentMode, assign_decimal};
+
+    if let Some(domain) = target.as_enum_set() {
+        // The domain decides label comparison. Only string literals need UTF-8.
+        let collation = source_is_utf8.then_some(domain.collation());
+        return compile_enum_set_parameter_default(syntax, domain, collation);
+    }
 
     // Package defaults use the SQL column conversion's rounding, independent of caller mode.
     let temporal = |text, target| Temporal::parse_canonical_literal(

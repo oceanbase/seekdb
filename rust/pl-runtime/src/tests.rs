@@ -127,11 +127,11 @@ fn enum_set_parameter_defaults_use_the_declared_label_order_and_collation() {
             StackBounds { low: 0, high: usize::MAX }).unwrap()
     };
     let bind = |source: &[u8], domain: &EnumSetType, source_collation| {
-        compile_enum_set_parameter_default(parse_default(source).root(), domain.clone(), source_collation)
+        compile_enum_set_parameter_default(parse_default(source).root(), domain, source_collation)
     };
     let same_default = |header: &[u8], body: &[u8], domain: &EnumSetType| {
         equivalent_enum_set_parameter_defaults(
-            parse_default(header).root(), parse_default(body).root(), domain.clone(), Some(ci),
+            parse_default(header).root(), parse_default(body).root(), domain, Some(ci),
         )
     };
 
@@ -152,6 +152,36 @@ fn enum_set_parameter_defaults_use_the_declared_label_order_and_collation() {
     assert!(same_default(b"'a,z'", b"'z,a'", &members));
     assert!(!same_default(b"'a'", b"'z'", &forward));
     assert!(!same_default(b"'unknown'", b"'unknown'", &forward));
+}
+
+#[test]
+fn parameter_defaults_use_the_domain_owned_by_the_logical_type() {
+    use crate::compiler::{compile_parameter_default, equivalent_parameter_defaults, CompiledParameterDefault};
+    use parser::{parse, ParseMode, SqlMode, StackBounds};
+    use scalar::{DateRepresentation, EnumSetKind, EnumSetType, TextCollation};
+
+    let literal = |source: &[u8]| {
+        parse(source, SqlMode::default(), ParseMode::PlExpression,
+            StackBounds { low: 0, high: usize::MAX }).unwrap()
+    };
+    let domain = |kind, collation| {
+        let labels = [b"z", b"a"].map(|label| Arc::from(label.as_slice())).to_vec();
+        LogicalType::enum_set(EnumSetType::new(kind, labels, collation).unwrap())
+    };
+    let lower = literal(b"'a'");
+    let upper = literal(b"'A'");
+    let category = domain(EnumSetKind::Enum, TextCollation::Utf8mb4GeneralCi);
+    let case_sensitive = domain(EnumSetKind::Enum, TextCollation::Utf8mb4Bin);
+    let members = domain(EnumSetKind::Set, TextCollation::Utf8mb4GeneralCi);
+    let bind = |source: &[u8], target| {
+        compile_parameter_default(literal(source).root(), target, true, DateRepresentation::Epoch,
+            &|_| false, &|_| false)
+    };
+    assert_eq!(bind(b"'A'", category.clone()), Some(CompiledParameterDefault::Constant(Value::Enum(2))));
+    assert_eq!(bind(b"'a,z'", members.clone()), Some(CompiledParameterDefault::Constant(Value::Set(3))));
+    assert!(equivalent_parameter_defaults(lower.root(), upper.root(), category));
+    assert!(!equivalent_parameter_defaults(lower.root(), upper.root(), case_sensitive));
+    assert!(equivalent_parameter_defaults(literal(b"'z,a'").root(), literal(b"'a,z'").root(), members));
 }
 
 #[test]
