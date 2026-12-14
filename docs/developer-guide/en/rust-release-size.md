@@ -22,6 +22,7 @@ are relative to the same 8,155,920 bytes and overlap across rows.
 | Optimization level 2 | 7,828,960 | 4.01% | Less aggressive speed optimization |
 | Optimize non-workspace dependencies with `s` | 7,651,344 | 6.19% | May affect compression, protocol and other dependency code |
 | Fat LTO | 7,501,624 | 8.02% | More work and memory in the final optimization step |
+| Fat LTO with LLD `--icf=all` | 7,353,976 | 9.83% | Saves another 147,648 bytes but can merge function addresses |
 | Optimization level `s` | 6,376,368 | 21.82% | Favors smaller code over inlining for speed |
 | Optimization level `z` | 6,351,632 | 22.12% | Also disables loop vectorization |
 | `s` with fat LTO | 5,672,216 | 30.45% | 28.5% higher scan latency in the local workload |
@@ -96,6 +97,41 @@ recovery. The two packaged executables passed it too. After packaging added
 5,391,568 bytes respectively. Packaging produced a separate debug archive
 for each build.
 
+## Keeping optimization level 3
+
+The follow-up compared ThinLTO, fat LTO and fat LTO with LLD identical
+code folding (ICF) at the default optimization level. The extra savings from
+ICF included 127,744 bytes of machine code and 19,912 bytes of unwind tables.
+The server used four logical CPUs and the clients used a separate set of four.
+These runs used a different CPU allocation and sample size from the table above.
+
+Each run used a new instance with the same 1,024 rows. After warm-up, a
+single connection performed 4,000 primary-key reads, 400 unindexed reads and
+624 single-row updates in autocommit mode. Four client processes then each
+committed 136 transactions of eight updates on disjoint keys. The client
+checked every read and update count and verified all rows after restarting
+the server. The concurrent result counts committed transactions per second.
+
+All three builds passed the recovery suite. The benchmark ran 36 rounds,
+using each of the six build orders six times. The table shows the median
+and range of the per-run averages. The last column compares fat LTO with
+ICF to ThinLTO, with a 95% percentile interval from 10,000 bootstrap
+resamples of whole rounds.
+
+| Metric | ThinLTO | Fat LTO | Fat LTO with ICF | Change vs. ThinLTO |
+| --- | ---: | ---: | ---: | ---: |
+| Point read, µs | 62.9 (53.6–136.4) | 60.0 (52.7–98.4) | 59.4 (52.6–111.7) | −5.5% (−10.5% to +2.6%) |
+| Scan, µs | 595.3 (512.2–1193.2) | 600.5 (503.1–1039.7) | 576.7 (507.3–922.4) | −3.1% (−11.4% to +3.3%) |
+| Autocommit update, µs | 149.6 (119.4–314.4) | 143.7 (115.7–995.6) | 139.3 (113.0–408.2) | −6.8% (−16.5% to +7.3%) |
+| Four writers, transactions/s | 3134 (545–3907) | 3209 (1113–4067) | 3413 (635–4011) | +8.9% (−3.2% to +14.3%) |
+
+All four intervals include zero. The 9.83% reduction in file size was
+reproducible, but the shared host left enough variation to mask small
+regressions. Separate CPU and I/O probes showed that the client used
+more CPU than the server during point reads, while scans used mostly
+server CPU. The results cover warm local reads and updates on disjoint
+keys. They do not establish equivalent performance on other workloads.
+
 ## Reproduce the measurements
 
 Run `./build.py init` first. This example keeps the original files intact and
@@ -118,6 +154,17 @@ To change just one setting, use `CARGO_PROFILE_RELEASE_OPT_LEVEL`,
 non-workspace dependencies, use `--config 'profile.release.package."*".opt-level="s"'`.
 The following Linux experiment passes flags only to the final link.
 Use a separate target directory to keep the original binaries.
+
+```bash
+CARGO_PROFILE_RELEASE_LTO=fat \
+  cargo rustc --locked --release -p server --bin seekdb --target-dir target/o3-icf \
+  -- -C link-arg=-Wl,--icf=all
+strip --strip-unneeded --remove-section=.gnu_debugdata --remove-section=.debug_gdb_scripts \
+  -o target/o3-icf/release/seekdb.stripped target/o3-icf/release/seekdb
+```
+
+For the smallest measured variant, change the compiler optimization level
+to `z` and also pass `-O2` to LLD.
 
 ```bash
 CARGO_PROFILE_RELEASE_OPT_LEVEL=z CARGO_PROFILE_RELEASE_LTO=fat \
