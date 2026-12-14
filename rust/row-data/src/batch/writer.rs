@@ -117,6 +117,10 @@ impl ColumnBatchWriter {
         Self { rows, columns }
     }
 
+    pub fn column_count(&self) -> usize {
+        self.columns.len()
+    }
+
     pub fn column(&mut self, slot: usize) -> Result<&mut VectorWriter, Error> {
         match self.columns.get_mut(slot).ok_or(Error::MissingInput)? {
             Output::Write(writer) => Ok(writer),

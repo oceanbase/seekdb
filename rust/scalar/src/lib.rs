@@ -19,6 +19,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 mod assignment;
+mod batch;
 mod diagnostics;
 pub use assignment::{AssignmentDiagnostic, AssignmentIssue, AssignmentMode, AssignmentSite};
 pub use diagnostics::overflow_details;

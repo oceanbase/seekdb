@@ -218,6 +218,10 @@ impl Cursor for QueryCursor<'_> {
     fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, QueryError> {
         Ok(self.0.advance()?)
     }
+
+    fn advance_into(&mut self,output:&mut row_data::ColumnBatchWriter,row_index:usize)->Result<bool,QueryError>{
+        Ok(self.0.advance_into(output,row_index)?)
+    }
 }
 
 impl ReadTypes for Access<'_> {

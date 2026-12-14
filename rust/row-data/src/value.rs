@@ -47,6 +47,19 @@ pub enum NullOrder {
 }
 
 impl<'a> ScalarView<'a> {
+    pub fn try_bytes(declaration: &LogicalType, bytes: &'a [u8]) -> Result<Self, Error> {
+        TypedValue::validate_bytes(declaration, bytes)?;
+        Ok(Self::from_bytes(declaration, bytes))
+    }
+
+    pub fn signed_integer(width: IntegerWidth, value: i64) -> Result<Self, Error> {
+        let shift = 64 - width as u32;
+        if (value << shift) >> shift != value {
+            return Err(Error::TypeMismatch);
+        }
+        Ok(Self::Signed(value, width))
+    }
+
     pub fn is_null(self) -> bool {
         matches!(self, Self::Null(_))
     }

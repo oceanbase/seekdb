@@ -394,15 +394,8 @@ fn scan<R: StatementReader>(
                 let mut count = 0;
                 while count < max.get() {
                     control.check()?;
-                    let Some(row) = cursor.advance()? else { break };
-                    if row.column_count() != width {
-                        return Err(R::INVALID_ROW);
-                    }
-                    for slot in 0..width {
-                        let value = row.value(slot).map_err(Error::from)?;
-                        out.column(slot)
-                            .and_then(|col| col.set_view(count, value))
-                            .map_err(Error::from)?;
+                    if !cursor.advance_into(&mut out, count)? {
+                        break;
                     }
                     count += 1;
                 }

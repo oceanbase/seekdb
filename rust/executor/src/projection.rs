@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use crate::plan::{Projection, ProjectionItem};
-use row_data::{ColumnBatch, ColumnBatchWriter, I64View, Truth, TypedValue, Vector, VectorWriter};
-use scalar::{BinaryOp, Error, EvalContext, IntegerOperation, PhysicalExpr, PhysicalExprKind};
+use row_data::{ColumnBatch, ColumnBatchWriter, TypedValue, Vector};
+use scalar::{BinaryOp, Error, EvalContext, PhysicalExpr, PhysicalExprKind};
 use std::sync::Arc;
 #[cfg(test)]
 mod tests;
@@ -120,35 +120,27 @@ fn simple_predicate(expr: &PhysicalExpr) -> bool {
 pub(super) struct Project<'a> {
     projection: &'a Projection,
     computed: Vec<(usize, &'a PhysicalExpr)>,
-    double: Option<(usize, usize, bool)>, // output, input, literal on left
 }
 
 impl<'a> Project<'a> {
     pub(super) fn new(projection: &'a Projection) -> Self {
-        let mut computed = Vec::new();
-        let mut double = None;
-        if let Projection::Expressions { items, .. } = projection {
-            for (out, item) in items.iter().enumerate() {
-                if let ProjectionItem::Compute {
-                    expr, result_type, ..
-                } = item
-                {
-                    computed.push((out, expr.as_ref()));
-                    if result_type.physical_type() == scalar::PhysicalType::I64
-                        && result_type.id().is_signed_integer()
-                    {
-                        double = double_input(expr).map(|(slot, reversed)| (out, slot, reversed));
+        let computed = match projection {
+            Projection::Expressions { items, .. } => items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| {
+                    if let ProjectionItem::Compute { expr, .. } = item {
+                        Some((index, expr.as_ref()))
+                    } else {
+                        None
                     }
-                }
-            }
-        }
-        if computed.len() != 1 {
-            double = None;
-        }
+                })
+                .collect(),
+            Projection::Prefix(_) => Vec::new(),
+        };
         Self {
             projection,
             computed,
-            double,
         }
     }
 
@@ -179,84 +171,9 @@ impl<'a> Project<'a> {
                 ProjectionItem::Compute { .. } => {}
             }
         }
-        if let Some((dst, src, reversed)) = self.double {
-            if dense_double(input.column(src)?, out.column(dst)?, reversed, eval)? {
-                return Ok(out.finish()?);
-            }
-        }
-        if !self.computed.is_empty() {
-            for row in 0..input.row_count() {
-                eval.check_iteration(row)?;
-                PhysicalExpr::evaluate_projection_into(
-                    self.computed.iter().copied(),
-                    memo,
-                    |slot| Ok(input.column(slot.0)?.get(row)?),
-                    params,
-                    eval,
-                    |slot, value| Ok(out.column(slot)?.set(row, value)?),
-                )?;
-            }
-        }
+        PhysicalExpr::evaluate_batch(&self.computed, memo, &input, params, eval, &mut out)?;
         Ok(out.finish()?)
     }
-}
-
-fn double_input(expr: &PhysicalExpr) -> Option<(usize, bool)> {
-    let PhysicalExprKind::Binary(BinaryOp::MulSigned, left, right) = expr.kind() else {
-        return None;
-    };
-    [(left, right, false), (right, left, true)]
-        .into_iter()
-        .find_map(|(column, literal, reversed)| {
-            let slot = column.input_slot()?;
-            matches!(literal.kind(), PhysicalExprKind::Constant(value) if value.as_i64()==Ok(Some(2)))
-                .then_some((slot.0, reversed))
-        })
-}
-
-/// The overflow reduction lets LLVM vectorize the dense loop. Only an
-/// overflowing block needs scalar replay to report the first SQL operand pair.
-fn dense_double(
-    input: &Vector,
-    output: &mut VectorWriter,
-    reversed: bool,
-    eval: EvalContext<'_>,
-) -> Result<bool, Error> {
-    let Some(I64View::Dense {
-        values,
-        validity: None,
-    }) = input.i64_view()
-    else {
-        return Ok(false);
-    };
-    let Some(dst) = output.i64_output() else {
-        return Ok(false);
-    };
-    for (block, (src, out)) in values
-        .chunks(1024)
-        .zip(dst.values.chunks_mut(1024))
-        .enumerate()
-    {
-        eval.check_iteration(block * 1024)?;
-        let mut overflow = 0_i64;
-        for (&x, result) in src.iter().zip(out) {
-            *result = x.wrapping_mul(2);
-            overflow |= *result ^ x;
-        }
-        if overflow < 0 {
-            let x = *src
-                .iter()
-                .find(|&&v| v.checked_mul(2).is_none())
-                .expect("overflow in block");
-            let (left, right) = if reversed { (2, x) } else { (x, 2) };
-            return Err(Error::Overflow {
-                operation: IntegerOperation::Mul,
-                left,
-                right,
-            });
-        }
-    }
-    Ok(true)
 }
 
 pub(super) fn filter(
@@ -265,28 +182,5 @@ pub(super) fn filter(
     params: &[TypedValue],
     eval: EvalContext<'_>,
 ) -> Result<ColumnBatch, Error> {
-    let mut selected: Option<Vec<usize>> = None;
-    for row in 0..input.row_count() {
-        eval.check_iteration(row)?;
-        let mut keep = true;
-        for predicate in predicates {
-            if predicate
-                .evaluate_with_borrowed_input(|s| Ok(input.column(s.0)?.get(row)?), params, eval)?
-                .truth()?
-                != Truth::True
-            {
-                keep = false;
-                break;
-            }
-        }
-        match (&mut selected, keep) {
-            (Some(rows), true) => rows.push(row),
-            (None, false) => selected = Some((0..row).collect()),
-            _ => {}
-        }
-    }
-    match selected {
-        Some(rows) => Ok(input.select(rows)?),
-        None => Ok(input),
-    }
+    PhysicalExpr::filter_batch(input, predicates, params, eval)
 }

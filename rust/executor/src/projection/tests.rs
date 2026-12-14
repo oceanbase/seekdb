@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use scalar::{ColumnDesc, InputSlot, LogicalType};
+use scalar::{ColumnDesc, InputSlot, IntegerOperation, LogicalType};
 
 fn double(reversed: bool) -> Projection {
     let number = PhysicalExpr::input(InputSlot(0));
@@ -64,12 +64,17 @@ fn dense_and_selected_multiply_report_the_correct_rows_and_operands() {
                 .into_rows(),
             vec![vec![TypedValue::bigint(6)]; 3]
         );
-        let nullable = ColumnBatch::from_rows(vec![vec![TypedValue::bigint(-3)], vec![TypedValue::NULL]]).unwrap();
+        let nullable =
+            ColumnBatch::from_rows(vec![vec![TypedValue::bigint(-3)], vec![TypedValue::NULL]])
+                .unwrap();
         assert_eq!(
             p.apply(nullable, &[], Default::default())
                 .unwrap()
                 .into_rows(),
-            [vec![TypedValue::bigint(-6)], vec![TypedValue::null(scalar::LogicalType::BIGINT)]]
+            [
+                vec![TypedValue::bigint(-6)],
+                vec![TypedValue::null(scalar::LogicalType::BIGINT)]
+            ]
         );
     }
 }

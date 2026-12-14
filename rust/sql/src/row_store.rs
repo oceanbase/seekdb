@@ -178,6 +178,13 @@ pub struct RowCursor<'a> {
 }
 
 impl<'a> RowCursor<'a> {
+    pub(super) fn advance_into(&mut self,output:&mut row_data::ColumnBatchWriter,row_index:usize)->Result<bool,Error>{
+        if self.index_key.is_some(){return Err(Error::InvalidRow)}
+        let Some((key,row))=self.rows.next().transpose()? else {return Ok(false)};
+        self.table.decode_into(&key,&row.value,self.columns,output,row_index)?;
+        Ok(true)
+    }
+
     pub fn advance(&mut self) -> Result<Option<Row>, Error> {
         let Some((key, row)) = self.rows.next().transpose()? else {
             return Ok(None);

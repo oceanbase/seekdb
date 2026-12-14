@@ -110,11 +110,7 @@ impl TypedValue {
     }
 
     pub fn signed_integer(width: IntegerWidth, n: i64) -> Result<Self, Error> {
-        let shift = 64 - width as u32;
-        if (n << shift) >> shift != n {
-            return Err(Error::TypeMismatch);
-        }
-        Ok(Self(Repr::Signed(width, n)))
+        Ok(ScalarView::signed_integer(width, n)?.into_owned())
     }
 
     pub fn unsigned_integer(width: IntegerWidth, n: u64) -> Result<Self, Error> {
