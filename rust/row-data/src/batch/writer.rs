@@ -50,7 +50,7 @@ use sql_types::LogicalType;
 
 /// A column is private until every logical row has a value and the batch is sealed.
 pub struct ColumnarBatchWriter {
-    rows: usize,
+    row_count: usize,
     columns: Vec<Output>,
 }
 
@@ -60,7 +60,7 @@ enum Output {
 }
 
 pub struct VectorWriter {
-    rows: usize,
+    row_count: usize,
     declaration: Option<LogicalType>,
     values: Values,
 }
@@ -95,26 +95,26 @@ impl<T> NumericOutput<'_, T> {
 }
 
 impl ColumnarBatchWriter {
-    pub fn new(rows: usize, width: usize) -> Self {
-        Self::with_types(rows, std::iter::repeat_n(None, width))
+    pub fn new(row_count: usize, width: usize) -> Self {
+        Self::with_types(row_count, std::iter::repeat_n(None, width))
     }
 
     /// Keep the one-word declaration until the first non-null write. Forwarded,
     /// constant and all-null columns never allocate a payload buffer.
     pub fn with_types<'a>(
-        rows: usize,
+        row_count: usize,
         types: impl Iterator<Item = Option<&'a LogicalType>>,
     ) -> Self {
         let columns = types
             .map(|logical_type| {
                 Output::Write(VectorWriter {
-                    rows,
+                    row_count,
                     values: Values::Nulls(0),
                     declaration: logical_type.cloned(),
                 })
             })
             .collect();
-        Self { rows, columns }
+        Self { row_count, columns }
     }
 
     pub fn column_count(&self) -> usize {
@@ -129,7 +129,7 @@ impl ColumnarBatchWriter {
     }
 
     pub fn attach(&mut self, slot: usize, column: Vector) -> Result<(), Error> {
-        if column.row_count() != self.rows || self.column(slot)?.written() != 0 {
+        if column.row_count() != self.row_count || self.column(slot)?.written() != 0 {
             return Err(Error::InvalidRow);
         }
         if self
@@ -148,13 +148,13 @@ impl ColumnarBatchWriter {
     }
 
     pub fn finish(self) -> Result<ColumnarBatch, Error> {
-        let rows = self.rows;
-        self.finish_rows(rows)
+        let row_count = self.row_count;
+        self.finish_rows(row_count)
     }
 
     /// Seal a short read when the cursor reaches EOF before the requested capacity.
-    pub fn finish_rows(self, rows: usize) -> Result<ColumnarBatch, Error> {
-        if rows > self.rows {
+    pub fn finish_rows(self, row_count: usize) -> Result<ColumnarBatch, Error> {
+        if row_count > self.row_count {
             return Err(Error::InvalidRow);
         }
         let columns = self
@@ -162,14 +162,14 @@ impl ColumnarBatchWriter {
             .into_iter()
             .map(|out| match out {
                 Output::Write(mut writer) => {
-                    writer.rows = rows;
+                    writer.row_count = row_count;
                     writer.finish()
                 }
-                Output::Ready(col) if col.row_count() == rows => Ok(col),
+                Output::Ready(col) if col.row_count() == row_count => Ok(col),
                 Output::Ready(_) => Err(Error::InvalidRow),
             })
             .collect::<Result<_, _>>()?;
-        Ok(ColumnarBatch { rows, columns })
+        Ok(ColumnarBatch { row_count, columns })
     }
 }
 
@@ -190,7 +190,7 @@ macro_rules! numeric_output {
             let Numbers::$kind(values) = &mut numbers else {
                 return None;
             };
-            values.resize(self.rows, <$native_type>::default());
+            values.resize(self.row_count, <$native_type>::default());
             self.values = Values::Numeric(numbers, Validity::default());
             let Values::Numeric(Numbers::$kind(values), validity) = &mut self.values else {
                 unreachable!()
@@ -217,7 +217,7 @@ impl VectorWriter {
     }
 
     pub fn set(&mut self, row: usize, value: TypedValue) -> Result<(), Error> {
-        if self.rows == 1
+        if self.row_count == 1
             && row == 0
             && self.written() == 0
             && matches!(
@@ -237,7 +237,7 @@ impl VectorWriter {
 
     /// Append in logical order. A borrowed cursor may advance after this call.
     pub fn set_view(&mut self, row: usize, value: ScalarView<'_>) -> Result<(), Error> {
-        if row != self.written() || row >= self.rows {
+        if row != self.written() || row >= self.row_count {
             return Err(Error::InvalidRow);
         }
         if self.declaration.is_none() && value.type_id() != sql_types::LogicalTypeId::Null {
@@ -258,7 +258,7 @@ impl VectorWriter {
             converted.view()
         };
         if let Values::Nulls(n) = self.values {
-            let capacity = self.rows.min(64).max(n + 1);
+            let capacity = self.row_count.min(64).max(n + 1);
             if let Some(data) = Numbers::start(declaration, n, capacity) {
                 let validity = Validity::with_nulls(n, capacity);
                 self.values = Values::Numeric(data, validity);
@@ -350,7 +350,7 @@ impl VectorWriter {
     numeric_output!(f64_output, f64, Float64, F64);
 
     fn finish(self) -> Result<Vector, Error> {
-        if self.written() != self.rows {
+        if self.written() != self.row_count {
             return Err(Error::InvalidRow);
         }
         let declaration = self.declaration.unwrap_or(LogicalType::NULL);
@@ -364,6 +364,6 @@ impl VectorWriter {
             Values::Calendar(values) => ColumnData::Calendar(values.into_boxed_slice()),
             Values::Decimal(values) => ColumnData::Decimal(values.into_boxed_slice()),
         };
-        Ok(Vector::new(data, self.rows, declaration))
+        Ok(Vector::new(data, self.row_count, declaration))
     }
 }

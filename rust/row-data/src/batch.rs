@@ -36,7 +36,7 @@ mod tests;
 /// allocations and selections. A zero-column batch still has a cardinality.
 #[derive(Clone, Debug)]
 pub struct ColumnarBatch {
-    rows: usize,
+    row_count: usize,
     columns: Vec<Vector>,
 }
 
@@ -109,9 +109,9 @@ impl Vector {
         }
     }
 
-    pub fn constant(value: TypedValue, rows: usize) -> Self {
+    pub fn constant(value: TypedValue, row_count: usize) -> Self {
         let declaration = value.logical_type();
-        Self::new(ColumnData::Constant(value), rows, declaration)
+        Self::new(ColumnData::Constant(value), row_count, declaration)
     }
 
     pub fn logical_type(&self) -> &LogicalType {
@@ -225,15 +225,15 @@ impl Vector {
 }
 
 impl ColumnarBatch {
-    pub fn empty_columns(rows: usize) -> Self {
+    pub fn empty_columns(row_count: usize) -> Self {
         Self {
-            rows,
+            row_count,
             columns: Vec::new(),
         }
     }
 
     pub fn row_count(&self) -> usize {
-        self.rows
+        self.row_count
     }
     pub fn column_count(&self) -> usize {
         self.columns.len()
@@ -257,7 +257,7 @@ impl ColumnarBatch {
     }
 
     pub fn row(&self, row: usize) -> Result<RowView<'_>, Error> {
-        if row >= self.rows {
+        if row >= self.row_count {
             return Err(Error::InvalidRow);
         }
         Ok(RowView {
@@ -267,7 +267,7 @@ impl ColumnarBatch {
     }
 
     pub fn into_rows(self) -> Vec<Vec<TypedValue>> {
-        (0..self.rows)
+        (0..self.row_count)
             .map(|row| {
                 self.row(row)
                     .and_then(RowView::to_owned_row)
@@ -288,10 +288,10 @@ impl ColumnarBatch {
     /// Select logical rows, including reordered or repeated positions. Each
     /// reader keeps its backing allocation alive after the input is dropped.
     pub fn select(mut self, indices: Vec<usize>) -> Result<Self, Error> {
-        if indices.iter().any(|&i| i >= self.rows) {
+        if indices.iter().any(|&i| i >= self.row_count) {
             return Err(Error::InvalidRow);
         }
-        self.rows = indices.len();
+        self.row_count = indices.len();
         let first = indices.first().copied().unwrap_or(0);
         let contiguous = first
             .checked_add(indices.len())
@@ -299,7 +299,7 @@ impl ColumnarBatch {
         if contiguous {
             for col in &mut self.columns {
                 col.start += first;
-                col.len = self.rows;
+                col.len = self.row_count;
             }
             return Ok(self);
         }
@@ -317,7 +317,7 @@ impl ColumnarBatch {
                 col.indices = Some(composed.into());
                 col.start = 0;
             }
-            col.len = self.rows;
+            col.len = self.row_count;
         }
         Ok(self)
     }
@@ -327,9 +327,9 @@ impl ColumnarBatch {
             return Ok(batches.pop().unwrap());
         }
         let width = batches.first().map_or(0, Self::column_count);
-        let rows = batches
+        let row_count = batches
             .iter()
-            .try_fold(0usize, |n, b| n.checked_add(b.rows))
+            .try_fold(0usize, |n, b| n.checked_add(b.row_count))
             .ok_or(Error::InvalidRow)?;
         let Some(first) = batches.first() else {
             return Ok(Self::empty_columns(0));
@@ -348,7 +348,7 @@ impl ColumnarBatch {
             }
         }
         let mut out = ColumnarBatchWriter::with_types(
-            rows,
+            row_count,
             first.columns.iter().map(|v| Some(v.logical_type())),
         );
         for (slot, column) in first.columns.iter().enumerate() {
@@ -357,7 +357,7 @@ impl ColumnarBatch {
                     matches!(batch.columns[slot].data.as_ref(),
                     ColumnData::Constant(other) if identical_constant(value,other))
                 }) {
-                    out.attach(slot, Vector::constant(value.clone(), rows))?;
+                    out.attach(slot, Vector::constant(value.clone(), row_count))?;
                     continue;
                 }
             }

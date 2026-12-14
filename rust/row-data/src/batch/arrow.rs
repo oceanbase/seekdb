@@ -267,7 +267,7 @@ impl ColumnarBatch {
         RecordBatch::try_new_with_options(
             schema,
             arrays,
-            &RecordBatchOptions::new().with_row_count(Some(self.rows)),
+            &RecordBatchOptions::new().with_row_count(Some(self.row_count)),
         )
     }
 
