@@ -37,13 +37,11 @@ mod startup;
 
 pub use tablet::{
     BlockSampleRange, BlockSampleScan, Error as TabletError, KeyScan,
-    ScanScope, TableLayout, TabletRead, TabletScan, VisibleRow, LAYOUT_PREFIX, MAX_ROW_BYTES,
+    ScanScope, TabletRead, TabletScan, VisibleRow, LAYOUT_PREFIX, MAX_ROW_BYTES,
 };
 pub use tablet_lifecycle::{StagedTablet, METADATA_TABLET};
 pub use maintenance::{MaintenanceReport, DEFAULT_MAINTENANCE_INTERVAL};
-pub use startup::{StorageDirectory, StorageOptions};
-pub use file_io::DirectoryDurability;
-pub use wal::SegmentSize;
+pub use startup::StorageDirectory;
 
 use std::io;
 use std::sync::{Arc, Mutex};

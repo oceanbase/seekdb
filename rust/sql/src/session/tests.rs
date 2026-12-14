@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{QueryError, RowStore, Session};
-use engine::{kv::Store, Error, StorageDirectory};
+use engine::{kv::Store, Error, StorageDirectory, StorageEngine};
 use kv::KVStore;
 use row_data::Value;
 use std::path::Path;
@@ -42,7 +42,8 @@ impl Instance {
             KVStore::open_existing(directory.metadata_path())
         }
         .map_err(engine::kv::Error::from)?;
-        let main = RowStore::open(directory, Store::new(kv.clone()))?;
+        let storage = StorageEngine::open_directory(directory, Store::new(kv.clone()))?;
+        let main = RowStore::new(Arc::new(storage));
         Ok(Self { main, kv })
     }
 }

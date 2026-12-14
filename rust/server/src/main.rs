@@ -58,32 +58,33 @@ fn main() -> io::Result<()> {
     shutdown::install()?;
     let instance = Instance::open(Path::new("."))
         .map_err(|error| io::Error::other(format!("open instance: {error:?}")))?;
-    let database = &instance.main;
-    Catalog::new(database.engine())
+    let storage = &instance.main;
+    Catalog::new(storage)
         .validate_storage_references()
         .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
-    sql::unlogged::start(database)?;
+    let database = RowStore::new(Arc::clone(storage));
+    sql::unlogged::start(&database)?;
     let authentication = postgres::authentication(password.as_deref(), database.clone());
     drop(password);
     let listener = TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
     let settings = Arc::clone(&config);
-    let maintenance = database.engine().start_maintenance("storage-maintenance", move || {
+    let maintenance = storage.start_maintenance("storage-maintenance", move || {
         let config = settings.snapshot();
         let interval = std::time::Duration::from_millis(config.effective.integer(Key::MAINTENANCE_INTERVAL_MS));
         (interval, config.effective.integer(Key::MAINTENANCE_WORKERS) as usize)
     })?;
     eprintln!("listening on {}", listener.local_addr()?);
     let mut connections = Connections(Vec::new());
-    let result = connections.accept(&listener, database, &config, &authentication);
+    let result = connections.accept(&listener, &database, &config, &authentication);
     drop(listener);
-    let admission = database.engine().close_admission();
+    let admission = storage.close_admission();
     drop(connections);
     drop(maintenance);
     result?;
     admission
         .map_err(|error| io::Error::other(format!("close transaction admission: {error:?}")))?;
-    let drained = database.engine()
+    let drained = storage
         .transactions_drained()
         .map_err(|error| io::Error::other(format!("drain transactions: {error:?}")))?;
     if !drained {

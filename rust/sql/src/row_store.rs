@@ -17,11 +17,7 @@ use std::sync::Arc;
 
 use row_data::{ColumnDesc, OwnedRow, RowLayout, Value};
 use sql_types::{IntegerType, SqlType};
-use engine::{
-    DirectoryDurability, SegmentSize, StorageDirectory, StorageEngine, StorageOptions,
-    TabletRead, TabletScan,
-};
-use engine::{ScanRange, Snapshot, TabletId};
+use engine::{ScanRange, Snapshot, StorageEngine, TabletId, TabletRead, TabletScan};
 
 mod mutations;
 pub(crate) mod heap;
@@ -54,21 +50,11 @@ impl From<engine::TabletError> for Error {
 pub struct RowStore(Arc<StorageEngine>);
 
 impl RowStore {
-    pub fn open(
-        directory: StorageDirectory,
-        metadata: engine::kv::Store,
-    ) -> Result<Self, engine::Error> {
-        let options = StorageOptions {
-            wal_segment_size: SegmentSize::Standard,
-            table_layout: engine::TableLayout::default().with_root(engine::METADATA_TABLET, None),
-            directory_durability: DirectoryDurability::Required,
-        };
-        let engine =
-            StorageEngine::open_directory(directory, options, metadata, &mut Default::default())?;
-        Ok(Self(Arc::new(engine)))
+    pub fn new(engine: Arc<StorageEngine>) -> Self {
+        Self(engine)
     }
 
-    pub fn engine(&self) -> &Arc<StorageEngine> {
+    pub(crate) fn engine(&self) -> &Arc<StorageEngine> {
         &self.0
     }
 

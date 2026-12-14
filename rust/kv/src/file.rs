@@ -152,15 +152,8 @@ pub struct FileKV {
 
 impl FileKV {
     pub fn open(dir: &Path, create: bool) -> Result<Self> {
-        Self::open_with_durability(dir, create, DirectoryDurability::Required, &mut Default::default())
-    }
-
-    pub(super) fn open_with_durability(
-        dir: &Path,
-        create: bool,
-        durability: DirectoryDurability,
-        summary: &mut DirectorySyncSummary,
-    ) -> Result<Self> {
+        let durability = DirectoryDurability::Required;
+        let summary = &mut DirectorySyncSummary::default();
         if create {
             fs::create_dir_all(dir)?;
         }

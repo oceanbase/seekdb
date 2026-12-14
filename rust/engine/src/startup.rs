@@ -25,12 +25,6 @@ use wal::{BaseInfo, Env, RecoveryLog, SegmentSize, Stream};
 
 use crate::{Error, StorageEngine, checkpoint::CheckpointStore, tablet_lifecycle};
 
-pub struct StorageOptions {
-    pub wal_segment_size: SegmentSize,
-    pub table_layout: TableLayout,
-    pub directory_durability: DirectoryDurability,
-}
-
 /// Holds the instance lock while the caller opens the selected metadata backend.
 pub struct StorageDirectory {
     path: PathBuf,
@@ -65,18 +59,34 @@ impl StorageDirectory {
 }
 
 impl StorageEngine {
-    pub fn open_directory(
+    pub fn open_directory(directory: StorageDirectory, metadata: Store) -> Result<Self, Error> {
+        let layout = TableLayout::default().with_root(crate::METADATA_TABLET, None);
+        Self::open_with_layout(directory, metadata, layout, SegmentSize::Standard)
+    }
+
+    /// Compact stores keep their data in the root tablet and grow files on demand.
+    pub fn open_compact(
         directory: StorageDirectory,
-        options: StorageOptions,
         metadata: Store,
-        summary: &mut DirectorySyncSummary,
+        root: &'static storage_row::Layout,
     ) -> Result<Self, Error> {
-        let durability = options.directory_durability;
+        let layout = TableLayout::compact().with_root(crate::METADATA_TABLET, Some(root));
+        Self::open_with_layout(directory, metadata, layout, SegmentSize::Small)
+    }
+
+    fn open_with_layout(
+        directory: StorageDirectory,
+        metadata: Store,
+        layout: TableLayout,
+        wal_segment_size: SegmentSize,
+    ) -> Result<Self, Error> {
+        let durability = DirectoryDurability::Required;
+        let summary = &mut DirectorySyncSummary::default();
         let tablet_path = directory.metadata_path();
         let StorageDirectory { path: directory, lock, allow_create, .. } = directory;
         let wal_path = directory.join("wal");
         let tablets = TabletStore::open_with_layout(
-            &tablet_path, metadata, options.table_layout, durability, summary,
+            &tablet_path, metadata, layout, durability, summary,
         ).map_err(Error::Tablet)?;
         let checkpoint = tablets.recovery_directory().map_err(Error::Tablet)?;
         let can_bootstrap_wal = allow_create && tablets.is_empty().map_err(Error::Tablet)?;
@@ -97,7 +107,7 @@ impl StorageEngine {
                 if !can_bootstrap_wal {
                     return Err(Error::MissingWal);
                 }
-                wal.create_with_segment_size(BaseInfo::ORIGIN, 0, options.wal_segment_size).map_err(Error::Wal)?
+                wal.create_with_segment_size(BaseInfo::ORIGIN, 0, wal_segment_size).map_err(Error::Wal)?
             }
             Err(error) => return Err(Error::Wal(error)),
         };

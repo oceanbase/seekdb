@@ -32,7 +32,7 @@ use std::sync::{
     Arc,
 };
 use engine::METADATA_TABLET as DATASET;
-use engine::{SegmentSize, StorageDirectory, StorageEngine, StorageOptions, TabletRead};
+use engine::{StorageDirectory, StorageEngine, TabletRead};
 pub use write::Transaction;
 
 pub use engine::kv::{Range, Record};
@@ -142,67 +142,22 @@ struct Inner {
 
 impl KVStore {
     pub fn open(directory: impl AsRef<Path>) -> Result<Self> {
-        Self::open_with_durability(
-            directory,
-            file_io::DirectoryDurability::Required,
-            &mut file_io::DirectorySyncSummary::default(),
-        )
+        Self::open_directory(directory.as_ref(), true)
     }
 
     pub fn open_existing(directory: impl AsRef<Path>) -> Result<Self> {
-        Self::open_directory(
-            directory.as_ref(),
-            file_io::DirectoryDurability::Required,
-            &mut file_io::DirectorySyncSummary::default(),
-            false,
-        )
+        Self::open_directory(directory.as_ref(), false)
     }
 
-    pub fn open_with_durability(
-        directory: impl AsRef<Path>,
-        durability: file_io::DirectoryDurability,
-        summary: &mut file_io::DirectorySyncSummary,
-    ) -> Result<Self> {
-        Self::open_directory(directory.as_ref(), durability, summary, true)
+    fn open_directory(path: &Path, create: bool) -> Result<Self> {
+        let directory = StorageDirectory::open(path, create)?;
+        let metadata = FileKV::open(&directory.metadata_path(), directory.can_create_metadata())
+            .map_err(engine::Error::from)?;
+        Self::open_with_store(directory, engine::kv::Store::new(metadata))
     }
 
-    fn open_directory(
-        directory: &Path,
-        durability: file_io::DirectoryDurability,
-        summary: &mut file_io::DirectorySyncSummary,
-        create: bool,
-    ) -> Result<Self> {
-        summary.clear();
-        let directory = StorageDirectory::open(directory, create)?;
-        let metadata = FileKV::open_with_durability(
-            &directory.metadata_path(),
-            directory.can_create_metadata(),
-            durability,
-            summary,
-        )
-        .map_err(engine::Error::from)?;
-        Self::start(directory, engine::kv::Store::new(metadata), durability, summary)
-    }
-
-    /// The caller holds the directory lock while opening the metadata store.
     pub fn open_with_store(directory: StorageDirectory, metadata: engine::kv::Store) -> Result<Self> {
-        Self::start(directory, metadata, file_io::DirectoryDurability::Required, &mut Default::default())
-    }
-
-    fn start(
-        directory: StorageDirectory,
-        metadata: engine::kv::Store,
-        durability: file_io::DirectoryDurability,
-        summary: &mut file_io::DirectorySyncSummary,
-    ) -> Result<Self> {
-        let options = StorageOptions {
-            wal_segment_size: SegmentSize::Small,
-            table_layout: engine::TableLayout::compact().with_root(DATASET, Some(&LAYOUT)),
-            directory_durability: durability,
-        };
-        let engine = Arc::new(StorageEngine::open_directory(
-            directory, options, metadata, summary,
-        )?);
+        let engine = Arc::new(StorageEngine::open_compact(directory, metadata, &LAYOUT)?);
         let maintenance = engine.start_maintenance("kv-maintenance", || (engine::DEFAULT_MAINTENANCE_INTERVAL, 2))?;
         Ok(Self {
             inner: Arc::new(Inner {
@@ -254,11 +209,6 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn pin_same_root(&self) -> Result<Self> {
-        self.kv.check_health()?;
-        Ok(self.clone())
-    }
-
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         self.kv.check_health()?;
         let key = encode_key(key)?;

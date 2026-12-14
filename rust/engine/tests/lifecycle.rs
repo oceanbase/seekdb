@@ -24,8 +24,8 @@ use std::{
     time::{Duration, Instant},
 };
 use engine::{
-    test_support, DirectoryDurability, Isolation, Mutation, ScanRange, SegmentSize, Snapshot,
-    StorageDirectory, StorageEngine, StorageOptions, TableLayout, TabletId, Transaction, METADATA_TABLET,
+    test_support, Isolation, Mutation, ScanRange, Snapshot, StorageDirectory, StorageEngine,
+    TabletId, Transaction, METADATA_TABLET,
 };
 use tempfile::tempdir;
 use transaction::SnapshotId;
@@ -42,17 +42,7 @@ fn try_open(root: &Path, create: bool) -> Result<StorageEngine, engine::Error> {
         KVStore::open_existing(dir.metadata_path())
     }
     .map_err(engine::kv::Error::from)?;
-    let options = StorageOptions {
-        wal_segment_size: SegmentSize::Standard,
-        table_layout: TableLayout::default().with_root(METADATA_TABLET, None),
-        directory_durability: DirectoryDurability::Required,
-    };
-    StorageEngine::open_directory(
-        dir,
-        options,
-        engine::kv::Store::new(metadata),
-        &mut Default::default(),
-    )
+    StorageEngine::open_directory(dir, engine::kv::Store::new(metadata))
 }
 
 fn begin(db: &StorageEngine) -> Transaction {
@@ -174,12 +164,8 @@ fn large_rows_recover_after_wal_recycling_and_an_unfinished_write() {
 
     for after_reinsert in [false, true] {
         let db = open(dir.path(), false);
-        let id = db
-            .tablets()
-            .pin_all()
-            .unwrap()
+        let id = test_support::tablet_ids(&db)
             .into_iter()
-            .map(|t| t.id())
             .find(|&id| id != METADATA_TABLET)
             .unwrap();
         let snapshot = db.snapshot(None).unwrap();

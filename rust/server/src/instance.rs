@@ -13,15 +13,15 @@
 // limitations under the License.
 
 use std::path::Path;
+use std::sync::Arc;
 
-use sql::RowStore;
 use kv::{FileKV, KVStore};
 use engine::kv::Store;
-use engine::{Error, StorageDirectory};
+use engine::{Error, StorageDirectory, StorageEngine};
 
 /// Process-owned handles. Storage metadata shares the local KV instance.
 pub(crate) struct Instance {
-    pub(crate) main: RowStore,
+    pub(crate) main: Arc<StorageEngine>,
     pub(crate) kv: KVStore,
 }
 
@@ -41,7 +41,7 @@ impl Instance {
         let kv_dir = StorageDirectory::open(&directory.metadata_path(), directory.can_create_metadata())?;
         let file = FileKV::open(&kv_dir.metadata_path(), kv_dir.can_create_metadata())?;
         let kv = KVStore::open_with_store(kv_dir, Store::new(file)).map_err(engine::kv::Error::from)?;
-        let main = RowStore::open(directory, Store::new(kv.clone()))?;
+        let main = Arc::new(StorageEngine::open_directory(directory, Store::new(kv.clone()))?);
         Ok(Self { main, kv })
     }
 }
@@ -68,15 +68,15 @@ mod tests {
                 metadata.get(key).unwrap().as_deref(),
                 Some(b"initial".as_slice())
             );
-            let tx = instance.main.engine()
+            let tx = instance.main
                 .begin(engine::Isolation::ReadCommitted, false)
                 .unwrap();
-            let tablet = instance.main.engine().stage_create_tablet(&tx).unwrap().id();
-            instance.main.engine().commit(&tx).unwrap();
+            let tablet = instance.main.stage_create_tablet(&tx).unwrap().id();
+            instance.main.commit(&tx).unwrap();
             let mut write = metadata.begin().unwrap();
             write.put(key, b"updated").unwrap();
             write.commit().unwrap();
-            instance.main.engine().checkpoint().unwrap();
+            instance.main.checkpoint().unwrap();
             tablet
         };
         let instance = Instance::open_existing(directory.path()).unwrap();
@@ -84,6 +84,6 @@ mod tests {
             instance.kv.get(key).unwrap().as_deref(),
             Some(b"updated".as_slice())
         );
-        instance.main.engine().validate_tablet(tablet).unwrap();
+        instance.main.validate_tablet(tablet).unwrap();
     }
 }
