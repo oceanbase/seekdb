@@ -1794,7 +1794,7 @@ impl PhysicalExpr {
                 }
             }
             PhysicalExprKind::AssignCharacter { input, target, overflow, assignment } => {
-                let input=child(input)?;
+                let input = child(input)?;
                 match input.view() {
                     ScalarView::Null(_) => Ok(input),
                     ScalarView::Text(..) => {

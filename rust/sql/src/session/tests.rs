@@ -161,26 +161,42 @@ fn selected_columns_reach_the_session_as_a_single_borrowable_batch() {
     .unwrap();
 
     let mut sizes = Vec::new();
-    session.query(b"SELECT id,amount*2 AS total,100 AS marker FROM t WHERE enabled=1",None,false,|columns,batch|{
-        assert_eq!(columns.len(),3);
-        assert_eq!(batch.column_count(),3);
-        for (index,column) in columns.iter().enumerate(){
-            assert_eq!(batch.column(index).unwrap().logical_type(),&column.descriptor.logical_type);
-        }
-        sizes.push(batch.row_count());
-        if batch.row_count()!=0 {
-            let id=batch.column(0).unwrap();
-            assert!(matches!(id.i64_view(),Some(I64View::Indexed{indices,..}) if indices==[0,2,3]));
-            assert!(matches!(batch.column(2).unwrap().i64_view(),Some(I64View::Constant(Some(100)))));
-            let totals=batch.column(1).unwrap();
-            assert!(matches!(totals.i64_view(),Some(I64View::Dense{validity:Some(_),..})));
-            for (i,(key,total)) in [(1,Some(20)),(3,None),(4,Some(60))].into_iter().enumerate(){
-                assert_eq!(id.read_i64(i),Ok(Some(key)));
-                assert_eq!(totals.read_i64(i),Ok(total));
+    let statement = b"SELECT id,amount*2 AS total,100 AS marker FROM t WHERE enabled=1";
+    session
+        .query(statement, None, false, |columns, batch| {
+            assert_eq!(columns.len(), 3);
+            assert_eq!(batch.column_count(), 3);
+            for (index, column) in columns.iter().enumerate() {
+                assert_eq!(
+                    batch.column(index).unwrap().logical_type(),
+                    &column.descriptor.logical_type
+                );
             }
-        }
-        Ok(())
-    }).unwrap();
+            sizes.push(batch.row_count());
+            if batch.row_count() != 0 {
+                let id = batch.column(0).unwrap();
+                assert!(matches!(
+                    id.i64_view(),
+                    Some(I64View::Indexed { indices, .. }) if indices == [0, 2, 3]
+                ));
+                assert!(matches!(
+                    batch.column(2).unwrap().i64_view(),
+                    Some(I64View::Constant(Some(100)))
+                ));
+                let totals = batch.column(1).unwrap();
+                assert!(matches!(
+                    totals.i64_view(),
+                    Some(I64View::Dense { validity: Some(_), .. })
+                ));
+                let expected = [(1, Some(20)), (3, None), (4, Some(60))];
+                for (i, (key, total)) in expected.into_iter().enumerate() {
+                    assert_eq!(id.read_i64(i), Ok(Some(key)));
+                    assert_eq!(totals.read_i64(i), Ok(total));
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(sizes, [3, 0]);
     let mut calls = 0;
     session

@@ -107,7 +107,7 @@ fn double_input(expr: &PhysicalExpr) -> Option<(usize, bool)> {
         .into_iter()
         .find_map(|(column, literal, reversed)| {
             let slot = column.input_slot()?;
-            matches!(literal.kind(), PhysicalExprKind::Constant(value) if value.as_i64()==Ok(Some(2)))
+            matches!(literal.kind(), PhysicalExprKind::Constant(value) if value.as_i64() == Ok(Some(2)))
                 .then_some((slot.0, reversed))
         })
 }

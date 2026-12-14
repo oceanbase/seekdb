@@ -157,7 +157,14 @@ impl<T, I> PhysicalPlan<T, I> {
                 } => return Some(table),
                 PhysicalNode::Projection { input, expressions } => {
                     if let Projection::Expressions { items, .. } = expressions {
-                        if items.iter().any(|item|matches!(item,ProjectionItem::Compute{expr,..} if !expr.has_batch_kernel())){return None}
+                        if items.iter().any(|item| {
+                            matches!(
+                                item,
+                                ProjectionItem::Compute { expr, .. } if !expr.has_batch_kernel()
+                            )
+                        }) {
+                            return None;
+                        }
                     }
                     node = input;
                 }
