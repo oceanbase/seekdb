@@ -107,8 +107,8 @@ impl ToSql for Numeric {
         Ok(IsNull::No)
     }
 
-    fn accepts(ty: &Type) -> bool {
-        *ty == Type::NUMERIC
+    fn accepts(pg_type: &Type) -> bool {
+        *pg_type == Type::NUMERIC
     }
 
     to_sql_checked!();

@@ -603,18 +603,18 @@ impl BinaryOp {
                 };
                 Ok(Value::Unsigned(bits))
             }
-            Decimal(operation, ty) => {
+            Decimal(operation, result_type) => {
                 let left = decimal_operand(left)?;
                 let right = decimal_operand(right)?;
                 let result = match operation {
-                    DecimalOp::Add => left.add(&right, ty),
-                    DecimalOp::Sub => left.sub(&right, ty),
-                    DecimalOp::Mul => left.mul(&right, ty),
+                    DecimalOp::Add => left.add(&right, result_type),
+                    DecimalOp::Sub => left.sub(&right, result_type),
+                    DecimalOp::Mul => left.mul(&right, result_type),
                     DecimalOp::Div(zero) | DecimalOp::DivTruncate(zero) if right.is_zero() => {
                         return zero.result();
                     }
-                    DecimalOp::Div(_) => left.div(&right, ty),
-                    DecimalOp::DivTruncate(_) => left.div_truncate(&right, ty),
+                    DecimalOp::Div(_) => left.div(&right, result_type),
+                    DecimalOp::DivTruncate(_) => left.div_truncate(&right, result_type),
                 };
                 match result {
                     Ok(value) => Ok(Value::Decimal(Arc::new(value))),
@@ -755,18 +755,18 @@ fn numeric_function(value: Value, result: LogicalType, places: Option<i64>) -> R
     };
     match (value, result) {
         (Value::Null, _) => Ok(Value::Null),
-        (Value::Signed(value), ty) if let Some(IntegerType::Signed(_)) = ty.as_integer() => {
+        (Value::Signed(value), result_type) if let Some(IntegerType::Signed(_)) = result_type.as_integer() => {
             let magnitude = i128::from(rounded(value.unsigned_abs())?);
             let value = if places.is_some() && value < 0 { -magnitude } else { magnitude };
             Ok(Value::Signed(i64::try_from(value).map_err(|_| Error::NumericFunctionOverflow)?))
         }
-        (Value::Unsigned(value), ty) if let Some(IntegerType::Unsigned(_)) = ty.as_integer() => {
+        (Value::Unsigned(value), result_type) if let Some(IntegerType::Unsigned(_)) = result_type.as_integer() => {
             Ok(Value::Unsigned(rounded(value)?))
         }
-        (Value::Decimal(value), result) if let Some(ty) = result.as_decimal() => {
+        (Value::Decimal(value), result) if let Some(result_type) = result.as_decimal() => {
             let result = match places {
-                Some(places) => value.round(places, ty),
-                None => value.absolute(ty),
+                Some(places) => value.round(places, result_type),
+                None => value.absolute(result_type),
             };
             let result = result.map_err(|error| match error {
                 DecimalError::OutOfRange => Error::NumericFunctionOverflow,

@@ -43,7 +43,7 @@ pub struct EnumSetId {
 
 impl EnumSetId {
     pub fn resolve(self, definitions: &[EnumSetType]) -> Option<&EnumSetType> {
-        definitions.get(self.index as usize).filter(|ty| ty.kind() == self.kind)
+        definitions.get(self.index as usize).filter(|definition| definition.kind() == self.kind)
     }
 }
 

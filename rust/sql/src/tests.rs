@@ -145,7 +145,7 @@ impl ScanReader for PointReader {
 
     fn prepare(&self, _: &()) -> Result<RowLayout, StorageError> {
         Ok(RowLayout::new(vec![ColumnDesc {
-            ty: LogicalType::INTEGER, nullable: false,
+            logical_type: LogicalType::INTEGER, nullable: false,
         }]))
     }
 
@@ -828,7 +828,7 @@ fn composed_projections_evaluate_the_child_output() {
     use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind};
 
     let layout = RowLayout::new(vec![ColumnDesc {
-        ty: LogicalType::BIGINT,
+        logical_type: LogicalType::BIGINT,
         nullable: false,
     }]);
     let project = |input, expression| PhysicalNode::Projection {
@@ -895,7 +895,7 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
     }
 
     let target = TemporalType::Timestamp(FractionalSecondsPrecision::new(6).unwrap());
-    let layout = RowLayout::new(vec![ColumnDesc { ty: LogicalType::temporal(target), nullable: false }]);
+    let layout = RowLayout::new(vec![ColumnDesc { logical_type: LogicalType::temporal(target), nullable: false }]);
     let cast = PhysicalExpr::try_new(PhysicalExprKind::AssignTemporal {
         input: PhysicalExpr::constant(Value::Temporal(Temporal::Time(3_600_000_000))),
         target,
@@ -929,16 +929,39 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     use executor::plan::{PhysicalNode, PhysicalPlan, Projection};
     use scalar::{BinaryOp, CollationCoercibility, InputSlot, PhysicalExpr, PhysicalExprKind as Kind, TextCollation, TextType};
     let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Coercible);
-    let int = ColumnDesc { ty: LogicalType::BIGINT, nullable: false };
-    let string = ColumnDesc { ty: LogicalType::varchar(sql_types::CharacterType { max_chars: 8, text }), nullable: true };
-    let rows = [0xff, 0xfe].map(|b| vec![PhysicalExpr::constant(Value::Binary(vec![b].into()))]).into();
-    let convert = PhysicalExpr::try_new(Kind::ConvertUtf8 { input: PhysicalExpr::input(InputSlot(0)), target: text }).unwrap();
-    let warn = PhysicalNode::Projection { input: Box::new(PhysicalNode::Values { rows }),
-        expressions: Projection::bind(vec![convert], &[string], 0).unwrap() };
-    let overflow = PhysicalExpr::try_new(Kind::Binary(BinaryOp::MulSigned,
-        PhysicalExpr::constant(Value::Signed(i64::MAX)), PhysicalExpr::constant(Value::Signed(2)))).unwrap();
-    let plan = PhysicalPlan { root: PhysicalNode::Projection { input: Box::new(warn),
-        expressions: Projection::bind(vec![overflow], &[int], 0).unwrap() }, output: RowLayout::new(vec![int]) };
+    let int = ColumnDesc {
+        logical_type: LogicalType::BIGINT,
+        nullable: false,
+    };
+    let string = ColumnDesc {
+        logical_type: LogicalType::varchar(sql_types::CharacterType { max_chars: 8, text }),
+        nullable: true,
+    };
+    let rows = [0xff, 0xfe]
+        .map(|b| vec![PhysicalExpr::constant(Value::Binary(vec![b].into()))])
+        .into();
+    let convert = PhysicalExpr::try_new(Kind::ConvertUtf8 {
+        input: PhysicalExpr::input(InputSlot(0)),
+        target: text,
+    })
+    .unwrap();
+    let warn = PhysicalNode::Projection {
+        input: Box::new(PhysicalNode::Values { rows }),
+        expressions: Projection::bind(vec![convert], &[string], 0).unwrap(),
+    };
+    let overflow = PhysicalExpr::try_new(Kind::Binary(
+        BinaryOp::MulSigned,
+        PhysicalExpr::constant(Value::Signed(i64::MAX)),
+        PhysicalExpr::constant(Value::Signed(2)),
+    ))
+    .unwrap();
+    let plan = PhysicalPlan {
+        root: PhysicalNode::Projection {
+            input: Box::new(warn),
+            expressions: Projection::bind(vec![overflow], &[int], 0).unwrap(),
+        },
+        output: RowLayout::new(vec![int]),
+    };
     let seen = std::cell::RefCell::new(Vec::new());
     let warning = |w: scalar::Warning<'_>| if let scalar::Warning::InvalidUtf8(b) = w { seen.borrow_mut().push(b.to_vec()); };
     let eval = scalar::EvalContext { warning: Some(&warning), ..Default::default() };
@@ -1085,8 +1108,8 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
     let bigint = LogicalType::BIGINT;
     let mut values = Vec::new();
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
-        assert_eq!(plan.columns()[8].descriptor, ColumnDesc { ty: bigint, nullable: true });
-        assert_eq!(plan.columns()[9].descriptor, ColumnDesc { ty: LogicalType::NULL, nullable: true });
+        assert_eq!(plan.columns()[8].descriptor, ColumnDesc { logical_type: bigint, nullable: true });
+        assert_eq!(plan.columns()[9].descriptor, ColumnDesc { logical_type: LogicalType::NULL, nullable: true });
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);
         }
@@ -1112,7 +1135,7 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected predicate projection"));
     let ty = LogicalType::INTEGER;
-    let expected = [false, false, false, true].map(|nullable| ColumnDesc { ty, nullable });
+    let expected = [false, false, false, true].map(|nullable| ColumnDesc { logical_type: ty, nullable });
     let mut values = Vec::new();
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert!((0..batches.layout().len()).map(|slot| *batches.layout().column(slot).unwrap()).eq(expected));

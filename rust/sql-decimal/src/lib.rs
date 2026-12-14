@@ -127,8 +127,8 @@ pub struct DecimalArithmeticType {
 }
 
 impl From<DecimalType> for DecimalArithmeticType {
-    fn from(ty: DecimalType) -> Self {
-        Self { calculation: ty, sql_scale: ty.scale }
+    fn from(decimal_type: DecimalType) -> Self {
+        Self { calculation: decimal_type, sql_scale: decimal_type.scale }
     }
 }
 
@@ -214,18 +214,18 @@ impl Decimal {
         digits
     }
 
-    pub fn from_coefficient(coefficient: BigInt, ty: DecimalType) -> Result<Self, DecimalError> {
-        if coefficient.magnitude() >= power(ty.precision).magnitude() {
+    pub fn from_coefficient(coefficient: BigInt, decimal_type: DecimalType) -> Result<Self, DecimalError> {
+        if coefficient.magnitude() >= power(decimal_type.precision).magnitude() {
             return Err(DecimalError::OutOfRange);
         }
         Ok(Self {
             coefficient,
-            scale: ty.scale,
+            scale: decimal_type.scale,
             display: DecimalDisplay::Inferred,
         })
     }
 
-    pub fn parse_literal(input: &[u8], ty: DecimalType) -> Result<Self, DecimalError> {
+    pub fn parse_literal(input: &[u8], decimal_type: DecimalType) -> Result<Self, DecimalError> {
         // Carry at most one digit beyond the legal precision to detect
         // overflow without allocating in proportion to untrusted input.
         let (sign, magnitude) = match input {
@@ -266,7 +266,7 @@ impl Decimal {
         } else {
             BigInt::from_radix_be(sign, &digits[..count], 10).ok_or(DecimalError::InvalidLiteral)?
         };
-        Self::quantize(coefficient, scale as u8, ty)
+        Self::quantize(coefficient, scale as u8, decimal_type)
     }
 
     pub fn from_integer(value: i128) -> Self {
@@ -358,90 +358,90 @@ impl Decimal {
         self.coefficient_at(scale).cmp(&rhs.coefficient_at(scale))
     }
 
-    pub fn absolute(&self, ty: DecimalType) -> Result<Self, DecimalError> {
+    pub fn absolute(&self, result_type: DecimalType) -> Result<Self, DecimalError> {
         let coefficient = if self.is_negative() {
             -&self.coefficient
         } else {
             self.coefficient.clone()
         };
-        Self::quantize(coefficient, self.scale, ty)
+        Self::quantize(coefficient, self.scale, result_type)
     }
 
     /// Round at a signed decimal position and preserve the declared output scale.
-    pub fn round(&self, places: i64, ty: DecimalType) -> Result<Self, DecimalError> {
-        if places >= i64::from(ty.scale()) {
-            return self.cast(ty);
+    pub fn round(&self, places: i64, result_type: DecimalType) -> Result<Self, DecimalError> {
+        if places >= i64::from(result_type.scale()) {
+            return self.cast(result_type);
         }
         if places < -i64::from(MAX_PRECISION) {
-            return Self::from_coefficient(BigInt::from(0), ty);
+            return Self::from_coefficient(BigInt::from(0), result_type);
         }
         if places >= 0 {
-            let intermediate = DecimalType::new(ty.precision(), places as u8)?;
-            return self.cast(intermediate)?.cast(ty);
+            let intermediate = DecimalType::new(result_type.precision(), places as u8)?;
+            return self.cast(intermediate)?.cast(result_type);
         }
         let exponent = places.unsigned_abs() as u8;
         let integral = round_quotient(self.coefficient.clone(), &power(self.scale + exponent))
             * power(exponent);
-        Self::quantize(integral, 0, ty)
+        Self::quantize(integral, 0, result_type)
     }
 
-    pub fn cast(&self, ty: DecimalType) -> Result<Self, DecimalError> {
-        Self::quantize(self.coefficient.clone(), self.scale, ty)
+    pub fn cast(&self, target_type: DecimalType) -> Result<Self, DecimalError> {
+        Self::quantize(self.coefficient.clone(), self.scale, target_type)
     }
 
-    pub fn add(&self, rhs: &Self, ty: DecimalType) -> Result<Self, DecimalError> {
+    pub fn add(&self, rhs: &Self, result_type: DecimalType) -> Result<Self, DecimalError> {
         let scale = self.scale.max(rhs.scale);
         Self::quantize(
             self.coefficient_at(scale) + rhs.coefficient_at(scale),
             scale,
-            ty,
+            result_type,
         )
     }
 
-    pub fn sub(&self, rhs: &Self, ty: DecimalType) -> Result<Self, DecimalError> {
+    pub fn sub(&self, rhs: &Self, result_type: DecimalType) -> Result<Self, DecimalError> {
         let scale = self.scale.max(rhs.scale);
         Self::quantize(
             self.coefficient_at(scale) - rhs.coefficient_at(scale),
             scale,
-            ty,
+            result_type,
         )
     }
 
-    pub fn mul(&self, rhs: &Self, ty: DecimalType) -> Result<Self, DecimalError> {
+    pub fn mul(&self, rhs: &Self, result_type: DecimalType) -> Result<Self, DecimalError> {
         Self::quantize(
             &self.coefficient * &rhs.coefficient,
             self.scale + rhs.scale,
-            ty,
+            result_type,
         )
     }
 
-    pub fn div(&self, rhs: &Self, ty: DecimalType) -> Result<Self, DecimalError> {
-        self.divide_with(rhs, ty, round_quotient)
+    pub fn div(&self, rhs: &Self, result_type: DecimalType) -> Result<Self, DecimalError> {
+        self.divide_with(rhs, result_type, round_quotient)
     }
 
-    pub fn div_truncate(&self, rhs: &Self, ty: DecimalType) -> Result<Self, DecimalError> {
-        self.divide_with(rhs, ty, |numerator, denominator| numerator / denominator)
+    pub fn div_truncate(&self, rhs: &Self, result_type: DecimalType) -> Result<Self, DecimalError> {
+        self.divide_with(rhs, result_type, |numerator, denominator| numerator / denominator)
     }
 
     fn divide_with(
         &self,
         rhs: &Self,
-        ty: DecimalType,
+        result_type: DecimalType,
         quotient: impl FnOnce(BigInt, &BigInt) -> BigInt,
     ) -> Result<Self, DecimalError> {
         if rhs.is_zero() {
             return Err(DecimalError::DivisionByZero);
         }
-        let numerator_scale = ty.scale + rhs.scale;
+        let numerator_scale = result_type.scale + rhs.scale;
         let coefficient = if numerator_scale >= self.scale {
             quotient(self.coefficient_at(numerator_scale), &rhs.coefficient)
         } else {
             quotient(
                 self.coefficient.clone(),
-                &rhs.coefficient_at(self.scale - ty.scale),
+                &rhs.coefficient_at(self.scale - result_type.scale),
             )
         };
-        Self::from_coefficient(coefficient, ty)
+        Self::from_coefficient(coefficient, result_type)
     }
 
     fn coefficient_at(&self, scale: u8) -> BigInt {
@@ -449,13 +449,13 @@ impl Decimal {
         &self.coefficient * power(scale - self.scale)
     }
 
-    fn quantize(coefficient: BigInt, scale: u8, ty: DecimalType) -> Result<Self, DecimalError> {
-        let adjusted = match ty.scale.cmp(&scale) {
+    fn quantize(coefficient: BigInt, scale: u8, target_type: DecimalType) -> Result<Self, DecimalError> {
+        let adjusted = match target_type.scale.cmp(&scale) {
             Ordering::Equal => coefficient,
-            Ordering::Greater => coefficient * power(ty.scale - scale),
-            Ordering::Less => round_quotient(coefficient, &power(scale - ty.scale)),
+            Ordering::Greater => coefficient * power(target_type.scale - scale),
+            Ordering::Less => round_quotient(coefficient, &power(scale - target_type.scale)),
         };
-        Self::from_coefficient(adjusted, ty)
+        Self::from_coefficient(adjusted, target_type)
     }
 }
 

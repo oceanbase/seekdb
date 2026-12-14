@@ -116,10 +116,10 @@ impl RowLayout {
                 let desc = self.column(i).unwrap();
                 let mut metadata = std::collections::HashMap::new();
                 use LogicalTypeId::*;
-                if matches!(desc.ty.id(), MediumInt | UnsignedMediumInt) {
+                if matches!(desc.logical_type.id(), MediumInt | UnsignedMediumInt) {
                     metadata.insert("seekdb.sql.integer_bits".into(), "24".into());
                 }
-                let ty = match desc.ty.id() {
+                let arrow_type = match desc.logical_type.id() {
                     Null => DataType::Null,
                     TinyInt => DataType::Int8,
                     SmallInt => DataType::Int16,
@@ -129,10 +129,10 @@ impl RowLayout {
                     UnsignedSmallInt => DataType::UInt16,
                     UnsignedMediumInt | UnsignedInteger => DataType::UInt32,
                     UnsignedBigInt => DataType::UInt64,
-                    Float if desc.ty == LogicalType::FLOAT => DataType::Float32,
-                    Double if desc.ty == LogicalType::DOUBLE => DataType::Float64,
-                    Binary | Varbinary if let Some(b) = desc.ty.as_binary() => {
-                        let kind = if desc.ty.id() == Binary {
+                    Float if desc.logical_type == LogicalType::FLOAT => DataType::Float32,
+                    Double if desc.logical_type == LogicalType::DOUBLE => DataType::Float64,
+                    Binary | Varbinary if let Some(b) = desc.logical_type.as_binary() => {
+                        let kind = if desc.logical_type.id() == Binary {
                             "BINARY"
                         } else {
                             "VARBINARY"
@@ -145,9 +145,9 @@ impl RowLayout {
                         );
                         DataType::Binary
                     }
-                    Varchar | Char if let Some(c) = desc.ty.as_character() => {
+                    Varchar | Char if let Some(c) = desc.logical_type.as_character() => {
                         let collation = c.text.collation;
-                        let kind = if desc.ty.id() == Char {
+                        let kind = if desc.logical_type.id() == Char {
                             "CHAR"
                         } else {
                             "VARCHAR"
@@ -167,7 +167,7 @@ impl RowLayout {
                     }
                     _ => return Err(invalid("SQL declaration has no lossless Arrow mapping")),
                 };
-                Ok(Field::new(name.as_ref(), ty, desc.nullable).with_metadata(metadata))
+                Ok(Field::new(name.as_ref(), arrow_type, desc.nullable).with_metadata(metadata))
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Arc::new(Schema::new(fields)))
@@ -246,9 +246,9 @@ impl Batch {
 
 impl ColumnReader {
     fn to_arrow(&self, field: &Field) -> Result<ArrayRef, ArrowError> {
-        let ty = field.data_type();
+        let arrow_type = field.data_type();
         if self.indices.is_none() {
-            let direct: Option<ArrayRef> = match (ty, self.data.as_ref()) {
+            let direct: Option<ArrayRef> = match (arrow_type, self.data.as_ref()) {
                 (DataType::Int64, ColumnData::Numeric(NumberArray::Signed(a))) => {
                     Some(Arc::new(a.slice(self.start, self.len)))
                 }
@@ -268,7 +268,7 @@ impl ColumnReader {
             }
         }
         if let (DataType::Binary, ColumnData::Binary(array), None) =
-            (ty, self.data.as_ref(), &self.indices)
+            (arrow_type, self.data.as_ref(), &self.indices)
         {
             return Ok(Arc::new(array.slice(self.start, self.len)));
         }
@@ -299,7 +299,7 @@ impl ColumnReader {
                 Arc::new(values.into_iter().collect::<$array>()) as ArrayRef
             }};
         }
-        Ok(match ty {
+        Ok(match arrow_type {
             DataType::Int64 => array!(Int64Array, Signed),
             DataType::Int8 => narrow!(Int8Array, Signed, i8),
             DataType::Int16 => narrow!(Int16Array, Signed, i16),
@@ -355,10 +355,10 @@ impl ColumnReader {
     fn from_arrow(array: &ArrayRef, field: &Field) -> Result<Self, ArrowError> {
         let len = array.len();
         macro_rules! downcast {
-            ($ty:ty) => {
+            ($array_type:ty) => {
                 array
                     .as_any()
-                    .downcast_ref::<$ty>()
+                    .downcast_ref::<$array_type>()
                     .ok_or_else(|| invalid("unexpected Arrow array implementation"))?
             };
         }

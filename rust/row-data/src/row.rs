@@ -17,7 +17,7 @@ use crate::{Error, LogicalType, Value, ValueRef};
 /// Logical metadata for one slot, independent of how its value is stored.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ColumnDesc {
-    pub ty: LogicalType,
+    pub logical_type: LogicalType,
     pub nullable: bool,
 }
 

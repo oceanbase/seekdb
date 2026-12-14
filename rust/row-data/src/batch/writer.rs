@@ -115,14 +115,14 @@ impl BatchWriter {
 }
 
 macro_rules! numeric_output {
-    ($method:ident, $ty:ty, $kind:ident) => {
+    ($method:ident, $native_type:ty, $kind:ident) => {
         /// Borrow an exclusive initialized output. The kernel marks SQL NULLs with set_valid.
-        pub fn $method(&mut self) -> Option<NumericOutput<'_, $ty>> {
+        pub fn $method(&mut self) -> Option<NumericOutput<'_, $native_type>> {
             if !matches!(self.values, Values::Nulls(0)) {
                 return None;
             }
             self.values = Values::Numeric(
-                Numbers::$kind(vec![<$ty>::default(); self.rows]),
+                Numbers::$kind(vec![<$native_type>::default(); self.rows]),
                 NullBufferBuilder::new_with_len(self.rows),
             );
             let Values::Numeric(Numbers::$kind(values), validity) = &mut self.values else {

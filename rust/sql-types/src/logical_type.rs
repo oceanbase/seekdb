@@ -204,10 +204,10 @@ impl LogicalType {
         self.as_binary().is_some() || self.as_blob().is_some()
     }
 
-    pub const fn integer(ty: IntegerType) -> Self {
+    pub const fn integer(integer_type: IntegerType) -> Self {
         use IntegerType::{Signed, Unsigned};
         use IntegerWidth::*;
-        match ty {
+        match integer_type {
             Signed(Bits8) => Self::TINYINT,
             Signed(Bits16) => Self::SMALLINT,
             Signed(Bits24) => Self::MEDIUMINT,
@@ -239,36 +239,36 @@ impl LogicalType {
         })
     }
 
-    pub const fn bit(ty: BitType) -> Self {
-        Self::with_info(Id::Bit, LogicalTypeInfo::Bit(ty))
+    pub const fn bit(bit_type: BitType) -> Self {
+        Self::with_info(Id::Bit, LogicalTypeInfo::Bit(bit_type))
     }
 
     pub const fn as_bit(self) -> Option<BitType> {
         match self.info {
-            LogicalTypeInfo::Bit(ty) => Some(ty),
+            LogicalTypeInfo::Bit(bit_type) => Some(bit_type),
             _ => None,
         }
     }
 
-    pub const fn decimal(ty: DecimalType) -> Self {
-        Self::with_info(Id::Decimal, LogicalTypeInfo::Decimal(ty))
+    pub const fn decimal(decimal_type: DecimalType) -> Self {
+        Self::with_info(Id::Decimal, LogicalTypeInfo::Decimal(decimal_type))
     }
 
     pub const fn as_decimal(self) -> Option<DecimalType> {
         match self.info {
-            LogicalTypeInfo::Decimal(ty) => Some(ty),
+            LogicalTypeInfo::Decimal(decimal_type) => Some(decimal_type),
             _ => None,
         }
     }
 
-    pub const fn floating(ty: FloatingType) -> Self {
-        let id = match (ty.width, ty.unsigned) {
+    pub const fn floating(floating_type: FloatingType) -> Self {
+        let id = match (floating_type.width, floating_type.unsigned) {
             (FloatingWidth::Single, false) => Id::Float,
             (FloatingWidth::Single, true) => Id::UnsignedFloat,
             (FloatingWidth::Double, false) => Id::Double,
             (FloatingWidth::Double, true) => Id::UnsignedDouble,
         };
-        Self::with_info(id, LogicalTypeInfo::Floating(ty.accuracy))
+        Self::with_info(id, LogicalTypeInfo::Floating(floating_type.accuracy))
     }
 
     pub const fn as_floating(self) -> Option<FloatingType> {
@@ -289,8 +289,8 @@ impl LogicalType {
         })
     }
 
-    pub const fn temporal(ty: TemporalType) -> Self {
-        match ty {
+    pub const fn temporal(temporal_type: TemporalType) -> Self {
+        match temporal_type {
             TemporalType::Date => Self::DATE,
             TemporalType::Year => Self::YEAR,
             TemporalType::DateTime(p) => {
@@ -314,19 +314,19 @@ impl LogicalType {
         })
     }
 
-    pub const fn char(ty: CharacterType) -> Self {
-        Self::character(Id::Char, ty)
+    pub const fn char(character_type: CharacterType) -> Self {
+        Self::character(Id::Char, character_type)
     }
 
-    pub const fn varchar(ty: CharacterType) -> Self {
-        Self::character(Id::Varchar, ty)
+    pub const fn varchar(character_type: CharacterType) -> Self {
+        Self::character(Id::Varchar, character_type)
     }
 
-    const fn character(id: Id, ty: CharacterType) -> Self {
+    const fn character(id: Id, character_type: CharacterType) -> Self {
         Self {
             id,
-            info: LogicalTypeInfo::Text(ty.text),
-            length_or_index: ty.max_chars,
+            info: LogicalTypeInfo::Text(character_type.text),
+            length_or_index: character_type.max_chars,
         }
     }
 
@@ -340,19 +340,19 @@ impl LogicalType {
         }
     }
 
-    pub const fn binary(ty: BinaryStringType) -> Self {
-        Self::binary_string(Id::Binary, ty)
+    pub const fn binary(binary_string_type: BinaryStringType) -> Self {
+        Self::binary_string(Id::Binary, binary_string_type)
     }
 
-    pub const fn varbinary(ty: BinaryStringType) -> Self {
-        Self::binary_string(Id::Varbinary, ty)
+    pub const fn varbinary(binary_string_type: BinaryStringType) -> Self {
+        Self::binary_string(Id::Varbinary, binary_string_type)
     }
 
-    const fn binary_string(id: Id, ty: BinaryStringType) -> Self {
+    const fn binary_string(id: Id, binary_string_type: BinaryStringType) -> Self {
         Self {
             id,
-            info: LogicalTypeInfo::Binary(ty.coercibility),
-            length_or_index: ty.max_bytes,
+            info: LogicalTypeInfo::Binary(binary_string_type.coercibility),
+            length_or_index: binary_string_type.max_bytes,
         }
     }
 
@@ -366,14 +366,14 @@ impl LogicalType {
         }
     }
 
-    pub const fn text(ty: TextLobType) -> Self {
-        let id = match ty.kind {
+    pub const fn text(text_lob_type: TextLobType) -> Self {
+        let id = match text_lob_type.kind {
             LobKind::Tiny => Id::TinyText,
             LobKind::Regular => Id::Text,
             LobKind::Medium => Id::MediumText,
             LobKind::Long => Id::LongText,
         };
-        Self::with_info(id, LogicalTypeInfo::Text(ty.text))
+        Self::with_info(id, LogicalTypeInfo::Text(text_lob_type.text))
     }
 
     pub const fn as_text_lob(self) -> Option<TextLobType> {

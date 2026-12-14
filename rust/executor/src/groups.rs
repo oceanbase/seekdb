@@ -210,9 +210,9 @@ impl Group {
                     i64::try_from(state.unwrap_or_default())
                         .map_err(|_| Error::IntegerDomainOutOfRange)?,
                 ),
-                AggregateExpr::Sum { ty, .. } => match state {
+                AggregateExpr::Sum { result_decimal_type, .. } => match state {
                     Some(n) => Value::Decimal(
-                        Decimal::parse_literal(n.to_string().as_bytes(), *ty)
+                        Decimal::parse_literal(n.to_string().as_bytes(), *result_decimal_type)
                             .map_err(Error::Decimal)?
                             .into(),
                     ),

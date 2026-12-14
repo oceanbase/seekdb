@@ -58,7 +58,7 @@ impl SortRow {
             }
             let (bytes, text) = match value {
                 Value::Binary(bytes) => (bytes, None),
-                Value::Text(bytes, ty) => (bytes, Some(*ty)),
+                Value::Text(bytes, text_type) => (bytes, Some(*text_type)),
                 _ => unreachable!(),
             };
             let offset = file.append(bytes)?;
@@ -80,7 +80,7 @@ impl SortRow {
         for payload in self.payloads {
             let bytes = file.read(payload.offset, payload.len)?;
             self.values[payload.slot] = match payload.text {
-                Some(ty) => Value::Text(bytes.into(), ty),
+                Some(text_type) => Value::Text(bytes.into(), text_type),
                 None => Value::Binary(bytes.into()),
             };
         }

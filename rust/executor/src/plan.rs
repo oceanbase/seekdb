@@ -74,7 +74,7 @@ pub enum AggregateExpr {
     GroupKey(InputSlot),
     CountAll,
     Count(InputSlot),
-    Sum { slot: InputSlot, ty: scalar::DecimalType },
+    Sum { slot: InputSlot, result_decimal_type: scalar::DecimalType },
 }
 
 /// The inner child of an index nested loop is a correlated scan. Its key
@@ -111,7 +111,7 @@ impl Projection {
         let mut types = TypeTable::default();
         let items = expressions.into_iter().zip(columns).map(|(expr, column)| {
             if let Some(slot) = expr.input_slot() { return Ok(ProjectionItem::Forward(slot)); }
-            let result_type = types.intern(column.ty).ok_or(scalar::Error::ProgramLimit)?;
+            let result_type = types.intern(column.logical_type).ok_or(scalar::Error::ProgramLimit)?;
             Ok(match expr.kind() {
                 scalar::PhysicalExprKind::Constant(value) =>
                     ProjectionItem::Constant(TypedValue::new(result_type, value.clone())),

@@ -338,7 +338,7 @@ impl QueryParser for QueryHandler {
             .metadata
             .parameters
             .iter()
-            .map(|ty| types::parameter_type(*ty))
+            .map(|parameter_type| types::parameter_type(*parameter_type))
             .collect())
     }
 

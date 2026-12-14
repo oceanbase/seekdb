@@ -27,7 +27,7 @@ fn double(reversed: bool) -> Projection {
     Projection::bind(
         vec![e],
         &[ColumnDesc {
-            ty: LogicalType::BIGINT,
+            logical_type: LogicalType::BIGINT,
             nullable: true,
         }],
         0,

@@ -3123,7 +3123,7 @@ impl<'a> Binder<'a> {
                     }
                 }
             }
-            DeclaredType::Integer(Ok(declaration)) => LogicalType::integer(declaration.ty),
+            DeclaredType::Integer(Ok(declaration)) => LogicalType::integer(declaration.integer_type),
             DeclaredType::TextLob { kind: Ok(kind), collation } => LogicalType::text(TextLobType {
                 kind,
                 text: TextType::utf8mb4(

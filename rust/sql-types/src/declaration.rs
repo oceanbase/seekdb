@@ -35,13 +35,13 @@ pub enum TemporalDeclarationError<'a> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IntegerDeclaration {
-    pub ty: IntegerType,
+    pub integer_type: IntegerType,
     pub declared_display_width: Option<i16>,
 }
 
 #[derive(Clone, Copy)]
 pub struct IntegerDeclarationInput {
-    pub ty: IntegerType,
+    pub integer_type: IntegerType,
     pub length: u64,
     pub boolean: bool,
 }
@@ -64,7 +64,7 @@ impl IntegerDeclarationInput {
             return Err(IntegerDeclarationError::DisplayWidthTooLarge);
         }
         Ok(IntegerDeclaration {
-            ty: self.ty,
+            integer_type: self.integer_type,
             declared_display_width: (width > 0).then_some(width),
         })
     }

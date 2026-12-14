@@ -47,7 +47,7 @@ impl<'a> TypeSyntax<'a> {
     pub fn integer_declaration(
         &self,
     ) -> Result<Option<IntegerDeclarationInput>, IntegerDeclarationError<'a>> {
-        let Some(ty) = self.integer_type() else {
+        let Some(integer_type) = self.integer_type() else {
             return Ok(None);
         };
         let mut length = self.length;
@@ -59,7 +59,7 @@ impl<'a> TypeSyntax<'a> {
             }
         }
         Ok(Some(IntegerDeclarationInput {
-            ty,
+            integer_type,
             length,
             boolean: self.name == TypeName::Boolean,
         }))
@@ -244,8 +244,8 @@ mod tests {
         ] {
             let source = format!("BEGIN DECLARE v {spelling}; END");
             let parsed = parse_declaration(source.as_bytes());
-            let ty = declaration_type(&block_declarations(parsed.root())[0]);
-            let declaration = type_syntax(ty).string_declaration().unwrap().bind();
+            let type_node = declaration_type(&block_declarations(parsed.root())[0]);
+            let declaration = type_syntax(type_node).string_declaration().unwrap().bind();
             assert_eq!(
                 (
                     declaration.width,
@@ -287,8 +287,8 @@ mod tests {
         ] {
             let source = format!("BEGIN DECLARE v {declaration}; END");
             let parsed = parse_declaration(source.as_bytes());
-            let ty = declaration_type(&block_declarations(parsed.root())[0]);
-            let actual = crate::temporal_declaration(&type_syntax(ty))
+            let type_node = declaration_type(&block_declarations(parsed.root())[0]);
+            let actual = crate::temporal_declaration(&type_syntax(type_node))
                 .map_err(TemporalDeclarationError::InvalidParameter)
                 .and_then(|declaration| {
                     declaration

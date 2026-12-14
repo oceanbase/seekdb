@@ -40,18 +40,18 @@ pub struct TypeTable {
 }
 
 impl TypeTable {
-    pub fn intern(&mut self, ty: LogicalType) -> Option<TypeHandle> {
-        if let Some(i) = BUILTINS.iter().position(|t| *t == ty) {
+    pub fn intern(&mut self, logical_type: LogicalType) -> Option<TypeHandle> {
+        if let Some(i) = BUILTINS.iter().position(|t| *t == logical_type) {
             return Some(TypeHandle(i as u32));
         }
         let index = self
             .declarations
             .iter()
-            .position(|t| *t == ty)
+            .position(|t| *t == logical_type)
             .unwrap_or(self.declarations.len());
         let id = u32::try_from(BUILTINS.len().checked_add(index)?).ok()?;
         if index == self.declarations.len() {
-            self.declarations.push(ty);
+            self.declarations.push(logical_type);
         }
         Some(TypeHandle(id))
     }

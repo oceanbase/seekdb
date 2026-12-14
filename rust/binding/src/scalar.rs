@@ -1168,7 +1168,7 @@ impl<'sql> OperandInput<'sql> {
                         };
                         (ScalarType::Integer(integer), precision, 0, i32::from(precision), nullable)
                     }
-                    CastTarget::Decimal { ty: decimal, .. } => return Ok(Some(BoundExpr::Cast {
+                    CastTarget::Decimal { decimal_type: decimal, .. } => return Ok(Some(BoundExpr::Cast {
                         output: CastOutput::Known(decimal_cast_type(decimal, context.decimal_literals, nullable())),
                         value: Box::new(value),
                         target: *target,
@@ -1607,7 +1607,7 @@ pub(crate) fn json_returning(
             ty.length = i32::from(precision);
             ty.collation = BINARY_COLLATION;
         }
-        CastTarget::Decimal { ty: decimal, .. } => {
+        CastTarget::Decimal { decimal_type: decimal, .. } => {
             ty = decimal_cast_type(decimal, context.decimal_literals, true);
         }
         CastTarget::String { length, .. } => {

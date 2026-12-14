@@ -25,7 +25,7 @@ pub(crate) fn generate_set_values<T, I>(
 ) -> Result<LoweredQuery<'_, T, I>, LoweringError> {
     let distinct = query.distinct;
     let output = query.projection.iter().map(|column| match &column.expression {
-        BoundExpr::OutputColumn { ty: None, .. } => Ok(ColumnDesc { ty: LogicalType::NULL, nullable: true }),
+        BoundExpr::OutputColumn { ty: None, .. } => Ok(ColumnDesc { logical_type: LogicalType::NULL, nullable: true }),
         expression => output_column(expression),
     }).collect::<Result<Vec<_>, _>>()?;
     if output.is_empty() || !rows.len().is_multiple_of(output.len()) {
@@ -34,10 +34,10 @@ pub(crate) fn generate_set_values<T, I>(
     let mut lowering = Lowering::new(&[]);
     let rows = rows.chunks_exact(output.len()).map(|row| {
         row.iter().zip(&output).map(|(cell, target)| {
-            if target.ty == LogicalType::NULL {
+            if target.logical_type == LogicalType::NULL {
                 lowering.expression(cell)
             } else {
-                lowering.assignment(cell, target.ty)
+                lowering.assignment(cell, target.logical_type)
             }
         }).collect::<Result<_, _>>()
     }).collect::<Result<_, _>>()?;

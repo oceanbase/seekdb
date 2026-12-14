@@ -165,8 +165,10 @@ impl ValueRef<'_> {
             (Self::Temporal(left), ValueRef::Temporal(right)) => left.compare(right).ok_or(Error::TypeMismatch)?,
             (Self::Decimal(left), ValueRef::Decimal(right)) => left.compare(right),
             (Self::Binary(left), ValueRef::Binary(right)) => left.cmp(right),
-            (Self::Text(left, ty), ValueRef::Text(right, right_ty)) if ty.collation == right_ty.collation => {
-                ty.collation.compare(left, right)
+            (Self::Text(left, left_text_type), ValueRef::Text(right, right_text_type))
+                if left_text_type.collation == right_text_type.collation =>
+            {
+                left_text_type.collation.compare(left, right)
             }
             _ => return Err(Error::TypeMismatch),
         })

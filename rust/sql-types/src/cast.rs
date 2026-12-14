@@ -15,7 +15,7 @@
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CastTarget {
     Integer(crate::IntegerType),
-    Decimal { ty: crate::DecimalType, zero_precision: bool },
+    Decimal { decimal_type: crate::DecimalType, zero_precision: bool },
     Float { precision: u8 },
     Double,
     Json,
@@ -62,10 +62,10 @@ impl CastDeclaration {
                 }
                 let zero_precision = precision == 0;
                 let precision = if zero_precision { 10 } else { precision };
-                let ty = crate::DecimalType::new(
+                let decimal_type = crate::DecimalType::new(
                     precision.try_into().ok()?, scale.try_into().ok()?,
                 ).ok()?;
-                CastTarget::Decimal { ty, zero_precision }
+                CastTarget::Decimal { decimal_type, zero_precision }
             }
             Self::Float { precision } => {
                 if precision > u64::from(f64::MANTISSA_DIGITS) {

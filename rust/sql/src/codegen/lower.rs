@@ -130,7 +130,7 @@ pub(super) fn project_query<'sql, T, I>(
                 }
                 window = Some((scalar::InputSlot(slots.len()), &expression.specification));
                 // The window operator fills this output slot after sorting.
-                columns.push(ColumnDesc { ty: LogicalType::NULL, nullable: true });
+                columns.push(ColumnDesc { logical_type: LogicalType::NULL, nullable: true });
                 slots.push(scalar::PhysicalExpr::constant(row_data::Value::Null));
                 slot_expressions.push(&item.expression);
                 continue;
@@ -140,7 +140,7 @@ pub(super) fn project_query<'sql, T, I>(
                     return Err(LoweringError::Unsupported);
                 }
                 let slot = scalar::InputSlot(slots.len());
-                match (aggregate.function, aggregate.arguments.as_slice(), descriptor.ty.as_decimal()) {
+                match (aggregate.function, aggregate.arguments.as_slice(), descriptor.logical_type.as_decimal()) {
                     (AggregateFunction::Count, [], _) => {
                         aggregates.push(AggregateExpr::CountAll);
                         continue;
@@ -150,9 +150,9 @@ pub(super) fn project_query<'sql, T, I>(
                         argument
                     }
                     (AggregateFunction::Sum, [argument], Some(ty))
-                        if output_column(argument)?.ty.is_integer() =>
+                        if output_column(argument)?.logical_type.is_integer() =>
                     {
-                        aggregates.push(AggregateExpr::Sum { slot, ty });
+                        aggregates.push(AggregateExpr::Sum { slot, result_decimal_type: ty });
                         argument
                     }
                     _ => return Err(LoweringError::Unsupported),
@@ -168,7 +168,7 @@ pub(super) fn project_query<'sql, T, I>(
         };
         columns.push(output_column(expression)?);
         let slot = if matches!(expression, BoundExpr::Parameter(_)) {
-            lowering.assignment(expression, descriptor.ty)?
+            lowering.assignment(expression, descriptor.logical_type)?
         } else {
             lowering.expression(expression)?
         };
@@ -287,8 +287,8 @@ pub(super) fn project_query<'sql, T, I>(
 
 fn output_column(expression: &BoundExpr) -> Result<ColumnDesc, LoweringError> {
     match expression.result_type() {
-        BoundExprType::Resolved { ty, nullable } => Ok(ColumnDesc { ty, nullable }),
-        BoundExprType::Parameter { expected: Some(ty) } => Ok(ColumnDesc { ty, nullable: true }),
+        BoundExprType::Resolved { ty, nullable } => Ok(ColumnDesc { logical_type: ty, nullable }),
+        BoundExprType::Parameter { expected: Some(ty) } => Ok(ColumnDesc { logical_type: ty, nullable: true }),
         _ => Err(LoweringError::Unsupported),
     }
 }

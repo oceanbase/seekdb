@@ -67,10 +67,9 @@ impl<'a> Rows<'a> {
             let fields = types::fields(columns, self.format)?;
             if let Some(expected) = self.expected {
                 if expected.len() != columns.len()
-                    || expected
-                        .iter()
-                        .zip(columns)
-                        .any(|(old, new)| old.descriptor.ty != new.descriptor.ty)
+                    || expected.iter().zip(columns).any(|(old, new)| {
+                        old.descriptor.logical_type != new.descriptor.logical_type
+                    })
                 {
                     return Err(QueryError::ChangedResultType);
                 }

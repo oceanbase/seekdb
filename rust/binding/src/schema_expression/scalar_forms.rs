@@ -41,7 +41,7 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
         let operation = match target {
             CastTarget::Integer(IntegerType::Signed(_)) => Op::CastSigned,
             CastTarget::Integer(IntegerType::Unsigned(_)) => Op::CastUnsigned,
-            CastTarget::Decimal { ty, .. } => {
+            CastTarget::Decimal { decimal_type: ty, .. } => {
                 cast.precision = i16::from(ty.precision());
                 cast.scale = i16::from(ty.scale());
                 Op::CastDecimal

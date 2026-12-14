@@ -159,7 +159,7 @@ pub(crate) fn column(name: &[u8], value: &Value) -> SelectColumn {
         computed: true,
         primary_key: false,
         descriptor: ColumnDesc {
-            ty,
+            logical_type: ty,
             nullable: matches!(value, Value::Null),
         },
         database: Vec::new(),
@@ -346,7 +346,7 @@ fn row_layout(relation: Relation) -> RowLayout {
             .map(|slot| {
                 let column = relation.field_type(slot);
                 ColumnDesc {
-                    ty: column.logical_type(CollationCoercibility::Implicit).unwrap(),
+                    logical_type: column.logical_type(CollationCoercibility::Implicit).unwrap(),
                     nullable: column.nullable,
                 }
             })

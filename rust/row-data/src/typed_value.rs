@@ -32,41 +32,41 @@ enum Repr {
     Short {
         len: u8,
         data: [u8; 10],
-        ty: TypeHandle,
+        type_handle: TypeHandle,
     },
     Shared(TypeHandle, Arc<Value>),
 }
 
 impl TypedValue {
-    pub fn new(ty: TypeHandle, value: Value) -> Self {
+    pub fn new(type_handle: TypeHandle, value: Value) -> Self {
         Self(match value {
-            Value::Null => Repr::Null(ty),
-            Value::Signed(x) => Repr::Signed(ty, x),
-            Value::Unsigned(x) => Repr::Unsigned(ty, x),
-            Value::Float32(x) => Repr::Float32(ty, x),
-            Value::Float64(x) => Repr::Float64(ty, x),
+            Value::Null => Repr::Null(type_handle),
+            Value::Signed(x) => Repr::Signed(type_handle, x),
+            Value::Unsigned(x) => Repr::Unsigned(type_handle, x),
+            Value::Float32(x) => Repr::Float32(type_handle, x),
+            Value::Float64(x) => Repr::Float64(type_handle, x),
             Value::Binary(bytes) if bytes.len() <= 10 => {
                 let mut data = [0; 10];
                 data[..bytes.len()].copy_from_slice(&bytes);
                 Repr::Short {
                     len: bytes.len() as u8,
                     data,
-                    ty,
+                    type_handle,
                 }
             }
-            other => Repr::Shared(ty, Arc::new(other)),
+            other => Repr::Shared(type_handle, Arc::new(other)),
         })
     }
 
     pub fn type_handle(&self) -> TypeHandle {
         match self.0 {
-            Repr::Null(ty)
-            | Repr::Signed(ty, _)
-            | Repr::Unsigned(ty, _)
-            | Repr::Float32(ty, _)
-            | Repr::Float64(ty, _)
-            | Repr::Short { ty, .. }
-            | Repr::Shared(ty, _) => ty,
+            Repr::Null(type_handle)
+            | Repr::Signed(type_handle, _)
+            | Repr::Unsigned(type_handle, _)
+            | Repr::Float32(type_handle, _)
+            | Repr::Float64(type_handle, _)
+            | Repr::Short { type_handle, .. }
+            | Repr::Shared(type_handle, _) => type_handle,
         }
     }
 

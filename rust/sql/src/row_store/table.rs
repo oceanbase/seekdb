@@ -96,7 +96,7 @@ impl Table {
     }
 
     pub fn max_primary_key(&self) -> Option<u64> {
-        match self.layout.column(0)?.ty.as_integer()? {
+        match self.layout.column(0)?.logical_type.as_integer()? {
             IntegerType::Signed(width) => Some(width.unsigned_max() >> 1),
             _ => None,
         }
@@ -147,7 +147,7 @@ impl Table {
                 .logical_type(CollationCoercibility::Implicit)
                 .ok_or(Error::Unsupported)?;
             typed.push(ColumnDesc {
-                ty: logical_type,
+                logical_type,
                 nullable,
             });
             let default = if c.storage.has_current_default {
@@ -200,7 +200,7 @@ impl Table {
         for (slot, column) in self.columns.iter().enumerate().skip(1) {
             if catalog_metadata::name_matches(false, &column.name, name)
                 && matches!(
-                    self.layout.column(slot).and_then(|column| column.ty.as_integer()),
+                    self.layout.column(slot).and_then(|column| column.logical_type.as_integer()),
                     Some(IntegerType::Signed(_))
                 )
             {
@@ -275,7 +275,7 @@ impl Table {
         for (slot, value) in values.iter().enumerate() {
             let column = self.layout.column(slot).ok_or(Error::InvalidRow)?;
             let integer;
-            let bytes: Option<&[u8]> = match (column.ty, value) {
+            let bytes: Option<&[u8]> = match (column.logical_type, value) {
                 (_, Value::Null) if column.nullable => None,
                 (ty, Value::Signed(value)) if let Some(IntegerType::Signed(width)) = ty.as_integer() => {
                     let shift = 64 - width as u32;
@@ -291,7 +291,7 @@ impl Table {
                         return Err(Error::InvalidRow);
                     }
                     Some(
-                        if column.ty.id() == LogicalTypeId::Char {
+                        if column.logical_type.id() == LogicalTypeId::Char {
                             text.trim_end_matches(' ')
                         } else {
                             text
@@ -374,7 +374,7 @@ impl Table {
         let mut columns = Vec::with_capacity(schema.columns.len());
         for (slot, column) in schema.columns.iter().enumerate() {
             let descriptor = full.layout.column(slot).ok_or(Error::InvalidRow)?;
-            let kind = match descriptor.ty {
+            let kind = match descriptor.logical_type {
                 ty if ty.is_integer() => Kind::Signed64,
                 ty if ty.text_type().is_some() => Kind::Utf8,
                 ty if ty.as_blob().is_some() || ty.id() == LogicalTypeId::Varbinary => Kind::Bytes,
@@ -385,7 +385,7 @@ impl Table {
                 None
             } else {
                 let raw = &storage.original_default;
-                Some(match descriptor.ty {
+                Some(match descriptor.logical_type {
                     ty if let Some(kind) = ty.as_integer() => match decode_integer(kind, raw) {
                         Ok(IntegerDefault::Signed(v)) => v.to_le_bytes().to_vec(),
                         _ => return Err(Error::Unsupported),
@@ -450,7 +450,7 @@ impl Table {
 }
 
 fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &ColumnDesc) -> Option<ValueRef<'a>> {
-    Some(match (bytes, column.ty) {
+    Some(match (bytes, column.logical_type) {
         (None, _) if column.nullable => ValueRef::Null,
         (Some(bytes), ty) if ty.is_integer() => {
             ValueRef::Signed(i64::from_le_bytes(bytes.try_into().ok()?))

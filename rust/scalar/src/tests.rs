@@ -383,13 +383,13 @@ fn nested_division_uses_sql_scale_and_retains_the_full_operand_value() {
 fn sql_division_truncates_at_the_calculation_scale_before_assignment() {
     let left = DecimalType::new(8, 2).unwrap();
     let left = sql_decimal::DecimalArithmeticType::from(left);
-    let ty = left.divide(left, 4).unwrap().calculation_type();
-    assert_eq!(ty.scale(), 18);
+    let calculation_type = left.divide(left, 4).unwrap().calculation_type();
+    assert_eq!(calculation_type.scale(), 18);
     let destination = DecimalType::new(12, 4).unwrap();
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::Input(crate::InputSlot(1)),
-        Node::Binary(BinaryOp::Decimal(DecimalOp::DivTruncate(DivisionByZero::Null), ty), 0, 1),
+        Node::Binary(BinaryOp::Decimal(DecimalOp::DivTruncate(DivisionByZero::Null), calculation_type), 0, 1),
         Node::assignment(2, LogicalType::decimal(destination), OverflowPolicy::Error).unwrap(),
     ]).unwrap();
     let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
@@ -904,11 +904,11 @@ mod rows {
     fn bound_input_reads_only_referenced_slots() {
         let layout = RowLayout::new(vec![
             ColumnDesc {
-                ty: LogicalType::SMALLINT,
+                logical_type: LogicalType::SMALLINT,
                 nullable: true,
             },
             ColumnDesc {
-                ty: LogicalType::varbinary(BinaryStringType {
+                logical_type: LogicalType::varbinary(BinaryStringType {
                     max_bytes: 32768,
                     coercibility: CollationCoercibility::Implicit,
                 }),

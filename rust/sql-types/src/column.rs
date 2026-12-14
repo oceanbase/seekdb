@@ -49,7 +49,7 @@ impl ColumnType {
     /// Translate a declaration when its value type is representable by `LogicalType`.
     pub fn logical_type(self, coercibility: CollationCoercibility) -> Option<LogicalType> {
         Some(match self.scalar {
-            ScalarType::Integer(ty) => LogicalType::integer(ty),
+            ScalarType::Integer(integer_type) => LogicalType::integer(integer_type),
             ScalarType::Decimal => LogicalType::decimal(DecimalType::new(
                 u8::try_from(self.precision).ok()?,
                 u8::try_from(self.scale).ok()?,
@@ -63,22 +63,28 @@ impl ColumnType {
             ScalarType::Character | ScalarType::Varchar => {
                 let length = u32::try_from(self.length).ok()?;
                 if self.collation == BINARY_COLLATION {
-                    let ty = BinaryStringType { max_bytes: length, coercibility };
+                    let binary_string_type = BinaryStringType { max_bytes: length, coercibility };
                     if self.scalar == ScalarType::Character {
-                        LogicalType::binary(ty)
+                        LogicalType::binary(binary_string_type)
                     } else {
-                        LogicalType::varbinary(ty)
+                        LogicalType::varbinary(binary_string_type)
                     }
                 } else {
                     if !self.length_in_characters {
                         return None;
                     }
                     let collation = TextCollation::from_catalog_id(self.collation)?;
-                    let ty = CharacterType { max_chars: length, text: TextType { collation, coercibility } };
+                    let character_type = CharacterType {
+                        max_chars: length,
+                        text: TextType {
+                            collation,
+                            coercibility,
+                        },
+                    };
                     if self.scalar == ScalarType::Character {
-                        LogicalType::char(ty)
+                        LogicalType::char(character_type)
                     } else {
-                        LogicalType::varchar(ty)
+                        LogicalType::varchar(character_type)
                     }
                 }
             }
@@ -279,7 +285,7 @@ impl ScalarType {
 
     pub fn integer(self) -> Option<IntegerType> {
         match self {
-            Self::Integer(ty) => Some(ty),
+            Self::Integer(integer_type) => Some(integer_type),
             _ => None,
         }
     }

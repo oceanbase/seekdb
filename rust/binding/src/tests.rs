@@ -482,7 +482,7 @@ fn load_set_cast_preserves_the_declaration_until_file_types_are_available() {
     assert!(matches!(
         bound,
         BoundExpr::Cast {
-            target: CastTarget::Decimal { ty, zero_precision: true },
+            target: CastTarget::Decimal { decimal_type: ty, zero_precision: true },
             value,
             ..
         } if ty.precision() == 10 && ty.scale() == 0

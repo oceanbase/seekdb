@@ -204,9 +204,9 @@ fn bind_column_definitions<'a>(
         let lob = allow_lobs.then(|| lob_kind(&syntax, text, binary)).flatten();
         let (kind, size) = match (integer, temporal, lob) {
             (Some(integer), _, _) => {
-                let IntegerType::Signed(width) = integer.ty else { return Err(ColumnError::Unsupported); };
+                let IntegerType::Signed(width) = integer.integer_type else { return Err(ColumnError::Unsupported); };
                 let kind = ColumnKind::Signed(width);
-                let size = sql_types::column::integer_display_precision(integer.ty) as u32;
+                let size = sql_types::column::integer_display_precision(integer.integer_type) as u32;
                 (kind, integer.declared_display_width.map_or(size, |width| width as u32))
             }
             (None, Some((kind, precision)), _) => (
