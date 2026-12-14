@@ -84,6 +84,12 @@ debug = true
 # Only set on named profiles so the default `cargo test` harness still works.
 panic = "abort"
 
+# Keep debug info until packaging can save a separate symbol archive.
+[profile.release-small]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+
 [profile.ci]
 inherits = "release"
 opt-level = 1
