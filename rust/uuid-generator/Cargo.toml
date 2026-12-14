@@ -1,0 +1,12 @@
+[package]
+name = "uuid-generator"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[package.metadata.architecture]
+layer = 0
+
+[dependencies]
+uuid = { version = "1.29", features = ["v1"] }
+getrandom = "0.4"

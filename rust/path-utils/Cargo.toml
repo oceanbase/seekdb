@@ -1,0 +1,12 @@
+[package]
+name = "path-utils"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[package.metadata.architecture]
+layer = 0
+
+[dependencies]
+globset = "=0.4.18"
+walkdir = "=2.5.0"

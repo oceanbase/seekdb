@@ -1,0 +1,192 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::cmp::Ordering;
+use std::num::NonZeroUsize;
+use std::vec::IntoIter;
+
+use crate::plan::SortKey;
+use row_data::{NullOrder, Value, ValueRef};
+use scalar::Error;
+
+use crate::{BatchSource, MemoryLimit, memory::{MemoryBudget, Reservation}};
+use crate::spill::{SortRow, Spill, SpillBudget};
+
+type Row = Vec<Value>;
+type Check<'a, E> = &'a dyn Fn() -> Result<(), E>;
+
+fn compare(left: &Row, right: &Row, keys: &[SortKey]) -> Result<Ordering, Error> {
+    for key in keys {
+        let left = left.get(key.slot.0).ok_or(Error::InvalidRow)?.as_ref();
+        let right = right.get(key.slot.0).ok_or(Error::InvalidRow)?.as_ref();
+        let nulls = if key.nulls_first {
+            NullOrder::First
+        } else {
+            NullOrder::Last
+        };
+        let order = left.compare_for_ordering(right, nulls)?;
+        if order != Ordering::Equal {
+            return Ok(
+                if key.descending
+                    && !matches!(left, ValueRef::Null)
+                    && !matches!(right, ValueRef::Null)
+                {
+                    order.reverse()
+                } else {
+                    order
+                },
+            );
+        }
+    }
+    Ok(Ordering::Equal)
+}
+
+fn sort<E: From<Error>>(rows: &mut [SortRow], keys: &[SortKey], check: Check<'_, E>) -> Result<(), E> {
+    // A fallible heapsort keeps memory bounded and can abort between comparisons.
+    let mut comparisons = 0usize;
+    let mut greater = |left: &SortRow, right: &SortRow| -> Result<bool, E> {
+        comparisons += 1;
+        if comparisons.is_multiple_of(1024) {
+            check()?;
+        }
+        Ok(compare(&left.values, &right.values, keys)?
+            .then_with(|| left.ordinal.cmp(&right.ordinal))
+            .is_gt())
+    };
+    fn sift<E>(
+        rows: &mut [SortRow],
+        mut root: usize,
+        greater: &mut impl FnMut(&SortRow, &SortRow) -> Result<bool, E>,
+    ) -> Result<(), E> {
+        while root < rows.len() / 2 {
+            let mut child = root * 2 + 1;
+            if child + 1 < rows.len() && greater(&rows[child + 1], &rows[child])? {
+                child += 1;
+            }
+            if !greater(&rows[child], &rows[root])? {
+                break;
+            }
+            rows.swap(root, child);
+            root = child;
+        }
+        Ok(())
+    }
+    for root in (0..rows.len() / 2).rev() {
+        sift(rows, root, &mut greater)?;
+    }
+    for last in (1..rows.len()).rev() {
+        rows.swap(0, last);
+        sift(&mut rows[..last], 0, &mut greater)?;
+    }
+    Ok(())
+}
+
+pub(super) struct Sort<'a, S: BatchSource> {
+    input: Option<S>,
+    keys: &'a [SortKey],
+    check: Check<'a, S::Error>,
+    sorted: IntoIter<SortRow>,
+    memory: Reservation<'a>,
+    spill_budget: Option<&'a SpillBudget>,
+    spill: Option<Spill<'a>>,
+}
+
+impl<'a, S: BatchSource> Sort<'a, S> {
+    pub(super) fn new(
+        input: S, keys: &'a [SortKey], check: Check<'a, S::Error>,
+        memory: &'a MemoryBudget,
+    ) -> Self {
+        Self {
+            input: Some(input), keys, check, sorted: Vec::new().into_iter(),
+            memory: memory.reserve(), spill_budget: memory.spill.as_ref(), spill: None,
+        }
+    }
+}
+
+impl<S: BatchSource<Row = Row>> Sort<'_, S>
+where
+    S::Error: From<Error> + From<MemoryLimit>,
+{
+    fn retain(&mut self, rows: &mut Vec<SortRow>, mut row: SortRow) -> Result<(), S::Error> {
+        let capacity = rows.capacity();
+        let target = if rows.len() == capacity { capacity.saturating_mul(2).max(4) } else { capacity };
+        let added_slots = (target - capacity).saturating_mul(size_of::<SortRow>());
+        if let Some(spill) = &mut self.spill {
+            row.spill(spill, self.keys)?;
+        }
+        if self.memory.grow(added_slots.saturating_add(row.retained_bytes())).is_err() {
+            let budget = self.spill_budget.filter(|_| self.spill.is_none()).ok_or(MemoryLimit)?;
+            if !row.can_spill(self.keys) && !rows.iter().any(|row| row.can_spill(self.keys)) {
+                return Err(MemoryLimit.into());
+            }
+            let mut file = Spill::create(budget)?;
+            for buffered in rows.iter_mut() {
+                (self.check)()?;
+                let before = buffered.retained_bytes();
+                buffered.spill(&mut file, self.keys)?;
+                let after = buffered.retained_bytes();
+                if after < before {
+                    self.memory.release(before - after);
+                } else {
+                    self.memory.grow(after - before)?;
+                }
+            }
+            row.spill(&mut file, self.keys)?;
+            self.memory.grow(added_slots.saturating_add(row.retained_bytes()))?;
+            self.spill = Some(file);
+        }
+        if target > capacity {
+            rows.try_reserve_exact(target - rows.len()).map_err(|_| MemoryLimit)?;
+            self.memory.grow((rows.capacity() - target).saturating_mul(size_of::<SortRow>()))?;
+        }
+        rows.push(row);
+        Ok(())
+    }
+}
+
+impl<S: BatchSource<Row = Row>> BatchSource for Sort<'_, S>
+where
+    S::Error: From<Error> + From<MemoryLimit>,
+{
+    type Row = Row;
+    type Error = S::Error;
+
+    fn next_batch(&mut self, max_rows: NonZeroUsize) -> Result<Option<Vec<Row>>, S::Error> {
+        if let Some(mut input) = self.input.take() {
+            let mut rows = Vec::new();
+            while let Some(batch) = input.next_batch(max_rows)? {
+                for row in batch {
+                    (self.check)()?;
+                    let ordinal = rows.len();
+                    self.retain(&mut rows, SortRow::new(row, ordinal))?;
+                }
+            }
+            sort(&mut rows, self.keys, self.check)?;
+            self.sorted = rows.into_iter();
+        }
+        (self.check)()?;
+        let mut batch = Vec::new();
+        for row in self.sorted.by_ref().take(max_rows.get()) {
+            (self.check)()?;
+            self.memory.release(row.retained_bytes());
+            batch.push(row.restore(self.spill.as_mut())?);
+        }
+        if self.sorted.len() == 0 {
+            self.sorted = Vec::new().into_iter();
+            self.memory.resize(0)?;
+            self.spill = None;
+        }
+        Ok((!batch.is_empty()).then_some(batch))
+    }
+}

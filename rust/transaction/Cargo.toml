@@ -1,0 +1,16 @@
+[package]
+name = "transaction"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[package.metadata.architecture]
+layer = 20
+
+[dependencies]
+storage-row = { workspace = true }
+checksum = { workspace = true }
+wal = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

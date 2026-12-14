@@ -1,0 +1,16 @@
+[package]
+name = "storage"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[package.metadata.architecture]
+layer = 20
+
+[dependencies]
+compression = { workspace = true }
+smallvec = "1.16.2"
+file-io = { workspace = true }
+tokio = { version = "=1.52.3", default-features = false, features = ["rt"] }
+storage-row = { workspace = true }
+checksum = { workspace = true }

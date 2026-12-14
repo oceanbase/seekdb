@@ -1,0 +1,11 @@
+[package]
+name = "sql-decimal"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[package.metadata.architecture]
+layer = 10
+
+[dependencies]
+num-bigint = "0.4"

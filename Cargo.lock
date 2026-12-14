@@ -147,7 +147,6 @@ dependencies = [
 name = "binding"
 version = "0.1.0"
 dependencies = [
- "bound-statement",
  "catalog-metadata",
  "json",
  "parser",
@@ -178,14 +177,6 @@ checksum = "8a1f4a482976d8fcdf7c3077aace5d52caadd1a736cd79dbceeb339a934c6706"
 dependencies = [
  "bytes",
  "cfg_aliases",
-]
-
-[[package]]
-name = "bound-statement"
-version = "0.1.0"
-dependencies = [
- "catalog-metadata",
- "sql-types",
 ]
 
 [[package]]
@@ -286,19 +277,6 @@ name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
-
-[[package]]
-name = "codegen"
-version = "0.1.0"
-dependencies = [
- "bound-statement",
- "catalog-metadata",
- "logical-plan",
- "physical-plan",
- "row-data",
- "scalar",
- "sql-types",
-]
 
 [[package]]
 name = "compression"
@@ -413,6 +391,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine"
+version = "0.1.0"
+dependencies = [
+ "file-io",
+ "kv",
+ "storage",
+ "storage-row",
+ "tempfile",
+ "transaction",
+ "wal",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -433,7 +424,6 @@ name = "executor"
 version = "0.1.0"
 dependencies = [
  "fulltext",
- "physical-plan",
  "row-data",
  "scalar",
 ]
@@ -475,8 +465,8 @@ checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
 name = "fulltext"
 version = "0.1.0"
 dependencies = [
- "fulltext-query",
  "libm",
+ "peg",
 ]
 
 [[package]]
@@ -484,13 +474,6 @@ name = "fulltext-analysis"
 version = "0.1.0"
 dependencies = [
  "serde_json",
-]
-
-[[package]]
-name = "fulltext-query"
-version = "0.1.0"
-dependencies = [
- "peg",
 ]
 
 [[package]]
@@ -686,10 +669,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "id-allocator"
-version = "0.1.0"
-
-[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -740,13 +719,12 @@ dependencies = [
 name = "kv"
 version = "0.1.0"
 dependencies = [
+ "checksum",
+ "engine",
  "file-io",
- "storage-engine",
- "storage-metadata",
+ "libc",
  "storage-row",
- "tablet-storage",
- "transaction",
- "wal",
+ "tempfile",
 ]
 
 [[package]]
@@ -804,13 +782,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
-name = "logical-plan"
-version = "0.1.0"
-dependencies = [
- "bound-statement",
-]
-
-[[package]]
 name = "math"
 version = "0.1.0"
 dependencies = [
@@ -840,14 +811,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
-name = "micro-block"
-version = "0.1.0"
-dependencies = [
- "checksum",
- "smallvec",
-]
-
-[[package]]
 name = "mio"
 version = "1.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -862,9 +825,8 @@ dependencies = [
 name = "native-catalog"
 version = "0.1.0"
 dependencies = [
- "storage-engine",
- "tablet-storage",
- "transaction",
+ "catalog-metadata",
+ "engine",
 ]
 
 [[package]]
@@ -927,15 +889,6 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "optimizer"
-version = "0.1.0"
-dependencies = [
- "bound-statement",
- "logical-plan",
- "sql-types",
-]
 
 [[package]]
 name = "parser"
@@ -1030,13 +983,6 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "x509-certificate",
-]
-
-[[package]]
-name = "physical-plan"
-version = "0.1.0"
-dependencies = [
- "scalar",
 ]
 
 [[package]]
@@ -1161,6 +1107,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
+name = "refpact"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "045fea4b57093b4244fe1af506b7d6f511d4fab8aee57218db1d08ea31571f2d"
+dependencies = [
+ "proc-macro2",
+ "refpact-core",
+ "syn 3.0.6",
+]
+
+[[package]]
+name = "refpact-core"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be1fa58169b44fd4a7098079e939aca2defc3efd8dbc25e113b0ad69f5b48155"
+
+[[package]]
 name = "regex"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1196,13 +1159,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
-name = "rewrite"
-version = "0.1.0"
-dependencies = [
- "bound-statement",
-]
-
-[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1225,21 +1181,6 @@ dependencies = [
  "arrow-schema",
  "sql-decimal",
  "sql-types",
-]
-
-[[package]]
-name = "row-store"
-version = "0.1.0"
-dependencies = [
- "catalog-metadata",
- "native-catalog",
- "row-data",
- "sql-types",
- "storage-engine",
- "storage-metadata",
- "storage-row",
- "tablet-storage",
- "transaction",
 ]
 
 [[package]]
@@ -1374,6 +1315,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_spanned"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6662b5879511e06e8999a8a235d848113e942c9124f211511b16466ee2995f26"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "serde_yaml_ng"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1392,31 +1342,23 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
- "catalog-metadata",
- "executor",
- "fulltext",
+ "engine",
  "futures-util",
  "kv",
  "libc",
  "native-catalog",
- "parser",
  "pgwire",
- "physical-plan",
  "postgres-types",
  "rand",
+ "refpact",
  "row-data",
- "row-store",
- "scalar",
- "sql-engine",
+ "sql",
+ "sql-decimal",
  "sql-types",
- "storage-engine",
- "storage-metadata",
- "tablet-storage",
  "tempfile",
  "tokio",
- "transaction",
+ "toml",
  "variables",
- "wal",
 ]
 
 [[package]]
@@ -1504,29 +1446,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "sql"
+version = "0.1.0"
+dependencies = [
+ "binding",
+ "catalog-metadata",
+ "engine",
+ "executor",
+ "fulltext",
+ "kv",
+ "native-catalog",
+ "parser",
+ "row-data",
+ "scalar",
+ "sql-types",
+ "storage-row",
+ "tempfile",
+ "variables",
+ "wal",
+]
+
+[[package]]
 name = "sql-decimal"
 version = "0.1.0"
 dependencies = [
  "num-bigint 0.4.8",
-]
-
-[[package]]
-name = "sql-engine"
-version = "0.1.0"
-dependencies = [
- "binding",
- "bound-statement",
- "catalog-metadata",
- "codegen",
- "executor",
- "fulltext",
- "optimizer",
- "parser",
- "physical-plan",
- "rewrite",
- "row-data",
- "scalar",
- "sql-types",
 ]
 
 [[package]]
@@ -1537,49 +1481,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "sstable"
+name = "storage"
 version = "0.1.0"
 dependencies = [
  "checksum",
  "compression",
  "file-io",
- "libc",
- "micro-block",
- "storage-io",
+ "smallvec",
  "storage-row",
- "transaction",
- "wal",
-]
-
-[[package]]
-name = "storage-engine"
-version = "0.1.0"
-dependencies = [
- "file-io",
- "storage-metadata",
- "storage-row",
- "tablet-storage",
- "tempfile",
- "transaction",
- "wal",
-]
-
-[[package]]
-name = "storage-io"
-version = "0.1.0"
-dependencies = [
- "checksum",
- "file-io",
- "libc",
  "tokio",
-]
-
-[[package]]
-name = "storage-metadata"
-version = "0.1.0"
-dependencies = [
- "checksum",
- "file-io",
 ]
 
 [[package]]
@@ -1623,20 +1533,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
-]
-
-[[package]]
-name = "tablet-storage"
-version = "0.1.0"
-dependencies = [
- "file-io",
- "micro-block",
- "sstable",
- "storage-io",
- "storage-metadata",
- "storage-row",
- "transaction",
- "wal",
 ]
 
 [[package]]
@@ -1686,14 +1582,6 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
-
-[[package]]
-name = "tmp-file"
-version = "0.1.0"
-dependencies = [
- "file-io",
- "tokio",
-]
 
 [[package]]
 name = "tokio"
@@ -1746,10 +1634,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml"
+version = "1.1.6+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "920602543f0911ab71da12c50d59701da54c196d1a2bf5cb4b75667f137a406a"
+dependencies = [
+ "indexmap",
+ "serde_core",
+ "serde_spanned",
+ "toml_datetime",
+ "toml_parser",
+ "toml_writer",
+ "winnow",
+]
+
+[[package]]
+name = "toml_datetime"
+version = "1.1.1+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3165f65f62e28e0115a00b2ebdd37eb6f3b641855f9d636d3cd4103767159ad7"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
+name = "toml_parser"
+version = "1.1.3+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d38ac1cf9b95face32296c0a3ede1fdc270627c9d9c02a7274dd6d960dc4d56"
+dependencies = [
+ "winnow",
+]
+
+[[package]]
+name = "toml_writer"
+version = "1.1.2+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
+
+[[package]]
 name = "transaction"
 version = "0.1.0"
 dependencies = [
+ "checksum",
  "storage-row",
+ "tempfile",
  "wal",
 ]
 
@@ -1844,8 +1773,10 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 name = "wal"
 version = "0.1.0"
 dependencies = [
+ "checksum",
  "file-io",
  "log",
+ "tempfile",
 ]
 
 [[package]]
@@ -2058,6 +1989,12 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "winnow"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
 
 [[package]]
 name = "x509-certificate"

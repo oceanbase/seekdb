@@ -1,0 +1,76 @@
+# Copyright (c) 2025 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("//bazel:defs.bzl", "cc_library")
+
+# Archived C++ targets still name these retired bridges. Keep their dependencies
+# resolvable by Bazel without making them buildable on any platform.
+[
+    cc_library(
+        name = label,
+        target_compatible_with = ["@platforms//:incompatible"],
+        visibility = ["//visibility:public"],
+    )
+    for label in [
+        "compression",
+        "compression_headers",
+        "config_headers",
+        "crypto_headers",
+        "cxx_headers",
+        "file_io",
+        "file_io_headers",
+        "fulltext_analysis_headers",
+        "fulltext_headers",
+        "fulltext_query_headers",
+        "http_client_headers",
+        "id_allocator_headers",
+        "json",
+        "json_headers",
+        "local",
+        "logger",
+        "logger_headers",
+        "math_headers",
+        "micro_block_headers",
+        "mvt_headers",
+        "native_sql_headers",
+        "number_parser",
+        "path_utils",
+        "pl_runtime_headers",
+        "regex_engine_headers",
+        "spatial_covering",
+        "spatial_covering_headers",
+        "sql_binding_headers",
+        "sql_nio",
+        "sql_nio_headers",
+        "sql_scalar_headers",
+        "sql_text_headers",
+        "standby_rpc_headers",
+        "storage_io",
+        "storage_io_headers",
+        "table_access_headers",
+        "tablet_storage",
+        "tablet_storage_headers",
+        "tmp_file_headers",
+        "transaction",
+        "transaction_headers",
+        "transactions_headers",
+        "uuid_generator_headers",
+        "vector_engine_headers",
+        "vector_kernels_headers",
+        "wal",
+        "wal_headers",
+        "xml_parser",
+        "xml_parser_headers",
+    ]
+]

@@ -291,7 +291,7 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
             ":geo_types",
             ":geo_visitors",
             "//src/oblib:oblib_foundation",
-            "//rust:cxx_headers",
+            "//rust/legacy:cxx_headers",
         ],
     ),
     "geo_visitors": struct(
@@ -341,7 +341,7 @@ _SHARE_SEMANTIC_HEADER_TARGETS = {
     ),
     "math_compat": struct(
         hdrs = ["ob_math_compat.h"],
-        deps = ["//rust:math_headers"],
+        deps = ["//rust/legacy:math_headers"],
     ),
     "memory_support": struct(
         hdrs = ["allocator/ob_reserve_arena.h"],

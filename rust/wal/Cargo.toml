@@ -1,0 +1,19 @@
+[package]
+name = "wal"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[package.metadata.architecture]
+layer = 20
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+checksum = { workspace = true }
+file-io = { workspace = true }
+log = "0.4"
+
+[dev-dependencies]
+tempfile = "3"

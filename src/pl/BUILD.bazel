@@ -43,8 +43,8 @@ cc_library(
     hdrs = glob(["**/*.h"], exclude = PL_PUBLIC_HEADER_ROOTS),
     deps = [
         ":pl_interface",
-        "//rust:config_headers",
-        "//rust:pl_runtime_headers",
+        "//rust/legacy:config_headers",
+        "//rust/legacy:pl_runtime_headers",
         "//src/oblib:oblib_foundation",
         "//src/sql:sql_runtime_interface",
     ],
@@ -147,8 +147,8 @@ grouped_unity_cc_library(
     local_defines = RELEASE_LOCAL_DEFINES,
     unity_groups = _PL_RUNTIME_UNITY_GROUPS,
     implementation_deps = _PL_RUNTIME_NON_OBLIB_DEPS + [
-        "//rust:config_headers",
-        "//rust:pl_runtime_headers",
+        "//rust/legacy:config_headers",
+        "//rust/legacy:pl_runtime_headers",
     ] + [
         "//src/oblib:common_sql_mode",
         "//src/oblib:oblib_base",

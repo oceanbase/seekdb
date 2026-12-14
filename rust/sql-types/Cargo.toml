@@ -1,0 +1,11 @@
+[package]
+name = "sql-types"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[package.metadata.architecture]
+layer = 10
+
+[dependencies]
+sql-decimal = { workspace = true }

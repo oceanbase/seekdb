@@ -326,11 +326,11 @@ grouped_unity_cc_library(
     implementation_deps = [
         ":rootserver_interface",
         ":rootserver_internal_headers",
-        "//rust:config_headers",
-        "//rust:native_sql_headers",
+        "//rust/legacy:config_headers",
+        "//rust/legacy:native_sql_headers",
         "//src/share:legacy_ddl_declarations",
-        "//rust:storage_io_headers",
-        "//rust:table_access_headers",
+        "//rust/legacy:storage_io_headers",
+        "//rust/legacy:table_access_headers",
     ] + _ROOTSERVER_RUNTIME_COMMON_DEPS + [
         "//src/oblib:common_sql_mode",
         "//src/oblib:oblib_base",
