@@ -2286,7 +2286,7 @@ fn binds_native_literals_and_parameters_in_predicates() {
             BoundPredicate::Compare {
                 right: BoundExpr::Parameter(BoundParameter::Prepare {
                     index: 0,
-                    expected: Some(sql_types::SqlType::Integer(Signed(Bits32))),
+                    expected: Some(sql_types::LogicalType::INTEGER),
                 }),
                 ..
             },
@@ -2325,7 +2325,7 @@ fn binds_parameter_expectations_before_range_and_membership_rewrites() {
                 parameter,
                 BoundExpr::Parameter(BoundParameter::Prepare {
                     index,
-                    expected: Some(sql_types::SqlType::Integer(Signed(Bits32))),
+                    expected: Some(sql_types::LogicalType::INTEGER),
                 }) if *index == slot
             ));
         }

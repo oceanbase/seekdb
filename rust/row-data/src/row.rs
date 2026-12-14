@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Error, SqlType, Value, ValueRef};
+use crate::{Error, LogicalType, Value, ValueRef};
 
 /// Logical metadata for one slot, independent of how its value is stored.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ColumnDesc {
-    pub ty: SqlType,
+    pub ty: LogicalType,
     pub nullable: bool,
 }
 

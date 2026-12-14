@@ -34,7 +34,7 @@ pub struct CompiledWrite<T> {
     pub table: T,
     pub kind: WriteKind,
     operation: WriteOperation,
-    parameter_types: std::collections::BTreeMap<usize, sql_types::SqlType>,
+    parameter_types: std::collections::BTreeMap<usize, sql_types::LogicalType>,
     timeout_hint_us: Option<u64>,
     column_names: Vec<(u64, Vec<u8>)>,
 }
@@ -81,7 +81,7 @@ impl<T> CompiledWrite<T> {
             .map(|(_, name)| name.as_slice())
     }
 
-    pub fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
+    pub fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::LogicalType>> {
         (0..count).map(|slot| self.parameter_types.get(&slot).copied()).collect()
     }
 

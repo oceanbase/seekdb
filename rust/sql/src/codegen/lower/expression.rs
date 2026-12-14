@@ -20,7 +20,7 @@ use std::sync::Arc;
 use scalar::{
     BinaryOp, Comparison, Decimal, DivisionByZero, PhysicalExpr, PhysicalExprKind, OverflowPolicy, Truth, Value,
 };
-use sql_types::{CollationCoercibility, IntegerType, IntegerWidth, SqlType, TextCollation, TextType};
+use sql_types::{CollationCoercibility, IntegerType, LogicalType, LogicalTypeId, TextCollation, TextType};
 
 use binding::bound::{
     ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison, ComparisonType, ConcatSyntax, BoundExpr, BoundExprType, LiteralForm, LogicalOperator,
@@ -45,7 +45,7 @@ pub struct Lowering<'a> {
     columns: &'a [u64],
     right_columns: &'a [u64],
     inline_width: Option<usize>,
-    parameter_types: BTreeMap<usize, SqlType>,
+    parameter_types: BTreeMap<usize, LogicalType>,
 }
 
 impl<'a> Lowering<'a> {
@@ -66,7 +66,7 @@ impl<'a> Lowering<'a> {
         Self { inline_width: Some(width), ..Self::new(&[]) }
     }
 
-    pub fn parameter_types(self) -> BTreeMap<usize, SqlType> {
+    pub fn parameter_types(self) -> BTreeMap<usize, LogicalType> {
         self.parameter_types
     }
 
@@ -240,10 +240,10 @@ impl<'a> Lowering<'a> {
                 let mut arms = Vec::with_capacity(case.arms.len());
                 for [condition, value] in &case.arms {
                     let condition = self.expression(condition)?;
-                    let value = if target == SqlType::Null { self.expression(value)? } else { self.assignment(value, target)? };
+                    let value = if target == LogicalType::NULL { self.expression(value)? } else { self.assignment(value, target)? };
                     arms.push((condition, value));
                 }
-                let otherwise = if target == SqlType::Null { None } else { Some(self.assignment(&case.otherwise, target)?) };
+                let otherwise = if target == LogicalType::NULL { None } else { Some(self.assignment(&case.otherwise, target)?) };
                 PhysicalExprKind::Case { selector: None, arms, otherwise, text_type: None, fixed_scales: Vec::new() }
             }
             BoundExpr::StringLength { kind, operands, .. } => {
@@ -261,7 +261,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn integer_operand(&mut self, operand: &BoundExpr) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        self.assignment(operand, SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)))
+        self.assignment(operand, LogicalType::BIGINT)
     }
 
     fn string_operand(
@@ -344,7 +344,7 @@ impl<'a> Lowering<'a> {
     pub fn assignment(
         &mut self,
         expression: &BoundExpr,
-        target: SqlType,
+        target: LogicalType,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let input = self.expression(expression)?;
         self.assign_input(input, target)
@@ -353,18 +353,19 @@ impl<'a> Lowering<'a> {
     pub(crate) fn constant_assignment(
         &mut self,
         value: Value,
-        target: SqlType,
+        target: LogicalType,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let input = PhysicalExpr::constant(value);
         self.assign_input(input, target)
     }
 
-    fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: SqlType) -> Result<Arc<PhysicalExpr>, LoweringError> {
-        if matches!(target, SqlType::Varbinary(_)) {
+    fn assign_input(&mut self, mut input: Arc<PhysicalExpr>, target: LogicalType) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        if target.id() == LogicalTypeId::Varbinary {
             input = PhysicalExpr::try_new(PhysicalExprKind::ToBinary(input))?;
         }
-        if matches!(target, SqlType::Integer(_) | SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Varbinary(_)
-            | SqlType::Temporal(sql_types::TemporalType::Timestamp(_) | sql_types::TemporalType::DateTime(_)))
+        if target.is_integer()
+            || matches!(target.id(), LogicalTypeId::Varchar | LogicalTypeId::Char | LogicalTypeId::Varbinary
+                | LogicalTypeId::Timestamp | LogicalTypeId::DateTime)
         {
             return self.build(PhysicalExprKind::AssignSqlValue { input, target });
         }
@@ -374,7 +375,7 @@ impl<'a> Lowering<'a> {
     }
 }
 
-fn resolved_type(expression: &BoundExpr) -> Result<SqlType, LoweringError> {
+fn resolved_type(expression: &BoundExpr) -> Result<LogicalType, LoweringError> {
     match expression.result_type() {
         BoundExprType::Resolved { ty, .. } => Ok(ty),
         _ => Err(LoweringError::Unsupported),
@@ -383,14 +384,14 @@ fn resolved_type(expression: &BoundExpr) -> Result<SqlType, LoweringError> {
 
 fn string_type(expression: &BoundExpr) -> Result<(Option<TextType>, usize), LoweringError> {
     match resolved_type(expression)? {
-        SqlType::Char(ty) | SqlType::Varchar(ty) => Ok((Some(ty.text), ty.max_chars as usize * 4)),
-        SqlType::Varbinary(ty) | SqlType::Binary(ty) => Ok((None, ty.max_bytes as usize)),
+        ty if let Some(ty) = ty.as_character() => Ok((Some(ty.text), ty.max_chars as usize * 4)),
+        ty if let Some(ty) = ty.as_binary() => Ok((None, ty.max_bytes as usize)),
         _ => Err(LoweringError::Unsupported),
     }
 }
 
 fn decimal_literal(literal: &BoundLiteral, negative: bool) -> Result<PhysicalExprKind, LoweringError> {
-    let Some(SqlType::Decimal(ty)) = literal.ty.sql_type(CollationCoercibility::Numeric) else {
+    let Some(ty) = literal.ty.logical_type(CollationCoercibility::Numeric).and_then(LogicalType::as_decimal) else {
         return Err(LoweringError::Unsupported);
     };
     let signed;

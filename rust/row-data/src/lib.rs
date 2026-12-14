@@ -29,7 +29,7 @@ pub use temporal::{
 };
 pub use value::{EnumSetInner, NullOrder, Truth, Value, ValueRef};
 
-use sql_types::SqlType;
+use sql_types::LogicalType;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {

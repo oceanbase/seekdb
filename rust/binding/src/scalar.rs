@@ -777,10 +777,11 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 };
                 use crate::bound::BoundExprType::Resolved;
-                use sql_types::SqlType;
+                use sql_types::LogicalType;
                 let digits = match seconds.result_type() {
-                    Resolved { ty: SqlType::Integer(_) | SqlType::Null, .. } => 0,
-                    Resolved { ty: SqlType::Decimal(ty), .. } => ty.scale().min(FractionalSecondsPrecision::MAX),
+                    Resolved { ty, .. } if ty.is_integer() || ty == LogicalType::NULL => 0,
+                    Resolved { ty, .. } if let Some(decimal) = ty.as_decimal() =>
+                        decimal.scale().min(FractionalSecondsPrecision::MAX),
                     _ => return Ok(None),
                 };
                 let precision = FractionalSecondsPrecision::new(u64::from(digits)).unwrap();
@@ -792,10 +793,11 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 };
                 use crate::bound::BoundExprType::Resolved;
-                use sql_types::{SqlType, TemporalType};
+                use sql_types::{LogicalType, TemporalType};
                 let digits = match local.result_type() {
-                    Resolved { ty: SqlType::Null, .. } => 0,
-                    Resolved { ty: SqlType::Temporal(TemporalType::DateTime(precision) | TemporalType::Timestamp(precision)), .. } =>
+                    Resolved { ty: LogicalType::NULL, .. } => 0,
+                    Resolved { ty, .. } if let Some(TemporalType::DateTime(precision) | TemporalType::Timestamp(precision)) =
+                        ty.as_temporal() =>
                         precision.digits(),
                     _ => return Ok(None),
                 };
@@ -2135,8 +2137,8 @@ pub(crate) fn unhex_declared_width(width: i32) -> i32 {
 fn string_integer_input(input: &BoundExpr) -> Option<()> {
     if crate::set::is_null_output(input)
         || matches!(input, BoundExpr::Parameter(BoundParameter::Prepare {
-            expected: Some(sql_types::SqlType::Integer(_)), ..
-        }))
+            expected: Some(ty), ..
+        }) if ty.is_integer())
     {
         return Some(());
     }
@@ -2300,8 +2302,8 @@ fn string_result_type(input: &BoundExpr, connection_collation: u16) -> Option<Co
     use ScalarType::*;
 
     if matches!(input, BoundExpr::Parameter(BoundParameter::Prepare {
-        expected: Some(sql_types::SqlType::Varchar(_) | sql_types::SqlType::Varbinary(_)), ..
-    })) {
+        expected: Some(ty), ..
+    }) if matches!(ty.id(), sql_types::LogicalTypeId::Varchar | sql_types::LogicalTypeId::Varbinary)) {
         return Some(crate::type_rules::string_parameter_type(connection_collation));
     }
     let (scalar, length, collation, length_in_characters) = if crate::set::is_null_output(input) {

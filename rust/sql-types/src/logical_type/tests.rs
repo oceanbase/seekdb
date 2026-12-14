@@ -1,0 +1,204 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+use crate::{TextCollation, TypeHandle, TypeTable};
+use std::mem::size_of;
+
+const TEXT: TextType = TextType::utf8mb4(
+    TextCollation::Utf8mb4GeneralCi,
+    CollationCoercibility::Implicit,
+);
+
+#[test]
+fn declarations_are_compact_copy_values() {
+    fn assert_copy<T: Copy>() {}
+    assert_copy::<LogicalType>();
+    assert_eq!(size_of::<LogicalTypeId>(), 1);
+    assert_eq!(size_of::<LogicalType>(), 8);
+    assert_eq!(size_of::<Option<LogicalType>>(), 8);
+    assert_eq!(size_of::<TypeHandle>(), 4);
+}
+
+#[test]
+fn integer_identity_is_independent_of_execution_width() {
+    use IntegerWidth::*;
+    for (width, signed, unsigned) in [
+        (Bits8, Id::TinyInt, Id::UnsignedTinyInt),
+        (Bits16, Id::SmallInt, Id::UnsignedSmallInt),
+        (Bits24, Id::MediumInt, Id::UnsignedMediumInt),
+        (Bits32, Id::Integer, Id::UnsignedInteger),
+        (Bits64, Id::BigInt, Id::UnsignedBigInt),
+    ] {
+        for (ty, id, layout) in [
+            (IntegerType::Signed(width), signed, PhysicalType::I64),
+            (IntegerType::Unsigned(width), unsigned, PhysicalType::U64),
+        ] {
+            let logical = LogicalType::integer(ty);
+            assert_eq!(logical.id(), id);
+            assert_eq!(logical.as_integer(), Some(ty));
+            assert_eq!(logical.physical_type(), layout);
+            let handle = TypeTable::default().intern(logical).unwrap();
+            assert_eq!(TypeTable::default().get(handle), Some(logical));
+        }
+    }
+    let width = BitType::declare(64).unwrap();
+    let bit = LogicalType::bit(width);
+    assert_eq!(bit.id(), Id::Bit);
+    assert_eq!(bit.physical_type(), PhysicalType::U64);
+    assert_eq!(bit.as_bit(), Some(width));
+    assert!(!bit.is_integer());
+}
+
+#[test]
+fn interning_preserves_parameters_for_the_same_kind() {
+    let mut table = TypeTable::default();
+    let varchar = |max_chars, text| LogicalType::varchar(CharacterType { max_chars, text });
+    let a = varchar(20, TEXT);
+    let b = varchar(21, TEXT);
+    let c = varchar(
+        20,
+        TextType {
+            collation: TextCollation::Utf8mb4Bin,
+            ..TEXT
+        },
+    );
+    let d = varchar(
+        20,
+        TextType {
+            coercibility: CollationCoercibility::Explicit,
+            ..TEXT
+        },
+    );
+    let original = table.intern(a).unwrap();
+    assert_eq!(table.intern(a), Some(original));
+    for ty in [b, c, d] {
+        assert_eq!(ty.id(), a.id());
+        assert_ne!(ty, a);
+        let handle = table.intern(ty).unwrap();
+        assert_ne!(handle, original);
+        assert_eq!(table.get(handle), Some(ty));
+    }
+    assert_eq!(table.get(original), Some(a));
+    assert_eq!(a.as_character().unwrap().max_chars, 20);
+    assert_eq!(a.text_type(), Some(TEXT));
+    assert!(a.as_text_lob().is_none());
+    assert!(a.as_binary().is_none());
+    assert_ne!(a.id(), LogicalType::char(a.as_character().unwrap()).id());
+}
+
+#[test]
+fn precision_scale_and_sign_survive_round_trips() {
+    let decimal = DecimalType::declare(38, 10).unwrap();
+    let ty = LogicalType::decimal(decimal);
+    assert_eq!(ty.id(), Id::Decimal);
+    assert_eq!(ty.as_decimal(), Some(decimal));
+    assert_ne!(
+        ty,
+        LogicalType::decimal(DecimalType::declare(38, 9).unwrap())
+    );
+    for (width, signed, unsigned) in [
+        (FloatingWidth::Single, Id::Float, Id::UnsignedFloat),
+        (FloatingWidth::Double, Id::Double, Id::UnsignedDouble),
+    ] {
+        let computed = FloatingType::computed(width, Some(2));
+        let fixed = FloatingType::declare(width, false, 8, Some(2)).unwrap();
+        for (declaration, id) in [
+            (computed, signed),
+            (fixed, signed),
+            (
+                FloatingType::declare(width, true, 8, Some(2)).unwrap(),
+                unsigned,
+            ),
+        ] {
+            let ty = LogicalType::floating(declaration);
+            assert_eq!(ty.id(), id);
+            assert_eq!(ty.as_floating(), Some(declaration));
+        }
+        assert_ne!(
+            LogicalType::floating(computed),
+            LogicalType::floating(fixed)
+        );
+    }
+    let fsp = FractionalSecondsPrecision::new(6).unwrap();
+    for (temporal, id) in [
+        (TemporalType::Time(fsp), Id::Time),
+        (TemporalType::Timestamp(fsp), Id::Timestamp),
+        (TemporalType::DateTime(fsp), Id::DateTime),
+        (TemporalType::Date, Id::Date),
+        (TemporalType::Year, Id::Year),
+    ] {
+        let ty = LogicalType::temporal(temporal);
+        assert_eq!(ty.id(), id);
+        assert_eq!(ty.as_temporal(), Some(temporal));
+        assert_eq!(ty.physical_type(), PhysicalType::Temporal);
+    }
+}
+
+#[test]
+fn byte_layout_keeps_distinct_sql_kinds_and_limits() {
+    let binary = BinaryStringType {
+        max_bytes: u32::MAX,
+        coercibility: CollationCoercibility::Coercible,
+    };
+    for (ty, id) in [
+        (LogicalType::binary(binary), Id::Binary),
+        (LogicalType::varbinary(binary), Id::Varbinary),
+    ] {
+        assert_eq!(ty.id(), id);
+        assert_eq!(ty.as_binary(), Some(binary));
+        assert!(ty.text_type().is_none());
+    }
+    for (kind, text, blob) in [
+        (LobKind::Tiny, Id::TinyText, Id::TinyBlob),
+        (LobKind::Regular, Id::Text, Id::Blob),
+        (LobKind::Medium, Id::MediumText, Id::MediumBlob),
+        (LobKind::Long, Id::LongText, Id::LongBlob),
+    ] {
+        let lob = TextLobType { kind, text: TEXT };
+        let ty = LogicalType::text(lob);
+        assert_eq!(ty.id(), text);
+        assert_eq!(ty.as_text_lob(), Some(lob));
+        assert_eq!(ty.text_type(), Some(TEXT));
+        assert!(ty.as_character().is_none());
+        assert_eq!(LogicalType::blob(kind).id(), blob);
+        assert_eq!(LogicalType::blob(kind).as_blob(), Some(kind));
+    }
+    for ty in [LogicalType::JSON, LogicalType::GEOMETRY] {
+        assert_eq!(ty.physical_type(), PhysicalType::Bytes);
+        assert!(ty.text_type().is_none());
+        assert!(!ty.is_binary_string());
+    }
+}
+
+#[test]
+fn domains_keep_the_kind_separate_from_the_definition_index() {
+    for (kind, id, inner) in [
+        (EnumSetKind::Enum, Id::Enum, Id::EnumInner),
+        (EnumSetKind::Set, Id::Set, Id::SetInner),
+    ] {
+        let domain = EnumSetId {
+            kind,
+            index: u32::MAX,
+        };
+        let ty = LogicalType::enum_set(domain);
+        assert_eq!(ty.id(), id);
+        assert_eq!(ty.as_enum_set(), Some(domain));
+        let value = LogicalType::enum_set_inner(kind, TEXT);
+        assert_eq!(value.id(), inner);
+        assert_eq!(value.as_enum_set_inner(), Some((kind, TEXT)));
+        assert!(value.as_enum_set().is_none());
+        assert!(value.text_type().is_none());
+    }
+}

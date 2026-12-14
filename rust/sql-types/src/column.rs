@@ -16,7 +16,7 @@
 
 use crate::{
     LobKind, TextLobType, BinaryStringType, CharacterType, CollationCoercibility, DecimalType, FractionalSecondsPrecision,
-    SqlType, TemporalType, TextCollation, TextType,
+    LogicalType, TemporalType, TextCollation, TextType,
     IntegerType::{self, Signed, Unsigned},
     IntegerWidth::{Bits8, Bits16, Bits24, Bits32, Bits64},
 };
@@ -46,18 +46,18 @@ pub struct ColumnType {
 }
 
 impl ColumnType {
-    /// Translate a declaration when its value type is representable by `SqlType`.
-    pub fn sql_type(self, coercibility: CollationCoercibility) -> Option<SqlType> {
+    /// Translate a declaration when its value type is representable by `LogicalType`.
+    pub fn logical_type(self, coercibility: CollationCoercibility) -> Option<LogicalType> {
         Some(match self.scalar {
-            ScalarType::Integer(ty) => SqlType::Integer(ty),
-            ScalarType::Decimal => SqlType::Decimal(DecimalType::new(
+            ScalarType::Integer(ty) => LogicalType::integer(ty),
+            ScalarType::Decimal => LogicalType::decimal(DecimalType::new(
                 u8::try_from(self.precision).ok()?,
                 u8::try_from(self.scale).ok()?,
             ).ok()?),
-            ScalarType::DateTime | ScalarType::MysqlDateTime => SqlType::Temporal(TemporalType::DateTime(
+            ScalarType::DateTime | ScalarType::MysqlDateTime => LogicalType::temporal(TemporalType::DateTime(
                 FractionalSecondsPrecision::new(u64::try_from(self.scale).ok()?)?,
             )),
-            ScalarType::Timestamp => SqlType::Temporal(TemporalType::Timestamp(
+            ScalarType::Timestamp => LogicalType::temporal(TemporalType::Timestamp(
                 FractionalSecondsPrecision::new(u64::try_from(self.scale).ok()?)?,
             )),
             ScalarType::Character | ScalarType::Varchar => {
@@ -65,9 +65,9 @@ impl ColumnType {
                 if self.collation == BINARY_COLLATION {
                     let ty = BinaryStringType { max_bytes: length, coercibility };
                     if self.scalar == ScalarType::Character {
-                        SqlType::Binary(ty)
+                        LogicalType::binary(ty)
                     } else {
-                        SqlType::Varbinary(ty)
+                        LogicalType::varbinary(ty)
                     }
                 } else {
                     if !self.length_in_characters {
@@ -76,9 +76,9 @@ impl ColumnType {
                     let collation = TextCollation::from_catalog_id(self.collation)?;
                     let ty = CharacterType { max_chars: length, text: TextType { collation, coercibility } };
                     if self.scalar == ScalarType::Character {
-                        SqlType::Char(ty)
+                        LogicalType::char(ty)
                     } else {
-                        SqlType::Varchar(ty)
+                        LogicalType::varchar(ty)
                     }
                 }
             }
@@ -90,10 +90,10 @@ impl ColumnType {
                     _ => LobKind::Long,
                 };
                 if self.collation == BINARY_COLLATION {
-                    SqlType::Blob(kind)
+                    LogicalType::blob(kind)
                 } else {
                     let collation = TextCollation::from_catalog_id(self.collation)?;
-                    SqlType::Text(TextLobType { kind, text: TextType { collation, coercibility } })
+                    LogicalType::text(TextLobType { kind, text: TextType { collation, coercibility } })
                 }
             }
             _ => return None,

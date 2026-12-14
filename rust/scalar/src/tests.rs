@@ -390,7 +390,7 @@ fn sql_division_truncates_at_the_calculation_scale_before_assignment() {
         Node::Input(crate::InputSlot(0)),
         Node::Input(crate::InputSlot(1)),
         Node::Binary(BinaryOp::Decimal(DecimalOp::DivTruncate(DivisionByZero::Null), ty), 0, 1),
-        Node::assignment(2, SqlType::Decimal(destination), OverflowPolicy::Error).unwrap(),
+        Node::assignment(2, LogicalType::decimal(destination), OverflowPolicy::Error).unwrap(),
     ]).unwrap();
     let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
     let input = [value(b"-1.00"), value(b"6.00")];
@@ -624,8 +624,8 @@ fn fixed_real_assignment_uses_the_target_width_and_rounds_midpoints_to_even() {
     let target = FloatingType::declare(FloatingWidth::Single, false, 5, Some(2)).unwrap();
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, SqlType::Floating(target), OverflowPolicy::Error).unwrap(),
-        Node::assignment(0, SqlType::Floating(target), OverflowPolicy::Clamp).unwrap(),
+        Node::assignment(0, LogicalType::floating(target), OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, LogicalType::floating(target), OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
     assert_eq!(program[1].evaluate(&[Value::Float64(1.125)]), Ok(Value::Float32(1.12)));
     assert_eq!(program[1].evaluate(&[Value::Float64(999.990001)]), Ok(Value::Float32(999.99)));
@@ -635,9 +635,9 @@ fn fixed_real_assignment_uses_the_target_width_and_rounds_midpoints_to_even() {
 
 #[test]
 fn real_integer_assignment_rounds_before_checking_the_destination() {
-    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
-    let unsigned = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
-    let tiny = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8));
+    let signed = LogicalType::BIGINT;
+    let unsigned = LogicalType::UNSIGNED_BIGINT;
+    let tiny = LogicalType::TINYINT;
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, signed, OverflowPolicy::Error).unwrap(),
@@ -655,7 +655,7 @@ fn real_integer_assignment_rounds_before_checking_the_destination() {
 
 #[test]
 fn set_mask_to_signed_bigint_checks_the_rounded_double() {
-    let target = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let target = LogicalType::BIGINT;
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::ToDouble(0),
@@ -723,8 +723,8 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
     };
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, SqlType::Varchar(target), OverflowPolicy::Error).unwrap(),
-        Node::assignment(0, SqlType::Varchar(target), OverflowPolicy::Clamp).unwrap(),
+        Node::assignment(0, LogicalType::varchar(target), OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, LogicalType::varchar(target), OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
     let input = |text: &str| Value::Text(
         Arc::from(text.as_bytes()),
@@ -741,7 +741,7 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
 #[test]
 fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
     let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit);
-    let target = SqlType::Text(TextLobType { kind: LobKind::Tiny, text });
+    let target = LogicalType::text(TextLobType { kind: LobKind::Tiny, text });
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, target, OverflowPolicy::Error).unwrap(),
@@ -762,7 +762,7 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
 
 #[test]
 fn blob_assignment_preserves_raw_bytes_through_the_limit() {
-    let target = SqlType::Blob(LobKind::Tiny);
+    let target = LogicalType::blob(LobKind::Tiny);
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, target, OverflowPolicy::Error).unwrap(),
@@ -780,7 +780,7 @@ fn blob_assignment_preserves_raw_bytes_through_the_limit() {
 fn json_assignment_keeps_the_document_and_sql_null_distinct() {
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, SqlType::Json, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, LogicalType::JSON, OverflowPolicy::Error).unwrap(),
         Node::IsNull(1),
     ]).unwrap();
     let json_null = Value::Json(Arc::from([0, 0]));
@@ -795,7 +795,7 @@ fn json_assignment_keeps_the_document_and_sql_null_distinct() {
 fn geometry_assignment_preserves_srid_and_wkb() {
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, SqlType::Geometry, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, LogicalType::GEOMETRY, OverflowPolicy::Error).unwrap(),
     ]).unwrap();
     let mut bytes = 4326_u32.to_le_bytes().to_vec();
     bytes.extend([1, 1, 0, 0, 0]);
@@ -822,7 +822,7 @@ fn procedural_when_evaluates_a_reached_candidate_with_null_selector() {
 
 #[test]
 fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
-    let target = SqlType::Varbinary(BinaryStringType {
+    let target = LogicalType::varbinary(BinaryStringType {
         max_bytes: 2,
         coercibility: CollationCoercibility::Implicit,
     });
@@ -853,7 +853,7 @@ fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
     };
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, SqlType::Char(target), OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, LogicalType::char(target), OverflowPolicy::Error).unwrap(),
         Node::AssignCharacter {
             input: 0,
             target,
@@ -876,10 +876,10 @@ mod rows {
     use std::cell::Cell;
 
     use crate::{
-        BinaryOp, BinaryStringType, CollationCoercibility, IntegerType, IntegerWidth,
+        BinaryOp, BinaryStringType, CollationCoercibility,
     };
 
-    use crate::{ColumnDesc, OwnedRow, Row, RowLayout, SqlType, Value, ValueRef};
+    use crate::{ColumnDesc, OwnedRow, Row, RowLayout, LogicalType, Value, ValueRef};
     use row_data::Error;
 
     struct BorrowedRow<'row> {
@@ -904,11 +904,11 @@ mod rows {
     fn bound_input_reads_only_referenced_slots() {
         let layout = RowLayout::new(vec![
             ColumnDesc {
-                ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits16)),
+                ty: LogicalType::SMALLINT,
                 nullable: true,
             },
             ColumnDesc {
-                ty: SqlType::Varbinary(BinaryStringType {
+                ty: LogicalType::varbinary(BinaryStringType {
                     max_bytes: 32768,
                     coercibility: CollationCoercibility::Implicit,
                 }),

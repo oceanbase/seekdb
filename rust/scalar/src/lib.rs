@@ -36,7 +36,7 @@ pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
     BinaryStringType, BitType, CharacterType, CollationCoercibility, DecimalType, EnumSetId, EnumSetKind, EnumSetType, FloatingDeclarationError,
     FloatingType, FloatingWidth, FractionalSecondsPrecision, IntegerType, IntegerWidth,
-    PhysicalType, SqlType, TypeHandle, TypeTable, TemporalType, TextCollation, LobKind, TextLobType, TextType,
+    LogicalType, LogicalTypeId, PhysicalType, TypeHandle, TypeTable, TemporalType, TextCollation, LobKind, TextLobType, TextType,
 };
 
 /// The session semantics used by every scalar expression in one execution.
@@ -736,7 +736,7 @@ fn assign_floating(value: Value, target: FloatingType, overflow: OverflowPolicy)
     Ok(if single { Value::Float32(number as f32) } else { Value::Float64(number) })
 }
 
-fn numeric_function(value: Value, result: SqlType, places: Option<i64>) -> Result<Value, Error> {
+fn numeric_function(value: Value, result: LogicalType, places: Option<i64>) -> Result<Value, Error> {
     let rounded = |magnitude: u64| -> Result<u64, Error> {
         let places = places.unwrap_or(0);
         if places >= 0 {
@@ -755,15 +755,15 @@ fn numeric_function(value: Value, result: SqlType, places: Option<i64>) -> Resul
     };
     match (value, result) {
         (Value::Null, _) => Ok(Value::Null),
-        (Value::Signed(value), SqlType::Integer(IntegerType::Signed(_))) => {
+        (Value::Signed(value), ty) if let Some(IntegerType::Signed(_)) = ty.as_integer() => {
             let magnitude = i128::from(rounded(value.unsigned_abs())?);
             let value = if places.is_some() && value < 0 { -magnitude } else { magnitude };
             Ok(Value::Signed(i64::try_from(value).map_err(|_| Error::NumericFunctionOverflow)?))
         }
-        (Value::Unsigned(value), SqlType::Integer(IntegerType::Unsigned(_))) => {
+        (Value::Unsigned(value), ty) if let Some(IntegerType::Unsigned(_)) = ty.as_integer() => {
             Ok(Value::Unsigned(rounded(value)?))
         }
-        (Value::Decimal(value), SqlType::Decimal(ty)) => {
+        (Value::Decimal(value), result) if let Some(ty) = result.as_decimal() => {
             let result = match places {
                 Some(places) => value.round(places, ty),
                 None => value.absolute(ty),
@@ -868,7 +868,7 @@ pub struct InputSlot(pub usize);
 #[derive(Clone, Debug)]
 pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Input(InputSlot),
-    Parameter { slot: usize, expected: Option<SqlType> },
+    Parameter { slot: usize, expected: Option<LogicalType> },
     Constant(Value),
     StatementTimestamp { utc: bool, precision: FractionalSecondsPrecision, dates: DateRepresentation },
     FromUnixTime { seconds: T, precision: FractionalSecondsPrecision },
@@ -911,8 +911,8 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         inputs: Vec<T>,
         text_type: Option<TextType>,
     },
-    Absolute { input: T, result: SqlType },
-    Round { input: T, places: Option<T>, result: SqlType },
+    Absolute { input: T, result: LogicalType },
+    Round { input: T, places: Option<T>, result: LogicalType },
     ByteLength(T),
     CharacterLength(T),
     /// CHARSET/COLLATION evaluate the input, then return its bound type's name (also for NULL).
@@ -975,7 +975,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         dates: DateRepresentation,
         overflow: OverflowPolicy,
     },
-    AssignSqlValue { input: T, target: SqlType },
+    AssignSqlValue { input: T, target: LogicalType },
     TryInteger(T),
     ReinterpretInteger {
         input: T,
@@ -1269,29 +1269,31 @@ impl<T> PhysicalExprKind<T> {
         }
     }
 
-    pub fn assignment(input: T, target: SqlType, overflow: OverflowPolicy) -> Option<Self> {
+    pub fn assignment(input: T, target: LogicalType, overflow: OverflowPolicy) -> Option<Self> {
         Some(match target {
-            SqlType::Integer(target) => Self::CastInteger { input, target, overflow },
-            SqlType::Bit(target) => Self::CastBit { input, target, overflow },
-            SqlType::Decimal(target) => Self::AssignDecimal { input, target, overflow },
-            SqlType::Temporal(target) => Self::AssignTemporal {
+            _ if let Some(target) = target.as_integer() => Self::CastInteger { input, target, overflow },
+            _ if let Some(target) = target.as_bit() => Self::CastBit { input, target, overflow },
+            _ if let Some(target) = target.as_decimal() => Self::AssignDecimal { input, target, overflow },
+            _ if let Some(target) = target.as_temporal() => Self::AssignTemporal {
                 input, target, mode: FractionalSecondsMode::Round, dates: DateRepresentation::Epoch, overflow,
             },
-            SqlType::Floating(target) => Self::AssignFloating { input, target, overflow },
-            SqlType::Varchar(target) => Self::AssignCharacter {
-                input, target, overflow, assignment: CharacterAssignment::Varying,
+            _ if let Some(target) = target.as_floating() => Self::AssignFloating { input, target, overflow },
+            _ if let Some(character) = target.as_character() => Self::AssignCharacter {
+                input, target: character, overflow,
+                assignment: if target.id() == LogicalTypeId::Char {
+                    CharacterAssignment::Fixed { pad: false }
+                } else {
+                    CharacterAssignment::Varying
+                },
             },
-            SqlType::Char(target) => Self::AssignCharacter {
-                input, target, overflow, assignment: CharacterAssignment::Fixed { pad: false },
-            },
-            SqlType::Text(target) => Self::AssignText { input, target, overflow },
-            SqlType::Blob(kind) => Self::AssignBinary { input, max_bytes: kind.max_bytes(), overflow },
-            SqlType::Json => Self::AssignJson(input),
-            SqlType::Geometry => Self::AssignGeometry(input),
-            SqlType::Null | SqlType::EnumSet(_) | SqlType::EnumSetInner(..) => return None,
-            SqlType::Varbinary(target) | SqlType::Binary(target) => {
+            _ if let Some(target) = target.as_text_lob() => Self::AssignText { input, target, overflow },
+            _ if let Some(kind) = target.as_blob() => Self::AssignBinary { input, max_bytes: kind.max_bytes(), overflow },
+            LogicalType::JSON => Self::AssignJson(input),
+            LogicalType::GEOMETRY => Self::AssignGeometry(input),
+            _ if let Some(target) = target.as_binary() => {
                 Self::AssignBinary { input, max_bytes: target.max_bytes, overflow }
             }
+            _ => return None,
         })
     }
 }

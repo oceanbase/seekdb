@@ -12,45 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{FloatingWidth, IntegerType, IntegerWidth, SqlType};
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PhysicalType {
-    Null,
-    I64,
-    U64,
-    F32,
-    F64,
-    Decimal,
-    Temporal,
-    Bytes,
-    EnumSet,
-}
-
-impl SqlType {
-    pub fn physical_type(self) -> PhysicalType {
-        match self {
-            Self::Null => PhysicalType::Null,
-            Self::Integer(IntegerType::Signed(_)) => PhysicalType::I64,
-            Self::Integer(IntegerType::Unsigned(_)) | Self::Bit(_) => PhysicalType::U64,
-            Self::Floating(f) => match f.width {
-                FloatingWidth::Single => PhysicalType::F32,
-                FloatingWidth::Double => PhysicalType::F64,
-            },
-            Self::Temporal(_) => PhysicalType::Temporal,
-            Self::Decimal(_) => PhysicalType::Decimal,
-            Self::EnumSet(_) | Self::EnumSetInner(..) => PhysicalType::EnumSet,
-            Self::Varchar(_)
-            | Self::Varbinary(_)
-            | Self::Char(_)
-            | Self::Binary(_)
-            | Self::Text(_)
-            | Self::Blob(_)
-            | Self::Json
-            | Self::Geometry => PhysicalType::Bytes,
-        }
-    }
-}
+use crate::LogicalType;
 
 /// A reference to a complete declaration in a plan's type table.
 /// Only built-in handles can be resolved across plans.
@@ -58,27 +20,27 @@ impl SqlType {
 #[repr(transparent)]
 pub struct TypeHandle(u32);
 
-const BUILTINS: &[SqlType] = &[
-    SqlType::Null,
-    SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)),
-    SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32)),
-    SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits16)),
-    SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8)),
-    SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits24)),
-    SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)),
-    SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits32)),
-    SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits16)),
-    SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits8)),
-    SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits24)),
+const BUILTINS: &[LogicalType] = &[
+    LogicalType::NULL,
+    LogicalType::BIGINT,
+    LogicalType::INTEGER,
+    LogicalType::SMALLINT,
+    LogicalType::TINYINT,
+    LogicalType::MEDIUMINT,
+    LogicalType::UNSIGNED_BIGINT,
+    LogicalType::UNSIGNED_INTEGER,
+    LogicalType::UNSIGNED_SMALLINT,
+    LogicalType::UNSIGNED_TINYINT,
+    LogicalType::UNSIGNED_MEDIUMINT,
 ];
 
 #[derive(Debug, Default)]
 pub struct TypeTable {
-    declarations: Vec<SqlType>,
+    declarations: Vec<LogicalType>,
 }
 
 impl TypeTable {
-    pub fn intern(&mut self, ty: SqlType) -> Option<TypeHandle> {
+    pub fn intern(&mut self, ty: LogicalType) -> Option<TypeHandle> {
         if let Some(i) = BUILTINS.iter().position(|t| *t == ty) {
             return Some(TypeHandle(i as u32));
         }
@@ -94,7 +56,7 @@ impl TypeTable {
         Some(TypeHandle(id))
     }
 
-    pub fn get(&self, id: TypeHandle) -> Option<SqlType> {
+    pub fn get(&self, id: TypeHandle) -> Option<LogicalType> {
         let i = id.0 as usize;
         BUILTINS
             .get(i)

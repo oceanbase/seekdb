@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{BoundExpr, BoundPredicate};
-use sql_types::SqlType;
+use sql_types::LogicalType;
 
 pub enum AssignmentValue {
     Default,
@@ -22,7 +22,7 @@ pub enum AssignmentValue {
 
 pub struct Assignment {
     pub column: super::CatalogColumnId,
-    pub target_type: SqlType,
+    pub target_type: LogicalType,
     pub value: AssignmentValue,
 }
 

@@ -28,12 +28,12 @@ use binding::bound::{AggregateFunction, BoundExpr, BoundExprType, BoundOrder, Bo
 use super::access::AccessStrategy;
 mod projection;
 use projection::share_projection;
-use sql_types::SqlType;
+use sql_types::LogicalType;
 use std::collections::BTreeMap;
 
 pub struct LoweredQuery<'sql, T, I> {
     pub plan: PhysicalPlan<T, I>,
-    pub parameter_types: BTreeMap<usize, SqlType>,
+    pub parameter_types: BTreeMap<usize, LogicalType>,
     pub output_columns: Vec<binding::bound::OutputColumn<'sql>>,
 }
 
@@ -130,7 +130,7 @@ pub(super) fn project_query<'sql, T, I>(
                 }
                 window = Some((scalar::InputSlot(slots.len()), &expression.specification));
                 // The window operator fills this output slot after sorting.
-                columns.push(ColumnDesc { ty: SqlType::Null, nullable: true });
+                columns.push(ColumnDesc { ty: LogicalType::NULL, nullable: true });
                 slots.push(scalar::PhysicalExpr::constant(row_data::Value::Null));
                 slot_expressions.push(&item.expression);
                 continue;
@@ -140,7 +140,7 @@ pub(super) fn project_query<'sql, T, I>(
                     return Err(LoweringError::Unsupported);
                 }
                 let slot = scalar::InputSlot(slots.len());
-                match (aggregate.function, aggregate.arguments.as_slice(), descriptor.ty) {
+                match (aggregate.function, aggregate.arguments.as_slice(), descriptor.ty.as_decimal()) {
                     (AggregateFunction::Count, [], _) => {
                         aggregates.push(AggregateExpr::CountAll);
                         continue;
@@ -149,8 +149,8 @@ pub(super) fn project_query<'sql, T, I>(
                         aggregates.push(AggregateExpr::Count(slot));
                         argument
                     }
-                    (AggregateFunction::Sum, [argument], SqlType::Decimal(ty))
-                        if matches!(output_column(argument)?.ty, SqlType::Integer(_)) =>
+                    (AggregateFunction::Sum, [argument], Some(ty))
+                        if output_column(argument)?.ty.is_integer() =>
                     {
                         aggregates.push(AggregateExpr::Sum { slot, ty });
                         argument

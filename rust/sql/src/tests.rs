@@ -27,7 +27,7 @@ use executor::{
 use fulltext::{bm25::{CorpusStats, DocumentCount}, ranker::{DocId, Error as RankError, Posting, Source, Start}};
 use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
-use sql_types::{IntegerType, IntegerWidth, SqlType, column::{BINARY_COLLATION, ScalarType}};
+use sql_types::{IntegerType, IntegerWidth, LogicalType, column::{BINARY_COLLATION, ScalarType}};
 
 use crate::{parse_statement, prepare_select, StatementError, ReadCatalog, ReadTable, StackBounds, Statement,
     TableReference};
@@ -145,7 +145,7 @@ impl ScanReader for PointReader {
 
     fn prepare(&self, _: &()) -> Result<RowLayout, StorageError> {
         Ok(RowLayout::new(vec![ColumnDesc {
-            ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32)), nullable: false,
+            ty: LogicalType::INTEGER, nullable: false,
         }]))
     }
 
@@ -302,7 +302,7 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
     };
 
     let ordered = compile(b"SELECT DISTINCT id FROM sample WHERE id BETWEEN ? AND ? ORDER BY id DESC".to_vec());
-    let key_type = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let key_type = LogicalType::INTEGER;
     assert_eq!(ordered.parameter_types(2), [Some(key_type), Some(key_type)]);
     assert_eq!(
         run(&ordered, [Value::Signed(1), Value::Signed(3)]),
@@ -828,7 +828,7 @@ fn composed_projections_evaluate_the_child_output() {
     use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind};
 
     let layout = RowLayout::new(vec![ColumnDesc {
-        ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)),
+        ty: LogicalType::BIGINT,
         nullable: false,
     }]);
     let project = |input, expression| PhysicalNode::Projection {
@@ -895,7 +895,7 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
     }
 
     let target = TemporalType::Timestamp(FractionalSecondsPrecision::new(6).unwrap());
-    let layout = RowLayout::new(vec![ColumnDesc { ty: SqlType::Temporal(target), nullable: false }]);
+    let layout = RowLayout::new(vec![ColumnDesc { ty: LogicalType::temporal(target), nullable: false }]);
     let cast = PhysicalExpr::try_new(PhysicalExprKind::AssignTemporal {
         input: PhysicalExpr::constant(Value::Temporal(Temporal::Time(3_600_000_000))),
         target,
@@ -929,8 +929,8 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     use executor::plan::{PhysicalNode, PhysicalPlan, Projection};
     use scalar::{BinaryOp, CollationCoercibility, InputSlot, PhysicalExpr, PhysicalExprKind as Kind, TextCollation, TextType};
     let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Coercible);
-    let int = ColumnDesc { ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)), nullable: false };
-    let string = ColumnDesc { ty: SqlType::Varchar(sql_types::CharacterType { max_chars: 8, text }), nullable: true };
+    let int = ColumnDesc { ty: LogicalType::BIGINT, nullable: false };
+    let string = ColumnDesc { ty: LogicalType::varchar(sql_types::CharacterType { max_chars: 8, text }), nullable: true };
     let rows = [0xff, 0xfe].map(|b| vec![PhysicalExpr::constant(Value::Binary(vec![b].into()))]).into();
     let convert = PhysicalExpr::try_new(Kind::ConvertUtf8 { input: PhysicalExpr::input(InputSlot(0)), target: text }).unwrap();
     let warn = PhysicalNode::Projection { input: Box::new(PhysicalNode::Values { rows }),
@@ -1082,11 +1082,11 @@ fn length_functions_execute_bound_text_binary_and_numeric_operands() {
         };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected an executable length projection"));
-    let bigint = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let bigint = LogicalType::BIGINT;
     let mut values = Vec::new();
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {
         assert_eq!(plan.columns()[8].descriptor, ColumnDesc { ty: bigint, nullable: true });
-        assert_eq!(plan.columns()[9].descriptor, ColumnDesc { ty: SqlType::Null, nullable: true });
+        assert_eq!(plan.columns()[9].descriptor, ColumnDesc { ty: LogicalType::NULL, nullable: true });
         while let Some(batch) = batches.next_batch(NonZeroUsize::MIN)? {
             values.extend(batch);
         }
@@ -1111,7 +1111,7 @@ fn result_layout_uses_bound_predicate_types_and_nullability() {
         };
     let plan = prepare_select(b"test", query, false, || Ok(LocalCatalog))
         .unwrap_or_else(|_| panic!("expected predicate projection"));
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let ty = LogicalType::INTEGER;
     let expected = [false, false, false, true].map(|nullable| ColumnDesc { ty, nullable });
     let mut values = Vec::new();
     plan.execute(&[], &PointReader::default(), ExecContext::default(), scalar::EvalContext::default(), |mut batches| {

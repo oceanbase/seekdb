@@ -23,7 +23,7 @@ use sql_types::column::{ColumnType, ScalarType, BINARY_COLLATION};
 use sql_types::{
     IntegerType::{Signed, Unsigned},
     IntegerWidth::{Bits32, Bits64, Bits8},
-    CollationCoercibility, DecimalType, FractionalSecondsPrecision, SqlType, TextCollation,
+    CollationCoercibility, DecimalType, FractionalSecondsPrecision, LogicalType, TextCollation,
 };
 
 use super::{BoundLiteral, ColumnRef, BoundColumnRef};
@@ -375,15 +375,15 @@ pub enum VectorFunction {
 /// Result information available on the bound tree before physical lowering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoundExprType {
-    Resolved { ty: SqlType, nullable: bool },
-    Parameter { expected: Option<SqlType> },
+    Resolved { ty: LogicalType, nullable: bool },
+    Parameter { expected: Option<LogicalType> },
     Unresolved,
     Unrepresentable,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum BoundParameter {
-    Prepare { index: usize, expected: Option<SqlType> },
+    Prepare { index: usize, expected: Option<LogicalType> },
     Value { index: usize, ty: ParameterType },
 }
 
@@ -768,7 +768,7 @@ impl BoundExpr {
         use BoundExprType::{Parameter, Resolved, Unresolved};
         match self {
             Self::Null | Self::Parameter(BoundParameter::Value { ty: ParameterType::Null, .. }) => {
-                Resolved { ty: SqlType::Null, nullable: true }
+                Resolved { ty: LogicalType::NULL, nullable: true }
             }
             Self::Parameter(BoundParameter::Prepare { expected, .. }) => Parameter { expected: *expected },
             Self::Negate(operand) => match operand.as_ref() {
@@ -776,7 +776,7 @@ impl BoundExpr {
                     operand.result_type()
                 }
                 _ => Resolved {
-                    ty: SqlType::Integer(Signed(Bits64)),
+                    ty: LogicalType::BIGINT,
                     nullable: operand.scalar_type().is_none_or(|ty| ty.nullable),
                 },
             },
@@ -784,26 +784,26 @@ impl BoundExpr {
             | Self::Round { operands, .. }
                 if matches!(operands.first(), Some(Self::Null)) =>
             {
-                Resolved { ty: SqlType::Null, nullable: true }
+                Resolved { ty: LogicalType::NULL, nullable: true }
             }
             Self::StringLength { kind: StringLengthKind::Characters, operands, ty: None, .. }
                 if matches!(operands.as_ref(), [input]
-                    if matches!(input.result_type(), Resolved { ty: SqlType::Null, .. })) =>
+                    if matches!(input.result_type(), Resolved { ty: LogicalType::NULL, .. })) =>
             {
-                Resolved { ty: SqlType::Null, nullable: true }
+                Resolved { ty: LogicalType::NULL, nullable: true }
             }
             Self::Case(case) if case.ty.is_none() && matches!(case.otherwise, Self::Null)
                 && case.arms.iter().all(|[_, value]| matches!(value, Self::Null)) =>
             {
-                Resolved { ty: SqlType::Null, nullable: true }
+                Resolved { ty: LogicalType::NULL, nullable: true }
             }
             _ => {
                 let Some(ty) = self.scalar_type() else {
                     return Unresolved;
                 };
                 let coercibility = self.collation_coercibility();
-                match ty.sql_type(coercibility) {
-                    Some(sql_type) => Resolved { ty: sql_type, nullable: ty.nullable },
+                match ty.logical_type(coercibility) {
+                    Some(logical_type) => Resolved { ty: logical_type, nullable: ty.nullable },
                     None => BoundExprType::Unrepresentable,
                 }
             }

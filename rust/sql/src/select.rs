@@ -20,7 +20,7 @@ use catalog_metadata::{AnnIndex, FulltextIndex};
 use crate::codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
 use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use row_data::{ColumnDesc, Value};
-use sql_types::SqlType;
+use sql_types::LogicalType;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -82,7 +82,7 @@ pub struct SelectColumn {
 
 pub struct CompiledQuery<T, I> {
     plan: PhysicalPlan<T, I>,
-    parameter_types: BTreeMap<usize, SqlType>,
+    parameter_types: BTreeMap<usize, LogicalType>,
     columns: Vec<SelectColumn>,
     timeout_hint_us: Option<u64>,
 }
@@ -102,7 +102,7 @@ impl<T, I> CompiledQuery<T, I> {
         &self.columns
     }
 
-    pub fn parameter_types(&self, count: usize) -> Vec<Option<SqlType>> {
+    pub fn parameter_types(&self, count: usize) -> Vec<Option<LogicalType>> {
         (0..count).map(|slot| self.parameter_types.get(&slot).copied()).collect()
     }
 

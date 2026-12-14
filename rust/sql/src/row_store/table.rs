@@ -18,7 +18,7 @@ use catalog_metadata::native_table::VersionedColumns;
 use catalog_metadata::{Column, ColumnType, ColumnVisibility};
 use row_data::{ColumnDesc, OwnedRow, RowLayout, Value, ValueRef};
 use sql_types::column::{ScalarType, BINARY_COLLATION};
-use sql_types::{CollationCoercibility, IntegerType, LobKind, SqlType};
+use sql_types::{CollationCoercibility, IntegerType, LobKind, LogicalTypeId};
 use storage_row::{Encoder, Layout, Selection};
 use engine::TabletId;
 
@@ -96,8 +96,8 @@ impl Table {
     }
 
     pub fn max_primary_key(&self) -> Option<u64> {
-        match self.layout.column(0)?.ty {
-            SqlType::Integer(IntegerType::Signed(width)) => Some(width.unsigned_max() >> 1),
+        match self.layout.column(0)?.ty.as_integer()? {
+            IntegerType::Signed(width) => Some(width.unsigned_max() >> 1),
             _ => None,
         }
     }
@@ -143,23 +143,22 @@ impl Table {
                 length_in_characters: chars,
                 collation,
             };
-            let sql_type = ty
-                .sql_type(CollationCoercibility::Implicit)
+            let logical_type = ty
+                .logical_type(CollationCoercibility::Implicit)
                 .ok_or(Error::Unsupported)?;
             typed.push(ColumnDesc {
-                ty: sql_type,
+                ty: logical_type,
                 nullable,
             });
             let default = if c.storage.has_current_default {
                 let raw = &c.storage.current_default;
-                let value = match sql_type {
-                    SqlType::Integer(kind) => match decode_integer(kind, raw) {
+                let value = match logical_type {
+                    ty if let Some(kind) = ty.as_integer() => match decode_integer(kind, raw) {
                         Ok(IntegerDefault::Signed(value)) => Value::Signed(value),
                         _ => return Err(Error::Unsupported),
                     },
-                    SqlType::Varchar(ty) | SqlType::Char(ty)
-                        if std::str::from_utf8(raw).is_ok() =>
-                    {
+                    ty if let Some(ty) = ty.as_character() => {
+                        std::str::from_utf8(raw).map_err(|_| Error::Unsupported)?;
                         Value::Text(raw.as_slice().into(), ty.text)
                     }
                     _ => return Err(Error::Unsupported),
@@ -201,8 +200,8 @@ impl Table {
         for (slot, column) in self.columns.iter().enumerate().skip(1) {
             if catalog_metadata::name_matches(false, &column.name, name)
                 && matches!(
-                    self.layout.column(slot).map(|column| column.ty),
-                    Some(SqlType::Integer(IntegerType::Signed(_)))
+                    self.layout.column(slot).and_then(|column| column.ty.as_integer()),
+                    Some(IntegerType::Signed(_))
                 )
             {
                 return Ok(column.id);
@@ -278,19 +277,21 @@ impl Table {
             let integer;
             let bytes: Option<&[u8]> = match (column.ty, value) {
                 (_, Value::Null) if column.nullable => None,
-                (SqlType::Integer(IntegerType::Signed(width)), Value::Signed(value))
-                    if (*value << (64 - width as u32)) >> (64 - width as u32) == *value =>
-                {
+                (ty, Value::Signed(value)) if let Some(IntegerType::Signed(width)) = ty.as_integer() => {
+                    let shift = 64 - width as u32;
+                    if (*value << shift) >> shift != *value {
+                        return Err(Error::InvalidRow);
+                    }
                     integer = value.to_le_bytes();
                     Some(&integer)
                 }
-                (SqlType::Varchar(ty) | SqlType::Char(ty), Value::Text(value, _)) => {
+                (ty, Value::Text(value, _)) if let Some(ty) = ty.as_character() => {
                     let text = std::str::from_utf8(value).map_err(|_| Error::InvalidRow)?;
                     if text.chars().count() > ty.max_chars as usize {
                         return Err(Error::InvalidRow);
                     }
                     Some(
-                        if matches!(column.ty, SqlType::Char(_)) {
+                        if column.ty.id() == LogicalTypeId::Char {
                             text.trim_end_matches(' ')
                         } else {
                             text
@@ -298,20 +299,20 @@ impl Table {
                         .as_bytes(),
                     )
                 }
-                (SqlType::Text(ty), Value::Text(value, _))
-                    if value.len() <= ty.kind.max_bytes() as usize
-                        && std::str::from_utf8(value).is_ok() =>
-                {
+                (ty, Value::Text(value, _)) if let Some(lob) = ty.as_text_lob() => {
+                    if value.len() > lob.kind.max_bytes() as usize || std::str::from_utf8(value).is_err() {
+                        return Err(Error::InvalidRow);
+                    }
                     Some(value)
                 }
-                (SqlType::Blob(kind), Value::Binary(value))
-                    if value.len() <= kind.max_bytes() as usize =>
-                {
-                    Some(value)
-                }
-                (SqlType::Varbinary(ty), Value::Binary(value))
-                    if value.len() <= ty.max_bytes as usize =>
-                {
+                (ty, Value::Binary(value)) => {
+                    let limit = match ty.id() {
+                        LogicalTypeId::Varbinary => ty.as_binary().map(|b| b.max_bytes),
+                        _ => ty.as_blob().map(LobKind::max_bytes),
+                    }.ok_or(Error::InvalidRow)?;
+                    if value.len() > limit as usize {
+                        return Err(Error::InvalidRow);
+                    }
                     Some(value)
                 }
                 _ => return Err(Error::InvalidRow),
@@ -374,9 +375,9 @@ impl Table {
         for (slot, column) in schema.columns.iter().enumerate() {
             let descriptor = full.layout.column(slot).ok_or(Error::InvalidRow)?;
             let kind = match descriptor.ty {
-                SqlType::Integer(_) => Kind::Signed64,
-                SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Text(_) => Kind::Utf8,
-                SqlType::Blob(_) | SqlType::Varbinary(_) => Kind::Bytes,
+                ty if ty.is_integer() => Kind::Signed64,
+                ty if ty.text_type().is_some() => Kind::Utf8,
+                ty if ty.as_blob().is_some() || ty.id() == LogicalTypeId::Varbinary => Kind::Bytes,
                 _ => return Err(Error::Unsupported),
             };
             let storage = &column.definition.storage;
@@ -385,11 +386,11 @@ impl Table {
             } else {
                 let raw = &storage.original_default;
                 Some(match descriptor.ty {
-                    SqlType::Integer(kind) => match decode_integer(kind, raw) {
+                    ty if let Some(kind) = ty.as_integer() => match decode_integer(kind, raw) {
                         Ok(IntegerDefault::Signed(v)) => v.to_le_bytes().to_vec(),
                         _ => return Err(Error::Unsupported),
                     },
-                    SqlType::Char(_) => std::str::from_utf8(raw)
+                    ty if ty.id() == LogicalTypeId::Char => std::str::from_utf8(raw)
                         .map_err(|_| Error::InvalidRow)?
                         .trim_end_matches(' ')
                         .as_bytes()
@@ -451,12 +452,11 @@ impl Table {
 fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &ColumnDesc) -> Option<ValueRef<'a>> {
     Some(match (bytes, column.ty) {
         (None, _) if column.nullable => ValueRef::Null,
-        (Some(bytes), SqlType::Integer(_)) => {
+        (Some(bytes), ty) if ty.is_integer() => {
             ValueRef::Signed(i64::from_le_bytes(bytes.try_into().ok()?))
         }
-        (Some(bytes), SqlType::Varchar(ty) | SqlType::Char(ty)) => ValueRef::Text(bytes, ty.text),
-        (Some(bytes), SqlType::Text(ty)) => ValueRef::Text(bytes, ty.text),
-        (Some(bytes), SqlType::Blob(_) | SqlType::Varbinary(_)) => ValueRef::Binary(bytes),
+        (Some(bytes), ty) if let Some(text) = ty.text_type() => ValueRef::Text(bytes, text),
+        (Some(bytes), ty) if ty.as_blob().is_some() || ty.id() == LogicalTypeId::Varbinary => ValueRef::Binary(bytes),
         _ => return None,
     })
 }

@@ -16,7 +16,7 @@ use super::*;
 use crate::{TypedValue, Value, ValueRef};
 use arrow_array::{Array, Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
-use sql_types::{IntegerType, IntegerWidth, SqlType, TypeTable};
+use sql_types::{LogicalType, TypeTable};
 
 fn schema(names: &[&str]) -> Arc<Schema> {
     Arc::new(Schema::new(
@@ -109,7 +109,7 @@ fn writer_rejects_incomplete_columns_and_distinguishes_null_from_missing() {
 #[test]
 fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
     let mut types = TypeTable::default();
-    let bigint = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let bigint = LogicalType::BIGINT;
     let id = types.intern(bigint).unwrap();
     let value = TypedValue::new(id, Value::Signed(-7));
     assert_eq!(types.get(value.type_handle()), Some(bigint));
@@ -119,6 +119,50 @@ fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
     assert_eq!(null.as_ref(), ValueRef::Null);
     #[cfg(target_pointer_width = "64")]
     assert_eq!(size_of::<TypedValue>(), 16);
+}
+
+#[test]
+fn arrow_schema_preserves_integer_width_and_rejects_lossy_float_declarations() {
+    use crate::{ColumnDesc, RowLayout};
+    use sql_types::{FloatingType, FloatingWidth};
+
+    let field = |ty| {
+        RowLayout::new(vec![ColumnDesc {
+            ty,
+            nullable: false,
+        }])
+        .arrow_schema(&["n"])
+    };
+    for (ty, expected, bits) in [
+        (LogicalType::MEDIUMINT, DataType::Int32, Some("24")),
+        (LogicalType::INTEGER, DataType::Int32, None),
+        (
+            LogicalType::UNSIGNED_MEDIUMINT,
+            DataType::UInt32,
+            Some("24"),
+        ),
+        (LogicalType::UNSIGNED_INTEGER, DataType::UInt32, None),
+        (LogicalType::FLOAT, DataType::Float32, None),
+        (LogicalType::DOUBLE, DataType::Float64, None),
+    ] {
+        let schema = field(ty).unwrap();
+        let column = schema.field(0);
+        assert_eq!(column.data_type(), &expected);
+        assert_eq!(
+            column
+                .metadata()
+                .get("seekdb.sql.integer_bits")
+                .map(String::as_str),
+            bits
+        );
+    }
+    for ty in [
+        FloatingType::computed(FloatingWidth::Double, Some(2)),
+        FloatingType::declare(FloatingWidth::Single, false, 8, Some(2)).unwrap(),
+        FloatingType::unscaled(FloatingWidth::Single, true),
+    ] {
+        assert!(field(LogicalType::floating(ty)).is_err());
+    }
 }
 
 #[test]
@@ -132,7 +176,7 @@ fn arrow_text_metadata_accepts_aliases_and_rejects_unknown_encodings() {
         TextCollation::Utf8mb4Bin,
     ] {
         let text = TextType::utf8mb4(rule, CollationCoercibility::Implicit);
-        let ty = SqlType::Varchar(CharacterType { max_chars: 8, text });
+        let ty = LogicalType::varchar(CharacterType { max_chars: 8, text });
         let schema = RowLayout::new(vec![ColumnDesc {
             ty,
             nullable: false,
@@ -180,7 +224,7 @@ fn arrow_binary_keeps_arbitrary_bytes_and_checks_its_sql_declaration() {
         coercibility: CollationCoercibility::Implicit,
     };
     let layout = RowLayout::new(vec![ColumnDesc {
-        ty: SqlType::Varbinary(bytes),
+        ty: LogicalType::varbinary(bytes),
         nullable: false,
     }]);
     let schema = layout.arrow_schema(&["raw"]).unwrap();
@@ -228,7 +272,7 @@ fn arrow_varchar_checks_the_bound_character_limit_and_collation() {
     use crate::{ColumnDesc, RowLayout};
     use sql_types::{CharacterType, CollationCoercibility, TextCollation, TextType};
     let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit);
-    let ty = SqlType::Varchar(CharacterType { max_chars: 2, text });
+    let ty = LogicalType::varchar(CharacterType { max_chars: 2, text });
     let schema = RowLayout::new(vec![ColumnDesc { ty, nullable: true }])
         .arrow_schema(&["显示名"])
         .unwrap();

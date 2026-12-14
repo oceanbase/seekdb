@@ -26,7 +26,7 @@ use executor::{
 use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, OwnedRow, Row, RowLayout, Value};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
-use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, IntegerWidth, SqlType};
+use sql_types::{column::ScalarType, CollationCoercibility, IntegerType, IntegerWidth, LogicalType};
 use variables::{instance::Snapshot, Key};
 
 use crate::rows::NoIndex;
@@ -133,27 +133,25 @@ fn text_type(nullable: bool) -> ColumnType {
     }
 }
 
-fn integer_type() -> SqlType {
-    SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64))
+fn integer_type() -> LogicalType {
+    LogicalType::BIGINT
 }
 
 pub(crate) fn text(value: impl AsRef<[u8]>) -> Value {
-    let SqlType::Varchar(kind) = text_type(false)
-        .sql_type(CollationCoercibility::Implicit)
-        .unwrap()
-    else {
-        unreachable!();
-    };
+    let kind = text_type(false)
+        .logical_type(CollationCoercibility::Implicit)
+        .and_then(LogicalType::as_character)
+        .expect("system view text is VARCHAR");
     Value::Text(value.as_ref().into(), kind.text)
 }
 
 pub(crate) fn column(name: &[u8], value: &Value) -> SelectColumn {
     let ty = match value {
         Value::Signed(_) => integer_type(),
-        Value::Unsigned(_) => SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)),
-        Value::Decimal(value) => SqlType::Decimal(value.exact_type()),
+        Value::Unsigned(_) => LogicalType::UNSIGNED_BIGINT,
+        Value::Decimal(value) => LogicalType::decimal(value.exact_type()),
         _ => text_type(false)
-            .sql_type(CollationCoercibility::Implicit)
+            .logical_type(CollationCoercibility::Implicit)
             .unwrap(),
     };
     SelectColumn {
@@ -348,7 +346,7 @@ fn row_layout(relation: Relation) -> RowLayout {
             .map(|slot| {
                 let column = relation.field_type(slot);
                 ColumnDesc {
-                    ty: column.sql_type(CollationCoercibility::Implicit).unwrap(),
+                    ty: column.logical_type(CollationCoercibility::Implicit).unwrap(),
                     nullable: column.nullable,
                 }
             })

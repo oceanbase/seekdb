@@ -19,7 +19,7 @@ use std::sync::Arc;
 use executor::plan::Projection;
 use scalar::{BinaryOp, Error, InputSlot, PhysicalExpr, PhysicalExprKind};
 use row_data::Value;
-use sql_types::{DecimalType, IntegerType, SqlType, TextType};
+use sql_types::{DecimalType, IntegerType, TextType};
 
 /// Each child was already interned using its own operation and inputs.
 #[derive(Eq, Hash, PartialEq)]
@@ -55,8 +55,8 @@ impl Key {
             Constant(Value::Binary(value)) => Self::BinaryLiteral(value.clone()),
             Constant(Value::Text(value, text)) => Self::TextLiteral(value.clone(), *text),
             Binary(op, left, right) => Self::Binary(*op, identity(left), identity(right)),
-            Absolute { input, result: SqlType::Integer(ty) } => Self::AbsoluteInteger(identity(input), *ty),
-            Absolute { input, result: SqlType::Decimal(ty) } => Self::AbsoluteDecimal(identity(input), *ty),
+            Absolute { input, result } if let Some(ty) = result.as_integer() => Self::AbsoluteInteger(identity(input), ty),
+            Absolute { input, result } if let Some(ty) = result.as_decimal() => Self::AbsoluteDecimal(identity(input), ty),
             ToUtf8Text { input, target } => Self::ToUtf8Text(identity(input), *target),
             // C++ shares the conversion and its warning across equal consumers of one row.
             ConvertUtf8 { input, target } => Self::ConvertUtf8(identity(input), *target),

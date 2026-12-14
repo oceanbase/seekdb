@@ -17,7 +17,7 @@ use crate::{
     canonical_datetime, cast_integer,
 };
 use row_data::{DateRepresentation, FractionalSecondsMode, OverflowPolicy, Temporal};
-use sql_types::{FractionalSecondsPrecision, SqlType, TemporalType};
+use sql_types::{FractionalSecondsPrecision, LogicalType, LogicalTypeId, TemporalType};
 
 #[derive(Clone, Copy)]
 pub struct AssignmentMode {
@@ -57,12 +57,12 @@ pub struct AssignmentDiagnostic {
 
 pub(super) fn apply(
     value: Value,
-    target_type: SqlType,
+    target_type: LogicalType,
     context: EvalContext<'_>,
 ) -> Result<Value, Error> {
-    match (value, target_type) {
-        (Value::Null, _) => Ok(Value::Null),
-        (value, SqlType::Integer(target)) => apply_policy(
+    match value {
+        Value::Null => Ok(Value::Null),
+        value if let Some(target) = target_type.as_integer() => apply_policy(
             context,
             AssignmentIssue::OutOfRange,
             |error| {
@@ -76,8 +76,8 @@ pub(super) fn apply(
             },
             |overflow| cast_integer(target, &value, overflow),
         ),
-        (Value::Text(bytes, _), SqlType::Varchar(target) | SqlType::Char(target)) => {
-            let assignment = if matches!(target_type, SqlType::Char(_)) {
+        Value::Text(bytes, _) if let Some(target) = target_type.as_character() => {
+            let assignment = if target_type.id() == LogicalTypeId::Char {
                 CharacterAssignment::Fixed { pad: false }
             } else {
                 CharacterAssignment::Varying
@@ -89,24 +89,25 @@ pub(super) fn apply(
                 |overflow| assign_character(bytes.clone(), target, overflow, assignment),
             )
         }
-        (Value::Binary(bytes), SqlType::Varbinary(target))
-            if bytes.len() <= target.max_bytes as usize =>
-        {
-            Ok(Value::Binary(bytes))
+        Value::Binary(bytes) if target_type.id() == LogicalTypeId::Varbinary => {
+            let target = target_type.as_binary().ok_or(Error::TypeMismatch)?;
+            if bytes.len() <= target.max_bytes as usize {
+                return Ok(Value::Binary(bytes));
+            }
+            apply_policy(
+                context,
+                AssignmentIssue::TooLong,
+                |error| error == Error::ValueTooLong,
+                |overflow| {
+                    if overflow == OverflowPolicy::Error {
+                        Err(Error::ValueTooLong)
+                    } else {
+                        Ok(Value::Binary(bytes[..target.max_bytes as usize].into()))
+                    }
+                },
+            )
         }
-        (Value::Binary(bytes), SqlType::Varbinary(target)) => apply_policy(
-            context,
-            AssignmentIssue::TooLong,
-            |error| error == Error::ValueTooLong,
-            |overflow| {
-                if overflow == OverflowPolicy::Error {
-                    Err(Error::ValueTooLong)
-                } else {
-                    Ok(Value::Binary(bytes[..target.max_bytes as usize].into()))
-                }
-            },
-        ),
-        (value, SqlType::Temporal(target)) => assign_temporal(value.as_ref(), target, context)
+        value if let Some(target) = target_type.as_temporal() => assign_temporal(value.as_ref(), target, context)
             .map_err(|error| match (error, context.assignment_site) {
                 (Error::InvalidTemporal | Error::UnexpectedTimeZoneTransition, Some(site)) => {
                     Error::Assignment(AssignmentDiagnostic {

@@ -16,7 +16,7 @@ use std::ops::Bound::{Included, Unbounded};
 use std::sync::Arc;
 
 use row_data::{ColumnDesc, OwnedRow, RowLayout, Value};
-use sql_types::{IntegerType, SqlType};
+use sql_types::LogicalType;
 use engine::{
     DirectoryDurability, SegmentSize, StorageDirectory, StorageEngine, StorageOptions,
     TabletRead, TabletScan,
@@ -163,7 +163,7 @@ impl PinnedTable {
 static INDEX_LAYOUT: std::sync::LazyLock<RowLayout> = std::sync::LazyLock::new(|| {
     RowLayout::new(vec![
         ColumnDesc {
-            ty: SqlType::Integer(IntegerType::Signed(sql_types::IntegerWidth::Bits64)),
+            ty: LogicalType::BIGINT,
             nullable: false,
         };
         2

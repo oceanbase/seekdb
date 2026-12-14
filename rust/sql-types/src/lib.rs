@@ -29,33 +29,23 @@ pub use sql_decimal::DecimalType;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+mod logical_type;
+mod type_table;
+pub use logical_type::{LogicalType, LogicalTypeId, PhysicalType};
+pub use type_table::{TypeHandle, TypeTable};
+
+/// A resolved definition in the current compilation's ENUM/SET table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SqlType {
-    /// The result type of a bare, untyped SQL NULL.
-    Null,
-    Integer(IntegerType),
-    Bit(BitType),
-    Decimal(DecimalType),
-    Floating(FloatingType),
-    Varchar(CharacterType),
-    Varbinary(BinaryStringType),
-    Char(CharacterType),
-    Binary(BinaryStringType),
-    Text(TextLobType),
-    Blob(LobKind),
-    Json,
-    Geometry,
-    EnumSet(EnumSetId),
-    EnumSetInner(EnumSetKind, TextType),
-    Temporal(TemporalType),
+pub struct EnumSetId {
+    pub kind: EnumSetKind,
+    pub index: u32,
 }
 
-mod type_table;
-pub use type_table::{PhysicalType, TypeHandle, TypeTable};
-
-/// A resolved definition in the type table of the current compilation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EnumSetId(pub usize);
+impl EnumSetId {
+    pub fn resolve(self, definitions: &[EnumSetType]) -> Option<&EnumSetType> {
+        definitions.get(self.index as usize).filter(|ty| ty.kind() == self.kind)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FloatingWidth {

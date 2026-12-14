@@ -189,6 +189,6 @@ mod tests {
             length_in_characters: true,
             collation: 255,
         };
-        assert!(column.sql_type(CollationCoercibility::Implicit).is_none());
+        assert!(column.logical_type(CollationCoercibility::Implicit).is_none());
     }
 }

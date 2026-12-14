@@ -14,7 +14,11 @@
 
 use super::*;
 use crate::compiler::{CompileOptions, PackageCursorLookup, ParameterDefault, SqlArgumentType, SqlOperandContext};
-use scalar::{BinaryOp, Comparison, DivisionByZero, PhysicalExprKind, OverflowPolicy};
+use scalar::{BinaryOp, Comparison, DivisionByZero, LogicalType, PhysicalExprKind, OverflowPolicy};
+
+fn domain_type(domains: &[scalar::EnumSetType], index: u32) -> LogicalType {
+    LogicalType::enum_set(scalar::EnumSetId { kind: domains[index as usize].kind(), index })
+}
 
 const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
     overflow: OverflowPolicy::Error,
@@ -53,11 +57,11 @@ const COMPILE_OPTIONS: CompileOptions<'static> = CompileOptions {
 fn numeric_parameter_defaults_keep_exact_values_and_defer_invalid_casts() {
     use crate::compiler::compile_constant_parameter_default;
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{DecimalType, IntegerType, IntegerWidth, SqlType};
+    use scalar::DecimalType;
 
-    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8));
-    let unsigned = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits8));
-    let decimal = SqlType::Decimal(DecimalType::new(5, 2).unwrap());
+    let signed = LogicalType::TINYINT;
+    let unsigned = LogicalType::UNSIGNED_TINYINT;
+    let decimal = LogicalType::decimal(DecimalType::new(5, 2).unwrap());
     let bind = |source: &[u8], ty| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -79,15 +83,15 @@ fn numeric_parameter_defaults_keep_exact_values_and_defer_invalid_casts() {
 fn floating_and_bit_parameter_defaults_use_the_declared_assignment() {
     use crate::compiler::compile_constant_parameter_default;
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{BitType, FloatingType, FloatingWidth, SqlType};
+    use scalar::{BitType, FloatingType, FloatingWidth};
 
-    let single = SqlType::Floating(FloatingType::SINGLE);
-    let double = SqlType::Floating(FloatingType::DOUBLE);
-    let fixed = SqlType::Floating(FloatingType::declare(FloatingWidth::Double, false, 6, Some(2)).unwrap());
-    let fixed_single = SqlType::Floating(FloatingType::declare(FloatingWidth::Single, false, 6, Some(2)).unwrap());
-    let unsigned = SqlType::Floating(FloatingType::unscaled(FloatingWidth::Double, true));
-    let bit8 = SqlType::Bit(BitType::declare(8).unwrap());
-    let bit64 = SqlType::Bit(BitType::declare(64).unwrap());
+    let single = LogicalType::FLOAT;
+    let double = LogicalType::DOUBLE;
+    let fixed = LogicalType::floating(FloatingType::declare(FloatingWidth::Double, false, 6, Some(2)).unwrap());
+    let fixed_single = LogicalType::floating(FloatingType::declare(FloatingWidth::Single, false, 6, Some(2)).unwrap());
+    let unsigned = LogicalType::floating(FloatingType::unscaled(FloatingWidth::Double, true));
+    let bit8 = LogicalType::bit(BitType::declare(8).unwrap());
+    let bit64 = LogicalType::bit(BitType::declare(64).unwrap());
     let bind = |source: &[u8], ty| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -159,7 +163,7 @@ fn enum_set_parameter_defaults_use_the_declared_label_order_and_collation() {
 fn string_parameter_defaults_use_character_or_byte_width_and_keep_literal_bytes() {
     use crate::compiler::compile_constant_parameter_default;
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{BinaryStringType, CharacterType, CollationCoercibility, SqlType, TextCollation, TextType};
+    use scalar::{BinaryStringType, CharacterType, CollationCoercibility, TextCollation, TextType};
 
     let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit);
     let chars = CharacterType { max_chars: 3, text };
@@ -170,16 +174,16 @@ fn string_parameter_defaults_use_character_or_byte_width_and_keep_literal_bytes(
         compile_constant_parameter_default(parsed.root(), ty, source_is_utf8, scalar::DateRepresentation::Epoch)
     };
 
-    assert_eq!(bind("'é猫x'", SqlType::Varchar(chars), true), Some(Value::Text(Arc::from("é猫x".as_bytes()), text)));
-    assert_eq!(bind("'é猫x'", SqlType::Varchar(chars), false), None);
-    assert_eq!(bind("'ab '", SqlType::Char(chars), true), Some(Value::Text(Arc::from(&b"ab "[..]), text)));
-    assert_eq!(bind("'é猫x '", SqlType::Char(chars), true), None);
-    assert_eq!(bind("'é'", SqlType::Varbinary(bytes), true), Some(Value::Binary(Arc::from("é".as_bytes()))));
-    assert_eq!(bind("'é'", SqlType::Varbinary(bytes), false), None);
-    assert_eq!(bind("'é猫'", SqlType::Varbinary(bytes), true), None);
-    assert_eq!(bind("X'00FF'", SqlType::Binary(bytes), false), Some(Value::Binary(Arc::from(&[0, 255][..]))));
-    assert_eq!(bind("b'0000000011111111'", SqlType::Varbinary(bytes), false), Some(Value::Binary(Arc::from(&[0, 255][..]))));
-    assert_eq!(bind("X'00010203'", SqlType::Binary(bytes), true), None);
+    assert_eq!(bind("'é猫x'", LogicalType::varchar(chars), true), Some(Value::Text(Arc::from("é猫x".as_bytes()), text)));
+    assert_eq!(bind("'é猫x'", LogicalType::varchar(chars), false), None);
+    assert_eq!(bind("'ab '", LogicalType::char(chars), true), Some(Value::Text(Arc::from(&b"ab "[..]), text)));
+    assert_eq!(bind("'é猫x '", LogicalType::char(chars), true), None);
+    assert_eq!(bind("'é'", LogicalType::varbinary(bytes), true), Some(Value::Binary(Arc::from("é".as_bytes()))));
+    assert_eq!(bind("'é'", LogicalType::varbinary(bytes), false), None);
+    assert_eq!(bind("'é猫'", LogicalType::varbinary(bytes), true), None);
+    assert_eq!(bind("X'00FF'", LogicalType::binary(bytes), false), Some(Value::Binary(Arc::from(&[0, 255][..]))));
+    assert_eq!(bind("b'0000000011111111'", LogicalType::varbinary(bytes), false), Some(Value::Binary(Arc::from(&[0, 255][..]))));
+    assert_eq!(bind("X'00010203'", LogicalType::binary(bytes), true), None);
 }
 
 #[test]
@@ -187,14 +191,14 @@ fn temporal_parameter_defaults_round_and_keep_the_declared_date_representation()
     use crate::compiler::compile_constant_parameter_default;
     use parser::{ParseMode, SqlMode, StackBounds, parse};
     use scalar::{
-        CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsPrecision, SqlType,
+        CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsPrecision,
         Temporal, TemporalType,
     };
 
     let bind = |source: &[u8], ty, dates| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
-        compile_constant_parameter_default(parsed.root(), SqlType::Temporal(ty), true, dates)
+        compile_constant_parameter_default(parsed.root(), LogicalType::temporal(ty), true, dates)
     };
     let calendar = DateRepresentation::Calendar;
     let epoch = DateRepresentation::Epoch;
@@ -222,9 +226,9 @@ fn temporal_parameter_defaults_round_and_keep_the_declared_date_representation()
 fn timestamp_parameter_defaults_keep_the_callers_time_zone() {
     use crate::compiler::{CompiledParameterDefault, compile_parameter_default};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{DateRepresentation, FractionalSecondsPrecision, SqlType, TemporalType};
+    use scalar::{DateRepresentation, FractionalSecondsPrecision, TemporalType};
 
-    let timestamp = SqlType::Temporal(TemporalType::Timestamp(FractionalSecondsPrecision::new(3).unwrap()));
+    let timestamp = LogicalType::temporal(TemporalType::Timestamp(FractionalSecondsPrecision::new(3).unwrap()));
     let bind = |source: &[u8], source_is_utf8| {
         let parsed = parse(source, SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -247,9 +251,9 @@ fn timestamp_parameter_defaults_keep_the_callers_time_zone() {
 fn package_default_expressions_resolve_without_a_pl_scope() {
     use crate::compiler::{CompiledParameterDefault, compile_parameter_default};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{DateRepresentation, IntegerType, IntegerWidth, SqlType};
+    use scalar::DateRepresentation;
 
-    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let integer = LogicalType::INTEGER;
     let bind_with_shadow = |source: &str, shadow: Option<&str>| {
         let parsed = parse(source.as_bytes(), SqlMode::default(), ParseMode::PlExpression,
             StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -324,11 +328,11 @@ fn package_default_expressions_resolve_without_a_pl_scope() {
 fn package_default_comparison_preserves_expression_structure() {
     use crate::compiler::equivalent_parameter_defaults;
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{DecimalType, FractionalSecondsPrecision, IntegerType, IntegerWidth, SqlType, TemporalType};
+    use scalar::{DecimalType, FractionalSecondsPrecision, TemporalType};
 
-    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
-    let decimal = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
-    let timestamp = SqlType::Temporal(TemporalType::Timestamp(FractionalSecondsPrecision::new(3).unwrap()));
+    let integer = LogicalType::INTEGER;
+    let decimal = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
+    let timestamp = LogicalType::temporal(TemporalType::Timestamp(FractionalSecondsPrecision::new(3).unwrap()));
     let matches = |header: &str, body: &str, ty| {
         let parse_expr = |source: &str| {
             parse(source.as_bytes(), SqlMode::default(), ParseMode::PlExpression,
@@ -374,7 +378,7 @@ fn compiled_temporal_assignments_preserve_the_value_domain_and_use_routine_preci
     use parser::{ParseMode, SqlMode, StackBounds, parse};
     use scalar::{
         CalendarDate, CalendarDateTime, FractionalSecondsMode, FractionalSecondsPrecision,
-        SqlType, Temporal, TemporalType,
+        Temporal, TemporalType,
     };
 
     let precision = |digits| FractionalSecondsPrecision::new(digits).unwrap();
@@ -388,8 +392,8 @@ fn compiled_temporal_assignments_preserve_the_value_domain_and_use_routine_preci
         ).unwrap_or_else(|_| panic!("{source} should parse"));
         let body = compile_routine(
             parsed.root(), source.as_bytes(),
-            &[Parameter { name: b"input_value", ty: SqlType::Temporal(from), output: false }],
-            Some(SqlType::Temporal(to)), CompileOptions { fractional_seconds_mode: mode, ..COMPILE_OPTIONS },
+            &[Parameter { name: b"input_value", ty: LogicalType::temporal(from), output: false }],
+            Some(LogicalType::temporal(to)), CompileOptions { fractional_seconds_mode: mode, ..COMPILE_OPTIONS },
         )?.unwrap();
         let mut runtime = Runtime::default();
         let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![value]).unwrap();
@@ -461,17 +465,17 @@ fn compiled_temporal_choices_keep_null_and_only_convert_the_selected_value() {
     use crate::compiler::{Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
     use scalar::{
-        CalendarDate, CalendarDateTime, FractionalSecondsPrecision, IntegerType, IntegerWidth,
-        SqlType, Temporal, TemporalType,
+        CalendarDate, CalendarDateTime, FractionalSecondsPrecision,
+        Temporal, TemporalType,
     };
 
     let precise = FractionalSecondsPrecision::new(6).unwrap();
     let coarse = FractionalSecondsPrecision::new(3).unwrap();
-    let date_time = SqlType::Temporal(TemporalType::DateTime(precise));
-    let day = SqlType::Temporal(TemporalType::Date);
-    let clock = SqlType::Temporal(TemporalType::Time(precise));
-    let narrow_clock = SqlType::Temporal(TemporalType::Time(coarse));
-    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let date_time = LogicalType::temporal(TemporalType::DateTime(precise));
+    let day = LogicalType::DATE;
+    let clock = LogicalType::temporal(TemporalType::Time(precise));
+    let narrow_clock = LogicalType::temporal(TemporalType::Time(coarse));
+    let integer = LogicalType::BIGINT;
     let program = |source: &[u8], params: &[Parameter<'_>], result| {
         let parsed = parse(
             source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
@@ -539,7 +543,7 @@ fn compiled_civil_time_conversions_preserve_dates_and_cast_precision() {
     use parser::{ParseMode, SqlMode, StackBounds, parse};
     use scalar::{
         CalendarDate, CalendarDateTime, FractionalSecondsMode, FractionalSecondsPrecision,
-        IntegerType, IntegerWidth, SqlType, Temporal, TemporalType,
+        Temporal, TemporalType,
     };
 
     let source = b"BEGIN
@@ -549,7 +553,7 @@ fn compiled_civil_time_conversions_preserve_dates_and_cast_precision() {
         SET cast_clock = CAST(input_value AS TIME(3));
         SET same_midnight = d IN (input_value, NULL) AND input_value BETWEEN d AND input_value;
       END";
-    let temporal = SqlType::Temporal;
+    let temporal = LogicalType::temporal;
     let precise = FractionalSecondsPrecision::new(6).unwrap();
     let coarse = FractionalSecondsPrecision::new(3).unwrap();
     let day = temporal(TemporalType::Date);
@@ -559,7 +563,7 @@ fn compiled_civil_time_conversions_preserve_dates_and_cast_precision() {
         Parameter { name: b"day_out", ty: day, output: true },
         Parameter { name: b"assigned_clock", ty: clock, output: true },
         Parameter { name: b"cast_clock", ty: clock, output: true },
-        Parameter { name: b"same_midnight", ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)), output: true },
+        Parameter { name: b"same_midnight", ty: LogicalType::BIGINT, output: true },
     ];
     let parsed = parse(
         source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
@@ -608,7 +612,7 @@ fn timestamp_conversion_reacquires_the_time_zone_after_sql() {
     use parser::{ParseMode, SqlMode, StackBounds, parse};
     use scalar::{
         CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsPrecision,
-        SqlType, Temporal, EvalContext, TemporalType, TimestampTimeZone,
+        Temporal, EvalContext, TemporalType, TimestampTimeZone,
     };
 
     struct Offset(i32);
@@ -629,8 +633,8 @@ fn timestamp_conversion_reacquires_the_time_zone_after_sql() {
         SET round_trip=shifted;
       END";
     let precision = FractionalSecondsPrecision::new(6).unwrap();
-    let timestamp = SqlType::Temporal(TemporalType::Timestamp(precision));
-    let datetime = SqlType::Temporal(TemporalType::DateTime(precision));
+    let timestamp = LogicalType::temporal(TemporalType::Timestamp(precision));
+    let datetime = LogicalType::temporal(TemporalType::DateTime(precision));
     let parameters = [
         Parameter { name: b"stamp", ty: timestamp, output: false },
         Parameter { name: b"original", ty: datetime, output: true },
@@ -677,7 +681,7 @@ fn local_timestamp_gap_respects_calendar_conversion_mode() {
     use crate::compiler::{Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
     use scalar::{
-        CalendarDate, CalendarDateTime, Error, FractionalSecondsPrecision, SqlType, Temporal,
+        CalendarDate, CalendarDateTime, Error, FractionalSecondsPrecision, Temporal,
         EvalContext, TemporalType, TimestampTimeZone,
     };
 
@@ -697,10 +701,10 @@ fn local_timestamp_gap_respects_calendar_conversion_mode() {
     let precision = FractionalSecondsPrecision::new(6).unwrap();
     let parameter = Parameter {
         name: b"local_time",
-        ty: SqlType::Temporal(TemporalType::DateTime(precision)),
+        ty: LogicalType::temporal(TemporalType::DateTime(precision)),
         output: false,
     };
-    let return_type = Some(SqlType::Temporal(TemporalType::Timestamp(precision)));
+    let return_type = Some(LogicalType::temporal(TemporalType::Timestamp(precision)));
     let local = 9_000_123_456;
     let calendar = Temporal::CalendarDateTime(CalendarDateTime {
         date: CalendarDate { year: 1970, month: 1, day: 1 },
@@ -731,7 +735,7 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
     use parser::{ParseMode, SqlMode, StackBounds, parse};
     use scalar::{
         CalendarDate, CalendarDateTime, DateRepresentation, FractionalSecondsPrecision,
-        IntegerType, IntegerWidth, SqlType, Temporal, EvalContext, TemporalType, TimestampTimeZone,
+        Temporal, EvalContext, TemporalType, TimestampTimeZone,
     };
 
     struct FallBack;
@@ -745,9 +749,9 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
     }
 
     let precise = FractionalSecondsPrecision::new(6).unwrap();
-    let timestamp = SqlType::Temporal(TemporalType::Timestamp(precise));
-    let datetime = SqlType::Temporal(TemporalType::DateTime(precise));
-    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let timestamp = LogicalType::temporal(TemporalType::Timestamp(precise));
+    let datetime = LogicalType::temporal(TemporalType::DateTime(precise));
+    let integer = LogicalType::BIGINT;
     let parameters = [
         Parameter { name: b"a", ty: timestamp, output: false },
         Parameter { name: b"b", ty: timestamp, output: false },
@@ -798,9 +802,8 @@ fn timestamp_choices_compare_each_pair_in_the_legacy_domain() {
 fn unused_record_arguments_preserve_the_positions_of_scalar_parameters() {
     use crate::compiler::{Parameter, RecordParameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let ty = LogicalType::BIGINT;
     let scalar_parameters = [
         Parameter { name: b"initial", ty, output: false },
         Parameter { name: b"amount", ty, output: true },
@@ -834,11 +837,10 @@ fn unused_record_arguments_preserve_the_positions_of_scalar_parameters() {
 fn sql_source_qualifiers_do_not_access_same_named_record_parameters() {
     use crate::compiler::{compile_routine, Parameter, RecordParameter};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let records = [RecordParameter { position: 1, name: b"incoming", table_id: 31 }];
     let parameters = [Parameter {
-        name: b"result", ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)), output: true,
+        name: b"result", ty: LogicalType::BIGINT, output: true,
     }];
     let options = CompileOptions { record_parameters: &records, ..COMPILE_OPTIONS };
     for (source, supported) in [
@@ -892,7 +894,6 @@ fn trigger_call_binds_a_whole_row_by_formal_position() {
         ProcedureParameterType, ProcedureTarget,
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::CatalogPackageMember { package: 19, slot: 3, version: 4 },
@@ -903,7 +904,7 @@ fn trigger_call_binds_a_whole_row_by_formal_position() {
             },
             ProcedureParameter {
                 name: b"answer".to_vec(), mode: ProcedureMode::Out, default_argument: ParameterDefault::None,
-                ty: ProcedureParameterType::Scalar(SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64))),
+                ty: ProcedureParameterType::Scalar(LogicalType::BIGINT),
             },
         ],
     };
@@ -934,12 +935,11 @@ fn package_call_forwards_a_record_parameter_by_its_own_slot() {
         ProcedureParameter, ProcedureParameterType, ProcedureTarget, RecordParameter,
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let source = b"CALL receive(answer=>amount, incoming=>incoming)";
     let syntax = parse(source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX })
         .unwrap();
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let ty = LogicalType::BIGINT;
     let parameters = [Parameter { name: b"amount", ty, output: true }];
     let records = [RecordParameter { position: 1, name: b"incoming", table_id: 31 }];
     for (table_id, supported) in [(31, true), (97, true), (17, false)] {
@@ -1032,10 +1032,9 @@ fn package_overload_ranks_only_the_defaults_it_uses() {
         ProcedureTarget,
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType, TemporalType};
 
-    let date = SqlType::Temporal(TemporalType::Date);
-    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let date = LogicalType::DATE;
+    let integer = LogicalType::BIGINT;
     let parameters = [Parameter { name: b"stamp", ty: date, output: false }];
     for (source, second_default, expected) in [
         ("CALL choose()", ParameterDefault::Exact, Some(2)),
@@ -1087,10 +1086,9 @@ fn package_overload_uses_the_sql_type_of_session_arguments() {
         ProcedureParameter, ProcedureParameterType, ProcedureSignature, ProcedureTarget, VariableArgumentScope,
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType, TemporalType};
 
-    let date = SqlType::Temporal(TemporalType::Date);
-    let integer = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
+    let date = LogicalType::DATE;
+    let integer = LogicalType::UNSIGNED_BIGINT;
     let lookup = |_: &parser::Node| {
         ProcedureLookup::Overloads([(1, date), (2, integer)].map(|(slot, ty)| ProcedureSignature {
             name: b"choose".to_vec(),
@@ -1134,9 +1132,8 @@ fn package_call_binds_session_arguments_with_and_without_defaults() {
         ProcedureParameter, ProcedureParameterType, ProcedureTarget, VariableArgumentScope,
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let ty = LogicalType::BIGINT;
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::CatalogPackageMember { package: 2, slot: 3, version: 4 },
         parameters: [
@@ -1225,9 +1222,8 @@ fn package_call_uses_host_sql_inputs_and_omitted_defaults() {
         ProcedureParameter, ProcedureParameterType, ProcedureTarget,
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let ty = LogicalType::BIGINT;
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::CatalogPackageMember { package: 2, slot: 3, version: 4 },
         parameters: [
@@ -1292,11 +1288,11 @@ fn package_overload_ranks_sql_inputs_by_the_host_result_type() {
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
     use scalar::{
-        CharacterType, CollationCoercibility, IntegerType, IntegerWidth, SqlType, TextCollation, TextType,
+        CharacterType, CollationCoercibility, TextCollation, TextType,
     };
 
-    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
-    let text = SqlType::Varchar(CharacterType {
+    let integer = LogicalType::BIGINT;
+    let text = LogicalType::varchar(CharacterType {
         max_chars: 40,
         text: TextType::utf8mb4(TextCollation::Utf8mb4UnicodeCi, CollationCoercibility::Implicit),
     });
@@ -1360,12 +1356,11 @@ fn package_overload_uses_decimal_int_cast_rules_for_sql_arguments() {
     };
     use sql_decimal::DecimalType;
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let decimal = DecimalType::new(14, 6).unwrap();
-    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let integer = LogicalType::BIGINT;
     let lookup = |_: &parser::Node| {
-        ProcedureLookup::Overloads([(1, SqlType::Decimal(decimal)), (2, integer)].map(|(slot, ty)| ProcedureSignature {
+        ProcedureLookup::Overloads([(1, LogicalType::decimal(decimal)), (2, integer)].map(|(slot, ty)| ProcedureSignature {
             name: b"choose".to_vec(),
             target: ProcedureTarget::PackageMember { slot },
             parameters: vec![ProcedureParameter {
@@ -1417,7 +1412,7 @@ fn package_overload_uses_decimal_int_cast_rules_for_sql_arguments() {
             assert_eq!(variable_arguments[0].name, b"amount");
             assert!(!variable_arguments[0].write_back);
         }
-        assert_eq!(*targets.borrow(), [SqlType::Decimal(decimal), integer]);
+        assert_eq!(*targets.borrow(), [LogicalType::decimal(decimal), integer]);
         targets.borrow_mut().clear();
     }
 }
@@ -1427,9 +1422,9 @@ fn computed_enum_call_binds_a_double_before_formal_conversion() {
     use crate::compiler::{compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup,
         ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureTarget};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{EnumSetId, EnumSetKind, EnumSetType, IntegerType, IntegerWidth, SqlType, TextCollation};
+    use scalar::{EnumSetKind, EnumSetType, TextCollation};
 
-    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let integer = LogicalType::BIGINT;
     let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..]), Arc::from(&b"z"[..])],
         TextCollation::Utf8mb4GeneralCi).unwrap()];
     let procedure = ProcedureTarget::CatalogPackageMember { package: 12, slot: 9, version: 51 };
@@ -1440,7 +1435,7 @@ fn computed_enum_call_binds_a_double_before_formal_conversion() {
                 ty: ProcedureParameterType::Scalar(integer), default_argument: ParameterDefault::None }).collect(),
     };
     let params = [
-        Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false },
+        Parameter { name: b"category", ty: domain_type(&domains, 0), output: false },
         Parameter { name: b"result", ty: integer, output: true },
     ];
     let source = b"BEGIN CALL destination.save_value(result=>result,amount=>COALESCE(category+2,8)*3); END";
@@ -1473,13 +1468,13 @@ fn computed_enum_call_binds_session_operand_by_direction_and_keeps_default() {
     use crate::compiler::{compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup,
         ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureTarget, VariableArgumentScope};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{EnumSetId, EnumSetKind, EnumSetType, IntegerType, IntegerWidth, SqlType, TextCollation};
+    use scalar::{EnumSetKind, EnumSetType, TextCollation};
 
-    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let integer = LogicalType::BIGINT;
     let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..]), Arc::from(&b"z"[..])],
         TextCollation::Utf8mb4GeneralCi).unwrap()];
     let procedure = ProcedureTarget::CatalogPackageMember { package: 12, slot: 9, version: 51 };
-    let params = [Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false }];
+    let params = [Parameter { name: b"category", ty: domain_type(&domains, 0), output: false }];
     let source = b"BEGIN CALL destination.save_value(result=>@destination,amount=>category+4); END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -1519,9 +1514,9 @@ fn computed_enum_call_preserves_scalar_and_enum_default_markers() {
     use crate::compiler::{compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup,
         ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureTarget};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{EnumSetId, EnumSetKind, EnumSetType, IntegerType, IntegerWidth, SqlType, TextCollation};
+    use scalar::{EnumSetKind, EnumSetType, TextCollation};
 
-    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let integer = LogicalType::BIGINT;
     let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..])],
         TextCollation::Utf8mb4GeneralCi).unwrap()];
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
@@ -1535,7 +1530,7 @@ fn computed_enum_call_preserves_scalar_and_enum_default_markers() {
         }).collect(),
     };
     let source = b"BEGIN CALL put_value(category+4); CALL put_value(5); END";
-    let params = [Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false }];
+    let params = [Parameter { name: b"category", ty: domain_type(&domains, 0), output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let body = compile_routine(parsed.root(), source, &params, None, CompileOptions {
@@ -1553,15 +1548,15 @@ fn computed_enum_overload_with_omission_requires_a_unique_exact_match() {
     use crate::compiler::{compile_routine, CommandKind, PackageScope, Parameter, ProcedureCall,
         ProcedureLookup, ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureSignature, ProcedureTarget};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{EnumSetId, EnumSetKind, EnumSetType, FloatingType, IntegerType, IntegerWidth, SqlType, TextCollation};
+    use scalar::{EnumSetKind, EnumSetType, TextCollation};
 
-    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
-    let double = SqlType::Floating(FloatingType::DOUBLE);
-    let single = SqlType::Floating(FloatingType::SINGLE);
+    let integer = LogicalType::BIGINT;
+    let double = LogicalType::DOUBLE;
+    let single = LogicalType::FLOAT;
     let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..])],
         TextCollation::Utf8mb4GeneralCi).unwrap()];
     let source = b"BEGIN CALL choose(amount=>category+4); END";
-    let params = [Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false }];
+    let params = [Parameter { name: b"category", ty: domain_type(&domains, 0), output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     for (types, expected) in [([integer, double], Some(2)), ([double, double], None), ([integer, single], None)] {
@@ -1595,14 +1590,14 @@ fn procedure_call_checks_width_for_integer_writeback_to_local_outputs() {
     use crate::compiler::{compile_routine, CommandKind, Parameter, ProcedureCall, ProcedureLookup,
         ProcedureMode, ProcedureParameter, ProcedureParameterType, ProcedureTarget};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
+    use scalar::{IntegerType, IntegerWidth};
 
     let tiny = IntegerType::Signed(IntegerWidth::Bits8);
     let big = IntegerType::Signed(IntegerWidth::Bits64);
     let unsigned = IntegerType::Unsigned(IntegerWidth::Bits32);
     let unsigned_big = IntegerType::Unsigned(IntegerWidth::Bits64);
     let unsigned_tiny = IntegerType::Unsigned(IntegerWidth::Bits8);
-    let scalar = |ty| ProcedureParameterType::Scalar(SqlType::Integer(ty));
+    let scalar = |ty| ProcedureParameterType::Scalar(LogicalType::integer(ty));
     let source = b"BEGIN CALL write_value(output=>destination); END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -1623,7 +1618,7 @@ fn procedure_call_checks_width_for_integer_writeback_to_local_outputs() {
                 ty: formal, default_argument: ParameterDefault::None,
             }],
         };
-        let parameters = [Parameter { name: b"destination", ty: SqlType::Integer(local), output: true }];
+        let parameters = [Parameter { name: b"destination", ty: LogicalType::integer(local), output: true }];
         let body = compile_routine(parsed.root(), source, &parameters, None,
             CompileOptions { procedure_lookup: &lookup, ..COMPILE_OPTIONS }).unwrap().unwrap();
         assert!(matches!(&body.sql_commands[0].kind, CommandKind::Call(ProcedureCall::Invoke {
@@ -1640,9 +1635,8 @@ fn procedure_call_binds_inputs_and_writes_aliased_outputs_in_order() {
         ProcedureParameter, ProcedureTarget,
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let ty = LogicalType::BIGINT;
     let procedure = ProcedureTarget::Standalone { id: 14, version: 51 };
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure,
@@ -1694,9 +1688,8 @@ fn procedure_call_binds_a_user_variable_to_the_host() {
         ProcedureParameter, ProcedureTarget, VariableArgumentScope,
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let ty = LogicalType::BIGINT;
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
         parameters: vec![
@@ -1747,9 +1740,8 @@ fn procedure_call_retains_system_variable_scope_and_rejects_output_at_first_use(
         ProcedureMode, ProcedureParameter, ProcedureTarget, VariableArgumentScope,
     };
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let ty = LogicalType::BIGINT;
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
         parameters: vec![
@@ -1797,9 +1789,8 @@ fn call_sql_expression_reads_the_current_local() {
         ProcedureTarget, compile_routine,
     };
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let ty = LogicalType::BIGINT;
     let lookup = |_: &parser::Node| ProcedureLookup::Found {
         procedure: ProcedureTarget::Standalone { id: 14, version: 51 },
         parameters: vec![ProcedureParameter { name: b"input".to_vec(), mode: ProcedureMode::In, ty: crate::compiler::ProcedureParameterType::Scalar(ty), default_argument: ParameterDefault::None }],
@@ -1889,14 +1880,13 @@ fn typed_subqueries_initialize_assign_and_return_current_values() {
     use crate::compiler::{CommandKind, compile_routine};
     use sql_decimal::{Decimal, DecimalType};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::SqlType;
 
     let source = b"BEGIN
         DECLARE amount DECIMAL(8,3) DEFAULT (SELECT 7.250);
         SET amount=(SELECT amount + 1);
         RETURN (SELECT amount + 2);
     END";
-    let ty = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
+    let ty = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let compiled = compile_routine(parsed.root(), source, &[], Some(ty), COMPILE_OPTIONS)
@@ -1929,15 +1919,14 @@ fn typed_nested_user_projections_bind_the_declared_destination() {
     use crate::compiler::{CommandKind, Parameter, QueryMode, compile_routine};
     use sql_decimal::DecimalType;
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::SqlType;
 
     let source = b"BEGIN
         DECLARE local_value DECIMAL(14,6) DEFAULT CASE WHEN @gate THEN amount/3 ELSE 0 END;
         SET local_value=CAST(local_value/3 + @gate AS DECIMAL(14,6));
         RETURN CASE WHEN @gate THEN local_value/3 ELSE 0 END;
     END";
-    let argument = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
-    let output = SqlType::Decimal(DecimalType::new(14, 6).unwrap());
+    let argument = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
+    let output = LogicalType::decimal(DecimalType::new(14, 6).unwrap());
     let parameters = [Parameter { name: b"amount", ty: argument, output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -1966,15 +1955,14 @@ fn complete_decimal_casts_bind_the_typed_destination() {
     use crate::compiler::{CommandKind, Parameter, QueryMode, compile_routine};
     use sql_decimal::DecimalType;
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::SqlType;
 
     let source = b"BEGIN
         DECLARE local_value DECIMAL(14,6) DEFAULT 0;
         SET local_value=CAST(amount/3 AS DECIMAL(14,6));
         RETURN CAST(ABS(local_value/3 - 3) AS DECIMAL(14,6));
     END";
-    let argument = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
-    let output = SqlType::Decimal(DecimalType::new(14, 6).unwrap());
+    let argument = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
+    let output = LogicalType::decimal(DecimalType::new(14, 6).unwrap());
     let parameters = [Parameter { name: b"amount", ty: argument, output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -2001,14 +1989,13 @@ fn complete_decimal_casts_bind_the_typed_destination() {
 fn assigned_function_results_use_current_local_values() {
     use crate::compiler::{PackageScope, Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let source = b"BEGIN
         DECLARE amount BIGINT DEFAULT read_value(x);
         SET amount=read_value(amount)+1;
         RETURN read_value(amount);
     END";
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let ty = LogicalType::BIGINT;
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let parameters = [Parameter { name: b"x", ty, output: false }];
@@ -2058,9 +2045,8 @@ fn assigned_function_results_use_current_local_values() {
 fn builtin_variable_assignment_preserves_scope_and_keeps_sql_value_on_the_host() {
     use crate::compiler::{compile_routine, CommandKind, Parameter, SettingScope};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{FloatingType, SqlType};
 
-    let ty = SqlType::Floating(FloatingType::DOUBLE);
+    let ty = LogicalType::DOUBLE;
     let parameters = [Parameter { name: b"x", ty, output: false }];
     let options = CompileOptions {
         sql_argument_type: &|sql, inputs, operand| {
@@ -2100,7 +2086,6 @@ fn builtin_variable_assignment_preserves_scope_and_keeps_sql_value_on_the_host()
 fn system_variable_read_after_function_assignment_uses_the_sql_host() {
     use crate::compiler::{compile_routine, CommandKind, QueryMode};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{FloatingType, SqlType};
 
     let source = b"BEGIN SET SESSION sql_select_limit=ABS(-5); RETURN @@session.sql_select_limit; END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
@@ -2114,7 +2099,7 @@ fn system_variable_read_after_function_assignment_uses_the_sql_host() {
         },
         ..COMPILE_OPTIONS
     };
-    let ty = SqlType::Floating(FloatingType::DOUBLE);
+    let ty = LogicalType::DOUBLE;
     let compiled = compile_routine(parsed.root(), source, &[], Some(ty), options).unwrap().unwrap();
     let mut runtime = Runtime::default();
     let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![]).unwrap();
@@ -2137,9 +2122,8 @@ fn system_variable_read_after_function_assignment_uses_the_sql_host() {
 fn setting_expressions_keep_sql_values_and_bindings_in_order() {
     use crate::compiler::{compile_routine, CommandKind, Parameter, SettingScope};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let ty = LogicalType::INTEGER;
     let parameters = [Parameter { name: b"x", ty, output: false }];
     let source = b"BEGIN SET SESSION sql_select_limit=x+2, sql_select_limit=(SELECT x+x); END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
@@ -2172,10 +2156,9 @@ fn setting_publishes_a_native_decimal_computation() {
     use crate::compiler::{CommandKind, Parameter, SettingScope, compile_routine};
     use sql_decimal::{Decimal, DecimalType};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::SqlType;
 
     let source = b"BEGIN SET @total=(amount+0.250)*1.00; END";
-    let ty = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
+    let ty = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
     let parameters = [Parameter { name: b"amount", ty, output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -2200,13 +2183,12 @@ fn named_set_binds_complete_nested_sql_expressions() {
     use crate::compiler::{CommandKind, Parameter, SettingScope, compile_routine};
     use sql_decimal::DecimalType;
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::SqlType;
 
     let body = b"BEGIN
         SET @result=x/3+1.000, sql_select_limit=CAST(x/3 AS DECIMAL(8,4));
         SET @function=ABS(x/3-x), @choice=CASE WHEN x>0 THEN x/3 ELSE 0 END;
     END";
-    let ty = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
+    let ty = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
     let parameters = [Parameter { name: b"x", ty, output: false }];
     let syntax = parse(body, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -2237,13 +2219,12 @@ fn named_set_preserves_query_types_for_nested_user_variable_reads() {
     use crate::compiler::{CommandKind, Parameter, SettingScope, compile_routine};
     use sql_decimal::DecimalType;
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::SqlType;
 
     let body = b"BEGIN
         SET @seen=CASE WHEN @gate THEN amount/3 ELSE amount END;
         SET sql_select_limit=CAST(amount/3+@gate AS UNSIGNED);
     END";
-    let ty = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
+    let ty = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
     let parameters = [Parameter { name: b"amount", ty, output: false }];
     let parsed = parse(body, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -2266,15 +2247,14 @@ fn named_set_preserves_query_types_for_nested_user_variable_reads() {
 fn system_variable_case_uses_the_host_unsigned_type() {
     use crate::compiler::{compile_routine, CommandKind};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let source = b"BEGIN CASE @@session.sql_select_limit
         WHEN 9007199254740992 THEN RETURN 1;
         ELSE RETURN 2; END CASE; END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
-    let selector = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
-    let return_type = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let selector = LogicalType::UNSIGNED_BIGINT;
+    let return_type = LogicalType::BIGINT;
     let options = CompileOptions {
         sql_argument_type: &|sql, inputs, context| {
             assert_eq!(sql, b"@@session.sql_select_limit");
@@ -2296,13 +2276,12 @@ fn system_variable_case_uses_the_host_unsigned_type() {
 fn stored_function_condition_evaluates_only_the_reached_branch() {
     use crate::compiler::{compile_routine, CommandKind, QueryMode};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let source = b"BEGIN
         IF choose_branch(7) THEN DO visit_branch(1); ELSE DO visit_branch(2); END IF;
         RETURN 9;
     END";
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let ty = LogicalType::INTEGER;
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let options = CompileOptions {
@@ -2336,12 +2315,11 @@ fn simple_case_preserves_the_stored_function_type_and_skips_later_operands() {
     use crate::compiler::compile_routine;
     use sql_decimal::{Decimal, DecimalType};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let source = b"CASE chosen_value() WHEN 7.250 THEN RETURN 1;
         WHEN skipped_value() THEN RETURN 2; ELSE RETURN 3; END CASE";
-    let result_type = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
-    let operand_type = SqlType::Decimal(DecimalType::new(8, 3).unwrap());
+    let result_type = LogicalType::INTEGER;
+    let operand_type = LogicalType::decimal(DecimalType::new(8, 3).unwrap());
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
     let options = CompileOptions {
@@ -2380,13 +2358,12 @@ fn simple_case_preserves_decimal_cast_metadata_with_a_session_selector() {
     use crate::compiler::{CommandKind, Parameter, QueryMode, compile_routine};
     use sql_decimal::DecimalType;
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let source = b"CASE @decision
         WHEN CAST(wanted/3 + wanted AS DECIMAL(14,6)) THEN RETURN 1;
         ELSE RETURN 0; END CASE";
-    let decimal = SqlType::Decimal(DecimalType::new(14, 6).unwrap());
-    let result_type = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let decimal = LogicalType::decimal(DecimalType::new(14, 6).unwrap());
+    let result_type = LogicalType::INTEGER;
     let parameters = [Parameter { name: b"wanted", ty: decimal, output: false }];
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -2411,7 +2388,6 @@ fn simple_case_preserves_decimal_cast_metadata_with_a_session_selector() {
 fn repeat_iterate_reenters_the_sql_predicate_with_the_current_local() {
     use crate::compiler::compile_routine;
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let source = b"BEGIN
         DECLARE i INT DEFAULT 0;
@@ -2423,7 +2399,7 @@ fn repeat_iterate_reenters_the_sql_predicate_with_the_current_local() {
     END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let ty = LogicalType::INTEGER;
     let compiled = compile_routine(parsed.root(), source, &[], Some(ty), COMPILE_OPTIONS)
         .unwrap().unwrap();
     let mut runtime = Runtime::default();
@@ -2444,7 +2420,6 @@ fn repeat_iterate_reenters_the_sql_predicate_with_the_current_local() {
 fn compiled_predicate_warning_handler_observes_the_completed_branch() {
     use crate::compiler::{Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let source = b"BEGIN
         DECLARE CONTINUE HANDLER FOR 1292 SET observed=result;
@@ -2452,7 +2427,7 @@ fn compiled_predicate_warning_handler_observes_the_completed_branch() {
         IF (SELECT 0) THEN SET result=7; ELSE SET result=8; END IF;
         SET result=result+10;
     END";
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let ty = LogicalType::INTEGER;
     let parameters = [b"result".as_slice(), b"observed"].map(|name| Parameter { name, ty, output: true });
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
@@ -2534,7 +2509,7 @@ fn bare_set_prefers_the_local_scope_and_can_use_a_runtime_value() {
     use crate::compiler::{CommandKind, Parameter, SettingScope, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
     use scalar::{
-        CharacterType, CollationCoercibility, IntegerType, IntegerWidth, SqlType, TextCollation,
+        CharacterType, CollationCoercibility, TextCollation,
         TextType,
     };
 
@@ -2548,8 +2523,8 @@ fn bare_set_prefers_the_local_scope_and_can_use_a_runtime_value() {
     ).unwrap();
     let text = TextType::utf8mb4(TextCollation::Utf8mb4UnicodeCi, CollationCoercibility::Implicit);
     let parameters = [
-        Parameter { name: b"requested", ty: SqlType::Varchar(CharacterType { max_chars: 32, text }), output: false },
-        Parameter { name: b"observed", ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)), output: true },
+        Parameter { name: b"requested", ty: LogicalType::varchar(CharacterType { max_chars: 32, text }), output: false },
+        Parameter { name: b"observed", ty: LogicalType::BIGINT, output: true },
     ];
     let body = compile_routine(parsed.root(), source, &parameters, None, COMPILE_OPTIONS)
         .unwrap().expect("bare system targets should compile");
@@ -2585,7 +2560,6 @@ fn bare_set_prefers_the_local_scope_and_can_use_a_runtime_value() {
 fn set_validates_the_system_target_before_its_value() {
     use crate::compiler::{CompileError, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let bind = |source: &[u8], return_type, in_trigger| {
         let parsed = parse(
@@ -2598,7 +2572,7 @@ fn set_validates_the_system_target_before_its_value() {
     }
     assert!(matches!(bind(b"SET time_zone=missing", None, false),
         Err(CompileError::UnknownSource(name)) if name == b"missing"));
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let ty = LogicalType::BIGINT;
     assert!(matches!(bind(b"BEGIN SET autocommit=missing; RETURN 0; END", Some(ty), false),
         Err(CompileError::RestrictedAutocommit)));
     assert!(matches!(bind(b"SET autocommit=OFF", None, true), Err(CompileError::RestrictedAutocommit)));
@@ -2610,7 +2584,6 @@ fn named_set_binds_numeric_literals_with_their_sql_types() {
     use crate::compiler::{CommandKind, SettingScope, compile_routine};
     use sql_decimal::{DecimalDisplay, DecimalType};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let source = b"SET @@GLOBAL.sql_select_limit=10000, @negative=-1,
                       @wide=18446744073709551615, @fraction=123.40";
@@ -2622,13 +2595,13 @@ fn named_set_binds_numeric_literals_with_their_sql_types() {
     let [global, negative, wide, fraction] = body.sql_commands.as_slice() else {
         panic!("each assignment should have one host command");
     };
-    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let signed = LogicalType::BIGINT;
     assert!(matches!(&global.kind, CommandKind::Setting { name, scope: SettingScope::Global, is_default: false, .. }
         if name == b"sql_select_limit"));
     assert_eq!(global.inputs, [signed]);
     assert_eq!(negative.inputs, [signed]);
-    assert_eq!(wide.inputs, [SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64))]);
-    assert_eq!(fraction.inputs, [SqlType::Decimal(DecimalType::new(5, 2).unwrap())]);
+    assert_eq!(wide.inputs, [LogicalType::UNSIGNED_BIGINT]);
+    assert_eq!(fraction.inputs, [LogicalType::decimal(DecimalType::new(5, 2).unwrap())]);
 
     let mut runtime = Runtime::default();
     let frame = runtime.enter(Arc::new(body.program.unwrap()), vec![]).unwrap();
@@ -2653,7 +2626,6 @@ fn named_set_binds_numeric_literals_with_their_sql_types() {
 fn mixed_set_preserves_assignment_order_and_skips_the_rest_after_an_error() {
     use crate::compiler::{CommandKind, Parameter, SettingScope, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let source = b"BEGIN
       DECLARE CONTINUE HANDLER FOR 1298 SET caught=1;
@@ -2662,7 +2634,7 @@ fn mixed_set_preserves_assignment_order_and_skips_the_rest_after_an_error() {
       SET observed=1, @@session.time_zone='+05:30', observed=2, @seen=observed;
       SET SESSION time_zone=DEFAULT;
     END";
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let ty = LogicalType::BIGINT;
     let parameters = [
         Parameter { name: b"observed", ty, output: true },
         Parameter { name: b"caught", ty, output: true },
@@ -2769,7 +2741,6 @@ fn mixed_set_preserves_assignment_order_and_skips_the_rest_after_an_error() {
 fn compiled_diagnostics_project_local_slots_and_request_the_active_condition() {
     use crate::compiler::{CommandKind, Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let source = b"BEGIN
       DECLARE which_condition BIGINT DEFAULT 1;
@@ -2781,7 +2752,7 @@ fn compiled_diagnostics_project_local_slots_and_request_the_active_condition() {
       GET CURRENT DIAGNOSTICS @condition_count = NUMBER;
       SET observed = saved_errno;
     END";
-    let runtime_type = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let runtime_type = LogicalType::BIGINT;
     let parameters = [Parameter { name: b"observed", ty: runtime_type, output: true }];
     let parsed = parse(
         source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
@@ -2835,7 +2806,7 @@ fn time_casts_use_the_current_statement_date_and_report_zone_transition_errors()
     use crate::compiler::{Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
     use scalar::{
-        CalendarDate, DateRepresentation, Error, FractionalSecondsPrecision, SqlType, Temporal,
+        CalendarDate, DateRepresentation, Error, FractionalSecondsPrecision, Temporal,
         EvalContext, TemporalType, TimestampTimeZone,
     };
 
@@ -2850,14 +2821,13 @@ fn time_casts_use_the_current_statement_date_and_report_zone_transition_errors()
     }
 
     let precision = FractionalSecondsPrecision::new(6).unwrap();
-    let as_sql_type = SqlType::Temporal;
-    let param = Parameter { name: b"span", ty: as_sql_type(TemporalType::Time(precision)), output: false };
+    let param = Parameter { name: b"span", ty: LogicalType::temporal(TemporalType::Time(precision)), output: false };
     let run = |source: &[u8], return_type, date_representation, zone: &Zone, duration| {
         let parsed = parse(
             source, SqlMode::default(), ParseMode::Routine, StackBounds { low: 0, high: usize::MAX },
         ).unwrap();
         let compiled = compile_routine(
-            parsed.root(), source, std::slice::from_ref(&param), Some(as_sql_type(return_type)),
+            parsed.root(), source, std::slice::from_ref(&param), Some(LogicalType::temporal(return_type)),
             CompileOptions { date_representation, overflow: OverflowPolicy::Clamp, ..COMPILE_OPTIONS },
         ).unwrap().unwrap();
         let mut runtime = Runtime::default();
@@ -2903,14 +2873,14 @@ fn time_casts_use_the_current_statement_date_and_report_zone_transition_errors()
 fn compiles_real_assignments_into_integer_and_decimal_slots() {
     use crate::compiler::{compile_routine, Parameter};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{Decimal, DecimalType, FloatingType, IntegerType, IntegerWidth, SqlType};
+    use scalar::{Decimal, DecimalType};
 
-    let decimal = SqlType::Decimal(DecimalType::new(16, 2).unwrap());
-    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
-    let unsigned = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
+    let decimal = LogicalType::decimal(DecimalType::new(16, 2).unwrap());
+    let signed = LogicalType::BIGINT;
+    let unsigned = LogicalType::UNSIGNED_BIGINT;
     let parameters = [
-        Parameter { name: b"amount", ty: SqlType::Floating(FloatingType::DOUBLE), output: false },
-        Parameter { name: b"credit", ty: SqlType::Floating(FloatingType::SINGLE), output: false },
+        Parameter { name: b"amount", ty: LogicalType::DOUBLE, output: false },
+        Parameter { name: b"credit", ty: LogicalType::FLOAT, output: false },
         Parameter { name: b"cents", ty: decimal, output: true },
         Parameter { name: b"whole", ty: signed, output: true },
         Parameter { name: b"count_out", ty: unsigned, output: true },
@@ -2952,7 +2922,6 @@ fn compiles_real_assignments_into_integer_and_decimal_slots() {
 fn fixed_float_declarations_honor_decimal_conversion_at_compile_time() {
     use crate::compiler::compile_routine;
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{FloatingType, SqlType};
 
     let source = b"BEGIN DECLARE held FLOAT(17,9) DEFAULT 1234567.123456789; RETURN held; END";
     let parsed = parse(
@@ -2962,7 +2931,7 @@ fn fixed_float_declarations_honor_decimal_conversion_at_compile_time() {
     for (convert, expected) in [(false, 1_234_567.125), (true, 1_234_567.123_456_789)] {
         let options = CompileOptions { convert_real_type_to_decimal: convert, ..COMPILE_OPTIONS };
         let body = compile_routine(
-            parsed.root(), source, &[], Some(SqlType::Floating(FloatingType::DOUBLE)), options,
+            parsed.root(), source, &[], Some(LogicalType::DOUBLE), options,
         ).unwrap().unwrap();
         let mut runtime = Runtime::default();
         let frame = runtime.enter(Arc::new(body.program.unwrap()), Vec::new()).unwrap();
@@ -2979,10 +2948,10 @@ fn fixed_float_declarations_honor_decimal_conversion_at_compile_time() {
 fn compiles_bit_declarations_and_preserves_the_value_domain() {
     use crate::compiler::{Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{BitType, IntegerType, IntegerWidth, SqlType};
+    use scalar::BitType;
 
-    let flags = SqlType::Bit(BitType::declare(9).unwrap());
-    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let flags = LogicalType::bit(BitType::declare(9).unwrap());
+    let signed = LogicalType::BIGINT;
     let parameters = [
         Parameter { name: b"input_bits", ty: flags, output: false },
         Parameter { name: b"copied", ty: flags, output: true },
@@ -3025,11 +2994,11 @@ fn compiles_bit_declarations_and_preserves_the_value_domain() {
 fn bit_arithmetic_preserves_the_unsigned_operand_and_exact_decimal_result() {
     use crate::compiler::{Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{BitType, Decimal, DecimalType, IntegerType, IntegerWidth, SqlType};
+    use scalar::{BitType, Decimal, DecimalType};
 
-    let bits = SqlType::Bit(BitType::declare(64).unwrap());
-    let decimal = SqlType::Decimal(DecimalType::new(22, 2).unwrap());
-    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let bits = LogicalType::bit(BitType::declare(64).unwrap());
+    let decimal = LogicalType::decimal(DecimalType::new(22, 2).unwrap());
+    let signed = LogicalType::BIGINT;
     let parameters = [
         Parameter { name: b"flags_in", ty: bits, output: false },
         Parameter { name: b"delta", ty: signed, output: false },
@@ -3070,16 +3039,16 @@ fn bit_arithmetic_preserves_the_unsigned_operand_and_exact_decimal_result() {
 fn bit_predicates_keep_exact_magnitudes_and_compare_in_and_case_pairwise() {
     use crate::compiler::{Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{BitType, Decimal, DecimalType, FloatingType, IntegerType, IntegerWidth, SqlType};
+    use scalar::{BitType, Decimal, DecimalType};
 
-    let bits = SqlType::Bit(BitType::declare(64).unwrap());
-    let decimal = SqlType::Decimal(DecimalType::new(24, 2).unwrap());
-    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let bits = LogicalType::bit(BitType::declare(64).unwrap());
+    let decimal = LogicalType::decimal(DecimalType::new(24, 2).unwrap());
+    let signed = LogicalType::BIGINT;
     let parameters = [
         Parameter { name: b"a", ty: bits, output: false },
         Parameter { name: b"b", ty: signed, output: false },
         Parameter { name: b"c", ty: decimal, output: false },
-        Parameter { name: b"d", ty: SqlType::Floating(FloatingType::DOUBLE), output: false },
+        Parameter { name: b"d", ty: LogicalType::DOUBLE, output: false },
         Parameter { name: b"outs", ty: signed, output: true },
         Parameter { name: b"membership", ty: signed, output: true },
         Parameter { name: b"branch", ty: signed, output: true },
@@ -3135,11 +3104,11 @@ fn bit_predicates_keep_exact_magnitudes_and_compare_in_and_case_pairwise() {
 fn mixed_bit_choices_follow_case_and_ifnull_result_types() {
     use crate::compiler::{Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{BitType, Decimal, DecimalType, IntegerType, IntegerWidth, SqlType};
+    use scalar::{BitType, Decimal, DecimalType};
 
-    let bit = SqlType::Bit(BitType::declare(64).unwrap());
-    let signed = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8));
-    let decimal = SqlType::Decimal(DecimalType::new(24, 2).unwrap());
+    let bit = LogicalType::bit(BitType::declare(64).unwrap());
+    let signed = LogicalType::TINYINT;
+    let decimal = LogicalType::decimal(DecimalType::new(24, 2).unwrap());
     let parameters = [
         Parameter { name: b"bit_in", ty: bit, output: false },
         Parameter { name: b"signed_in", ty: signed, output: false },
@@ -3194,12 +3163,11 @@ fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::SqlType;
 
     let parameter_type = DecimalType::new(12, 4).unwrap();
     let parameters = [
-        Parameter { name: b"amount", ty: SqlType::Decimal(parameter_type), output: false },
-        Parameter { name: b"result", ty: SqlType::Decimal(parameter_type), output: true },
+        Parameter { name: b"amount", ty: LogicalType::decimal(parameter_type), output: false },
+        Parameter { name: b"result", ty: LogicalType::decimal(parameter_type), output: true },
     ];
     let stored_source = b"PROCEDURE p(IN amount DECIMAL(12,4), OUT result DECIMAL(12,4)) BEGIN
         DECLARE local_amount DECIMAL(5,2);
@@ -3235,13 +3203,13 @@ fn compiles_and_runs_a_decimal_procedure_from_stored_source() {
 fn compiled_enum_set_locals_preserve_labels_across_domains_and_sql() {
     use crate::compiler::{compile_routine, Parameter};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{CharacterType, CollationCoercibility, EnumSetInner, EnumSetKind, EnumSetType, SqlType, TextCollation, TextType};
+    use scalar::{CharacterType, CollationCoercibility, EnumSetInner, EnumSetKind, EnumSetType, TextCollation, TextType};
 
     let collation = TextCollation::Utf8mb4UnicodeCi;
     let text = TextType::utf8mb4(collation, CollationCoercibility::Implicit);
     let result = Parameter {
         name: b"result",
-        ty: SqlType::Varchar(CharacterType { max_chars: 20, text }),
+        ty: LogicalType::varchar(CharacterType { max_chars: 20, text }),
         output: true,
     };
     let source = b"PROCEDURE p(OUT result VARCHAR(20)) BEGIN
@@ -3287,10 +3255,31 @@ fn compiled_enum_set_locals_preserve_labels_across_domains_and_sql() {
 }
 
 #[test]
+fn signature_domains_must_match_the_declared_kind_and_index() {
+    use crate::compiler::{compile_routine, CompileError, Parameter};
+    use parser::{parse, ParseMode, SqlMode, StackBounds};
+    use scalar::{EnumSetId, EnumSetKind, EnumSetType, TextCollation};
+
+    let domains = [EnumSetType::new(EnumSetKind::Enum, vec![Arc::from(&b"a"[..])],
+        TextCollation::Utf8mb4GeneralCi).unwrap()];
+    let source = b"BEGIN SET result=1; END";
+    let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
+        StackBounds { low: 0, high: usize::MAX }).unwrap();
+    for (kind, index) in [(EnumSetKind::Set, 0), (EnumSetKind::Enum, 1)] {
+        let params = [
+            Parameter { name: b"category", ty: LogicalType::enum_set(EnumSetId { kind, index }), output: false },
+            Parameter { name: b"result", ty: LogicalType::INTEGER, output: true },
+        ];
+        let options = CompileOptions { signature_enum_sets: &domains, ..COMPILE_OPTIONS };
+        assert!(matches!(compile_routine(parsed.root(), source, &params, None, options), Err(CompileError::InvalidProgram)));
+    }
+}
+
+#[test]
 fn zero_addition_uses_enum_ordinals_and_rounded_set_masks_locally() {
     use crate::compiler::{compile_routine, Parameter};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{EnumSetId, EnumSetKind, EnumSetType, IntegerType, IntegerWidth, SqlType, TextCollation};
+    use scalar::{EnumSetKind, EnumSetType, TextCollation};
 
     let text = TextCollation::Utf8mb4GeneralCi;
     let domains = [
@@ -3298,10 +3287,10 @@ fn zero_addition_uses_enum_ordinals_and_rounded_set_masks_locally() {
         EnumSetType::new(EnumSetKind::Set, (1..=64).map(|i: u8| Arc::from([i])).collect(), text).unwrap(),
     ];
     let params = [
-        Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false },
-        Parameter { name: b"members", ty: SqlType::EnumSet(EnumSetId(1)), output: false },
-        Parameter { name: b"ordinal", ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32)), output: true },
-        Parameter { name: b"mask_value", ty: SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)), output: true },
+        Parameter { name: b"category", ty: domain_type(&domains, 0), output: false },
+        Parameter { name: b"members", ty: domain_type(&domains, 1), output: false },
+        Parameter { name: b"ordinal", ty: LogicalType::INTEGER, output: true },
+        Parameter { name: b"mask_value", ty: LogicalType::UNSIGNED_BIGINT, output: true },
     ];
     let source = b"BEGIN SET ordinal=0+category; SET mask_value=members+0; END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
@@ -3327,13 +3316,13 @@ fn zero_addition_uses_enum_ordinals_and_rounded_set_masks_locally() {
 fn nested_enum_set_assignment_uses_native_arithmetic_and_choice() {
     use crate::compiler::{compile_routine, Parameter};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{EnumSetId, EnumSetKind, EnumSetType, IntegerType, IntegerWidth, SqlType, TextCollation};
+    use scalar::{EnumSetKind, EnumSetType, TextCollation};
 
-    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let integer = LogicalType::INTEGER;
     let domains = [EnumSetType::new(EnumSetKind::Enum, [b"9", b"0"].map(|label| Arc::from(label.as_slice())).to_vec(),
         TextCollation::Utf8mb4GeneralCi).unwrap()];
     let params = [
-        Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false },
+        Parameter { name: b"category", ty: domain_type(&domains, 0), output: false },
         Parameter { name: b"amount", ty: integer, output: false },
         Parameter { name: b"result", ty: integer, output: true },
     ];
@@ -3357,16 +3346,16 @@ fn nested_enum_set_assignment_uses_native_arithmetic_and_choice() {
 fn enum_set_division_assignment_keeps_the_sql_operand_domains() {
     use crate::compiler::{compile_routine, CommandKind, Parameter, QueryMode};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{EnumSetId, EnumSetInner, EnumSetKind, EnumSetType, IntegerType, IntegerWidth, SqlType, TextCollation};
+    use scalar::{EnumSetInner, EnumSetKind, EnumSetType, TextCollation};
 
-    let integer = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+    let integer = LogicalType::INTEGER;
     let collation = TextCollation::Utf8mb4GeneralCi;
     let domains = [EnumSetKind::Enum, EnumSetKind::Set].map(|kind| {
         EnumSetType::new(kind, [b"z".as_slice(), b"a"].into_iter().map(Arc::from).collect(), collation).unwrap()
     });
     let params = [
-        Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false },
-        Parameter { name: b"members", ty: SqlType::EnumSet(EnumSetId(1)), output: false },
+        Parameter { name: b"category", ty: domain_type(&domains, 0), output: false },
+        Parameter { name: b"members", ty: domain_type(&domains, 1), output: false },
         Parameter { name: b"result", ty: integer, output: true },
     ];
     let source = b"BEGIN SET result=COALESCE(category DIV 1,8)+members+0; SET result=result+1; END";
@@ -3379,7 +3368,9 @@ fn enum_set_division_assignment_keeps_the_sql_operand_domains() {
         signature_enum_sets: &domains,
         sql_argument_type: &|sql, inputs, context| {
             assert_eq!(sql, b"COALESCE(? DIV 1,8)+?+0");
-            assert!(matches!(inputs, [SqlType::EnumSetInner(EnumSetKind::Enum, _), SqlType::EnumSetInner(EnumSetKind::Set, _)]));
+            assert!(matches!(inputs, [first, second]
+                if matches!(first.as_enum_set_inner(), Some((EnumSetKind::Enum, _)))
+                    && matches!(second.as_enum_set_inner(), Some((EnumSetKind::Set, _)))));
             assert_eq!(context, SqlOperandContext::ScalarFunction);
             Some(SqlArgumentType::HostOnly)
         },
@@ -3403,14 +3394,14 @@ fn enum_set_division_assignment_keeps_the_sql_operand_domains() {
 fn compiled_enum_signature_converts_between_local_and_result_domains() {
     use crate::compiler::{compile_routine, Parameter};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{EnumSetId, EnumSetKind, EnumSetType, SqlType, TextCollation};
+    use scalar::{EnumSetKind, EnumSetType, TextCollation};
 
     let definition = |labels: [&[u8]; 2]| {
         EnumSetType::new(EnumSetKind::Enum, labels.into_iter().map(Arc::from).collect(),
             TextCollation::Utf8mb4GeneralCi).unwrap()
     };
     let domains = [definition([b"z", b"a"]), definition([b"a", b"z"])];
-    let parameter = Parameter { name: b"category", ty: SqlType::EnumSet(EnumSetId(0)), output: false };
+    let parameter = Parameter { name: b"category", ty: domain_type(&domains, 0), output: false };
     let source = b"FUNCTION p(category ENUM('z','a')) RETURNS ENUM('a','z')
         BEGIN
             DECLARE local_value ENUM('z','a','m');
@@ -3419,7 +3410,7 @@ fn compiled_enum_signature_converts_between_local_and_result_domains() {
         END";
     let parsed = parse(source, SqlMode::default(), ParseMode::Routine,
         StackBounds { low: 0, high: usize::MAX }).unwrap();
-    let compiled = compile_routine(parsed.root(), source, &[parameter], Some(SqlType::EnumSet(EnumSetId(1))),
+    let compiled = compile_routine(parsed.root(), source, &[parameter], Some(domain_type(&domains, 1)),
         CompileOptions {
             signature_enum_sets: &domains,
             local_enum_set: &|_, _| EnumSetType::new(EnumSetKind::Enum,
@@ -3442,12 +3433,11 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
     use crate::compiler::{compile_routine, Parameter};
     use sql_decimal::{Decimal, DecimalType};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::SqlType;
 
     let ty = DecimalType::new(5, 2).unwrap();
     let parameters = [
-        Parameter { name: b"threshold", ty: SqlType::Decimal(ty), output: false },
-        Parameter { name: b"answer", ty: SqlType::Decimal(ty), output: true },
+        Parameter { name: b"threshold", ty: LogicalType::decimal(ty), output: false },
+        Parameter { name: b"answer", ty: LogicalType::decimal(ty), output: true },
     ];
     let source = b"PROCEDURE p(IN threshold DECIMAL(5,2), OUT answer DECIMAL(5,2)) BEGIN
         DECLARE amount DECIMAL(10,4);
@@ -3462,8 +3452,8 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
         .unwrap()
         .expect("SELECT INTO should compile");
     assert_eq!(compiled.sql_commands[0].sql, b"SELECT f.amount FROM figures f WHERE f.id = :0");
-    assert_eq!(compiled.sql_commands[0].inputs, [SqlType::Decimal(ty)]);
-    assert_eq!(compiled.sql_commands[0].outputs, [SqlType::Decimal(DecimalType::new(10, 4).unwrap())]);
+    assert_eq!(compiled.sql_commands[0].inputs, [LogicalType::decimal(ty)]);
+    assert_eq!(compiled.sql_commands[0].outputs, [LogicalType::decimal(DecimalType::new(10, 4).unwrap())]);
     let value = |text: &[u8]| Value::Decimal(Arc::new(Decimal::from_sql_text(text).unwrap()));
     let mut runtime = Runtime::default();
     let frame = runtime.enter(Arc::new(compiled.program.unwrap()), vec![value(b"2"), Value::Null]).unwrap();
@@ -3488,11 +3478,10 @@ fn compiled_select_into_binds_scope_slots_and_consumes_the_reply() {
 fn repeat_iterate_checks_until_before_reentering_the_body() {
     use crate::compiler::{compile_routine, Parameter};
     use parser::{parse, ParseMode, SqlMode, StackBounds};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
     let parameters = [Parameter {
         name: b"result",
-        ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32)),
+        ty: LogicalType::INTEGER,
         output: true,
     }];
     let source = b"PROCEDURE p(OUT result INT) BEGIN
@@ -3530,9 +3519,8 @@ fn repeat_iterate_checks_until_before_reentering_the_body() {
 fn compiled_membership_returns_signed_truth_and_stops_on_a_match() {
     use crate::compiler::{Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let ty = LogicalType::BIGINT;
     let parameters = [
         Parameter { name: b"needle", ty, output: false },
         Parameter { name: b"bound", ty, output: false },
@@ -3576,9 +3564,8 @@ fn compiled_membership_returns_signed_truth_and_stops_on_a_match() {
 fn compiled_integer_casts_and_bitwise_assignment_keep_runtime_bits() {
     use crate::compiler::{Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let ty = LogicalType::BIGINT;
     let parameters = [
         Parameter { name: b"source", ty, output: false },
         Parameter { name: b"result", ty, output: true },
@@ -3619,9 +3606,8 @@ fn compiled_integer_casts_and_bitwise_assignment_keep_runtime_bits() {
 fn oversized_membership_uses_the_legacy_compiler() {
     use crate::compiler::{Parameter, compile_routine};
     use parser::{ParseMode, SqlMode, StackBounds, parse};
-    use scalar::{IntegerType, IntegerWidth, SqlType};
 
-    let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
+    let ty = LogicalType::BIGINT;
     let parameters = [Parameter { name: b"needle", ty, output: false }];
     let source = format!(
         "FUNCTION f(needle BIGINT) RETURNS BIGINT BEGIN RETURN needle IN ({}1); END",

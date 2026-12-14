@@ -17,7 +17,7 @@ use std::{collections::VecDeque, sync::Arc};
 use native_catalog::{Catalog, TableName};
 use row_data::Value;
 use crate::{CompileSettings, PointRead, QuerySource, Statement};
-use sql_types::{IntegerType, SqlType};
+use sql_types::{IntegerType, LogicalType};
 
 use super::{compile_read, parse, QueryError, ReadExecution, ReadPlan};
 use crate::rows::Access;
@@ -127,8 +127,8 @@ fn compile_template(
     };
     let plan = compile_read(access, query, true).ok()?;
     let table = plan.primary_point_table()?;
-    let Some(SqlType::Integer(IntegerType::Signed(width))) =
-        plan.parameter_types(1).into_iter().next().flatten()
+    let Some(IntegerType::Signed(width)) =
+        plan.parameter_types(1).into_iter().next().flatten().and_then(LogicalType::as_integer)
     else {
         return None;
     };

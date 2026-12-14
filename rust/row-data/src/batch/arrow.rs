@@ -24,8 +24,8 @@ use arrow_array::{
 };
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use sql_types::{
-    CharacterSet, CharacterType, CollationCoercibility, FloatingWidth, IntegerType, IntegerWidth,
-    SqlType, TextCollation, TextType,
+    CharacterSet, CharacterType, CollationCoercibility, LogicalType, LogicalTypeId, TextCollation,
+    TextType,
 };
 use std::sync::Arc;
 
@@ -115,38 +115,24 @@ impl RowLayout {
             .map(|(i, name)| {
                 let desc = self.column(i).unwrap();
                 let mut metadata = std::collections::HashMap::new();
-                let ty = match desc.ty {
-                    SqlType::Null => DataType::Null,
-                    SqlType::Integer(integer) => {
-                        use IntegerWidth::*;
-                        if matches!(
-                            integer,
-                            IntegerType::Signed(Bits24) | IntegerType::Unsigned(Bits24)
-                        ) {
-                            metadata.insert("seekdb.sql.integer_bits".into(), "24".into());
-                        }
-                        match integer {
-                            IntegerType::Signed(Bits8) => DataType::Int8,
-                            IntegerType::Signed(Bits16) => DataType::Int16,
-                            IntegerType::Signed(Bits24 | Bits32) => DataType::Int32,
-                            IntegerType::Signed(Bits64) => DataType::Int64,
-                            IntegerType::Unsigned(Bits8) => DataType::UInt8,
-                            IntegerType::Unsigned(Bits16) => DataType::UInt16,
-                            IntegerType::Unsigned(Bits24 | Bits32) => DataType::UInt32,
-                            IntegerType::Unsigned(Bits64) => DataType::UInt64,
-                        }
-                    }
-                    SqlType::Floating(f)
-                        if f == sql_types::FloatingType::SINGLE
-                            || f == sql_types::FloatingType::DOUBLE =>
-                    {
-                        match f.width {
-                            FloatingWidth::Single => DataType::Float32,
-                            FloatingWidth::Double => DataType::Float64,
-                        }
-                    }
-                    SqlType::Binary(b) | SqlType::Varbinary(b) => {
-                        let kind = if matches!(desc.ty, SqlType::Binary(_)) {
+                use LogicalTypeId::*;
+                if matches!(desc.ty.id(), MediumInt | UnsignedMediumInt) {
+                    metadata.insert("seekdb.sql.integer_bits".into(), "24".into());
+                }
+                let ty = match desc.ty.id() {
+                    Null => DataType::Null,
+                    TinyInt => DataType::Int8,
+                    SmallInt => DataType::Int16,
+                    MediumInt | Integer => DataType::Int32,
+                    BigInt => DataType::Int64,
+                    UnsignedTinyInt => DataType::UInt8,
+                    UnsignedSmallInt => DataType::UInt16,
+                    UnsignedMediumInt | UnsignedInteger => DataType::UInt32,
+                    UnsignedBigInt => DataType::UInt64,
+                    Float if desc.ty == LogicalType::FLOAT => DataType::Float32,
+                    Double if desc.ty == LogicalType::DOUBLE => DataType::Float64,
+                    Binary | Varbinary if let Some(b) = desc.ty.as_binary() => {
+                        let kind = if desc.ty.id() == Binary {
                             "BINARY"
                         } else {
                             "VARBINARY"
@@ -159,9 +145,9 @@ impl RowLayout {
                         );
                         DataType::Binary
                     }
-                    SqlType::Varchar(c) | SqlType::Char(c) => {
+                    Varchar | Char if let Some(c) = desc.ty.as_character() => {
                         let collation = c.text.collation;
-                        let kind = if matches!(desc.ty, SqlType::Char(_)) {
+                        let kind = if desc.ty.id() == Char {
                             "CHAR"
                         } else {
                             "VARCHAR"

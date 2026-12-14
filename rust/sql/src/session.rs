@@ -154,7 +154,7 @@ impl QueryError {
 pub struct PreparedMetadata {
     database: String,
     dependencies: Vec<RelationDependency>,
-    pub parameters: Vec<Option<sql_types::SqlType>>,
+    pub parameters: Vec<Option<sql_types::LogicalType>>,
     pub columns: Vec<crate::SelectColumn>,
 }
 

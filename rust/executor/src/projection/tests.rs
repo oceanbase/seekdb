@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use scalar::{ColumnDesc, InputSlot, IntegerType, IntegerWidth, SqlType};
+use scalar::{ColumnDesc, InputSlot, LogicalType};
 
 fn double(reversed: bool) -> Projection {
     let number = PhysicalExpr::input(InputSlot(0));
@@ -27,7 +27,7 @@ fn double(reversed: bool) -> Projection {
     Projection::bind(
         vec![e],
         &[ColumnDesc {
-            ty: SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)),
+            ty: LogicalType::BIGINT,
             nullable: true,
         }],
         0,

@@ -16,7 +16,7 @@ use binding::bound::{BoundExpr};
 use executor::plan::{PhysicalNode, PhysicalPlan, SortKey};
 use row_data::{ColumnDesc, RowLayout};
 use scalar::InputSlot;
-use sql_types::SqlType;
+use sql_types::LogicalType;
 
 use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, output_column};
 
@@ -25,7 +25,7 @@ pub(crate) fn generate_set_values<T, I>(
 ) -> Result<LoweredQuery<'_, T, I>, LoweringError> {
     let distinct = query.distinct;
     let output = query.projection.iter().map(|column| match &column.expression {
-        BoundExpr::OutputColumn { ty: None, .. } => Ok(ColumnDesc { ty: SqlType::Null, nullable: true }),
+        BoundExpr::OutputColumn { ty: None, .. } => Ok(ColumnDesc { ty: LogicalType::NULL, nullable: true }),
         expression => output_column(expression),
     }).collect::<Result<Vec<_>, _>>()?;
     if output.is_empty() || !rows.len().is_multiple_of(output.len()) {
@@ -34,7 +34,7 @@ pub(crate) fn generate_set_values<T, I>(
     let mut lowering = Lowering::new(&[]);
     let rows = rows.chunks_exact(output.len()).map(|row| {
         row.iter().zip(&output).map(|(cell, target)| {
-            if target.ty == SqlType::Null {
+            if target.ty == LogicalType::NULL {
                 lowering.expression(cell)
             } else {
                 lowering.assignment(cell, target.ty)

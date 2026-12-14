@@ -19,7 +19,7 @@ use crate::bound::{
     BoundColumnRef, same_comparison_type,
 };
 use sql_types::{
-    BinaryStringType, CollationCoercibility, SqlType, TextCollation,
+    BinaryStringType, CollationCoercibility, LogicalType, TextCollation,
     column::{ColumnType, ScalarType, BINARY_COLLATION},
 };
 
@@ -89,7 +89,7 @@ pub(crate) fn bind_range(
     ])
 }
 
-fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a BoundExpr>) -> Option<SqlType> {
+fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a BoundExpr>) -> Option<LogicalType> {
     let mut types = inputs
         .into_iter()
         .filter(|input| !matches!(input, BoundExpr::Null))
@@ -98,15 +98,15 @@ fn common_input_type<'a>(inputs: impl IntoIterator<Item = &'a BoundExpr>) -> Opt
     types.all(|ty| ty == Some(first)).then_some(first)
 }
 
-fn constrain_parameter(expression: &mut BoundExpr, ty: Option<SqlType>) {
+fn constrain_parameter(expression: &mut BoundExpr, ty: Option<LogicalType>) {
     if let BoundExpr::Parameter(BoundParameter::Prepare { expected, .. }) = expression {
         *expected = ty;
     }
 }
 
-fn comparison_input_type(expression: &BoundExpr) -> Option<SqlType> {
+fn comparison_input_type(expression: &BoundExpr) -> Option<LogicalType> {
     match expression.result_type() {
-        BoundExprType::Resolved { ty, .. } if ty != SqlType::Null => Some(ty),
+        BoundExprType::Resolved { ty, .. } if ty != LogicalType::NULL => Some(ty),
         _ => None,
     }
 }
@@ -116,7 +116,7 @@ pub(crate) fn bind_assignment(
     declared_type: ColumnType,
     mut value: AssignmentValue,
 ) -> Option<Assignment> {
-    let target_type = declared_type.sql_type(CollationCoercibility::Implicit)?;
+    let target_type = declared_type.logical_type(CollationCoercibility::Implicit)?;
     if let AssignmentValue::Scalar(expression) = &mut value {
         constrain_parameter(expression, Some(target_type));
     }
@@ -130,7 +130,7 @@ pub(crate) fn bind_assignment(
 pub(crate) fn bind_projection_parameter(expression: &mut BoundExpr) {
     constrain_parameter(
         expression,
-        Some(SqlType::Varbinary(BinaryStringType {
+        Some(LogicalType::varbinary(BinaryStringType {
             max_bytes: BinaryStringType::MAX_VARBINARY_BYTES,
             coercibility: CollationCoercibility::Coercible,
         })),
@@ -138,9 +138,7 @@ pub(crate) fn bind_projection_parameter(expression: &mut BoundExpr) {
 }
 
 pub(crate) fn bind_integer_parameter(expression: &mut BoundExpr) {
-    constrain_parameter(expression, Some(SqlType::Integer(sql_types::IntegerType::Signed(
-        sql_types::IntegerWidth::Bits64,
-    ))));
+    constrain_parameter(expression, Some(LogicalType::BIGINT));
 }
 
 pub(crate) fn string_parameter_type(collation: u16) -> ColumnType {
@@ -156,7 +154,7 @@ pub(crate) fn string_parameter_type(collation: u16) -> ColumnType {
 }
 
 pub(crate) fn bind_string_parameter(expression: &mut BoundExpr, collation: u16) {
-    let expected = string_parameter_type(collation).sql_type(CollationCoercibility::Coercible);
+    let expected = string_parameter_type(collation).logical_type(CollationCoercibility::Coercible);
     constrain_parameter(expression, expected);
 }
 
@@ -190,10 +188,8 @@ fn expression_text_collation(operand: &BoundExpr) -> Option<(u16, Option<u8>)> {
         | BoundExprType::Parameter { expected: Some(ty) } => ty,
         _ => return None,
     };
-    match ty {
-        SqlType::Varchar(ty) | SqlType::Char(ty) => Some((ty.text.collation.catalog_id(), Some(ty.text.coercibility as u8))),
-        _ => None,
-    }
+    let text = ty.as_character()?.text;
+    Some((text.collation.catalog_id(), Some(text.coercibility as u8)))
 }
 
 pub(crate) fn common_text_collation<'a>(

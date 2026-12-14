@@ -19,8 +19,7 @@ use pgwire::messages::data::DataRow;
 use row_data::Value;
 use sql::SelectColumn;
 use sql_types::{
-    CollationCoercibility, FloatingWidth, IntegerType, IntegerWidth, SqlType, TextCollation,
-    TextType,
+    CollationCoercibility, IntegerType, LogicalType, LogicalTypeId, TextCollation, TextType,
 };
 
 use sql::QueryError;
@@ -29,31 +28,21 @@ use super::errors::error;
 use super::numeric::Numeric;
 use super::Prepared;
 
-pub(super) fn parameter_type(ty: Option<SqlType>) -> Type {
+pub(super) fn parameter_type(ty: Option<LogicalType>) -> Type {
     ty.and_then(data_type).unwrap_or(Type::TEXT)
 }
 
-fn data_type(ty: SqlType) -> Option<Type> {
-    Some(match ty {
-        SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8 | IntegerWidth::Bits16)) => {
-            Type::INT2
-        }
-        SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits24 | IntegerWidth::Bits32)) => {
-            Type::INT4
-        }
-        SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64)) => Type::INT8,
-        SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits8)) => Type::INT2,
-        SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits16 | IntegerWidth::Bits24)) => {
-            Type::INT4
-        }
-        SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits32)) => Type::INT8,
-        SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64)) | SqlType::Decimal(_) => {
-            Type::NUMERIC
-        }
-        SqlType::Floating(ty) if ty.width == FloatingWidth::Single => Type::FLOAT4,
-        SqlType::Floating(_) => Type::FLOAT8,
-        SqlType::Null | SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Text(_) => Type::TEXT,
-        SqlType::Binary(_) | SqlType::Varbinary(_) | SqlType::Blob(_) => Type::BYTEA,
+fn data_type(ty: LogicalType) -> Option<Type> {
+    use LogicalTypeId::*;
+    Some(match ty.id() {
+        TinyInt | SmallInt | UnsignedTinyInt => Type::INT2,
+        MediumInt | Integer | UnsignedSmallInt | UnsignedMediumInt => Type::INT4,
+        BigInt | UnsignedInteger => Type::INT8,
+        UnsignedBigInt | Decimal => Type::NUMERIC,
+        Float | UnsignedFloat => Type::FLOAT4,
+        Double | UnsignedDouble => Type::FLOAT8,
+        Null | Varchar | Char | TinyText | Text | MediumText | LongText => Type::TEXT,
+        Binary | Varbinary | TinyBlob | Blob | MediumBlob | LongBlob => Type::BYTEA,
         _ => return None,
     })
 }
@@ -120,7 +109,7 @@ pub(super) fn encode(
 
 fn encode_integer(
     encoder: &mut DataRowEncoder,
-    ty: SqlType,
+    ty: LogicalType,
     value: i128,
 ) -> Result<PgWireResult<()>, QueryError> {
     Ok(match data_type(ty) {
@@ -181,14 +170,12 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                     .parameter::<Vec<u8>>(i, &pg_type)?
                     .map(|bytes| Value::Binary(bytes.into())),
                 Type::TEXT | Type::VARCHAR | Type::BPCHAR => {
-                    let text = match ty {
-                        Some(SqlType::Char(ty) | SqlType::Varchar(ty)) => ty.text,
-                        Some(SqlType::Text(ty)) => ty.text,
-                        _ => TextType::utf8mb4(
+                    let text = ty.and_then(LogicalType::text_type).unwrap_or_else(|| {
+                        TextType::utf8mb4(
                             TextCollation::Utf8mb4Bin,
                             CollationCoercibility::Coercible,
-                        ),
-                    };
+                        )
+                    });
                     portal
                         .parameter::<String>(i, &pg_type)?
                         .map(|s| Value::Text(s.into_bytes().into(), text))
@@ -203,7 +190,10 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<Value>> 
                     } else {
                         bytes.as_ref()
                     };
-                    if matches!(ty, Some(SqlType::Integer(IntegerType::Unsigned(_)))) {
+                    if matches!(
+                        ty.and_then(LogicalType::as_integer),
+                        Some(IntegerType::Unsigned(_))
+                    ) {
                         let value = std::str::from_utf8(bytes)
                             .ok()
                             .and_then(|s| s.parse::<u64>().ok())

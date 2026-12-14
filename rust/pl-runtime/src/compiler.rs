@@ -54,11 +54,11 @@ use scalar::{
     CollationCoercibility, Comparison, DateRepresentation, DecimalOp, DivisionByZero, EnumSetId, EnumSetType, FloatingDeclarationError,
     FloatingOperation, FloatingType, FloatingWidth, FractionalSecondsMode, FractionalSecondsPrecision, IntegerOperation,
     IntegerType, IntegerWidth, PhysicalExpr, PhysicalExprKind as Expr, OverflowPolicy,
-    SqlType, Temporal, TemporalType, TextCollation, LobKind, TextLobType, TextType, Truth, Value,
+    LogicalType, LogicalTypeId as Id, Temporal, TemporalType, TextCollation, LobKind, TextLobType, TextType, Truth, Value,
 };
 use std::{collections::{HashMap, HashSet}, ops::Range, sync::Arc};
 
-type SqlArgumentTypeResolver<'a> = dyn Fn(&[u8], &[SqlType], SqlOperandContext) -> Option<SqlArgumentType> + 'a;
+type SqlArgumentTypeResolver<'a> = dyn Fn(&[u8], &[LogicalType], SqlOperandContext) -> Option<SqlArgumentType> + 'a;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SqlOperandContext {
@@ -71,7 +71,7 @@ pub enum SqlOperandContext {
 
 #[derive(Clone, Copy)]
 pub enum SqlArgumentType {
-    Scalar(SqlType),
+    Scalar(LogicalType),
     /// The SQL host supplies the storage class for overload ranking and owns the value.
     DecimalInt,
     /// A SQL value handled by the host without a Rust operand type.
@@ -120,7 +120,7 @@ pub struct PackageScope<'a> {
     pub name_exists: &'a dyn Fn(&[u8]) -> bool,
     pub variable: &'a dyn Fn(&[u8]) -> Option<PackageVariable>,
     pub cursor: &'a dyn Fn(&[u8]) -> PackageCursorLookup,
-    pub can_cast: &'a dyn Fn(SqlArgumentType, SqlType) -> bool,
+    pub can_cast: &'a dyn Fn(SqlArgumentType, LogicalType) -> bool,
 }
 
 #[derive(Clone, Copy)]
@@ -187,14 +187,14 @@ fn refers_to_package_function(node: &Node, scope: PackageScope<'_>) -> bool {
 pub struct PackageVariable {
     pub index: usize,
     pub in_body: bool,
-    pub ty: SqlType,
+    pub ty: LogicalType,
     pub writable: bool,
     pub decimal_int: bool,
 }
 
 pub struct Parameter<'a> {
     pub name: &'a [u8],
-    pub ty: SqlType,
+    pub ty: LogicalType,
     pub output: bool,
 }
 
@@ -264,7 +264,7 @@ pub struct CompiledBody {
 pub struct TriggerField<'a> {
     pub row: TriggerRow,
     pub name: &'a [u8],
-    pub ty: SqlType,
+    pub ty: LogicalType,
     pub writable: bool,
 }
 
@@ -338,7 +338,7 @@ pub struct ProcedureParameter {
 
 #[derive(Clone, Copy)]
 pub enum ProcedureParameterType {
-    Scalar(SqlType),
+    Scalar(LogicalType),
     /// The callee applies its catalog domain to the supplied value.
     EnumSet,
     Record { table_id: u64, accepts_old: bool, accepts_new: bool },
@@ -400,31 +400,30 @@ enum OverloadOperand<'a> {
 }
 
 impl CallTypeClass {
-    fn of(ty: SqlType, dates: DateRepresentation) -> Self {
-        match ty {
-            SqlType::Null => Self::Null,
-            SqlType::Decimal(_) => Self::Decimal,
-            SqlType::Floating(ty) => match ty.width {
-                FloatingWidth::Single => Self::Float,
-                FloatingWidth::Double => Self::Double,
-            },
-            SqlType::Integer(IntegerType::Signed(_)) => Self::Signed,
-            SqlType::Integer(IntegerType::Unsigned(_)) => Self::Unsigned,
-            SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Binary(_) | SqlType::Varbinary(_) => Self::String,
-            SqlType::Text(_) | SqlType::Blob(_) => Self::Lob,
-            SqlType::Json => Self::Json,
-            SqlType::Geometry => Self::Geometry,
-            SqlType::EnumSet(_) | SqlType::EnumSetInner(..) => Self::EnumSet,
-            SqlType::Bit(_) => Self::Bit,
-            SqlType::Temporal(TemporalType::Date) => Self::Date,
+    fn of(ty: LogicalType, dates: DateRepresentation) -> Self {
+        use scalar::LogicalTypeId::*;
+        match ty.id() {
+            Null => Self::Null,
+            Decimal => Self::Decimal,
+            Float | UnsignedFloat => Self::Float,
+            Double | UnsignedDouble => Self::Double,
+            TinyInt | SmallInt | MediumInt | Integer | BigInt => Self::Signed,
+            UnsignedTinyInt | UnsignedSmallInt | UnsignedMediumInt | UnsignedInteger | UnsignedBigInt => Self::Unsigned,
+            Char | Varchar | Binary | Varbinary => Self::String,
+            TinyText | Text | MediumText | LongText | TinyBlob | Blob | MediumBlob | LongBlob => Self::Lob,
+            Json => Self::Json,
+            Geometry => Self::Geometry,
+            Enum | Set | EnumInner | SetInner => Self::EnumSet,
+            Bit => Self::Bit,
+            Date => Self::Date,
             // Epoch DATETIME shares the SQL type class of TIMESTAMP.
-            SqlType::Temporal(TemporalType::DateTime(_)) => match dates {
+            DateTime => match dates {
                 DateRepresentation::Epoch => Self::DateTime,
                 DateRepresentation::Calendar => Self::CalendarDateTime,
             },
-            SqlType::Temporal(TemporalType::Timestamp(_)) => Self::DateTime,
-            SqlType::Temporal(TemporalType::Time(_)) => Self::Time,
-            SqlType::Temporal(TemporalType::Year) => Self::Year,
+            Timestamp => Self::DateTime,
+            Time => Self::Time,
+            Year => Self::Year,
         }
     }
 
@@ -526,14 +525,12 @@ pub struct BoundSql {
     /// Catalog text when its symbol slots differ from the execution markers.
     pub route_sql: Vec<u8>,
     pub sql: Vec<u8>,
-    pub inputs: Vec<SqlType>,
-    pub outputs: Vec<SqlType>,
+    pub inputs: Vec<LogicalType>,
+    pub outputs: Vec<LogicalType>,
 }
 
 const MAX_SCALAR_SOURCE_DEPTH: usize = 60;
-const SIGNED_BIGINT: SqlType = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits64));
-const UNSIGNED_BIGINT: SqlType = SqlType::Integer(IntegerType::Unsigned(IntegerWidth::Bits64));
-const DOUBLE: SqlType = SqlType::Floating(FloatingType::DOUBLE);
+
 
 #[derive(Clone, Copy)]
 enum ArithmeticType {
@@ -544,12 +541,12 @@ enum ArithmeticType {
 }
 
 impl ArithmeticType {
-    fn value_type(self) -> Option<SqlType> {
+    fn value_type(self) -> Option<LogicalType> {
         match self {
             Self::Null => None,
-            Self::Integer(ty) => Some(SqlType::Integer(ty)),
-            Self::Decimal(ty) => Some(SqlType::Decimal(ty.calculation_type())),
-            Self::Floating(ty) => Some(SqlType::Floating(ty)),
+            Self::Integer(ty) => Some(LogicalType::integer(ty)),
+            Self::Decimal(ty) => Some(LogicalType::decimal(ty.calculation_type())),
+            Self::Floating(ty) => Some(LogicalType::floating(ty)),
         }
     }
 
@@ -569,18 +566,14 @@ enum StringType {
 }
 
 impl StringType {
-    fn from_sql_type(ty: SqlType) -> Option<Self> {
-        match ty {
-            SqlType::Varchar(ty) | SqlType::Char(ty) => Some(Self::Text(ty)),
-            SqlType::Varbinary(ty) | SqlType::Binary(ty) => Some(Self::Binary(ty)),
-            _ => None,
-        }
+    fn from_logical_type(ty: LogicalType) -> Option<Self> {
+        ty.as_character().map(Self::Text).or_else(|| ty.as_binary().map(Self::Binary))
     }
 
-    fn sql_type(self) -> SqlType {
+    fn logical_type(self) -> LogicalType {
         match self {
-            Self::Text(ty) => SqlType::Varchar(ty),
-            Self::Binary(ty) => SqlType::Varbinary(ty),
+            Self::Text(ty) => LogicalType::varchar(ty),
+            Self::Binary(ty) => LogicalType::varbinary(ty),
         }
     }
 
@@ -636,15 +629,15 @@ enum ChoiceType {
 }
 
 impl ChoiceType {
-    fn value_type(self) -> Option<SqlType> {
+    fn value_type(self) -> Option<LogicalType> {
         match self {
             Self::Numeric(ty) => ty.value_type(),
-            Self::Bit(ty) => Some(SqlType::Bit(ty)),
-            Self::Temporal(ty) => Some(SqlType::Temporal(ty)),
-            Self::String { ty, fixed: false } => Some(ty.sql_type()),
+            Self::Bit(ty) => Some(LogicalType::bit(ty)),
+            Self::Temporal(ty) => Some(LogicalType::temporal(ty)),
+            Self::String { ty, fixed: false } => Some(ty.logical_type()),
             Self::String { ty, fixed: true } => Some(match ty {
-                StringType::Text(ty) => SqlType::Char(ty),
-                StringType::Binary(ty) => SqlType::Binary(ty),
+                StringType::Text(ty) => LogicalType::char(ty),
+                StringType::Binary(ty) => LogicalType::binary(ty),
             }),
         }
     }
@@ -665,10 +658,10 @@ enum NumericComparison {
 }
 
 impl NumericComparison {
-    fn for_type(ty: Option<SqlType>) -> Self {
+    fn for_type(ty: Option<LogicalType>) -> Self {
         match ty {
-            Some(SqlType::Decimal(_)) => Self::Decimal,
-            Some(SqlType::Floating(_)) => Self::Double,
+            Some(ty) if ty.id() == Id::Decimal => Self::Decimal,
+            Some(ty) if ty.is_floating() => Self::Double,
             _ => Self::Integer,
         }
     }
@@ -1136,7 +1129,7 @@ enum Assignment<'a> {
 
 enum RoutineValue<'a> {
     Scalar { input: Input<'a>, syntax: &'a Node },
-    Sql { expression: PlSqlExpression<'a>, ty: Option<SqlType> },
+    Sql { expression: PlSqlExpression<'a>, ty: Option<LogicalType> },
 }
 
 impl<'a> RoutineValue<'a> {
@@ -1160,7 +1153,7 @@ impl<'a> RoutineValue<'a> {
     fn decode_case_operand(node: &'a Node) -> Option<Self> {
         if strip_parentheses(node).kind() == NodeKind::DateLiteral {
             let expression = PlSqlExpression::local_scalar(node)?;
-            Some(Self::Sql { expression, ty: Some(SqlType::Temporal(TemporalType::Date)) })
+            Some(Self::Sql { expression, ty: Some(LogicalType::DATE) })
         } else {
             Self::decode_typed_value(node)
         }
@@ -1764,7 +1757,7 @@ impl<'a> Predicate<'a> {
 #[derive(Clone, Copy)]
 struct Binding {
     slot: Slot,
-    ty: SqlType,
+    ty: LogicalType,
 }
 
 enum BoundAssignment {
@@ -1832,13 +1825,13 @@ struct BoundSqlExpression {
 struct BoundSqlValue {
     command: crate::SqlId,
     bindings: Box<[Arc<PhysicalExpr>]>,
-    output: Option<SqlType>,
+    output: Option<LogicalType>,
 }
 
 #[derive(Clone)]
 struct CaseOperand {
     value: Arc<PhysicalExpr>,
-    ty: Option<SqlType>,
+    ty: Option<LogicalType>,
     host_result: Option<crate::SqlId>,
 }
 
@@ -1903,7 +1896,7 @@ struct Binder<'a> {
     instructions: Vec<Instruction>,
     enum_sets: Vec<EnumSetType>,
     options: CompileOptions<'a>,
-    return_type: Option<SqlType>,
+    return_type: Option<LogicalType>,
     source: &'a [u8],
     sql_commands: Vec<BoundSql>,
     handlers: Vec<BoundHandler>,
@@ -1915,7 +1908,7 @@ struct Binder<'a> {
     visible_label_start: usize,
     closed_labels: Vec<(&'a [u8], LabelKind)>,
     first_use_error: Option<FirstUseError>,
-    positional_types: &'a [SqlType],
+    positional_types: &'a [LogicalType],
     trigger: TriggerBindings,
     package_reads: HashMap<Vec<u8>, Binding>,
     references_package_state: bool,
@@ -1925,7 +1918,7 @@ struct Binder<'a> {
 }
 
 impl<'a> Binder<'a> {
-    fn declare(&mut self, name: &[u8], ty: SqlType) -> Result<Binding, CompileError> {
+    fn declare(&mut self, name: &[u8], ty: LogicalType) -> Result<Binding, CompileError> {
         let scope = &mut self
             .scopes
             .last_mut()
@@ -1957,11 +1950,11 @@ impl<'a> Binder<'a> {
         self.lookup(name).or_else(|| self.package_reads.get(&name.to_ascii_lowercase()).copied())
     }
 
-    fn input_type(&self, input: &Input<'_>) -> Result<Option<SqlType>, CompileError> {
+    fn input_type(&self, input: &Input<'_>) -> Result<Option<LogicalType>, CompileError> {
         match input {
-            Input::EnumSetAsDouble(_) => Ok(Some(SqlType::Floating(FloatingType::computed(FloatingWidth::Double, None)))),
-            Input::Literal(Value::Float64(_)) => Ok(Some(DOUBLE)),
-            Input::DateLiteral => Ok(Some(SqlType::Temporal(TemporalType::Date))),
+            Input::EnumSetAsDouble(_) => Ok(Some(LogicalType::DOUBLE)),
+            Input::Literal(Value::Float64(_)) => Ok(Some(LogicalType::DOUBLE)),
+            Input::DateLiteral => Ok(Some(LogicalType::DATE)),
             Input::Positional(index) => self.positional_types.get(*index).copied()
                 .map(Some).ok_or(CompileError::Unsupported),
             Input::TriggerField(row, name) => Ok(Some(self.trigger.lookup(*row, name)?.local.ty)),
@@ -1970,26 +1963,23 @@ impl<'a> Binder<'a> {
                 .map(|binding| Some(binding.ty))
                 .ok_or_else(|| CompileError::UnknownSource(name.to_vec())),
             Input::Literal(Value::Binary(bytes)) => {
-                Ok(Some(SqlType::Varbinary(BinaryStringType {
+                Ok(Some(LogicalType::varbinary(BinaryStringType {
                     max_bytes: u32::try_from(bytes.len()).map_err(|_| CompileError::Unsupported)?,
                     coercibility: CollationCoercibility::Coercible,
                 })))
             }
-            Input::String(_, max_chars) => Ok(Some(SqlType::Varchar(CharacterType {
+            Input::String(_, max_chars) => Ok(Some(LogicalType::varchar(CharacterType {
                 max_chars: *max_chars,
                 text: self.connection_text(CollationCoercibility::Coercible)?,
             }))),
             Input::Collate(operand, collation) => {
-                let Some(source @ (SqlType::Varchar(mut ty) | SqlType::Char(mut ty))) =
-                    self.input_type(operand)?
-                else {
-                    return Err(CompileError::Unsupported);
-                };
+                let source = self.input_type(operand)?.ok_or(CompileError::Unsupported)?;
+                let mut ty = source.as_character().ok_or(CompileError::Unsupported)?;
                 ty.text = TextType::utf8mb4(*collation, CollationCoercibility::Explicit);
-                Ok(Some(if matches!(source, SqlType::Char(_)) {
-                    SqlType::Char(ty)
+                Ok(Some(if source.id() == Id::Char {
+                    LogicalType::char(ty)
                 } else {
-                    SqlType::Varchar(ty)
+                    LogicalType::varchar(ty)
                 }))
             }
             Input::Arithmetic(operation, operands) => Ok(self
@@ -1999,20 +1989,20 @@ impl<'a> Binder<'a> {
             Input::Quotient(operands) => Ok(self.quotient_operation(operands)?.1.value_type()),
             Input::Choice(choice) => Ok(self.choice_type(choice)?.value_type()),
             Input::TextBuiltin(builtin) => self.text_builtin_type(builtin).map(Some),
-            Input::Bitwise(..) | Input::InvertBits(_) => Ok(Some(UNSIGNED_BIGINT)),
-            Input::Predicate(_) => Ok(Some(SIGNED_BIGINT)),
+            Input::Bitwise(..) | Input::InvertBits(_) => Ok(Some(LogicalType::UNSIGNED_BIGINT)),
+            Input::Predicate(_) => Ok(Some(LogicalType::BIGINT)),
             Input::Negate(operand) => {
                 let ty = self.input_type(operand)?;
-                Ok(Some(match ty {
-                    Some(SqlType::Floating(ty)) => SqlType::Floating(FloatingType::computed(
+                Ok(Some(match ty.and_then(LogicalType::as_floating) {
+                    Some(ty) => LogicalType::floating(FloatingType::computed(
                         FloatingWidth::Double, ty.scale(),
                     )),
-                    _ => SIGNED_BIGINT,
+                    _ => LogicalType::BIGINT,
                 }))
             }
-            Input::IntegerCast(ty, _) => Ok(Some(SqlType::Integer(*ty))),
-            Input::TemporalCast(ty, _) => Ok(Some(SqlType::Temporal(*ty))),
-            Input::StatementTimestamp { precision, .. } => Ok(Some(SqlType::Temporal(TemporalType::DateTime(*precision)))),
+            Input::IntegerCast(ty, _) => Ok(Some(LogicalType::integer(*ty))),
+            Input::TemporalCast(ty, _) => Ok(Some(LogicalType::temporal(*ty))),
+            Input::StatementTimestamp { precision, .. } => Ok(Some(LogicalType::temporal(TemporalType::DateTime(*precision)))),
             _ => Ok(None),
         }
     }
@@ -2050,9 +2040,9 @@ impl<'a> Binder<'a> {
         Ok(Some(ty))
     }
 
-    fn text_builtin_type(&self, builtin: &TextBuiltin<'_>) -> Result<SqlType, CompileError> {
+    fn text_builtin_type(&self, builtin: &TextBuiltin<'_>) -> Result<LogicalType, CompileError> {
         let result = match builtin {
-            TextBuiltin::Length { .. } => return Ok(SIGNED_BIGINT),
+            TextBuiltin::Length { .. } => return Ok(LogicalType::BIGINT),
             TextBuiltin::Substring { input, .. } => self.string_argument_type(input)?,
             TextBuiltin::Concat(inputs) => {
                 let mut result: Option<StringType> = None;
@@ -2080,7 +2070,7 @@ impl<'a> Binder<'a> {
                 text.text.coercibility = CollationCoercibility::Coercible;
             }
         }
-        Ok(ty.sql_type())
+        Ok(ty.logical_type())
     }
 
     fn bind_string_argument(
@@ -2088,9 +2078,9 @@ impl<'a> Binder<'a> {
         input: &Input<'_>,
         binary: bool,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        if let Some(ty @ (SqlType::Text(_) | SqlType::Blob(_))) = self.input_type(input)? {
+        if let Some(ty) = self.input_type(input)?.filter(|ty| ty.is_lob()) {
             let value = self.bind_input(input, Some(ty))?;
-            return if binary && matches!(ty, SqlType::Text(_)) {
+            return if binary && ty.as_text_lob().is_some() {
                 physical_expr(Expr::ToBinary(value))
             } else {
                 Ok(value)
@@ -2098,11 +2088,11 @@ impl<'a> Binder<'a> {
         }
         let ty = self.choice_operand_type(input)?.value_type();
         let convert = match ty {
-            Some(SqlType::Decimal(_) | SqlType::Floating(_) | SqlType::Bit(_)) => {
+            Some(ty) if ty.is_floating() || matches!(ty.id(), Id::Decimal | Id::Bit) => {
                 return Err(CompileError::Unsupported);
             }
-            Some(SqlType::Integer(_)) => true,
-            Some(SqlType::Varchar(_) | SqlType::Char(_)) => binary,
+            Some(ty) if ty.is_integer() => true,
+            Some(ty) if ty.as_character().is_some() => binary,
             _ => false,
         };
         let input = self.bind_input(input, ty)?;
@@ -2121,7 +2111,7 @@ impl<'a> Binder<'a> {
     fn bind_text_builtin(
         &mut self,
         builtin: &TextBuiltin<'_>,
-        ty: SqlType,
+        ty: LogicalType,
     ) -> Result<Expr, CompileError> {
         if let TextBuiltin::Length { input, characters } = builtin {
             let input = self.bind_string_argument(input, false)?;
@@ -2131,7 +2121,7 @@ impl<'a> Binder<'a> {
                 Expr::ByteLength(input)
             });
         }
-        let ty = StringType::from_sql_type(ty).ok_or(CompileError::InvalidProgram)?;
+        let ty = StringType::from_logical_type(ty).ok_or(CompileError::InvalidProgram)?;
         let binary = matches!(ty, StringType::Binary(_));
         let text_type = ty.text_type();
         Ok(match builtin {
@@ -2141,10 +2131,10 @@ impl<'a> Binder<'a> {
                 length,
             } => Expr::Substring {
                 input: self.bind_string_argument(input, binary)?,
-                position: self.bind_input(position, Some(SIGNED_BIGINT))?,
+                position: self.bind_input(position, Some(LogicalType::BIGINT))?,
                 length: length
                     .as_ref()
-                    .map(|input| self.bind_input(input, Some(SIGNED_BIGINT)))
+                    .map(|input| self.bind_input(input, Some(LogicalType::BIGINT)))
                     .transpose()?,
                 text_type,
             },
@@ -2279,7 +2269,7 @@ impl<'a> Binder<'a> {
 
     fn bit_operand_type(&self, input: &Input<'_>) -> Result<Option<BitType>, CompileError> {
         if matches!(input, Input::Variable(_) | Input::Choice(_)) {
-            if let Some(SqlType::Bit(ty)) = self.input_type(input)? {
+            if let Some(ty) = self.input_type(input)?.and_then(LogicalType::as_bit) {
                 return Ok(Some(ty));
             }
         }
@@ -2338,28 +2328,25 @@ impl<'a> Binder<'a> {
                     None => self.integer_operand_type(input)?,
                 };
                 match ty {
-                    Some(actual @ (SqlType::Varchar(ty) | SqlType::Char(ty))) => {
+                    Some(actual) if let Some(ty) = actual.as_character() => {
                         return Ok(ChoiceType::String {
                             ty: StringType::Text(ty),
-                            fixed: matches!(actual, SqlType::Char(_)),
+                            fixed: actual.id() == Id::Char,
                         })
                     }
-                    Some(actual @ (SqlType::Varbinary(ty) | SqlType::Binary(ty))) => {
+                    Some(actual) if let Some(ty) = actual.as_binary() => {
                         return Ok(ChoiceType::String {
                             ty: StringType::Binary(ty),
-                            fixed: matches!(actual, SqlType::Binary(_)),
+                            fixed: actual.id() == Id::Binary,
                         })
                     }
-                    Some(SqlType::Decimal(ty)) => ArithmeticType::Decimal(ty.into()),
-                    Some(SqlType::Integer(ty)) => ArithmeticType::Integer(ty),
-                    Some(SqlType::Floating(ty)) => ArithmeticType::Floating(ty),
-                    Some(SqlType::Bit(ty)) => return Ok(ChoiceType::Bit(ty)),
-                    Some(SqlType::Temporal(ty)) => return Ok(ChoiceType::Temporal(ty)),
-                    Some(SqlType::Text(_) | SqlType::Blob(_) | SqlType::Json | SqlType::Geometry
-                        | SqlType::EnumSet(_) | SqlType::EnumSetInner(..)) => {
-                        return Err(CompileError::Unsupported);
-                    }
-                    Some(SqlType::Null) | None => ArithmeticType::Null,
+                    Some(actual) if let Some(ty) = actual.as_decimal() => ArithmeticType::Decimal(ty.into()),
+                    Some(actual) if let Some(ty) = actual.as_integer() => ArithmeticType::Integer(ty),
+                    Some(actual) if let Some(ty) = actual.as_floating() => ArithmeticType::Floating(ty),
+                    Some(actual) if let Some(ty) = actual.as_bit() => return Ok(ChoiceType::Bit(ty)),
+                    Some(actual) if let Some(ty) = actual.as_temporal() => return Ok(ChoiceType::Temporal(ty)),
+                    Some(LogicalType::NULL) | None => ArithmeticType::Null,
+                    _ => return Err(CompileError::Unsupported),
                 }
             }
         };
@@ -2579,7 +2566,7 @@ impl<'a> Binder<'a> {
         Ok(false)
     }
 
-    fn numeric_comparison_type(&self, input: &Input<'_>) -> Result<Option<SqlType>, CompileError> {
+    fn numeric_comparison_type(&self, input: &Input<'_>) -> Result<Option<LogicalType>, CompileError> {
         let ty = self.choice_operand_type(input)?;
         match ty {
             ChoiceType::Numeric(_) | ChoiceType::Bit(_) => Ok(ty.value_type()),
@@ -2595,12 +2582,12 @@ impl<'a> Binder<'a> {
     fn coerce_numeric_comparison(
         &mut self,
         id: Arc<PhysicalExpr>,
-        ty: Option<SqlType>,
+        ty: Option<LogicalType>,
         domain: NumericComparison,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
         match domain {
             NumericComparison::Double => self.widen_to_double(id, ty),
-            NumericComparison::Decimal if matches!(ty, Some(SqlType::Integer(_) | SqlType::Bit(_))) => {
+            NumericComparison::Decimal if ty.is_some_and(|ty| ty.is_integer() || ty.id() == Id::Bit) => {
                 physical_expr(Expr::IntegerToDecimal(id))
             }
             _ => Ok(id),
@@ -2610,8 +2597,8 @@ impl<'a> Binder<'a> {
     fn numeric_comparison_pair(
         &mut self,
         comparison: Comparison,
-        left: (Arc<PhysicalExpr>, Option<SqlType>),
-        right: (Arc<PhysicalExpr>, Option<SqlType>),
+        left: (Arc<PhysicalExpr>, Option<LogicalType>),
+        right: (Arc<PhysicalExpr>, Option<LogicalType>),
         fixed_scale: Option<u8>,
     ) -> Result<(BinaryOp, Arc<PhysicalExpr>, Arc<PhysicalExpr>), CompileError> {
         let domain = NumericComparison::for_type(left.1).max(NumericComparison::for_type(right.1));
@@ -2692,43 +2679,33 @@ impl<'a> Binder<'a> {
         }
     }
 
-    fn check_input_type(target: Option<SqlType>, source: SqlType) -> Result<(), CompileError> {
-        match (target, source) {
-            (Some(SqlType::Temporal(target)), SqlType::Temporal(source)) if target.same_kind(source) => Ok(()),
-            (Some(SqlType::Floating(target)), SqlType::Floating(source)) if target == source => Ok(()),
-            (None, _)
-            | (Some(SqlType::Json), SqlType::Json)
-            | (Some(SqlType::Geometry), SqlType::Geometry)
-            | (Some(SqlType::Decimal(_)), SqlType::Decimal(_))
-            | (Some(SqlType::Bit(_)), SqlType::Bit(_))
-            | (
-                Some(SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Text(_)),
-                SqlType::Varchar(_) | SqlType::Char(_) | SqlType::Text(_),
-            )
-            | (
-                Some(SqlType::Varbinary(_) | SqlType::Binary(_) | SqlType::Blob(_)),
-                SqlType::Varbinary(_) | SqlType::Binary(_) | SqlType::Blob(_),
-            )
-            | (
-                Some(SqlType::Integer(IntegerType::Signed(_))),
-                SqlType::Integer(IntegerType::Signed(_)),
-            )
-            | (
-                Some(SqlType::Integer(IntegerType::Unsigned(_))),
-                SqlType::Integer(IntegerType::Unsigned(_)),
-            ) => Ok(()),
-            (Some(SqlType::EnumSet(target)), SqlType::EnumSet(source)) if target == source => Ok(()),
-            _ => Err(CompileError::Unsupported),
-        }
+    fn check_input_type(target: Option<LogicalType>, source: LogicalType) -> Result<(), CompileError> {
+        let Some(target) = target else { return Ok(()) };
+        let compatible = match target.id() {
+            Id::Null | Id::EnumInner | Id::SetInner => false,
+            Id::Float | Id::UnsignedFloat | Id::Double | Id::UnsignedDouble
+            | Id::Enum | Id::Set => target == source,
+            Id::Char | Id::Varchar | Id::TinyText | Id::Text | Id::MediumText | Id::LongText =>
+                source.text_type().is_some(),
+            Id::Binary | Id::Varbinary | Id::TinyBlob | Id::Blob | Id::MediumBlob | Id::LongBlob =>
+                source.is_binary_string(),
+            Id::TinyInt | Id::SmallInt | Id::MediumInt | Id::Integer | Id::BigInt =>
+                matches!(source.as_integer(), Some(IntegerType::Signed(_))),
+            Id::UnsignedTinyInt | Id::UnsignedSmallInt | Id::UnsignedMediumInt | Id::UnsignedInteger
+            | Id::UnsignedBigInt => matches!(source.as_integer(), Some(IntegerType::Unsigned(_))),
+            Id::Date | Id::DateTime | Id::Time | Id::Timestamp | Id::Year
+            | Id::Json | Id::Geometry | Id::Decimal | Id::Bit => target.id() == source.id(),
+        };
+        compatible.then_some(()).ok_or(CompileError::Unsupported)
     }
 
-    fn integer_operand_type(&self, input: &Input<'_>) -> Result<Option<SqlType>, CompileError> {
+    fn integer_operand_type(&self, input: &Input<'_>) -> Result<Option<LogicalType>, CompileError> {
         match input {
-            Input::Integer(value) if i64::try_from(*value).is_ok() => Ok(Some(SIGNED_BIGINT)),
-            Input::Integer(value) if u64::try_from(*value).is_ok() => Ok(Some(UNSIGNED_BIGINT)),
+            Input::Integer(value) if i64::try_from(*value).is_ok() => Ok(Some(LogicalType::BIGINT)),
+            Input::Integer(value) if u64::try_from(*value).is_ok() => Ok(Some(LogicalType::UNSIGNED_BIGINT)),
             Input::Literal(Value::Null) => Ok(None),
             _ => match self.input_type(input)? {
-                ty @ Some(SqlType::Integer(_) | SqlType::Bit(_)) => Ok(ty),
+                Some(ty) if ty.is_integer() || ty.id() == Id::Bit => Ok(Some(ty)),
                 _ => Err(CompileError::Unsupported),
             },
         }
@@ -2747,7 +2724,7 @@ impl<'a> Binder<'a> {
     fn bind_numeric_value(
         &mut self,
         input: &Input<'_>,
-    ) -> Result<(Arc<PhysicalExpr>, Option<SqlType>), CompileError> {
+    ) -> Result<(Arc<PhysicalExpr>, Option<LogicalType>), CompileError> {
         let source = self.arithmetic_operand_type(input)?.value_type();
         let id = self.bind_arithmetic_input(input, source)?;
         Ok((id, source))
@@ -2756,17 +2733,17 @@ impl<'a> Binder<'a> {
     fn bind_arithmetic_input(
         &mut self,
         input: &Input<'_>,
-        ty: Option<SqlType>,
+        ty: Option<LogicalType>,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
         if let Some(ty) = self.bit_operand_type(input)? {
-            let input = self.bind_input(input, Some(SqlType::Bit(ty)))?;
+            let input = self.bind_input(input, Some(LogicalType::bit(ty)))?;
             return physical_expr(Expr::ReinterpretInteger { input, signed: false });
         }
         self.bind_input(input, ty)
     }
 
-    fn widen_to_double(&mut self, input: Arc<PhysicalExpr>, source: Option<SqlType>) -> Result<Arc<PhysicalExpr>, CompileError> {
-        if matches!(source, Some(SqlType::Floating(ty)) if ty.width == FloatingWidth::Double) {
+    fn widen_to_double(&mut self, input: Arc<PhysicalExpr>, source: Option<LogicalType>) -> Result<Arc<PhysicalExpr>, CompileError> {
+        if matches!(source.map(LogicalType::id), Some(Id::Double | Id::UnsignedDouble)) {
             Ok(input)
         } else {
             physical_expr(Expr::ToDouble(input))
@@ -2795,11 +2772,11 @@ impl<'a> Binder<'a> {
     fn bind_input(
         &mut self,
         input: &Input<'_>,
-        target: Option<SqlType>,
+        target: Option<LogicalType>,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
         let expression = match input {
             Input::EnumSetAsDouble(slot) => {
-                Self::check_input_type(target, SqlType::Floating(FloatingType::computed(FloatingWidth::Double, None)))?;
+                Self::check_input_type(target, LogicalType::DOUBLE)?;
                 Expr::ToDouble(PhysicalExpr::input(scalar::InputSlot(*slot)))
             }
             Input::Variable(name) => {
@@ -2824,26 +2801,23 @@ impl<'a> Binder<'a> {
                 if let Some(ty) = self.input_type(input)? {
                     Self::check_input_type(target, ty)?;
                 } else if !value.is_null()
-                    && (matches!(target, Some(SqlType::Integer(_) | SqlType::Bit(_)))
-                        || target.and_then(StringType::from_sql_type).is_some())
+                    && (target.is_some_and(|ty| ty.is_integer() || ty.id() == Id::Bit)
+                        || target.and_then(StringType::from_logical_type).is_some())
                 {
                     return Err(CompileError::Unsupported);
                 }
                 Expr::Constant(value.clone())
             }
             Input::String(bytes, _) => {
-                let Some(ty @ SqlType::Varchar(source)) = self.input_type(input)? else {
-                    return Err(CompileError::InvalidProgram);
-                };
+                let ty = self.input_type(input)?.filter(|ty| ty.id() == Id::Varchar)
+                    .ok_or(CompileError::InvalidProgram)?;
+                let source = ty.as_character().ok_or(CompileError::InvalidProgram)?;
                 Self::check_input_type(target, ty)?;
                 Expr::Constant(Value::Text(Arc::from(*bytes), source.text))
             }
             Input::Collate(operand, _) => {
-                let Some(ty @ (SqlType::Varchar(source) | SqlType::Char(source))) =
-                    self.input_type(input)?
-                else {
-                    return Err(CompileError::InvalidProgram);
-                };
+                let ty = self.input_type(input)?.ok_or(CompileError::InvalidProgram)?;
+                let source = ty.as_character().ok_or(CompileError::InvalidProgram)?;
                 Self::check_input_type(target, ty)?;
                 Expr::ToUtf8Text {
                     input: self.bind_input(operand, Some(ty))?,
@@ -2856,7 +2830,7 @@ impl<'a> Binder<'a> {
                 self.bind_text_builtin(builtin, ty)?
             }
             Input::Predicate(predicate) => {
-                Self::check_input_type(target, SIGNED_BIGINT)?;
+                Self::check_input_type(target, LogicalType::BIGINT)?;
                 self.bind_predicate(predicate)?
             }
             Input::Choice(choice) => {
@@ -2880,36 +2854,36 @@ impl<'a> Binder<'a> {
                 self.bind_arithmetic_values(operation, operands)?
             }
             Input::Bitwise(operation, operands) => {
-                Self::check_input_type(target, UNSIGNED_BIGINT)?;
+                Self::check_input_type(target, LogicalType::UNSIGNED_BIGINT)?;
                 let [left, right] = operands.as_ref();
                 let left = self.bind_integer_operand(left)?;
                 let right = self.bind_integer_operand(right)?;
                 Expr::Binary(BinaryOp::Bitwise(*operation), left, right)
             }
             Input::InvertBits(input) => {
-                Self::check_input_type(target, UNSIGNED_BIGINT)?;
+                Self::check_input_type(target, LogicalType::UNSIGNED_BIGINT)?;
                 Expr::InvertBits(self.bind_integer_operand(input)?)
             }
             Input::Negate(operand) => {
                 let ty = self.input_type(input)?.ok_or(CompileError::InvalidProgram)?;
                 Self::check_input_type(target, ty)?;
-                if matches!(ty, SqlType::Floating(_)) {
+                if ty.is_floating() {
                     Expr::NegateDouble(self.bind_as_double(operand)?)
                 } else if self.bit_operand_type(operand)?.is_some() {
                     Expr::NegateInteger(self.bind_input(operand, None)?)
                 } else {
-                    Expr::NegateInteger(self.bind_input(operand, Some(SIGNED_BIGINT))?)
+                    Expr::NegateInteger(self.bind_input(operand, Some(LogicalType::BIGINT))?)
                 }
             }
             Input::IntegerCast(ty, input) => {
-                Self::check_input_type(target, SqlType::Integer(*ty))?;
+                Self::check_input_type(target, LogicalType::integer(*ty))?;
                 Expr::ReinterpretInteger {
                     input: self.bind_integer_operand(input)?,
                     signed: matches!(ty, IntegerType::Signed(_)),
                 }
             }
             Input::TemporalCast(ty, input) => {
-                Self::check_input_type(target, SqlType::Temporal(*ty))?;
+                Self::check_input_type(target, LogicalType::temporal(*ty))?;
                 Expr::AssignTemporal {
                     input: self.bind_temporal_input(input, *ty)?,
                     target: *ty,
@@ -2919,22 +2893,16 @@ impl<'a> Binder<'a> {
                 }
             }
             Input::StatementTimestamp { utc, precision } => {
-                Self::check_input_type(target, SqlType::Temporal(TemporalType::DateTime(*precision)))?;
+                Self::check_input_type(target, LogicalType::temporal(TemporalType::DateTime(*precision)))?;
                 Expr::StatementTimestamp { utc: *utc, precision: *precision, dates: self.options.date_representation }
             }
             Input::Integer(value) => Expr::Constant(match target {
-                Some(
-                    SqlType::Varchar(_)
-                    | SqlType::Varbinary(_)
-                    | SqlType::Char(_)
-                    | SqlType::Binary(_)
-                    | SqlType::Bit(_)
-                    | SqlType::Temporal(_),
-                ) => return Err(CompileError::Unsupported),
-                Some(SqlType::Integer(IntegerType::Signed(_))) => {
+                Some(ty) if ty.is_temporal() || matches!(ty.id(), Id::Varchar | Id::Varbinary
+                    | Id::Char | Id::Binary | Id::Bit) => return Err(CompileError::Unsupported),
+                Some(ty) if let Some(IntegerType::Signed(_)) = ty.as_integer() => {
                     Value::Signed((*value).try_into().map_err(|_| CompileError::Unsupported)?)
                 }
-                Some(SqlType::Integer(IntegerType::Unsigned(_))) => {
+                Some(ty) if let Some(IntegerType::Unsigned(_)) = ty.as_integer() => {
                     Value::Unsigned((*value).try_into().map_err(|_| CompileError::Unsupported)?)
                 }
                 _ => Value::Decimal(Arc::new(Decimal::from_integer(*value))),
@@ -2946,37 +2914,35 @@ impl<'a> Binder<'a> {
     fn bind_assignment(
         &mut self,
         input: &Input<'_>,
-        target: SqlType,
+        target: LogicalType,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        if let SqlType::EnumSet(id) = target {
+        if let Some(id) = target.as_enum_set() {
             return self.bind_enum_set_assignment(input, id);
         }
         let source = self.input_type(input)?;
-        let input_id = match (target, source) {
-            (SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Text(_), Some(SqlType::EnumSet(id))) => {
-                self.bind_enum_set_text(input, id)?
-            }
-            (SqlType::Varbinary(_) | SqlType::Binary(_) | SqlType::Blob(_), _) => self.bind_string_argument(input, true)?,
-            (SqlType::Char(_), _) => self.bind_string_argument(input, false)?,
-            (SqlType::Floating(_), _) => {
+        let input_id = match (target.id(), source.and_then(LogicalType::as_enum_set)) {
+            (_, Some(id)) if target.text_type().is_some() => self.bind_enum_set_text(input, id)?,
+            _ if target.is_binary_string() => self.bind_string_argument(input, true)?,
+            (Id::Char, _) => self.bind_string_argument(input, false)?,
+            _ if target.is_floating() => {
                 let (input, source) = self.bind_numeric_assignment_input(input, target)?;
                 if source == Some(target) {
                     return Ok(input);
                 }
                 input
             }
-            (SqlType::Decimal(_), _) if matches!(input, Input::Integer(_)) => {
+            (Id::Decimal, _) if matches!(input, Input::Integer(_)) => {
                 self.bind_input(input, Some(target))?
             }
-            (SqlType::Integer(_) | SqlType::Decimal(_) | SqlType::Bit(_), _) => {
+            _ if target.is_integer() || matches!(target.id(), Id::Decimal | Id::Bit) => {
                 self.bind_numeric_assignment_input(input, target)?.0
             }
-            (SqlType::Temporal(ty), _) => self.bind_temporal_input(input, ty)?,
+            _ if let Some(ty) = target.as_temporal() => self.bind_temporal_input(input, ty)?,
             _ => self.bind_input(input, Some(target))?,
         };
         let overflow = self.options.overflow;
-        let expression = match target {
-            SqlType::Char(width) => {
+        let expression = match target.id() {
+            Id::Char if let Some(width) = target.as_character() => {
                 if source == Some(target) {
                     // An already resolved CHAR of the same width and collation is copied as is.
                     return Ok(input_id);
@@ -2990,7 +2956,7 @@ impl<'a> Binder<'a> {
                     },
                 }
             }
-            SqlType::Temporal(target) => Expr::AssignTemporal {
+            _ if let Some(target) = target.as_temporal() => Expr::AssignTemporal {
                 input: input_id,
                 target,
                 mode: self.options.fractional_seconds_mode,
@@ -3003,23 +2969,26 @@ impl<'a> Binder<'a> {
     }
 
     fn enum_set(&self, id: EnumSetId) -> Result<EnumSetType, CompileError> {
-        self.enum_sets.get(id.0).cloned().ok_or(CompileError::InvalidProgram)
+        id.resolve(&self.enum_sets).cloned().ok_or(CompileError::InvalidProgram)
     }
 
     fn bind_enum_set_text(&mut self, input: &Input<'_>, id: EnumSetId) -> Result<Arc<PhysicalExpr>, CompileError> {
         let source = self.enum_set(id)?;
         let text_type = TextType::utf8mb4(source.collation(), CollationCoercibility::Implicit);
-        let input = self.bind_input(input, Some(SqlType::EnumSet(id)))?;
+        let input = self.bind_input(input, Some(LogicalType::enum_set(id)))?;
         physical_expr(Expr::EnumSetToText { input, source, text_type })
     }
 
     fn bind_enum_set_assignment(&mut self, input: &Input<'_>, id: EnumSetId) -> Result<Arc<PhysicalExpr>, CompileError> {
         let target = self.enum_set(id)?;
         let input = match self.input_type(input)? {
-            Some(SqlType::EnumSet(source)) if self.enum_set(source)? == target =>
-                return self.bind_input(input, Some(SqlType::EnumSet(source))),
-            Some(SqlType::EnumSet(source)) => self.bind_enum_set_text(input, source)?,
-            Some(source @ (SqlType::Char(_) | SqlType::Varchar(_) | SqlType::Integer(_))) =>
+            Some(source) if let Some(domain) = source.as_enum_set() => {
+                if self.enum_set(domain)? == target {
+                    return self.bind_input(input, Some(source));
+                }
+                self.bind_enum_set_text(input, domain)?
+            }
+            Some(source) if source.is_integer() || source.as_character().is_some() =>
                 self.bind_input(input, Some(source))?,
             None if matches!(input, Input::Literal(Value::Null)) => return self.bind_input(input, None),
             None if matches!(input, Input::Integer(_)) => self.bind_integer_operand(input)?,
@@ -3033,30 +3002,30 @@ impl<'a> Binder<'a> {
         input: &Input<'_>,
         target: TemporalType,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        let expected = match self.input_type(input)? {
-            Some(SqlType::Temporal(source)) if target.converts_from_without_context(source)
+        let expected = match self.input_type(input)?.and_then(LogicalType::as_temporal) {
+            Some(source) if target.converts_from_without_context(source)
                 || target.converts_using_time_zone(source)
                 || target.converts_using_statement_date(source) => source,
             _ => target,
         };
-        self.bind_input(input, Some(SqlType::Temporal(expected)))
+        self.bind_input(input, Some(LogicalType::temporal(expected)))
     }
 
     fn bind_numeric_assignment_input(
         &mut self,
         input: &Input<'_>,
-        target: SqlType,
-    ) -> Result<(Arc<PhysicalExpr>, Option<SqlType>), CompileError> {
+        target: LogicalType,
+    ) -> Result<(Arc<PhysicalExpr>, Option<LogicalType>), CompileError> {
         let source = self.input_type(input)?;
-        match (target, source) {
-            (_, Some(SqlType::Bit(_))) => Ok((self.bind_input(input, source)?, source)),
-            (SqlType::Bit(_), Some(SqlType::Varbinary(binary) | SqlType::Binary(binary)))
-                if binary.max_bytes <= 8
-                    && !matches!(input, Input::Literal(Value::Binary(bytes)) if bytes.is_empty()) =>
+        match source {
+            Some(ty) if ty.id() == Id::Bit => Ok((self.bind_input(input, source)?, source)),
+            Some(ty) if target.id() == Id::Bit
+                && ty.as_binary().is_some_and(|binary| binary.max_bytes <= 8)
+                && !matches!(input, Input::Literal(Value::Binary(bytes)) if bytes.is_empty()) =>
             {
                 Ok((self.bind_input(input, source)?, source))
             }
-            (SqlType::Bit(_), Some(SqlType::Floating(_))) => Err(CompileError::Unsupported),
+            Some(ty) if target.id() == Id::Bit && ty.is_floating() => Err(CompileError::Unsupported),
             _ => self.bind_numeric_value(input),
         }
     }
@@ -3064,7 +3033,7 @@ impl<'a> Binder<'a> {
     fn bind_local(&mut self, declaration: Declaration<'a>) -> Result<(), CompileError> {
         let before = self.instructions.len();
         let ty = match declaration.ty {
-            DeclaredType::Bit(Ok(ty)) => SqlType::Bit(ty),
+            DeclaredType::Bit(Ok(ty)) => LogicalType::bit(ty),
             DeclaredType::Bit(Err(IntegerDeclarationError::DisplayWidthTooLarge)) => {
                 return Err(CompileError::DisplayWidthTooLarge {
                     name: declaration.names[0].to_vec(),
@@ -3076,7 +3045,7 @@ impl<'a> Binder<'a> {
             | DeclaredType::Floating(Err(IntegerDeclarationError::InvalidParameter(text))) => {
                 return Err(CompileError::InvalidIntegerParameter(text.to_vec()));
             }
-            DeclaredType::Temporal(Ok(ty)) => SqlType::Temporal(ty),
+            DeclaredType::Temporal(Ok(ty)) => LogicalType::temporal(ty),
             DeclaredType::Temporal(Err(TemporalDeclarationError::FractionalPrecisionTooLarge(precision))) => {
                 return Err(CompileError::TemporalPrecisionTooLarge {
                     name: declaration.names[0].to_vec(), precision,
@@ -3099,7 +3068,7 @@ impl<'a> Binder<'a> {
                         if floating.unsigned {
                             return Err(CompileError::Unsupported);
                         }
-                        SqlType::Decimal(DecimalType::declare(floating.precision, scale).map_err(|error| {
+                        LogicalType::decimal(DecimalType::declare(floating.precision, scale).map_err(|error| {
                             CompileError::Declaration {
                                 name: declaration.names[0].to_vec(),
                                 precision: floating.precision,
@@ -3108,7 +3077,7 @@ impl<'a> Binder<'a> {
                             }
                         })?)
                     }
-                    None => SqlType::Floating(floating.bind().map_err(|error| CompileError::FloatingDeclaration {
+                    None => LogicalType::floating(floating.bind().map_err(|error| CompileError::FloatingDeclaration {
                         name: declaration.names[0].to_vec(),
                         scale: floating.scale,
                         error,
@@ -3116,7 +3085,7 @@ impl<'a> Binder<'a> {
                 }
             }
             DeclaredType::Decimal { precision, scale } => {
-                SqlType::Decimal(DecimalType::declare(precision, scale).map_err(|error| {
+                LogicalType::decimal(DecimalType::declare(precision, scale).map_err(|error| {
                     CompileError::Declaration {
                         name: declaration.names[0].to_vec(),
                         precision,
@@ -3143,34 +3112,37 @@ impl<'a> Binder<'a> {
                             max_chars: ty.width,
                             text: TextType::utf8mb4(collation, CollationCoercibility::Implicit),
                         };
-                        if ty.fixed { SqlType::Char(character) } else { SqlType::Varchar(character) }
+                        if ty.fixed { LogicalType::char(character) } else { LogicalType::varchar(character) }
                     }
                     None => {
                         let binary = BinaryStringType {
                             max_bytes: ty.width,
                             coercibility: CollationCoercibility::Implicit,
                         };
-                        if ty.fixed { SqlType::Binary(binary) } else { SqlType::Varbinary(binary) }
+                        if ty.fixed { LogicalType::binary(binary) } else { LogicalType::varbinary(binary) }
                     }
                 }
             }
-            DeclaredType::Integer(Ok(declaration)) => SqlType::Integer(declaration.ty),
-            DeclaredType::TextLob { kind: Ok(kind), collation } => SqlType::Text(TextLobType {
+            DeclaredType::Integer(Ok(declaration)) => LogicalType::integer(declaration.ty),
+            DeclaredType::TextLob { kind: Ok(kind), collation } => LogicalType::text(TextLobType {
                 kind,
                 text: TextType::utf8mb4(
                     collation.or(self.options.connection_collation).ok_or(CompileError::Unsupported)?,
                     CollationCoercibility::Implicit,
                 ),
             }),
-            DeclaredType::Blob(Ok(kind)) => SqlType::Blob(kind),
-            DeclaredType::Json => SqlType::Json,
-            DeclaredType::Geometry => SqlType::Geometry,
+            DeclaredType::Blob(Ok(kind)) => LogicalType::blob(kind),
+            DeclaredType::Json => LogicalType::JSON,
+            DeclaredType::Geometry => LogicalType::GEOMETRY,
             DeclaredType::EnumSet(syntax) => {
                 let definition = (self.options.local_enum_set)(syntax, declaration.names[0])
                     .ok_or(CompileError::Unsupported)?;
-                let id = EnumSetId(self.enum_sets.len());
+                let id = EnumSetId {
+                    kind: definition.kind(),
+                    index: u32::try_from(self.enum_sets.len()).map_err(|_| CompileError::Unsupported)?,
+                };
                 self.enum_sets.push(definition);
-                SqlType::EnumSet(id)
+                LogicalType::enum_set(id)
             }
             DeclaredType::TextLob { kind: Err(limit), .. } | DeclaredType::Blob(Err(limit)) => {
                 return Err(CompileError::StringWidthTooLarge {
@@ -3401,7 +3373,7 @@ impl<'a> Binder<'a> {
         let first_request = self.instructions.len();
         let (mysql_errno, message) =
             if (errno.is_none() || native_errno.is_some()) && (text.is_none() || native_message.is_some()) {
-                let int32 = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32));
+                let int32 = LogicalType::INTEGER;
                 (
                     native_errno.as_ref().map(|value| self.bind_input(value, Some(int32))).transpose()?,
                     native_message.map(|value| PhysicalExpr::constant(value)),
@@ -3483,7 +3455,7 @@ impl<'a> Binder<'a> {
             return Ok(None);
         }
         if let Some(ty) = self.input_type(&input)? {
-            if !matches!(ty, SqlType::Integer(IntegerType::Signed(width)) if width != IntegerWidth::Bits64) {
+            if !matches!(ty.as_integer(), Some(IntegerType::Signed(width)) if width != IntegerWidth::Bits64) {
                 return Ok(None);
             }
         }
@@ -3511,8 +3483,8 @@ impl<'a> Binder<'a> {
             (sql, values, locals.into_iter().map(|binding| binding.ty).collect(), false)
         };
         let output = match kind {
-            SignalValueKind::ErrorNumber => SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits32)),
-            SignalValueKind::MessageText => SqlType::Varchar(CharacterType {
+            SignalValueKind::ErrorNumber => LogicalType::INTEGER,
+            SignalValueKind::MessageText => LogicalType::varchar(CharacterType {
                 max_chars: 0, text: self.connection_text(CollationCoercibility::Implicit)?,
             }),
         };
@@ -3581,8 +3553,8 @@ impl<'a> Binder<'a> {
 
     fn bind_condition(&mut self, input: &Input<'_>) -> Result<Arc<PhysicalExpr>, CompileError> {
         let ty = self.input_type(input)?;
-        if matches!(ty, Some(SqlType::Temporal(_) | SqlType::Json | SqlType::Geometry | SqlType::EnumSet(_)))
-            || ty.and_then(StringType::from_sql_type).is_some()
+        if ty.is_some_and(|ty| ty.is_temporal() || matches!(ty.id(), Id::Json | Id::Geometry | Id::Enum | Id::Set))
+            || ty.and_then(StringType::from_logical_type).is_some()
         {
             return Err(CompileError::Unsupported);
         }
@@ -3592,7 +3564,7 @@ impl<'a> Binder<'a> {
     fn bind_control_predicate(
         &mut self, input: &RoutineValue<'a>, warnings: &mut Vec<Address>,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        let ty = SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8));
+        let ty = LogicalType::TINYINT;
         match input {
             RoutineValue::Scalar { input, syntax } => {
                 if self.contains_temporal_text_cast(input)? {
@@ -3607,7 +3579,7 @@ impl<'a> Binder<'a> {
     }
 
     fn eval_sql_value(
-        &mut self, expression: &PlSqlExpression<'a>, ty: SqlType, mode: QueryMode, warnings: &mut Vec<Address>,
+        &mut self, expression: &PlSqlExpression<'a>, ty: LogicalType, mode: QueryMode, warnings: &mut Vec<Address>,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
         let BoundSqlValue { command, bindings, .. } = self.bind_sql_value(expression, Some(ty), mode)?;
         Ok(self.emit_sql_value(command, bindings, warnings))
@@ -3645,29 +3617,29 @@ impl<'a> Binder<'a> {
     }
 
     fn comparison_type(
-        left: Option<SqlType>,
-        right: Option<SqlType>,
-    ) -> Result<Option<SqlType>, CompileError> {
+        left: Option<LogicalType>,
+        right: Option<LogicalType>,
+    ) -> Result<Option<LogicalType>, CompileError> {
         if let (Some(left), Some(right)) = (left, right) {
-            if let (SqlType::Temporal(left), SqlType::Temporal(right)) = (left, right) {
+            if let (Some(left), Some(right)) = (left.as_temporal(), right.as_temporal()) {
                 return left.common_choice_type(right)
-                    .map(|ty| Some(SqlType::Temporal(ty)))
+                    .map(|ty| Some(LogicalType::temporal(ty)))
                     .ok_or(CompileError::Unsupported);
             }
             match (
-                StringType::from_sql_type(left),
-                StringType::from_sql_type(right),
+                StringType::from_logical_type(left),
+                StringType::from_logical_type(right),
             ) {
                 (Some(left), Some(right)) => {
-                    return Ok(Some(left.merge(right, u32::max)?.sql_type()))
+                    return Ok(Some(left.merge(right, u32::max)?.logical_type()))
                 }
                 (Some(_), None) | (None, Some(_)) => return Err(CompileError::Unsupported),
                 (None, None) => {}
             }
         }
         Self::check_comparable(left, right)?;
-        if [left, right].into_iter().any(|ty| matches!(ty, Some(SqlType::Floating(_)))) {
-            return Ok(Some(DOUBLE));
+        if [left, right].into_iter().any(|ty| ty.is_some_and(LogicalType::is_floating)) {
+            return Ok(Some(LogicalType::DOUBLE));
         }
         Ok(left.or(right))
     }
@@ -3675,18 +3647,13 @@ impl<'a> Binder<'a> {
     fn coerce_compatible_value(
         &mut self,
         input: Arc<PhysicalExpr>,
-        source: Option<SqlType>,
-        target: Option<SqlType>,
+        source: Option<LogicalType>,
+        target: Option<LogicalType>,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        match (source, target) {
-            (
-                Some(SqlType::Varchar(_) | SqlType::Char(_)),
-                Some(SqlType::Varbinary(_) | SqlType::Binary(_)),
-            ) => physical_expr(Expr::ToBinary(input)),
-            (
-                Some(SqlType::Temporal(TemporalType::Date | TemporalType::Timestamp(_))),
-                Some(SqlType::Temporal(target @ TemporalType::DateTime(_))),
-            ) => physical_expr(Expr::AssignTemporal {
+        match (source.map(LogicalType::id), target.and_then(LogicalType::as_temporal)) {
+            (Some(Id::Char | Id::Varchar), _) if target.and_then(LogicalType::as_binary).is_some() =>
+                physical_expr(Expr::ToBinary(input)),
+            (Some(Id::Date | Id::Timestamp), Some(target @ TemporalType::DateTime(_))) => physical_expr(Expr::AssignTemporal {
                 input,
                 target,
                 mode: self.options.fractional_seconds_mode,
@@ -3700,16 +3667,14 @@ impl<'a> Binder<'a> {
     fn bind_comparison_input(
         &mut self,
         input: &Input<'_>,
-        target: Option<SqlType>,
+        target: Option<LogicalType>,
     ) -> Result<Arc<PhysicalExpr>, CompileError> {
-        if target == Some(DOUBLE) {
+        if target == Some(LogicalType::DOUBLE) {
             return self.bind_as_double(input);
         }
-        if matches!(target, Some(SqlType::Varbinary(_) | SqlType::Binary(_)
-            | SqlType::Temporal(TemporalType::DateTime(_)))) {
+        if matches!(target.map(LogicalType::id), Some(Id::Varbinary | Id::Binary | Id::DateTime)) {
             let source = self.input_type(input)?;
-            if matches!(source, Some(SqlType::Varchar(_) | SqlType::Char(_)
-                | SqlType::Temporal(TemporalType::Date | TemporalType::Timestamp(_)))) {
+            if matches!(source.map(LogicalType::id), Some(Id::Varchar | Id::Char | Id::Date | Id::Timestamp)) {
                 let id = self.bind_input(input, source)?;
                 return self.coerce_compatible_value(id, source, target);
             }
@@ -3717,20 +3682,15 @@ impl<'a> Binder<'a> {
         self.bind_input(input, target)
     }
 
-    fn comparison_collation(ty: Option<SqlType>) -> Result<Option<TextCollation>, CompileError> {
-        match ty {
-            Some(SqlType::Varchar(ty) | SqlType::Char(ty)) => {
-                Ok(Some(ty.text.collation))
-            }
-            _ => Ok(None),
-        }
+    fn comparison_collation(ty: Option<LogicalType>) -> Result<Option<TextCollation>, CompileError> {
+        Ok(ty.and_then(LogicalType::as_character).map(|ty| ty.text.collation))
     }
 
     fn fixed_double_scale(&self, left: &Input<'_>, right: &Input<'_>) -> Result<Option<u8>, CompileError> {
         let left_type = self.input_type(left)?;
         let right_type = self.input_type(right)?;
         if ![left_type, right_type].into_iter().any(
-            |ty| matches!(ty, Some(SqlType::Floating(ty)) if ty.scale().is_some()),
+            |ty| ty.and_then(LogicalType::as_floating).and_then(FloatingType::scale).is_some(),
         ) {
             return Ok(None);
         }
@@ -3792,7 +3752,7 @@ impl<'a> Binder<'a> {
             Predicate::Compare(operation, left, right) => {
                 let left_type = self.input_type(left)?;
                 let right_type = self.input_type(right)?;
-                if matches!(left_type, Some(SqlType::Bit(_))) || matches!(right_type, Some(SqlType::Bit(_))) {
+                if [left_type, right_type].into_iter().flatten().any(|ty| ty.id() == Id::Bit) {
                     let scale = self.fixed_double_scale(left, right)?;
                     let left_type = self.numeric_comparison_type(left)?;
                     let right_type = self.numeric_comparison_type(right)?;
@@ -3804,7 +3764,7 @@ impl<'a> Binder<'a> {
                     return Ok(Expr::Binary(operator, left, right));
                 }
                 let comparison_type = Self::comparison_type(left_type, right_type)?;
-                if comparison_type == Some(DOUBLE) {
+                if comparison_type == Some(LogicalType::DOUBLE) {
                     return Ok(Expr::Binary(
                         self.floating_comparison(*operation, left, right)?,
                         self.bind_as_double(left)?,
@@ -3871,7 +3831,7 @@ impl<'a> Binder<'a> {
                 let comparisons = std::iter::once(subject).chain(members);
                 let bit_comparison = self.has_bit_operand(comparisons.clone())?;
                 let ty = if bit_comparison { None } else { self.compound_comparison_type(comparisons)? };
-                let fixed_scales = if bit_comparison || ty == Some(DOUBLE) {
+                let fixed_scales = if bit_comparison || ty == Some(LogicalType::DOUBLE) {
                     members.iter().map(|member| self.fixed_double_scale(subject, member))
                         .collect::<Result<Vec<_>, _>>()?
                 } else {
@@ -3880,9 +3840,9 @@ impl<'a> Binder<'a> {
                 let mut bind_member = |input| {
                     if bit_comparison {
                         self.bind_numeric_comparison_value(input)
-                    } else if ty == Some(DOUBLE) {
+                    } else if ty == Some(LogicalType::DOUBLE) {
                         self.bind_numeric_value(input).map(|(id, _)| id)
-                    } else if matches!(ty, Some(SqlType::Temporal(_))) {
+                    } else if ty.is_some_and(LogicalType::is_temporal) {
                         self.bind_input(input, self.input_type(input)?.or(ty))
                     } else {
                         self.bind_comparison_input(input, ty)
@@ -3907,7 +3867,7 @@ impl<'a> Binder<'a> {
     fn compound_comparison_type<'b>(
         &self,
         operands: impl IntoIterator<Item = &'b Input<'a>>,
-    ) -> Result<Option<SqlType>, CompileError>
+    ) -> Result<Option<LogicalType>, CompileError>
     where
         'a: 'b,
     {
@@ -3918,16 +3878,15 @@ impl<'a> Binder<'a> {
             })
     }
 
-    fn check_comparable(left: Option<SqlType>, right: Option<SqlType>) -> Result<(), CompileError> {
-        if matches!(
-            (left, right),
-            (Some(SqlType::Json | SqlType::Geometry | SqlType::EnumSet(_)), _)
-                | (_, Some(SqlType::Json | SqlType::Geometry | SqlType::EnumSet(_)))
-                | (Some(SqlType::Decimal(_)), Some(SqlType::Integer(_)))
-                | (Some(SqlType::Integer(_)), Some(SqlType::Decimal(_)))
-                | (Some(SqlType::Temporal(_)), Some(_))
-                | (Some(_), Some(SqlType::Temporal(_)))
-        ) {
+    fn check_comparable(left: Option<LogicalType>, right: Option<LogicalType>) -> Result<(), CompileError> {
+        if [left, right].into_iter().flatten().any(|ty| matches!(ty.id(), Id::Json | Id::Geometry | Id::Enum | Id::Set)) {
+            return Err(CompileError::Unsupported);
+        }
+        let (Some(left), Some(right)) = (left, right) else { return Ok(()) };
+        if left.is_temporal() || right.is_temporal()
+            || (left.id() == Id::Decimal && right.is_integer())
+            || (left.is_integer() && right.id() == Id::Decimal)
+        {
             return Err(CompileError::Unsupported);
         }
         Ok(())
@@ -3985,7 +3944,7 @@ impl<'a> Binder<'a> {
                 for (test, _) in &statement.arms {
                     if let CaseTest::Equal(RoutineValue::Scalar { input: value, .. }) = test {
                         ty = self.input_type(value)?;
-                        if matches!(ty, Some(SqlType::Floating(_))) {
+                        if ty.is_some_and(LogicalType::is_floating) {
                             ty = self.integer_operand_type(input)?;
                         }
                         if ty.is_some() {
@@ -4033,23 +3992,14 @@ impl<'a> Binder<'a> {
                     } else {
                         let value_type = self.input_type(&value)?;
                         if ty.is_none()
-                            && matches!(
-                                value_type,
-                                Some(
-                                    SqlType::Integer(_)
-                                        | SqlType::Varchar(_)
-                                        | SqlType::Varbinary(_)
-                                        | SqlType::Char(_)
-                                        | SqlType::Binary(_)
-                                        | SqlType::Temporal(_)
-                                )
-                            )
-                            && !is_null
+                            && value_type.is_some_and(|ty| ty.is_integer() || ty.is_temporal()
+                                    || StringType::from_logical_type(ty).is_some())
+                                && !is_null
                         {
                             return Err(CompileError::Unsupported);
                         }
                         let comparison_type = Self::comparison_type(*ty, value_type)?;
-                        let operator = if comparison_type == Some(DOUBLE) {
+                        let operator = if comparison_type == Some(LogicalType::DOUBLE) {
                             let input = scalar_selector.ok_or(CompileError::InvalidProgram)?;
                             self.floating_comparison(Comparison::Eq, input, &value)?
                         } else {
@@ -4059,7 +4009,7 @@ impl<'a> Binder<'a> {
                             )
                         };
                         // Procedural CASE compares each reached WHEN even when the stored selector is NULL.
-                        let (selector, candidate) = if comparison_type == Some(DOUBLE) {
+                        let (selector, candidate) = if comparison_type == Some(LogicalType::DOUBLE) {
                             (self.widen_to_double(selector.clone(), *ty)?, self.bind_as_double(&value)?)
                         } else {
                             let candidate = self.bind_input(&value, value_type.or(*ty))?;
@@ -4132,7 +4082,7 @@ impl<'a> Binder<'a> {
                     None if host_type => None,
                     None => {
                         let text = self.connection_text(CollationCoercibility::Implicit)?;
-                        Some(SqlType::Varchar(CharacterType { max_chars: 0, text }))
+                        Some(LogicalType::varchar(CharacterType { max_chars: 0, text }))
                     }
                 };
                 let BoundSqlValue { command, bindings, output } = self.bind_sql_value(expression, output, mode)?;
@@ -4152,8 +4102,8 @@ impl<'a> Binder<'a> {
         let candidate_type = candidate.ty.ok_or(CompileError::InvalidProgram)?;
         if selector.host_result.is_some() || candidate.host_result.is_some() {
             if let (Some(left), Some(right)) = (
-                StringType::from_sql_type(selector_type).and_then(StringType::text_type),
-                StringType::from_sql_type(candidate_type).and_then(StringType::text_type),
+                StringType::from_logical_type(selector_type).and_then(StringType::text_type),
+                StringType::from_logical_type(candidate_type).and_then(StringType::text_type),
             ) {
                 // Let the legacy resolver report incompatible SQL collations.
                 left.merge_utf8mb4(right).ok_or(CompileError::Unsupported)?;
@@ -4165,7 +4115,7 @@ impl<'a> Binder<'a> {
             route_sql: Vec::new(),
             sql: Vec::new(),
             inputs: vec![selector_type, candidate_type],
-            outputs: vec![SqlType::Integer(IntegerType::Signed(IntegerWidth::Bits8))],
+            outputs: vec![LogicalType::TINYINT],
         })?;
         let slot = self.slots;
         self.slots += 1;
@@ -4522,10 +4472,10 @@ impl<'a> Binder<'a> {
             .map(|reference| {
                 let mut binding = self.sql_input_binding(reference.node)?;
                 let input = PhysicalExpr::input(scalar::InputSlot(binding.slot));
-                let input = if let SqlType::EnumSet(id) = binding.ty {
+                let input = if let Some(id) = binding.ty.as_enum_set() {
                     let source = self.enum_set(id)?;
                     let text = TextType::utf8mb4(source.collation(), CollationCoercibility::Implicit);
-                    binding.ty = SqlType::EnumSetInner(source.kind(), text);
+                    binding.ty = LogicalType::enum_set_inner(source.kind(), text);
                     physical_expr(Expr::EnumSetToInner { input, source })?
                 } else {
                     input
@@ -4619,7 +4569,7 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_sql_value(
-        &mut self, expression: &PlSqlExpression<'a>, output: Option<SqlType>, mode: QueryMode,
+        &mut self, expression: &PlSqlExpression<'a>, output: Option<LogicalType>, mode: QueryMode,
     ) -> Result<BoundSqlValue, CompileError> {
         let syntax = expression.expression();
         if syntax.kind() == NodeKind::SystemVariable
@@ -4663,7 +4613,7 @@ impl<'a> Binder<'a> {
     }
 
     fn probe_sql_value(
-        &mut self, expression: &PlSqlExpression<'a>, sql: &[u8], inputs: &[SqlType], context: SqlOperandContext,
+        &mut self, expression: &PlSqlExpression<'a>, sql: &[u8], inputs: &[LogicalType], context: SqlOperandContext,
     ) -> Result<SqlArgumentType, CompileError> {
         let resolved = (self.options.sql_argument_type)(sql, inputs, context)
             .ok_or(CompileError::Unsupported)?;
@@ -4690,8 +4640,8 @@ impl<'a> Binder<'a> {
             Input::Variable(name) => {
                 let binding = self.lookup(name)?;
                 match binding.ty {
-                    SqlType::EnumSet(_) => (Input::EnumSetAsDouble(binding.slot), 64, true),
-                    SqlType::Integer(IntegerType::Signed(width)) => (Input::Variable(name), width as u32 - 1, false),
+                    ty if ty.as_enum_set().is_some() => (Input::EnumSetAsDouble(binding.slot), 64, true),
+                    ty if let Some(IntegerType::Signed(width)) = ty.as_integer() => (Input::Variable(name), width as u32 - 1, false),
                     _ => return None,
                 }
             }
@@ -4732,12 +4682,12 @@ impl<'a> Binder<'a> {
             && matches!(self.input_type(input), Err(CompileError::Unsupported))
             && parser::uses_arithmetic_operands(syntax, |node| {
                 identifier(node).and_then(|name| self.lookup(name))
-                    .is_some_and(|binding| matches!(binding.ty, SqlType::EnumSet(_)))
+                    .is_some_and(|binding| binding.ty.as_enum_set().is_some())
             })
     }
 
     fn bind_assignment_value(
-        &mut self, value: &RoutineValue<'a>, target: SqlType, trigger_field: bool,
+        &mut self, value: &RoutineValue<'a>, target: LogicalType, trigger_field: bool,
     ) -> Result<BoundAssignment, CompileError> {
         let (input, syntax) = match value {
             RoutineValue::Scalar { input, syntax } => (input, *syntax),
@@ -4747,7 +4697,7 @@ impl<'a> Binder<'a> {
                 return Ok(BoundAssignment::Host(command, bindings));
             }
         };
-        if matches!(target, SqlType::Integer(_)) && self.uses_enum_set_arithmetic(input, syntax) {
+        if target.is_integer() && self.uses_enum_set_arithmetic(input, syntax) {
             if let Some((input, _, true)) = self.enum_set_arithmetic(input) {
                 return self.bind_assignment(&input, target).map(BoundAssignment::Scalar);
             }
@@ -4756,15 +4706,15 @@ impl<'a> Binder<'a> {
                 self.bind_sql_value(&expression, Some(target), QueryMode::Declared)?;
             return Ok(BoundAssignment::Host(command, bindings));
         }
-        if matches!(target, SqlType::Text(_) | SqlType::Blob(_)) && matches!(input, Input::TextBuiltin(_)) {
+        if target.is_lob() && matches!(input, Input::TextBuiltin(_)) {
             let expression = PlSqlExpression::function(syntax).ok_or(CompileError::Unsupported)?;
             let BoundSqlValue { command, bindings, .. } =
                 self.bind_sql_value(&expression, Some(target), QueryMode::Declared)?;
             return Ok(BoundAssignment::Host(command, bindings));
         }
-        if matches!(target, SqlType::Temporal(_))
+        if target.is_temporal()
             && self.contains_temporal_text_cast(input)?
-            && matches!(self.input_type(input)?, Some(SqlType::Temporal(_)))
+            && self.input_type(input)?.is_some_and(LogicalType::is_temporal)
         {
             let expression = PlSqlExpression::local_scalar(syntax).ok_or(CompileError::Unsupported)?;
             let BoundSqlExpression { sql, values, locals } = self.bind_sql_expression(&expression)?;
@@ -4781,12 +4731,12 @@ impl<'a> Binder<'a> {
             return Ok(BoundAssignment::Host(command, values));
         }
         let conversion = match target {
-            SqlType::Temporal(_) => match self.input_type(input)? {
-                Some(source @ (SqlType::Char(_) | SqlType::Varchar(_))) =>
+            ty if ty.is_temporal() => match self.input_type(input)? {
+                Some(source) if source.as_character().is_some() =>
                     Some((self.bind_input(input, Some(source))?, source)),
                 _ => None,
             },
-            SqlType::Json | SqlType::Geometry => match self.input_type(input)? {
+            LogicalType::JSON | LogicalType::GEOMETRY => match self.input_type(input)? {
                 Some(source) if source == target => None,
                 Some(source) => Some((self.bind_input(input, Some(source))?, source)),
                 None if matches!(input, Input::Literal(Value::Null)) => None,
@@ -4816,9 +4766,8 @@ impl<'a> Binder<'a> {
 
     fn contains_temporal_text_cast(&self, input: &Input<'_>) -> Result<bool, CompileError> {
         let children = match input {
-            Input::TemporalCast(_, operand) => return Ok(matches!(
-                self.input_type(operand)?, Some(SqlType::Char(_) | SqlType::Varchar(_))
-            )),
+            Input::TemporalCast(_, operand) =>
+                return Ok(self.input_type(operand)?.and_then(LogicalType::as_character).is_some()),
             Input::Predicate(predicate) => match predicate.as_ref() {
                 Predicate::Logical(_, operands) => operands.as_slice(),
                 Predicate::Not(subject) | Predicate::Is { subject, .. } => std::slice::from_ref(subject),
@@ -4870,7 +4819,7 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_assignment_with_package_reads(
-        &mut self, value: &RoutineValue<'a>, target: SqlType, trigger_field: bool,
+        &mut self, value: &RoutineValue<'a>, target: LogicalType, trigger_field: bool,
     ) -> Result<BoundAssignment, CompileError> {
         if let (Some(scope), RoutineValue::Scalar { input, .. }) = (self.options.package_scope, value) {
             self.load_package_operands(input, scope)?;
@@ -4930,11 +4879,11 @@ impl<'a> Binder<'a> {
     }
 
     fn add_sql(&mut self, sql: BoundSql) -> Result<crate::SqlId, CompileError> {
-        if sql.inputs.iter().any(|ty| matches!(ty, SqlType::EnumSet(_))) {
+        if sql.inputs.iter().any(|ty| ty.as_enum_set().is_some()) {
             return Err(CompileError::Unsupported);
         }
         for ty in &sql.outputs {
-            if let SqlType::EnumSet(id) = *ty {
+            if let Some(id) = ty.as_enum_set() {
                 if !matches!(&sql.kind, CommandKind::Sql { .. } | CommandKind::Call(_)
                     | CommandKind::Cursor(CursorAction::Fetch, _)
                     | CommandKind::PackageCursor(CursorAction::Fetch, _))
@@ -4953,11 +4902,11 @@ impl<'a> Binder<'a> {
         Ok(command)
     }
 
-    fn scalar_argument_type(&self, input: &Input<'a>) -> Result<SqlType, CompileError> {
+    fn scalar_argument_type(&self, input: &Input<'a>) -> Result<LogicalType, CompileError> {
         match input {
             Input::Integer(_) => self.integer_operand_type(input)?,
-            Input::Literal(Value::Decimal(value)) => Some(SqlType::Decimal(value.exact_type())),
-            Input::Literal(Value::Null) => Some(SIGNED_BIGINT),
+            Input::Literal(Value::Decimal(value)) => Some(LogicalType::decimal(value.exact_type())),
+            Input::Literal(Value::Null) => Some(LogicalType::BIGINT),
             _ => self.input_type(input)?,
         }
         .ok_or(CompileError::Unsupported)
@@ -4991,8 +4940,8 @@ impl<'a> Binder<'a> {
         candidates: Vec<ProcedureSignature>,
         arguments: &[CallArgument<'a>],
         records: &[Option<RecordOperand<'_>>],
-        actual_types: impl Fn(usize) -> (Option<SqlType>, bool),
-        can_cast: &dyn Fn(SqlArgumentType, SqlType) -> bool,
+        actual_types: impl Fn(usize) -> (Option<LogicalType>, bool),
+        can_cast: &dyn Fn(SqlArgumentType, LogicalType) -> bool,
     ) -> Result<ProcedureSignature, CompileError> {
         let classify = |ty| CallTypeClass::of(ty, self.options.date_representation);
         let typed_operand = |ty| {
@@ -5023,14 +4972,14 @@ impl<'a> Binder<'a> {
             let CallOperand::Scalar(input) = &argument.operand else {
                 return Err(CompileError::Unsupported);
             };
-            match (input, ty) {
+            match (input, ty.id()) {
                 (Input::Variable(_) | Input::Integer(_) | Input::String(..), _)
-                | (Input::Literal(Value::Decimal(_)) | Input::Arithmetic(..), SqlType::Decimal(_)) => {}
-                (_, SqlType::Floating(_)) if computed => {}
-                (Input::TextBuiltin(builtin), SqlType::Varchar(_) | SqlType::Varbinary(_))
+                | (Input::Literal(Value::Decimal(_)) | Input::Arithmetic(..), Id::Decimal) => {}
+                _ if computed && ty.is_floating() => {}
+                (Input::TextBuiltin(builtin), Id::Varchar | Id::Varbinary)
                     if matches!(builtin.as_ref(), TextBuiltin::Concat(_)) => {}
-                (Input::TemporalCast(..) | Input::Choice(_), SqlType::Temporal(_))
-                    if self.contains_temporal_text_cast(input)? => {}
+                (Input::TemporalCast(..) | Input::Choice(_), _)
+                    if ty.is_temporal() && self.contains_temporal_text_cast(input)? => {}
                 _ => return Err(CompileError::Unsupported),
             }
             typed_operand(SqlArgumentType::Scalar(ty))
@@ -5264,7 +5213,7 @@ impl<'a> Binder<'a> {
                                 if host_evaluates_defaults || enum_default {
                                     host_defaults.push(index);
                                 }
-                                inputs.push(SIGNED_BIGINT);
+                                inputs.push(LogicalType::BIGINT);
                                 // The marker selects the callee's default even for a NULL payload.
                                 let payload = if enum_default { Value::Null } else { Value::Signed(0) };
                                 bindings.push(PhysicalExpr::constant(payload));
@@ -5275,7 +5224,7 @@ impl<'a> Binder<'a> {
                             let enum_formal = matches!(formal.ty, ProcedureParameterType::EnumSet);
                             let formal_type = match (formal.ty, record_operands[actual]) {
                                 (ProcedureParameterType::Scalar(ty), None) => ty,
-                                (ProcedureParameterType::EnumSet, None) => SIGNED_BIGINT,
+                                (ProcedureParameterType::EnumSet, None) => LogicalType::BIGINT,
                                 (record_type, operand) => {
                                     let parameter = match (record_type, operand) {
                                         (ProcedureParameterType::Record { accepts_old: true, .. },
@@ -5293,7 +5242,7 @@ impl<'a> Binder<'a> {
                                     }
                                     record_arguments.push(RecordArgument { index, parameter });
                                     // The host replaces the empty scalar slot with its current record.
-                                    inputs.push(SIGNED_BIGINT);
+                                    inputs.push(LogicalType::BIGINT);
                                     bindings.push(PhysicalExpr::constant(Value::Null));
                                     continue;
                                 }
@@ -5301,7 +5250,7 @@ impl<'a> Binder<'a> {
                             if computed[actual].is_some() {
                                 // Pass the DOUBLE result as an IN value. The routine converts it to its formal type.
                                 if formal.mode != ProcedureMode::In
-                                    || !matches!(formal_type, SqlType::Integer(_) | SqlType::Floating(_))
+                                    || !(formal_type.is_integer() || formal_type.is_floating())
                                 {
                                     return Err(CompileError::Unsupported);
                                 }
@@ -5387,9 +5336,12 @@ impl<'a> Binder<'a> {
                                     }
                                     _ => return Err(CompileError::Unsupported),
                                 };
-                                let integer_writeback = match (formal.ty, target.ty) {
-                                    (ProcedureParameterType::Scalar(SqlType::Integer(source)), SqlType::Integer(target))
-                                        if trigger_field.is_none() => {
+                                let source = match formal.ty {
+                                    ProcedureParameterType::Scalar(ty) if trigger_field.is_none() => ty.as_integer(),
+                                    _ => None,
+                                };
+                                let integer_writeback = match (source, target.ty.as_integer()) {
+                                    (Some(source), Some(target)) => {
                                         let checked_width = match (source, target) {
                                             (IntegerType::Signed(from), IntegerType::Signed(to))
                                             | (IntegerType::Unsigned(from), IntegerType::Unsigned(to)) =>
@@ -5411,13 +5363,13 @@ impl<'a> Binder<'a> {
                                 let ty = actual_type.ok_or(CompileError::InvalidProgram)?;
                                 clear_diagnostics |= !matches!(argument,
                                     Input::Variable(_) | Input::Literal(_) | Input::Integer(_) | Input::String(..));
-                                if let SqlType::EnumSet(domain) = ty {
+                                if let Some(domain) = ty.as_enum_set() {
                                     if !enum_formal {
                                         return Err(CompileError::Unsupported);
                                     }
                                     let collation = self.enum_set(domain)?.collation();
                                     let text = TextType::utf8mb4(collation, CollationCoercibility::Implicit);
-                                    inputs.push(SqlType::Varchar(CharacterType { max_chars: 0, text }));
+                                    inputs.push(LogicalType::varchar(CharacterType { max_chars: 0, text }));
                                     bindings.push(self.bind_enum_set_text(argument, domain)?);
                                 } else {
                                     inputs.push(ty);
@@ -5495,11 +5447,11 @@ impl<'a> Binder<'a> {
                 let ty = value.exact_type();
                 let value = value.as_ref().clone().with_display(DecimalDisplay::FixedScale(ty.scale()));
                 let input = PhysicalExpr::constant(Value::Decimal(Arc::new(value)));
-                (Box::from([input]), vec![SqlType::Decimal(ty)])
+                (Box::from([input]), vec![LogicalType::decimal(ty)])
             }
             Some(value) => {
                 let ty = self.scalar_argument_type(value)?;
-                if matches!(ty, SqlType::Decimal(_)) && !decimal_arithmetic && !matches!(value, Input::Variable(_)) {
+                if ty.id() == Id::Decimal && !decimal_arithmetic && !matches!(value, Input::Variable(_)) {
                     return Err(CompileError::Unsupported);
                 }
                 let input = self.bind_input(value, Some(ty))?;
@@ -5525,7 +5477,7 @@ impl<'a> Binder<'a> {
             }
             Input::Literal(Value::Decimal(value)) => value.exact_type().scale() <= sql_decimal::MAX_SCALE,
             Input::Variable(_) | Input::Positional(_) | Input::TriggerField(..) => {
-                matches!(self.input_type(input), Ok(Some(SqlType::Decimal(_))))
+                matches!(self.input_type(input), Ok(Some(ty)) if ty.id() == Id::Decimal)
             }
             _ => false,
         }
@@ -5727,13 +5679,13 @@ pub enum CompiledParameterDefault {
 }
 
 /// Recognize equivalent declarations without evaluating their SQL expressions.
-pub fn equivalent_parameter_defaults(left: &Node, right: &Node, target: SqlType) -> bool {
+pub fn equivalent_parameter_defaults(left: &Node, right: &Node, target: LogicalType) -> bool {
     if parser::expression::equivalent_expressions(left, right) {
         return true;
     }
     // The declared DECIMAL determines the default's display scale. Compare
     // literal numbers only; a computed expression retains its own structure.
-    if !matches!(target, SqlType::Decimal(_)) {
+    if target.id() != Id::Decimal {
         return false;
     }
     matches!(
@@ -5745,15 +5697,15 @@ pub fn equivalent_parameter_defaults(left: &Node, right: &Node, target: SqlType)
 
 pub fn compile_parameter_default(
     syntax: &Node,
-    target: SqlType,
+    target: LogicalType,
     source_is_utf8: bool,
     dates: DateRepresentation,
     system_variable_exists: &dyn Fn(&str) -> bool,
     package_name_exists: &dyn Fn(&str) -> bool,
 ) -> Option<CompiledParameterDefault> {
     let literal = strip_parentheses(syntax);
-    match (target, literal.kind()) {
-        (SqlType::Temporal(TemporalType::Timestamp(precision)), NodeKind::String | NodeKind::TimestampLiteral)
+    match (target.as_temporal(), literal.kind()) {
+        (Some(TemporalType::Timestamp(precision)), NodeKind::String | NodeKind::TimestampLiteral)
             if source_is_utf8 =>
         {
             let literal = literal.as_literal()?;
@@ -5813,7 +5765,7 @@ pub(crate) fn equivalent_enum_set_parameter_defaults(
 /// Bind a literal parameter default with the routine assignment rules.
 pub(crate) fn compile_constant_parameter_default(
     syntax: &Node,
-    target: SqlType,
+    target: LogicalType,
     source_is_utf8: bool,
     dates: DateRepresentation,
 ) -> Option<Value> {
@@ -5824,62 +5776,58 @@ pub(crate) fn compile_constant_parameter_default(
         text, target, dates, FractionalSecondsMode::Round,
     ).map(Value::Temporal);
     let literal = strip_parentheses(syntax);
-    match (literal.kind(), target) {
-        (NodeKind::DateLiteral, SqlType::Temporal(target @ TemporalType::Date))
-        | (NodeKind::TimeLiteral, SqlType::Temporal(target @ TemporalType::Time(_))) => {
+    match (literal.kind(), target.as_temporal()) {
+        (NodeKind::DateLiteral, Some(target @ TemporalType::Date))
+        | (NodeKind::TimeLiteral, Some(target @ TemporalType::Time(_))) => {
             return temporal(literal.as_literal()?.text, target);
         }
         _ => {}
     }
     let input = Input::decode(syntax)?;
     // Parameter default constants keep the literal bytes, including for fixed-width types.
-    match (input, target) {
+    match (input, target.id()) {
         (Input::Literal(Value::Null), _) => Some(Value::Null),
-        (Input::String(bytes, _), SqlType::Temporal(target)) if source_is_utf8 => temporal(bytes, target),
-        (Input::Integer(year @ (0 | 1901..=2155)), SqlType::Temporal(TemporalType::Year)) => {
+        (Input::String(bytes, _), _) if source_is_utf8 && target.is_temporal() =>
+            temporal(bytes, target.as_temporal()?),
+        (Input::Integer(year @ (0 | 1901..=2155)), Id::Year) => {
             Some(Value::Temporal(Temporal::Year(year as u16)))
         }
-        (Input::String(bytes, chars), SqlType::Varchar(target) | SqlType::Char(target))
-            if source_is_utf8 && chars <= target.max_chars =>
-        {
-            Some(Value::Text(Arc::from(bytes), target.text))
+        (Input::String(bytes, chars), Id::Varchar | Id::Char) if source_is_utf8 => {
+            let ty = target.as_character()?;
+            (chars <= ty.max_chars).then(|| Value::Text(Arc::from(bytes), ty.text))
         }
-        (Input::String(bytes, _), SqlType::Varbinary(target) | SqlType::Binary(target))
-            if source_is_utf8 && bytes.len() <= target.max_bytes as usize =>
-        {
-            Some(Value::Binary(Arc::from(bytes)))
+        (Input::String(bytes, _), Id::Varbinary | Id::Binary) if source_is_utf8 => {
+            (bytes.len() <= target.as_binary()?.max_bytes as usize).then(|| Value::Binary(Arc::from(bytes)))
         }
-        (Input::Literal(Value::Binary(bytes)), SqlType::Varbinary(target) | SqlType::Binary(target))
-            if bytes.len() <= target.max_bytes as usize =>
-        {
-            Some(Value::Binary(bytes))
+        (Input::Literal(Value::Binary(bytes)), Id::Varbinary | Id::Binary) => {
+            (bytes.len() <= target.as_binary()?.max_bytes as usize).then_some(Value::Binary(bytes))
         }
-        (Input::Integer(value), SqlType::Integer(IntegerType::Signed(width))) => {
+        (Input::Integer(value), _) if let Some(IntegerType::Signed(width)) = target.as_integer() => {
             let sign = i128::from(width.unsigned_max() >> 1) + 1;
             (-sign..sign).contains(&value).then_some(Value::Signed(value as i64))
         }
-        (Input::Integer(value), SqlType::Integer(IntegerType::Unsigned(width))) => {
+        (Input::Integer(value), _) if let Some(IntegerType::Unsigned(width)) = target.as_integer() => {
             (0..=i128::from(width.unsigned_max())).contains(&value).then_some(Value::Unsigned(value as u64))
         }
-        (input, SqlType::Floating(_) | SqlType::Bit(_)) => {
-            let value = match (input, target) {
-                (Input::Integer(value), SqlType::Bit(_)) => Value::Unsigned(u64::try_from(value).ok()?),
-                (Input::Literal(Value::Binary(bytes)), SqlType::Bit(_)) => Value::Binary(bytes),
-                (Input::Integer(value), SqlType::Floating(_)) => {
+        (input, id) if target.is_floating() || id == Id::Bit => {
+            let value = match (input, id) {
+                (Input::Integer(value), Id::Bit) => Value::Unsigned(u64::try_from(value).ok()?),
+                (Input::Literal(Value::Binary(bytes)), Id::Bit) => Value::Binary(bytes),
+                (Input::Integer(value), _) => {
                     if let Ok(value) = i64::try_from(value) {
                         Value::Signed(value)
                     } else {
                         Value::Unsigned(u64::try_from(value).ok()?)
                     }
                 }
-                (Input::Literal(value @ (Value::Decimal(_) | Value::Float64(_))), SqlType::Floating(_)) => value,
+                (Input::Literal(value @ (Value::Decimal(_) | Value::Float64(_))), _) if target.is_floating() => value,
                 _ => return None,
             };
             let input = PhysicalExpr::constant(value);
             PhysicalExpr::try_new(Expr::assignment(input, target, OverflowPolicy::Error)?)
                 .ok()?.evaluate(&[]).ok()
         }
-        (input, SqlType::Decimal(target)) => {
+        (input, _) if let Some(target) = target.as_decimal() => {
             let exact = match input {
                 Input::Integer(value) => Arc::new(Decimal::from_sql_text(value.to_string().as_bytes()).ok()?),
                 Input::Literal(Value::Decimal(value)) => value,
@@ -5902,7 +5850,7 @@ pub fn compile_routine(
     syntax: &Node,
     source: &[u8],
     parameters: &[Parameter<'_>],
-    return_type: Option<SqlType>,
+    return_type: Option<LogicalType>,
     options: CompileOptions<'_>,
 ) -> Result<Option<CompiledBody>, CompileError> {
     // Whole-record CALL operands reference the host store. Other uses need composite expressions.
@@ -5919,7 +5867,7 @@ pub fn compile_routine(
 pub fn compile_anonymous(
     syntax: &Node,
     source: &[u8],
-    positional_types: &[SqlType],
+    positional_types: &[LogicalType],
     options: CompileOptions<'_>,
 ) -> Result<Option<CompiledBody>, CompileError> {
     compile_body(syntax, source, &[], positional_types, None, None, options)
@@ -5941,8 +5889,8 @@ fn compile_body(
     syntax: &Node,
     source: &[u8],
     parameters: &[Parameter<'_>],
-    positional_types: &[SqlType],
-    return_type: Option<SqlType>,
+    positional_types: &[LogicalType],
+    return_type: Option<LogicalType>,
     trigger: Option<(Slot, TriggerBindings)>,
     options: CompileOptions<'_>,
 ) -> Result<Option<CompiledBody>, CompileError> {
@@ -6027,6 +5975,14 @@ fn compile_body(
         has_deferred_error: false,
         unbound_package_functions,
     };
+    // Resolve signature domains before local declarations can extend the table.
+    for id in parameters.iter().map(|p| p.ty)
+        .chain(positional_types.iter().copied())
+        .chain(return_type)
+        .filter_map(LogicalType::as_enum_set)
+    {
+        id.resolve(options.signature_enum_sets).ok_or(CompileError::InvalidProgram)?;
+    }
     let mut outputs = Vec::new();
     let mut record_parameters = options.record_parameters.iter().peekable();
     for parameter in parameters {
