@@ -55,6 +55,7 @@ const CRATES: &[(&str, u8, Domain, Role)] = &[
     ("rewrite", 25, Sql, Internal),
     ("binding", 25, Sql, Internal),
     ("parser", 25, Sql, Internal),
+    ("sql_error", 20, Sql, Shared),
     ("native_catalog", 40, Catalog, Entry),
     ("catalog_metadata", 20, Catalog, Shared),
     ("engine", 10, Storage, Entry),

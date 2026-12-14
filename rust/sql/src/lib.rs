@@ -16,6 +16,7 @@
 
 mod catalog;
 mod ddl;
+mod diagnostic;
 mod point_read;
 mod row_store;
 mod rows;

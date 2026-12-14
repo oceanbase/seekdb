@@ -17,6 +17,7 @@ parser = { workspace = true }
 rewrite = { workspace = true }
 row-data = { workspace = true }
 scalar = { workspace = true }
+sql-error = { workspace = true }
 sql-types = { workspace = true }
 storage-row = { workspace = true }
 variables = { workspace = true }
