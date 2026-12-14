@@ -2179,7 +2179,8 @@ peg::parser! {
                     Node::new(Kind::LikeClause,vec![value,Node::new(Kind::String,vec![]).text("\\".into())])
                 })? {? Ok(Node::new(Kind::ShowColumns,vec![Node::new(Kind::Int,vec![]),Node::relation(table)?,Node::missing(),Node::optional(column)])) }
         rule config_scope() -> u64 = kw("scope") "=" _ value:(kw("memory") { 0 } / kw("spfile") { 1 } / kw("both") { 2 }) { value }
-        rule config_value() -> Node = string() / temporal_literal() / bool_null() / system_variable() / number()
+        rule config_value() -> Node = kw("default") { Node::new(Kind::Default,vec![]) }
+            / string() / temporal_literal() / bool_null() / system_variable() / number()
             / start:position!() "-" _ value:number() {? Node::unary("-",value,start) }
         rule config_assignment() -> Node = name:ident() "=" _ value:config_value()
             comment:(kw("comment") value:string() { value })? scope:config_scope()? {

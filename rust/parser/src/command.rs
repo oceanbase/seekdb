@@ -252,7 +252,14 @@ impl Node {
     }
 }
 
+pub enum ConfigurationScope {
+    Memory,
+    Spfile,
+    Both,
+}
+
 pub struct ConfigurationSyntax<'a> {
+    pub scope: ConfigurationScope,
     pub name: &'a [u8],
     pub action: ConfigurationAction<'a>,
 }
@@ -274,7 +281,13 @@ impl Node {
                 } else {
                     ConfigurationAction::Reset
                 };
-                ConfigurationSyntax { name: configuration_name(assignment), action }
+                let scope = match assignment.value {
+                    0 => ConfigurationScope::Memory,
+                    1 => ConfigurationScope::Spfile,
+                    2 => ConfigurationScope::Both,
+                    _ => unreachable!(),
+                };
+                ConfigurationSyntax { name: configuration_name(assignment), action, scope }
             })
         })
     }
