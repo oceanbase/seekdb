@@ -829,6 +829,19 @@ impl BoundExpr {
         })
     }
 
+    /// Build a slot only after its type is known. A prepared parameter
+    /// can reserve a nullable slot before it has a concrete value.
+    pub fn projection_column(&self) -> Option<sql_types::ColumnDesc> {
+        let declaration = match self {
+            Self::Parameter(BoundParameter::Prepare { expected, .. }) => expected.as_ref()?,
+            _ => self.try_return_type()?,
+        };
+        Some(sql_types::ColumnDesc::new(
+            declaration.clone(),
+            self.nullable(),
+        ))
+    }
+
     pub fn nullable(&self) -> bool {
         match self {
             Self::StatementTimestamp { utc, .. } => !utc,

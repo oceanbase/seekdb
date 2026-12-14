@@ -206,10 +206,17 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     defer_host_group_checks(&query, frame.deferred_child_checks);
-    let rollup = query.grouping.as_ref().is_some_and(|grouping| grouping.rollup);
-    let columns = query.projection.iter().enumerate().map(|(index, output)| {
-        query_output_column(output, index, &output.display_name, rollup)
-    }).collect();
+    let rollup = query
+        .grouping
+        .as_ref()
+        .is_some_and(|grouping| grouping.rollup);
+    let columns =
+        query.projection.iter().enumerate().map(|(index, output)| {
+            query_output_column(output, index, &output.display_name, rollup)
+        });
+    let Some(columns) = columns.collect::<Option<Vec<_>>>() else {
+        return Ok(None);
+    };
     let id = RelationId(scope.len());
     scope.push(ScopedTable {
         id,

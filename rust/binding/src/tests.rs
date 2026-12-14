@@ -3162,3 +3162,23 @@ fn explicit_collation_changes_priority_without_changing_the_declaration() {
         ))
     ));
 }
+
+#[test]
+fn projection_slots_require_a_declaration_or_a_parameter_constraint() {
+    use sql_types::{ColumnDesc, LogicalType};
+    let prepare = |expected| BoundExpr::Parameter(BoundParameter::Prepare { index: 0, expected });
+    assert!(prepare(None).projection_column().is_none());
+    let parameter = prepare(Some(LogicalType::I32));
+    assert!(parameter.try_return_type().is_none());
+    assert_eq!(
+        parameter.projection_column(),
+        Some(ColumnDesc::new(LogicalType::I32, true))
+    );
+    assert_eq!(
+        BoundExpr::Null.projection_column(),
+        Some(ColumnDesc::new(LogicalType::NULL, true))
+    );
+    assert!(BoundExpr::Row(vec![BoundExpr::Null, BoundExpr::Null])
+        .projection_column()
+        .is_none());
+}

@@ -229,7 +229,9 @@ fn table_columns<E>(
         if aliases.is_empty() && !implicit_names.insert(name) {
             return Err(BindError::DuplicateDerivedColumn(name.to_vec()));
         }
-        let mut column = query_output_column(output, index, name, rollup);
+        let Some(mut column) = query_output_column(output, index, name, rollup) else {
+            return Ok(None);
+        };
         if casts_into_variables {
             column.column_type = variable_projection_type(column.column_type, context.connection_collation);
         }

@@ -296,14 +296,9 @@ fn check_projection(expression: &BoundExpr) -> Result<(), LoweringError> {
 
 fn output_column(expression: &BoundExpr) -> Result<ColumnDesc, LoweringError> {
     check_projection(expression)?;
-    let logical_type = match expression {
-        BoundExpr::Parameter(binding::bound::BoundParameter::Prepare { expected, .. }) => {
-            expected.as_ref()
-        }
-        _ => expression.try_return_type(),
-    }
-    .ok_or(LoweringError::Unsupported)?;
-    Ok(ColumnDesc::new(logical_type.clone(), expression.nullable()))
+    expression
+        .projection_column()
+        .ok_or(LoweringError::Unsupported)
 }
 
 mod write;

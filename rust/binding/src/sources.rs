@@ -808,7 +808,10 @@ fn append_derived_table<'sql, E>(
         if !names.insert(name) {
             return Err(BindError::DuplicateDerivedColumn(name.to_vec()));
         }
-        columns.push(query_output_column(output, index, name, rollup));
+        let Some(column) = query_output_column(output, index, name, rollup) else {
+            return Ok(None);
+        };
+        columns.push(column);
     }
     let (alias, anonymous_id) = if let Some(alias) = alias {
         check_table_alias(scope, &[], alias, context)?;
@@ -1070,16 +1073,11 @@ pub(crate) fn query_output_column(
     index: usize,
     name: &[u8],
     rollup: bool,
-) -> Column {
+) -> Option<Column> {
     let expression = &output.expression;
-    let column_type = ColumnDesc::new(
-        expression
-            .try_return_type()
-            .cloned()
-            .unwrap_or(sql_types::LogicalType::NULL),
-        rollup || expression.nullable(),
-    );
-    Column {
+    let mut column_type = expression.projection_column()?;
+    column_type.nullable |= rollup;
+    Some(Column {
         id: index as u64,
         name: name.to_vec(),
         visibility: ColumnVisibility::Visible,
@@ -1088,7 +1086,7 @@ pub(crate) fn query_output_column(
         generated: false,
         width: expression.width(),
         column_type,
-    }
+    })
 }
 
 impl<'sql> JoinInput<'sql> {
