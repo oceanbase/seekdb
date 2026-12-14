@@ -21,7 +21,10 @@ use crate::vector::BindVector;
 use std::borrow::Cow;
 
 use sql_types::cast::{CastTarget, StringCastKind, TemporalCastKind};
-use sql_types::{DecimalType, FractionalSecondsPrecision, IntegerType::{self, Signed, Unsigned}, IntegerWidth::{Bits32, Bits64}};
+use sql_types::{
+    DecimalType, FractionalSecondsPrecision, TextCollation,
+    IntegerType::{self, Signed, Unsigned}, IntegerWidth::{Bits32, Bits64},
+};
 use parser::expression::{
     JsonDocumentFunction, NumericFunction, ScalarFunction, StringEditFunction, StringIntegerFunction,
     StringLengthKind, TrimFunction,
@@ -35,7 +38,7 @@ use crate::grouping::bind_column_reference;
 use crate::namespace::{bind_column, bind_catalog_column, bind_outer_column, bind_subquery, FulltextMatches, Namespace};
 use crate::predicate::PredicateInput;
 use crate::tail::{catalog_output_column, OutputReference};
-use crate::types::{ColumnType, ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
+use crate::types::{ColumnType, ScalarType, BINARY_COLLATION};
 use crate::window::WindowInput;
 use crate::{
     integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError, BitwiseOperator,
@@ -43,7 +46,7 @@ use crate::{
     BindingContext, TemporalConversionError, TemporalKind, TemporalValue, BoundColumnRef,
 };
 
-const UTF8MB4_BIN_COLLATION: u16 = sql_types::TextCollation::Utf8mb4Bin.catalog_id();
+const UTF8MB4_BIN_COLLATION: u16 = TextCollation::Utf8mb4Bin.catalog_id();
 pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 
 pub(crate) enum NameCaseCollation {
@@ -1828,7 +1831,9 @@ pub(crate) fn bind_charset_function(
         None
     };
     if let Some(charset) = charset {
-        operands.push(text_literal(Cow::Borrowed(charset), UTF8MB4_GENERAL_CI, LiteralForm::Text)?);
+        operands.push(text_literal(
+            Cow::Borrowed(charset), TextCollation::DEFAULT.catalog_id(), LiteralForm::Text,
+        )?);
     }
     Some(BoundExpr::StringEdit {
         function,
@@ -1849,7 +1854,8 @@ fn string_edit_type(
         known_collation_input(source)?;
         return Some(ColumnType {
             scalar: ScalarType::Varchar, nullable: true, precision: -1, scale: -1,
-            length: collation_label_width(4), length_in_characters: true, collation: UTF8MB4_GENERAL_CI,
+            length: collation_label_width(4), length_in_characters: true,
+            collation: TextCollation::DEFAULT.catalog_id(),
         });
     }
     if matches!(function, StringEditFunction::Elt | StringEditFunction::MakeSet | StringEditFunction::ExportSet) {
@@ -2466,8 +2472,8 @@ fn concat_type(
 }
 
 pub(crate) fn same_utf8mb4_charset(left: u16, right: u16) -> bool {
-    sql_types::TextCollation::from_catalog_id(left).is_some()
-        && sql_types::TextCollation::from_catalog_id(right).is_some()
+    TextCollation::from_catalog_id(left).is_some()
+        && TextCollation::from_catalog_id(right).is_some()
 }
 
 pub(crate) fn conditional_label_type<'a>(

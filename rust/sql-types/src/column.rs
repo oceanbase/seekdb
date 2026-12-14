@@ -24,7 +24,6 @@ use crate::{
 /// Catalog marker for opaque bytes and values without a text collation.
 pub const BINARY_COLLATION: u16 = 63;
 pub const BINARY_COLLATION_NAME: &str = "binary";
-pub const UTF8MB4_GENERAL_CI: u16 = TextCollation::DEFAULT.catalog_id();
 
 /// Byte-oriented input is measured in bytes. Text widths count characters.
 pub fn max_bytes_per_unit(collation: u16) -> Option<u8> {

@@ -299,13 +299,14 @@ pub use write::{generate_write, ColumnDefault, LoweredWrite, WriteColumn};
 #[cfg(test)]
 mod tests {
     use binding::bound::{ColumnRef, Comparison, BoundExpr, BoundPredicate, RelationId, BoundColumnRef};
-    use sql_types::column::{ColumnType, ScalarType, UTF8MB4_GENERAL_CI};
+    use sql_types::column::{ColumnType, ScalarType};
     use row_data::Value;
     use super::Lowering;
     use sql_types::{TextCollation, TextType, CollationCoercibility};
 
     #[test]
     fn shared_scalar_program_filters_text_and_projects_by_physical_id() {
+        let rule = TextCollation::Utf8mb4GeneralCi;
         let text = |id| {
             BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
                 relation: RelationId(0),
@@ -313,14 +314,14 @@ mod tests {
                 generated: false,
                 ty: ColumnType {
                     scalar: ScalarType::Varchar, nullable: true, precision: -1, scale: -1,
-                    length: 20, length_in_characters: true, collation: UTF8MB4_GENERAL_CI,
+                    length: 20, length_in_characters: true, collation: rule.catalog_id(),
                 },
             }))
         };
-        let text_type = TextType::utf8mb4(TextCollation::Utf8mb4GeneralCi, CollationCoercibility::Implicit);
+        let text_type = TextType::utf8mb4(rule, CollationCoercibility::Implicit);
         let mut compiler = Lowering::new(&[19, 21, 16]);
         let equivalent = compiler.predicate(&BoundPredicate::Compare {
-            comparison_type: binding::bound::ComparisonType::Text(TextCollation::Utf8mb4GeneralCi),
+            comparison_type: binding::bound::ComparisonType::Text(rule),
             operator: Comparison::Equal, left: text(16), right: text(21),
         }).unwrap();
         let projection = compiler.expression(&text(16)).unwrap();

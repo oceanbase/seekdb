@@ -19,14 +19,14 @@ mod fulltext;
 pub(super) use fulltext::{fulltext_search, match_predicate};
 pub(super) use ann::ann_search;
 use crate::logical_plan::Unsupported;
-use catalog_metadata::{AnnIndex, FulltextIndex};
+use catalog_metadata::{column_history::ColumnKind, AnnIndex, FulltextIndex};
 use executor::plan::{PrimaryKeySelection, PrimaryKeyOperand};
 use row_data::Value;
 use binding::bound::{
     BoundParameter, ColumnRef, Comparison, BoundExpr, LiteralForm, BoundPredicate, RelationId,
     BoundColumnRef,
 };
-use sql_types::column::{ScalarType, BINARY_COLLATION, UTF8MB4_GENERAL_CI};
+use sql_types::column::{ScalarType, BINARY_COLLATION};
 use sql_types::{CollationCoercibility, TextCollation, TextType};
 
 pub(super) enum AccessStrategy<I> {
@@ -142,13 +142,15 @@ pub(super) fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Opt
                 (BINARY_COLLATION, LiteralForm::Hex | LiteralForm::Text) => {
                     Some(Value::Binary(literal.bytes.as_ref().into()))
                 }
-                (UTF8MB4_GENERAL_CI, LiteralForm::Text) => Some(Value::Text(
-                    literal.bytes.as_ref().into(),
-                    TextType::utf8mb4(
-                        TextCollation::Utf8mb4GeneralCi,
-                        CollationCoercibility::Coercible,
-                    ),
-                )),
+                (id, LiteralForm::Text) => {
+                    let rule = TextCollation::from_catalog_id(id)?;
+                    ColumnKind::Utf8mb4(rule).supports_native_index_key().then(|| {
+                        Value::Text(
+                            literal.bytes.as_ref().into(),
+                            TextType::utf8mb4(rule, CollationCoercibility::Coercible),
+                        )
+                    })
+                }
                 _ => None,
             }
         }
