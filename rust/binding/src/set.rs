@@ -238,13 +238,9 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
 
 // An absent type represents SQL NULL. An absent result requests the compatibility path.
 pub(crate) fn is_null_output(expression: &BoundExpr) -> bool {
-    expression.is_null_literal() || matches!(
+    expression.is_null_literal() || matches!(expression, BoundExpr::JsonDocument { .. } if expression.try_return_type().is_some_and(|declaration|declaration.id()==LogicalTypeId::Null)) || matches!(
         expression,
         BoundExpr::IfNull {
-                return_type: None,
-                ..
-            }
-            | BoundExpr::JsonDocument {
                 return_type: None,
                 ..
             }

@@ -14,7 +14,7 @@
 
 use std::borrow::Cow;
 
-use sql_types::cast::CastTarget;
+use sql_types::cast::{CastSyntax,CastTarget};
 use sql_types::expression::{
     JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction, StringLengthKind, TrimFunction,
 };
@@ -154,10 +154,7 @@ pub enum BoundExpr {
         function: JsonDocumentFunction,
         name: Box<[u8]>,
         operands: Box<[BoundExpr]>,
-        return_type: Option<LogicalType>,
-        nullable: bool,
-        width_info: sql_types::ColumnWidth,
-        returning_collation: u16,
+        output: CastOutput,
     },
     CaseConversion {
         uppercase: bool,
@@ -213,7 +210,6 @@ pub enum BoundExpr {
     },
     Cast {
         value: Box<BoundExpr>,
-        target: CastTarget,
         output: CastOutput,
     },
     Collate {
@@ -435,8 +431,8 @@ pub enum BoundPredicate {
 
 #[derive(Clone, PartialEq)]
 pub enum CastOutput {
-    Known { return_type: LogicalType, nullable: bool, width: sql_types::ColumnWidth },
-    Deferred { collation: u16 },
+    Known { target: CastTarget, return_type: LogicalType, nullable: bool, width: sql_types::ColumnWidth },
+    Deferred { syntax: CastSyntax, collation: u16 },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -538,8 +534,8 @@ pub struct BoundIntervalUnit {
 impl CastOutput {
     pub fn collation(&self) -> u16 {
         match self {
-            Self::Known { return_type, .. } => return_type.collation().map_or(sql_types::column::BINARY_COLLATION, TextCollation::catalog_id),
-            Self::Deferred { collation } => *collation,
+            Self::Known { return_type, .. } => crate::types::collation_id(return_type),
+            Self::Deferred { collation, .. } => *collation,
         }
     }
 
@@ -728,8 +724,8 @@ impl BoundExpr {
                 && case.arms.iter().all(|[_, value]| matches!(value, Self::Null)) => &NULL,
             Self::MatchAgainst { .. } | Self::ElasticMatch { .. } | Self::MatchScore => &F64,
             Self::Predicate(predicate) => if matches!(**predicate, BoundPredicate::Like(_)) { &I64 } else { &I32 },
-            Self::Cast { output: CastOutput::Known { return_type, .. }, .. } => return_type,
-            Self::Cast { output: CastOutput::Deferred { .. }, .. } => return None,
+            Self::Cast { output: CastOutput::Known { return_type, .. }, .. } | Self::JsonDocument { output: CastOutput::Known { return_type, .. }, .. } => return_type,
+            Self::Cast { output: CastOutput::Deferred { .. }, .. } | Self::JsonDocument { output: CastOutput::Deferred { .. }, .. } => return None,
             Self::Literal(literal) => &literal.return_type,
             Self::TemporalLiteral(literal) => &literal.return_type,
             Self::StatementTimestamp { return_type, .. } | Self::FromUnixTime { return_type, .. }
@@ -746,7 +742,6 @@ impl BoundExpr {
             | Self::Trim { return_type, .. }
             | Self::StringLength { return_type, .. }
             | Self::StringInteger { return_type, .. }
-            | Self::JsonDocument { return_type, .. }
             | Self::CaseConversion { return_type, .. }
             | Self::Concat { return_type, .. }
             | Self::IfNull { return_type, .. }
@@ -772,7 +767,7 @@ impl BoundExpr {
             | Self::Boolean(_) => false,
             Self::Parameter(BoundParameter::Value { parameter_type, .. }) => parameter_type.id() == LogicalTypeId::Null,
             Self::Predicate(p) => p.nullable(),
-            Self::Cast { output: CastOutput::Known { nullable, .. }, .. } => *nullable,
+            Self::Cast { output: CastOutput::Known { nullable, .. }, .. } | Self::JsonDocument { output: CastOutput::Known { nullable, .. }, .. } => *nullable,
             Self::InsertSelectColumn { nullable, .. }
             | Self::OuterOutput { nullable, .. }
             | Self::Subquery { nullable, .. }
@@ -785,7 +780,6 @@ impl BoundExpr {
             | Self::Trim { nullable, .. }
             | Self::StringLength { nullable, .. }
             | Self::StringInteger { nullable, .. }
-            | Self::JsonDocument { nullable, .. }
             | Self::CaseConversion { nullable, .. }
             | Self::Concat { nullable, .. }
             | Self::IfNull { nullable, .. }
@@ -811,7 +805,7 @@ impl BoundExpr {
             Self::Literal(literal) => ColumnWidth::Length(literal.bytes.len() as i32),
             Self::SignedInteger { length, precision, .. } | Self::UnsignedInteger { length, precision, .. } =>
                 ColumnWidth::Numeric { precision: *precision, length: i32::from(*length) },
-            Self::Cast { output: CastOutput::Known { width, .. }, .. } => *width,
+            Self::Cast { output: CastOutput::Known { width, .. }, .. } | Self::JsonDocument { output: CastOutput::Known { width, .. }, .. } => *width,
             Self::Predicate(_) | Self::Boolean(_) => ColumnWidth::declared(1, 1),
             Self::UnixTimestamp { local, return_type } if return_type.is_integer() =>
                 ColumnWidth::declared(if local.is_some() {12} else {20}, -1),
@@ -834,7 +828,6 @@ impl BoundExpr {
             Self::InsertSelectColumn { width_info, .. }
             | Self::OuterOutput { width_info, .. }
             | Self::Subquery { width_info, .. }
-            | Self::JsonDocument { width_info, .. }
             | Self::IfNull { width_info, .. }
             | Self::Coalesce { width_info, .. }
             | Self::NullIf { width_info, .. }

@@ -16,7 +16,6 @@
 
 //! Function identities shared by binding and execution.
 
-use crate::cast::CastTarget;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum NumericFunction {
@@ -126,6 +125,6 @@ pub enum JsonDocumentFunction {
     MergePatch,
     MergePreserve,
     Search,
-    Query(CastTarget),
-    Value(CastTarget),
+    Query,
+    Value,
 }

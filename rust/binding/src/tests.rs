@@ -16,7 +16,7 @@
 use super::*;
 use crate::catalog::{Column, Table};
 use crate::types::LogicalTypeId;
-use sql_types::cast::CastTarget;
+use sql_types::cast::CastSyntax;
 use parser::{parse, ParseMode, Parsed, SqlMode, StackBounds};
 use std::convert::Infallible;
 
@@ -312,7 +312,7 @@ fn load_set_cast_preserves_the_declaration_until_file_types_are_available() {
     assert!(matches!(
         bound,
         BoundExpr::Cast {
-            target: CastTarget::Decimal { precision: 10, scale: 0, zero_precision: true },
+            output:CastOutput::Deferred {syntax:CastSyntax::Decimal {precision:10,scale:0,zero_precision:true}, ..},
             value,
             ..
         }
@@ -322,8 +322,7 @@ fn load_set_cast_preserves_the_declaration_until_file_types_are_available() {
     assert!(matches!(
         bind_load_set_value(value, context, &TestCatalog).unwrap(),
         Some(BoundExpr::Cast {
-            target: CastTarget::String { length: 1, .. },
-            output: CastOutput::Deferred { collation: 46 },
+            output: CastOutput::Deferred { syntax:CastSyntax::String { length:1, .. },collation:46 },
             ..
         })
     ));
@@ -2808,4 +2807,57 @@ fn keeps_row_width_for_compared_subquery_results() {
         BoundExpr::Quantified { query, any: true }
             if matches!(query.as_ref(), BoundExpr::Subquery { width: 2, set: true, .. })
     ));
+}
+
+#[test]
+fn resolved_null_parameter_and_non_scalar_results_remain_distinct() {
+    use sql_types::LogicalType;
+    let unbound = BoundExpr::Parameter(BoundParameter::Prepare { index: 0, expected: Some(LogicalType::I32) });
+    assert!(unbound.try_return_type().is_none());
+    assert!(unbound.nullable());
+    let tuple = BoundExpr::Row(vec![BoundExpr::Null, BoundExpr::Boolean(true)]);
+    assert!(tuple.try_return_type().is_none());
+    let sql = b"SELECT NULL, CASE WHEN TRUE THEN NULL ELSE NULL END, -1, 001, 1";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
+    let at = |index:usize| &query.projection[index].expression;
+    for index in 0..2 {
+        assert_eq!(at(index).return_type(), &LogicalType::NULL);
+        assert!(at(index).nullable());
+    }
+    assert_eq!(at(2).return_type(), &LogicalType::I64);
+    assert_eq!(at(3).return_type(), at(4).return_type());
+    assert_eq!((at(3).length(), at(4).length()), (3, 1));
+}
+
+#[test]
+fn identical_predicate_types_have_distinct_nullability() {
+    let sql = b"SELECT big_signed = 1, big_signed <=> 1, big_signed IS NULL FROM db.integer_types";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
+    for (field, nullable) in query.projection.iter().zip([true,false,false]) {
+        assert_eq!(field.expression.return_type(), &sql_types::LogicalType::I32);
+        assert_eq!(field.expression.nullable(),nullable);
+    }
+}
+
+#[test]
+fn bound_cast_keeps_only_irrecoverable_syntax() {
+    use sql_types::cast::{CastLength,CastTarget,StringCastKind};
+    let sql = b"SELECT CAST(3 AS DECIMAL(0)), CAST(3 AS DECIMAL(10)), CAST('abc' AS CHAR), CAST('abc' AS CHAR(3)), BINARY 'abc'";
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
+    let at = |index:usize| &query.projection[index].expression;
+    assert_eq!(at(0).return_type(), at(1).return_type());
+    assert_eq!(at(0).return_type().decimal_parts(), Some((10,0)));
+    let target = |index| match at(index) {
+        BoundExpr::Cast {output: CastOutput::Known {target, ..}, ..} => *target,
+        _=>panic!("expected a bound cast")
+    };
+    assert!(matches!(target(0), CastTarget::DecimalZeroPrecision));
+    assert!(matches!(target(1), CastTarget::Standard));
+    assert_eq!(at(2).return_type(), at(3).return_type());
+    assert!(matches!(target(2), CastTarget::String {length:CastLength::Omitted, ..}));
+    assert!(matches!(target(3), CastTarget::String {length:CastLength::Explicit, ..}));
+    assert!(matches!(target(4), CastTarget::String {kind:StringCastKind::BinaryOperator, ..}));
 }

@@ -109,7 +109,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let mut operands = vec![document, path];
         operands.extend(arguments.map(crate::scalar::json_option_integer));
         return Ok(crate::scalar::json_returning(
-            parser::expression::JsonDocumentFunction::Query(target), "json_query", operands.into_boxed_slice(), context, collation,
+            parser::expression::JsonDocumentFunction::Query,target, "json_query", operands.into_boxed_slice(), context, collation,
         ));
     }
     if let Some(input) = crate::scalar::json_value_input(input) {
@@ -130,7 +130,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             operands.push(value);
         }
         return Ok(crate::scalar::json_returning(
-            parser::expression::JsonDocumentFunction::Value(target), "json_value", operands.into_boxed_slice(), context, collation,
+            parser::expression::JsonDocumentFunction::Value,target, "json_value", operands.into_boxed_slice(), context, collation,
         ));
     }
     if let Some((function, name, arguments)) = input.scalar_function() {
@@ -295,8 +295,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         };
         return Ok(Some(BoundExpr::Cast {
             value: Box::new(value),
-            target,
-            output: CastOutput::Deferred { collation },
+            output: CastOutput::Deferred { syntax: target, collation },
         }));
     }
     if let Some(signs) = input.numeric_signs() {

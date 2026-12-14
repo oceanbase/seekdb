@@ -95,9 +95,9 @@ impl<'a> Lowering<'a> {
                 };
                 PhysicalExprKind::Constant(TypedValue::temporal(scalar::Temporal::DateTime(Some(value))))
             }
-            BoundExpr::Cast { value, target: sql_types::cast::CastTarget::Temporal { kind: sql_types::cast::TemporalCastKind::DateTime, scale }, .. } => {
-                let precision = sql_types::LogicalType::check_fractional_seconds(u64::try_from(*scale).map_err(|_| LoweringError::Unsupported)?)
-                    .ok_or(LoweringError::Unsupported)?;
+            BoundExpr::Cast { value, output: binding::CastOutput::Known {return_type, ..} }
+                if return_type.id()==LogicalTypeId::DateTime => {
+                let precision = return_type.fractional_seconds_precision().ok_or(LoweringError::Unsupported)?;
                 PhysicalExprKind::CastDateTime { input: self.expression(value)?, precision }
             }
             BoundExpr::Parameter(BoundParameter::Prepare { index, expected }) =>

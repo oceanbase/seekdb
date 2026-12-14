@@ -14,7 +14,7 @@
 
 use super::{Error, Op, PartitionStep, SchemaCastType};
 use parser::expression;
-use sql_types::cast::{CastTarget, StringCastKind, TemporalCastKind};
+use sql_types::cast::{CastSyntax, StringCastKind, TemporalCastKind};
 use parser::{Node, NodeKind};
 
 
@@ -39,21 +39,21 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
         };
         let Some(target) = declaration.bind() else { return Some(Err(Error::InvalidExpression)) };
         let operation = match target {
-            CastTarget::Integer(id) if id.is_signed_integer() => Op::CastSigned,
-            CastTarget::Integer(_) => Op::CastUnsigned,
-            CastTarget::Decimal { precision, scale, .. } => {
+            CastSyntax::Integer(id) if id.is_signed_integer() => Op::CastSigned,
+            CastSyntax::Integer(_) => Op::CastUnsigned,
+            CastSyntax::Decimal { precision, scale, .. } => {
                 cast.precision = i16::from(precision);
                 cast.scale = i16::from(scale);
                 Op::CastDecimal
             }
-            CastTarget::Float { precision } => {
+            CastSyntax::Float { precision } => {
                 cast.precision = i16::from(precision);
                 cast.scale = -1;
                 Op::CastFloat
             }
-            CastTarget::Double => { cast.precision = -1; cast.scale = -1; Op::CastDouble }
-            CastTarget::Json => Op::CastJson,
-            CastTarget::Temporal { kind, scale } => {
+            CastSyntax::Double => { cast.precision = -1; cast.scale = -1; Op::CastDouble }
+            CastSyntax::Json => Op::CastJson,
+            CastSyntax::Temporal { kind, scale } => {
                 cast.scale = scale;
                 match kind {
                     TemporalCastKind::Date => Op::CastDate,
@@ -62,7 +62,7 @@ pub(super) fn compile(node: &Node) -> Option<Result<(PartitionStep, Vec<&Node>),
                     TemporalCastKind::Year => Op::CastYear,
                 }
             }
-            CastTarget::String { length, kind } => {
+            CastSyntax::String { length, kind } => {
                 cast.length = length;
                 charset = match std::str::from_utf8(encoding) {
                     Ok(s) => s.to_owned(),

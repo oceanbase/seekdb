@@ -17,7 +17,7 @@ use crate::arithmetic::BindArithmeticOperator;
 use crate::arithmetic::BindArithmetic;
 use std::borrow::Cow;
 
-use sql_types::cast::{CastTarget, StringCastKind, TemporalCastKind};
+use sql_types::cast::{CastSyntax, CastTarget, StringCastKind, TemporalCastKind};
 use sql_types::{
     LogicalType, TextCollation,
 };
@@ -83,14 +83,14 @@ pub(crate) fn name_case_collation(
 pub use crate::bound::CastOutput;
 
 pub(crate) fn cast_target_collation(
-    target: CastTarget,
+    target: CastSyntax,
     charset: &[u8],
     context: BindingContext<'_>,
     catalog: &impl crate::CatalogSnapshot,
 ) -> Option<u16> {
     match target {
-        CastTarget::Json => Some(UTF8MB4_BIN_COLLATION),
-        CastTarget::String { kind: StringCastKind::Char, .. } => {
+        CastSyntax::Json => Some(UTF8MB4_BIN_COLLATION),
+        CastSyntax::String { kind: StringCastKind::Char, .. } => {
             if charset.is_empty() {
                 Some(context.cast_default_collation)
             } else {
@@ -157,7 +157,7 @@ pub(crate) enum OperandInput<'sql> {
     CaseConversion(bool, &'sql str, Box<[Self]>),
     StringLength(StringLengthKind, &'sql str, Box<[Self]>),
     StringInteger(StringIntegerFunction, &'sql str, Box<[Self]>),
-    JsonDocument(JsonDocumentFunction, &'sql str, Box<[Self]>, &'sql [u8]),
+    JsonDocument(JsonDocumentFunction, &'sql str, Box<[Self]>, Option<(CastSyntax, &'sql [u8])>),
     Trim(TrimFunction, &'sql str, Box<[Self]>),
     StringEdit(StringEditFunction, &'sql str, Box<[Self]>),
     CharsetFunction { function: StringEditFunction, values: Box<[Self]>, charset: Option<&'sql [u8]> },
@@ -170,7 +170,7 @@ pub(crate) enum OperandInput<'sql> {
     ElasticMatch { columns: &'sql [Node], search: Box<Self>, options: Box<Self> },
     MatchScore,
     NumericSigns(Box<Self>, usize),
-    Cast { value: Box<Self>, target: CastTarget, charset: &'sql [u8] },
+    Cast { value: Box<Self>, target: CastSyntax, charset: &'sql [u8] },
     Collate { value: Box<Self>, name: &'sql [u8] },
     Case(Box<CaseInput<'sql>>),
     Aggregate(AggregateInput<'sql>),
@@ -366,7 +366,7 @@ impl<'sql> OperandInput<'sql> {
                 Self::read_nested(path, context, false, depth + 1)?,
             ];
             operands.extend(arguments.map(|value| Self::Constant(json_option_integer(value))));
-            return Some(Self::JsonDocument(JsonDocumentFunction::Query(target), "json_query", operands.into_boxed_slice(), charset));
+            return Some(Self::JsonDocument(JsonDocumentFunction::Query, "json_query", operands.into_boxed_slice(), Some((target,charset))));
         }
         if let Some(input) = json_value_input(node) {
             let JsonValueInput::Call { target, charset, arguments } = input else {
@@ -377,7 +377,7 @@ impl<'sql> OperandInput<'sql> {
                 JsonValueArgument::Sql(node) => Self::read_nested(node, context, false, depth + 1),
                 JsonValueArgument::Constant(value) => Some(Self::Constant(value.map_or(BoundExpr::Null, json_option_integer))),
             }).collect::<Option<Box<[_]>>>()?;
-            return Some(Self::JsonDocument(JsonDocumentFunction::Value(target), "json_value", operands, charset));
+            return Some(Self::JsonDocument(JsonDocumentFunction::Value, "json_value", operands, Some((target,charset))));
         }
         if let Some((function, name, arguments)) = node.scalar_function() {
             let operands = arguments.iter()
@@ -411,7 +411,7 @@ impl<'sql> OperandInput<'sql> {
                 ScalarFunction::Trim(function) => Self::Trim(function, name, operands),
                 ScalarFunction::StringLength(kind) => Self::StringLength(kind, name, operands),
                 ScalarFunction::StringInteger(function) => Self::StringInteger(function, name, operands),
-                ScalarFunction::JsonDocument(function) => Self::JsonDocument(function, name, operands, &[]),
+                ScalarFunction::JsonDocument(function) => Self::JsonDocument(function, name, operands, None),
                 ScalarFunction::Lower | ScalarFunction::Upper => {
                     Self::CaseConversion(matches!(function, ScalarFunction::Upper), name, operands)
                 }
@@ -841,7 +841,7 @@ impl<'sql> OperandInput<'sql> {
             | Self::Coalesce(operands) | Self::NullIf(_, operands) | Self::Concat(_, operands) | Self::CaseConversion(_, _, operands) | Self::StringLength(_, _, operands) | Self::StringInteger(_, _, operands) | Self::Trim(_, _, operands) | Self::StringEdit(_, _, operands)
             | Self::JsonDocument(_, _, operands, _) => {
                 let returning_collation = match self {
-                    Self::JsonDocument(JsonDocumentFunction::Query(target) | JsonDocumentFunction::Value(target), _, _, charset) => {
+                    Self::JsonDocument(_, _, _, Some((target,charset))) => {
                         let Some(collation) = cast_target_collation(*target, charset, context, parameters) else {
                             return Ok(None);
                         };
@@ -1011,11 +1011,11 @@ BoundExpr::StringInteger {
                             nullable, precision, return_type: Some(return_type),
                         }
                     }
-                    Self::JsonDocument(function, name, ..) => {
+                    Self::JsonDocument(function, name, _, returning) => {
                         let operands = values.into_boxed_slice();
-                        let result = match function {
-                            JsonDocumentFunction::Query(_) | JsonDocumentFunction::Value(_) =>
-                                json_returning(*function, name, operands, context, returning_collation),
+                        let result = match returning {
+                            Some((target,_)) =>
+                                json_returning(*function, *target, name, operands, context, returning_collation),
                             _ => json_document(*function, name, operands),
                         };
                         let Some(value) = result else {
@@ -1115,15 +1115,15 @@ BoundExpr::NullIf {
                     return Ok(None);
                 };
                 let (return_type, width) = match *target {
-                    CastTarget::Integer(integer) => {
+                    CastSyntax::Integer(integer) => {
                         let Some((precision, may_be_null)) = integer_cast_metadata(&value) else {
                             return Ok(None);
                         };
                         nullable = may_be_null;
                         (LogicalType::integer(integer).expect("integer cast"),ColumnWidth::declared(precision, precision.into()))
                     }
-                    CastTarget::Decimal { precision, scale, .. } => decimal_cast_type(precision, scale),
-                    CastTarget::Float { precision } => {
+                    CastSyntax::Decimal { precision, scale, .. } => decimal_cast_type(precision, scale),
+                    CastSyntax::Float { precision } => {
                         let logical_type = if u32::from(precision) <= f32::MANTISSA_DIGITS {
                             LogicalType::F32
                         } else {
@@ -1131,14 +1131,14 @@ BoundExpr::NullIf {
                         };
                         (logical_type, ColumnWidth::declared(precision.into(), 0))
                     }
-                    CastTarget::Double => (LogicalType::F64,ColumnWidth::Default),
-                    CastTarget::Json => {
+                    CastSyntax::Double => (LogicalType::F64,ColumnWidth::Default),
+                    CastSyntax::Json => {
                         let Some((length, _)) = inferred_string_cast_length(&value, collation, context) else {
                             return Ok(None);
                         };
                         (LogicalType::JSON, ColumnWidth::Length(length))
                     }
-                    CastTarget::String { length, .. } => {
+                    CastSyntax::String { length, .. } => {
                         let (id, length) = if length > 0 {
                             string_cast_type(length, collation)
                         } else {
@@ -1152,12 +1152,12 @@ BoundExpr::NullIf {
                         };
                         (output, ColumnWidth::Length(length))
                     }
-                    CastTarget::Temporal { kind, scale } => {
+                    CastSyntax::Temporal { kind, scale } => {
                         let Some(output) = temporal_cast_type(kind, scale) else { return Ok(None) };
                         (output,ColumnWidth::Default)
                     }
                 };
-                BoundExpr::Cast { value: Box::new(value), target: *target, output: CastOutput::Known { width, nullable, return_type } }
+                BoundExpr::Cast { value: Box::new(value), output: CastOutput::Known { target:target.target(), width, nullable, return_type } }
             }
             Self::Subquery(query) => {
                 return bind_subquery(query, scope, context, location, parameters, crate::QueryUse::Scalar, Some(1));
@@ -1407,7 +1407,7 @@ pub(crate) fn json_option_integer(value: u64) -> BoundExpr {
     BoundExpr::SignedInteger { value: value as i64, length: 1, precision: 1 }
 }
 
-pub(crate) fn json_query_input(node: &Node) -> Option<((CastTarget, &[u8]), &Node, &Node, [u64; 10])> {
+pub(crate) fn json_query_input(node: &Node) -> Option<((CastSyntax, &[u8]), &Node, &Node, [u64; 10])> {
     if node.kind() != NodeKind::JsonQuery {
         return None;
     }
@@ -1415,7 +1415,7 @@ pub(crate) fn json_query_input(node: &Node) -> Option<((CastTarget, &[u8]), &Nod
     let (target, charset) = json_returning_target(source.target)?;
     let options = json_query_options(node);
     let [_, _, _, _, _, asis, _, _, _, multivalue] = options;
-    if target != CastTarget::Json && (asis == 0 || multivalue != 0) {
+    if target != CastSyntax::Json && (asis == 0 || multivalue != 0) {
         return None;
     }
     let path = source.path?;
@@ -1433,23 +1433,23 @@ pub(crate) enum JsonValueArgument<'sql> {
 
 pub(crate) enum JsonValueInput<'sql> {
     DefaultNull,
-    Call { target: CastTarget, charset: &'sql [u8], arguments: [JsonValueArgument<'sql>; 10] },
+    Call { target: CastSyntax, charset: &'sql [u8], arguments: [JsonValueArgument<'sql>; 10] },
 }
 
-pub(crate) fn scalar_cast(node: &Node) -> Option<(&Node, CastTarget, &[u8])> {
+pub(crate) fn scalar_cast(node: &Node) -> Option<(&Node, CastSyntax, &[u8])> {
     let (operand, declaration, charset) = node.scalar_cast_declaration()?;
     Some((operand, declaration.bind()?, charset))
 }
 
-fn json_returning_target(syntax: &Node) -> Option<(CastTarget, &[u8])> {
+fn json_returning_target(syntax: &Node) -> Option<(CastSyntax, &[u8])> {
     let (declaration, charset) = syntax.scalar_cast_target_declaration()?;
     let target = declaration.bind()?;
     match target {
-        CastTarget::Json if returns_json(syntax) => {},
-        CastTarget::Integer(_) | CastTarget::Decimal { .. }
-        | CastTarget::Float { .. } | CastTarget::Double => {},
-        CastTarget::Temporal { scale, .. } if scale <= 6 => {},
-        CastTarget::String { kind: StringCastKind::Char | StringCastKind::Binary, .. } => {},
+        CastSyntax::Json if returns_json(syntax) => {},
+        CastSyntax::Integer(_) | CastSyntax::Decimal { .. }
+        | CastSyntax::Float { .. } | CastSyntax::Double => {},
+        CastSyntax::Temporal { scale, .. } if scale <= 6 => {},
+        CastSyntax::String { kind: StringCastKind::Char | StringCastKind::Binary, .. } => {},
         _ => return None,
     }
     Some((target, charset))
@@ -1478,26 +1478,22 @@ pub(crate) fn json_value_input(node: &Node) -> Option<JsonValueInput<'_>> {
 }
 
 pub(crate) fn json_returning(
-    function: JsonDocumentFunction, name: &str, operands: Box<[BoundExpr]>, context: BindingContext<'_>,
+    function: JsonDocumentFunction, target:CastSyntax, name: &str, operands: Box<[BoundExpr]>, context: BindingContext<'_>,
     returning_collation: u16,
 ) -> Option<BoundExpr> {
     if operands.iter().any(|operand| operand.value_width() != 1) {
         return None;
     }
-    let target = match function {
-        JsonDocumentFunction::Query(target) | JsonDocumentFunction::Value(target) => target,
-        _ => return None,
-    };
-    let runtime_width = matches!(target, CastTarget::Integer(_) | CastTarget::String { length: ..=0, .. })
+    let runtime_width = matches!(target, CastSyntax::Integer(_) | CastSyntax::String { length: ..=0, .. })
         && matches!(operands.first(), Some(BoundExpr::Parameter(_) | BoundExpr::UserVariable(_)));
     if runtime_width {
         return Some(BoundExpr::JsonDocument {
-            function, name: name.as_bytes().into(), operands, return_type: None, nullable: true, width_info: sql_types::ColumnWidth::Default, returning_collation,
+            function, name: name.as_bytes().into(), operands, output: CastOutput::Deferred { syntax:target, collation:returning_collation },
         });
     }
     let (return_type, width_info) = match target {
-        CastTarget::Json => (LogicalType::JSON,ColumnWidth::Length(MAX_LONG_TEXT_LENGTH)),
-        CastTarget::Integer(integer) => {
+        CastSyntax::Json => (LogicalType::JSON,ColumnWidth::Length(MAX_LONG_TEXT_LENGTH)),
+        CastSyntax::Integer(integer) => {
             let document = operands.first()?;
             let precision = if crate::set::is_null_output(document) {
                 20
@@ -1513,8 +1509,8 @@ pub(crate) fn json_returning(
             };
             (LogicalType::integer(integer)?,ColumnWidth::declared(precision,precision.into()))
         }
-        CastTarget::Decimal { precision, scale, .. } => decimal_cast_type(precision, scale),
-        CastTarget::String { length, .. } => {
+        CastSyntax::Decimal { precision, scale, .. } => decimal_cast_type(precision, scale),
+        CastSyntax::String { length, .. } => {
             let length = if length > 0 {
                 length
             } else {
@@ -1531,17 +1527,16 @@ pub(crate) fn json_returning(
             };
             (types::string(LogicalTypeId::Varchar, length, returning_collation)?,ColumnWidth::Default)
         }
-        CastTarget::Float { precision } if u32::from(precision) <= f32::MANTISSA_DIGITS =>
+        CastSyntax::Float { precision } if u32::from(precision) <= f32::MANTISSA_DIGITS =>
             (LogicalType::F32,ColumnWidth::Default),
-        CastTarget::Float { .. } | CastTarget::Double => (LogicalType::F64,ColumnWidth::Default),
-        CastTarget::Temporal { kind, scale } => (temporal_cast_type(kind, scale)?,ColumnWidth::Default),
+        CastSyntax::Float { .. } | CastSyntax::Double => (LogicalType::F64,ColumnWidth::Default),
+        CastSyntax::Temporal { kind, scale } => (temporal_cast_type(kind, scale)?,ColumnWidth::Default),
     };
     Some(BoundExpr::JsonDocument {
         function,
         name: name.as_bytes().into(),
         operands,
-        nullable: true, width_info, return_type: Some(return_type),
-        returning_collation,
+        output:CastOutput::Known { target:target.target(), return_type, width:width_info,nullable:true },
     })
 }
 
@@ -1568,15 +1563,14 @@ pub(crate) fn json_document(
         | JsonDocumentFunction::ArrayAppend | JsonDocumentFunction::ArrayInsert
         | JsonDocumentFunction::Merge | JsonDocumentFunction::MergePatch
         | JsonDocumentFunction::MergePreserve | JsonDocumentFunction::Search => Some((LogicalType::JSON,ColumnWidth::Length(MAX_LONG_TEXT_LENGTH))),
-        JsonDocumentFunction::Query(_) | JsonDocumentFunction::Value(_) => return None,
+        JsonDocumentFunction::Query | JsonDocumentFunction::Value => return None,
     };
-    let (return_type,width) = result.unzip();
+    let (return_type,width) = result.unwrap_or((LogicalType::NULL,ColumnWidth::Default));
     Some(BoundExpr::JsonDocument {
         function,
         name: name.as_bytes().into(),
         operands,
-        nullable: true, width_info: width.unwrap_or_default(), return_type,
-        returning_collation: 0,
+        output:CastOutput::Known {target:CastTarget::Standard,return_type,width,nullable:true},
     })
 }
 
