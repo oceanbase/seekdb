@@ -21,6 +21,22 @@ use sql_error::{Diagnostic, SqlState};
 
 use crate::QueryError;
 
+impl From<crate::statement::SyntaxError> for QueryError {
+    fn from(error: crate::statement::SyntaxError) -> Self {
+        let mut diagnostic = match error.kind {
+            parser::ParseErrorKind::Syntax => {
+                Diagnostic::error(SqlState::SYNTAX_ERROR, "syntax error")
+            }
+            parser::ParseErrorKind::StackLimit => Diagnostic::error(
+                SqlState::PROGRAM_LIMIT_EXCEEDED,
+                "parser stack limit exceeded",
+            ),
+        };
+        diagnostic.position = error.position;
+        Self::Diagnostic(Box::new(diagnostic))
+    }
+}
+
 impl QueryError {
     pub(crate) fn diagnosed(state: SqlState, message: impl Into<String>) -> Self {
         Self::Diagnostic(Box::new(Diagnostic::error(state, message)))
@@ -236,6 +252,7 @@ impl QueryError {
             }
             other => return other.into(),
         };
+        diagnostic.schema = Some("public".into());
         diagnostic.table = Some(table.name.to_string());
         Self::Diagnostic(Box::new(diagnostic))
     }
@@ -246,6 +263,7 @@ impl QueryError {
             SqlState::UNIQUE_VIOLATION,
             format!("could not create unique index \"{constraint}\""),
         );
+        diagnostic.schema = Some("public".into());
         diagnostic.table = Some(table.name.to_string());
         diagnostic.constraint = Some(constraint.into_owned());
         Self::Diagnostic(Box::new(diagnostic))

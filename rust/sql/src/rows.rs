@@ -111,7 +111,10 @@ impl Access<'_> {
         let table = Catalog::new(self.instance.engine())
             .find_table(&self.snapshot, name)
             .map_err(QueryError::catalog)?
-            .ok_or(QueryError::UnknownTable)?;
+            .ok_or_else(|| QueryError::diagnosed(
+                sql_error::SqlState::UNDEFINED_TABLE,
+                format!("relation \"{}\" does not exist", name.table),
+            ))?;
         if let Some(dependencies) = self.dependencies {
             let dependency = RelationDependency {
                 database: name.database.into(),

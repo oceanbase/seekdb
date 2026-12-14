@@ -134,7 +134,11 @@ impl QueryError {
             crate::StatementError::Catalog(error) => error,
             crate::StatementError::Evaluation(error) => error.into(),
             crate::StatementError::Syntax => Self::Syntax,
-            crate::StatementError::UnknownColumn => Self::UnknownColumn,
+            crate::StatementError::UnknownColumn(None) => Self::UnknownColumn,
+            crate::StatementError::UnknownColumn(Some(name)) => Self::diagnosed(
+                sql_error::SqlState::UNDEFINED_COLUMN,
+                format!("column \"{}\" does not exist", String::from_utf8_lossy(&name)),
+            ),
             crate::StatementError::Unsupported => Self::Unsupported,
             crate::StatementError::InvalidArgument => {
                 Self::diagnosed(sql_error::SqlState::INVALID_PARAMETER_VALUE, "invalid argument")
@@ -166,7 +170,7 @@ fn parse(source: &[u8], settings: crate::CompileSettings) -> Result<crate::Parse
         source,
         crate::StackBounds { low: 0, high: usize::MAX },
         settings,
-    ).map_err(|_| QueryError::Syntax)
+    ).map_err(QueryError::from)
 }
 
 type ReadPlan = crate::CompiledQuery<Table, engine::TabletId>;
