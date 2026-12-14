@@ -62,7 +62,6 @@ fn failed_statement_does_not_publish_partial_writes() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
     let path = dir.path().join("etc/test.conf");
-    Config::install(&path, Default::default()).unwrap();
     let config = Arc::new(Config::open(&path, Default::default()).unwrap());
     let mut session = Session::new(instance.main, config, || false, 1);
     let mut run = |sql: &str| query(&mut session, sql);
@@ -84,7 +83,6 @@ fn failed_statement_does_not_publish_partial_writes() {
 fn index_snapshot_survives_main_wal_recycling() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("etc/test.conf");
-    Config::install(&path, Default::default()).unwrap();
     let config = Arc::new(Config::open(&path, Default::default()).unwrap());
     let payload = Value::Binary([0, 0xff].repeat(512 * 1024).into());
     {

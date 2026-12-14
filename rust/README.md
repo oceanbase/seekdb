@@ -44,6 +44,10 @@ and default in one place. Keep names in ascending lowercase order.
 | Session default | `autocommit`, `transaction_isolation`, `transaction_read_only`, `ob_query_timeout`, `ob_trx_lock_timeout`, `ob_trx_timeout` |
 | Read only | `version`, `version_comment` |
 
+Run `seekdb` directly in the instance directory. The server creates an empty
+`etc/seekdb.conf` if missing. Command-line options take precedence over that
+file for the current process. Missing entries use built-in defaults.
+
 The server rejects unknown names in SQL, command-line options and
 `etc/seekdb.conf`. Remove obsolete entries from the file before startup.
 

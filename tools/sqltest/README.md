@@ -66,7 +66,7 @@ and nulls print as `NULL`. Statements without a result set add no rows. An unexp
 | `--reap` | Read the current session's pending response and append its output here. |
 | `--error 23505` | Require the next statement to fail with exactly this SQLSTATE. A match produces no output. |
 | `--enable_command_tag ONCE` | Print the PostgreSQL command tag for the next statement. Omit `ONCE` to keep printing until `--disable_command_tag`. |
-| `--expect_start_error --name=value diagnostic` | Require a separate server process to reject a command-line option and report the given text. Omit the leading `--` on the option to test an entry in `etc/seekdb.conf`. |
+| `--expect_start_error --name=value diagnostic` | Require a separate server process to reject a command-line option and report the given text. Use `name=value` for an entry in `etc/seekdb.conf` or a bare word for a subcommand. |
 | `--kill` | Send SIGKILL and wait for the process to exit. |
 | `--shutdown` | Send SIGTERM and require a clean exit. |
 | `--start` | Start the stopped instance using the same data directory and a fresh `default` session. |
