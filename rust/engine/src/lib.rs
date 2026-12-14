@@ -16,9 +16,9 @@
 pub mod test_support;
 
 mod access;
-pub use access::WriteError;
+pub use access::{Snapshot, WriteError};
 pub use transaction::{
-    Error as TransactionError, Isolation, LockRelease, Mutation, ScanRange, Snapshot, Statement,
+    Error as TransactionError, Isolation, LockRelease, Mutation, ScanRange, Statement,
     TabletId, Transaction, WriteTarget,
 };
 

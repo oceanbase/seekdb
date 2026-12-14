@@ -92,7 +92,7 @@ pub fn release_snapshot(db: &StorageEngine, tx: &Transaction, tag: SnapshotId) {
 }
 
 pub fn held_snapshot(db: &StorageEngine, tag: SnapshotId) -> Option<Snapshot> {
-    db.engine.open_held_snapshot(tag).unwrap()
+    db.engine.open_held_snapshot(tag).unwrap().map(Snapshot)
 }
 
 pub fn wal_position(db: &StorageEngine) -> wal::BaseInfo {

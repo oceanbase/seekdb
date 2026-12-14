@@ -130,7 +130,7 @@ impl Ddl<'_> {
             return Ok(());
         }
         let changes = later
-            .committed_rows_since(earlier, table)
+            .committed_keys_since(earlier, table)
             .map_err(QueryError::Transaction)?;
         let before = self
             .storage
@@ -148,7 +148,7 @@ impl Ddl<'_> {
             let mut previous = None;
             let mut unique_insertions = Vec::new();
             for change in changes {
-                let primary = change.map_err(QueryError::Transaction)?.key;
+                let primary = change.map_err(QueryError::Transaction)?;
                 if previous.as_ref() == Some(&primary) {
                     continue;
                 }

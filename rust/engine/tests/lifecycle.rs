@@ -24,13 +24,11 @@ use std::{
     time::{Duration, Instant},
 };
 use engine::{
-    test_support, DirectoryDurability, SegmentSize, StorageDirectory, StorageEngine, StorageOptions,
-    TableLayout, METADATA_TABLET,
+    test_support, DirectoryDurability, Isolation, Mutation, ScanRange, SegmentSize, Snapshot,
+    StorageDirectory, StorageEngine, StorageOptions, TableLayout, TabletId, Transaction, METADATA_TABLET,
 };
 use tempfile::tempdir;
-use transaction::{
-    Isolation, Mutation, ScanRange, Snapshot, SnapshotId, TabletId, Transaction,
-};
+use transaction::SnapshotId;
 
 fn open(root: &Path, create: bool) -> StorageEngine {
     try_open(root, create).unwrap()
@@ -609,13 +607,13 @@ fn layout_visibility_follows_the_ddl_decision_across_checkpoint_and_replay() {
     drop(engine);
     let engine = open(dir.path(), false);
     let stale = begin(&engine);
-    let old_target = transaction::WriteTarget {
+    let old_target = engine::WriteTarget {
         tablet,
         schema_version: NonZeroU64::new(1),
     };
     assert!(matches!(
         engine.write(&stale, old_target, Mutation::put(b"k", b"obsolete")),
-        Err(engine::TabletError::Transaction(transaction::Error::StaleSchema))
+        Err(engine::TabletError::Transaction(engine::TransactionError::StaleSchema))
     ));
     engine.abort(&stale).unwrap();
     let before_drop = engine.snapshot(None).unwrap();

@@ -14,10 +14,33 @@
 
 //! Row access shared by SQL and KV. A statement can span several tablets.
 
+use std::sync::Arc;
+
 use crate::{
-    Isolation, LockRelease, Mutation, Snapshot, Statement, StorageEngine, TabletError, TabletId,
+    Isolation, LockRelease, Mutation, Statement, StorageEngine, TabletError, TabletId,
     TabletRead, Transaction, TransactionError, WriteTarget,
 };
+
+/// Pin a read view without exposing the transaction reader or physical leases.
+#[derive(Clone)]
+pub struct Snapshot(pub(super) transaction::Snapshot);
+
+impl Snapshot {
+    pub fn version(&self) -> u64 {
+        self.0.version()
+    }
+
+    /// Index catch-up needs only the keys changed in (earlier, self].
+    /// Multiple versions of the same key are consecutive.
+    pub fn committed_keys_since(
+        &self,
+        earlier: &Snapshot,
+        tablet: TabletId,
+    ) -> Result<impl Iterator<Item = Result<Arc<[u8]>, TransactionError>>, TransactionError> {
+        let changes = self.0.committed_rows_since(&earlier.0, tablet)?;
+        Ok(changes.map(|change| change.map(|row| row.key)))
+    }
+}
 
 #[derive(Debug)]
 pub enum WriteError {
@@ -95,7 +118,7 @@ impl StorageEngine {
     }
 
     pub fn snapshot(&self, tx: Option<&Transaction>) -> Result<Snapshot, TransactionError> {
-        self.engine.snapshot(tx)
+        self.engine.snapshot(tx).map(Snapshot)
     }
 
     pub fn allocate_object_id(&self) -> Result<std::num::NonZeroU64, TransactionError> {
@@ -114,8 +137,8 @@ impl StorageEngine {
         columns: Option<&[u32]>,
     ) -> Result<TabletRead, TabletError> {
         match columns {
-            Some(ids) => self.tablets.pin_columns(tablet, snapshot, ids),
-            None => self.tablets.pin_read(tablet, snapshot),
+            Some(ids) => self.tablets.pin_columns(tablet, &snapshot.0, ids),
+            None => self.tablets.pin_read(tablet, &snapshot.0),
         }
     }
 
@@ -124,7 +147,7 @@ impl StorageEngine {
     }
 
     pub fn statement_snapshot(&self, statement: &Statement) -> Result<Snapshot, TransactionError> {
-        self.engine.statement_snapshot(statement)
+        self.engine.statement_snapshot(statement).map(Snapshot)
     }
 
     pub fn end_statement(

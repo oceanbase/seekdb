@@ -16,10 +16,8 @@
 //! Keys 0..=2 belong to application metadata. Tablet IDs identify incarnations.
 
 use storage_row::Layout;
-use transaction::{Mutation, Snapshot, TabletId, Transaction};
 
-use crate::{Error, StorageEngine, METADATA_TABLET};
-
+use crate::{Error, Mutation, Snapshot, StorageEngine, TabletId, Transaction, METADATA_TABLET};
 
 impl StorageEngine {
     /// Stage alongside catalog publication or retirement in the same DDL transaction.
@@ -59,6 +57,6 @@ impl StorageEngine {
         tablet: TabletId,
         snapshot: &Snapshot,
     ) -> Result<Option<Layout>, Error> {
-        self.tablets.read_layout(METADATA_TABLET, tablet, snapshot).map_err(Error::Tablet)
+        self.tablets.read_layout(METADATA_TABLET, tablet, &snapshot.0).map_err(Error::Tablet)
     }
 }
