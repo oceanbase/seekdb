@@ -13,14 +13,11 @@
 // limitations under the License.
 
 use super::*;
-use crate::{CollationCoercibility, TextCollation};
+use crate::{TextCollation};
 use std::mem::size_of;
 use std::sync::Arc;
 
-const TEXT: TextType = TextType::utf8mb4(
-    TextCollation::Utf8mb4GeneralCi,
-    CollationCoercibility::Implicit,
-);
+const TEXT: TextCollation = TextCollation::Utf8mb4GeneralCi;
 
 #[test]
 fn declarations_are_compact_and_thread_safe() {
@@ -42,13 +39,9 @@ fn payload_width_excludes_null_bits_and_logical_parameters() {
     assert_eq!(LogicalType::DATE.physical_type().fixed_width(), Some(4));
     assert_eq!(LogicalType::YEAR.physical_type().fixed_width(), Some(2));
     assert_eq!(LogicalType::I64.physical_type().fixed_width(), Some(8));
-    let character = CharacterType {
-        max_chars: 10,
-        text: TEXT,
-    };
     for text in [
-        LogicalType::char(character),
-        LogicalType::varchar(character),
+        LogicalType::char(10,TEXT),
+        LogicalType::varchar(10,TEXT),
     ] {
         assert_eq!(text.physical_type(), PhysicalType::Bytes);
         assert_eq!(text.physical_type().fixed_width(), None);
@@ -102,48 +95,25 @@ fn integer_identity_is_independent_of_execution_width() {
 
 #[test]
 fn logical_type_preserves_length_and_text_metadata_for_the_same_kind() {
-    let varchar = |max_chars, text| LogicalType::varchar(CharacterType { max_chars, text });
-    let a = varchar(20, TEXT);
-    let b = varchar(21, TEXT);
-    let c = varchar(
-        20,
-        TextType {
-            collation: TextCollation::Utf8mb4Bin,
-            ..TEXT
-        },
-    );
-    let d = varchar(
-        20,
-        TextType {
-            coercibility: CollationCoercibility::Explicit,
-            ..TEXT
-        },
-    );
-    for logical_type in [b, c, d] {
-        assert_eq!(logical_type.id(), a.id());
-        assert_ne!(logical_type, a);
-    }
-    assert_eq!(a.as_character().unwrap().max_chars, 20);
-    assert_eq!(a.text_type(), Some(TEXT));
-    assert!(a.as_text_lob().is_none());
-    assert!(a.as_binary().is_none());
-    assert_ne!(a.id(), LogicalType::char(a.as_character().unwrap()).id());
+    let first = LogicalType::varchar(20, TEXT);
+    let other = LogicalType::varchar(20, TEXT);
+    assert_eq!(first, other);
+    assert_ne!(first, LogicalType::varchar(21, TEXT));
+    assert_ne!(first, LogicalType::char(20, TEXT));
+    assert_ne!(first, LogicalType::varchar(20, TextCollation::Utf8mb4Bin));
+    assert_eq!(first.max_chars(), Some(20));
+    assert_eq!(first.max_bytes(), Some(80));
+    assert_eq!(first.collation(), Some(TEXT));
+    assert_eq!(LogicalType::varchar(u32::MAX,TEXT).max_bytes(),None);
 }
 
 #[test]
 fn char_and_varchar_preserve_kind_length_and_collation() {
     for max_chars in [0, 20, u32::MAX] {
-        let declaration = CharacterType {
-            max_chars,
-            text: TEXT,
-        };
-        for (logical_type, id) in [
-            (LogicalType::char(declaration), Id::Char),
-            (LogicalType::varchar(declaration), Id::Varchar),
-        ] {
-            assert_eq!(logical_type.id(), id);
-            assert_eq!(logical_type.as_character(), Some(declaration));
-            assert_eq!(logical_type.text_type(), Some(TEXT));
+        for (t,id) in [(LogicalType::char(max_chars,TEXT), Id::Char), (LogicalType::varchar(max_chars,TEXT),Id::Varchar)] {
+            assert_eq!(t.id(),id);
+            assert_eq!(t.max_chars(),Some(max_chars));
+            assert_eq!(t.collation(),Some(TEXT));
         }
     }
 }
@@ -204,39 +174,25 @@ fn precision_scale_and_sign_survive_round_trips() {
 
 #[test]
 fn byte_layout_keeps_distinct_sql_kinds_and_limits() {
-    let binary = BinaryStringType {
-        max_bytes: u32::MAX,
-        coercibility: CollationCoercibility::Coercible,
-    };
-    for (logical_type, id) in [
-        (LogicalType::binary(binary), Id::Binary),
-        (LogicalType::varbinary(binary), Id::Varbinary),
-    ] {
-        assert_eq!(logical_type.id(), id);
-        assert_eq!(logical_type.as_binary(), Some(binary));
-        assert_eq!(logical_type.physical_type(), PhysicalType::Bytes);
-        assert!(logical_type.text_type().is_none());
+    for t in [LogicalType::binary(u32::MAX),LogicalType::varbinary(u32::MAX)] {
+        assert_eq!(t.max_bytes(), Some(u32::MAX));
+        assert_eq!(t.collation(), None);
+        assert!(t.is_binary_string());
     }
-    for (kind, text, blob) in [
-        (LobKind::Tiny, Id::TinyText, Id::TinyBlob),
-        (LobKind::Regular, Id::Text, Id::Blob),
-        (LobKind::Medium, Id::MediumText, Id::MediumBlob),
-        (LobKind::Long, Id::LongText, Id::LongBlob),
-    ] {
-        let lob = TextLobType { kind, text: TEXT };
-        let logical_type = LogicalType::text(lob);
-        assert_eq!(logical_type.id(), text);
-        assert_eq!(logical_type.as_text_lob(), Some(lob));
-        assert_eq!(logical_type.physical_type(), PhysicalType::Bytes);
-        assert_eq!(LogicalType::blob(kind).physical_type(), PhysicalType::Bytes);
-        assert_eq!(logical_type.text_type(), Some(TEXT));
-        assert!(logical_type.as_character().is_none());
-        assert_eq!(LogicalType::blob(kind).id(), blob);
-        assert_eq!(LogicalType::blob(kind).as_blob(), Some(kind));
+    for (text, blob) in [(Id::TinyText,Id::TinyBlob),(Id::Text,Id::Blob),(Id::MediumText,Id::MediumBlob),(Id::LongText,Id::LongBlob)] {
+        let t = LogicalType::text(text, TEXT).unwrap();
+        let b = LogicalType::blob(blob).unwrap();
+        assert_eq!(t.id(),text);
+        assert_eq!(b.id(),blob);
+        assert_eq!(t.max_bytes(),b.max_bytes());
+        assert_eq!(t.collation(),Some(TEXT));
+        assert_eq!(b.collation(),None);
+        assert!(LogicalType::blob(text).is_none());
+        assert!(LogicalType::text(blob,TEXT).is_none());
     }
     for logical_type in [LogicalType::JSON, LogicalType::GEOMETRY] {
         assert_eq!(logical_type.physical_type(), PhysicalType::Bytes);
-        assert!(logical_type.text_type().is_none());
+        assert!(logical_type.text_collation().is_none());
         assert!(!logical_type.is_binary_string());
     }
 }
@@ -245,7 +201,7 @@ fn byte_layout_keeps_distinct_sql_kinds_and_limits() {
 fn enum_set_types_preserve_labels_beyond_their_original_plan() {
     for (kind, id) in [(Id::Enum, Id::Enum), (Id::Set, Id::Set)] {
         let retained = {
-            let declaration = domain(kind, [b"z", b"a"], TEXT.collation);
+            let declaration = domain(kind, [b"z", b"a"], TEXT);
             declaration.clone()
         };
         let first_label = Arc::downgrade(&retained.labels().unwrap()[0]);
@@ -253,7 +209,7 @@ fn enum_set_types_preserve_labels_beyond_their_original_plan() {
             assert_eq!(retained.id(), id);
             let definition = retained.labels().unwrap();
             assert_eq!(retained.id(), kind);
-            assert_eq!(retained.collation(), Some(TEXT.collation));
+            assert_eq!(retained.collation(), Some(TEXT));
             assert_eq!(definition[0].as_ref(), b"z");
             assert_eq!(definition[1].as_ref(), b"a");
             let layout = match kind {
@@ -277,8 +233,8 @@ fn domain(kind: Id, labels: [&[u8]; 2], collation: TextCollation) -> LogicalType
 #[test]
 fn domain_identity_uses_ordered_labels_kind_and_collation_across_plans() {
     let declared=domain;
-    let original = declared(Id::Enum, [b"a", b"b"], TEXT.collation);
-    let equal = declared(Id::Enum, [b"a", b"b"], TEXT.collation);
+    let original = declared(Id::Enum, [b"a", b"b"], TEXT);
+    let equal = declared(Id::Enum, [b"a", b"b"], TEXT);
     let shared = original.clone();
     assert!(std::ptr::eq(
         original.labels().unwrap(),
@@ -286,9 +242,9 @@ fn domain_identity_uses_ordered_labels_kind_and_collation_across_plans() {
     ));
     assert_eq!(original, equal);
     for different in [
-        declared(Id::Set, [b"a", b"b"], TEXT.collation),
-        declared(Id::Enum, [b"b", b"a"], TEXT.collation),
-        declared(Id::Enum, [b"a", b"c"], TEXT.collation),
+        declared(Id::Set, [b"a", b"b"], TEXT),
+        declared(Id::Enum, [b"b", b"a"], TEXT),
+        declared(Id::Enum, [b"a", b"c"], TEXT),
         declared(Id::Enum, [b"a", b"b"], TextCollation::Utf8mb4Bin),
     ] {
         assert_ne!(original, different);

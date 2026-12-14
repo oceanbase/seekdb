@@ -232,7 +232,7 @@ fn numeric_result(input: ExpressionType, average: bool, div_precision_increment:
         }
         return ExpressionType::number(F64, precision, scale, true);
     }
-    if input.logical_type.text_type().is_some() || input.logical_type.is_binary_string() || input.id() == Json {
+    if input.logical_type.text_collation().is_some() || input.logical_type.is_binary_string() || input.id() == Json {
         return Some(ExpressionType::new(sql_types::LogicalType::F64, true));
     }
     let precision = if average {

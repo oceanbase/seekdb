@@ -308,7 +308,7 @@ mod tests {
     use sql_types::column::{ExpressionType, LogicalTypeId};
     use row_data::TypedValue;
     use super::Lowering;
-    use sql_types::{TextCollation, TextType, CollationCoercibility};
+    use sql_types::{TextCollation};
 
     #[test]
     fn shared_scalar_program_filters_text_and_projects_by_physical_id() {
@@ -321,7 +321,7 @@ mod tests {
                 column_type: ExpressionType::string(LogicalTypeId::Varchar, 20, rule.catalog_id(), true).unwrap(),
             }))
         };
-        let text_type = TextType::utf8mb4(rule, CollationCoercibility::Implicit);
+        let text_type = rule;
         let mut compiler = Lowering::new(&[19, 21, 16]);
         let equivalent = compiler.predicate(&BoundPredicate::Compare {
             comparison_type: binding::bound::ComparisonType::Text(rule),

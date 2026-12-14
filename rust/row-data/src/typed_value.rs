@@ -17,10 +17,9 @@
 
 use crate::{CalendarDate, CalendarDateTime, DecimalRef, Error, ScalarView, Temporal, Truth};
 use sql_decimal::Decimal;
-use sql_types::{
-    BinaryStringType, CharacterType, CollationCoercibility, LobKind, LogicalType,
-    LogicalTypeId as Id, PhysicalType, TextType,
-};
+use sql_types::{TextCollation,
+    LogicalType,
+    LogicalTypeId as Id, PhysicalType, };
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
@@ -51,23 +50,23 @@ enum Repr {
         len: u8,
         max_bytes: u16,
         fixed: bool,
-        coercibility: CollationCoercibility,
+
         bytes: [u8; 10],
     },
     ShortBlob {
         len: u8,
-        kind: LobKind,
+        kind: Id,
         bytes: [u8; 12],
     },
     ShortVarchar {
         len: u8,
-        text: TextType,
+        text: TextCollation,
         max_chars: u32,
         bytes: [u8; 8],
     },
     ShortChar {
         len: u8,
-        text: TextType,
+        text: TextCollation,
         max_chars: u32,
         bytes: [u8; 8],
     },
@@ -183,20 +182,17 @@ impl TypedValue {
     }
 
     pub fn binary(bytes: Arc<[u8]>) -> Self {
-        let declaration = BinaryStringType {
-            max_bytes: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
-            coercibility: CollationCoercibility::Coercible,
-        };
+        let declaration = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         Self::binary_string(bytes, false, declaration)
     }
 
-    fn binary_string(bytes: Arc<[u8]>, fixed: bool, declaration: BinaryStringType) -> Self {
-        if bytes.len() <= 10 && declaration.max_bytes <= u16::MAX.into() {
+    fn binary_string(bytes: Arc<[u8]>, fixed: bool, declaration: u32) -> Self {
+        if bytes.len() <= 10 && declaration <= u16::MAX.into() {
             return Self(Repr::ShortBinary {
                 len: bytes.len() as u8,
-                max_bytes: declaration.max_bytes as u16,
+                max_bytes: declaration as u16,
                 fixed,
-                coercibility: declaration.coercibility,
+
                 bytes: inline(&bytes),
             });
         }
@@ -208,13 +204,12 @@ impl TypedValue {
         Self::shared_bytes(logical_type, bytes)
     }
 
-    pub fn text(bytes: Arc<[u8]>, text: TextType) -> Self {
+    pub fn text(bytes: Arc<[u8]>, text: TextCollation) -> Self {
         let max_chars = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
-        Self::character(bytes, false, CharacterType { max_chars, text })
+        Self::character(bytes, false, max_chars, text)
     }
 
-    fn character(bytes: Arc<[u8]>, fixed: bool, declaration: CharacterType) -> Self {
-        let CharacterType { max_chars, text } = declaration;
+    fn character(bytes: Arc<[u8]>, fixed: bool, max_chars: u32, text: TextCollation) -> Self {
         if bytes.len() <= 8 {
             let len = bytes.len() as u8;
             let bytes = inline(&bytes);
@@ -235,9 +230,9 @@ impl TypedValue {
             });
         }
         let logical_type = if fixed {
-            LogicalType::char(declaration)
+            LogicalType::char(max_chars, text)
         } else {
-            LogicalType::varchar(declaration)
+            LogicalType::varchar(max_chars, text)
         };
         Self::shared_bytes(logical_type, bytes)
     }
@@ -255,26 +250,22 @@ impl TypedValue {
 
     /// Construct an already converted SQL payload. Padding and truncation belong to assignment.
     pub(crate) fn validate_bytes(declaration: &LogicalType, bytes: &[u8]) -> Result<(), Error> {
-        if let Some(c) = declaration.as_character() {
+        if let Some(c) = declaration.max_chars() {
             let text = std::str::from_utf8(bytes).map_err(|_| Error::TypeMismatch)?;
-            if text.chars().count() > c.max_chars as usize {
+            if text.chars().count() > c as usize {
                 return Err(Error::TypeMismatch);
             }
             return Ok(());
         }
-        if let Some(b) = declaration.as_binary() {
+        if let Some(b) = declaration.binary_width() {
             let fixed = declaration.id() == Id::Binary;
-            if bytes.len() > b.max_bytes as usize || fixed && bytes.len() != b.max_bytes as usize {
+            if bytes.len() > b as usize || fixed && bytes.len() != b as usize {
                 return Err(Error::TypeMismatch);
             }
             return Ok(());
         }
-        if let Some(kind) = declaration.as_blob() {
-            if bytes.len() > kind.max_bytes() as usize {
-                return Err(Error::TypeMismatch);
-            }
-        } else if let Some(lob) = declaration.as_text_lob() {
-            if bytes.len() > lob.kind.max_bytes() as usize || std::str::from_utf8(bytes).is_err() {
+        if let Some(limit) = declaration.id().lob_max_bytes() {
+            if bytes.len() > limit as usize || (declaration.id().is_text_lob() && std::str::from_utf8(bytes).is_err()) {
                 return Err(Error::TypeMismatch);
             }
         } else if !matches!(declaration.id(), Id::Json | Id::Geometry) {
@@ -298,11 +289,11 @@ impl TypedValue {
         }
     }
     fn fits_inline(t: &LogicalType, len: usize) -> bool {
-        (len <= 8 && t.as_character().is_some())
+        (len <= 8 && t.max_chars().is_some())
             || (len <= 10
-                && t.as_binary()
-                    .is_some_and(|b| b.max_bytes <= u16::MAX.into()))
-            || (len <= 12 && t.as_blob().is_some())
+                && t.binary_width()
+                    .is_some_and(|b| b <= u16::MAX.into()))
+            || (len <= 12 && t.id().is_blob())
     }
 
     pub fn bytes(declaration: &LogicalType, bytes: Arc<[u8]>) -> Result<Self, Error> {
@@ -316,14 +307,14 @@ impl TypedValue {
     /// Reuse the payload when a SQL assignment needs to change its declaration.
     pub fn into_bytes(self) -> Result<Arc<[u8]>, Error> {
         match &self.0 {
-            Repr::Long(pair) if pair.0.text_type().is_some() || pair.0.is_binary_string() => {
+            Repr::Long(pair) if pair.0.text_collation().is_some() || pair.0.is_binary_string() => {
                 Ok(pair.1.clone())
             }
             _ => Ok(self.as_bytes()?.ok_or(Error::TypeMismatch)?.into()),
         }
     }
 
-    pub fn with_text_type(self, target: Option<TextType>) -> Self {
+    pub fn with_text_type(self, target: Option<TextCollation>) -> Self {
         if let (ScalarView::Text(bytes, actual, _), Some(text)) = (self.view(), target) {
             if actual != text {
                 if let Repr::Long(pair) = &self.0 {
@@ -406,16 +397,13 @@ impl TypedValue {
                 len,
                 max_bytes,
                 fixed,
-                coercibility,
+
                 bytes,
             } => V::Binary(
                 &bytes[..*len as usize],
                 BinaryKind::String {
                     fixed: *fixed,
-                    declaration: BinaryStringType {
-                        max_bytes: u32::from(*max_bytes),
-                        coercibility: *coercibility,
-                    },
+                    declaration: u32::from(*max_bytes),
                 },
             ),
             Repr::ShortBlob { len, kind, bytes } => {
@@ -465,16 +453,16 @@ impl TypedValue {
 pub enum BinaryKind {
     String {
         fixed: bool,
-        declaration: BinaryStringType,
+        declaration: u32,
     },
-    Blob(LobKind),
+    Blob(Id),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextKind {
     Char(u32),
     Varchar(u32),
-    Text(LobKind),
+    Text(Id),
 }
 
 impl ScalarView<'_> {
@@ -488,15 +476,18 @@ impl ScalarView<'_> {
             Self::Decimal(_, d) => t == d,
             Self::Enum(_, domain) | Self::Set(_, domain) | Self::Null(domain) => domain == t,
             Self::Text(_, text, TextKind::Varchar(max_chars)) => {
-                t.id() == Id::Varchar && t.as_character() == Some(CharacterType { max_chars, text })
+                t.id() == Id::Varchar && t.max_chars() == Some(max_chars) && t.collation() == Some(text)
             }
             Self::Text(_, text, TextKind::Char(max_chars)) => {
-                t.id() == Id::Char && t.as_character() == Some(CharacterType { max_chars, text })
+                t.id() == Id::Char && t.max_chars() == Some(max_chars) && t.collation() == Some(text)
             }
+            Self::Text(_, text, TextKind::Text(id)) => t.id() == id && t.text_collation() == Some(text),
+            Self::Binary(_, BinaryKind::Blob(id)) => t.id() == id,
             Self::Binary(_, BinaryKind::String { fixed, declaration }) => {
-                (t.id() == Id::Binary) == fixed && t.as_binary() == Some(declaration)
+                (t.id() == Id::Binary) == fixed && t.binary_width() == Some(declaration)
             }
-            _ => &self.logical_type() == t,
+            Self::Json(_) => t.id() == Id::Json,
+            Self::Geometry(_) => t.id() == Id::Geometry,
         }
     }
     /// Retain a borrowed value, including the original SQL width and domain.
@@ -533,13 +524,13 @@ impl ScalarView<'_> {
                 }
             }
             Self::Binary(bytes, BinaryKind::String { fixed, declaration })
-                if bytes.len() <= 10 && declaration.max_bytes <= u16::MAX.into() =>
+                if bytes.len() <= 10 && declaration <= u16::MAX.into() =>
             {
                 Repr::ShortBinary {
                     len: bytes.len() as u8,
                     fixed,
-                    max_bytes: declaration.max_bytes as u16,
-                    coercibility: declaration.coercibility,
+                    max_bytes: declaration as u16,
+
                     bytes: inline(bytes),
                 }
             }
@@ -595,11 +586,11 @@ impl TypedValue {
                 };
                 Self::decimal_with_type(target, Arc::unwrap_or_clone(pair).1)
             }
-            ScalarView::Text(_, actual, _) if target.text_type() == Some(actual) => {
+            ScalarView::Text(_, actual, _) if target.text_collation() == Some(actual) => {
                 self.bind_bytes(target)
             }
             ScalarView::Binary(..)
-                if target.as_blob().is_some() || target.as_binary().is_some() =>
+                if target.id().is_blob() || target.binary_width().is_some() =>
             {
                 self.bind_bytes(target)
             }

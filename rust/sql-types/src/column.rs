@@ -15,9 +15,7 @@
 //! SQL expression properties shared by catalog columns and the binder.
 
 pub use crate::LogicalTypeId;
-use crate::{
-    BinaryStringType, CharacterType, CollationCoercibility, LobKind, LogicalType, TextCollation, TextLobType, TextType,
-};
+use crate::{LogicalType, TextCollation};
 
 /// Catalog marker for opaque bytes and values without a text collation.
 pub const BINARY_COLLATION: u16 = 63;
@@ -98,18 +96,14 @@ impl ExpressionType {
     }
 
     pub fn length(&self) -> i32 {
-        let bound = self
-            .logical_type
-            .as_character()
-            .map(|c| c.max_chars)
-            .or_else(|| self.logical_type.as_binary().map(|b| b.max_bytes));
+        let bound = self.logical_type.max_chars().or_else(|| self.logical_type.binary_width());
         bound.map_or(self.display_length, |limit| {
             i32::try_from(limit).unwrap_or(i32::MAX)
         })
     }
 
     pub fn length_in_characters(&self) -> bool {
-        self.logical_type.as_character().is_some()
+        self.logical_type.max_chars().is_some()
     }
 
     pub fn text_collation(&self) -> Option<TextCollation> {
@@ -163,51 +157,15 @@ impl ExpressionType {
 
     pub fn string(id: LogicalTypeId, length: i32, collation: u16, nullable: bool) -> Option<Self> {
         use LogicalTypeId::*;
-        let coercibility = CollationCoercibility::Implicit;
         let binary = collation == BINARY_COLLATION;
-        let text = || {
-            Some(TextType::utf8mb4(
-                TextCollation::from_catalog_id(collation)?,
-                coercibility,
-            ))
-        };
         let logical_type = match id {
-            Char | Varchar | Binary | Varbinary if binary => {
-                let binary_type = BinaryStringType {
-                    max_bytes: length.try_into().ok()?,
-                    coercibility,
-                };
-                if matches!(id, Char | Binary) {
-                    LogicalType::binary(binary_type)
-                } else {
-                    LogicalType::varbinary(binary_type)
-                }
-            }
-            Char | Varchar => {
-                let character = CharacterType {
-                    max_chars: length.try_into().ok()?,
-                    text: text()?,
-                };
-                if id == Char {
-                    LogicalType::char(character)
-                } else {
-                    LogicalType::varchar(character)
-                }
-            }
-            TinyBlob | Blob | MediumBlob | LongBlob if !binary => return None,
+            Char | Binary if binary => LogicalType::binary(length.try_into().ok()?),
+            Varchar | Varbinary if binary => LogicalType::varbinary(length.try_into().ok()?),
+            Char => LogicalType::char(length.try_into().ok()?, TextCollation::from_catalog_id(collation)?),
+            Varchar => LogicalType::varchar(length.try_into().ok()?, TextCollation::from_catalog_id(collation)?),
             _ => {
-                let kind = match id {
-                    TinyText | TinyBlob => LobKind::Tiny,
-                    Text | Blob => LobKind::Regular,
-                    MediumText | MediumBlob => LobKind::Medium,
-                    LongText | LongBlob => LobKind::Long,
-                    _ => return None,
-                };
-                let lob = if binary {
-                    LogicalType::blob(kind)
-                } else {
-                    LogicalType::text(TextLobType { kind, text: text()? })
-                };
+                let lob = if binary { LogicalType::blob(id.blob_id()?)? }
+                    else { LogicalType::text(id, TextCollation::from_catalog_id(collation)?)? };
                 return Some(Self::new(lob, nullable).with_display(-1, length));
             }
         };
@@ -228,12 +186,8 @@ impl ExpressionType {
             }
             _ => unreachable!(),
         };
-        let text = TextType::utf8mb4(self.logical_type.collation().expect("label collation"), CollationCoercibility::Implicit);
-        let character = CharacterType {
-            max_chars: max_chars.try_into().unwrap_or(u32::MAX),
-            text,
-        };
-        Self::new(LogicalType::varchar(character), self.nullable)
+        let collation = self.logical_type.collation().expect("label collation");
+        Self::new(LogicalType::varchar(max_chars.try_into().unwrap_or(u32::MAX), collation), self.nullable)
     }
 }
 

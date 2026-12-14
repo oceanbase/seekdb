@@ -14,10 +14,7 @@
 
 //! A SQL kind for dispatch and a complete, owned type for expressions.
 
-use crate::{
-    BinaryStringType, CharacterType, TextCollation,
-    FloatingDeclarationError, LobKind, TextLobType, TextType,
-};
+use crate::{FloatingDeclarationError, TextCollation};
 
 /// SQL identity, independent of a plan's type table and of the execution layout.
 /// For example, VARCHAR(10) and VARCHAR(20) have the same id.
@@ -69,6 +66,46 @@ use std::sync::Arc;
 use physical_types::PhysicalType;
 
 impl LogicalTypeId {
+    pub const fn is_text_lob(self) -> bool {
+        matches!(self, Id::TinyText | Id::Text | Id::MediumText | Id::LongText)
+    }
+
+    pub const fn is_blob(self) -> bool {
+        matches!(self, Id::TinyBlob | Id::Blob | Id::MediumBlob | Id::LongBlob)
+    }
+
+    pub const fn lob_max_bytes(self) -> Option<u32> {
+        Some(match self {
+            Id::TinyText | Id::TinyBlob => (1 << 8) - 1,
+            Id::Text | Id::Blob => (1 << 16) - 1,
+            Id::MediumText | Id::MediumBlob => (1 << 24) - 1,
+            Id::LongText | Id::LongBlob => (1 << 29) - 2,
+            _ => return None,
+        })
+    }
+
+    /// TEXT(M) counts characters, BLOB(M) counts bytes. A tier's declaration
+    /// threshold includes one byte above its assignment limit.
+    pub fn lob_for_width(width: u32, binary: bool) -> Result<Self, u32> {
+        let unit = if binary { 1 } else { 4 };
+        let limit = (Id::LongBlob.lob_max_bytes().unwrap() + 1) / unit;
+        if width > limit { return Err(limit); }
+        if width == 0 { return Ok(if binary { Id::Blob } else { Id::Text }); }
+        let tiers = if binary { [Id::TinyBlob, Id::Blob, Id::MediumBlob, Id::LongBlob] }
+            else { [Id::TinyText, Id::Text, Id::MediumText, Id::LongText] };
+        tiers.into_iter().find(|id| width * unit <= id.lob_max_bytes().unwrap() + 1).ok_or(limit)
+    }
+
+    pub const fn blob_id(self) -> Option<Self> {
+        Some(match self {
+            Id::TinyText | Id::TinyBlob => Id::TinyBlob,
+            Id::Text | Id::Blob => Id::Blob,
+            Id::MediumText | Id::MediumBlob => Id::MediumBlob,
+            Id::LongText | Id::LongBlob => Id::LongBlob,
+            _ => return None,
+        })
+    }
+
     pub const fn is_enum_or_set(self) -> bool {
         matches!(self, Id::Enum | Id::Set)
     }
@@ -129,7 +166,7 @@ use definition::{Definition, TypeRef};
 
 /// Extra information associated with one SQL declaration. All parameters of a
 /// kind live together, including string lengths and ordered ENUM/SET labels.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq, Hash)]
 enum LogicalTypeInfo {
     None,
     Bit { width: u8 },
@@ -137,9 +174,9 @@ enum LogicalTypeInfo {
     FloatingFixed { digits: u8, scale: u8 },
     FloatingExpression { scale: u8 },
     FractionalSeconds { precision: u8 },
-    Character(CharacterType),
-    Binary(BinaryStringType),
-    Text(TextType),
+    Character { max_chars: u32, collation: TextCollation },
+    Binary { max_bytes: u32 },
+    Text { collation: TextCollation },
     EnumSet { labels: Arc<[Arc<[u8]>]>, collation: TextCollation },
 }
 
@@ -249,39 +286,16 @@ impl LogicalType {
         )
     }
 
-    pub const fn is_lob(&self) -> bool {
-        self.as_text_lob().is_some() || self.as_blob().is_some()
-    }
-
-    /// Collation and coercibility of CHAR, VARCHAR and the TEXT family.
-    pub const fn text_type(&self) -> Option<TextType> {
-        if let Some(c) = self.as_character() {
-            Some(c.text)
-        } else if let Some(lob) = self.as_text_lob() {
-            Some(lob.text)
-        } else {
-            None
-        }
-    }
-
-    /// Retain the shared descriptor when the expression already has the requested rank.
-    pub fn with_coercibility(self, rank: crate::CollationCoercibility) -> Self {
-        if let Some(mut c) = self.as_character().filter(|c| c.text.coercibility != rank) {
-            c.text.coercibility = rank;
-            if self.id() == Id::Char { Self::char(c) } else { Self::varchar(c) }
-        } else if let Some(mut lob) = self.as_text_lob().filter(|lob| lob.text.coercibility != rank) {
-            lob.text.coercibility = rank;
-            Self::text(lob)
-        } else if let Some(mut b) = self.as_binary().filter(|b| b.coercibility != rank) {
-            b.coercibility = rank;
-            if self.id() == Id::Binary { Self::binary(b) } else { Self::varbinary(b) }
-        } else {
-            self
-        }
-    }
-
+    pub const fn is_lob(&self) -> bool { self.id().lob_max_bytes().is_some() }
     pub const fn is_binary_string(&self) -> bool {
-        self.as_binary().is_some() || self.as_blob().is_some()
+        self.binary_width().is_some() || self.id().is_blob()
+    }
+
+    pub const fn text_collation(&self) -> Option<TextCollation> {
+        match self.definition.get().info {
+            LogicalTypeInfo::Character { collation, .. } | LogicalTypeInfo::Text { collation } => Some(collation),
+            _ => None,
+        }
     }
 
     pub const fn integer_bits(&self) -> Option<u8> { self.id().integer_bits() }
@@ -446,75 +460,58 @@ impl LogicalType {
         }
     }
 
-    pub fn char(character_type: CharacterType) -> Self {
-        Self::with_info(Id::Char, LogicalTypeInfo::Character(character_type))
+    pub const MAX_CHAR_WIDTH: u32 = 256;
+    pub const MAX_VARBINARY_BYTES: u32 = 65_535;
+
+    pub fn char(max_chars: u32, collation: TextCollation) -> Self {
+        Self::with_info(Id::Char, LogicalTypeInfo::Character { max_chars, collation })
     }
 
-    pub fn varchar(character_type: CharacterType) -> Self {
-        Self::with_info(Id::Varchar, LogicalTypeInfo::Character(character_type))
+    pub fn varchar(max_chars: u32, collation: TextCollation) -> Self {
+        Self::with_info(Id::Varchar, LogicalTypeInfo::Character { max_chars, collation })
     }
 
-    pub const fn as_character(&self) -> Option<CharacterType> {
+    pub const fn max_chars(&self) -> Option<u32> {
         match self.definition.get().info {
-            LogicalTypeInfo::Character(character_type) => Some(character_type),
+            LogicalTypeInfo::Character { max_chars, .. } => Some(max_chars),
             _ => None,
         }
     }
 
-    pub fn binary(binary_string_type: BinaryStringType) -> Self {
-        Self::with_info(Id::Binary, LogicalTypeInfo::Binary(binary_string_type))
+    pub fn binary(max_bytes: u32) -> Self {
+        Self::with_info(Id::Binary, LogicalTypeInfo::Binary { max_bytes })
     }
 
-    pub fn varbinary(binary_string_type: BinaryStringType) -> Self {
-        Self::with_info(Id::Varbinary, LogicalTypeInfo::Binary(binary_string_type))
+    pub fn varbinary(max_bytes: u32) -> Self {
+        Self::with_info(Id::Varbinary, LogicalTypeInfo::Binary { max_bytes })
     }
 
-    pub const fn as_binary(&self) -> Option<BinaryStringType> {
+    /// Width of BINARY and VARBINARY, excluding large objects.
+    pub const fn binary_width(&self) -> Option<u32> {
         match self.definition.get().info {
-            LogicalTypeInfo::Binary(binary_string_type) => Some(binary_string_type),
+            LogicalTypeInfo::Binary { max_bytes } => Some(max_bytes),
             _ => None,
         }
     }
 
-    pub fn text(text_lob_type: TextLobType) -> Self {
-        let id = match text_lob_type.kind {
-            LobKind::Tiny => Id::TinyText,
-            LobKind::Regular => Id::Text,
-            LobKind::Medium => Id::MediumText,
-            LobKind::Long => Id::LongText,
-        };
-        Self::with_info(id, LogicalTypeInfo::Text(text_lob_type.text))
-    }
-
-    pub const fn as_text_lob(&self) -> Option<TextLobType> {
-        let LogicalTypeInfo::Text(text) = self.definition.get().info else {
-            return None;
-        };
-        let kind = match self.id() {
-            Id::TinyText => LobKind::Tiny,
-            Id::Text => LobKind::Regular,
-            Id::MediumText => LobKind::Medium,
-            Id::LongText => LobKind::Long,
-            _ => return None,
-        };
-        Some(TextLobType { kind, text })
-    }
-
-    pub const fn blob(kind: LobKind) -> Self {
-        match kind {
-            LobKind::Tiny => builtin!(TinyBlob),
-            LobKind::Regular => builtin!(Blob),
-            LobKind::Medium => builtin!(MediumBlob),
-            LobKind::Long => builtin!(LongBlob),
+    pub const fn max_bytes(&self) -> Option<u32> {
+        match self.definition.get().info {
+            LogicalTypeInfo::Character { max_chars, .. } => max_chars.checked_mul(4),
+            LogicalTypeInfo::Binary { max_bytes } => Some(max_bytes),
+            _ => self.id().lob_max_bytes(),
         }
     }
 
-    pub const fn as_blob(&self) -> Option<LobKind> {
-        Some(match self.id() {
-            Id::TinyBlob => LobKind::Tiny,
-            Id::Blob => LobKind::Regular,
-            Id::MediumBlob => LobKind::Medium,
-            Id::LongBlob => LobKind::Long,
+    pub fn text(id: Id, collation: TextCollation) -> Option<Self> {
+        id.is_text_lob().then(|| Self::with_info(id, LogicalTypeInfo::Text { collation }))
+    }
+
+    pub const fn blob(id: Id) -> Option<Self> {
+        Some(match id {
+            Id::TinyBlob => builtin!(TinyBlob),
+            Id::Blob => builtin!(Blob),
+            Id::MediumBlob => builtin!(MediumBlob),
+            Id::LongBlob => builtin!(LongBlob),
             _ => return None,
         })
     }
@@ -539,7 +536,7 @@ impl LogicalType {
     pub fn collation(&self) -> Option<TextCollation> {
         match self.definition.get().info {
             LogicalTypeInfo::EnumSet { collation, .. } => Some(collation),
-            _ => self.text_type().map(|text| text.collation),
+            _ => self.text_collation(),
         }
     }
 }
@@ -550,6 +547,6 @@ mod tests;
 impl std::hash::Hash for LogicalType {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.id().hash(state);
-        self.decimal_parts().hash(state);
+        self.definition.get().info.hash(state);
     }
 }

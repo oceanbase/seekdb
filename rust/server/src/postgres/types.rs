@@ -19,8 +19,7 @@ use pgwire::messages::data::DataRow;
 use row_data::{RowView, ScalarView, TypedValue};
 use sql::SelectColumn;
 use sql_types::{
-    CollationCoercibility, LogicalType, LogicalTypeId, TextCollation, TextType,
-};
+    LogicalType, LogicalTypeId, TextCollation, };
 
 use sql::QueryError;
 
@@ -145,18 +144,9 @@ fn wire_declaration(pg_type: &Type) -> LogicalType {
         Type::INT8 | Type::BOOL => LogicalType::I64,
         Type::FLOAT4 => LogicalType::F32,
         Type::FLOAT8 => LogicalType::F64,
-        Type::BYTEA => LogicalType::varbinary(sql_types::BinaryStringType {
-            max_bytes: u32::MAX,
-            coercibility: CollationCoercibility::Coercible,
-        }),
+        Type::BYTEA => LogicalType::varbinary(u32::MAX),
         Type::VARCHAR | Type::TEXT | Type::BPCHAR => {
-            LogicalType::varchar(sql_types::CharacterType {
-                max_chars: u32::MAX,
-                text: TextType::utf8mb4(
-                    TextCollation::Utf8mb4Bin,
-                    CollationCoercibility::Coercible,
-                ),
-            })
+            LogicalType::varchar(u32::MAX, TextCollation::Utf8mb4Bin)
         }
         _ => LogicalType::NULL,
     }
@@ -214,13 +204,8 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<TypedVal
                 Type::TEXT | Type::VARCHAR | Type::BPCHAR => {
                     let text = expected_type
                         .as_ref()
-                        .and_then(LogicalType::text_type)
-                        .unwrap_or_else(|| {
-                            TextType::utf8mb4(
-                                TextCollation::Utf8mb4Bin,
-                                CollationCoercibility::Coercible,
-                            )
-                        });
+                        .and_then(LogicalType::text_collation)
+                        .unwrap_or(TextCollation::Utf8mb4Bin);
                     portal
                         .parameter::<String>(i, &pg_type)?
                         .map(|s| TypedValue::text(s.into_bytes().into(), text))

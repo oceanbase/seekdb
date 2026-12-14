@@ -25,7 +25,7 @@ fn schema(name: &[u8]) -> super::VersionedColumns {
             16, name.to_vec(), ColumnKind::Signed(sql_types::LogicalTypeId::I64), 8, 1, false,
         ),
         ColumnDefinition::for_create(
-            17, b"payload".to_vec(), ColumnKind::Blob(sql_types::LobKind::Long), 0, 0, false,
+            17, b"payload".to_vec(), ColumnKind::Blob(sql_types::LogicalTypeId::LongBlob), 0, 0, false,
         ),
     ])
 }

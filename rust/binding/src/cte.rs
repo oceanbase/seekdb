@@ -337,9 +337,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     }
     for (column, output) in working_columns.iter_mut().zip(&anchor.projection) {
         if crate::set::is_null_output(&output.expression) {
-            column.column_type = ExpressionType::new(sql_types::LogicalType::varbinary(sql_types::BinaryStringType {
-                max_bytes: 0, coercibility: sql_types::CollationCoercibility::Implicit,
-            }), true);
+            column.column_type = ExpressionType::new(sql_types::LogicalType::varbinary(0), true);
         } else if column.column_type.id() == LogicalTypeId::Null {
             return Ok(None);
         }

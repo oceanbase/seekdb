@@ -17,12 +17,12 @@
 
 use crate::ScalarView;
 use arrow_array::builder::BinaryBuilder;
-use sql_types::{LogicalType, LogicalTypeId, PhysicalType, TextType};
+use sql_types::{TextCollation, LogicalType, LogicalTypeId, PhysicalType, };
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ByteKind {
     Binary,
-    Text(TextType),
+    Text(TextCollation),
     Json,
     Geometry,
 }
@@ -35,7 +35,7 @@ impl ByteKind {
         Some(match declaration.id() {
             LogicalTypeId::Json => Self::Json,
             LogicalTypeId::Geometry => Self::Geometry,
-            _ => declaration.text_type().map_or(Self::Binary, Self::Text),
+            _ => declaration.text_collation().map_or(Self::Binary, Self::Text),
         })
     }
 

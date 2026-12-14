@@ -174,10 +174,7 @@ fn unicode_collation_expands_weights_and_applies_sql_space_padding() {
 
 #[test]
 fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
-    let text_type = TextType {
-        collation: TextCollation::Utf8mb4GeneralCi,
-        coercibility: CollationCoercibility::Implicit,
-    };
+    let text_type = TextCollation::Utf8mb4GeneralCi;
     let definition = |kind, labels: &[&[u8]]| {
         (if kind == sql_types::LogicalTypeId::Enum { LogicalType::enumeration } else { LogicalType::set })(labels.iter().map(|&bytes| Arc::from(bytes)).collect(),
             TextCollation::Utf8mb4GeneralCi,
@@ -255,10 +252,7 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
 
 #[test]
 fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
-    let text_type = TextType {
-        collation: TextCollation::Utf8mb4GeneralCi,
-        coercibility: CollationCoercibility::Implicit,
-    };
+    let text_type = TextCollation::Utf8mb4GeneralCi;
     let program = prepare_expressions(vec![
         Node::Constant(TypedValue::NULL),
         Node::Constant(TypedValue::text(Arc::from("首".as_bytes()), text_type)),
@@ -753,20 +747,17 @@ fn membership_and_case_convert_only_the_floating_comparison_pairs() {
 
 #[test]
 fn varchar_assignment_measures_characters_and_retains_target_collation() {
-    let target = CharacterType {
-        max_chars: 2,
-        text: TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit),
-    };
+    let target = LogicalType::varchar(2, TextCollation::Utf8mb4Bin);
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, &LogicalType::varchar(target), OverflowPolicy::Error).unwrap(),
-        Node::assignment(0, &LogicalType::varchar(target), OverflowPolicy::Clamp).unwrap(),
+        Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &target, OverflowPolicy::Clamp).unwrap(),
     ]).unwrap();
     let input = |text: &str| TypedValue::text(
         Arc::from(text.as_bytes()),
-        TextType::utf8mb4(TextCollation::Utf8mb4UnicodeCi, CollationCoercibility::Coercible),
+        TextCollation::Utf8mb4UnicodeCi,
     );
-    let narrowed = TypedValue::text(Arc::from("中😀".as_bytes()), target.text);
+    let narrowed = TypedValue::from_bytes(&target, "中😀".as_bytes()).unwrap();
     assert_eq!(program[1].evaluate(&[input("中😀")]), Ok(narrowed.clone()));
     assert_eq!(program[1].evaluate(&[input("中😀  ")]), Ok(narrowed.clone()));
     assert_eq!(program[1].evaluate(&[input("中😀é")]), Err(Error::ValueTooLong));
@@ -776,8 +767,8 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
 
 #[test]
 fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
-    let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit);
-    let target = LogicalType::text(TextLobType { kind: LobKind::Tiny, text });
+    let text = TextCollation::Utf8mb4Bin;
+    let target = LogicalType::text(sql_types::LogicalTypeId::TinyText, text).unwrap();
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
@@ -786,19 +777,19 @@ fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
     let prefix = "x".repeat(254);
     let input = TypedValue::text(Arc::from(format!("{prefix}é").into_bytes()), text);
     assert_eq!(program[1].evaluate(std::slice::from_ref(&input)), Err(Error::ValueTooLong));
-    assert_eq!(program[2].evaluate(&[input]), Ok(TypedValue::text(Arc::from(prefix.into_bytes()), text)));
+    assert_eq!(program[2].evaluate(&[input]), Ok(TypedValue::from_bytes(&target, prefix.as_bytes()).unwrap()));
     let at_limit = "x".repeat(255);
     let extra_space = TypedValue::text(Arc::from(format!("{at_limit} ").into_bytes()), text);
     assert_eq!(
         program[1].evaluate(&[extra_space]),
-        Ok(TypedValue::text(Arc::from(at_limit.into_bytes()), text)),
+        Ok(TypedValue::from_bytes(&target, at_limit.as_bytes()).unwrap()),
     );
     assert_eq!(program[1].evaluate(&[TypedValue::NULL]), Ok(TypedValue::NULL));
 }
 
 #[test]
 fn blob_assignment_preserves_raw_bytes_through_the_limit() {
-    let target = LogicalType::blob(LobKind::Tiny);
+    let target = LogicalType::blob(sql_types::LogicalTypeId::TinyBlob).unwrap();
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
@@ -846,10 +837,7 @@ fn geometry_assignment_preserves_srid_and_wkb() {
 
 #[test]
 fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
-    let target = LogicalType::varbinary(BinaryStringType {
-        max_bytes: 2,
-        coercibility: CollationCoercibility::Implicit,
-    });
+    let target = LogicalType::varbinary(2);
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
@@ -868,29 +856,23 @@ fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
 
 #[test]
 fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
-    let target = CharacterType {
-        max_chars: 2,
-        text: TextType {
-            collation: TextCollation::Utf8mb4UnicodeCi,
-            coercibility: CollationCoercibility::Implicit,
-        },
-    };
+    let target = LogicalType::char(2, TextCollation::Utf8mb4UnicodeCi);
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
-        Node::assignment(0, &LogicalType::char(target), OverflowPolicy::Error).unwrap(),
+        Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
         Node::AssignCharacter {
             input: 0,
-            target,
+            target: target.clone(),
             overflow: OverflowPolicy::Error,
             assignment: CharacterAssignment::Fixed { pad: true },
         },
     ])
     .unwrap();
-    let value = |source: &str| TypedValue::text(Arc::from(source.as_bytes()), target.text);
-    assert_eq!(program[1].evaluate(&[value("中")]), Ok(value("中")));
-    assert_eq!(program[2].evaluate(&[value("中")]), Ok(value("中 ")));
-    assert_eq!(program[1].evaluate(&[value("a  ")]), Ok(value("a")));
-    assert_eq!(program[2].evaluate(&[value("a  ")]), Ok(value("a ")));
+    let value = |source: &str| TypedValue::text(Arc::from(source.as_bytes()), target.collation().unwrap());
+    assert_eq!(program[1].evaluate(&[value("中")]), Ok(value("中").with_type(&target).unwrap()));
+    assert_eq!(program[2].evaluate(&[value("中")]), Ok(value("中 ").with_type(&target).unwrap()));
+    assert_eq!(program[1].evaluate(&[value("a  ")]), Ok(value("a").with_type(&target).unwrap()));
+    assert_eq!(program[2].evaluate(&[value("a  ")]), Ok(value("a ").with_type(&target).unwrap()));
     assert_eq!(program[1].evaluate(&[value("中😀a")]), Err(Error::ValueTooLong));
     assert_eq!(program[2].evaluate(&[TypedValue::NULL]), Ok(TypedValue::NULL));
 }
@@ -900,7 +882,7 @@ mod rows {
     use std::cell::Cell;
 
     use crate::{
-        BinaryOp, BinaryStringType, CollationCoercibility,
+        BinaryOp,
     };
 
     use crate::{ColumnDesc, Row, RowAccess, RowLayout, LogicalType, TypedValue, ScalarView};
@@ -932,10 +914,7 @@ mod rows {
                 nullable: true,
             },
             ColumnDesc {
-                logical_type: LogicalType::varbinary(BinaryStringType {
-                    max_bytes: 32768,
-                    coercibility: CollationCoercibility::Implicit,
-                }),
+                logical_type: LogicalType::varbinary(32768),
                 nullable: true,
             },
         ]);
@@ -978,7 +957,7 @@ fn set_labels_fit_the_mask_without_aliasing() {
     let labels = |n| (1..=n).map(|i| Arc::<[u8]>::from(format!("l{i}").into_bytes())).collect();
     let domain = |n| LogicalType::set(labels(n), TextCollation::DEFAULT);
     let parse = |t: &LogicalType, s: &[u8]| {
-        let value = TypedValue::text(s.into(), TextType::utf8mb4(TextCollation::DEFAULT, CollationCoercibility::Coercible));
+        let value = TypedValue::text(s.into(), TextCollation::DEFAULT);
         crate::enumset::cast(t, value.view(), OverflowPolicy::Error).unwrap()
     };
     assert!(domain(0).is_none());

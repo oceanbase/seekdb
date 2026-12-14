@@ -76,7 +76,7 @@ pub(super) fn apply(
             },
             |overflow| cast_integer(target, &value, overflow),
         ),
-        ScalarView::Text(..) if let Some(target) = target_type.as_character() => {
+        ScalarView::Text(..) if target_type.max_chars().is_some() => {
             let bytes = value.into_bytes()?;
             let assignment = if target_type.id() == LogicalTypeId::Char {
                 CharacterAssignment::Fixed { pad: false }
@@ -87,12 +87,12 @@ pub(super) fn apply(
                 context,
                 AssignmentIssue::TooLong,
                 |error| error == Error::ValueTooLong,
-                |overflow| assign_character(bytes.clone(), target, overflow, assignment),
+                |overflow| assign_character(bytes.clone(), target_type, overflow, assignment),
             )
         }
         ScalarView::Binary(bytes, _) if target_type.id() == LogicalTypeId::Varbinary => {
-            let target = target_type.as_binary().ok_or(Error::TypeMismatch)?;
-            if bytes.len() <= target.max_bytes as usize {
+            let target = target_type.binary_width().ok_or(Error::TypeMismatch)?;
+            if bytes.len() <= target as usize {
                 return Ok(TypedValue::from_bytes(target_type, bytes)?);
             }
             apply_policy(
@@ -104,7 +104,7 @@ pub(super) fn apply(
                         Err(Error::ValueTooLong)
                     } else {
                         Ok(TypedValue::binary(
-                            bytes[..target.max_bytes as usize].into(),
+                            bytes[..target as usize].into(),
                         ))
                     }
                 },

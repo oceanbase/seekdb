@@ -24,9 +24,8 @@ use arrow_array::{
 };
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use sql_types::{
-    CharacterSet, CharacterType, CollationCoercibility, LogicalType, LogicalTypeId, TextCollation,
-    TextType,
-};
+    CharacterSet, CollationCoercibility, LogicalType, LogicalTypeId, TextCollation,
+    };
 use std::sync::Arc;
 
 fn invalid(message: &str) -> ArrowError {
@@ -44,11 +43,11 @@ fn check_offsets<'a>(lengths: impl Iterator<Item = &'a [u8]>) -> Result<(), Arro
     Ok(())
 }
 
-fn check_text_width(strings: &StringArray, declaration: CharacterType) -> Result<(), ArrowError> {
+fn check_text_width(strings: &StringArray, declaration: (u32, TextCollation)) -> Result<(), ArrowError> {
     if strings
         .iter()
         .flatten()
-        .any(|s| s.chars().count() > declaration.max_chars as usize)
+        .any(|s| s.chars().count() > declaration.0 as usize)
     {
         return Err(invalid("Arrow string exceeds SQL character length"));
     }
@@ -117,6 +116,21 @@ fn check_declaration(field: &Field, array: &ArrayRef) -> Result<(), ArrowError> 
 impl RowLayout {
     /// Combine bound SQL declarations and caller-owned labels only at the Arrow boundary.
     pub fn arrow_schema(&self, names: &[impl AsRef<str>]) -> Result<SchemaRef, ArrowError> {
+        self.make_arrow_schema(names, None)
+    }
+
+    /// Collation precedence belongs to the output expression. Pass ranks in
+    /// projection order, and reuse the schema across all batches.
+    pub fn arrow_schema_with_coercibility(
+        &self, names: &[impl AsRef<str>], ranks: &[CollationCoercibility],
+    ) -> Result<SchemaRef, ArrowError> {
+        if ranks.len() != self.len() {
+            return Err(invalid("SQL result and collation ranks have different widths"));
+        }
+        self.make_arrow_schema(names, Some(ranks))
+    }
+
+    fn make_arrow_schema(&self, names: &[impl AsRef<str>], ranks: Option<&[CollationCoercibility]>) -> Result<SchemaRef, ArrowError> {
         if names.len() != self.len() {
             return Err(invalid("SQL result and Arrow names have different widths"));
         }
@@ -142,29 +156,29 @@ impl RowLayout {
                     U64 => DataType::UInt64,
                     F32 if desc.logical_type == LogicalType::F32 => DataType::Float32,
                     F64 if desc.logical_type == LogicalType::F64 => DataType::Float64,
-                    Binary | Varbinary if let Some(b) = desc.logical_type.as_binary() => {
+                    Binary | Varbinary if let Some(b) = desc.logical_type.binary_width() => {
                         let kind = if desc.logical_type.id() == Binary {
                             "BINARY"
                         } else {
                             "VARBINARY"
                         };
                         metadata.insert("seekdb.sql.type".into(), kind.into());
-                        metadata.insert("seekdb.sql.max_bytes".into(), b.max_bytes.to_string());
+                        metadata.insert("seekdb.sql.max_bytes".into(), b.to_string());
                         metadata.insert(
                             "seekdb.sql.coercibility".into(),
-                            (b.coercibility as u8).to_string(),
+                            (ranks.map_or(CollationCoercibility::Coercible, |r| r[i]) as u8).to_string(),
                         );
                         DataType::Binary
                     }
-                    Varchar | Char if let Some(c) = desc.logical_type.as_character() => {
-                        let collation = c.text.collation;
+                    Varchar | Char if let Some(c) = desc.logical_type.max_chars() => {
+                        let collation = desc.logical_type.collation().expect("character");
                         let kind = if desc.logical_type.id() == Char {
                             "CHAR"
                         } else {
                             "VARCHAR"
                         };
                         metadata.insert("seekdb.sql.type".into(), kind.into());
-                        metadata.insert("seekdb.sql.max_chars".into(), c.max_chars.to_string());
+                        metadata.insert("seekdb.sql.max_chars".into(), c.to_string());
                         metadata.insert(
                             "seekdb.sql.charset".into(),
                             collation.charset().sql_name().into(),
@@ -172,7 +186,7 @@ impl RowLayout {
                         metadata.insert("seekdb.sql.collation".into(), collation.sql_name().into());
                         metadata.insert(
                             "seekdb.sql.coercibility".into(),
-                            (c.text.coercibility as u8).to_string(),
+                            (ranks.map_or(CollationCoercibility::Implicit, |r| r[i]) as u8).to_string(),
                         );
                         DataType::Utf8
                     }
@@ -185,7 +199,17 @@ impl RowLayout {
     }
 }
 
-fn character(field: &Field) -> Result<CharacterType, ArrowError> {
+/// Read binding metadata from a retained field, without changing the logical type.
+pub fn field_coercibility(field: &Field) -> Result<CollationCoercibility, ArrowError> {
+    match field.metadata().get("seekdb.sql.coercibility") {
+        Some(s) => s.parse::<u8>().ok().and_then(|n| CollationCoercibility::try_from(n).ok())
+            .ok_or_else(|| invalid("invalid SQL coercibility")),
+        None if *field.data_type() == DataType::Binary => Ok(CollationCoercibility::Coercible),
+        None => Err(invalid("missing SQL coercibility")),
+    }
+}
+
+fn character(field: &Field) -> Result<(u32, TextCollation), ArrowError> {
     let m = field.metadata();
     if m.get("seekdb.sql.charset")
         .and_then(|s| CharacterSet::from_sql_name(s.as_bytes()))
@@ -207,15 +231,8 @@ fn character(field: &Field) -> Result<CharacterType, ArrowError> {
         .get("seekdb.sql.max_chars")
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| invalid("invalid SQL character length"))?;
-    let coercibility = m
-        .get("seekdb.sql.coercibility")
-        .and_then(|s| s.parse::<u8>().ok())
-        .and_then(|n| CollationCoercibility::try_from(n).ok())
-        .ok_or_else(|| invalid("invalid SQL coercibility"))?;
-    Ok(CharacterType {
-        max_chars,
-        text: TextType::utf8mb4(collation, coercibility),
-    })
+    field_coercibility(field)?;
+    Ok((max_chars, collation))
 }
 
 impl ColumnarBatch {
@@ -337,7 +354,7 @@ impl Vector {
                 if let (ColumnData::Bytes(ByteKind::Text(text), array), None) =
                     (self.data.as_ref(), &self.indices)
                 {
-                    if *text != c.text {
+                    if *text != c.1 {
                         return Err(invalid("SQL text metadata mismatch"));
                     }
                     let strings = StringArray::try_from_binary(array.slice(self.start, self.len))?;
@@ -346,10 +363,10 @@ impl Vector {
                 }
                 let values = (0..self.len)
                     .map(|i| match self.get(i) {
-                        Ok(ScalarView::Text(bytes, t, _)) if t == c.text => {
+                        Ok(ScalarView::Text(bytes, t, _)) if t == c.1 => {
                             let s = std::str::from_utf8(bytes)
                                 .map_err(|_| invalid("invalid UTF8 in SQL text"))?;
-                            if s.chars().count() > c.max_chars as usize {
+                            if s.chars().count() > c.0 as usize {
                                 return Err(invalid("text exceeds SQL character length"));
                             }
                             Ok(Some(s))
@@ -415,7 +432,7 @@ impl Vector {
                 let c = character(field)?;
                 let strings = downcast!(StringArray);
                 check_text_width(strings, c)?;
-                ColumnData::Bytes(ByteKind::Text(c.text), strings.clone().into())
+                ColumnData::Bytes(ByteKind::Text(c.1), strings.clone().into())
             }
             _ => return Err(invalid("unsupported Arrow to SQL payload mapping")),
         };
@@ -441,34 +458,22 @@ impl Vector {
                     .map_or(Ok(u32::MAX), |s| {
                         s.parse().map_err(|_| invalid("invalid SQL binary length"))
                     })?;
-                let coercibility = metadata.get("seekdb.sql.coercibility").map_or(
-                    Ok(CollationCoercibility::Coercible),
-                    |s| {
-                        s.parse::<u8>()
-                            .ok()
-                            .and_then(|n| CollationCoercibility::try_from(n).ok())
-                            .ok_or_else(|| invalid("invalid SQL coercibility"))
-                    },
-                )?;
-                let b = sql_types::BinaryStringType {
-                    max_bytes,
-                    coercibility,
-                };
+                field_coercibility(field)?;
                 if metadata
                     .get("seekdb.sql.type")
                     .is_some_and(|kind| kind == "BINARY")
                 {
-                    LogicalType::binary(b)
+                    LogicalType::binary(max_bytes)
                 } else {
-                    LogicalType::varbinary(b)
+                    LogicalType::varbinary(max_bytes)
                 }
             }
             DataType::Utf8 => {
                 let c = character(field)?;
                 if field.metadata()["seekdb.sql.type"] == "CHAR" {
-                    LogicalType::char(c)
+                    LogicalType::char(c.0, c.1)
                 } else {
-                    LogicalType::varchar(c)
+                    LogicalType::varchar(c.0, c.1)
                 }
             }
             _ => return Err(invalid("unsupported Arrow to SQL payload mapping")),

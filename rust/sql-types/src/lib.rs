@@ -26,7 +26,6 @@ mod ddl_history;
 
 pub use ddl_history::is_table_ddl_operation;
 pub use logical_type::DecimalDeclarationError;
-use std::num::NonZeroU32;
 #[cfg(test)]
 use std::sync::Arc;
 
@@ -61,12 +60,6 @@ impl TemporalDeclaration {
             Self::Timestamp(p) => LogicalType::timestamp(p).ok_or(p),
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub struct TextType {
-    pub collation: TextCollation,
-    pub coercibility: CollationCoercibility,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
@@ -118,130 +111,23 @@ mod enum_set_tests {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CharacterType {
-    pub max_chars: u32,
-    pub text: TextType,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LobKind {
-    Tiny,
-    Regular,
-    Medium,
-    Long,
-}
-
-impl LobKind {
-    /// Select the storage tier for TEXT(M) or BLOB(M). The declaration
-    /// thresholds include one byte beyond each tier's assignment limit.
-    pub fn from_regular_width(width: u32, bytes_per_unit: NonZeroU32) -> Result<Self, u32> {
-        if width == 0 {
-            return Ok(Self::Regular);
-        }
-        let unit = bytes_per_unit.get();
-        let limit = (Self::Long.max_bytes() + 1) / unit;
-        if width > limit {
-            return Err(limit);
-        }
-        let bytes = width * unit;
-        Ok([Self::Tiny, Self::Regular, Self::Medium]
-            .into_iter()
-            .find(|kind| bytes <= kind.max_bytes() + 1)
-            .unwrap_or(Self::Long))
-    }
-
-    pub const fn max_bytes(self) -> u32 {
-        match self {
-            Self::Tiny => (1 << 8) - 1,
-            Self::Regular => (1 << 16) - 1,
-            Self::Medium => (1 << 24) - 1,
-            Self::Long => (1 << 29) - 2,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TextLobType {
-    pub kind: LobKind,
-    pub text: TextType,
-}
-
 #[cfg(test)]
 mod lob_tests {
     use super::*;
-
     #[test]
-    fn regular_lob_width_uses_declaration_thresholds() {
-        let binary = NonZeroU32::new(1).unwrap();
-        let utf8mb4 = NonZeroU32::new(4).unwrap();
-        assert_eq!(LobKind::from_regular_width(0, binary), Ok(LobKind::Regular));
-        for (width, unit, kind) in [
-            (256, binary, LobKind::Tiny),
-            (257, binary, LobKind::Regular),
-            (64, utf8mb4, LobKind::Tiny),
-            (65, utf8mb4, LobKind::Regular),
-            (16_384, utf8mb4, LobKind::Regular),
-            (16_385, utf8mb4, LobKind::Medium),
-            (4_194_304, utf8mb4, LobKind::Medium),
-            (4_194_305, utf8mb4, LobKind::Long),
-            (134_217_727, utf8mb4, LobKind::Long),
+    fn width_thresholds_include_one_byte_above_the_assignment_limit() {
+        use LogicalTypeId::*;
+        for (width, binary, id) in [
+            (0,true,Blob), (256,true,TinyBlob), (257,true,Blob),
+            (65_536,true,Blob), (65_537,true,MediumBlob),
+            (0,false,Text), (64,false,TinyText), (65,false,Text),
+            (16_384,false,Text), (16_385,false,MediumText),
+            (4_194_304,false,MediumText), (4_194_305,false,LongText),
+            (134_217_727,false,LongText),
         ] {
-            assert_eq!(LobKind::from_regular_width(width, unit), Ok(kind));
+            assert_eq!(LogicalTypeId::lob_for_width(width, binary), Ok(id));
         }
-        assert_eq!(LobKind::from_regular_width(134_217_728, utf8mb4), Err(134_217_727));
-        assert_eq!(LobKind::from_regular_width(u32::MAX, binary), Err(536_870_911));
-    }
-}
-
-impl CharacterType {
-    pub const MAX_BYTES: usize = 1024 * 1024;
-    pub const MAX_CHAR_WIDTH: u32 = 256;
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BinaryStringType {
-    pub max_bytes: u32,
-    pub coercibility: CollationCoercibility,
-}
-
-impl BinaryStringType {
-    pub const MAX_VARBINARY_BYTES: u32 = 65_535;
-}
-
-impl TextType {
-    pub const fn utf8mb4(collation: TextCollation, coercibility: CollationCoercibility) -> Self {
-        Self {
-            collation,
-            coercibility,
-        }
-    }
-
-    /// Merge supported collations of the same character set. A comparison
-    /// with conflicting equal-strength nonbinary collations needs SQL diagnostics.
-    pub fn merge_utf8mb4(self, other: Self) -> Option<Self> {
-        use CollationCoercibility::{Explicit, Invalid};
-        use TextCollation::Utf8mb4Bin;
-        let (left, right) = (self.collation, other.collation);
-        if self.coercibility == Invalid || other.coercibility == Invalid {
-            return None;
-        }
-        if self.coercibility < other.coercibility {
-            return Some(self);
-        }
-        if other.coercibility < self.coercibility {
-            return Some(other);
-        }
-        if left == right {
-            return Some(self);
-        }
-        if self.coercibility == Explicit {
-            return None;
-        }
-        match (left, right) {
-            (Utf8mb4Bin, _) => Some(self),
-            (_, Utf8mb4Bin) => Some(other),
-            _ => None,
-        }
+        assert_eq!(LogicalTypeId::lob_for_width(134_217_728,false),Err(134_217_727));
+        assert_eq!(LogicalTypeId::lob_for_width(u32::MAX,true),Err(536_870_911));
     }
 }

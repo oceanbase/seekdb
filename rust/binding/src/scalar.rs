@@ -274,10 +274,7 @@ impl<'sql> OperandInput<'sql> {
                 let bytes = parser::decode_binary_literal(literal.text, literal.binary_notation);
                 return Some(Self::Constant(BoundExpr::Literal(Box::new(crate::BoundLiteral {
                     form: LiteralForm::Hex,
-                    column_type: ExpressionType::new(LogicalType::varbinary(sql_types::BinaryStringType {
-                        max_bytes: bytes.len().try_into().ok()?,
-                        coercibility: sql_types::CollationCoercibility::Coercible,
-                    }), false),
+                    column_type: ExpressionType::new(LogicalType::varbinary(bytes.len().try_into().ok()?), false),
                     bytes: bytes.into_boxed_slice(),
                 }))));
             }
@@ -1084,7 +1081,7 @@ impl<'sql> OperandInput<'sql> {
                             return Ok(None);
                         };
                         (width, 0)
-                    } else if input.logical_type.text_type().is_some() || input.logical_type.is_binary_string() {
+                    } else if input.logical_type.text_collation().is_some() || input.logical_type.is_binary_string() {
                         (input.length(), input.collation())
                     } else {
                         return Ok(None);
@@ -1316,7 +1313,7 @@ fn string_length_type(kind: StringLengthKind, input: &BoundExpr) -> Option<Optio
             _ => None,
         })?;
         let logical_type = &input_type.logical_type;
-        if !logical_type.is_binary_string() && logical_type.text_type().is_none()
+        if !logical_type.is_binary_string() && logical_type.text_collation().is_none()
             && !input_type.id().is_enum_or_set() && !input_type.id().is_numeric()
         {
             return None;
@@ -1523,7 +1520,7 @@ pub(crate) fn json_returning(
                     LogicalTypeId::Json => 1,
                     LogicalTypeId::Varchar if matches!(document, BoundExpr::Literal(_)) =>
                         inferred_string_cast_length(document, returning_collation, context)?.0,
-                    _ if input.logical_type.text_type().is_some() => input.length(),
+                    _ if input.logical_type.text_collation().is_some() => input.length(),
                     _ if crate::set::is_null_output(document) => 0,
                     _ => return None,
                 }
@@ -2242,7 +2239,7 @@ fn concat_type(
             _ => exact_numeric_input_type(operand)?.enum_set_labels(),
         };
         let width = match operand_type.id() {
-            _ if operand_type.logical_type.text_type().is_some() || operand_type.logical_type.is_binary_string() => {
+            _ if operand_type.logical_type.text_collation().is_some() || operand_type.logical_type.is_binary_string() => {
                 lob |= matches!(operand_type.id(), Text | MediumText | LongText | Blob | MediumBlob | LongBlob);
                 let rank = string_collation_rank(operand);
                 text_collation = Some(match text_collation {

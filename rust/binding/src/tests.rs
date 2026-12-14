@@ -189,16 +189,16 @@ fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
 
 #[test]
 fn resolved_columns_keep_their_declared_type_when_null_extended() {
-    use sql_types::{CollationCoercibility, LobKind, LogicalType, TextCollation};
+    use sql_types::{CollationCoercibility, LogicalType, TextCollation};
     let text = TextCollation::Utf8mb4UnicodeCi;
     let varchar = ExpressionType::string(LogicalTypeId::Varchar, 20, text.catalog_id(), false).unwrap();
     let binary = ExpressionType::string(LogicalTypeId::Varbinary, 20, types::BINARY_COLLATION, false).unwrap();
-    assert_eq!(varchar.logical_type.as_character().unwrap().max_chars, 20);
-    assert_eq!(varchar.logical_type.text_type().unwrap().collation, text);
-    assert_eq!(binary.logical_type.as_binary().unwrap().max_bytes, 20);
-    assert!(binary.logical_type.text_type().is_none());
+    assert_eq!(varchar.logical_type.max_chars().unwrap(), 20);
+    assert_eq!(varchar.logical_type.text_collation().unwrap(), text);
+    assert_eq!(binary.logical_type.max_bytes().unwrap(), 20);
+    assert!(binary.logical_type.text_collation().is_none());
     let decimal = LogicalType::decimal(14, 3).unwrap();
-    let mut columns = vec![LogicalType::I64, decimal, LogicalType::blob(LobKind::Regular)];
+    let mut columns = vec![LogicalType::I64, decimal, LogicalType::blob(sql_types::LogicalTypeId::Blob).unwrap()];
     columns.extend([varchar.logical_type, binary.logical_type]);
     for logical_type in columns {
         let mut column = BoundColumnRef::Column(ColumnRef {
@@ -229,7 +229,7 @@ fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
         let strings = first.enum_set_labels();
         assert_eq!(strings.id(), LogicalTypeId::Varchar);
         assert_eq!(strings.length(), if kind == sql_types::LogicalTypeId::Enum { 2 } else { 4 });
-        assert_eq!(strings.logical_type.text_type().unwrap().collation, TextCollation::Utf8mb4UnicodeCi);
+        assert_eq!(strings.logical_type.text_collation().unwrap(), TextCollation::Utf8mb4UnicodeCi);
     }
     assert_eq!(bind(LogicalType::NULL).result_type(), bound::BoundExprType::Resolved {
         logical_type: LogicalType::NULL, nullable: true,
@@ -245,7 +245,7 @@ fn decimal_and_utf8_widths_survive_union_binding() {
     let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog).unwrap().unwrap();
     let result = |index: usize| query.projection[index].expression.expression_type().unwrap().logical_type;
     assert_eq!(result(0).decimal_parts(), Some((7, 4)));
-    assert_eq!(result(1).as_character().unwrap().max_chars, 2);
+    assert_eq!(result(1).max_chars().unwrap(), 2);
 }
 
 #[test]

@@ -19,7 +19,7 @@ use crate::bound::{
     BoundColumnRef, same_comparison_type,
 };
 use sql_types::{
-    BinaryStringType, CollationCoercibility, LogicalType, TextCollation,
+    CollationCoercibility, LogicalType, TextCollation,
     column::{ExpressionType, LogicalTypeId, BINARY_COLLATION},
 };
 
@@ -130,10 +130,7 @@ pub(crate) fn bind_assignment(
 pub(crate) fn bind_projection_parameter(expression: &mut BoundExpr) {
     constrain_parameter(
         expression,
-        Some(LogicalType::varbinary(BinaryStringType {
-            max_bytes: BinaryStringType::MAX_VARBINARY_BYTES,
-            coercibility: CollationCoercibility::Coercible,
-        })),
+        Some(LogicalType::varbinary(sql_types::LogicalType::MAX_VARBINARY_BYTES)),
     );
 }
 
@@ -146,7 +143,7 @@ pub(crate) fn string_parameter_type(collation: u16) -> Option<ExpressionType> {
 }
 
 pub(crate) fn bind_string_parameter(expression: &mut BoundExpr, collation: u16) {
-    let expected = string_parameter_type(collation).map(|input| input.logical_type.with_coercibility(CollationCoercibility::Coercible));
+    let expected = string_parameter_type(collation).map(|input| input.logical_type);
     constrain_parameter(expression, expected);
 }
 
@@ -180,8 +177,8 @@ fn expression_text_collation(operand: &BoundExpr) -> Option<(u16, Option<u8>)> {
         | BoundExprType::Parameter { expected: Some(logical_type) } => logical_type,
         _ => return None,
     };
-    let text = operand_type.as_character()?.text;
-    Some((text.collation.catalog_id(), Some(text.coercibility as u8)))
+    operand_type.max_chars()?;
+    Some((operand_type.text_collation()?.catalog_id(), Some(operand.collation_coercibility() as u8)))
 }
 
 pub(crate) fn common_text_collation<'a>(
@@ -263,5 +260,5 @@ fn comparable_expressions(left: &BoundExpr, right: &BoundExpr) -> bool {
                     | LogicalTypeId::DateTime
                     | LogicalTypeId::Timestamp
             ))
-        || (left.logical_type.as_binary().is_some() && right.logical_type.as_binary().is_some())
+        || (left.logical_type.binary_width().is_some() && right.logical_type.binary_width().is_some())
 }

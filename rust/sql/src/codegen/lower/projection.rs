@@ -19,7 +19,7 @@ use std::sync::Arc;
 use executor::plan::Projection;
 use scalar::{BinaryOp, Error, InputSlot, PhysicalExpr, PhysicalExprKind};
 use row_data::ScalarView;
-use sql_types::{TextType};
+use sql_types::{TextCollation, };
 
 /// Each child was already interned using its own operation and inputs.
 #[derive(Eq, Hash, PartialEq)]
@@ -30,16 +30,16 @@ enum Key {
     Signed(i64),
     Unsigned(u64),
     BinaryLiteral(Arc<[u8]>),
-    TextLiteral(Arc<[u8]>, TextType),
+    TextLiteral(Arc<[u8]>, TextCollation),
     Binary(BinaryOp, usize, usize),
     AbsoluteInteger(usize, sql_types::LogicalTypeId),
     AbsoluteDecimal(usize, (u8, u8)),
-    ToUtf8Text(usize, TextType),
-    ConvertUtf8(usize, TextType),
+    ToUtf8Text(usize, TextCollation),
+    ConvertUtf8(usize, TextCollation),
     ToBinary(usize),
     ByteLength(usize),
     CharacterLength(usize),
-    Concat(Vec<usize>, Option<TextType>, usize),
+    Concat(Vec<usize>, Option<TextCollation>, usize),
 }
 
 impl Key {

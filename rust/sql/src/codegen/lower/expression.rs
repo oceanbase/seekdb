@@ -20,7 +20,7 @@ use std::sync::Arc;
 use scalar::{
     BinaryOp, Comparison, Decimal, DivisionByZero, PhysicalExpr, PhysicalExprKind, OverflowPolicy, Truth, TypedValue,
 };
-use sql_types::{CollationCoercibility, LogicalType, LogicalTypeId, TextType};
+use sql_types::{TextCollation, LogicalType, LogicalTypeId, };
 
 use binding::bound::{
     ArithmeticOperator, BoundLiteral, BoundParameter, Comparison as BoundComparison, ComparisonType, ConcatSyntax, BoundExpr, BoundExprType, LiteralForm, LogicalOperator,
@@ -111,7 +111,7 @@ impl<'a> Lowering<'a> {
                 if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
             {
                 let declaration=literal.column_type.logical_type.clone()
-                    .with_coercibility(CollationCoercibility::Coercible);
+                    ;
                 let value=TypedValue::from_bytes(&declaration,literal.bytes.as_ref()).map_err(scalar::Error::from)?;
                 PhysicalExprKind::Constant(value)
             }
@@ -255,7 +255,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn string_operand(
-        &mut self, operand: &BoundExpr, target: Option<TextType>,
+        &mut self, operand: &BoundExpr, target: Option<TextCollation>,
     ) -> Result<Arc<PhysicalExpr>, LoweringError> {
         let input = self.expression(operand)?;
         let node = match target {
@@ -382,13 +382,11 @@ fn resolved_type(expression: &BoundExpr) -> Result<LogicalType, LoweringError> {
     }
 }
 
-fn string_type(expression: &BoundExpr) -> Result<(Option<TextType>, usize), LoweringError> {
+fn string_type(expression: &BoundExpr) -> Result<(Option<TextCollation>, usize), LoweringError> {
     match resolved_type(expression)? {
-        logical_type if let Some(character_type) = logical_type.as_character() => {
-            Ok((Some(character_type.text), character_type.max_chars as usize * 4))
-        }
-        logical_type if let Some(binary_string_type) = logical_type.as_binary() => {
-            Ok((None, binary_string_type.max_bytes as usize))
+        t if t.max_chars().is_some() || t.binary_width().is_some() => {
+            let bytes = t.max_bytes().ok_or(LoweringError::Unsupported)?;
+            Ok((t.text_collation(), bytes as usize))
         }
         _ => Err(LoweringError::Unsupported),
     }

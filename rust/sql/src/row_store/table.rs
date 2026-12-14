@@ -17,7 +17,7 @@ use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
 use catalog_metadata::native_table::VersionedColumns;
 use catalog_metadata::{Column, ExpressionType, ColumnVisibility};
 use row_data::{ColumnDesc, Row, RowLayout, TypedValue, ScalarView};
-use sql_types::{CollationCoercibility, LobKind, LogicalType, LogicalTypeId, PhysicalType};
+use sql_types::{LogicalType, LogicalTypeId, PhysicalType};
 use storage_row::{Encoder, Layout, Selection};
 use engine::TabletId;
 
@@ -123,27 +123,19 @@ impl Table {
             }
             let nullable = c.nullable && slot != 0;
             let length = i32::try_from(c.size).map_err(|_| Error::Unsupported)?;
-            let text = |collation| sql_types::TextType::utf8mb4(collation, CollationCoercibility::Implicit);
             let logical_type = match c.data_type {
                 ColumnKind::Signed(id) if id.is_signed_integer() => LogicalType::integer(id).ok_or(Error::Unsupported)?,
                 ColumnKind::Utf8mb4(rule) | ColumnKind::Utf8mb4Char(rule) if slot != 0 => {
-                    let character = sql_types::CharacterType {
-                        max_chars: length.try_into().map_err(|_| Error::Unsupported)?,
-                        text: text(rule),
-                    };
+                    let max_chars = length.try_into().map_err(|_| Error::Unsupported)?;
                     if matches!(c.data_type, ColumnKind::Utf8mb4Char(_)) {
-                        LogicalType::char(character)
+                        LogicalType::char(max_chars, rule)
                     } else {
-                        LogicalType::varchar(character)
+                        LogicalType::varchar(max_chars, rule)
                     }
                 }
-                ColumnKind::Varbinary if slot != 0 => LogicalType::varbinary(sql_types::BinaryStringType {
-                    max_bytes: length.try_into().map_err(|_| Error::Unsupported)?,
-                    coercibility: CollationCoercibility::Implicit,
-                }),
-                ColumnKind::Text(kind, rule) if slot != 0 =>
-                    LogicalType::text(sql_types::TextLobType { kind, text: text(rule) }),
-                ColumnKind::Blob(kind) if slot != 0 => LogicalType::blob(kind),
+                ColumnKind::Varbinary if slot != 0 => LogicalType::varbinary(length.try_into().map_err(|_| Error::Unsupported)?),
+                ColumnKind::Text(id, rule) if slot != 0 => LogicalType::text(id, rule).ok_or(Error::Unsupported)?,
+                ColumnKind::Blob(id) if slot != 0 => LogicalType::blob(id).ok_or(Error::Unsupported)?,
                 _ => return Err(Error::Unsupported),
             };
             let column_type = ExpressionType::new(logical_type.clone(), nullable)
@@ -155,9 +147,9 @@ impl Table {
                         Ok(IntegerDefault::Signed(value)) => TypedValue::bigint(value),
                         _ => return Err(Error::Unsupported),
                     },
-                    default_type if let Some(character_type) = default_type.as_character() => {
+                    default_type if default_type.max_chars().is_some() => {
                         std::str::from_utf8(raw).map_err(|_| Error::Unsupported)?;
-                        TypedValue::text(raw.as_slice().into(), character_type.text)
+                        TypedValue::from_bytes(default_type, raw).map_err(|_| Error::Unsupported)?
                     }
                     _ => return Err(Error::Unsupported),
                 };
@@ -291,10 +283,10 @@ impl Table {
                     Some(&integer)
                 }
                 (PhysicalType::Bytes, ScalarView::Text(value, _, _))
-                    if let Some(character_type) = logical_type.as_character() =>
+                    if let Some(max_chars) = logical_type.max_chars() =>
                 {
                     let text = std::str::from_utf8(value).map_err(|_| Error::InvalidRow)?;
-                    if text.chars().count() > character_type.max_chars as usize {
+                    if text.chars().count() > max_chars as usize {
                         return Err(Error::InvalidRow);
                     }
                     Some(
@@ -307,18 +299,15 @@ impl Table {
                     )
                 }
                 (PhysicalType::Bytes, ScalarView::Text(value, _, _))
-                    if let Some(lob) = logical_type.as_text_lob() =>
+                    if logical_type.id().is_text_lob() =>
                 {
-                    if value.len() > lob.kind.max_bytes() as usize || std::str::from_utf8(value).is_err() {
+                    if value.len() > logical_type.max_bytes().ok_or(Error::InvalidRow)? as usize || std::str::from_utf8(value).is_err() {
                         return Err(Error::InvalidRow);
                     }
                     Some(value)
                 }
                 (PhysicalType::Bytes, ScalarView::Binary(value, _)) => {
-                    let limit = match logical_type.id() {
-                        LogicalTypeId::Varbinary => logical_type.as_binary().map(|b| b.max_bytes),
-                        _ => logical_type.as_blob().map(LobKind::max_bytes),
-                    }.ok_or(Error::InvalidRow)?;
+                    let limit = logical_type.max_bytes().filter(|_| logical_type.is_binary_string()).ok_or(Error::InvalidRow)?;
                     if value.len() > limit as usize {
                         return Err(Error::InvalidRow);
                     }
@@ -468,7 +457,7 @@ impl Table {
             columns.push(Column {
                 id: u32::try_from(column.definition.storage.id).map_err(|_| Error::Unsupported)?,
                 physical_type,
-                validate_utf8: descriptor.logical_type.text_type().is_some(),
+                validate_utf8: descriptor.logical_type.text_collation().is_some(),
                 nullable: descriptor.nullable,
                 added: column.lifetime.added,
                 dropped: column.lifetime.dropped,
@@ -527,8 +516,8 @@ fn decode_value<'a>(bytes: Option<&'a [u8]>, column: &'a ColumnDesc) -> Option<S
             ScalarView::signed_integer(width, i64::from_le_bytes(bytes.try_into().ok()?)).ok()
         }
         (Some(bytes), PhysicalType::Bytes)
-            if declaration.text_type().is_some()
-                || declaration.as_blob().is_some()
+            if declaration.text_collation().is_some()
+                || declaration.id().is_blob()
                 || declaration.id() == LogicalTypeId::Varbinary =>
         {
             ScalarView::try_bytes(declaration, bytes).ok()

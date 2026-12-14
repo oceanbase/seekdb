@@ -19,15 +19,12 @@ fn binary(bytes: &[u8]) -> ScalarView<'_> {
         bytes,
         BinaryKind::String {
             fixed: false,
-            declaration: sql_types::BinaryStringType {
-                max_bytes: 2,
-                coercibility: CollationCoercibility::Coercible,
-            },
+            declaration: 2,
         },
     )
 }
 use crate::{CalendarDate, CalendarDateTime};
-use sql_types::{CollationCoercibility, TextCollation};
+use sql_types::{TextCollation};
 
 #[test]
 fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
@@ -56,10 +53,7 @@ fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
 
 #[test]
 fn sql_ordering_can_equate_distinct_text_bytes() {
-    let text_type = TextType {
-        collation: TextCollation::Utf8mb4GeneralCi,
-        coercibility: CollationCoercibility::Implicit,
-    };
+    let text_type = TextCollation::Utf8mb4GeneralCi;
     let left = ScalarView::Text(b"A ", text_type, TextKind::Varchar(2));
     let right = ScalarView::Text(b"a", text_type, TextKind::Varchar(2));
     assert_eq!(

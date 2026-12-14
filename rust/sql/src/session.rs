@@ -136,10 +136,10 @@ fn output_batch_size(plan: &ReadPlan) -> NonZeroUsize {
             I128 => 16,
             I256 => 32,
             Bytes => {
-                if let Some(c) = column.logical_type.as_character() {
-                    (c.max_chars as usize).saturating_mul(4).saturating_add(4)
-                } else if let Some(b) = column.logical_type.as_binary() {
-                    (b.max_bytes as usize).saturating_add(4)
+                if let Some(c) = column.logical_type.max_chars() {
+                    (c as usize).saturating_mul(4).saturating_add(4)
+                } else if let Some(b) = column.logical_type.binary_width() {
+                    (b as usize).saturating_add(4)
                 } else {
                     return NonZeroUsize::MIN;
                 }

@@ -20,6 +20,7 @@ mod temporal;
 mod typed_value;
 mod value;
 
+pub use batch::arrow::field_coercibility;
 pub use batch::{
     ColumnarBatch, ColumnarBatchWriter, DecimalRef, DecimalView, I64Output, I64View, NumericOutput,
     NumericView, Vector, VectorWriter,

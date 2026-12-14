@@ -15,7 +15,7 @@
 //! Bind the table and index syntax accepted by the native SQL service.
 
 use parser::{ColumnGeneration, ColumnPosition, DatabaseOption, IndexKind, IndexMethod, LiteralKind, Node, NodeKind, TypeName};
-use sql_types::{declaration::IntegerDeclarationInput, BinaryStringType, CharacterType, LobKind, TemporalDeclaration, TextCollation};
+use sql_types::{declaration::IntegerDeclarationInput, TemporalDeclaration, TextCollation};
 use catalog_metadata::change::FIRST_USER_COLUMN_ID;
 use catalog_metadata::column_history::{ColumnDefinition, ColumnKind};
 use catalog_metadata::integer_defaults::{decode_integer, IntegerDefault};
@@ -217,7 +217,7 @@ fn bind_column_definitions<'a>(
             (None, None, Some(lob)) => lob,
             (None, None, None) => {
                 if !syntax.has_length || syntax.argument_count != 1 || syntax.length == 0
-                    || syntax.length > u64::from(BinaryStringType::MAX_VARBINARY_BYTES)
+                    || syntax.length > u64::from(sql_types::LogicalType::MAX_VARBINARY_BYTES)
                 {
                     return Err(ColumnError::Unsupported);
                 }
@@ -226,7 +226,7 @@ fn bind_column_definitions<'a>(
                     TypeName::VarChar | TypeName::Char => {
                         let text = text.ok_or(ColumnError::Unsupported)?;
                         if syntax.name == TypeName::Char {
-                            if syntax.length > u64::from(CharacterType::MAX_CHAR_WIDTH) {
+                            if syntax.length > u64::from(sql_types::LogicalType::MAX_CHAR_WIDTH) {
                                 return Err(ColumnError::Unsupported);
                             }
                             ColumnKind::Utf8mb4Char(text)
@@ -308,20 +308,20 @@ fn lob_kind(syntax: &parser::TypeSyntax<'_>, text: Option<TextCollation>, raw_by
         return None;
     }
     let (tier, binary) = match syntax.name {
-        TypeName::TinyText => (LobKind::Tiny, false),
-        TypeName::Text => (LobKind::Regular, false),
-        TypeName::MediumText => (LobKind::Medium, false),
-        TypeName::LongText => (LobKind::Long, false),
-        TypeName::TinyBlob => (LobKind::Tiny, true),
-        TypeName::Blob => (LobKind::Regular, true),
-        TypeName::MediumBlob => (LobKind::Medium, true),
-        TypeName::LongBlob => (LobKind::Long, true),
+        TypeName::TinyText => (sql_types::LogicalTypeId::TinyText, false),
+        TypeName::Text => (sql_types::LogicalTypeId::Text, false),
+        TypeName::MediumText => (sql_types::LogicalTypeId::MediumText, false),
+        TypeName::LongText => (sql_types::LogicalTypeId::LongText, false),
+        TypeName::TinyBlob => (sql_types::LogicalTypeId::TinyBlob, true),
+        TypeName::Blob => (sql_types::LogicalTypeId::Blob, true),
+        TypeName::MediumBlob => (sql_types::LogicalTypeId::MediumBlob, true),
+        TypeName::LongBlob => (sql_types::LogicalTypeId::LongBlob, true),
         _ => return None,
     };
     if binary {
-        raw_bytes.then_some((ColumnKind::Blob(tier), tier.max_bytes()))
+        raw_bytes.then_some((ColumnKind::Blob(tier), tier.lob_max_bytes()?))
     } else {
-        Some((ColumnKind::Text(tier, text?), tier.max_bytes()))
+        Some((ColumnKind::Text(tier, text?), tier.lob_max_bytes()?))
     }
 }
 

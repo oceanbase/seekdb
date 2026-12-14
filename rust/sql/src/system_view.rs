@@ -26,7 +26,7 @@ use executor::{
 use executor::plan::{AnnSearch, FulltextSearch};
 use row_data::{ColumnDesc, Row, RowAccess, RowLayout, TypedValue};
 use crate::{QuerySource, ReadCatalog, ReadTable, SelectColumn, TableReference};
-use sql_types::{CollationCoercibility, LogicalType};
+use sql_types::{LogicalType};
 use variables::{instance::Snapshot, Key};
 
 use crate::rows::NoIndex;
@@ -119,21 +119,18 @@ pub(crate) fn resolve(source: TableReference<'_>) -> Option<Relation> {
 }
 
 fn text_type(nullable: bool) -> ExpressionType {
-    ExpressionType::new(LogicalType::varchar(sql_types::CharacterType {
-        max_chars: 256,
-        text: sql_types::TextType::utf8mb4(sql_types::TextCollation::DEFAULT, CollationCoercibility::Implicit),
-    }), nullable)
+    ExpressionType::new(LogicalType::varchar(256, sql_types::TextCollation::DEFAULT), nullable)
 }
 
 pub(crate) fn text(value: impl AsRef<[u8]>) -> TypedValue {
     let kind = text_type(false)
-        .logical_type.as_character()
+        .logical_type.text_collation()
         .expect("system view text is VARCHAR");
-    TypedValue::text(value.as_ref().into(), kind.text)
+    TypedValue::text(value.as_ref().into(), kind)
 }
 
 pub(crate) fn column(name: &[u8], value: &TypedValue) -> SelectColumn {
-    let logical_type = if value.is_null() || value.logical_type().text_type().is_some() {
+    let logical_type = if value.is_null() || value.logical_type().text_collation().is_some() {
         text_type(false).logical_type
     } else {
         value.logical_type()

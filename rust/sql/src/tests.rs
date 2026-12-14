@@ -962,14 +962,14 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
 #[test]
 fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     use executor::plan::{PhysicalNode, PhysicalPlan, Projection};
-    use scalar::{BinaryOp, CollationCoercibility, InputSlot, PhysicalExpr, PhysicalExprKind as Kind, TextCollation, TextType};
-    let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Coercible);
+    use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind as Kind, TextCollation, };
+    let text = TextCollation::Utf8mb4Bin;
     let int = ColumnDesc {
         logical_type: LogicalType::I64,
         nullable: false,
     };
     let string = ColumnDesc {
-        logical_type: LogicalType::varchar(sql_types::CharacterType { max_chars: 8, text }),
+        logical_type: LogicalType::varchar(8, text),
         nullable: true,
     };
     let rows = [0xff, 0xfe]
@@ -1097,7 +1097,7 @@ fn native_string_functions_use_bound_character_or_binary_output() {
     assert!(result[4].is_null());
     assert!(matches!(result[5].view(), ScalarView::Text(bytes, text_type,_)
         if bytes == "é好".as_bytes()
-        && text_type.collation == sql_types::TextCollation::Utf8mb4Bin));
+        && text_type == sql_types::TextCollation::Utf8mb4Bin));
 }
 
 #[test]
@@ -1120,9 +1120,9 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
     let [row] = rows.as_slice() else { panic!("expected a single row"); };
     for (label, expected) in row[..4].iter().zip(["utf8mb4", "utf8mb4_unicode_ci", "binary", "binary"]) {
         assert!(matches!(label.view(), ScalarView::Text(bytes, text_type,_)
-            if bytes == expected.as_bytes() && text_type.collation == sql_types::TextCollation::DEFAULT));
+            if bytes == expected.as_bytes() && text_type == sql_types::TextCollation::DEFAULT));
     }
-    assert!(row[4..7].iter().all(|v| v.is_null()&&v.logical_type().as_character().is_some()));
+    assert!(row[4..7].iter().all(|v| v.is_null()&&v.logical_type().max_chars().is_some()));
     assert_eq!(&row[7..],[TypedValue::integer(1),TypedValue::integer(0)]);
     assert!(run("SELECT CHARSET(9223372036854775807 * 2)").is_err());
     assert!(run("SELECT COLLATION(9223372036854775807 * 2)").is_err());

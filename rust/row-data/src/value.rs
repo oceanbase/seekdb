@@ -16,9 +16,8 @@
 //! inline scalar or a native vector without allocating another owned value.
 
 use crate::{BinaryKind, DecimalRef, Error, Temporal, TextKind, TypedValue};
-use sql_types::{CharacterType, LogicalType,
-    LogicalTypeId as Id, PhysicalType, TextLobType, TextType,
-};
+use sql_types::{TextCollation, LogicalType,
+    LogicalTypeId as Id, PhysicalType, };
 use std::cmp::Ordering;
 
 /// Inline attributes of an evaluated floating value. Its payload fixes the width.
@@ -60,7 +59,7 @@ pub enum ScalarView<'a> {
     Enum(u16, &'a LogicalType),
     Set(u64, &'a LogicalType),
     Binary(&'a [u8], BinaryKind),
-    Text(&'a [u8], TextType, TextKind),
+    Text(&'a [u8], TextCollation, TextKind),
     Json(&'a [u8]),
     Geometry(&'a [u8]),
 }
@@ -90,18 +89,18 @@ impl<'a> ScalarView<'a> {
     }
 
     pub(crate) fn from_bytes(t: &LogicalType, bytes: &'a [u8]) -> Self {
-        if let Some(c) = t.as_character() {
+        if let Some(c) = t.max_chars() {
             let kind = if t.id() == Id::Char {
-                TextKind::Char(c.max_chars)
+                TextKind::Char(c)
             } else {
-                TextKind::Varchar(c.max_chars)
+                TextKind::Varchar(c)
             };
-            return Self::Text(bytes, c.text, kind);
+            return Self::Text(bytes, t.collation().expect("character"), kind);
         }
-        if let Some(lob) = t.as_text_lob() {
-            return Self::Text(bytes, lob.text, TextKind::Text(lob.kind));
+        if t.id().is_text_lob() {
+            return Self::Text(bytes, t.collation().expect("TEXT"), TextKind::Text(t.id()));
         }
-        if let Some(declaration) = t.as_binary() {
+        if let Some(declaration) = t.binary_width() {
             return Self::Binary(
                 bytes,
                 BinaryKind::String {
@@ -110,8 +109,8 @@ impl<'a> ScalarView<'a> {
                 },
             );
         }
-        if let Some(kind) = t.as_blob() {
-            return Self::Binary(bytes, BinaryKind::Blob(kind));
+        if t.id().is_blob() {
+            return Self::Binary(bytes, BinaryKind::Blob(t.id()));
         }
         match t.id() {
             Id::Json => Self::Json(bytes),
@@ -137,13 +136,13 @@ impl<'a> ScalarView<'a> {
             Self::Decimal(_, t) => t.clone(),
             Self::Bit(_, t) => LogicalType::bit(t).expect("BIT width"),
             Self::Text(_, text, TextKind::Char(max_chars)) => {
-                LogicalType::char(CharacterType { max_chars, text })
+                LogicalType::char(max_chars, text)
             }
             Self::Text(_, text, TextKind::Varchar(max_chars)) => {
-                LogicalType::varchar(CharacterType { max_chars, text })
+                LogicalType::varchar(max_chars, text)
             }
             Self::Text(_, text, TextKind::Text(kind)) => {
-                LogicalType::text(TextLobType { kind, text })
+                LogicalType::text(kind, text).expect("TEXT")
             }
             Self::Binary(
                 _,
@@ -159,7 +158,7 @@ impl<'a> ScalarView<'a> {
                     declaration,
                 },
             ) => LogicalType::varbinary(declaration),
-            Self::Binary(_, BinaryKind::Blob(kind)) => LogicalType::blob(kind),
+            Self::Binary(_, BinaryKind::Blob(kind)) => LogicalType::blob(kind).expect("BLOB"),
             Self::Json(_) => LogicalType::JSON,
             Self::Geometry(_) => LogicalType::GEOMETRY,
         }
@@ -194,12 +193,8 @@ impl<'a> ScalarView<'a> {
             }
             Self::Text(_, _, TextKind::Char(_)) => Id::Char,
             Self::Text(_, _, TextKind::Varchar(_)) => Id::Varchar,
-            Self::Text(_, _, TextKind::Text(kind)) => match kind {
-                sql_types::LobKind::Tiny => Id::TinyText,
-                sql_types::LobKind::Regular => Id::Text,
-                sql_types::LobKind::Medium => Id::MediumText,
-                sql_types::LobKind::Long => Id::LongText,
-            },
+            Self::Text(_, _, TextKind::Text(id)) | Self::Binary(_, BinaryKind::Blob(id)) => id,
+            Self::Signed(_, id) | Self::Unsigned(_, id) => id,
             _ => self.logical_type().id(),
         }
     }
@@ -230,7 +225,7 @@ impl<'a> ScalarView<'a> {
         match self {
             Self::Binary(bytes, _) | Self::Text(bytes, ..) => Ok(Some(bytes)),
             Self::Null(t)
-                if t.text_type().is_some() || t.as_binary().is_some() || t.as_blob().is_some() =>
+                if t.text_collation().is_some() || t.binary_width().is_some() || t.id().is_blob() =>
             {
                 Ok(None)
             }
@@ -275,9 +270,9 @@ impl<'a> ScalarView<'a> {
             (Self::Decimal(left, _), ScalarView::Decimal(right, _)) => left.compare(right),
             (Self::Binary(left, _), ScalarView::Binary(right, _)) => left.cmp(right),
             (Self::Text(left, left_text_type, _), ScalarView::Text(right, right_text_type, _))
-                if left_text_type.collation == right_text_type.collation =>
+                if left_text_type == right_text_type =>
             {
-                left_text_type.collation.compare(left, right)
+                left_text_type.compare(left, right)
             }
             _ => return Err(Error::TypeMismatch),
         })

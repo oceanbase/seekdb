@@ -700,7 +700,7 @@ impl BoundExpr {
                     return Unresolved;
                 };
                 Resolved {
-                    logical_type: column_type.logical_type.with_coercibility(self.collation_coercibility()),
+                    logical_type: column_type.logical_type,
                     nullable: column_type.nullable,
                 }
             }

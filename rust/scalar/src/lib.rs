@@ -35,9 +35,8 @@ pub use row_data::{
 };
 pub use sql_decimal::{Decimal, DecimalDisplay, DecimalError};
 pub use sql_types::{
-    BinaryStringType, CharacterType, CollationCoercibility, FloatingDeclarationError,
-    LogicalType, LogicalTypeId, PhysicalType, TextCollation, LobKind, TextLobType, TextType,
-};
+    CollationCoercibility, FloatingDeclarationError,
+    LogicalType, LogicalTypeId, PhysicalType, TextCollation, };
 
 /// The session semantics used by every scalar expression in one execution.
 #[derive(Clone, Copy, Default)]
@@ -788,14 +787,14 @@ fn numeric_function(value: TypedValue, result: &LogicalType, places: Option<i64>
 
 fn assign_character(
     bytes: Arc<[u8]>,
-    target: CharacterType,
+    target: &LogicalType,
     overflow: OverflowPolicy,
     assignment: CharacterAssignment,
 ) -> Result<TypedValue, Error> {
-    let width = target.max_chars as usize;
+    let width = target.max_chars().ok_or(Error::TypeMismatch)? as usize;
     let pad = matches!(assignment, CharacterAssignment::Fixed { pad: true });
     if !pad && bytes.len() <= width {
-        return Ok(TypedValue::text(bytes, target.text));
+        return Ok(TypedValue::bytes(target, bytes)?);
     }
 
     let (mut chars, mut end) = utf8_character_widths(&bytes)
@@ -827,7 +826,7 @@ fn assign_character(
     } else {
         bytes
     };
-    Ok(TypedValue::text(bytes, target.text))
+    Ok(TypedValue::bytes(target, bytes)?)
 }
 
 fn substring(bytes: &[u8], position: i64, length: i64, multibyte: bool) -> &[u8] {
@@ -911,7 +910,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     },
     FirstNonNull {
         inputs: Vec<T>,
-        text_type: Option<TextType>,
+        text_type: Option<TextCollation>,
     },
     Absolute { input: T, result: LogicalType },
     Round { input: T, places: Option<T>, result: LogicalType },
@@ -928,22 +927,22 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         input: T,
         position: T,
         length: Option<T>,
-        text_type: Option<TextType>,
+        text_type: Option<TextCollation>,
     },
     Concat {
         inputs: Vec<T>,
-        text_type: Option<TextType>,
+        text_type: Option<TextCollation>,
         max_bytes: usize,
     },
     AssignCharacter {
         input: T,
-        target: CharacterType,
+        target: LogicalType,
         overflow: OverflowPolicy,
         assignment: CharacterAssignment,
     },
     AssignText {
         input: T,
-        target: TextLobType,
+        target: LogicalType,
         overflow: OverflowPolicy,
     },
     AssignBinary {
@@ -956,9 +955,9 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     ToBinary(T),
     ToUtf8Text {
         input: T,
-        target: TextType,
+        target: TextCollation,
     },
-    ConvertUtf8 { input: T, target: TextType },
+    ConvertUtf8 { input: T, target: TextCollation },
     CastDateTime { input: T, precision: u8 },
     CastInteger {
         input: T,
@@ -999,13 +998,13 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     EnumSetToText {
         input: T,
         source: LogicalType,
-        text_type: TextType,
+        text_type: TextCollation,
     },
     Case {
         selector: Option<CaseSelector<T>>,
         arms: Vec<(T, T)>,
         otherwise: Option<T>,
-        text_type: Option<TextType>,
+        text_type: Option<TextCollation>,
         fixed_scales: Vec<Option<u8>>,
     },
 }
@@ -1269,21 +1268,20 @@ impl<T> PhysicalExprKind<T> {
                 dates: DateRepresentation::Epoch, overflow,
             },
             F32 | F64 => Self::AssignFloating { input, target: target.clone(), overflow },
-            Bytes if let Some(character) = target.as_character() => Self::AssignCharacter {
-                input, target: character, overflow,
+            Bytes if target.max_chars().is_some() => Self::AssignCharacter {
+                input, target: target.clone(), overflow,
                 assignment: if target.id() == LogicalTypeId::Char {
                     CharacterAssignment::Fixed { pad: false }
                 } else {
                     CharacterAssignment::Varying
                 },
             },
-            Bytes if let Some(target) = target.as_text_lob() => Self::AssignText { input, target, overflow },
+            Bytes if target.id().is_text_lob() => Self::AssignText { input, target: target.clone(), overflow },
             Bytes => match target.id() {
                 LogicalTypeId::Json => Self::AssignJson(input),
                 LogicalTypeId::Geometry => Self::AssignGeometry(input),
                 _ => {
-                    let max_bytes = target.as_blob().map(LobKind::max_bytes)
-                        .or_else(|| target.as_binary().map(|binary| binary.max_bytes))?;
+                    let max_bytes = target.max_bytes().filter(|_| target.is_binary_string())?;
                     Self::AssignBinary { input, max_bytes, overflow }
                 }
             },
@@ -1799,7 +1797,7 @@ impl PhysicalExpr {
                 match input.view() {
                     ScalarView::Null(_) => Ok(input),
                     ScalarView::Text(..) => {
-                        assign_character(input.into_bytes()?, *target, *overflow, *assignment)
+                        assign_character(input.into_bytes()?, target, *overflow, *assignment)
                     }
                     _ => Err(Error::TypeMismatch),
                 }
@@ -1807,9 +1805,9 @@ impl PhysicalExpr {
             PhysicalExprKind::AssignText { input, target, overflow } => match child(input)?.view() {
                 value @ ScalarView::Null(_) => Ok(value.into_owned()),
                 ScalarView::Text(bytes, _, _) => {
-                    let limit = target.kind.max_bytes() as usize;
+                    let limit = target.max_bytes().ok_or(Error::TypeMismatch)? as usize;
                     if bytes.len() <= limit {
-                        Ok(TypedValue::text(bytes.into(), target.text))
+                        Ok(TypedValue::from_bytes(target, bytes)?)
                     } else if *overflow == OverflowPolicy::Error && bytes[limit..].iter().any(|&byte| byte != b' ') {
                         Err(Error::ValueTooLong)
                     } else {
@@ -1817,7 +1815,7 @@ impl PhysicalExpr {
                         while end > 0 && bytes[end] & 0b1100_0000 == 0b1000_0000 {
                             end -= 1;
                         }
-                        Ok(TypedValue::text(Arc::from(&bytes[..end]), target.text))
+                        Ok(TypedValue::from_bytes(target, &bytes[..end])?)
                     }
                 }
                 _ => Err(Error::TypeMismatch),

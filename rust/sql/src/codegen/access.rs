@@ -25,7 +25,7 @@ use binding::bound::{
     BoundColumnRef,
 };
 use sql_types::column::{LogicalTypeId, BINARY_COLLATION};
-use sql_types::{CollationCoercibility, TextCollation, TextType};
+use sql_types::{TextCollation, };
 
 pub(super) enum AccessStrategy<I> {
     Base(PrimaryKeySelection),
@@ -144,7 +144,7 @@ pub(super) fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Opt
                     ColumnKind::Utf8mb4(rule).supports_native_index_key().then(|| {
                         TypedValue::text(
                             literal.bytes.as_ref().into(),
-                            TextType::utf8mb4(rule, CollationCoercibility::Coercible),
+                            rule,
                         )
                     })
                 }
@@ -209,7 +209,7 @@ mod tests {
             index_search_key(&[predicate], 17)
         };
         assert!(matches!(lookup(TextCollation::Utf8mb4GeneralCi).as_ref().map(TypedValue::view), Some(row_data::ScalarView::Text(bytes, text_type,_))
-            if bytes == "É".as_bytes() && text_type.collation == TextCollation::Utf8mb4GeneralCi));
+            if bytes == "É".as_bytes() && text_type == TextCollation::Utf8mb4GeneralCi));
         assert!(lookup(TextCollation::Utf8mb4UnicodeCi).is_none());
         assert!(lookup(TextCollation::Utf8mb4Bin).is_none());
     }

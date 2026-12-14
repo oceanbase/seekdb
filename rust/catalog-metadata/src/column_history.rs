@@ -21,8 +21,8 @@ pub enum ColumnKind {
     Utf8mb4Char(sql_types::TextCollation),
     Timestamp,
     MysqlDateTime,
-    Text(sql_types::LobKind, sql_types::TextCollation),
-    Blob(sql_types::LobKind),
+    Text(sql_types::LogicalTypeId, sql_types::TextCollation),
+    Blob(sql_types::LogicalTypeId),
     Other,
 }
 

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use sql_types::{LobKind, TextCollation};
+use sql_types::{LogicalTypeId, TextCollation};
 
 use crate::column_history::{ColumnDefinition, ColumnKind};
 
@@ -306,8 +306,8 @@ fn encode_kind(kind: ColumnKind) -> Result<u8, InvalidDefinition> {
         ColumnKind::Varbinary => 1,
         ColumnKind::Utf8mb4(_) => 2,
         ColumnKind::Utf8mb4Char(_) => 3,
-        ColumnKind::Text(tier, _) => 40 + lob_code(tier),
-        ColumnKind::Blob(tier) => 44 + lob_code(tier),
+        ColumnKind::Text(tier, _) => lob_code(tier).filter(|_|tier.is_text_lob()).ok_or(InvalidDefinition)?,
+        ColumnKind::Blob(tier) => lob_code(tier).filter(|_|tier.is_blob()).ok_or(InvalidDefinition)?,
         _ => return Err(InvalidDefinition),
     })
 }
@@ -320,27 +320,36 @@ fn decode_kind(
         1 => ColumnKind::Varbinary,
         2 => ColumnKind::Utf8mb4(collation()?),
         3 => ColumnKind::Utf8mb4Char(collation()?),
-        40..=43 => ColumnKind::Text(lob_kind(code - 40)?, collation()?),
-        44..=47 => ColumnKind::Blob(lob_kind(code - 44)?),
+        40..=43 => ColumnKind::Text(lob_kind(code)?, collation()?),
+        44..=47 => ColumnKind::Blob(lob_kind(code)?),
         _ => ColumnKind::Signed(sql_types::LogicalTypeId::from_integer_bits(code, false).ok_or(InvalidDefinition)?),
     })
 }
 
-fn lob_code(kind: LobKind) -> u8 {
-    match kind {
-        LobKind::Tiny => 0,
-        LobKind::Regular => 1,
-        LobKind::Medium => 2,
-        LobKind::Long => 3,
-    }
+fn lob_code(id: LogicalTypeId) -> Option<u8> {
+    Some(match id {
+        LogicalTypeId::TinyText => 40,
+        LogicalTypeId::Text => 41,
+        LogicalTypeId::MediumText => 42,
+        LogicalTypeId::LongText => 43,
+        LogicalTypeId::TinyBlob => 44,
+        LogicalTypeId::Blob => 45,
+        LogicalTypeId::MediumBlob => 46,
+        LogicalTypeId::LongBlob => 47,
+        _ => return None,
+    })
 }
 
-fn lob_kind(code: u8) -> Result<LobKind, InvalidDefinition> {
+fn lob_kind(code: u8) -> Result<LogicalTypeId, InvalidDefinition> {
     match code {
-        0 => Ok(LobKind::Tiny),
-        1 => Ok(LobKind::Regular),
-        2 => Ok(LobKind::Medium),
-        3 => Ok(LobKind::Long),
+        40 => Ok(LogicalTypeId::TinyText),
+        41 => Ok(LogicalTypeId::Text),
+        42 => Ok(LogicalTypeId::MediumText),
+        43 => Ok(LogicalTypeId::LongText),
+        44 => Ok(LogicalTypeId::TinyBlob),
+        45 => Ok(LogicalTypeId::Blob),
+        46 => Ok(LogicalTypeId::MediumBlob),
+        47 => Ok(LogicalTypeId::LongBlob),
         _ => Err(InvalidDefinition),
     }
 }
@@ -384,8 +393,8 @@ mod tests {
             ColumnKind::Utf8mb4(Utf8mb4GeneralCi),
             ColumnKind::Varbinary,
             ColumnKind::Utf8mb4Char(Utf8mb4Bin),
-            ColumnKind::Blob(LobKind::Tiny),
-            ColumnKind::Text(LobKind::Regular, Utf8mb4UnicodeCi),
+            ColumnKind::Blob(sql_types::LogicalTypeId::TinyBlob),
+            ColumnKind::Text(sql_types::LogicalTypeId::Text, Utf8mb4UnicodeCi),
             ColumnKind::Utf8mb4(Utf8mb4GeneralCi),
             ColumnKind::Utf8mb4(Utf8mb4UnicodeCi),
         ];
@@ -462,5 +471,30 @@ mod tests {
         let mut bytes = NUMERIC_FORMAT.to_vec();
         bytes.extend_from_slice(&sql_types::column::BINARY_COLLATION.to_le_bytes());
         assert!(VersionedColumns::decode(&bytes).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_column_codes_are_independent_of_logical_id_order() {
+    use LogicalTypeId::*;
+    let text = TextCollation::DEFAULT;
+    for (code, kind) in [
+        (1, ColumnKind::Varbinary), (2, ColumnKind::Utf8mb4(text)), (3, ColumnKind::Utf8mb4Char(text)),
+        (8, ColumnKind::Signed(I8)), (16, ColumnKind::Signed(I16)), (24, ColumnKind::Signed(I24)),
+        (32, ColumnKind::Signed(I32)), (64, ColumnKind::Signed(I64)),
+        (40, ColumnKind::Text(TinyText, text)), (41, ColumnKind::Text(Text, text)),
+        (42, ColumnKind::Text(MediumText, text)), (43, ColumnKind::Text(LongText, text)),
+        (44, ColumnKind::Blob(TinyBlob)), (45, ColumnKind::Blob(Blob)),
+        (46, ColumnKind::Blob(MediumBlob)), (47, ColumnKind::Blob(LongBlob)),
+    ] {
+        assert_eq!(encode_kind(kind).unwrap(), code);
+        assert!(decode_kind(code, || Ok(text)).unwrap() == kind);
+    }
+    for invalid in [ColumnKind::Signed(U24), ColumnKind::Signed(Timestamp), ColumnKind::Text(Blob, text), ColumnKind::Blob(Text)] {
+        assert!(encode_kind(invalid).is_err());
+    }
+    for code in [0, 4, 23, 39, 48, 255] {
+        assert!(decode_kind(code, || Ok(text)).is_err());
     }
 }

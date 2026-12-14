@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Error, OverflowPolicy, ScalarView, TextType, TypedValue};
+use crate::{TextCollation, Error, OverflowPolicy, ScalarView, TypedValue};
 use sql_types::{LogicalTypeId, LogicalType};
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -44,7 +44,7 @@ pub(crate) fn cast(
 pub(crate) fn to_text(
     declaration: &LogicalType,
     value: ScalarView<'_>,
-    text_type: TextType,
+    text_type: TextCollation,
 ) -> Result<TypedValue, Error> {
     let bytes = match (declaration.id(), value) {
         (_, ScalarView::Null(_)) => return Ok(TypedValue::NULL),

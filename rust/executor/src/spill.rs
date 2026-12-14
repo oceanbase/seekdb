@@ -193,16 +193,13 @@ impl Drop for Spill<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scalar::{CharacterType,CollationCoercibility,TextType,TextCollation,LobKind};
+    use scalar::{TextCollation,};
 
     #[test]
     fn restore_keeps_declarations_nulls_order_and_arbitrary_bytes() {
-        let text = TextType::utf8mb4(TextCollation::Utf8mb4Bin, CollationCoercibility::Implicit);
-        let t = LogicalType::varchar(CharacterType {
-            max_chars: 512,
-            text,
-        });
-        let b = LogicalType::blob(LobKind::Long);
+        let text = TextCollation::Utf8mb4Bin;
+        let t = LogicalType::varchar(512, text);
+        let b = LogicalType::blob(scalar::LogicalTypeId::LongBlob).unwrap();
         let values = vec![
             TypedValue::from_bytes(&t, "世界  ".repeat(24).as_bytes()).unwrap(),
             TypedValue::null(t.clone()),
