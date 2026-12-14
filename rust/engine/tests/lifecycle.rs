@@ -215,11 +215,11 @@ fn large_rows_recover_after_wal_recycling_and_an_unfinished_write() {
 }
 
 #[test]
-fn instance_ownership_and_tablet_creation_follow_commit_and_rollback() {
+fn tablet_creation_follows_commit_and_rollback() {
     let dir = tempdir().unwrap();
     assert!(StorageDirectory::open(dir.path(), false).is_err());
     let db = open(dir.path(), true);
-    assert!(StorageDirectory::open(dir.path(), true).is_err());
+    assert!(try_open(dir.path(), true).is_err());
     let tx = begin(&db);
     let cancelled = db.stage_create_tablet(&tx).unwrap().id();
     db.transaction_engine().abort(&tx).unwrap();

@@ -46,6 +46,7 @@ def server(binary, directory, password, log, stop=signal.SIGKILL):
         )
         try:
             match = wait_for_log(process, log, r"listening on 127\.0\.0\.1:(\d+)")
+            assert int((directory / "run/instance.lock").read_text()) == process.pid
             yield int(match[1])
         finally:
             if process.poll() is None:
@@ -65,6 +66,22 @@ def connect(port, password, database=None):
     return psycopg.connect(host="127.0.0.1", port=port, user="root", password=password,
                            dbname=database or "test", sslmode="disable",
                            autocommit=True, connect_timeout=3, prepare_threshold=None)
+
+
+def run_instance_lock(binary, work):
+    directory = work / "instance-lock"
+    log = work / "instance-lock.log"
+    lock = directory / "run/instance.lock"
+    with server(binary, directory, None, log):
+        pid = lock.read_text()
+        assert list(directory.rglob("*.lock")) == [lock]
+        rejected = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
+        assert rejected.returncode and "run/instance.lock" in rejected.stderr, rejected
+        assert lock.read_text() == pid
+    # SIGKILL leaves a stale PID. The kernel releases ownership on exit.
+    with server(binary, directory, None, log, stop=signal.SIGTERM):
+        assert lock.read_text() != pid
+    assert lock.read_bytes() == b""
 
 
 def run_local_login(binary, work):
@@ -558,6 +575,7 @@ def main():
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="seekdb-native-") as directory:
         binary = options.binary.resolve(strict=True)
+        run_instance_lock(binary, Path(directory))
         run_local_login(binary, Path(directory))
         run_password_login(binary, Path(directory))
         run_streamed_lobs(binary, Path(directory))

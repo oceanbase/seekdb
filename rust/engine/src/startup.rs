@@ -12,12 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fs::{self, OpenOptions};
-use std::io;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use file_io::{DirectoryDurability, DirectorySyncSummary, ExclusiveFile};
+use file_io::{DirectoryDurability, DirectorySyncSummary};
 use crate::kv::Store;
 use crate::tablet::{TableLayout, TabletStore};
 use transaction::{EffectCommitError, Recovery};
@@ -31,10 +30,9 @@ pub struct StorageOptions {
     pub directory_durability: DirectoryDurability,
 }
 
-/// Holds the instance lock while the caller opens the selected metadata backend.
+/// Inspect the WAL before deciding whether the caller may create metadata.
 pub struct StorageDirectory {
     path: PathBuf,
-    lock: ExclusiveFile,
     allow_create: bool,
     create_metadata: bool,
 }
@@ -45,14 +43,13 @@ impl StorageDirectory {
             fs::create_dir_all(directory)?;
         }
         let directory = directory.canonicalize()?;
-        let lock = lock_instance(&directory)?;
         let wal_path = directory.join("wal");
         if !allow_create && !wal_path.try_exists()? {
             return Err(Error::MissingWal);
         }
         let bootstrap_metadata =
             allow_create && Stream::is_pristine_bootstrap(&wal_path).map_err(Error::Wal)?;
-        Ok(Self { path: directory, lock, allow_create, create_metadata: bootstrap_metadata })
+        Ok(Self { path: directory, allow_create, create_metadata: bootstrap_metadata })
     }
 
     pub fn can_create_metadata(&self) -> bool {
@@ -68,7 +65,7 @@ impl StorageEngine {
         summary: &mut DirectorySyncSummary,
     ) -> Result<Self, Error> {
         let durability = options.directory_durability;
-        let StorageDirectory { path: directory, lock, allow_create, .. } = directory;
+        let StorageDirectory { path: directory, allow_create, .. } = directory;
         let wal_path = directory.join("wal");
         let _recovery = tracing::error_span!("recovery", path = %directory.display()).entered();
         tracing::info!("opening storage");
@@ -121,20 +118,8 @@ impl StorageEngine {
             stream,
             wal,
             checkpoint: CheckpointStore::new(checkpoint_scn),
-            _lock: lock,
         })
     }
-}
-
-fn lock_instance(directory: &Path) -> io::Result<ExclusiveFile> {
-    ExclusiveFile::try_new(
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(directory.join("instance.lock"))?,
-    )
 }
 
 fn replay(

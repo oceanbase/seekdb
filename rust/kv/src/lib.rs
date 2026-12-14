@@ -128,6 +128,7 @@ impl From<engine::TabletError> for Error {
     fn from(error: engine::TabletError) -> Self {
         match error {
             engine::TabletError::Transaction(e) => e.into(),
+            engine::TabletError::Store(engine::kv::Error::Busy) => Self::Busy,
             other => Self::Tablet(other),
         }
     }
@@ -187,11 +188,6 @@ impl KVStore {
         )
         .map_err(engine::Error::from)?;
         Self::start(directory, engine::kv::Store::new(metadata), durability, summary)
-    }
-
-    /// The caller holds the directory lock while opening the metadata store.
-    pub fn open_with_store(directory: StorageDirectory, metadata: engine::kv::Store) -> Result<Self> {
-        Self::start(directory, metadata, file_io::DirectoryDurability::Required, &mut Default::default())
     }
 
     fn start(

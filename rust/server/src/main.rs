@@ -25,7 +25,7 @@ use std::thread::{self, JoinHandle};
 
 use variables::{instance::{Config, Values}, Key};
 use native_catalog::Catalog;
-use instance::Instance;
+use instance::{Instance, InstanceLock};
 use sql::RowStore;
 
 const MAX_CONNECTIONS: usize = 128;
@@ -33,6 +33,8 @@ const MAX_CONNECTIONS: usize = 128;
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let values = parse_options(&args)?;
+    let _lock = InstanceLock::acquire()
+        .map_err(|error| io::Error::other(format!("lock run/instance.lock: {error}")))?;
     let configuration = Path::new(variables::instance::PATH);
     let mut config = Config::open(configuration, values)
         .map_err(|error| io::Error::other(format!("{}: {error}", configuration.display())))?;

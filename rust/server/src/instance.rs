@@ -12,12 +12,42 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use engine::kv::Store;
 use engine::{Error, StorageDirectory};
 use kv::KVStore;
 use sql::RowStore;
+
+/// Keep the same inode across restarts. Only the lock owner may change the PID.
+pub(crate) struct InstanceLock(File);
+
+impl InstanceLock {
+    pub(crate) fn acquire() -> io::Result<Self> {
+        fs::create_dir_all("run")?;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open("run/instance.lock")?;
+        file.try_lock()?;
+        file.set_len(0)?;
+        writeln!(file, "{}", std::process::id())?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        let _ = self.0.set_len(0);
+    }
+}
 
 // Built-in IDs are stable on disk. Zero is reserved.
 struct StoreId(u64);
