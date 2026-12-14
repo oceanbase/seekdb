@@ -16,6 +16,7 @@ members = [
     "rust/json",
     "rust/kv",
     "rust/local",
+    "rust/logger",
     "rust/math",
     "rust/native-catalog",
     "rust/number-parser",
@@ -46,6 +47,7 @@ exclude = ["rust/legacy"]
 
 [workspace.dependencies]
 thiserror = "2"
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 binding = { path = "rust/binding" }
 catalog-metadata = { path = "rust/catalog-metadata" }
 checksum = { path = "rust/checksum" }
