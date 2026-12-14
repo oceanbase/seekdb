@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use std::num::NonZeroU64;
 
 use native_catalog::{Catalog, CatalogEdit, Index, RelationId, TableName};
@@ -125,7 +126,7 @@ impl Session {
                         .map_err(|_| QueryError::catalog(native_catalog::Error::InvalidCatalog)),
                 ) {
                     Ok(()) => Ok(()),
-                    Err(QueryError::Transaction(engine::TransactionError::DuplicateKey { .. }))
+                    Err(QueryError::Transaction(engine::TransactionError::Outcome(TxFailure::DuplicateKey { .. })))
                         if index.unique =>
                     {
                         Err(QueryError::duplicate_index(&table, index.name))
@@ -172,7 +173,7 @@ impl Session {
         // Catalog DDL commits separately and uses the session access mode.
         self.next.read_only = None;
         if active_read_only || self.read_only() {
-            return Err(QueryError::Transaction(engine::TransactionError::ReadOnly));
+            return Err(QueryError::Transaction(engine::TransactionError::Outcome(TxFailure::ReadOnly)));
         }
         Ok(())
     }

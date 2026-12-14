@@ -41,6 +41,12 @@ impl SqlState {
     pub const DEADLOCK_DETECTED: Self = Self("40P01");
     pub const SYNTAX_ERROR: Self = Self("42601");
     pub const DUPLICATE_COLUMN: Self = Self("42701");
+    pub const AMBIGUOUS_COLUMN: Self = Self("42702");
+    pub const DUPLICATE_ALIAS: Self = Self("42712");
+    pub const GROUPING_ERROR: Self = Self("42803");
+    pub const INVALID_RECURSION: Self = Self("42P19");
+    pub const WINDOWING_ERROR: Self = Self("42P20");
+    pub const GENERATED_ALWAYS: Self = Self("428C9");
     pub const UNDEFINED_COLUMN: Self = Self("42703");
     pub const UNDEFINED_OBJECT: Self = Self("42704");
     pub const UNDEFINED_TABLE: Self = Self("42P01");
@@ -65,7 +71,8 @@ pub enum Severity {
     Fatal,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{message}")]
 pub struct Diagnostic {
     pub state: SqlState,
     pub severity: Severity,
@@ -97,4 +104,29 @@ impl Diagnostic {
             constraint: None,
         }
     }
+}
+
+/// Failures shared by several SQL stages. Use with ok_or_else to keep
+/// formatting and allocation off the success path.
+pub fn unsupported() -> error::Error {
+    Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "SQL feature is not supported").into()
+}
+
+pub fn invalid_row() -> error::Error {
+    Diagnostic::error(SqlState::DATA_EXCEPTION, "invalid row value").into()
+}
+
+pub fn syntax() -> error::Error {
+    Diagnostic::error(SqlState::SYNTAX_ERROR, "invalid SQL").into()
+}
+
+pub fn undefined_column(name: &[u8]) -> error::Error {
+    Diagnostic::error(
+        SqlState::UNDEFINED_COLUMN,
+        format!("column \"{}\" does not exist", String::from_utf8_lossy(name)),
+    ).into()
+}
+
+pub fn invalid_parameters() -> error::Error {
+    Diagnostic::error(SqlState::PROTOCOL_VIOLATION, "incorrect statement parameters").into()
 }

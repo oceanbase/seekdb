@@ -15,6 +15,7 @@
 use std::io;
 
 use engine::TransactionError as Tx;
+use error::transaction::Failure as TxFailure;
 use native_catalog::Error as Catalog;
 use scalar::{AssignmentIssue, DecimalError, Error as Eval};
 use sql_error::{Diagnostic, SqlState};
@@ -105,26 +106,26 @@ impl QueryError {
                     return Ok(internal(failure))
                 }
             },
-            Self::Transaction(Tx::InvalidSavepoint) => (
+            Self::Transaction(Tx::Outcome(TxFailure::InvalidSavepoint)) => (
                 SqlState::INVALID_SAVEPOINT_SPECIFICATION,
                 "savepoint does not exist",
             ),
-            Self::Transaction(Tx::ReadOnly) => (
+            Self::Transaction(Tx::Outcome(TxFailure::ReadOnly)) => (
                 SqlState::READ_ONLY_SQL_TRANSACTION,
                 "transaction is read only",
             ),
-            Self::Transaction(Tx::DuplicateKey { .. }) => {
+            Self::Transaction(Tx::Outcome(TxFailure::DuplicateKey { .. })) => {
                 (SqlState::UNIQUE_VIOLATION, "duplicate key")
             }
-            Self::Transaction(Tx::TimedOut) => (SqlState::QUERY_CANCELED, "transaction timeout"),
-            Self::Transaction(Tx::Conflict) | Self::RowConflict(_) => {
+            Self::Transaction(Tx::Outcome(TxFailure::TimedOut)) => (SqlState::QUERY_CANCELED, "transaction timeout"),
+            Self::Transaction(Tx::Outcome(TxFailure::Conflict)) | Self::RowConflict(_) => {
                 (SqlState::LOCK_NOT_AVAILABLE, "row lock conflict")
             }
-            Self::Transaction(Tx::StaleSchema | Tx::StaleWrite) => (
+            Self::Transaction(Tx::Outcome(TxFailure::StaleSchema | TxFailure::StaleWrite)) => (
                 SqlState::SERIALIZATION_FAILURE,
                 "transaction snapshot was invalidated",
             ),
-            Self::Transaction(Tx::Deadlock) => (SqlState::DEADLOCK_DETECTED, "deadlock detected"),
+            Self::Transaction(Tx::Outcome(TxFailure::Deadlock)) => (SqlState::DEADLOCK_DETECTED, "deadlock detected"),
             Self::TransactionTimeout => (SqlState::QUERY_CANCELED, "transaction timeout"),
             Self::StatementTimeout => (SqlState::QUERY_CANCELED, "statement timeout"),
             Self::Cancelled => (SqlState::QUERY_CANCELED, "query canceled"),
@@ -136,7 +137,7 @@ impl QueryError {
             }
             // A publication failure can wrap a disk error after the commit
             // decision. The client needs to know that the outcome is uncertain.
-            Self::Transaction(Tx::CommitUnknown) => return Ok(commit_unknown(Tx::CommitUnknown)),
+            Self::Transaction(Tx::Outcome(TxFailure::CommitUnknown)) => return Ok(commit_unknown(Tx::Outcome(TxFailure::CommitUnknown))),
             Self::Storage(error) if matches!(*error, engine::Error::CommitUnknown(_)) => {
                 return Ok(commit_unknown(error))
             }
@@ -163,10 +164,7 @@ fn commit_unknown(error: impl std::fmt::Display) -> Diagnostic {
 fn storage_failure(error: &(dyn std::error::Error + 'static)) -> Diagnostic {
     let mut cause = Some(error);
     while let Some(failure) = cause {
-        if matches!(
-            failure.downcast_ref::<engine::WalError>(),
-            Some(engine::WalError::NoSpace)
-        ) || failure
+        if failure.is::<error::resource::DiskFull>() || failure
             .downcast_ref::<io::Error>()
             .is_some_and(|e| e.kind() == io::ErrorKind::StorageFull)
         {

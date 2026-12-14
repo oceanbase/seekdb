@@ -23,6 +23,7 @@ mod write;
 
 pub use cursor::Cursor;
 pub use file::FileKV;
+use error::transaction::Failure as TxFailure;
 use std::fmt;
 use std::io;
 use std::ops::Bound;
@@ -103,9 +104,9 @@ pub struct CommitInfo {
 impl From<engine::TransactionError> for Error {
     fn from(error: engine::TransactionError) -> Self {
         match error {
-            engine::TransactionError::Conflict
-            | engine::TransactionError::StaleWrite
-            | engine::TransactionError::Deadlock => Self::Conflict,
+            engine::TransactionError::Outcome(TxFailure::Conflict)
+            | engine::TransactionError::Outcome(TxFailure::StaleWrite)
+            | engine::TransactionError::Outcome(TxFailure::Deadlock) => Self::Conflict,
             engine::TransactionError::Fenced => Self::Poisoned,
             other => Self::Engine(other),
         }

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Instant,
@@ -233,7 +234,7 @@ impl ParallelStatement {
             return Ok(None);
         };
         if blocked.deadline <= Instant::now() {
-            return Err(Error::TimedOut);
+            return Err(TxFailure::TimedOut.into());
         }
         let keys: Vec<_> = blocked.keys.iter().map(AsRef::as_ref).collect();
         access.engine.watch_write_blocker(&access.tx, blocked.tablet, &keys).map(|watch| {
@@ -388,7 +389,7 @@ impl WriteBranch {
         let result = engine.lock_statement_batch_inner(tx, statement, target, keys, Some(scope), None);
         if let Err(error) = &result {
             let mut state = scope.state.lock().unwrap();
-            if let (Error::Conflict, Some(deadline)) = (error, deadline) {
+            if let (Error::Outcome(TxFailure::Conflict), Some(deadline)) = (error, deadline) {
                 state.blocked_lock.get_or_insert_with(|| BlockedLock {
                     tablet: target.tablet,
                     keys: keys.iter().map(|&key| Box::from(key)).collect(),
@@ -420,7 +421,7 @@ impl PartitionWriteBranch {
         let Access { engine, tx, scope, .. } = &*self.writer.access;
         let _operation = engine.lock_write_operation(tx, Some(scope))?;
         if self.savepoint.is_some() {
-            return Err(Error::InvalidSavepoint);
+            return Err(TxFailure::InvalidSavepoint.into());
         }
         self.savepoint = Some(BranchSavepoint {
             redo: Vec::new(),
@@ -431,7 +432,7 @@ impl PartitionWriteBranch {
     }
 
     pub fn finish_savepoint(&mut self, rollback: bool) -> Result<()> {
-        let point = self.savepoint.take().ok_or(Error::InvalidSavepoint)?;
+        let point = self.savepoint.take().ok_or(Error::Outcome(TxFailure::InvalidSavepoint))?;
         if !rollback {
             return Ok(());
         }
@@ -468,7 +469,7 @@ impl PartitionWriteBranch {
         self.claim(target)?;
         let Access { engine, tx, statement, scope } = &*self.writer.access;
         let result = engine.insert_batch_inner(tx, target, mutations, base, statement, Some(scope));
-        if result.is_err_and(|error| !matches!(error, Error::DuplicateKey { .. })) {
+        if result.is_err_and(|error| !matches!(error, Error::Outcome(TxFailure::DuplicateKey { .. }))) {
             scope.seal(true);
         }
         self.record_redo(result)
@@ -570,7 +571,7 @@ impl Engine {
     ) -> Result<ParallelStatement> {
         self.reader.check_owner(&tx.owner)?;
         if tx.read_only {
-            return Err(Error::ReadOnly);
+            return Err(TxFailure::ReadOnly.into());
         }
         let mut operation = self.lock_active_operation(tx)?;
         let state = self.reader.state.read().unwrap();

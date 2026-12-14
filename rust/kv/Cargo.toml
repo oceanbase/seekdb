@@ -9,6 +9,7 @@ description = "Concurrent local transactions over WAL and immutable SSTables"
 crate-type = ["rlib"]
 
 [dependencies]
+error = { workspace = true }
 file-io = { workspace = true }
 engine = { workspace = true }
 storage-row = { workspace = true }

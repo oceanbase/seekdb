@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -321,7 +322,7 @@ impl BackfillWriter {
 }
 
 fn duplicate_key() -> Error {
-    Error::Transaction(transaction::Error::DuplicateKey { row: 0 })
+    Error::Transaction(transaction::Error::Outcome(TxFailure::DuplicateKey { row: 0 }))
 }
 
 impl Drop for BackfillWriter {

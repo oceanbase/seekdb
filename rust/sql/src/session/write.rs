@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use error::transaction::Failure as TxFailure;
 use std::io;
 
 use row_data::Value;
@@ -34,9 +35,9 @@ enum WriteTimeout {
 impl WriteTimeout {
     fn error(self) -> QueryError {
         match self {
-            Self::Transaction => QueryError::Transaction(engine::TransactionError::TimedOut),
+            Self::Transaction => QueryError::Transaction(engine::TransactionError::Outcome(TxFailure::TimedOut)),
             Self::Statement => executor::ReadInterruption::TimedOut.into(),
-            Self::Lock => QueryError::Transaction(engine::TransactionError::Conflict),
+            Self::Lock => QueryError::Transaction(engine::TransactionError::Outcome(TxFailure::Conflict)),
         }
     }
 }
@@ -72,7 +73,7 @@ impl Session {
             access.check_dependencies(dependencies)?;
             let plan = compile_write(access, write, parameters.is_some())?;
             if writer.tx.is_read_only() {
-                return Err(QueryError::Transaction(engine::TransactionError::ReadOnly));
+                return Err(QueryError::Transaction(engine::TransactionError::Outcome(TxFailure::ReadOnly)));
             }
             let storage = access.prepare(&plan.table)?;
             let parameters = parameters.unwrap_or_default();
@@ -97,7 +98,8 @@ impl Session {
             ExecContext<'_>,
         ) -> Result<T, QueryError>,
     ) -> Result<T, QueryError> {
-        use engine::TransactionError::{Deadlock, StaleSchema, StaleWrite, TimedOut};
+        use error::transaction::Failure::{Deadlock, StaleSchema, StaleWrite, TimedOut};
+        use engine::TransactionError::Outcome;
         let started = Instant::now();
         let implicit = self.autocommit() && self.active.is_none();
         let txn = match self.active.take() {
@@ -144,7 +146,7 @@ impl Session {
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
                 finish_failed = true;
                 return match attempt {
-                    Err(QueryError::Transaction(Deadlock | TimedOut)) => attempt,
+                    Err(QueryError::Transaction(Outcome(Deadlock | TimedOut))) => attempt,
                     _ if deadlines
                         .transaction
                         .is_some_and(|deadline| Instant::now() >= deadline) =>
@@ -182,9 +184,9 @@ impl Session {
                         }
                     }
                 }
-                Err(QueryError::Transaction(StaleWrite))
+                Err(QueryError::Transaction(Outcome(StaleWrite)))
                     if implicit || txn.isolation() == Isolation::ReadCommitted => {}
-                Err(QueryError::Transaction(StaleSchema)) if implicit => {}
+                Err(QueryError::Transaction(Outcome(StaleSchema))) if implicit => {}
                 Err(QueryError::StatementTimeout | QueryError::TransactionTimeout) => {
                     self.check_write(&deadlines)?;
                     return Err(executor::ReadInterruption::TimedOut.into());
@@ -206,13 +208,13 @@ impl Session {
             || finish_failed
             || matches!(
                 &result,
-                Err(QueryError::Transaction(
+                Err(QueryError::Transaction(Outcome(
                     Deadlock
                         | StaleWrite
                         | StaleSchema
                         | TimedOut
-                        | engine::TransactionError::RollbackRequired
-                ) | QueryError::Output(_))
+                        | TxFailure::RollbackRequired
+                )) | QueryError::Output(_))
             )
         {
             if let Err(error) = engine.abort(&txn) {

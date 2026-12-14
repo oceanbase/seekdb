@@ -319,6 +319,7 @@ dependencies = [
 name = "engine"
 version = "0.1.0"
 dependencies = [
+ "error",
  "file-io",
  "kv",
  "storage",
@@ -343,6 +344,13 @@ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "error"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]
@@ -633,6 +641,7 @@ version = "0.1.0"
 dependencies = [
  "checksum",
  "engine",
+ "error",
  "file-io",
  "libc",
  "storage-row",
@@ -739,6 +748,7 @@ version = "0.1.0"
 dependencies = [
  "catalog-metadata",
  "engine",
+ "error",
  "thiserror",
 ]
 
@@ -1349,6 +1359,7 @@ dependencies = [
  "catalog-metadata",
  "codegen",
  "engine",
+ "error",
  "executor",
  "fulltext",
  "kv",
@@ -1376,6 +1387,10 @@ dependencies = [
 [[package]]
 name = "sql-error"
 version = "0.1.0"
+dependencies = [
+ "error",
+ "thiserror",
+]
 
 [[package]]
 name = "sql-types"
@@ -1534,6 +1549,7 @@ name = "transaction"
 version = "0.1.0"
 dependencies = [
  "checksum",
+ "error",
  "storage-row",
  "tempfile",
  "thiserror",
@@ -1625,6 +1641,7 @@ name = "wal"
 version = "0.1.0"
 dependencies = [
  "checksum",
+ "error",
  "file-io",
  "log",
  "tempfile",
