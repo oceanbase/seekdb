@@ -4,12 +4,36 @@ create database ai_backfill_commit;
 call DBMS_AI_SERVICE.CREATE_AI_MODEL('ai_backfill_commit_model',
   '{"type":"completion","model_name":"unused"}');
 create table ai_backfill_commit.docs(id int primary key, body varchar(80));
+# An old writer has no AI redo on the first ADD. The definition must not
+# become visible while that writer can still commit outside the snapshot.
+--disable_query_log
+--let $old_ddl_timeout = query_get_value(SELECT value FROM oceanbase.__all_virtual_sys_parameter_stat WHERE name = '_ob_ddl_timeout' LIMIT 1, value, 1)
+alter system set _ob_ddl_timeout = '1s';
+let $wait_condition = SELECT value = '1s' FROM oceanbase.__all_virtual_sys_parameter_stat WHERE name = '_ob_ddl_timeout' LIMIT 1;
+--source include/wait_condition.inc
+connect (writer,$OBMYSQL_MS0,$OBMYSQL_USR,$OBMYSQL_PWD,ai_backfill_commit,$OBMYSQL_PORT);
+set ob_trx_timeout = 60000000;
+--enable_query_log
+start transaction;
 insert into ai_backfill_commit.docs values (1, 'historical');
+connection default;
+--disable_result_log
+--error 4012,1205
+alter table ai_backfill_commit.docs add column answer varchar(100) AI COLUMN (
+  AI_COMPLETE('ai_backfill_commit_model', body)
+) WITH (sync_mode='async', max_retries=0);
+--enable_result_log
+connection writer;
+commit;
+connection default;
+--disable_query_log
+--eval alter system set _ob_ddl_timeout = '$old_ddl_timeout'
+--enable_query_log
 alter table ai_backfill_commit.docs add column answer varchar(100) AI COLUMN (
   AI_COMPLETE('ai_backfill_commit_model', body)
 ) WITH (sync_mode='async', max_retries=0);
 
-let $wait_condition = SELECT COUNT(*) = 1 FROM oceanbase.__all_ai_column a
+let $baseline_ready = SELECT COUNT(*) = 1 FROM oceanbase.__all_ai_column a
   JOIN oceanbase.__all_table t ON t.table_id = a.table_id
   JOIN oceanbase.__all_database d ON d.database_id = t.database_id
   WHERE d.database_name = 'ai_backfill_commit' AND t.table_name = 'docs'
@@ -18,15 +42,40 @@ let $wait_condition = SELECT COUNT(*) = 1 FROM oceanbase.__all_ai_column a
     AND a.scan_fence <= (SELECT CAST(column_value AS UNSIGNED) FROM oceanbase.__all_core_table
       WHERE table_name = '__all_global_stat' AND column_name = 'change_stream_applied_scn');
 --disable_query_log
+let $wait_condition = $baseline_ready AND a.spec_version = 1;
 --source include/wait_condition.inc
 --enable_query_log
 select id, body, answer from ai_backfill_commit.docs;
 
+# The old definition must also stay active until a pre-MODIFY update ends.
+--disable_query_log
+alter system set _ob_ddl_timeout = '1s';
+let $wait_condition = SELECT value = '1s' FROM oceanbase.__all_virtual_sys_parameter_stat WHERE name = '_ob_ddl_timeout' LIMIT 1;
+--source include/wait_condition.inc
+--enable_query_log
+connection writer;
+start transaction;
+update ai_backfill_commit.docs set body = 'uncommitted' where id = 1;
+connection default;
+--disable_result_log
+--error 4012,1205
+alter table ai_backfill_commit.docs modify column answer varchar(100) AI COLUMN (
+  AI_COMPLETE('ai_backfill_commit_model', concat('new:', body))
+) WITH (sync_mode='async', max_retries=0);
+--enable_result_log
+connection writer;
+rollback;
+disconnect writer;
+connection default;
+--disable_query_log
+--eval alter system set _ob_ddl_timeout = '$old_ddl_timeout'
+--enable_query_log
 alter table ai_backfill_commit.docs modify column answer varchar(100) AI COLUMN (
   AI_COMPLETE('ai_backfill_commit_model', concat('new:', body))
 ) WITH (sync_mode='async', max_retries=0);
 
 --disable_query_log
+let $wait_condition = $baseline_ready AND a.spec_version = 2;
 --source include/wait_condition.inc
 --enable_query_log
 select id, body, answer from ai_backfill_commit.docs;

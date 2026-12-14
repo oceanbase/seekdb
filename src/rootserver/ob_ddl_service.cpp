@@ -10539,6 +10539,10 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
       bool is_rename_and_need_table_lock =
           alter_table_schema.alter_option_bitset_.has_member(ObAlterTableArg::TABLE_NAME) && // is rename table;
           orig_table_schema->is_user_table(); // only user table
+      // A writer using the previous definition may emit neither an AI request
+      // nor Change Stream redo. Drain it before publishing the new baseline.
+      const bool changes_ai_definition = alter_table_arg.is_alter_columns_
+          && alter_table_schema.get_ai_column_schema_count() > 0;
       if (OB_FAIL(ret)) {
         //do nothing
       } else if (OB_FAIL(schema_guard.get_schema_version(refreshed_schema_version))) {
@@ -10564,6 +10568,10 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
                                     owner_id,
                                     alter_table_arg.lock_priority_,
                                     timeout_us))) {
+      } else if (changes_ai_definition && !is_rename_and_need_table_lock
+                 && OB_FAIL(ObDDLLock::lock_table_in_trans(
+                     *orig_table_schema, transaction::tablelock::EXCLUSIVE, trans))) {
+        LOG_WARN("failed to drain writers before AI column change", KR(ret), K(orig_table_schema->get_table_id()));
       } else {
         ObArray<ObTableSchema> global_idx_schema_array;
         //table columns
@@ -10611,6 +10619,11 @@ int ObDDLService::alter_table_in_trans(obcall::ObAlterTableArg &alter_table_arg,
                 new_table_schema.get_schema_version(),
                 idx_schema_versions,
                 trans))) {
+        } else if (changes_ai_definition && !is_rename_and_need_table_lock
+                   && OB_FAIL(ObTabletBindingHelper::build_single_table_write_defensive(
+                       new_table_schema, new_table_schema.get_schema_version(), trans))) {
+          // Reject old plans that start writing after the table lock is released.
+          LOG_WARN("failed to fence stale AI column writes", KR(ret), K(orig_table_schema->get_table_id()));
         }
         if (OB_SUCC(ret)
             && !alter_table_schema.alter_option_bitset_.is_empty()
