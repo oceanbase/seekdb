@@ -118,7 +118,13 @@ fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
     assert_eq!(null.type_handle(), value.type_handle());
     assert_eq!(null.as_ref(), ValueRef::Null);
     #[cfg(target_pointer_width = "64")]
-    assert_eq!(size_of::<TypedValue>(), 16);
+    {
+        assert_eq!(size_of::<TypedValue>(), 16);
+        // Adding wide coefficients and byte buffers must not enlarge simple values.
+        assert!(size_of::<Value>() <= 32);
+        assert!(size_of::<ValueRef<'_>>() <= 32);
+        assert!(size_of::<ColumnWriter>() <= 96);
+    }
 }
 
 #[test]

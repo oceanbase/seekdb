@@ -38,7 +38,8 @@ pub struct ColumnWriter {
 enum Values {
     Nulls(usize, Option<LogicalType>),
     Numeric(Numbers, NullBufferBuilder),
-    Bytes(ByteKind, BinaryBuilder),
+    // Keep the offsets builder out of every numeric and still-empty writer.
+    Bytes(ByteKind, Box<BinaryBuilder>),
     Single(Value),
     Other(Vec<Value>),
 }
@@ -182,7 +183,7 @@ impl ColumnWriter {
                 } else if let Some((kind, data)) =
                     ByteKind::start(declaration.as_ref(), &value, *n, capacity)
                 {
-                    self.values = Values::Bytes(kind, data);
+                    self.values = Values::Bytes(kind, Box::new(data));
                 } else {
                     let mut values = Vec::with_capacity(capacity);
                     values.resize(*n, Value::Null);
