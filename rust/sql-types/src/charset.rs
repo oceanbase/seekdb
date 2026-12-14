@@ -136,7 +136,7 @@ impl TextCollation {
 mod tests {
     use super::*;
     use crate::{
-        column::{ExpressionType, LogicalTypeId, BINARY_COLLATION},
+        column::BINARY_COLLATION,
     };
 
     #[test]
@@ -179,7 +179,6 @@ mod tests {
         ] {
             assert_eq!(TextCollation::from_sql_name(name), None);
         }
-        let column = ExpressionType::string(LogicalTypeId::Varchar, 8, 255, true);
-        assert!(column.is_none());
+        assert!(TextCollation::from_catalog_id(255).is_none());
     }
 }

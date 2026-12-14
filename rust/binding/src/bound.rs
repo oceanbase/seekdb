@@ -15,7 +15,7 @@
 //! Relation identities, bound values and the logical FROM tree.
 //! The binder supplies predicates after resolving their column and operand types.
 
-use sql_types::column::ExpressionType;
+use sql_types::{ColumnDesc, ColumnWidth};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelationId(pub usize);
@@ -86,17 +86,10 @@ impl BoundColumnRef {
         }
     }
 
-    fn width(&self) -> sql_types::ColumnWidth {
+    pub(crate) fn width(&self) -> sql_types::ColumnWidth {
         match self {
             Self::Column(column) => column.width,
             Self::Coalesced { width, .. } => *width,
-        }
-    }
-
-    pub fn column_type(&self) -> ExpressionType {
-        match self {
-            Self::Column(column) => ExpressionType::from_column(&column.column_type, column.width),
-            Self::Coalesced { column_type, width, .. } => ExpressionType::from_column(column_type,*width),
         }
     }
 
@@ -162,15 +155,16 @@ pub struct CoalescedColumn {
     pub index: usize,
     pub left: BoundColumnRef,
     pub right: BoundColumnRef,
-    pub column_type: ExpressionType,
+    pub column_type: ColumnDesc,
+    pub width: ColumnWidth,
 }
 
 impl CoalescedColumn {
     pub fn value(&self) -> BoundColumnRef {
         BoundColumnRef::Coalesced {
             index: self.index,
-            column_type: self.column_type.clone().into_column(),
-            width: self.column_type.width(),
+            column_type: self.column_type.clone(),
+            width: self.width,
         }
     }
 }

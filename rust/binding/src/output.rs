@@ -18,7 +18,7 @@ use parser::{
     external_format_option, file_option, load_format_option,
 };
 
-use crate::{BindError, BindingContext, types::{ExpressionType, LogicalTypeId}};
+use crate::{BindError, BindingContext, types::{ColumnDesc, LogicalTypeId}};
 
 pub(crate) fn into_placement_error<E>(nested: bool, view_definition: bool) -> Option<BindError<E>> {
     if nested {
@@ -32,7 +32,7 @@ pub(crate) fn into_placement_error<E>(nested: bool, view_definition: bool) -> Op
 
 pub use crate::bound::{OutputTarget, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
 
-pub(crate) fn variable_projection_type(column_type: ExpressionType, collation: u16) -> ExpressionType {
+pub(crate) fn variable_projection_type(mut column_type: ColumnDesc, collation: u16) -> ColumnDesc {
     if !matches!(
         column_type.id(),
         LogicalTypeId::DateTime | LogicalTypeId::Timestamp | LogicalTypeId::Date | LogicalTypeId::Time
@@ -41,7 +41,8 @@ pub(crate) fn variable_projection_type(column_type: ExpressionType, collation: u
         return column_type;
     }
     // Match the implicit temporal cast applied while materializing INTO.
-    ExpressionType::string(LogicalTypeId::Varchar, 64, collation, column_type.nullable).expect("validated connection collation")
+    column_type.logical_type = crate::types::string(LogicalTypeId::Varchar, 64, collation).expect("validated connection collation");
+    column_type
 }
 
 pub(crate) fn bind_target<'sql>(

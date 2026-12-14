@@ -19,7 +19,7 @@ use parser::{InsertSource, Node, NodeKind};
 use crate::{namespace::QueryScope, update::AssignmentInput};
 use crate::{
     AssignmentValue, BindError, BindingCatalog, BoundAssignment, BoundRelation, Column,
-    ColumnRef, ColumnScope, ExpressionType, ColumnVisibility, BoundExpr, Namespace, OperandInput, BindingContext,
+    ColumnRef, ColumnScope, ColumnVisibility, BoundExpr, Namespace, OperandInput, BindingContext,
     RelationId, RelationLookup, ScopedTable, BoundColumnRef, bind_catalog_write_target, bind_write_target,
     ordinary_identifier, qualified_name, source_names, table_name_matches, unicode_identifier,
 };
@@ -127,12 +127,14 @@ impl DuplicateKeyScope<'_, '_> {
             columns.push(column);
             index
         });
-        Ok(Some({ let inferred = (!inserted_value).then(|| ExpressionType::from_column(&columns[index].column_type, sql_types::ColumnWidth::Default));
-BoundExpr::InsertSelectColumn {
+        let source = &columns[index];
+        Ok(Some(BoundExpr::InsertSelectColumn {
             index,
-            nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
+            nullable: inserted_value || source.column_type.nullable,
+            width_info: sql_types::ColumnWidth::Default,
+            return_type: (!inserted_value).then(|| source.column_type.logical_type.clone()),
             inserted_value,
-        } }))
+        }))
     }
 
     pub(crate) fn bind_target_column<E>(

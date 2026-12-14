@@ -18,7 +18,7 @@ use parser::{AggregateQuantifier, Node, NodeKind};
 use parser::query::{NullPlacement, SortDirection};
 
 use crate::scalar::{OperandInput, MAX_EXPRESSION_DEPTH};
-use crate::types::{ExpressionType, LogicalTypeId};
+use sql_types::{ColumnWidth, LogicalType, LogicalTypeId};
 use crate::{
     BindError, BoundOrder, ColumnScope, BoundExpr, Namespace,
     BindingContext,
@@ -168,15 +168,15 @@ impl<'sql> AggregateInput<'sql> {
             }
             return Err(BindError::InvalidAggregate);
         }
-        let result_column_type = result_type(self.function, arguments.first(), context);
-        Ok(Some(BoundExpr::Aggregate(Box::new({ let inferred = result_column_type;
-Aggregate {
+        let result = result_type(self.function, arguments.first(), context);
+        let (return_type, width) = result.unzip();
+        Ok(Some(BoundExpr::Aggregate(Box::new(Aggregate {
             function: self.function,
             distinct: self.distinct,
             arguments,
             order,
-            nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
-        } }))))
+            nullable: true, width_info: width.unwrap_or_default(), return_type,
+        }))))
     }
 }
 
@@ -184,7 +184,7 @@ pub(crate) fn result_type(
     function: AggregateFunction,
     argument: Option<&BoundExpr>,
     context: BindingContext<'_>,
-) -> Option<ExpressionType> {
+) -> Option<(LogicalType,ColumnWidth)> {
     use AggregateFunction::{Avg, Count, Max, Min, Sum};
     let integer = match function {
         Count => Some(sql_types::LogicalTypeId::I64),
@@ -192,29 +192,28 @@ pub(crate) fn result_type(
         _ => None,
     };
     if let Some(integer) = integer {
-        return Some(ExpressionType::integer(integer, 20, true));
+        return Some((LogicalType::integer(integer)?, ColumnWidth::declared(20,20)));
     }
     let argument = argument?;
     if function.is_statistical() {
-        let scalar = match argument.expression_type().map(|argument_type| argument_type.id()) {
+        let scalar = match argument.operand_type().map(|argument_type| argument_type.id()) {
             Some(LogicalTypeId::UnsignedF64) => LogicalTypeId::UnsignedF64,
             _ => LogicalTypeId::F64,
         };
-        return ExpressionType::number(scalar, -1, -1, true);
+        return Some((crate::types::number(scalar, -1, -1)?, ColumnWidth::Default));
     }
-    let mut result_column_type = match argument.expression_type() {
+    let declaration = match argument.operand_type() {
         Some(argument_type) => argument_type,
         None if matches!(function, Sum | Avg) && argument.is_null_literal() => {
-            return ExpressionType::number(LogicalTypeId::F64, -1,
-                if function == Avg { context.div_precision_increment } else { 0 }, true);
+            return Some((crate::types::number(LogicalTypeId::F64, -1,
+                if function == Avg { context.div_precision_increment } else { 0 })?, ColumnWidth::Default));
         }
         None => return None,
     };
-    result_column_type.nullable = true;
     match function {
-        Min | Max => Some(result_column_type.enum_set_labels()),
+        Min | Max => Some((crate::types::label_string(declaration).unwrap_or_else(|| declaration.clone()), argument.width())),
         Sum | Avg => numeric_result(
-            result_column_type,
+            declaration, argument.precision(),
             function == Avg,
             context.div_precision_increment,
         ),
@@ -222,26 +221,26 @@ pub(crate) fn result_type(
     }
 }
 
-fn numeric_result(input: ExpressionType, average: bool, div_precision_increment: i16) -> Option<ExpressionType> {
+fn numeric_result(input: &LogicalType, input_precision:i16, average: bool, div_precision_increment: i16) -> Option<(LogicalType,ColumnWidth)> {
     use LogicalTypeId::*;
     let increment = if average { div_precision_increment } else { 0 };
-    if input.logical_type.is_floating() {
+    if input.is_floating() {
         let scale = input.scale().saturating_add(increment);
-        let precision = if average { input.precision().saturating_add(increment) } else { f64::DIGITS as i16 + 2 + scale };
+        let precision = if average { input_precision.saturating_add(increment) } else { f64::DIGITS as i16 + 2 + scale };
         if input.scale() < 0 || scale > 30 || precision > 255 {
-            return Some(ExpressionType::new(sql_types::LogicalType::F64, true));
+            return Some((LogicalType::F64, ColumnWidth::Default));
         }
-        return ExpressionType::number(F64, precision, scale, true);
+        return Some((crate::types::number(F64, precision, scale)?, ColumnWidth::declared(precision, precision.into())));
     }
-    if input.logical_type.text_collation().is_some() || input.logical_type.is_binary_string() || input.id() == Json {
-        return Some(ExpressionType::new(sql_types::LogicalType::F64, true));
+    if input.text_collation().is_some() || input.is_binary_string() || input.id() == Json {
+        return Some((LogicalType::F64, ColumnWidth::Default));
     }
     let precision = if average {
-        input.precision().saturating_add(increment)
+        input_precision.saturating_add(increment)
     } else {
-        let width = input.logical_type.integer_id().map_or(input.precision(), crate::types::integer_display_precision);
-        input.precision().max(width).saturating_add(22).min(65)
+        let width = input.integer_id().map_or(input_precision, crate::types::integer_display_precision);
+        input_precision.max(width).saturating_add(22).min(65)
     };
     let scale = input.scale().max(0).saturating_add(increment).min(30);
-    ExpressionType::number(Decimal, precision, scale, true)
+    Some((crate::types::number(Decimal, precision, scale)?, ColumnWidth::Length(precision.into())))
 }

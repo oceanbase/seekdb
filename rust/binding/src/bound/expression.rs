@@ -19,7 +19,7 @@ use sql_types::expression::{
     JsonDocumentFunction, NumericFunction, StringEditFunction, StringIntegerFunction, StringLengthKind, TrimFunction,
 };
 use sql_types::query::{FrameBound, FrameIntervalUnit, FrameUnit, FulltextMode};
-use sql_types::column::{ExpressionType, LogicalTypeId};
+use sql_types::LogicalTypeId;
 use sql_types::{
     CollationCoercibility, LogicalType, TextCollation,
 };
@@ -264,6 +264,15 @@ pub struct OutputColumn<'sql> {
 }
 
 impl OutputColumn<'_> {
+    pub(crate) fn reference(&self, index: super::OutputOrdinal) -> BoundExpr {
+        BoundExpr::OutputColumn {
+            index,
+            return_type: self.expression.operand_type().cloned(),
+            nullable: self.expression.nullable(),
+            width_info: self.expression.width(),
+        }
+    }
+
     pub fn source_relation(&self) -> Option<super::RelationId> {
         match &self.expression {
             BoundExpr::Column(BoundColumnRef::Column(column)) => Some(column.relation),
@@ -536,8 +545,6 @@ impl CastOutput {
 
 }
 
-impl TemporalKind {
-}
 
 impl BoundTemporalLiteral {
     pub fn zero_date(scalar: LogicalTypeId) -> Option<Self> {
@@ -600,7 +607,7 @@ impl ConcatSyntax<&str> {
 }
 
 fn result_text_coercibility<'a>(values: impl Iterator<Item = &'a BoundExpr>) -> CollationCoercibility {
-    values.filter(|value| value.expression_type().is_some_and(|column_type| {
+    values.filter(|value| value.operand_type().is_some_and(|column_type| {
         matches!(column_type.id(), LogicalTypeId::Varchar | LogicalTypeId::Char)
     })).map(BoundExpr::collation_coercibility)
         .min().unwrap_or(CollationCoercibility::Implicit)
@@ -795,7 +802,7 @@ impl BoundExpr {
         }
     }
 
-    fn width(&self) -> sql_types::ColumnWidth {
+    pub(crate) fn width(&self) -> sql_types::ColumnWidth {
         use sql_types::ColumnWidth;
         match self {
             Self::Column(column) | Self::OuterColumn { value: column, .. } => column.width(),
@@ -836,11 +843,19 @@ impl BoundExpr {
         }
     }
 
-    pub fn expression_type(&self) -> Option<ExpressionType> {
+    /// Types eligible for implicit coercion. A bare NULL contributes no
+    /// constraint. Unary minus is handled by rules that support signed input.
+    pub(crate) fn operand_type(&self) -> Option<&LogicalType> {
         if matches!(self, Self::Negate(_)) { return None; }
-        let t = self.try_return_type()?;
-        if t.id() == LogicalTypeId::Null { return None; }
-        Some(ExpressionType::from_parts(t.clone(),self.nullable(),self.width()))
+        self.try_return_type().filter(|declaration| declaration.id() != LogicalTypeId::Null)
+    }
+
+    pub(crate) fn precision(&self) -> i16 {
+        self.width().precision(self.return_type())
+    }
+
+    pub(crate) fn length(&self) -> i32 {
+        self.width().length(self.return_type())
     }
 
 }

@@ -15,7 +15,7 @@
 use parser::{Node, NodeKind, expression::StringEditFunction};
 
 use crate::{
-    ExpressionType, BoundExpr, BindingContext,
+    BoundExpr, BindingContext,
     scalar::encoding_input_width,
     types::{LogicalTypeId, BINARY_COLLATION},
 };
@@ -111,7 +111,7 @@ impl WeightString {
         if input.value_width() != 1 {
             return None;
         }
-        let result_column_type = if let Some(context) = context {
+        let return_type = if let Some(context) = context {
             Some(self.result_type(&input, context.connection_collation)?)
         } else {
             None
@@ -123,34 +123,33 @@ impl WeightString {
             let value = i64::try_from(value).ok()?;
             values.push(BoundExpr::SignedInteger { value, length: 0, precision: 0 });
         }
-        Some({ let inferred = result_column_type;
-BoundExpr::StringEdit {
+        Some(BoundExpr::StringEdit {
             function: StringEditFunction::WeightString,
             name: b"weight_string".as_slice().into(),
             operands: values.into_boxed_slice(),
-            nullable: inferred.as_ref().is_none_or(|v| v.nullable), length: inferred.as_ref().map_or(-1, |v| v.length()), return_type: inferred.map(|v| v.logical_type),
-        } })
+            nullable: true, length: -1, return_type,
+        })
     }
 
-    fn result_type(self, input: &BoundExpr, connection_collation: u16) -> Option<ExpressionType> {
-        let source = input.expression_type();
-        let length = if let Some(length) = source.as_ref().and_then(temporal_width) {
+    fn result_type(self, input: &BoundExpr, connection_collation: u16) -> Option<sql_types::LogicalType> {
+        let source = input.operand_type();
+        let length = if let Some(length) = source.and_then(temporal_width) {
             length
         } else if self.result_length != 0 {
             self.result_length
         } else if self.binary != 0 {
             self.weights
         } else {
-            let collation = source.map_or(BINARY_COLLATION, |column_type| column_type.collation());
+            let collation = source.map_or(BINARY_COLLATION, crate::types::collation_id);
             let bytes = u64::from(sql_types::column::max_bytes_per_unit(collation)?);
             let width = u64::try_from(encoding_input_width(input, connection_collation)?).ok()?;
             bytes.checked_mul(self.weights.max(width.checked_mul(bytes)?))?
         };
-        ExpressionType::string(LogicalTypeId::Varbinary, i32::try_from(length).ok()?, BINARY_COLLATION, true)
+        crate::types::string(LogicalTypeId::Varbinary, i32::try_from(length).ok()?, BINARY_COLLATION)
     }
 }
 
-fn temporal_width(column_type: &ExpressionType) -> Option<u64> {
+fn temporal_width(column_type: &sql_types::LogicalType) -> Option<u64> {
     let base = match column_type.id() {
         LogicalTypeId::Date => return Some(10),
         LogicalTypeId::DateTime | LogicalTypeId::Timestamp => 19,

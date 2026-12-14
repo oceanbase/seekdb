@@ -185,20 +185,20 @@ pub(super) fn join_keys(conditions: &[BoundPredicate]) -> Result<(ColumnRef, u64
 mod tests {
     use super::*;
     use binding::bound::{BoundLiteral, CatalogColumnId, ColumnIdentity, ComparisonType};
-    use sql_types::column::ExpressionType;
+
 
     #[test]
     fn text_index_lookup_preserves_the_supported_collation() {
         let lookup = |rule: TextCollation| {
-            let column_type = ExpressionType::string(LogicalTypeId::Varchar, 12, rule.catalog_id(), false).unwrap();
+            let column_type = sql_types::ColumnDesc::new(sql_types::LogicalType::varchar(12, rule), false);
             let predicate = BoundPredicate::Compare {
                 operator: Comparison::Equal,
                 comparison_type: ComparisonType::Text(rule),
                 left: BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
                     relation: RelationId(0),
                     identity: ColumnIdentity::Catalog(CatalogColumnId(17)),
-                    column_type: column_type.clone().into_column(),
-                    width: column_type.width(),
+                    column_type: column_type.clone(),
+                    width: sql_types::ColumnWidth::Default,
                     generated: false,
                 })),
                 right: BoundExpr::Literal(Box::new(BoundLiteral {

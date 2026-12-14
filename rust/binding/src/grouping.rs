@@ -135,11 +135,7 @@ impl<'sql> GroupingInput<'sql> {
 }
 
 fn output(index: usize, column: &OutputColumn<'_>) -> BoundExpr {
-    { let inferred = column.expression.expression_type();
-BoundExpr::OutputColumn {
-        index: crate::OutputOrdinal(index),
-        nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
-    } }
+    column.reference(crate::OutputOrdinal(index))
 }
 
 pub(crate) fn bind_column_reference<E>(

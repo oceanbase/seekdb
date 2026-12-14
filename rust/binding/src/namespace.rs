@@ -202,22 +202,18 @@ pub(crate) fn bind_subquery<'sql, E>(
             return Err(BindError::SubqueryColumnCount(expected));
         }
     }
-    let result_column_type = (width == 1).then(|| &query.projection[0])
-        .and_then(|column| column.expression.expression_type())
-        .map(|mut projected_type| {
-            projected_type.nullable = true;
-            projected_type
-        });
+    let projected = (width == 1).then(|| &query.projection[0].expression);
+    let return_type = projected.and_then(BoundExpr::operand_type).cloned();
+    let width_info = projected.map_or(sql_types::ColumnWidth::Default, BoundExpr::width);
     let mut children = frame.subqueries.borrow_mut();
     let index = children.len();
     children.push(query);
-    Ok(Some({ let inferred = result_column_type;
-BoundExpr::Subquery {
+    Ok(Some(BoundExpr::Subquery {
         index,
         width,
-        nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
+        nullable: true, width_info, return_type,
         set: usage != QueryUse::Scalar,
-    } }))
+    }))
 }
 
 pub(crate) fn defer_host_group_checks(query: &BoundQuery<'_>, pending: &Cell<bool>) {

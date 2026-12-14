@@ -20,7 +20,7 @@ use crate::bound::{
 };
 use sql_types::{
     CollationCoercibility, LogicalType, TextCollation,
-    column::{ExpressionType, LogicalTypeId, BINARY_COLLATION},
+    column::{LogicalTypeId, BINARY_COLLATION},
 };
 
 pub(crate) fn bind_comparison(
@@ -44,7 +44,7 @@ pub(crate) fn explicit_collation<'a, E>(
         if value.collation_coercibility() != CollationCoercibility::Explicit {
             continue;
         }
-        let Some(collation) = value.expression_type()
+        let Some(collation) = value.operand_type()
             .and_then(|column_type| column_type.text_collation())
         else {
             continue;
@@ -135,12 +135,12 @@ pub(crate) fn bind_integer_parameter(expression: &mut BoundExpr) {
     constrain_parameter(expression, Some(LogicalType::I64));
 }
 
-pub(crate) fn string_parameter_type(collation: u16) -> Option<ExpressionType> {
-    ExpressionType::string(LogicalTypeId::Varchar, i32::from(u16::MAX), collation, true)
+pub(crate) fn string_parameter_type(collation: u16) -> Option<LogicalType> {
+    crate::types::string(LogicalTypeId::Varchar, i32::from(u16::MAX), collation)
 }
 
 pub(crate) fn bind_string_parameter(expression: &mut BoundExpr, collation: u16) {
-    let expected = string_parameter_type(collation).map(|input| input.logical_type);
+    let expected = string_parameter_type(collation);
     constrain_parameter(expression, expected);
 }
 
@@ -223,8 +223,8 @@ fn comparable_membership_operands(left: &BoundExpr, right: &BoundExpr) -> bool {
 }
 
 pub(crate) fn comparable_columns(left: &BoundColumnRef, right: &BoundColumnRef) -> bool {
-    let (left, right) = (left.column_type(), right.column_type());
-    same_comparison_type(&left, &right) || enum_set_comparison(left.id(), right.id())
+    let (left, right) = (&left.descriptor().logical_type, &right.descriptor().logical_type);
+    same_comparison_type(left, right) || enum_set_comparison(left.id(), right.id())
 }
 
 fn enum_set_comparison(left: LogicalTypeId, right: LogicalTypeId) -> bool {
@@ -239,10 +239,10 @@ fn enum_set_comparison(left: LogicalTypeId, right: LogicalTypeId) -> bool {
 
 fn comparable_expressions(left: &BoundExpr, right: &BoundExpr) -> bool {
     let compatible_text = common_text_collation([left, right]).is_some();
-    let (Some(left), Some(right)) = (left.expression_type(), right.expression_type()) else {
+    let (Some(left), Some(right)) = (left.operand_type(), right.operand_type()) else {
         return true;
     };
-    same_comparison_type(&left, &right)
+    same_comparison_type(left, right)
         || enum_set_comparison(left.id(), right.id())
         || compatible_text
         || (left.id().is_numeric() && right.id().is_numeric())
@@ -256,5 +256,5 @@ fn comparable_expressions(left: &BoundExpr, right: &BoundExpr) -> bool {
                     | LogicalTypeId::DateTime
                     | LogicalTypeId::Timestamp
             ))
-        || (left.logical_type.binary_width().is_some() && right.logical_type.binary_width().is_some())
+        || (left.binary_width().is_some() && right.binary_width().is_some())
 }

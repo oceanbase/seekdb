@@ -16,7 +16,7 @@ use parser::Node;
 
 use crate::scalar::OperandInput;
 use crate::set::{is_null_output, merge_types, numeric_accuracy, promote_small_integer};
-use crate::types::{ExpressionType, LogicalTypeId};
+use sql_types::{ColumnWidth, LogicalType, LogicalTypeId};
 use crate::{BindError, BindingCatalog, ColumnScope, BoundExpr, Namespace, BindingContext};
 
 pub use crate::bound::BoundCase;
@@ -130,14 +130,11 @@ impl<'sql> CaseInput<'sql> {
         let values = bound.arms.iter().map(|arm| &arm[1])
             .chain(std::iter::once(&bound.otherwise));
         crate::type_rules::explicit_collation(values.clone())?;
-        if let Some(result_column_type) = result_type(values, context.connection_collation) {
-            if let Some(output) = result_column_type {
-                bound.nullable = output.nullable;
-                bound.width_info = output.width();
-                bound.return_type = Some(output.logical_type);
-            }
-        } else {
-            return Ok(None);
+        let Some(result) = result_type(values, context.connection_collation) else { return Ok(None); };
+        if let Some((declaration, width, nullable)) = result {
+            bound.nullable = nullable;
+            bound.width_info = width;
+            bound.return_type = Some(declaration);
         }
         Ok(Some(BoundExpr::Case(Box::new(bound))))
     }
@@ -146,11 +143,11 @@ impl<'sql> CaseInput<'sql> {
 pub(crate) fn result_type<'a>(
     values: impl Iterator<Item = &'a BoundExpr> + Clone,
     connection_collation: u16,
-) -> Option<Option<ExpressionType>> {
-    if let Some(label_type) = crate::scalar::conditional_label_type(values.clone(), connection_collation) {
-        return Some(Some(label_type));
+) -> Option<Option<(LogicalType,ColumnWidth,bool)>> {
+    if let Some((declaration,nullable)) = crate::scalar::conditional_label_type(values.clone(), connection_collation) {
+        return Some(Some((declaration, ColumnWidth::Default, nullable)));
     }
-    let mut merged: Option<ExpressionType> = None;
+    let mut merged: Option<(LogicalType,ColumnWidth)> = None;
     let mut nullable = false;
     let mut integral = 0;
     let mut fractional = 0;
@@ -160,23 +157,21 @@ pub(crate) fn result_type<'a>(
             nullable = true;
             continue;
         }
-        let mut arm_type = value.expression_type()?;
+        let mut arm_type = value.operand_type()?.clone();
         if let Some(collation) = collation {
-            if arm_type.id() == LogicalTypeId::Varchar
-                && crate::scalar::same_utf8mb4_charset(arm_type.collation(), collation.catalog_id())
-            {
-                arm_type = ExpressionType::string(arm_type.id(), arm_type.length(), collation.catalog_id(), arm_type.nullable)?;
+            if arm_type.id() == LogicalTypeId::Varchar && arm_type.collation() != Some(collation) {
+                arm_type = LogicalType::varchar(arm_type.max_chars()?, collation);
             }
         }
-        let exact = arm_type.logical_type.is_integer() || arm_type.id() == LogicalTypeId::Decimal;
+        let exact = arm_type.is_integer() || arm_type.id() == LogicalTypeId::Decimal;
         if (!exact && !matches!(arm_type.id(), LogicalTypeId::Varchar | LogicalTypeId::Varbinary))
-            || merged.as_ref().is_some_and(|previous| previous.id().is_numeric() != exact)
+            || merged.as_ref().is_some_and(|(previous,_)| previous.id().is_numeric() != exact)
         {
             return None;
         }
-        nullable |= arm_type.nullable;
+        nullable |= value.nullable();
         if exact {
-            let (digits, scale) = numeric_accuracy(&arm_type);
+            let (digits, scale) = numeric_accuracy(&arm_type, value.width());
             if digits < 0 || scale < 0 {
                 return None;
             }
@@ -184,18 +179,17 @@ pub(crate) fn result_type<'a>(
             fractional = fractional.max(scale);
         }
         merged = if merged.is_some() {
-            merge_types(merged, Some(arm_type))?
+            merge_types(merged, Some((arm_type, value.width())))?
         } else {
-            Some(arm_type)
+            Some((arm_type, value.width()))
         };
     }
-    if let Some(merged_type) = &mut merged {
-        merged_type.nullable = nullable;
-        if merged_type.id().is_numeric() {
-            promote_small_integer(merged_type);
-            let precision = integral.checked_add(fractional)?.min(65);
-            *merged_type = ExpressionType::number(merged_type.id(), precision, fractional.min(30), nullable)?;
-        }
+    let Some((mut declaration, mut width)) = merged else { return Some(None); };
+    if declaration.id().is_numeric() {
+        promote_small_integer(&mut declaration);
+        let precision = integral.checked_add(fractional)?.min(65);
+        declaration = crate::types::number(declaration.id(), precision, fractional.min(30))?;
+        width = ColumnWidth::declared(precision, precision.into());
     }
-    Some(merged)
+    Some(Some((declaration, width, nullable)))
 }

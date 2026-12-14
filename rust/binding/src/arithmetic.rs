@@ -15,7 +15,7 @@
 
 use parser::BinaryOperator;
 
-use crate::types::{ExpressionType, LogicalTypeId};
+use crate::types::LogicalTypeId;
 use crate::{BoundParameter, BoundExpr, BindingContext};
 
 const MAX_DECIMAL_PRECISION: i16 = 81;
@@ -97,14 +97,10 @@ impl BindArithmetic for Arithmetic {
             }
             _ => (LogicalTypeId::F64, -1, -1),
         };
-        let result_column_type = ExpressionType::number(scalar, precision, scale, nullable)?;
-        Some(BoundExpr::Arithmetic(Box::new({ let inferred = result_column_type;
-Self {
-            operator,
-            left,
-            right,
-            nullable: inferred.nullable, precision: inferred.precision(), return_type: Some(inferred.logical_type),
-        } })))
+        let return_type = crate::types::number(scalar, precision, scale)?;
+        Some(BoundExpr::Arithmetic(Box::new(Self {
+            operator, left, right, nullable, precision, return_type: Some(return_type),
+        })))
     }
 }
 
@@ -176,7 +172,7 @@ struct ArithmeticOperand {
 
 impl ArithmeticOperand {
     fn from_expression(expression: &BoundExpr) -> Option<Self> {
-        let Some(operand_type) = expression.expression_type() else {
+        let Some(operand_type) = expression.operand_type() else {
             return Some(Self {
                 exact: None,
                 floating: false,
@@ -184,7 +180,7 @@ impl ArithmeticOperand {
                 nullable: true,
             });
         };
-        let integer = operand_type.logical_type.integer_id().map(|integer_type| integer_type.is_signed_integer());
+        let integer = operand_type.integer_id().map(|integer_type| integer_type.is_signed_integer());
         let exact = integer
             .or(match operand_type.id() {
                 LogicalTypeId::Decimal => Some(true),
@@ -193,7 +189,7 @@ impl ArithmeticOperand {
             .map(|signed| ExactNumber {
                 integer: integer.is_some(),
                 signed,
-                precision: operand_type.precision(),
+                precision: expression.precision(),
                 scale: operand_type.scale(),
             });
         let floating = matches!(
@@ -210,7 +206,7 @@ impl ArithmeticOperand {
                 exact,
                 floating,
                 scale: operand_type.scale(),
-                nullable: operand_type.nullable,
+                nullable: expression.nullable(),
             })
         } else {
             None

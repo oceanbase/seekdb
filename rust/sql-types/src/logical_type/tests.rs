@@ -28,7 +28,7 @@ fn declarations_are_compact_and_thread_safe() {
     assert_eq!(size_of::<LogicalType>(), size_of::<usize>());
     assert_eq!(size_of::<Option<LogicalType>>(), size_of::<usize>());
     assert_eq!(
-        size_of::<crate::column::ExpressionType>(),
+        size_of::<crate::ColumnDesc>(),
         size_of::<usize>() + 8
     );
 }

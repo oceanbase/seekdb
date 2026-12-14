@@ -44,7 +44,7 @@ mod sources;
 mod tail;
 mod temporal;
 mod type_rules;
-pub use sql_types::column as types;
+pub mod types;
 mod update;
 mod values;
 mod view;
@@ -60,7 +60,7 @@ use std::{
     cell::{Cell, RefCell},
 };
 
-use types::ExpressionType;
+
 use catalog::{CatalogSnapshot, Column, ColumnVisibility, RelationLookup, TableName};
 pub use delete::BoundDelete;
 pub use cte::{BoundCommonTable, CommonTableRef};

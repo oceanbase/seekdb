@@ -300,7 +300,7 @@ pub use write::{generate_write, ColumnDefault, LoweredWrite, WriteColumn};
 #[cfg(test)]
 mod tests {
     use binding::bound::{ColumnRef, Comparison, BoundExpr, BoundPredicate, RelationId, BoundColumnRef};
-    use sql_types::column::{ExpressionType, LogicalTypeId};
+
     use row_data::TypedValue;
     use super::Lowering;
     use sql_types::{TextCollation};
@@ -313,7 +313,7 @@ mod tests {
                 relation: RelationId(0),
                 identity: binding::bound::ColumnIdentity::Catalog(binding::bound::CatalogColumnId(id)),
                 generated: false,
-                column_type: ExpressionType::string(LogicalTypeId::Varchar, 20, rule.catalog_id(), true).unwrap().into_column(),
+                column_type: sql_types::ColumnDesc::new(sql_types::LogicalType::varchar(20, rule), true),
                 width: sql_types::ColumnWidth::Default,
             }))
         };

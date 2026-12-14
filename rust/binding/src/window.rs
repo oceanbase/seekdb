@@ -19,7 +19,7 @@ use parser::{expression::WindowSpec, query::SortDirection};
 
 use crate::aggregate::{self, AggregateFunction, AggregateInput};
 use crate::scalar::{MAX_EXPRESSION_DEPTH, OperandInput};
-use crate::types::{ExpressionType, LogicalTypeId};
+use sql_types::{ColumnWidth, LogicalType, LogicalTypeId};
 use crate::window_frame::{
     self, BoundFrame, BoundFrameOffset, BoundIntervalUnit, ExplicitFrame, FrameError,
     FrameInput,
@@ -88,7 +88,7 @@ pub(crate) trait WindowResultType: Sized {
         self,
         arguments: &[BoundExpr],
         context: BindingContext<'_>,
-    ) -> Option<ExpressionType>;
+    ) -> Option<(LogicalType,ColumnWidth)>;
 }
 
 impl WindowResultType for WindowFunction {
@@ -96,23 +96,22 @@ impl WindowResultType for WindowFunction {
         self,
         arguments: &[BoundExpr],
         context: BindingContext<'_>,
-    ) -> Option<ExpressionType> {
-        let (logical_type, nullable) = match self {
-            Self::PercentRank | Self::CumeDist => (sql_types::LogicalType::F64, false),
-            Self::Ntile => (sql_types::LogicalType::I64, true),
+    ) -> Option<(LogicalType,ColumnWidth)> {
+        let logical_type = match self {
+            Self::PercentRank | Self::CumeDist => LogicalType::F64,
+            Self::Ntile => LogicalType::I64,
             Self::FirstValue | Self::LastValue | Self::NthValue | Self::Lead | Self::Lag => {
-                let mut result_column_type = arguments.first()?.expression_type()?;
-                result_column_type.nullable = true;
-                return Some(result_column_type);
+                let input = arguments.first()?;
+                return Some((input.operand_type()?.clone(), input.width()));
             }
             Self::Aggregate(function) => {
                 return aggregate::result_type(function, arguments.first(), context);
             }
             Self::RowNumber | Self::Rank | Self::DenseRank => {
-                (sql_types::LogicalType::U64, false)
+                LogicalType::U64
             }
         };
-        Some(ExpressionType::new(logical_type, nullable))
+        Some((logical_type, ColumnWidth::Default))
     }
 }
 
@@ -305,7 +304,7 @@ impl<'sql> WindowInput<'sql> {
                 precision: 1,
             });
         }
-        let result_column_type = if matches!(self.function, WindowFunction::Lead | WindowFunction::Lag)
+        let result = if matches!(self.function, WindowFunction::Lead | WindowFunction::Lag)
             && arguments.len() == 3
         {
             let Some(offset_type) = offset_value_type(&arguments, context.connection_collation) else {
@@ -315,59 +314,58 @@ impl<'sql> WindowInput<'sql> {
         } else {
             self.function.result_type(&arguments, context)
         };
-        Ok(Some(BoundExpr::Window(Box::new({ let inferred = result_column_type;
-Window {
+        let nullable = result.is_none() || !matches!(self.function, WindowFunction::PercentRank | WindowFunction::CumeDist
+            | WindowFunction::RowNumber | WindowFunction::Rank | WindowFunction::DenseRank);
+        let (return_type, width) = result.unzip();
+        Ok(Some(BoundExpr::Window(Box::new(Window {
             function: self.function,
             arguments,
             distinct,
-            nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
+            nullable, width_info: width.unwrap_or_default(), return_type,
             specification: specification.keys,
             frame: specification.frame.shape,
             frame_offsets: specification.frame.offsets,
             frame_written: self.specification.frame.is_some(),
             from_first: self.from_first,
             ignore_nulls: self.ignore_nulls,
-        } }))))
+        }))))
     }
 }
 
 fn offset_value_type(
     arguments: &[BoundExpr],
     connection_collation: u16,
-) -> Option<Option<ExpressionType>> {
+) -> Option<Option<(LogicalType,ColumnWidth)>> {
     let [value, _, default] = arguments else {
         return None;
     };
-    if let Some(mut merged_type) =
+    if let Some((declaration,_)) =
         crate::scalar::conditional_label_type([value, default].into_iter(), connection_collation)
     {
-        merged_type.nullable = true;
-        return Some(Some(merged_type));
+        return Some(Some((declaration,ColumnWidth::Default)));
     }
     let input = |value: &BoundExpr| {
         if crate::set::is_null_output(value) {
             Some(None)
         } else {
-            value.expression_type().map(Some)
+            Some(Some((value.operand_type()?.clone(), value.width())))
         }
     };
     let left = input(value)?;
     let right = input(default)?;
-    if left.iter().chain(&right).any(|column_type| {
+    if left.iter().chain(&right).any(|(column_type, _)| {
         !matches!(
             column_type.id(),
             LogicalTypeId::Decimal
-        ) && column_type.logical_type.integer_id().is_none()
+        ) && column_type.integer_id().is_none()
     }) {
         return None;
     }
-    let result = crate::set::merge_types(left, right)?;
-    let Some(mut result_column_type) = result else {
-        return Some(None);
-    };
-    crate::set::promote_small_integer(&mut result_column_type);
-    result_column_type.nullable = true;
-    Some(Some(result_column_type))
+    let mut result = crate::set::merge_types(left, right)?;
+    if let Some((declaration, _)) = &mut result {
+        crate::set::promote_small_integer(declaration);
+    }
+    Some(result)
 }
 
 fn is_name_error<E>(error: &BindError<E>) -> bool {

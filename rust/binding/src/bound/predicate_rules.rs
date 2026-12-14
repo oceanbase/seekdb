@@ -15,7 +15,7 @@
 //! Logical rewrites after membership and range operands have been bound.
 
 use super::{BoundParameter, Comparison, ComparisonType, BoundExpr, LogicalOperator, BoundPredicate};
-use sql_types::column::{ExpressionType, LogicalTypeId};
+use sql_types::{LogicalType, LogicalTypeId};
 
 impl BoundPredicate {
     pub fn membership(
@@ -118,10 +118,10 @@ fn matching_constant_types(left: &BoundExpr, right: &BoundExpr) -> bool {
             BoundExpr::Parameter(BoundParameter::Value { .. }),
             BoundExpr::Parameter(BoundParameter::Value { .. }),
         ) => left
-            .expression_type()
-            .zip(right.expression_type())
+            .operand_type()
+            .zip(right.operand_type())
             .is_some_and(|(left, right)| {
-                same_comparison_type(&left, &right) || same_decimal_bound_type(&left.logical_type, &right.logical_type)
+                same_comparison_type(left, right) || same_decimal_bound_type(left, right)
             }),
         _ => false,
     }
@@ -132,9 +132,9 @@ fn same_decimal_bound_type(left: &sql_types::LogicalType, right: &sql_types::Log
     left.id() == LogicalTypeId::Decimal && right.id() == LogicalTypeId::Decimal
 }
 
-pub fn same_comparison_type(left: &ExpressionType, right: &ExpressionType) -> bool {
+pub fn same_comparison_type(left: &LogicalType, right: &LogicalType) -> bool {
     if left.id().is_enum_or_set() {
-        return left.logical_type == right.logical_type;
+        return left == right;
     }
     left.id() == right.id()
         && left.collation() == right.collation()

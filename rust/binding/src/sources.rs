@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use sql_types::{ColumnDesc, ColumnWidth};
 use crate::arithmetic::BindArithmeticOperator;
 use std::{
     borrow::Cow,
@@ -32,7 +33,7 @@ use crate::predicate::{Comparison, Conditions, BoundPredicate};
 use crate::type_rules::comparable_columns;
 use crate::{
     append_relation, bind_query_block, ordinary_identifier, read_catalog_tables, source_names,
-    table_name_matches, BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ExpressionType, ColumnVisibility,
+    table_name_matches, BindError, BoundRelation, CatalogSnapshot, Column, ColumnScope, ColumnVisibility,
     BoundExpr, OperandInput, OutputColumn, ParameterFacts, BindingContext, QueryUse, RelationId, Scope, ScopedTable,
     BoundColumnRef,
 };
@@ -106,9 +107,15 @@ pub(crate) fn bind_json_table_columns(
                 };
                 (name, identifier_is_quoted(identifier), status)
             };
+            let (column_type, width) = if kind == JsonColumnKind::Nested {
+                (None, ColumnWidth::Default)
+            } else {
+                let (descriptor, width) = json_table_column_type(kind, syntax);
+                (Some(descriptor), width)
+            };
             layout.push(JsonTableColumn {
                 source: crate::source_range(if kind == JsonColumnKind::Nested { json_path(syntax) } else { syntax }),
-                column_type: (kind != JsonColumnKind::Nested).then(|| json_table_column_type(kind, syntax)),
+                column_type, width,
                 id, parent, output: *output, end: index + 1, kind, name, name_quoted, name_status,
             });
             if kind == JsonColumnKind::Nested {
@@ -126,16 +133,18 @@ pub(crate) fn bind_json_table_columns(
     layout
 }
 
-fn coalesced_column_type(left: &BoundColumnRef, right: &BoundColumnRef, collation: u16) -> Option<ExpressionType> {
-    let mut merged_type = left.column_type();
-    let other = right.column_type();
-    if merged_type.id().is_enum_or_set() || other.id().is_enum_or_set() {
+fn coalesced_column_type(left: &BoundColumnRef, right: &BoundColumnRef, collation: u16) -> Option<(ColumnDesc,ColumnWidth)> {
+    let mut output = left.descriptor().clone();
+    let other = right.descriptor();
+    if output.id().is_enum_or_set() || other.id().is_enum_or_set() {
         let values = [BoundExpr::Column(left.clone()), BoundExpr::Column(right.clone())];
-        return crate::scalar::conditional_label_type(values.iter(), collation);
+        let (declaration, nullable) = crate::scalar::conditional_label_type(values.iter(), collation)?;
+        return Some((ColumnDesc::new(declaration, nullable), ColumnWidth::Default));
     }
-    merged_type.widen_display(&other);
-    merged_type.nullable |= other.nullable;
-    Some(merged_type)
+    let width = left.width().widest(right.width(), &output.logical_type);
+    crate::set::widen_string(&mut output.logical_type, &other.logical_type);
+    output.nullable |= other.nullable;
+    Some((output, width))
 }
 
 pub(crate) struct SourceInput<'sql> {
@@ -931,8 +940,8 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
             not_null_for_read: false,
             auto_increment: false,
             generated: false,
-            width: column_type.width(),
-            column_type: column_type.into_column(),
+            width: column.width,
+            column_type,
         }))
         .collect();
     // SQL type construction and path validation can fail before a projection diagnostic.
@@ -946,12 +955,13 @@ fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     }))
 }
 
-fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> ExpressionType {
+fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> (ColumnDesc, ColumnWidth) {
     use parser::{JsonColumnKind, TypeName};
 
 
     if kind == JsonColumnKind::Ordinality {
-        return ExpressionType::integer(sql_types::LogicalTypeId::I64, crate::types::integer_display_precision(sql_types::LogicalTypeId::I32), true);
+        let precision = crate::types::integer_display_precision(sql_types::LogicalTypeId::I32);
+        return (ColumnDesc::new(sql_types::LogicalType::I64, true), ColumnWidth::declared(precision, precision.into()));
     }
     let syntax = parser::expression::type_syntax(parser::expression::json_column_type(node));
     let width = match syntax.name {
@@ -960,7 +970,7 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> Expressi
         TypeName::MediumInteger => 24,
         TypeName::Integer => 32,
         TypeName::BigInteger => 64,
-        _ => return ExpressionType::new(sql_types::LogicalType::NULL, true),
+        _ => return (ColumnDesc::new(sql_types::LogicalType::NULL, true), ColumnWidth::Default),
     };
     let integer = sql_types::LogicalTypeId::from_integer_bits(width, syntax.is_unsigned || syntax.zerofill).expect("SQL integer width");
     let precision = if syntax.name == TypeName::Boolean {
@@ -970,7 +980,7 @@ fn json_table_column_type(kind: parser::JsonColumnKind, node: &Node) -> Expressi
     } else {
         crate::types::integer_display_precision(integer)
     };
-    ExpressionType::integer(integer, precision, true)
+    (ColumnDesc::new(sql_types::LogicalType::integer(integer).expect("integer"), true), ColumnWidth::declared(precision, precision.into()))
 }
 
 pub(crate) enum OutputNames<'a> {
@@ -1007,8 +1017,9 @@ pub(crate) fn query_output_column(
     name: &[u8],
     rollup: bool,
 ) -> Column {
-    let mut column_type = output.expression.expression_type().unwrap_or(ExpressionType::new(sql_types::LogicalType::NULL, true));
-    column_type.nullable |= rollup;
+    let expression = &output.expression;
+    let column_type = ColumnDesc::new(expression.try_return_type().cloned().unwrap_or(sql_types::LogicalType::NULL),
+        rollup || expression.nullable());
     Column {
         id: index as u64,
         name: name.to_vec(),
@@ -1016,8 +1027,8 @@ pub(crate) fn query_output_column(
         not_null_for_read: !column_type.nullable,
         auto_increment: false,
         generated: false,
-        width: column_type.width(),
-        column_type: column_type.into_column(),
+        width: expression.width(),
+        column_type,
     }
 }
 
@@ -1193,12 +1204,12 @@ impl<'sql> JoinInput<'sql> {
                 return Ok(None);
             }
             let coalesced = if self.kind == JoinKind::Full {
-                let Some(merged_type) = coalesced_column_type(&left, &right, context.connection_collation) else {
+                let Some((column_type, width)) = coalesced_column_type(&left, &right, context.connection_collation) else {
                     return Ok(None);
                 };
                 let index = *next_coalesced;
                 *next_coalesced += 1;
-                Some(CoalescedColumn { index, left: left.clone(), right: right.clone(), column_type: merged_type })
+                Some(CoalescedColumn { index, left: left.clone(), right: right.clone(), column_type, width })
             } else {
                 None
             };

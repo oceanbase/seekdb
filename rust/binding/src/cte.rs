@@ -29,7 +29,7 @@ use crate::{
     sources::query_output_column,
     table_name_matches,
     tail::{TailInput, TailScope},
-    types::{ExpressionType, LogicalTypeId},
+    types::{LogicalTypeId},
 };
 
 pub use crate::bound::{BoundCommonTable, CommonTableRef};
@@ -170,7 +170,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
             frame.deferred_child_checks.set(true);
         }
         if has_variable_projection_casts(&query)
-            && query.projection.iter().any(|column| column.expression.expression_type().is_none())
+            && query.projection.iter().any(|column| column.expression.operand_type().is_none())
         {
             return Ok(None);
         }
@@ -228,7 +228,7 @@ fn table_columns<E>(
         }
         let mut column = query_output_column(output, index, name, rollup);
         if casts_into_variables {
-            column.column_type = variable_projection_type(ExpressionType::from_column(&column.column_type, column.width), context.connection_collation).into_column();
+            column.column_type = variable_projection_type(column.column_type, context.connection_collation);
         }
         columns.push(column);
     }
@@ -411,11 +411,12 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         .zip(&anchor.projection)
         .enumerate()
         .map(|(index, (column, output))| OutputColumn {
-            expression: { let inferred = ExpressionType::from_column(&column.column_type,column.width);
-BoundExpr::OutputColumn {
+            expression: BoundExpr::OutputColumn {
                 index: crate::OutputOrdinal(index),
-                nullable: inferred.nullable, width_info: inferred.width(), return_type: Some(inferred.logical_type),
-            } },
+                nullable: column.column_type.nullable,
+                width_info: column.width,
+                return_type: Some(column.column_type.logical_type),
+            },
             source_name: output.source_name.clone(),
             original_name: None,
             display_name: output.display_name.clone(),

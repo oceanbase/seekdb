@@ -153,11 +153,7 @@ impl<'sql> TailInput<'sql> {
                             ColumnScope::Order,
                         ));
                     };
-                    { let inferred = column.expression.expression_type();
-BoundExpr::OutputColumn {
-                        index: crate::OutputOrdinal(index),
-                        nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
-                    } }
+                    column.reference(crate::OutputOrdinal(index))
                 }
                 OrderInput::Expression(operand) => {
                     let preferred = if let OperandInput::Column([name]) = operand {
@@ -192,9 +188,9 @@ BoundExpr::OutputColumn {
                     .map(|bound| {
                         bound.map(|expression| {
                             let cast_signed = expression
-                                .expression_type()
+                                .operand_type()
                                 .is_none_or(|column_type| {
-                                    !matches!(column_type.logical_type.integer_id(), Some(id) if id.is_signed_integer())
+                                    !matches!(column_type.integer_id(), Some(id) if id.is_signed_integer())
                                 });
                             LimitValue {
                                 expression,
@@ -290,11 +286,7 @@ fn find_output_column<E>(
         })
     });
     Ok(match found {
-        Some((index, column)) => OutputReference::Found({ let inferred = column.expression.expression_type();
-BoundExpr::OutputColumn {
-            index: crate::OutputOrdinal(index),
-            nullable: inferred.as_ref().is_none_or(|v| v.nullable), width_info: inferred.as_ref().map_or(sql_types::ColumnWidth::Default, |v| v.width()), return_type: inferred.map(|v| v.logical_type),
-        } }),
+        Some((index, column)) => OutputReference::Found(column.reference(crate::OutputOrdinal(index))),
         None => OutputReference::Missing,
     })
 }
