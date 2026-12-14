@@ -17,7 +17,7 @@ use charset::TextCollation;
 use std::mem::size_of;
 use std::sync::Arc;
 
-const TEXT: TextCollation = TextCollation::Utf8mb4GeneralCi;
+const TEXT: TextCollation = TextCollation::C;
 
 #[test]
 fn declarations_are_compact_and_thread_safe() {
@@ -102,7 +102,7 @@ fn logical_type_preserves_length_and_text_metadata_for_the_same_kind() {
     assert_eq!(first, other);
     assert_ne!(first, LogicalType::varchar(21, TEXT));
     assert_ne!(first, LogicalType::char(20, TEXT));
-    assert_ne!(first, LogicalType::varchar(20, TextCollation::Utf8mb4Bin));
+    assert_eq!(first.collation(), Some(TextCollation::C));
     assert_eq!(first.max_chars(), Some(20));
     assert_eq!(first.max_bytes(), Some(80));
     assert_eq!(first.collation(), Some(TEXT));
@@ -281,7 +281,7 @@ fn domain_identity_uses_ordered_labels_kind_and_collation_across_plans() {
         declared(Id::Set, [b"a", b"b"], TEXT),
         declared(Id::Enum, [b"b", b"a"], TEXT),
         declared(Id::Enum, [b"a", b"c"], TEXT),
-        declared(Id::Enum, [b"a", b"b"], TextCollation::Utf8mb4Bin),
+        declared(Id::Enum, [b"A", b"b"], TEXT),
     ] {
         assert_ne!(original, different);
     }

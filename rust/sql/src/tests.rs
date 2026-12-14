@@ -392,7 +392,6 @@ fn prepared_range_reuses_owned_plan_and_executes_typed_operators() {
 #[test]
 fn compile_settings_capture_lexical_semantics_and_literal_collation() {
     use crate::compiler::{CompileSettings, SqlMode};
-    use charset::TextCollation;
 
     let compile = |sql: &[u8], settings| {
         let parsed = parse_statement(sql, StackBounds { low: 0, high: usize::MAX }, settings)
@@ -414,10 +413,9 @@ fn compile_settings_capture_lexical_semantics_and_literal_collation() {
     let source = br"SELECT LENGTH('a\nb'), 'a'='A'";
     let first = compile(source, settings);
     settings.sql_mode = SqlMode::parse(b"NO_BACKSLASH_ESCAPES").unwrap();
-    settings.connection_collation = TextCollation::Utf8mb4Bin;
     let second = compile(source, settings);
     assert_eq!(run(&second), [vec![ScalarValue::bigint(4), ScalarValue::integer(0)]]);
-    assert_eq!(run(&first), [vec![ScalarValue::bigint(3), ScalarValue::integer(1)]]);
+    assert_eq!(run(&first), [vec![ScalarValue::bigint(3), ScalarValue::integer(0)]]);
 
     let bytes = b"SELECT LENGTH(X'FF'), CHAR_LENGTH(X'FF')";
     assert_eq!(run(&compile(bytes, settings)), [vec![ScalarValue::bigint(1), ScalarValue::bigint(1)]]);
@@ -443,7 +441,7 @@ fn prepared_plan_inputs_exclude_execution_only_sql_modes() {
         let changed = CompileSettings { sql_mode: SqlMode::parse(mode).unwrap(), ..base };
         assert!(!changed.same_plan_inputs(base));
     }
-    assert!(!CompileSettings { connection_collation: charset::TextCollation::Utf8mb4Bin, ..base }.same_plan_inputs(base));
+    assert!(CompileSettings { connection_collation: charset::TextCollation::C, ..base }.same_plan_inputs(base));
 }
 
 #[test]
@@ -541,11 +539,10 @@ fn unix_time_conversion_uses_the_offset_at_each_input_instant() {
 }
 
 #[test]
-fn explicit_collation_survives_composite_text_and_rejects_conflicts() {
-    use charset::TextCollation;
+fn explicit_collation_survives_composite_text_and_rejects_legacy_names() {
 
     let bounds = || StackBounds { low: 0, high: usize::MAX };
-    let sql = b"SELECT CASE WHEN 1=1 THEN 'a' COLLATE utf8mb4_bin ELSE 'A' END = 'A', CONCAT('a' COLLATE utf8mb4_bin,'A') = 'Aa'";
+    let sql = b"SELECT CASE WHEN 1=1 THEN 'a' COLLATE C ELSE 'A' END = 'A', CONCAT('a' COLLATE C,'A') = 'Aa'";
     let parsed = parse_statement(sql, bounds(), crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected SQL"));
     let Statement::Select { query, .. } = parsed.classify::<StorageError>()
@@ -566,13 +563,13 @@ fn explicit_collation_survives_composite_text_and_rejects_conflicts() {
         .unwrap_or_else(|_| panic!("expected SELECT")) else { panic!("expected SELECT") };
     assert!(matches!(
         prepare_select(b"test", query, false, || Ok(LocalCatalog)),
-        Err(StatementError::CollationConflict(TextCollation::Utf8mb4GeneralCi, TextCollation::Utf8mb4UnicodeCi)),
+        Err(StatementError::Unsupported),
     ));
 }
 
 #[test]
 fn membership_uses_three_valued_logic_for_lists() {
-    let sql = b"SELECT 2 IN (1,2,NULL), 3 IN (1,2,NULL), 2 NOT IN (1,2,NULL), 3 NOT IN (1,2), NULL NOT IN (1,2), 'a' IN ('b','A')";
+    let sql = b"SELECT 2 IN (1,2,NULL), 3 IN (1,2,NULL), 2 NOT IN (1,2,NULL), 3 NOT IN (1,2), NULL NOT IN (1,2), 'a' IN ('b','A'), 'a' IN ('b','a')";
     let parsed = parse_statement(
         sql,
         StackBounds {
@@ -604,6 +601,7 @@ fn membership_uses_three_valued_logic_for_lists() {
                     ScalarValue::integer(0),
                     ScalarValue::integer(1),
                     ScalarValue::null(LogicalType::I32),
+                    ScalarValue::integer(0),
                     ScalarValue::integer(1),
                 ]])
             );
@@ -1112,7 +1110,7 @@ fn typed_query_evaluation_uses_the_supplied_statement_date_and_time_zone() {
 fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     use executor::plan::{PhysicalNode, PhysicalPlan, Projection};
     use scalar::{BinaryOp, InputSlot, PhysicalExpr, PhysicalExprKind as Kind, TextCollation};
-    let text = TextCollation::Utf8mb4Bin;
+    let text = TextCollation::C;
     let int = ColumnDesc {
         logical_type: LogicalType::I64,
         nullable: false,
@@ -1224,7 +1222,7 @@ fn native_abs_and_round_execute_exact_values() {
 fn native_string_functions_use_bound_character_or_binary_output() {
     let sql = "SELECT SUBSTRING('é🙂Z', 2, 1), CONCAT('é', 123, -0.20), \
         CONCAT(X'61', '好'), SUBSTRING(X'E5A5BD', 2, 1), CONCAT('a', NULL), \
-        CONCAT('é' COLLATE utf8mb4_bin, '好')";
+        CONCAT('é' COLLATE C, '好')";
     let statement = parse_statement(sql.as_bytes(), StackBounds { low: 0, high: usize::MAX }, crate::CompileSettings::default())
         .unwrap_or_else(|_| panic!("expected string projections"));
     let Statement::Select { query, .. } = statement.classify::<StorageError>()
@@ -1260,7 +1258,7 @@ fn native_string_functions_use_bound_character_or_binary_output() {
     assert!(
         matches!(result[5].view(), ScalarValueView::Text { bytes, collation: text_type, .. }
         if bytes == "é好".as_bytes()
-        && text_type == charset::TextCollation::Utf8mb4Bin)
+        && text_type == charset::TextCollation::C)
     );
 }
 
@@ -1278,16 +1276,16 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
             Ok(())
         }).map(|()| rows)
     };
-    let rows = run("SELECT CHARSET('😀'), COLLATION('ß' COLLATE UTF8_UNICODE_CI), \
+    let rows = run("SELECT CHARSET('😀'), COLLATION('ß' COLLATE C), \
                           COLLATION(NULL), COLLATION(X'FF'), CHARSET(X'FF'), CHARSET(42), CHARSET(NULL), \
-                          'x' COLLATE utf8_bin = 'x ', X'78' = X'7820'").unwrap();
+                          'x' COLLATE C = 'x ', X'78' = X'7820'").unwrap();
     let [row] = rows.as_slice() else {
         panic!("expected a single row");
     };
     for (label, expected) in
         row[..4]
             .iter()
-            .zip(["utf8mb4", "utf8mb4_unicode_ci", "binary", "binary"])
+            .zip(["utf8mb4", "C", "binary", "binary"])
     {
         assert!(
             matches!(label.view(), ScalarValueView::Text { bytes, collation: text_type, .. }
@@ -1297,7 +1295,7 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
     assert!(row[4..7]
         .iter()
         .all(|v| v.is_null() && v.to_logical_type().max_chars().is_some()));
-    assert_eq!(&row[7..], [ScalarValue::integer(1), ScalarValue::integer(0)]);
+    assert_eq!(&row[7..], [ScalarValue::integer(0), ScalarValue::integer(0)]);
     assert!(run("SELECT CHARSET(9223372036854775807 * 2)").is_err());
     assert!(run("SELECT COLLATION(9223372036854775807 * 2)").is_err());
 }

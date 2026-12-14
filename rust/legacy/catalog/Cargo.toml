@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+charset = { path = "../../charset" }
 catalog-metadata = { path = "../../catalog-metadata" }
 types = { path = "../../types", default-features = false, features = ["logical"] }
 table-access = { path = "../table-access" }

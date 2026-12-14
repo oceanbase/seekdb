@@ -192,9 +192,13 @@ fn parse(text: &str) -> io::Result<FileValues> {
         } else {
             Input::Text(decoded)
         };
-        let value = input
-            .parse(key)
-            .map_err(|error| invalid(&error.to_string()))?;
+        let value = input.parse(key).map_err(|error| {
+            if key.is_collation() {
+                invalid(&format!("{error}. Only C is supported. Migrate legacy databases before changing this setting"))
+            } else {
+                invalid(&error.to_string())
+            }
+        })?;
         if values.insert(key, value).is_some() {
             return Err(invalid("duplicate configuration key"));
         }
@@ -363,35 +367,39 @@ mod tests {
     }
 
     #[test]
-    fn numeric_config_and_sql_aliases_are_saved_as_canonical_names() {
+    fn old_config_is_rejected_and_aliases_are_saved_as_canonical_names() {
         let directory = Directory::new();
         let path = directory.0.join(PATH);
         Config::install(&path, Values::new()).unwrap();
+        for option in [
+            "collation_connection = 224",
+            "character_set_client = 45",
+            "collation_server = utf8mb4_general_ci",
+            "collation_connection = utf8mb4_bin",
+        ] {
+            fs::write(&path, option).unwrap();
+            assert!(Config::open(&path, Values::new()).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), option);
+        }
         fs::write(
             &path,
-            "collation_connection = 224\ncharacter_set_client = 45\n",
+            "collation_connection = C\ncharacter_set_client = utf8\n",
         )
         .unwrap();
         let config = Config::open(&path, Values::new()).unwrap();
         let key = Key::COLLATION_CONNECTION;
-        assert_eq!(
-            config.snapshot().effective.get(key),
-            &key.parse("utf8mb4_unicode_ci").unwrap()
-        );
         config
-            .update(&[(key, Some(Input::Text("utf8_bin".to_owned())))])
+            .update(&[(key, Some(Input::Text("c".to_owned())))])
             .unwrap();
         let saved = fs::read_to_string(&path).unwrap();
-        assert!(saved
-            .lines()
-            .any(|line| line == "collation_connection = utf8mb4_bin"));
+        assert!(saved.lines().any(|line| line == "collation_connection = C"));
         assert!(saved
             .lines()
             .any(|line| line == "character_set_client = utf8mb4"));
         let reopened = Config::open(&path, Values::new()).unwrap();
         assert_eq!(
             reopened.snapshot().effective.get(key),
-            &key.parse("46").unwrap()
+            &key.parse("C").unwrap()
         );
     }
 

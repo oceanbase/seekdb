@@ -145,7 +145,8 @@ def check_parallel_range_scan(conn):
     aggregate = ("SELECT /*+ PARALLEL(4) */ COUNT(*),SUM(id),SUM(LENGTH(pad)) "
                  "FROM native_sampling.parallel_ranges")
     expect(query(conn, aggregate), ((4300, sum(range(1, 4301)), 4300 * 4096),))
-    expect(query(conn, aggregate + " WHERE tag='tag' AND id>382 AND id<=3888"),
+    expect(query(conn, aggregate + " WHERE tag='tag'"), ((0, None, None),))
+    expect(query(conn, aggregate + " WHERE tag='Tag' AND id>382 AND id<=3888"),
            ((3506, sum(range(383, 3889)), 3506 * 4096),))
     for bounds in (((1, 1200), (1700, 2800), (3300, 4300)),
                    ((1, 1700), (1200, 2800), (2800, 4300))):
@@ -154,7 +155,7 @@ def check_parallel_range_scan(conn):
         expect(query(conn, aggregate + " WHERE " + " OR ".join(predicates)),
                ((len(ids), sum(ids), len(ids) * 4096),))
     expect(query(conn, "SELECT /*+ PARALLEL(4) */ id FROM native_sampling.parallel_ranges "
-                       "WHERE tag='TAG' AND id>1100 AND id<1650 ORDER BY id DESC"),
+                       "WHERE tag='Tag' AND id>1100 AND id<1650 ORDER BY id DESC"),
            tuple((i,) for i in range(1649, 1100, -1)))
 
 
@@ -205,7 +206,7 @@ def check_range_estimation(conn):
 
 def create_parallel_range_scan(conn):
     query(conn, "CREATE TABLE native_sampling.parallel_ranges("
-                "tag VARCHAR(16) COLLATE utf8mb4_unicode_ci, id INT, pad VARBINARY(4096), "
+                "tag VARCHAR(16) COLLATE C, id INT, pad VARBINARY(4096), "
                 "PRIMARY KEY(tag,id)) ORGANIZATION INDEX")
     for start in range(1, 4301, 100):
         values = ",".join(f"('Tag',{i},REPEAT('x',4096))" for i in range(start, min(start + 100, 4301)))
@@ -217,12 +218,12 @@ def create_parallel_range_scan(conn):
 
 
 def check_string_rows(conn):
-    expect(query(conn, "SELECT value_bytes FROM native_strings.by_name WHERE name='ALPHA' AND seq=1"),
+    expect(query(conn, "SELECT value_bytes FROM native_strings.by_name WHERE name='Alpha' AND seq=1"),
            ((b"a\x00",),))
-    expect(query(conn, "SELECT seq FROM native_strings.by_name WHERE name='aLPHA' ORDER BY seq DESC"),
-           ((2,), (1,)))
+    expect(query(conn, "SELECT seq FROM native_strings.by_name WHERE name='aLPHA' ORDER BY seq DESC"), ())
+    expect(query(conn, "SELECT seq FROM native_strings.by_name WHERE name='alpha'"), ((2,),))
     expect(query(conn, "SELECT name FROM native_strings.by_name WHERE name<'bETA' ORDER BY name,seq"),
-           (("Alpha",), ("alpha",)))
+           (("Alpha",), ("Beta",), ("alpha",)))
     expect(query(conn, "SELECT k,tag FROM native_strings.by_bytes WHERE k >= X'6100' ORDER BY k,seq"),
            ((b"a\x00", "prefix"), (b"a" + bytes(1024), "long"), (b"a\x00\xff", "suffix")))
 
@@ -230,7 +231,7 @@ def check_string_rows(conn):
 def create_string_rows(conn):
     query(conn, "CREATE DATABASE native_strings")
     query(conn, "CREATE TABLE native_strings.by_name ("
-                "name VARCHAR(24) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci, "
+                "name VARCHAR(24) CHARACTER SET utf8mb4 COLLATE C, "
                 "seq INT, value_bytes VARBINARY(32), PRIMARY KEY(name,seq))")
     query(conn, "INSERT INTO native_strings.by_name VALUES "
                 "('Alpha',1,X'6100'),('alpha',2,X'62'),('Beta',1,X'63')")
@@ -246,11 +247,11 @@ def create_string_rows(conn):
         expect_no_sstables(conn, tablet)
     check_string_rows(conn)
     try:
-        query(conn, "INSERT INTO native_strings.by_name VALUES('ALPHA ',1,X'ff')")
+        query(conn, "INSERT INTO native_strings.by_name VALUES('Alpha',1,X'ff')")
     except pymysql.IntegrityError as error:
         expect(error.args[0], 1062)
     else:
-        raise AssertionError("insert accepted a collation-equivalent disk-only key")
+        raise AssertionError("insert accepted a duplicate disk-only key")
 
 
 SCALAR_TABLE = "native_rows.scalar_rows"
@@ -289,7 +290,7 @@ def create_extended_keys(conn):
     query(conn, "INSERT INTO native_strings.enum_keys VALUES "
                 "('z','x,y',1),('a','y',2),('z','',3),('no','x',4)")
     query(conn, "CREATE TABLE native_strings.text_prefix "
-                "(id INT PRIMARY KEY, body TEXT COLLATE utf8mb4_general_ci) LOB_INROW_THRESHOLD=1024")
+                "(id INT PRIMARY KEY, body TEXT COLLATE C) LOB_INROW_THRESHOLD=1024")
     query(conn, "INSERT INTO native_strings.text_prefix VALUES "
                 "(1,CONCAT('Abcd',REPEAT('a',6000))),(2,CONCAT('efgh',REPEAT('b',6000))),(3,NULL)")
     query(conn, "CREATE UNIQUE INDEX ux_body ON native_strings.text_prefix(body(4))")

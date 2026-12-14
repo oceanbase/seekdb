@@ -35,7 +35,7 @@ pub(crate) fn into_placement_error<E>(nested: bool, view_definition: bool) -> Op
 
 pub use crate::bound::{OutputTarget, FileOutput, FileSetting, FileSize, CsvSetting, CsvExpression, CsvError, FileField, FileFieldKind};
 
-pub(crate) fn variable_projection_type(mut column_type: ColumnDesc, collation: u16) -> ColumnDesc {
+pub(crate) fn variable_projection_type(mut column_type: ColumnDesc, collation: charset::TextCollation) -> ColumnDesc {
     if !matches!(
         column_type.id(),
         LogicalTypeId::DateTime | LogicalTypeId::Timestamp | LogicalTypeId::Date | LogicalTypeId::Time
@@ -44,7 +44,7 @@ pub(crate) fn variable_projection_type(mut column_type: ColumnDesc, collation: u
         return column_type;
     }
     // Match the implicit temporal cast applied while materializing INTO.
-    column_type.logical_type = crate::types::string(LogicalTypeId::Varchar, 64, collation)
+    column_type.logical_type = crate::types::string(LogicalTypeId::Varchar, 64, Some(collation))
         .expect("validated connection collation");
     column_type
 }

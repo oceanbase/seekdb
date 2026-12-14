@@ -32,7 +32,8 @@ fn index_datum<'a>(cell: &ffi::PhysicalIndexCell<'a>) -> Option<(Datum<'a>, Opti
         Kind::Null => (Datum::Value(Cell::Null), None),
         Kind::Signed => (Datum::Value(Cell::Signed(cell.integer)), Some(ColumnOrder::Signed)),
         Kind::Binary => (Datum::Value(Cell::Bytes(cell.bytes)), Some(ColumnOrder::Binary)),
-        Kind::Utf8mb4GeneralCi => (Datum::Value(Cell::Bytes(cell.bytes)), Some(ColumnOrder::Utf8mb4GeneralCi)),
+        // Never treat an old text key as an opaque byte key.
+        Kind::LegacyText => return None,
         Kind::Maximum => (Datum::Maximum, None),
         _ => return None,
     })
@@ -155,8 +156,8 @@ pub(crate) mod ffi {
         Null,
         Signed,
         Binary,
-        Utf8mb4GeneralCi,
-        Maximum,
+        LegacyText = 4,
+        Maximum = 5,
     }
 
     struct PhysicalIndexCell<'a> {

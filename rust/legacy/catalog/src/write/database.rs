@@ -32,7 +32,7 @@ pub(crate) fn create(statement: &mut Statement<'_>, definition: &DatabaseDefinit
     let definition_fields = [
         ("database_name", Bytes(definition.name)),
         ("database_id", Integer(id)),
-        ("collation_type", Integer(i64::from(definition.collation.catalog_id()))),
+        ("collation_type", Integer(super::legacy_collation_id(definition.collation)?)),
         ("comment", Bytes(b"")),
         ("read_only", Integer(0)),
         ("in_recyclebin", Integer(0)),

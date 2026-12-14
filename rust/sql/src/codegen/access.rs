@@ -17,15 +17,14 @@
 mod fulltext;
 pub(super) use fulltext::{fulltext_search, match_predicate};
 use crate::logical_plan::Unsupported;
-use catalog_metadata::{column_history::ColumnKind, FulltextIndex};
+use catalog_metadata::FulltextIndex;
 use executor::plan::{PrimaryKeySelection, PrimaryKeyOperand};
 use values::ScalarValue;
 use binding::bound::{
-    BoundParameter, ColumnRef, Comparison, BoundExpr, LiteralForm, BoundPredicate, RelationId,
+    BoundParameter, ColumnRef, Comparison, BoundExpr, BoundPredicate, RelationId,
     BoundColumnRef,
 };
-use types::LogicalTypeId;
-use charset::compat::BINARY_COLLATION;
+#[cfg(test)]
 use charset::TextCollation;
 
 pub(super) enum AccessStrategy<I> {
@@ -131,34 +130,8 @@ fn primary_range(filter: &[BoundPredicate], id: u64) -> Option<PrimaryKeySelecti
 
 pub(super) fn index_search_key(filter: &[BoundPredicate], column_id: u64) -> Option<ScalarValue> {
     equalities(filter, column_id).find_map(|(column, expression)| match expression {
-        BoundExpr::SignedInteger { value, .. } => Some(ScalarValue::bigint(*value)),
-        BoundExpr::Literal(literal)
-            if column.column_type.id() == LogicalTypeId::Varchar
-                && column.column_type.collation()
-                    == literal
-                        .return_type
-                        .collation()
-                        .map_or(BINARY_COLLATION, TextCollation::catalog_id) =>
-        {
-            match (
-                literal
-                    .return_type
-                    .collation()
-                    .map_or(BINARY_COLLATION, TextCollation::catalog_id),
-                literal.form,
-            ) {
-                (BINARY_COLLATION, LiteralForm::Hex | LiteralForm::Text) => {
-                    Some(ScalarValue::binary(literal.bytes.as_ref().into()))
-                }
-                (id, LiteralForm::Text) => {
-                    let rule = TextCollation::from_catalog_id(id)?;
-                    ColumnKind::Utf8mb4(rule)
-                        .supports_native_index_key()
-                        .then(|| ScalarValue::text(literal.bytes.as_ref().into(), rule))
-                }
-                _ => None,
-            }
-        }
+        BoundExpr::SignedInteger { value, .. }
+            if column.column_type.id().is_signed_integer() => Some(ScalarValue::bigint(*value)),
         _ => None,
     })
 }
@@ -181,7 +154,7 @@ pub(super) fn join_keys(conditions: &[BoundPredicate]) -> Result<(ColumnRef, u64
     if outer_key.relation != RelationId(0)
         || inner_key.relation != RelationId(1)
         || outer_key.column_type.id() != inner_key.column_type.id()
-        || outer_key.column_type.collation() != inner_key.column_type.collation()
+        || !outer_key.column_type.id().is_signed_integer()
     {
         return Err(Unsupported.into());
     }
@@ -192,10 +165,10 @@ pub(super) fn join_keys(conditions: &[BoundPredicate]) -> Result<(ColumnRef, u64
 #[cfg(test)]
 mod tests {
     use super::*;
-    use binding::bound::{BoundLiteral, CatalogColumnId, ColumnIdentity, ComparisonType};
+    use binding::bound::{BoundLiteral, LiteralForm, CatalogColumnId, ColumnIdentity, ComparisonType};
 
     #[test]
-    fn text_index_lookup_preserves_the_supported_collation() {
+    fn native_index_lookup_rejects_text_even_with_the_default_collation() {
         let lookup = |rule: TextCollation| {
             let column_type =
                 types::ColumnDesc::new(types::LogicalType::varchar(12, rule), false);
@@ -217,11 +190,6 @@ mod tests {
             };
             index_search_key(&[predicate], 17)
         };
-        assert!(
-            matches!(lookup(TextCollation::Utf8mb4GeneralCi).as_ref().map(ScalarValue::view), Some(values::ScalarValueView::Text { bytes, collation: text_type, .. })
-            if bytes == "É".as_bytes() && text_type == TextCollation::Utf8mb4GeneralCi)
-        );
-        assert!(lookup(TextCollation::Utf8mb4UnicodeCi).is_none());
-        assert!(lookup(TextCollation::Utf8mb4Bin).is_none());
+        assert!(lookup(TextCollation::C).is_none());
     }
 }

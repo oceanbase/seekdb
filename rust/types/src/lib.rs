@@ -52,15 +52,12 @@ mod enum_set_tests {
         let a = Arc::<[u8]>::from(b"a".as_slice());
         let b = Arc::<[u8]>::from(b"b".as_slice());
         let en = |labels, collation| LogicalType::enumeration(labels, collation).unwrap();
-        let ci = TextCollation::Utf8mb4GeneralCi;
-        let original = en(vec![a.clone(), b.clone()], ci);
+        let rule = TextCollation::C;
+        let original = en(vec![a.clone(), b.clone()], rule);
         assert_eq!(original, original.clone());
-        assert_ne!(original, en(vec![b.clone(), a.clone()], ci));
-        assert_ne!(
-            original,
-            en(vec![a.clone(), b.clone()], TextCollation::Utf8mb4Bin)
-        );
-        assert_ne!(original, LogicalType::set(vec![a, b], ci).unwrap());
+        assert_ne!(original, en(vec![b.clone(), a.clone()], rule));
+        assert_eq!(original.collation(), Some(TextCollation::C));
+        assert_ne!(original, LogicalType::set(vec![a, b], rule).unwrap());
     }
 }
 

@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn restore_keeps_declarations_nulls_order_and_arbitrary_bytes() {
-        let text = TextCollation::Utf8mb4Bin;
+        let text = TextCollation::C;
         let t = LogicalType::varchar(512, text);
         let b = LogicalType::blob(scalar::LogicalTypeId::LongBlob).unwrap();
         let values = vec![

@@ -22,7 +22,7 @@ use std::{borrow::Cow, collections::HashSet};
 use parser::{LoadFormatKind, Node, NodeKind};
 
 use crate::{
-    scalar::{cast_target_collation, name_case_collation, MAX_EXPRESSION_DEPTH},
+    scalar::{cast_target_collation, MAX_EXPRESSION_DEPTH},
     Arithmetic, ArithmeticOperator, BindError, BitwiseOperator, BoundCase, CastOutput, CatalogSnapshot,
     ColumnScope, Comparison, BoundExpr, Namespace, OperandInput, ParameterFacts,
     BoundPredicate, BindingContext,
@@ -113,7 +113,6 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             target,
             "json_query",
             operands.into_boxed_slice(),
-            context,
             collation,
         ));
     }
@@ -139,7 +138,6 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
             target,
             "json_value",
             operands.into_boxed_slice(),
-            context,
             collation,
         ));
     }
@@ -339,12 +337,7 @@ fn bind_set_value<C: CatalogSnapshot + ParameterFacts>(
         let Some(value) = bind_set_value(value, context, catalog, depth + 1)? else {
             return Ok(None);
         };
-        let Some(name) = name_case_collation(name, Some(context.case_sensitive_table_names), false)
-            .catalog_name(name)
-        else {
-            return Ok(None);
-        };
-        let Some(collation) = catalog.explicit_collation(name, 0) else {
+        let Some(collation) = charset::TextCollation::from_sql_name(name) else {
             return Ok(None);
         };
         return Ok(Some(BoundExpr::Collate {

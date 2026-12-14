@@ -14,19 +14,17 @@
 
 //! Binding rules for computed declarations. Width and nullability remain
 //! properties of the source expression or output column.
-pub use catalog_metadata::{ColumnWidth, integer_display_precision};
-pub use charset::compat::{BINARY_COLLATION, BINARY_COLLATION_NAME, max_bytes_per_unit};
-pub use ::types::{ColumnDesc, LogicalTypeId};
 use ::types::LogicalType;
+pub use ::types::{ColumnDesc, LogicalTypeId};
+pub use catalog_metadata::{integer_display_precision, ColumnWidth};
 use charset::TextCollation;
 
-pub(crate) fn collation_id(declaration: &LogicalType) -> u16 {
+/// String conversion of JSON yields UTF-8. Raw byte strings have no collation.
+pub(crate) fn string_collation(declaration: &LogicalType) -> Option<TextCollation> {
     if declaration.id() == LogicalTypeId::Json {
-        TextCollation::Utf8mb4Bin.catalog_id()
+        Some(TextCollation::DEFAULT)
     } else {
-        declaration
-            .collation()
-            .map_or(BINARY_COLLATION, TextCollation::catalog_id)
+        declaration.collation()
     }
 }
 
@@ -54,25 +52,23 @@ pub(crate) fn temporal(id: LogicalTypeId, scale: i16) -> Option<LogicalType> {
     Some(temporal)
 }
 
-pub(crate) fn string(id: LogicalTypeId, length: i32, collation: u16) -> Option<LogicalType> {
+pub(crate) fn string(
+    id: LogicalTypeId,
+    length: i32,
+    collation: Option<TextCollation>,
+) -> Option<LogicalType> {
     use LogicalTypeId::*;
-    let binary = collation == BINARY_COLLATION;
+    let binary = collation.is_none();
     let logical_type = match id {
         Char | Binary if binary => LogicalType::binary(length.try_into().ok()?),
         Varchar | Varbinary if binary => LogicalType::varbinary(length.try_into().ok()?),
-        Char => LogicalType::char(
-            length.try_into().ok()?,
-            TextCollation::from_catalog_id(collation)?,
-        ),
-        Varchar => LogicalType::varchar(
-            length.try_into().ok()?,
-            TextCollation::from_catalog_id(collation)?,
-        ),
+        Char => LogicalType::char(length.try_into().ok()?, collation?),
+        Varchar => LogicalType::varchar(length.try_into().ok()?, collation?),
         _ => {
             if binary {
                 LogicalType::blob(id.blob_id()?)?
             } else {
-                LogicalType::text(id, TextCollation::from_catalog_id(collation)?)?
+                LogicalType::text(id, collation?)?
             }
         }
     };

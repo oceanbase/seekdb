@@ -33,7 +33,7 @@ use crate::grouping::bind_column_reference;
 use crate::namespace::{bind_column, bind_catalog_column, bind_outer_column, bind_subquery, FulltextMatches, Namespace};
 use crate::predicate::PredicateInput;
 use crate::tail::{catalog_output_column, OutputReference};
-use crate::types::{self, collation_id, ColumnWidth, LogicalTypeId, BINARY_COLLATION};
+use crate::types::{self, string_collation, ColumnWidth, LogicalTypeId};
 use crate::window::WindowInput;
 use crate::{
     integral_literal_precision, ordinary_column_path, Arithmetic, ArithmeticOperator, BindError, BitwiseOperator,
@@ -41,65 +41,31 @@ use crate::{
     BindingContext, TemporalConversionError, TemporalKind, TemporalValue, BoundColumnRef,
 };
 
-const UTF8MB4_BIN_COLLATION: u16 = TextCollation::Utf8mb4Bin.catalog_id();
 pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
-
-pub(crate) enum NameCaseCollation {
-    Catalog,
-    Unknown,
-    Binary,
-    General,
-    Elide,
-}
-
-impl NameCaseCollation {
-    pub(crate) fn catalog_name(self, spelling: &[u8]) -> Option<&[u8]> {
-        match self {
-            Self::Catalog => Some(spelling),
-            Self::Binary => Some(b"utf8mb4_bin"),
-            Self::General => Some(b"utf8mb4_general_ci"),
-            Self::Unknown | Self::Elide => None,
-        }
-    }
-}
-
-pub(crate) fn name_case_collation(
-    name: &[u8],
-    case_sensitive: Option<bool>,
-    system_view: bool,
-) -> NameCaseCollation {
-    if !name.eq_ignore_ascii_case(b"utf8mb4_name_case") {
-        return NameCaseCollation::Catalog;
-    }
-    match case_sensitive {
-        None => NameCaseCollation::Unknown,
-        Some(true) => NameCaseCollation::Binary,
-        Some(false) if system_view => NameCaseCollation::Elide,
-        Some(false) => NameCaseCollation::General,
-    }
-}
 
 pub use crate::bound::CastOutput;
 
+/// Outer None rejects an unsupported charset. A valid cast may produce
+/// bytes or a non-string type, both of which carry no text collation.
 pub(crate) fn cast_target_collation(
     target: CastSyntax,
     charset: &[u8],
     context: BindingContext<'_>,
     catalog: &impl crate::CatalogSnapshot,
-) -> Option<u16> {
+) -> Option<Option<TextCollation>> {
     match target {
-        CastSyntax::Json => Some(UTF8MB4_BIN_COLLATION),
+        CastSyntax::Json => Some(Some(TextCollation::DEFAULT)),
         CastSyntax::String {
             kind: StringCastKind::Char,
             ..
         } => {
             if charset.is_empty() {
-                Some(context.cast_default_collation)
+                Some(Some(context.cast_default_collation))
             } else {
-                catalog.charset_collation(charset)
+                catalog.charset_collation(charset).map(Some)
             }
         }
-        _ => Some(BINARY_COLLATION),
+        _ => Some(None),
     }
 }
 
@@ -288,8 +254,8 @@ impl<'sql> OperandInput<'sql> {
                 || (literal.kind == LiteralKind::Binary && !charset.is_empty())
             {
                 let collation = match charset {
-                    "" => context.connection_collation,
-                    name => charset::CharacterSet::from_sql_name(name.as_bytes())?.default_collation().catalog_id(),
+                    "" => Some(context.connection_collation),
+                    name => Some(charset::CharacterSet::from_sql_name(name.as_bytes())?.default_collation()),
                 };
                 let (bytes, form) = if literal.kind == LiteralKind::Binary {
                     (Cow::Owned(parser::decode_binary_literal(literal.text, literal.binary_notation)), LiteralForm::Hex)
@@ -940,7 +906,7 @@ impl<'sql> OperandInput<'sql> {
                     if matches!(function, StringEditFunction::ConvertCharset) {
                         crate::type_rules::bind_string_parameter(
                             &mut value,
-                            context.connection_collation,
+                            Some(context.connection_collation),
                         );
                     }
                     operands.push(value);
@@ -983,7 +949,7 @@ impl<'sql> OperandInput<'sql> {
                         };
                         collation
                     }
-                    _ => 0,
+                    _ => None,
                 };
                 let mut values = Vec::with_capacity(operands.len());
                 for operand in operands {
@@ -1145,7 +1111,7 @@ impl<'sql> OperandInput<'sql> {
                     Self::StringEdit(function, name, _) => {
                         if *function == StringEditFunction::Substring {
                             let [source, positions @ ..] = values.as_mut_slice() else { return Ok(None) };
-                            crate::type_rules::bind_string_parameter(source, context.connection_collation);
+                            crate::type_rules::bind_string_parameter(source, Some(context.connection_collation));
                             for position in positions {
                                 crate::type_rules::bind_integer_parameter(position);
                             }
@@ -1195,7 +1161,7 @@ impl<'sql> OperandInput<'sql> {
                         };
                         crate::type_rules::bind_string_parameter(
                             value,
-                            context.connection_collation,
+                            Some(context.connection_collation),
                         );
                         let (return_type, precision, nullable) = result
                             .map_or((None, -1, true), |(declaration, width, nullable)| {
@@ -1234,7 +1200,6 @@ impl<'sql> OperandInput<'sql> {
                                 *target,
                                 name,
                                 operands,
-                                context,
                                 returning_collation,
                             ),
                             _ => json_document(*function, name, operands),
@@ -1263,7 +1228,6 @@ impl<'sql> OperandInput<'sql> {
                         }
                     }
                     Self::Concat(syntax, _) => {
-                        crate::type_rules::explicit_collation(&values)?;
                         let Some(result) =
                             concat_type(&values, *syntax, context.connection_collation)
                         else {
@@ -1309,36 +1273,28 @@ impl<'sql> OperandInput<'sql> {
             Self::Case(case) => return case.bind(scope, context, location, parameters),
             Self::Collate { value, name } => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
-                let alias = name_case_collation(
-                    name, Some(context.case_sensitive_table_names), context.system_view,
-                );
-                if matches!(alias, NameCaseCollation::Elide) {
-                    return Ok(Some(value));
-                }
-                let Some(name) = alias.catalog_name(name) else { return Ok(None) };
-                let (length, input_collation) = if crate::set::is_null_output(&value) {
-                    (0, 0)
+                let Some(collation) = TextCollation::from_sql_name(name) else {
+                    return Ok(None);
+                };
+                let length = if crate::set::is_null_output(&value) {
+                    0
                 } else {
                     let Some(input) = value.operand_type() else {
                         return Ok(None);
                     };
                     if input.is_integer() {
-                        let Some(width) =
-                            encoding_input_width(&value, context.connection_collation)
+                        let Some(width) = encoding_input_width(&value, context.connection_collation)
                         else {
                             return Ok(None);
                         };
-                        (width, 0)
-                    } else if input.text_collation().is_some() || input.is_binary_string() {
-                        (value.length(), collation_id(input))
+                        width
+                    } else if input.text_collation().is_some() {
+                        value.length()
                     } else {
                         return Ok(None);
                     }
                 };
-                let Some(collation) = parameters.explicit_collation(name, input_collation) else {
-                    return Ok(None);
-                };
-                let Some(return_type) = types::string(LogicalTypeId::Varchar, length, collation)
+                let Some(return_type) = types::string(LogicalTypeId::Varchar, length, Some(collation))
                 else {
                     return Ok(None);
                 };
@@ -1388,7 +1344,7 @@ impl<'sql> OperandInput<'sql> {
                     CastSyntax::Double => (LogicalType::F64, ColumnWidth::Default),
                     CastSyntax::Json => {
                         let Some((length, _)) =
-                            inferred_string_cast_length(&value, collation, context)
+                            inferred_string_cast_length(&value, collation)
                         else {
                             return Ok(None);
                         };
@@ -1398,7 +1354,7 @@ impl<'sql> OperandInput<'sql> {
                         let (id, length) = if length > 0 {
                             string_cast_type(length, collation)
                         } else {
-                            let Some((length, _)) = inferred_string_cast_length(&value, collation, context) else {
+                            let Some((length, _)) = inferred_string_cast_length(&value, collation) else {
                                 return Ok(None);
                             };
                             (LogicalTypeId::Varchar, length)
@@ -1791,8 +1747,7 @@ pub(crate) fn json_returning(
     target: CastSyntax,
     name: &str,
     operands: Box<[BoundExpr]>,
-    context: BindingContext<'_>,
-    returning_collation: u16,
+    returning_collation: Option<TextCollation>,
 ) -> Option<BoundExpr> {
     if operands.iter().any(|operand| operand.value_width() != 1) {
         return None;
@@ -1855,7 +1810,7 @@ pub(crate) fn json_returning(
                 match input.id() {
                     LogicalTypeId::Json => 1,
                     LogicalTypeId::Varchar if matches!(document, BoundExpr::Literal(_)) => {
-                        inferred_string_cast_length(document, returning_collation, context)?.0
+                        inferred_string_cast_length(document, returning_collation)?.0
                     }
                     _ if input.text_collation().is_some() => document.length(),
                     _ if crate::set::is_null_output(document) => 0,
@@ -1908,7 +1863,7 @@ pub(crate) fn json_document(
             ))
         }
         JsonDocumentFunction::Type => Some((
-            LogicalType::varchar("UNSIGNED INTEGER".len() as u32, TextCollation::Utf8mb4Bin),
+            LogicalType::varchar("UNSIGNED INTEGER".len() as u32, TextCollation::DEFAULT),
             ColumnWidth::Default,
         )),
         JsonDocumentFunction::Contains
@@ -1918,7 +1873,7 @@ pub(crate) fn json_document(
         JsonDocumentFunction::Unquote
         | JsonDocumentFunction::Pretty
         | JsonDocumentFunction::Quote => Some((
-            LogicalType::text(LogicalTypeId::LongText, TextCollation::Utf8mb4Bin)?,
+            LogicalType::text(LogicalTypeId::LongText, TextCollation::DEFAULT)?,
             ColumnWidth::Length(MAX_LONG_TEXT_LENGTH),
         )),
         JsonDocumentFunction::Extract
@@ -1956,7 +1911,7 @@ pub(crate) fn json_document(
 fn string_integer_type(
     function: StringIntegerFunction,
     operands: &[BoundExpr],
-    connection_collation: u16,
+    connection_collation: TextCollation,
 ) -> Option<(LogicalType, i16, bool)> {
     if operands.iter().any(|operand| operand.value_width() != 1) {
         return None;
@@ -2044,9 +1999,9 @@ pub(crate) fn bind_charset_function(
         _ => return None,
     };
     let collation = match charset {
-        Some(name) => catalog.charset_collation(name)?,
+        Some(name) => Some(catalog.charset_collation(name)?),
         // CHAR(n, ...) constructs raw bytes unless USING explicitly requests text.
-        None if function == StringEditFunction::CharacterCodes => BINARY_COLLATION,
+        None if function == StringEditFunction::CharacterCodes => None,
         None => return None,
     };
     let (return_type, nullable) = if let Some(context) = context {
@@ -2075,7 +2030,7 @@ pub(crate) fn bind_charset_function(
     };
     if let Some(charset) = charset {
         operands.push(text_literal(
-            Cow::Borrowed(charset), TextCollation::DEFAULT.catalog_id(), LiteralForm::Text,
+            Cow::Borrowed(charset), Some(TextCollation::DEFAULT), LiteralForm::Text,
         )?);
     }
     Some(BoundExpr::StringEdit {
@@ -2094,20 +2049,19 @@ pub(crate) fn bind_charset_function(
 struct StringBounds {
     id: LogicalTypeId,
     length: i32,
-    collation: u16,
+    collation: Option<TextCollation>,
 }
 
 impl StringBounds {
-    fn new(id: LogicalTypeId, length: i32, collation: u16) -> Option<Self> {
+    fn new(id: LogicalTypeId, length: i32, collation: Option<TextCollation>) -> Option<Self> {
         use LogicalTypeId::*;
-        let id = if collation == BINARY_COLLATION {
+        let id = if collation.is_none() {
             match id {
                 Char | Binary => Binary,
                 Varchar | Varbinary => Varbinary,
                 _ => id.blob_id()?,
             }
         } else {
-            TextCollation::from_catalog_id(collation)?;
             id
         };
         if length < 0 && matches!(id, Char | Varchar | Binary | Varbinary) {
@@ -2142,7 +2096,7 @@ fn string_edit_type(
         return StringBounds::new(
             LogicalTypeId::Varchar,
             collation_label_width(4),
-            TextCollation::DEFAULT.catalog_id(),
+            Some(TextCollation::DEFAULT),
         );
     }
     if matches!(
@@ -2258,7 +2212,7 @@ fn string_edit_type(
                 WidthInput::Dynamic => i64::MAX,
             };
             let (scalar, length) = StringWidthClass::classify(width).result_type();
-            StringBounds::new(scalar, length, connection_collation)
+            StringBounds::new(scalar, length, Some(connection_collation))
         }
         StringEditFunction::LeftPad | StringEditFunction::RightPad => {
             let count = integer_width_input(&operands[1])?;
@@ -2299,7 +2253,7 @@ fn string_edit_type(
             };
             StringBounds::new(scalar, length, output.collation)
         }
-        StringEditFunction::Substring => substring_type(operands, output, context),
+        StringEditFunction::Substring => substring_type(operands, output),
         StringEditFunction::SubstringIndex => {
             integer_width_input(&operands[2])?;
             let collation =
@@ -2362,7 +2316,7 @@ fn base_conversion_type(
                     ),
                 }
             };
-            (scalar, length, connection_collation)
+            (scalar, length, Some(connection_collation))
         }
         StringEditFunction::Unhex => {
             let (scalar, length) = match source_scalar {
@@ -2373,7 +2327,7 @@ fn base_conversion_type(
                     (Varchar, unhex_declared_width(width))
                 }
             };
-            (scalar, length, BINARY_COLLATION)
+            (scalar, length, None)
         }
         StringEditFunction::ConvertBase => {
             if !source_scalar.is_some_and(|scalar| scalar.is_numeric() || scalar == Bit) {
@@ -2381,12 +2335,12 @@ fn base_conversion_type(
             }
             string_integer_input(&operands[1])?;
             string_integer_input(&operands[2])?;
-            (Varchar, 64, connection_collation)
+            (Varchar, 64, Some(connection_collation))
         }
         StringEditFunction::ToBase64 | StringEditFunction::FromBase64 => {
             let width = encoding_input_width(source, connection_collation)?;
-            let collation = source.operand_type().map_or(BINARY_COLLATION, collation_id);
-            let character_width = i64::from(charset::compat::max_bytes_per_unit(collation)?);
+            let collation = source.operand_type().and_then(string_collation);
+            let character_width = i64::from(charset::compat::max_bytes_per_unit(collation));
             let encode = function == StringEditFunction::ToBase64;
             let payload_width = if encode {
                 let characters = ((i64::from(width) + 2) / 3) * 4;
@@ -2396,7 +2350,7 @@ fn base_conversion_type(
             };
             let (length, lob) = base64_result_layout(payload_width, character_width, encode);
             let scalar = if lob { LongText } else { Varchar };
-            let collation = if encode { connection_collation } else { BINARY_COLLATION };
+            let collation = encode.then_some(connection_collation);
             (scalar, length, collation)
         }
         _ => return None,
@@ -2404,7 +2358,7 @@ fn base_conversion_type(
     StringBounds::new(scalar, length, collation)
 }
 
-pub(crate) fn encoding_input_width(source: &BoundExpr, connection_collation: u16) -> Option<i32> {
+pub(crate) fn encoding_input_width(source: &BoundExpr, connection_collation: TextCollation) -> Option<i32> {
     use LogicalTypeId::*;
 
     Some(match source {
@@ -2452,7 +2406,7 @@ fn string_integer_input(input: &BoundExpr) -> Option<()> {
 fn string_choice_type(
     function: StringEditFunction,
     operands: &[BoundExpr],
-    connection_collation: u16,
+    connection_collation: TextCollation,
 ) -> Option<StringBounds> {
     use LogicalTypeId::*;
     use StringEditFunction::*;
@@ -2500,7 +2454,7 @@ fn string_choice_type(
     if function == ExportSet {
         length = export_set_width(export_lengths[0], export_lengths[1], export_lengths[2]);
     }
-    let collation = collation.map_or(BINARY_COLLATION, |(id, _)| id);
+    let collation = collation.and_then(|(rule, _)| rule);
     (length >= 0).then_some(StringBounds::new(scalar, length, collation)?)
 }
 
@@ -2510,7 +2464,7 @@ pub(crate) fn export_set_width(on_width: i32, off_width: i32, separator_width: i
 }
 
 fn literal_padding_width(
-    source: &BoundExpr, padding: &BoundExpr, count: i64, collation: u16, context: BindingContext<'_>,
+    source: &BoundExpr, padding: &BoundExpr, count: i64, collation: Option<TextCollation>, context: BindingContext<'_>,
 ) -> Option<i64> {
     let packet_limit = context.max_allowed_packet?;
     let count = count.min(packet_limit);
@@ -2523,10 +2477,7 @@ fn literal_padding_width(
     {
         return None;
     }
-    let binary = collation == BINARY_COLLATION;
-    if !binary && collation != context.connection_collation {
-        return None;
-    }
+    let binary = collation.is_none();
     decoded_padding_width(&source.bytes, &padding.bytes, count, packet_limit, binary)
 }
 
@@ -2586,7 +2537,7 @@ fn integer_width_input(input: &BoundExpr) -> Option<WidthInput> {
     }
 }
 
-fn case_conversion_type(input: &BoundExpr, connection_collation: u16) -> Option<StringBounds> {
+fn case_conversion_type(input: &BoundExpr, connection_collation: TextCollation) -> Option<StringBounds> {
     use LogicalTypeId::*;
 
     let result = string_result_type(input, connection_collation)?;
@@ -2606,17 +2557,17 @@ fn integer_string_width(precision: i16, integer: ::types::LogicalTypeId) -> i32 
     }
 }
 
-fn string_result_type(input: &BoundExpr, connection_collation: u16) -> Option<StringBounds> {
+fn string_result_type(input: &BoundExpr, connection_collation: TextCollation) -> Option<StringBounds> {
     use LogicalTypeId::*;
 
     if matches!(input, BoundExpr::Parameter(BoundParameter::Prepare {
         expected: Some(expected_type), ..
     }) if matches!(expected_type.id(), ::types::LogicalTypeId::Varchar | ::types::LogicalTypeId::Varbinary))
     {
-        return StringBounds::new(Varchar, i32::from(u16::MAX), connection_collation);
+        return StringBounds::new(Varchar, i32::from(u16::MAX), Some(connection_collation));
     }
     let (scalar, length, collation) = if crate::set::is_null_output(input) {
-        (Varchar, 0, BINARY_COLLATION)
+        (Varchar, 0, None)
     } else {
         let declaration = input.operand_type()?;
         let labels = types::label_string(declaration);
@@ -2625,21 +2576,21 @@ fn string_result_type(input: &BoundExpr, connection_collation: u16) -> Option<St
             Varchar | Char | Binary | Varbinary => (
                 Varchar,
                 input.width().length(input_type),
-                collation_id(input_type),
+                string_collation(input_type),
             ),
             _ if input_type.is_lob() => (
                 input_type.id(),
                 input.width().length(input_type),
-                collation_id(input_type),
+                string_collation(input_type),
             ),
             id if let Some(integer) = id.integer_id() => (
                 Varchar,
                 integer_string_width(input.precision(), integer),
-                connection_collation,
+                Some(connection_collation),
             ),
             Decimal if input.precision() >= 0 && input_type.scale() >= 0 => {
                 let length = i32::from(input.precision()) + i32::from(input_type.scale() > 0) + 1;
-                (Varchar, length, connection_collation)
+                (Varchar, length, Some(connection_collation))
             }
             _ => return None,
         }
@@ -2714,8 +2665,8 @@ fn string_pair_collation(
     left: &BoundExpr,
     left_type: &StringBounds,
     right: &BoundExpr,
-    connection_collation: u16,
-) -> Option<u16> {
+    connection_collation: TextCollation,
+) -> Option<Option<TextCollation>> {
     let right_type = string_result_type(right, connection_collation)?;
     if crate::set::is_null_output(left) {
         Some(right_type.collation)
@@ -2733,7 +2684,7 @@ fn string_pair_collation(
 fn concat_type(
     operands: &[BoundExpr],
     syntax: crate::ConcatSyntax<&str>,
-    connection_collation: u16,
+    connection_collation: TextCollation,
 ) -> Option<StringBounds> {
     use LogicalTypeId::*;
 
@@ -2753,7 +2704,7 @@ fn concat_type(
             BoundExpr::Parameter(BoundParameter::Prepare { .. })
                 if matches!(syntax, crate::ConcatSyntax::Function(_)) =>
             {
-                parameter = crate::type_rules::string_parameter_type(connection_collation)?;
+                parameter = crate::type_rules::string_parameter_type(Some(connection_collation))?;
                 &parameter
             }
             _ => {
@@ -2773,9 +2724,9 @@ fn concat_type(
                 let rank = string_collation_rank(operand);
                 text_collation = Some(match text_collation {
                     Some(previous) => {
-                        merge_string_collation(previous, (collation_id(operand_type), rank))?
+                        merge_string_collation(previous, (string_collation(operand_type), rank))?
                     }
-                    None => (collation_id(operand_type), rank),
+                    None => (string_collation(operand_type), rank),
                 });
                 display.length(operand_type)
             }
@@ -2815,9 +2766,9 @@ fn concat_type(
         byte_length = byte_length.checked_add(byte_width.checked_mul(copies)?)?;
     }
     let collation = text_collation.map_or(
-        if numeric { connection_collation } else { BINARY_COLLATION }, |(collation, _)| collation,
+        numeric.then_some(connection_collation), |(collation, _)| collation,
     );
-    let length = if collation == BINARY_COLLATION { byte_length } else { length };
+    let length = if collation.is_none() { byte_length } else { length };
     let (scalar, length) = if with_separator {
         (if lob { LongText } else { Varchar }, length)
     } else if lob {
@@ -2828,14 +2779,9 @@ fn concat_type(
     StringBounds::new(scalar, length, collation)
 }
 
-pub(crate) fn same_utf8mb4_charset(left: u16, right: u16) -> bool {
-    TextCollation::from_catalog_id(left).is_some()
-        && TextCollation::from_catalog_id(right).is_some()
-}
-
 pub(crate) fn conditional_label_type<'a>(
     values: impl Iterator<Item = &'a BoundExpr> + Clone,
-    connection_collation: u16,
+    connection_collation: TextCollation,
 ) -> Option<(LogicalType, bool)> {
     use LogicalTypeId::*;
     if !values.clone().any(|value| {
@@ -2866,9 +2812,9 @@ pub(crate) fn conditional_label_type<'a>(
         };
         length = length.max(width);
         let next_collation = if operand_type.id().is_numeric() {
-            connection_collation
+            Some(connection_collation)
         } else {
-            collation_id(operand_type)
+            string_collation(operand_type)
         };
         let next = (next_collation, string_collation_rank(value));
         collation = Some(match collation {
@@ -2885,7 +2831,7 @@ pub(crate) fn conditional_label_type<'a>(
 
 fn coalesce_type(
     operands: &[BoundExpr],
-    connection_collation: u16,
+    connection_collation: TextCollation,
 ) -> Option<Option<(LogicalType, ColumnWidth, bool)>> {
     use crate::set::is_null_output;
     use LogicalTypeId::{F32, F64};
@@ -2898,7 +2844,7 @@ fn coalesce_type(
             let labels = types::label_string(operand_type)?;
             let length = ColumnWidth::Default.length(&labels);
             return Some(Some((
-                types::string(LogicalTypeId::Varchar, length, connection_collation)?,
+                types::string(LogicalTypeId::Varchar, length, Some(connection_collation))?,
                 ColumnWidth::Default,
                 true,
             )));
@@ -2941,7 +2887,7 @@ fn coalesce_type(
 
 fn ifnull_type(
     operands: &[BoundExpr],
-    connection_collation: u16,
+    connection_collation: TextCollation,
 ) -> Option<Option<(LogicalType, ColumnWidth, bool)>> {
     use crate::set::is_null_output;
     use LogicalTypeId::*;
@@ -2972,7 +2918,7 @@ fn ifnull_type(
             } else if promoted.is_numeric() {
                 types::number(promoted, input.precision(), declaration.scale())?
             } else {
-                types::string(promoted, input.length(), collation_id(declaration))?
+                types::string(promoted, input.length(), string_collation(declaration))?
             };
             return Some(Some((result, input.width(), input.nullable())));
         }
@@ -3026,7 +2972,7 @@ fn ifnull_type(
     } else {
         let length = first.length().max(second.length());
         (
-            types::string(scalar, length, collation_id(promoted.return_type()))?,
+            types::string(scalar, length, string_collation(promoted.return_type()))?,
             ColumnWidth::Length(length),
         )
     };
@@ -3307,7 +3253,6 @@ fn round_type(operands: &[BoundExpr]) -> Option<(LogicalType, i16, bool)> {
 fn substring_type(
     operands: &[BoundExpr],
     output: StringBounds,
-    context: BindingContext<'_>,
 ) -> Option<StringBounds> {
     use LogicalTypeId::*;
 
@@ -3338,16 +3283,14 @@ fn substring_type(
     if let BoundExpr::Literal(literal) = &operands[0] {
         if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) && length > 0 {
             let bytes = &literal.bytes;
-            length = if output.collation == BINARY_COLLATION {
+            length = if output.collation.is_none() {
                 let (first, end) =
                     literal_substring_range(start, count, i64::try_from(bytes.len()).ok()?);
                 end - first
-            } else if output.collation == context.connection_collation {
+            } else {
                 let text = std::str::from_utf8(bytes).ok()?;
                 let (first, end) = literal_substring_range(start, count, i64::try_from(text.chars().count()).ok()?);
                 text.chars().skip(first).take(end - first).map(char::len_utf8).sum()
-            } else {
-                return None;
             }.try_into().ok()?;
         }
     }
@@ -3390,8 +3333,8 @@ impl BindBitwise for BitwiseOperator {
     }
 }
 
-fn string_cast_type(length: i32, collation: u16) -> (LogicalTypeId, i32) {
-    if collation == BINARY_COLLATION {
+fn string_cast_type(length: i32, collation: Option<TextCollation>) -> (LogicalTypeId, i32) {
+    if collation.is_none() {
         return (LogicalTypeId::Varchar, length);
     }
     match length {
@@ -3404,8 +3347,7 @@ fn string_cast_type(length: i32, collation: u16) -> (LogicalTypeId, i32) {
 
 fn inferred_string_cast_length(
     value: &BoundExpr,
-    collation: u16,
-    context: BindingContext<'_>,
+    collation: Option<TextCollation>,
 ) -> Option<(i32, bool)> {
     use LogicalTypeId::*;
 
@@ -3421,13 +3363,10 @@ fn inferred_string_cast_length(
         }
         BoundExpr::Literal(literal) if matches!(column_type.id(), Varchar | Varbinary) => {
             let bytes = &literal.bytes;
-            let size = if collation == BINARY_COLLATION {
+            let size = if collation.is_none() {
                 bytes.len()
-            } else if collation == context.connection_collation || same_utf8mb4_charset(collation, UTF8MB4_BIN_COLLATION)
-            {
-                std::str::from_utf8(bytes).ok()?.trim_end_matches(' ').chars().count()
             } else {
-                return None;
+                std::str::from_utf8(bytes).ok()?.trim_end_matches(' ').chars().count()
             };
             Some(size)
         }
@@ -3512,7 +3451,7 @@ fn integer_cast_metadata(value: &BoundExpr) -> Option<(i16, bool)> {
     Some((i16::try_from(length.min(21)).ok()?, value.nullable()))
 }
 
-pub(crate) fn text_literal(text: Cow<'_, [u8]>, collation: u16, form: LiteralForm) -> Option<BoundExpr> {
+pub(crate) fn text_literal(text: Cow<'_, [u8]>, collation: Option<TextCollation>, form: LiteralForm) -> Option<BoundExpr> {
     let length = if text.is_ascii() {
         text.len()
     } else {

@@ -35,25 +35,6 @@ where
 {
     type Error = E;
 
-    fn charset_collation(&self, name: &[u8]) -> Option<u16> {
-        let charset = charset::CharacterSet::from_sql_name(name)?;
-        Some(charset.default_collation().catalog_id())
-    }
-
-    fn explicit_collation(&self, name: &[u8], source_collation: u16) -> Option<u16> {
-        use charset::TextCollation;
-        use charset::compat::BINARY_COLLATION;
-
-        if source_collation == BINARY_COLLATION {
-            return name.eq_ignore_ascii_case(charset::compat::BINARY_COLLATION_NAME.as_bytes())
-                .then_some(BINARY_COLLATION);
-        }
-
-        // The native text collations currently described by the SQL type system all use utf8mb4.
-        TextCollation::from_catalog_id(source_collation)?;
-        TextCollation::from_sql_name(name).map(TextCollation::catalog_id)
-    }
-
     fn read_tables(&self, names: &[TableName<'_>]) -> Vec<Result<RelationLookup, E>> {
         let mut lookup = self.lookup.borrow_mut();
         names.iter().map(&mut *lookup).collect()

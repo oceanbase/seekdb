@@ -19,7 +19,7 @@ use std::{
     ops::Bound::{Excluded, Included, Unbounded},
 };
 
-use engine::{METADATA_TABLET as TABLET, ScanRange, Snapshot, StorageEngine, TabletId};
+use engine::{ScanRange, Snapshot, StorageEngine, TabletId, METADATA_TABLET as TABLET};
 
 mod edit;
 
@@ -30,6 +30,7 @@ pub enum Error {
     Transaction(engine::TransactionError),
     Tablet(engine::TabletError),
     InvalidCatalog,
+    CollationMigrationRequired,
     DatabaseExists,
     DatabaseNotFound,
     TableExists,
@@ -68,18 +69,15 @@ impl Default for DatabaseOptions {
 
 impl DatabaseOptions {
     fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        if bytes == DATABASE_MARKER {
-            return Ok(Self::default());
+        // Earlier formats used an implicit default or a numeric MySQL identifier.
+        if bytes == DATABASE_MARKER || bytes.starts_with(DATABASE_WITH_ID) {
+            return Err(Error::CollationMigrationRequired);
         }
-        let default_collation = if let Some(name) = bytes.strip_prefix(DATABASE_WITH_NAME) {
-            TextCollation::from_catalog_name(name)
-        } else if let Some(id) = bytes.strip_prefix(DATABASE_WITH_ID) {
-            let id = id.try_into().map_err(|_| Error::InvalidCatalog)?;
-            TextCollation::from_catalog_id(u16::from_le_bytes(id))
-        } else {
-            None
-        }
-        .ok_or(Error::InvalidCatalog)?;
+        let name = bytes
+            .strip_prefix(DATABASE_WITH_NAME)
+            .ok_or(Error::InvalidCatalog)?;
+        let default_collation =
+            TextCollation::from_catalog_name(name).ok_or(Error::CollationMigrationRequired)?;
         Ok(Self { default_collation })
     }
 
@@ -162,7 +160,12 @@ pub struct Index {
 impl Table {
     /// Decode on demand so identity checks need no column allocations.
     pub fn columns(&self) -> Result<VersionedColumns, Error> {
-        VersionedColumns::decode(&self.definition).map_err(|_| Error::InvalidCatalog)
+        VersionedColumns::decode(&self.definition).map_err(|error| match error {
+            catalog_metadata::native_table::DefinitionError::CollationMigrationRequired => {
+                Error::CollationMigrationRequired
+            }
+            _ => Error::InvalidCatalog,
+        })
     }
 
     pub fn tablets(&self) -> impl Iterator<Item = TabletId> + '_ {
@@ -199,8 +202,11 @@ impl Table {
     fn decode_identity(
         value: &[u8],
     ) -> Result<(RelationId, Option<NonZeroU32>, TabletId, &[u8]), Error> {
-        let (relation_id, oid, value) = if let Some(bytes) = value.strip_prefix(TABLE_WITH_IDENTITY) {
-            let (id, rest) = bytes.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
+        let (relation_id, oid, value) = if let Some(bytes) = value.strip_prefix(TABLE_WITH_IDENTITY)
+        {
+            let (id, rest) = bytes
+                .split_first_chunk::<8>()
+                .ok_or(Error::InvalidCatalog)?;
             let (oid, rest) = rest.split_first_chunk().ok_or(Error::InvalidCatalog)?;
             let oid = NonZeroU32::new(u32::from_le_bytes(*oid));
             if oid.is_some_and(|oid| !(FIRST_USER_OID..LEGACY_OID_START).contains(&oid.get())) {
@@ -208,11 +214,24 @@ impl Table {
             }
             (Some(RelationId(decode_tablet(id)?.0)), oid, rest)
         } else {
-            (None, None, value.strip_prefix(TABLE_FORMAT).ok_or(Error::InvalidCatalog)?)
+            (
+                None,
+                None,
+                value
+                    .strip_prefix(TABLE_FORMAT)
+                    .ok_or(Error::InvalidCatalog)?,
+            )
         };
-        let (tablet, rest) = value.split_first_chunk::<8>().ok_or(Error::InvalidCatalog)?;
+        let (tablet, rest) = value
+            .split_first_chunk::<8>()
+            .ok_or(Error::InvalidCatalog)?;
         let tablet = decode_tablet(tablet)?;
-        Ok((relation_id.unwrap_or(RelationId(tablet.0)), oid, tablet, rest))
+        Ok((
+            relation_id.unwrap_or(RelationId(tablet.0)),
+            oid,
+            tablet,
+            rest,
+        ))
     }
 
     fn decode(value: &[u8]) -> Result<Self, Error> {
@@ -261,7 +280,9 @@ impl Table {
 
 fn validate_storage_references(engine: &StorageEngine) -> Result<(), Error> {
     let snapshot = engine.snapshot(None).map_err(Error::Transaction)?;
-    let catalog = engine.read(TABLET, &snapshot, None).map_err(Error::Tablet)?;
+    let catalog = engine
+        .read(TABLET, &snapshot, None)
+        .map_err(Error::Tablet)?;
     let rows = catalog
         .scan(ScanRange {
             lower: Unbounded,
@@ -296,9 +317,29 @@ fn validate_storage_references(engine: &StorageEngine) -> Result<(), Error> {
             return Err(Error::InvalidCatalog);
         }
         let table = Table::decode(&row.value)?;
-        engine.validate_tablet(table.tablet).map_err(Error::Tablet)?;
+        // The built-in database has no SDB record. Check each table's own
+        // rule before admitting a database, including its persisted indexes.
+        let columns = table.columns()?;
+        for index in &table.indexes {
+            let column = columns
+                .columns
+                .iter()
+                .find(|column| {
+                    column.lifetime.contains(columns.generation)
+                        && column.definition.storage.id == index.column
+                })
+                .ok_or(Error::InvalidCatalog)?;
+            if !column.definition.data_type.supports_native_index_key() {
+                return Err(Error::CollationMigrationRequired);
+            }
+        }
+        engine
+            .validate_tablet(table.tablet)
+            .map_err(Error::Tablet)?;
         for index in table.indexes {
-            engine.validate_tablet(index.tablet).map_err(Error::Tablet)?;
+            engine
+                .validate_tablet(index.tablet)
+                .map_err(Error::Tablet)?;
         }
     }
     Ok(())
@@ -344,7 +385,8 @@ impl<'storage> Catalog<'storage> {
 
     pub fn database_exists(&self, snapshot: &Snapshot, database: &str) -> Result<bool, Error> {
         let read = self
-            .engine.read(TABLET, snapshot, None)
+            .engine
+            .read(TABLET, snapshot, None)
             .map_err(Error::Tablet)?;
         has_database(&read, database)
     }
@@ -354,7 +396,8 @@ impl<'storage> Catalog<'storage> {
         snapshot: &Snapshot,
         name: impl Into<TableName<'a>>,
     ) -> Result<Option<Table>, Error> {
-        self.find_table_with_options(snapshot, name.into()).map(|(table, _)| table)
+        self.find_table_with_options(snapshot, name.into())
+            .map(|(table, _)| table)
     }
 
     /// Resolve a table and its enclosing database from the same catalog read.
@@ -364,7 +407,8 @@ impl<'storage> Catalog<'storage> {
         name: TableName<'_>,
     ) -> Result<(Option<Table>, DatabaseOptions), Error> {
         let read = self
-            .engine.read(TABLET, snapshot, None)
+            .engine
+            .read(TABLET, snapshot, None)
             .map_err(Error::Tablet)?;
         let options = database_options(&read, name.database)?.ok_or(Error::DatabaseNotFound)?;
         let [row] = read
@@ -372,7 +416,10 @@ impl<'storage> Catalog<'storage> {
             .map_err(Error::Tablet)?
             .try_into()
             .map_err(|_| Error::InvalidCatalog)?;
-        Ok((row.map(|row| Table::decode(&row.value)).transpose()?, options))
+        Ok((
+            row.map(|row| Table::decode(&row.value)).transpose()?,
+            options,
+        ))
     }
 
     /// List relation names and OIDs visible in the supplied catalog snapshot.
@@ -381,19 +428,24 @@ impl<'storage> Catalog<'storage> {
         snapshot: &Snapshot,
         database: &str,
     ) -> Result<Vec<(String, u32)>, Error> {
-        let read = self.engine.read(TABLET, snapshot, None).map_err(Error::Tablet)?;
+        let read = self
+            .engine
+            .read(TABLET, snapshot, None)
+            .map_err(Error::Tablet)?;
         if !has_database(&read, database)? {
             return Err(Error::DatabaseNotFound);
         }
         let prefix = table_prefix(database)?;
         let mut upper = prefix.clone();
         *upper.last_mut().unwrap() = 1;
-        let scan = read.scan(ScanRange {
-            lower: Included(&prefix),
-            upper: Excluded(&upper),
-            reverse: false,
-            limit: usize::MAX,
-        }).map_err(Error::Tablet)?;
+        let scan = read
+            .scan(ScanRange {
+                lower: Included(&prefix),
+                upper: Excluded(&upper),
+                reverse: false,
+                limit: usize::MAX,
+            })
+            .map_err(Error::Tablet)?;
         scan.map(|row| {
             let (key, row) = row.map_err(Error::Tablet)?;
             let name = String::from_utf8(key[prefix.len()..].to_vec())
@@ -401,12 +453,14 @@ impl<'storage> Catalog<'storage> {
             let (id, oid, _, _) = Table::decode_identity(&row.value)?;
             let oid = match oid {
                 Some(oid) => oid.get(),
-                None => u32::try_from(id.0).ok()
+                None => u32::try_from(id.0)
+                    .ok()
                     .and_then(|id| id.checked_add(LEGACY_OID_START))
                     .ok_or(Error::InvalidCatalog)?,
             };
             Ok((name, oid))
-        }).collect()
+        })
+        .collect()
     }
 }
 
@@ -432,21 +486,25 @@ mod tests {
 
     #[test]
     fn database_default_is_persisted_by_name() {
-        let options = DatabaseOptions::decode(b"SDB2\xe0\0").unwrap();
-        assert_eq!(options.default_collation, TextCollation::Utf8mb4UnicodeCi);
+        let options = DatabaseOptions::default();
         let bytes = options.encode();
-        assert_eq!(bytes, b"SDB3utf8mb4_unicode_ci");
+        assert_eq!(bytes, b"SDB3C");
         let read = DatabaseOptions::decode(&bytes).unwrap();
         assert_eq!(read.default_collation, options.default_collation);
         for invalid in [
-            b"SDB2\x3f\0".as_slice(),
+            b"SDB1".as_slice(),
+            b"SDB2\xe0\0",
+            b"SDB2\x3f\0",
+            b"SDB3utf8mb4_general_ci",
+            b"SDB3utf8mb4_unicode_ci",
+            b"SDB3utf8mb4_bin",
             b"SDB3utf8_bin",
             b"SDB3",
             b"SDB345",
         ] {
             assert!(matches!(
                 DatabaseOptions::decode(invalid),
-                Err(Error::InvalidCatalog)
+                Err(Error::CollationMigrationRequired)
             ));
         }
     }

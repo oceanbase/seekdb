@@ -28,10 +28,8 @@ pub enum ColumnKind {
 
 impl ColumnKind {
     pub fn supports_native_index_key(self) -> bool {
-        // The native text index reader orders its keys with general_ci.
-        matches!(self, Self::Signed(_) | Self::Varbinary
-            | Self::Utf8mb4(charset::TextCollation::Utf8mb4GeneralCi)
-            | Self::Utf8mb4Char(charset::TextCollation::Utf8mb4GeneralCi))
+        // The native index reader currently accepts signed integer keys only.
+        matches!(self, Self::Signed(id) if id.is_signed_integer())
     }
 }
 
@@ -41,12 +39,8 @@ pub fn column_kind(column_type: i64, collation: i64) -> ColumnKind {
     }
     match (column_type, collation) {
         (22, 63) => ColumnKind::Varbinary,
-        (22 | 23, id) => {
-            let Some(text) = u16::try_from(id).ok().and_then(charset::TextCollation::from_catalog_id) else {
-                return ColumnKind::Other;
-            };
-            if column_type == 22 { ColumnKind::Utf8mb4(text) } else { ColumnKind::Utf8mb4Char(text) }
-        }
+        // Historical numeric text rules do not identify the C ordering.
+        (22 | 23, _) => ColumnKind::Other,
         (18, 63) => ColumnKind::Timestamp,
         (42, 63) => ColumnKind::MysqlDateTime,
         _ => ColumnKind::Other,
@@ -135,5 +129,22 @@ impl ColumnDefinition {
                 current_default: Vec::new(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_legacy_rules_never_become_c_index_keys() {
+        for rule in [45, 46, 224] {
+            assert!(column_kind(22, rule) == ColumnKind::Other);
+            assert!(column_kind(23, rule) == ColumnKind::Other);
+        }
+        assert!(column_kind(22, 63) == ColumnKind::Varbinary);
+        assert!(!ColumnKind::Utf8mb4(charset::TextCollation::C).supports_native_index_key());
+        assert!(!ColumnKind::Varbinary.supports_native_index_key());
+        assert!(ColumnKind::Signed(types::LogicalTypeId::I64).supports_native_index_key());
     }
 }

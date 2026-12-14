@@ -192,9 +192,9 @@
 - {name: "character_sets_dir", type: "text", scope: "global", default: "", access: "read_only"}
 - {name: "check_proxy_users", type: "boolean", scope: "global", default: false}
 - {name: "clog_sync_time_warn_threshold", type: "duration", scope: "global", default: 100000, min: 1000, max: 10000000, description: "the time given to the commit log synchronization between a leader and its followers before a \\'warning\\' message is printed in the log file.  Range: [1ms,1000ms]"}
-- {name: "collation_connection", type: "collation", scope: "global_and_session", default: "utf8mb4_general_ci"}
-- {name: "collation_database", type: "collation", scope: "global_and_session", default: "utf8mb4_general_ci"}
-- {name: "collation_server", type: "collation", scope: "global_and_session", default: "utf8mb4_general_ci"}
+- {name: "collation_connection", type: "collation", scope: "global_and_session", default: "C"}
+- {name: "collation_database", type: "collation", scope: "global_and_session", default: "C"}
+- {name: "collation_server", type: "collation", scope: "global_and_session", default: "C"}
 - {name: "compaction_dag_cnt_limit", type: "signed", scope: "global", default: 50000, min: 10000, max: 500000, description: "the compaction dag count limit. Range: [10000,500000] in integer. default value is 50000"}
 - {name: "compaction_high_thread_score", type: "signed", scope: "global", default: 0, max: 100, min: 0, description: "the current work thread score of high priority compaction. Range: [0,100] in integer. Especially, 0 means default value"}
 - {name: "compaction_low_thread_score", type: "signed", scope: "global", default: 0, max: 100, min: 0, description: "the current work thread score of low priority compaction. Range: [0,100] in integer. Especially, 0 means default value"}
@@ -223,7 +223,7 @@
 - {name: "debug_sync", type: "text", scope: "session", default: ""}
 - {name: "debug_sync_timeout", type: "duration", scope: "global", default: 0, max: 9223372036854775807, description: "Enable the debug sync facility and optionally specify a default wait timeout in micro seconds. A zero value keeps the facility disabled, Range: [0, +∞]"}
 - {name: "default_authentication_plugin", type: "text", scope: "global_and_session", default: "mysql_native_password"}
-- {name: "default_collation_for_utf8mb4", type: "collation", scope: "global_and_session", default: "utf8mb4_general_ci"}
+- {name: "default_collation_for_utf8mb4", type: "collation", scope: "global_and_session", default: "C"}
 - {name: "default_compress_func", type: "text", scope: "global", default: "zstd", description: "default compress function name for create new table, values: none, zlib_1.0, zstd"}
 - {name: "default_password_lifetime", type: "unsigned", scope: "global", default: 0, max: 65535}
 - {name: "default_progressive_merge_num", type: "signed", scope: "global", default: 0, min: 0, description: "default progressive_merge_num for a newly created table. Range:[0,)"}
@@ -591,7 +591,7 @@
 - {name: "mysqlx_ssl_key", type: "text", scope: "global", default: "", access: "read_only"}
 - {name: "named_pipe", type: "boolean", scope: "global", default: false, access: "read_only"}
 - {name: "named_pipe_full_access_group", type: "text", scope: "global", default: "empty string", access: "read_only"}
-- {name: "ncharacter_set_connection", type: "charset", scope: "session", default: 0, nullable: true}
+- {name: "ncharacter_set_connection", type: "charset", scope: "session", default: null, nullable: true}
 - {name: "ndb_allow_copying_alter_table", type: "boolean", scope: "global_and_session", default: false}
 - {name: "ndb_autoincrement_prefetch_sz", type: "signed", scope: "global_and_session", default: 1}
 - {name: "ndb_batch_size", type: "signed", scope: "global_and_session", default: 32768, access: "read_only"}

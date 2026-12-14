@@ -149,7 +149,7 @@ pub(crate) fn bind_json_table_columns(
 fn coalesced_column_type(
     left: &BoundColumnRef,
     right: &BoundColumnRef,
-    collation: u16,
+    collation: charset::TextCollation,
 ) -> Option<(ColumnDesc, ColumnWidth)> {
     let mut output = left.descriptor().clone();
     let other = right.descriptor();

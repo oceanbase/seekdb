@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn shared_scalar_program_filters_text_and_projects_by_physical_id() {
-        let rule = TextCollation::Utf8mb4GeneralCi;
+        let rule = TextCollation::C;
         let text = |id| {
             BoundExpr::Column(BoundColumnRef::Column(ColumnRef {
                 relation: RelationId(0),
@@ -336,8 +336,10 @@ mod tests {
             operator: Comparison::Equal, left: text(16), right: text(21),
         }).unwrap();
         let projection = compiler.expression(&text(16)).unwrap();
-        let row = [ScalarValue::bigint(5), ScalarValue::text(b"e"[..].into(), text_type),
+        let mut row = [ScalarValue::bigint(5), ScalarValue::text(b"e"[..].into(), text_type),
             ScalarValue::text("É ".as_bytes().into(), text_type)];
+        assert_eq!(equivalent.evaluate(&row).unwrap().truth(), Ok(values::Truth::False));
+        row[1] = row[2].clone();
         assert_eq!(equivalent.evaluate(&row).unwrap().truth(), Ok(values::Truth::True));
         assert_eq!(projection.evaluate(&row).unwrap(), row[2]);
     }

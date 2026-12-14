@@ -19,8 +19,8 @@ use std::io;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-pub use values::Decimal;
 use charset::{CharacterSet, TextCollation};
+pub use values::Decimal;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Key(&'static str);
@@ -67,6 +67,10 @@ impl Key {
 
     pub fn session(self) -> bool {
         self.definition().scope != Scope::Global
+    }
+
+    pub(crate) fn is_collation(self) -> bool {
+        matches!(self.definition().kind, Kind::Collation)
     }
 
     pub(crate) fn require_global(self) -> io::Result<()> {
@@ -174,8 +178,8 @@ impl fmt::Display for Value {
         match self {
             Self::Null => formatter.write_str("NULL"),
             // SHOW VARIABLES and the system views expose numeric catalog codes.
-            Self::Charset(charset) => charset.default_collation().catalog_id().fmt(formatter),
-            Self::Collation(rule) => rule.catalog_id().fmt(formatter),
+            Self::Charset(charset) => charset.sql_name().fmt(formatter),
+            Self::Collation(rule) => rule.sql_name().fmt(formatter),
             Self::Signed(value) => value.fmt(formatter),
             Self::Decimal(value) => formatter.write_str(value),
             Self::Bool(value) => value.fmt(formatter),
@@ -232,9 +236,7 @@ fn parse_quantity(text: &str, units: &[(&str, u64)], min: u64, max: u64) -> Opti
 #[derive(Clone, Copy)]
 enum Kind {
     Bool,
-    Charset {
-        allow_zero: bool,
-    },
+    Charset,
     Collation,
     Signed {
         min: i64,
@@ -272,17 +274,8 @@ impl Kind {
                 "false" | "off" | "0" => false,
                 _ => return None,
             }),
-            Self::Charset { allow_zero: true } if text == "0" => Value::Signed(0),
-            Self::Charset { .. } => {
-                let charset = CharacterSet::from_sql_name(text.as_bytes())
-                    .or_else(|| CharacterSet::from_collation_id(text.parse().ok()?))?;
-                Value::Charset(charset)
-            }
-            Self::Collation => {
-                let rule = TextCollation::from_sql_name(text.as_bytes())
-                    .or_else(|| TextCollation::from_catalog_id(text.parse().ok()?))?;
-                Value::Collation(rule)
-            }
+            Self::Charset => Value::Charset(CharacterSet::from_sql_name(text.as_bytes())?),
+            Self::Collation => Value::Collation(TextCollation::from_sql_name(text.as_bytes())?),
             Self::Signed { min, max } => Value::Signed(
                 text.parse()
                     .ok()
@@ -504,30 +497,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn charset_settings_validate_both_names_and_catalog_ids() {
+    fn charset_settings_accept_names_and_reject_numeric_collations() {
         for key in Key::all() {
-            if !matches!(
-                key.definition().kind,
-                Kind::Charset { .. } | Kind::Collation
-            ) {
+            if !matches!(key.definition().kind, Kind::Charset | Kind::Collation) {
                 continue;
             }
             let default = key.default_value();
-            assert_eq!(key.parse(&default.to_string()).unwrap(), *default);
-            for input in ["binary", "63", "latin1", "8"] {
+            if *default == Value::Null {
+                assert_eq!(key.null().unwrap(), Value::Null);
+            } else {
+                assert_eq!(key.parse(&default.to_string()).unwrap(), *default);
+            }
+            for input in [
+                "binary",
+                "63",
+                "latin1",
+                "8",
+                "45",
+                "46",
+                "224",
+                "utf8mb4_general_ci",
+                "utf8mb4_unicode_ci",
+                "utf8mb4_bin",
+                "utf8mb4_name_case",
+                "utf8_unicode_ci",
+            ] {
                 assert!(key.parse(input).is_err(), "{} accepted {input}", key.name());
             }
         }
-        for name in ["utf8", "utf8mb3", "UTF8MB4", "45"] {
+        for name in ["utf8", "utf8mb3", "UTF8MB4"] {
             assert_eq!(
                 Key::CHARACTER_SET_CLIENT.parse(name).unwrap(),
                 Value::Charset(CharacterSet::Utf8mb4)
             );
         }
-        for name in ["utf8mb4_unicode_ci", "utf8_unicode_ci", "224"] {
+        for name in ["c", "C"] {
             assert_eq!(
                 Key::COLLATION_CONNECTION.parse(name).unwrap(),
-                Value::Collation(TextCollation::Utf8mb4UnicodeCi)
+                Value::Collation(TextCollation::C)
             );
         }
         assert_eq!(Key::CHARACTER_SET_RESULTS.null().unwrap(), Value::Null);

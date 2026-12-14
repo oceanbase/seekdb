@@ -15,9 +15,8 @@
 //! Positional exchange with Arrow. The caller owns the result names and SQL
 //! metadata and can reuse one Arrow schema for all batches of a query.
 
-use super::{ByteKind, ColumnarBatch, ColumnarBatchWriter, ColumnData, NumberArray, Vector};
-use types::RowLayout;
-use crate::{ScalarValueView, ScalarValue};
+use super::{ByteKind, ColumnData, ColumnarBatch, ColumnarBatchWriter, NumberArray, Vector};
+use crate::{ScalarValue, ScalarValueView};
 use arrow_array::{
     Array, ArrayRef, BinaryArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array,
     Int8Array, NullArray, RecordBatch, RecordBatchOptions, StringArray, UInt16Array, UInt32Array,
@@ -25,8 +24,9 @@ use arrow_array::{
 };
 use arrow_schema::{ArrowError, DataType, Field, Schema, SchemaRef};
 use charset::{CharacterSet, TextCollation};
-use types::{CollationCoercibility, LogicalType, LogicalTypeId};
 use std::sync::Arc;
+use types::RowLayout;
+use types::{CollationCoercibility, LogicalType, LogicalTypeId};
 
 fn invalid(message: &str) -> ArrowError {
     ArrowError::InvalidArgumentError(message.into())
@@ -197,8 +197,7 @@ fn make_arrow_schema(
                     metadata.insert("seekdb.sql.collation".into(), collation.sql_name().into());
                     metadata.insert(
                         "seekdb.sql.coercibility".into(),
-                        (ranks.map_or(CollationCoercibility::Implicit, |r| r[i]) as u8)
-                            .to_string(),
+                        (ranks.map_or(CollationCoercibility::Implicit, |r| r[i]) as u8).to_string(),
                     );
                     DataType::Utf8
                 }
@@ -239,7 +238,7 @@ fn character(field: &Field) -> Result<(u32, TextCollation), ArrowError> {
     }
     let collation = m
         .get("seekdb.sql.collation")
-        .and_then(|s| TextCollation::from_sql_name(s.as_bytes()))
+        .and_then(|s| TextCollation::from_catalog_name(s.as_bytes()))
         .ok_or_else(|| invalid("invalid SQL collation"))?;
     let max_chars = m
         .get("seekdb.sql.max_chars")

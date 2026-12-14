@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{TextCollation, Error, OverflowPolicy, ScalarValueView, ScalarValue};
-use types::{LogicalTypeId, LogicalType};
+use crate::{Error, OverflowPolicy, ScalarValue, ScalarValueView, TextCollation};
 use std::cmp::Ordering;
 use std::sync::Arc;
+use types::{LogicalType, LogicalTypeId};
 
 pub(crate) fn cast(
     declaration: &LogicalType,
@@ -141,7 +141,7 @@ fn parse_enum(
     bytes: &[u8],
     policy: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
-    if let Some(index) = find_label(declaration, trim_spaces(bytes)) {
+    if let Some(index) = find_label(declaration, bytes) {
         Ok(ScalarValue::enumeration(declaration, (index + 1) as u16)?)
     } else if let Some(value) = parse_unsigned(bytes)
         .filter(|&n| n <= declaration.labels().expect("label domain").len() as u64)
@@ -162,7 +162,7 @@ fn parse_set(
     }
     let mut mask = 0;
     let mut unmatched = false;
-    for label in trim_spaces(bytes).split(|&byte| byte == b',') {
+    for label in bytes.split(|&byte| byte == b',') {
         if let Some(index) = find_label(declaration, label) {
             mask |= 1_u64 << index;
         } else {
@@ -193,15 +193,7 @@ fn find_label(declaration: &LogicalType, bytes: &[u8]) -> Option<usize> {
     declaration
         .labels()?
         .iter()
-        .position(|label| collation.compare_no_pad(bytes, label) == Ordering::Equal)
-}
-
-fn trim_spaces(bytes: &[u8]) -> &[u8] {
-    let end = bytes
-        .iter()
-        .rposition(|&byte| byte != b' ')
-        .map_or(0, |index| index + 1);
-    &bytes[..end]
+        .position(|label| collation.compare(bytes, label) == Ordering::Equal)
 }
 
 fn parse_unsigned(bytes: &[u8]) -> Option<u64> {

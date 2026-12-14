@@ -52,8 +52,8 @@ fn borrowed_values_have_explicit_null_order_and_can_outlive_input_buffers() {
 }
 
 #[test]
-fn sql_ordering_can_equate_distinct_text_bytes() {
-    let text_type = TextCollation::Utf8mb4GeneralCi;
+fn sql_ordering_preserves_case_and_varchar_padding() {
+    let text_type = TextCollation::C;
     let left = ScalarValueView::Text {
         bytes: b"A ",
         collation: text_type,
@@ -66,7 +66,7 @@ fn sql_ordering_can_equate_distinct_text_bytes() {
     };
     assert_eq!(
         left.compare_for_ordering(right, NullOrder::First),
-        Ok(Ordering::Equal)
+        Ok(Ordering::Less)
     );
     assert_ne!(left.into_owned(), right.into_owned());
 }

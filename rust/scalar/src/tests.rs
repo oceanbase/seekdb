@@ -192,26 +192,28 @@ fn mixed_integer_operators_use_the_declared_result_sign() {
 }
 
 #[test]
-fn unicode_collation_expands_weights_and_applies_sql_space_padding() {
-    let collation = TextCollation::Utf8mb4UnicodeCi;
-    for (left, right, expected) in [
-        ("Straße", "strasse", Ordering::Equal),
-        ("e\u{301}", "é", Ordering::Equal),
-        ("a ", "a", Ordering::Equal),
-        ("a-", "a", Ordering::Greater),
-        ("㐀", "一", Ordering::Greater),
-        ("一", "二", Ordering::Less),
-        ("😀", "🚀", Ordering::Equal),
-        ("", "\0", Ordering::Equal),
+fn c_comparison_strips_only_spaces_and_only_between_fixed_char_values() {
+    let rule = TextCollation::C;
+    let short = LogicalType::char(1, rule);
+    let long = LogicalType::char(8, rule);
+    let varchar = LogicalType::varchar(8, rule);
+    let value = ScalarValueView::try_bytes(&short, b"a").unwrap();
+    for (declaration, other, expected) in [
+        (&long, "a  ", Ordering::Equal),
+        (&long, "a\t ", Ordering::Less),
+        (&long, "a\u{a0}", Ordering::Less),
+        (&long, "A", Ordering::Greater),
+        (&varchar, "a ", Ordering::Less),
     ] {
-        assert_eq!(collation.compare(left.as_bytes(), right.as_bytes()), expected);
+        let right = ScalarValueView::try_bytes(declaration, other.as_bytes()).unwrap();
+        assert_eq!(value.compare(right).unwrap(), expected);
+        assert_eq!(crate::compare_with_collation(value, right, Some(rule)).unwrap(), expected);
     }
-    assert_eq!(collation.compare_no_pad(b"a ", b"a"), Ordering::Greater);
 }
 
 #[test]
 fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
-    let text_type = TextCollation::Utf8mb4GeneralCi;
+    let text_type = TextCollation::C;
     let definition = |kind, labels: &[&[u8]]| {
         (if kind == types::LogicalTypeId::Enum {
             LogicalType::enumeration
@@ -219,7 +221,7 @@ fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
             LogicalType::set
         })(
             labels.iter().map(|&bytes| Arc::from(bytes)).collect(),
-            TextCollation::Utf8mb4GeneralCi,
+            TextCollation::C,
         )
         .unwrap()
     };
@@ -230,13 +232,19 @@ fn enum_and_set_casts_resolve_labels_and_numeric_fallback() {
     let varchar = LogicalType::varchar(32, text_type);
     let text = |bytes| ScalarValueView::try_bytes(&varchar, bytes).unwrap();
     for (input, expected) in [
-        (&b"Z  "[..], ScalarValue::enumeration(&enum_type, 1).unwrap()),
+        (&b"z"[..], ScalarValue::enumeration(&enum_type, 1).unwrap()),
         (&b"2"[..], ScalarValue::enumeration(&enum_type, 2).unwrap()),
         (&b""[..], ScalarValue::enumeration(&enum_type, 4).unwrap()),
     ] {
         assert_eq!(
             crate::enumset::cast(&enum_type, text(input), OverflowPolicy::Error),
             Ok(expected)
+        );
+    }
+    for label in ["Z", "z ", "Z  "] {
+        assert_eq!(
+            crate::enumset::cast(&enum_type, text(label.as_bytes()), OverflowPolicy::Error),
+            Err(Error::DataTruncated)
         );
     }
     assert_eq!(
@@ -317,7 +325,7 @@ fn logical_nodes_preserve_nulls_and_short_circuit() {
 
 #[test]
 fn text_nodes_keep_bytes_and_apply_their_null_evaluation_rules() {
-    let text_type = TextCollation::Utf8mb4GeneralCi;
+    let text_type = TextCollation::C;
     let program = prepare_expressions(vec![
         Node::Constant(ScalarValue::NULL),
         Node::Constant(ScalarValue::text(Arc::from("首".as_bytes()), text_type)),
@@ -737,31 +745,14 @@ fn bit_division_retains_the_out_of_range_condition_for_negative_quotients() {
 }
 
 #[test]
-fn utf8_binary_collation_orders_utf8_bytes_and_compares_missing_bytes_as_spaces() {
-    use crate::TextCollation::Utf8mb4Bin;
-    use std::cmp::Ordering::{Equal, Greater, Less};
-
-    assert_eq!(Utf8mb4Bin.compare(b"abc ", b"abc"), Equal);
-    assert_eq!(Utf8mb4Bin.compare_no_pad(b"abc ", b"abc"), Greater);
-    assert_eq!(Utf8mb4Bin.compare(b"abc\0", b"abc"), Less);
-    assert_eq!(Utf8mb4Bin.compare(b"abc", b"abc \0"), Greater);
-    assert_eq!(Utf8mb4Bin.compare(b"A", b"a"), Less);
-    assert_eq!(Utf8mb4Bin.compare("é".as_bytes(), "海".as_bytes()), Less);
-    assert_eq!(Utf8mb4Bin.compare("海x".as_bytes(), "海".as_bytes()), Greater);
-}
-
-#[test]
-fn utf8_general_collation_uses_seekdb_weights_for_case_and_accents() {
-    use crate::TextCollation::Utf8mb4GeneralCi;
-    use std::cmp::Ordering::{Equal, Greater, Less};
-
-    assert_eq!(Utf8mb4GeneralCi.compare("café ".as_bytes(), b"CAFE"), Equal);
-    assert_eq!(Utf8mb4GeneralCi.compare_no_pad("café ".as_bytes(), b"CAFE"), Greater);
-    assert_eq!(Utf8mb4GeneralCi.compare("Å".as_bytes(), b"a"), Equal);
-    assert_eq!(Utf8mb4GeneralCi.compare("海".as_bytes(), "你".as_bytes()), Greater);
-    assert_eq!(Utf8mb4GeneralCi.compare("😀".as_bytes(), "𠮷".as_bytes()), Equal);
-    assert_eq!(Utf8mb4GeneralCi.compare(b"A\0", b"a"), Less);
-    assert_eq!(Utf8mb4GeneralCi.compare(b"A\xff", b"a\xfe"), Greater);
+fn c_collation_distinguishes_normalization_and_trailing_bytes() {
+    for (left, right) in [
+        ("abc", "abc "), ("abc", "abc\0"), ("abc", "abc \0"),
+        ("A", "a"), ("A\u{301}", "Á"), ("e\u{301}", "é"), ("海", "海x"),
+        ("Straße", "strasse"), ("😀", "🚀"), ("", "\0"),
+    ] {
+        assert_eq!(TextCollation::C.compare(left.as_bytes(), right.as_bytes()), Ordering::Less);
+    }
 }
 
 #[test]
@@ -912,7 +903,7 @@ fn membership_and_case_convert_only_the_floating_comparison_pairs() {
 
 #[test]
 fn varchar_assignment_measures_characters_and_retains_target_collation() {
-    let target = LogicalType::varchar(2, TextCollation::Utf8mb4Bin);
+    let target = LogicalType::varchar(2, TextCollation::C);
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),
@@ -920,7 +911,7 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
     ])
     .unwrap();
     let input =
-        |text: &str| ScalarValue::text(Arc::from(text.as_bytes()), TextCollation::Utf8mb4UnicodeCi);
+        |text: &str| ScalarValue::text(Arc::from(text.as_bytes()), TextCollation::C);
     let narrowed = ScalarValue::from_bytes(&target, "中😀".as_bytes()).unwrap();
     assert_eq!(program[1].evaluate(&[input("中😀")]), Ok(narrowed.clone()));
     assert_eq!(
@@ -940,7 +931,7 @@ fn varchar_assignment_measures_characters_and_retains_target_collation() {
 
 #[test]
 fn text_assignment_measures_bytes_and_truncates_at_a_character_boundary() {
-    let text = TextCollation::Utf8mb4Bin;
+    let text = TextCollation::C;
     let target = LogicalType::text(types::LogicalTypeId::TinyText, text).unwrap();
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
@@ -1036,7 +1027,7 @@ fn varbinary_assignment_counts_raw_bytes_and_keeps_spaces_significant() {
 
 #[test]
 fn fixed_character_assignment_measures_characters_and_pads_only_in_pad_mode() {
-    let target = LogicalType::char(2, TextCollation::Utf8mb4UnicodeCi);
+    let target = LogicalType::char(2, TextCollation::C);
     let program = prepare_expressions(vec![
         Node::Input(crate::InputSlot(0)),
         Node::assignment(0, &target, OverflowPolicy::Error).unwrap(),

@@ -342,7 +342,7 @@ impl<'sql> WindowInput<'sql> {
 
 fn offset_value_type(
     arguments: &[BoundExpr],
-    connection_collation: u16,
+    connection_collation: charset::TextCollation,
 ) -> Option<Option<(LogicalType, ColumnWidth)>> {
     let [value, _, default] = arguments else {
         return None;

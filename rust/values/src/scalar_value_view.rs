@@ -15,10 +15,10 @@
 //! A borrowed read retains the complete SQL declaration. It can refer to an
 //! inline scalar or a native vector without allocating another owned value.
 
-use crate::{BinaryKind, DecimalRef, Error, Temporal, TextKind, ScalarValue};
+use crate::{BinaryKind, DecimalRef, Error, ScalarValue, Temporal, TextKind};
 use charset::TextCollation;
-use types::{LogicalType, LogicalTypeId as Id, PhysicalType};
 use std::cmp::Ordering;
+use types::{LogicalType, LogicalTypeId as Id, PhysicalType};
 
 /// Inline attributes of an evaluated floating value. Its payload fixes the width.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -330,7 +330,9 @@ impl<'a> ScalarValueView<'a> {
             } => PhysicalType::I32,
             Self::Temporal { .. } => PhysicalType::I64,
             Self::Decimal { declaration: t, .. } => t.physical_type(),
-            Self::Binary { .. } | Self::Text { .. } | Self::Json(_) | Self::Geometry(_) => PhysicalType::Bytes,
+            Self::Binary { .. } | Self::Text { .. } | Self::Json(_) | Self::Geometry(_) => {
+                PhysicalType::Bytes
+            }
         }
     }
 
@@ -376,11 +378,13 @@ impl<'a> ScalarValueView<'a> {
             }
             (
                 Self::Unsigned { value: left, .. } | Self::Bit { value: left, .. },
-                ScalarValueView::Unsigned { value: right, .. } | ScalarValueView::Bit { value: right, .. },
+                ScalarValueView::Unsigned { value: right, .. }
+                | ScalarValueView::Bit { value: right, .. },
             ) => left.cmp(&right),
             (
                 Self::Signed { value: left, .. },
-                ScalarValueView::Unsigned { value: right, .. } | ScalarValueView::Bit { value: right, .. },
+                ScalarValueView::Unsigned { value: right, .. }
+                | ScalarValueView::Bit { value: right, .. },
             ) => compare_signed_unsigned(left, right),
             (
                 Self::Unsigned { value: left, .. } | Self::Bit { value: left, .. },
@@ -392,9 +396,10 @@ impl<'a> ScalarValueView<'a> {
             (Self::Float64 { value: left, .. }, ScalarValueView::Float64 { value: right, .. }) => {
                 compare_float(left, right)
             }
-            (Self::Temporal { value: left, .. }, ScalarValueView::Temporal { value: right, .. }) => {
-                left.compare(right).ok_or(Error::TypeMismatch)?
-            }
+            (
+                Self::Temporal { value: left, .. },
+                ScalarValueView::Temporal { value: right, .. },
+            ) => left.compare(right).ok_or(Error::TypeMismatch)?,
             (Self::Decimal { value: left, .. }, ScalarValueView::Decimal { value: right, .. }) => {
                 left.compare(right)
             }
@@ -404,15 +409,26 @@ impl<'a> ScalarValueView<'a> {
             (
                 Self::Text {
                     bytes: left,
-                    collation: left_text_type,
+                    kind: left_kind,
+                    collation,
                     ..
                 },
                 ScalarValueView::Text {
                     bytes: right,
-                    collation: right_text_type,
+                    kind: right_kind,
                     ..
                 },
-            ) if left_text_type == right_text_type => left_text_type.compare(left, right),
+            ) => {
+                if matches!(
+                    (left_kind, right_kind),
+                    (TextKind::Char(_), TextKind::Char(_))
+                ) {
+                    use charset::collation::fixed_char_key;
+                    collation.compare(fixed_char_key(left), fixed_char_key(right))
+                } else {
+                    collation.compare(left, right)
+                }
+            }
             _ => return Err(Error::TypeMismatch),
         })
     }

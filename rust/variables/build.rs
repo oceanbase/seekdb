@@ -120,17 +120,16 @@ impl Entry {
                 "Kind::Bool".to_owned(),
                 format!("Value::Bool({})", read::<bool>(default, "default")?),
             ),
-            // The national character set uses zero to denote no override.
-            Kind::Charset if default.as_u64() == Some(0) => (
-                "Kind::Charset { allow_zero: true }".to_owned(),
-                "Value::Signed(0)".to_owned(),
+            Kind::Charset if default.is_null() && self.nullable => (
+                "Kind::Charset".to_owned(),
+                "Value::Null".to_owned(),
             ),
             Kind::Charset => {
                 let name = read::<String>(default, "default")?;
                 let charset = CharacterSet::from_sql_name(name.as_bytes())
                     .ok_or_else(|| format!("unknown character set {name}"))?;
                 (
-                    "Kind::Charset { allow_zero: false }".to_owned(),
+                    "Kind::Charset".to_owned(),
                     format!("Value::Charset(CharacterSet::{charset:?})"),
                 )
             }

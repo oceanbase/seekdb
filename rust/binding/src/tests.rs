@@ -201,7 +201,7 @@ fn table_index_hint_uses_the_first_clause_even_when_it_is_empty() {
 fn resolved_columns_keep_their_declared_type_when_null_extended() {
     use ::types::{CollationCoercibility, LogicalType};
     use charset::TextCollation;
-    let text = TextCollation::Utf8mb4UnicodeCi;
+    let text = TextCollation::C;
     let varchar = LogicalType::varchar(20, text);
     let binary = LogicalType::varbinary(20);
     assert_eq!(varchar.max_chars().unwrap(), 20);
@@ -254,7 +254,7 @@ fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
                 LogicalType::enumeration
             } else {
                 LogicalType::set
-            })(labels, TextCollation::Utf8mb4UnicodeCi)
+            })(labels, TextCollation::C)
             .unwrap()
         };
         let first = bind(domain(labels("大".as_bytes(), b"ok")))
@@ -277,7 +277,7 @@ fn bound_parameters_retain_enum_domains_and_distinguish_null_from_unknown() {
         );
         assert_eq!(
             strings.text_collation().unwrap(),
-            TextCollation::Utf8mb4UnicodeCi
+            TextCollation::C
         );
     }
     let null = bind(LogicalType::NULL);
@@ -357,7 +357,7 @@ fn load_set_cast_preserves_the_declaration_until_file_types_are_available() {
         b"LOAD DATA INFILE 'in.csv' INTO TABLE tab (id,@field) SET n=CAST(@field AS DECIMAL(0)), s=CAST(@field AS CHAR(1))",
     );
     let context = BindingContext {
-        cast_default_collation: 46,
+        cast_default_collation: charset::TextCollation::C,
         ..BindingContext::default()
     };
     let mut assignments = statement.root().load_data_assignments().unwrap();
@@ -381,7 +381,7 @@ fn load_set_cast_preserves_the_declaration_until_file_types_are_available() {
         Some(BoundExpr::Cast {
             output: CastOutput::Deferred {
                 syntax: CastSyntax::String { length: 1, .. },
-                collation: 46
+                collation: Some(charset::TextCollation::C)
             },
             ..
         })
@@ -1208,11 +1208,6 @@ fn bind_temporal_literals_with_an_explicit_value_converter() {
 
 impl CatalogSnapshot for TestCatalog {
     type Error = Infallible;
-
-    fn explicit_collation(&self, name: &[u8], source: u16) -> Option<u16> {
-        charset::TextCollation::from_catalog_id(source)?;
-        charset::TextCollation::from_sql_name(name).map(charset::TextCollation::catalog_id)
-    }
 
     fn read_partition_ids(&self, id: u64, name: &[u8]) -> Option<Vec<u64>> {
         match (id, name) {
@@ -2290,7 +2285,7 @@ fn binds_text_collation_on_the_range_before_planning() {
     let BoundPredicate::Between { comparison_types, .. } = predicate.as_ref() else {
         panic!("expected a bound range");
     };
-    let expected = crate::bound::ComparisonType::Text(charset::TextCollation::Utf8mb4GeneralCi);
+    let expected = crate::bound::ComparisonType::Text(charset::TextCollation::C);
     assert_eq!(*comparison_types, [expected; 2]);
 }
 
@@ -2929,7 +2924,7 @@ fn binds_decimal_and_utf8_literals_in_constant_union_rows() {
     assert!(matches!(&rows[1], BoundExpr::Literal(value)
         if value.bytes.as_ref() == "ø".as_bytes()
             && value.return_type.max_chars() == Some(1)
-            && value.return_type.collation() == Some(charset::TextCollation::Utf8mb4GeneralCi)));
+            && value.return_type.collation() == Some(charset::TextCollation::C)));
     assert!(
         matches!(&rows[2], BoundExpr::Literal(value) if value.return_type.decimal_precision() == Some(4))
     );
@@ -3128,9 +3123,9 @@ fn bound_cast_keeps_only_irrecoverable_syntax() {
 fn explicit_collation_changes_priority_without_changing_the_declaration() {
     use ::types::CollationCoercibility;
     use charset::TextCollation;
-    let sql = b"SELECT 'a', 'a' COLLATE utf8mb4_general_ci, CONCAT('b', 'x' COLLATE utf8mb4_bin)";
+    let sql = b"SELECT 'a', 'a' COLLATE C, CONCAT('b', 'x' COLLATE C)";
     let context = BindingContext {
-        connection_collation: TextCollation::DEFAULT.catalog_id(),
+        connection_collation: TextCollation::DEFAULT,
         ..BindingContext::default()
     };
     let parsed = parse_query(sql);
@@ -3149,21 +3144,18 @@ fn explicit_collation_changes_priority_without_changing_the_declaration() {
     );
     assert_eq!(
         at(2).return_type().collation(),
-        Some(TextCollation::Utf8mb4Bin)
+        Some(TextCollation::C)
     );
     assert_eq!(
         at(2).collation_coercibility(),
         CollationCoercibility::Explicit
     );
-    let sql = b"SELECT CONCAT('a' COLLATE utf8mb4_general_ci, 'b' COLLATE utf8mb4_unicode_ci)";
-    let parsed = parse_query(sql);
-    assert!(matches!(
-        bind_query(parsed.root(), sql, context, &TestCatalog),
-        Err(BindError::CollationConflict(
-            TextCollation::Utf8mb4GeneralCi,
-            TextCollation::Utf8mb4UnicodeCi
-        ))
-    ));
+    for name in ["utf8mb4_general_ci", "utf8mb4_bin", "utf8mb4_unicode_ci",
+        "utf8mb4_name_case", "utf8_bin", "utf8_unicode_ci", "binary"] {
+        let sql = format!("SELECT 'a' COLLATE {name}");
+        let parsed = parse_query(sql.as_bytes());
+        assert!(!matches!(bind_query(parsed.root(), sql.as_bytes(), context, &TestCatalog), Ok(Some(_))));
+    }
 }
 
 #[test]
@@ -3184,4 +3176,17 @@ fn projection_slots_require_a_declaration_or_a_parameter_constraint() {
     assert!(BoundExpr::Row(vec![BoundExpr::Null, BoundExpr::Null])
         .projection_column()
         .is_none());
+}
+
+#[test]
+fn identifier_lookup_preserves_non_ascii_aliases_and_column_names() {
+    let sql = "SELECT q.`É`, q.`é` FROM (SELECT Id, secret FROM db.tab) Q(`É`, `é`)".as_bytes();
+    let parsed = parse_query(sql);
+    let query = bind_query(parsed.root(), sql, BindingContext::default(), &TestCatalog)
+        .unwrap()
+        .unwrap();
+    assert_eq!(query.projection.len(), 2);
+    for (column, expected) in query.projection.iter().zip(["É", "é"]) {
+        assert_eq!(column.display_name.as_ref(), expected.as_bytes());
+    }
 }

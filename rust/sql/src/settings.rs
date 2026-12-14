@@ -146,7 +146,7 @@ impl CompileSettings {
         let mut context = BindingContext::for_session(database, parallel);
         context.no_backslash_escapes = self.sql_mode.has(20);
         context.no_unsigned_subtraction = self.sql_mode.no_unsigned_subtraction();
-        context.connection_collation = self.connection_collation.catalog_id();
+        context.connection_collation = self.connection_collation;
         context.cast_default_collation = context.connection_collation;
         context.temporal_converter = Some(&crate::temporal::NativeTemporalLiterals);
         context

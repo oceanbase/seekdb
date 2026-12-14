@@ -57,8 +57,8 @@ fn catalog_type(kind: ColumnKind) -> Result<(i64, i64)> {
             (kind, BINARY)
         }
         ColumnKind::Varbinary => (VARCHAR, BINARY),
-        ColumnKind::Utf8mb4(rule) => (VARCHAR, i64::from(rule.catalog_id())),
-        ColumnKind::Utf8mb4Char(rule) => (CHAR, i64::from(rule.catalog_id())),
+        ColumnKind::Utf8mb4(rule) => (VARCHAR, super::legacy_collation_id(rule)?),
+        ColumnKind::Utf8mb4Char(rule) => (CHAR, super::legacy_collation_id(rule)?),
         ColumnKind::Timestamp => (18, BINARY),
         ColumnKind::MysqlDateTime => (42, BINARY),
         ColumnKind::Other | ColumnKind::Text(..) | ColumnKind::Blob(_) => return Err(Error::InvalidArgument),
@@ -86,6 +86,7 @@ impl StagedRelation<'_> {
 /// Write the table and column definitions before the caller creates the tablet.
 /// The publication owns the transaction and final catalog marker.
 pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_>) -> Result<()> {
+    let collation = super::legacy_collation_id(relation.definition.collation)?;
     let name = relation.catalog_name();
     let table_id = integer_id(relation.table_id)?;
     let database_id = integer_id(relation.definition.database_id)?;
@@ -134,7 +135,7 @@ pub(crate) fn create(statement: &mut Statement<'_>, relation: &StagedRelation<'_
         ("index_attributes_set", zero),
         ("comment", empty),
         ("block_size", Integer(16 * 1024)),
-        ("collation_type", Integer(i64::from(relation.definition.collation.catalog_id()))),
+        ("collation_type", Integer(collation)),
         ("data_table_id", Integer(data_table_id)),
         ("index_status", Integer(if is_index { 2 } else { 1 })),
         ("progressive_merge_num", zero),

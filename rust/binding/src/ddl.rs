@@ -109,9 +109,6 @@ pub fn default_text_collation<'a>(options: impl IntoIterator<Item = DatabaseOpti
                 == Some(charset::CharacterSet::Utf8mb4) => has_charset = true,
             DatabaseOption::Collation(name) => {
                 let rule = TextCollation::from_sql_name(name.as_text()).ok_or(CreateTableError::Unsupported)?;
-                if collation.is_some_and(|previous| previous != rule) {
-                    return Err(CreateTableError::Unsupported);
-                }
                 collation = Some(rule);
             }
             _ => return Err(CreateTableError::Unsupported),
@@ -191,30 +188,23 @@ fn bind_column_definitions<'a>(
             Ok((kind, precision))
         })
         .transpose()?;
-        let mut declared = syntax.has_collation.then_some(syntax.collation);
-        for attr in column
-            .attributes
-            .iter()
-            .filter(|attr| attr.kind() == NodeKind::Collation)
-        {
-            let name = attr.as_text();
-            if let Some(previous) = declared {
-                if !previous.eq_ignore_ascii_case(name)
-                    && TextCollation::from_sql_name(previous).zip(TextCollation::from_sql_name(name))
-                        .is_none_or(|(left, right)| left != right)
-                {
-                    return Err(ColumnError::Unsupported);
-                }
-            }
-            declared = Some(name);
+        // Validate every clause, including a type modifier followed by a
+        // separate column attribute. A later C must not mask an old name.
+        let mut declared = syntax.has_collation;
+        let mut text = TextCollation::resolve(
+            syntax.has_charset.then_some(syntax.charset),
+            syntax.has_collation.then_some(syntax.collation),
+            inherited,
+        ).ok_or(ColumnError::Unsupported)?;
+        for attr in column.attributes.iter().filter(|attr| attr.kind() == NodeKind::Collation) {
+            text = TextCollation::from_sql_name(attr.as_text()).ok_or(ColumnError::Unsupported)?;
+            declared = true;
         }
-        let text = TextCollation::resolve(syntax.has_charset.then_some(syntax.charset), declared, inherited);
-        let text = if syntax.binary && declared.is_none() {
-            text.map(|_| TextCollation::Utf8mb4Bin)
-        } else {
-            text.filter(|&rule| !syntax.binary || rule == TextCollation::Utf8mb4Bin)
-        };
-        let binary = !syntax.has_charset && !syntax.binary && declared.is_none_or(|name| name.eq_ignore_ascii_case(b"binary"));
+        if (integer.is_some() || temporal.is_some()) && (syntax.has_charset || declared) {
+            return Err(ColumnError::Unsupported);
+        }
+        // BINARY on a text declaration requests byte ordering, already provided by C.
+        let binary = !syntax.has_charset && !syntax.binary && !declared;
         let lob = allow_lobs.then(|| lob_kind(&syntax, text, binary)).flatten();
         let (kind, size) = match (integer, temporal, lob) {
             (Some(integer), _, _) => {
@@ -247,7 +237,6 @@ fn bind_column_definitions<'a>(
                 let kind = match syntax.name {
                     TypeName::VarBinary if binary => ColumnKind::Varbinary,
                     TypeName::VarChar | TypeName::Char => {
-                        let text = text.ok_or(ColumnError::Unsupported)?;
                         if syntax.name == TypeName::Char {
                             if syntax.length > u64::from(::types::LogicalType::MAX_CHAR_WIDTH) {
                                 return Err(ColumnError::Unsupported);
@@ -277,7 +266,6 @@ fn bind_column_definitions<'a>(
                     default = Some(column_default(kind, size, attribute)?);
                 }
                 NodeKind::Collation if matches!(kind, ColumnKind::Utf8mb4(_) | ColumnKind::Utf8mb4Char(_) | ColumnKind::Text(..)) => (),
-                NodeKind::Collation if binary && matches!(kind, ColumnKind::Varbinary | ColumnKind::Blob(_)) => (),
                 _ => return Err(ColumnError::Unsupported),
             }
         }
@@ -326,7 +314,7 @@ fn bind_column_definitions<'a>(
     Ok(columns)
 }
 
-fn lob_kind(syntax: &parser::TypeSyntax<'_>, text: Option<TextCollation>, raw_bytes: bool) -> Option<(ColumnKind, u32)> {
+fn lob_kind(syntax: &parser::TypeSyntax<'_>, text: TextCollation, raw_bytes: bool) -> Option<(ColumnKind, u32)> {
     if syntax.argument_count != 0 {
         return None;
     }
@@ -344,7 +332,7 @@ fn lob_kind(syntax: &parser::TypeSyntax<'_>, text: Option<TextCollation>, raw_by
     if binary {
         raw_bytes.then_some((ColumnKind::Blob(tier), tier.lob_max_bytes()?))
     } else {
-        Some((ColumnKind::Text(tier, text?), tier.lob_max_bytes()?))
+        Some((ColumnKind::Text(tier, text), tier.lob_max_bytes()?))
     }
 }
 
@@ -406,13 +394,13 @@ mod tests {
 
     #[test]
     fn text_columns_inherit_or_override_the_declared_default() {
-        let sql = b"CREATE TABLE words (id INT PRIMARY KEY, a VARCHAR(4), b CHAR(4) COLLATE utf8_bin, c TEXT CHARACTER SET utf8) DEFAULT COLLATE utf8_unicode_ci";
+        let sql = b"CREATE TABLE words (id INT PRIMARY KEY, a VARCHAR(4), b CHAR(4) COLLATE C, c TEXT CHARACTER SET utf8) DEFAULT COLLATE C";
         let parsed = parse(sql, SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).unwrap();
         let table = create_table(parsed.root()).unwrap_or_else(|_| panic!("text table"));
         let columns = bind_columns_with_default(table.syntax.elements, true, table.collation.unwrap()).unwrap();
-        assert!(matches!(columns[1].data_type, ColumnKind::Utf8mb4(TextCollation::Utf8mb4UnicodeCi)));
-        assert!(matches!(columns[2].data_type, ColumnKind::Utf8mb4Char(TextCollation::Utf8mb4Bin)));
-        assert!(matches!(columns[3].data_type, ColumnKind::Text(_, TextCollation::Utf8mb4GeneralCi)));
+        assert!(matches!(columns[1].data_type, ColumnKind::Utf8mb4(TextCollation::C)));
+        assert!(matches!(columns[2].data_type, ColumnKind::Utf8mb4Char(TextCollation::C)));
+        assert!(matches!(columns[3].data_type, ColumnKind::Text(_, TextCollation::C)));
     }
 
     #[test]
@@ -446,7 +434,7 @@ mod tests {
     #[test]
     fn ordinary_create_binds_inline_and_table_primary_keys_in_declaration_order() {
         for sql in [
-            b"CREATE TABLE ledger (memo VARCHAR(30) COLLATE utf8mb4_general_ci NULL, number INT PRIMARY KEY, raw VARBINARY(20), delta SMALLINT)".as_slice(),
+            b"CREATE TABLE ledger (memo VARCHAR(30) COLLATE C NULL, number INT PRIMARY KEY, raw VARBINARY(20), delta SMALLINT)".as_slice(),
             b"CREATE TABLE shipments (units SMALLINT, ref BIGINT, data VARBINARY(10), note VARCHAR(15), PRIMARY KEY(ref))".as_slice(),
         ] {
             let parsed = parse(sql, SqlMode::default(), ParseMode::Sql,

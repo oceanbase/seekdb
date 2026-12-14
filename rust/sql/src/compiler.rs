@@ -42,7 +42,6 @@ pub enum StatementError<E> {
     Syntax,
     Unsupported,
     InvalidArgument,
-    CollationConflict(charset::TextCollation, charset::TextCollation),
     NoDatabase,
     UnknownColumn,
     DuplicateIndex,
@@ -77,9 +76,6 @@ impl<E> StatementError<E> {
         catalog: impl FnOnce(C) -> Self,
     ) -> Self {
         match error {
-            binding::BindError::CollationConflict(left, right) => {
-                Self::CollationConflict(left, right)
-            }
             binding::BindError::NoDatabase => Self::NoDatabase,
             binding::BindError::UnknownColumn(..) => Self::UnknownColumn,
             binding::BindError::Catalog(error) => catalog(error),

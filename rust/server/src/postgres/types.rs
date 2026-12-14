@@ -146,7 +146,7 @@ fn wire_declaration(pg_type: &Type) -> LogicalType {
         Type::FLOAT8 => LogicalType::F64,
         Type::BYTEA => LogicalType::varbinary(u32::MAX),
         Type::VARCHAR | Type::TEXT | Type::BPCHAR => {
-            LogicalType::varchar(u32::MAX, TextCollation::Utf8mb4Bin)
+            LogicalType::varchar(u32::MAX, TextCollation::DEFAULT)
         }
         _ => LogicalType::NULL,
     }
@@ -205,7 +205,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>) -> PgWireResult<Vec<ScalarVa
                     let text = expected_type
                         .as_ref()
                         .and_then(LogicalType::text_collation)
-                        .unwrap_or(TextCollation::Utf8mb4Bin);
+                        .unwrap_or(TextCollation::DEFAULT);
                     portal
                         .parameter::<String>(i, &pg_type)?
                         .map(|s| ScalarValue::text(s.into_bytes().into(), text))

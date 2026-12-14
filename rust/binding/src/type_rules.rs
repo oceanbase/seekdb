@@ -18,9 +18,8 @@ use crate::bound::{
     Assignment, AssignmentValue, BoundParameter, ComparisonType, BoundExpr, BoundColumnRef,
     same_comparison_type,
 };
-use ::types::{CollationCoercibility, LogicalType, LogicalTypeId};
+use ::types::{LogicalType, LogicalTypeId};
 use charset::TextCollation;
-use charset::compat::BINARY_COLLATION;
 
 pub(crate) fn bind_comparison(
     left: &mut BoundExpr,
@@ -33,30 +32,6 @@ pub(crate) fn bind_comparison(
     constrain_parameter(left, right_type);
     constrain_parameter(right, left_type);
     Some(comparison_type(left, right))
-}
-
-pub(crate) fn explicit_collation<'a, E>(
-    values: impl IntoIterator<Item = &'a BoundExpr>,
-) -> Result<Option<charset::TextCollation>, crate::BindError<E>> {
-    let mut chosen = None;
-    for value in values {
-        if value.collation_coercibility() != CollationCoercibility::Explicit {
-            continue;
-        }
-        let Some(collation) = value
-            .operand_type()
-            .and_then(|column_type| column_type.text_collation())
-        else {
-            continue;
-        };
-        if let Some(previous) = chosen {
-            if previous != collation {
-                return Err(crate::BindError::CollationConflict(previous, collation));
-            }
-        }
-        chosen = Some(collation);
-    }
-    Ok(chosen)
 }
 
 pub(crate) fn bind_membership_item(subject: &BoundExpr, value: &mut BoundExpr) -> bool {
@@ -140,60 +115,44 @@ pub(crate) fn bind_integer_parameter(expression: &mut BoundExpr) {
     constrain_parameter(expression, Some(LogicalType::I64));
 }
 
-pub(crate) fn string_parameter_type(collation: u16) -> Option<LogicalType> {
+pub(crate) fn string_parameter_type(collation: Option<TextCollation>) -> Option<LogicalType> {
     crate::types::string(LogicalTypeId::Varchar, i32::from(u16::MAX), collation)
 }
 
-pub(crate) fn bind_string_parameter(expression: &mut BoundExpr, collation: u16) {
+pub(crate) fn bind_string_parameter(expression: &mut BoundExpr, collation: Option<TextCollation>) {
     let expected = string_parameter_type(collation);
     constrain_parameter(expression, expected);
 }
 
+type RankedCollation = (Option<TextCollation>, Option<u8>);
+
+/// Only text and raw bytes can differ. An equally strong byte operand wins.
 pub(crate) fn merge_string_collation(
-    left: (u16, Option<u8>), right: (u16, Option<u8>),
-) -> Option<(u16, Option<u8>)> {
-    const UTF8MB4_BIN_COLLATION: u16 = TextCollation::Utf8mb4Bin.catalog_id();
-    let (left_id, left_rank) = left;
-    let (right_id, right_rank) = right;
-    if left_id == right_id {
-        return Some((left_id, left_rank.zip(right_rank).map(|(left, right)| left.min(right))));
+    left: RankedCollation, right: RankedCollation,
+) -> Option<RankedCollation> {
+    if left.0 == right.0 {
+        return Some((left.0, left.1.zip(right.1).map(|(l, r)| l.min(r))));
     }
-    let binary = left_id == BINARY_COLLATION || right_id == BINARY_COLLATION;
-    if !binary && !crate::scalar::same_utf8mb4_charset(left_id, right_id) {
-        return None;
-    }
-    let (left_rank, right_rank) = (left_rank?, right_rank?);
-    match left_rank.cmp(&right_rank) {
+    match left.1?.cmp(&right.1?) {
         std::cmp::Ordering::Less => Some(left),
         std::cmp::Ordering::Greater => Some(right),
-        std::cmp::Ordering::Equal if left_rank == CollationCoercibility::Explicit as u8 => None,
-        std::cmp::Ordering::Equal if matches!(left_id, BINARY_COLLATION | UTF8MB4_BIN_COLLATION) => Some(left),
-        std::cmp::Ordering::Equal if matches!(right_id, BINARY_COLLATION | UTF8MB4_BIN_COLLATION) => Some(right),
-        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Equal => Some((None, left.1)),
     }
 }
 
-fn expression_text_collation(operand: &BoundExpr) -> Option<(u16, Option<u8>)> {
-    let operand_type = match operand {
+fn expression_text_collation(operand: &BoundExpr) -> Option<TextCollation> {
+    match operand {
         BoundExpr::Parameter(BoundParameter::Prepare { expected, .. }) => expected.as_ref()?,
         _ => operand.try_return_type()?,
-    };
-    operand_type.max_chars()?;
-    Some((
-        operand_type.text_collation()?.catalog_id(),
-        Some(operand.collation_coercibility() as u8),
-    ))
+    }.text_collation()
 }
 
 pub(crate) fn common_text_collation<'a>(
     operands: impl IntoIterator<Item = &'a BoundExpr>,
-) -> Option<charset::TextCollation> {
+) -> Option<TextCollation> {
     let mut text = operands.into_iter().filter(|operand| !crate::set::is_null_output(operand));
     let first = expression_text_collation(text.next()?)?;
-    let (id, _) = text.try_fold(first, |current, operand| {
-        merge_string_collation(current, expression_text_collation(operand)?)
-    })?;
-    charset::TextCollation::from_catalog_id(id)
+    text.all(|operand| expression_text_collation(operand) == Some(first)).then_some(first)
 }
 
 pub(crate) fn comparison_type(left: &BoundExpr, right: &BoundExpr) -> ComparisonType {

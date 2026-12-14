@@ -16,10 +16,7 @@
 pub const BINARY_COLLATION: u16 = 63;
 pub const BINARY_COLLATION_NAME: &str = "binary";
 
-pub fn max_bytes_per_unit(collation: u16) -> Option<u8> {
-    if collation == BINARY_COLLATION {
-        Some(1)
-    } else {
-        Some(crate::CharacterSet::from_collation_id(collation)?.max_bytes_per_char())
-    }
+/// Byte strings have no character set and use a one-byte unit.
+pub fn max_bytes_per_unit(collation: Option<crate::TextCollation>) -> u8 {
+    collation.map_or(1, |rule| rule.charset().max_bytes_per_char())
 }

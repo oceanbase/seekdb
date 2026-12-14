@@ -18,5 +18,6 @@ pub mod collation;
 pub mod compat;
 mod utf8;
 
-pub use character_set::{CharacterSet, TextCollation};
+pub use character_set::CharacterSet;
+pub use collation::TextCollation;
 pub use utf8::{decode_utf8, utf8_character_widths};

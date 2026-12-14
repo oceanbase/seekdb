@@ -445,7 +445,7 @@ pub enum BoundPredicate {
 pub enum CollationTarget {
     Known(LogicalType),
     /// File variables do not have an input declaration until import.
-    Deferred(u16),
+    Deferred(charset::TextCollation),
 }
 
 #[derive(Clone, PartialEq)]
@@ -458,7 +458,7 @@ pub enum CastOutput {
     },
     Deferred {
         syntax: CastSyntax,
-        collation: u16,
+        collation: Option<TextCollation>,
     },
 }
 
@@ -559,9 +559,9 @@ pub struct BoundIntervalUnit {
 }
 
 impl CastOutput {
-    pub fn collation(&self) -> u16 {
+    pub fn collation(&self) -> Option<TextCollation> {
         match self {
-            Self::Known { return_type, .. } => crate::types::collation_id(return_type),
+            Self::Known { return_type, .. } => crate::types::string_collation(return_type),
             Self::Deferred { collation, .. } => *collation,
         }
     }

@@ -61,7 +61,12 @@ fn main() -> io::Result<()> {
     let database = &instance.main;
     Catalog::new(database.engine())
         .validate_storage_references()
-        .map_err(|error| io::Error::other(format!("open SQL catalog: {error:?}")))?;
+        .map_err(|error| match error {
+            native_catalog::Error::CollationMigrationRequired => io::Error::other(
+                "incompatible catalog collation. Migrate into a new database using C and rebuild indexes and constraints",
+            ),
+            other => io::Error::other(format!("open SQL catalog: {other:?}")),
+        })?;
     let authentication = postgres::authentication(password.as_deref(), database.clone());
     drop(password);
     let listener = TcpListener::bind(address)?;

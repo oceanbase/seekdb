@@ -91,6 +91,20 @@ pub fn name_matches(sensitive: bool, name: &[u8], other: &[u8]) -> bool {
     if sensitive {
         name == other
     } else {
-        charset::TextCollation::Utf8mb4GeneralCi.compare_no_pad(name, other).is_eq()
+        name.eq_ignore_ascii_case(other)
+    }
+}
+
+#[cfg(test)]
+mod identifier_tests {
+    use super::name_matches;
+
+    #[test]
+    fn insensitive_names_fold_only_ascii() {
+        assert!(name_matches(false, b"Items", b"items"));
+        assert!(!name_matches(true, b"Items", b"items"));
+        for (left, right) in [("É", "é"), ("e", "é"), ("ß", "SS"), ("a", "a ")] {
+            assert!(!name_matches(false, left.as_bytes(), right.as_bytes()));
+        }
     }
 }

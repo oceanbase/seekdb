@@ -42,12 +42,8 @@ pub trait CatalogSnapshot {
         left.eq_ignore_ascii_case(right)
     }
 
-    fn charset_collation(&self, _name: &[u8]) -> Option<u16> {
-        None
-    }
-
-    fn explicit_collation(&self, _name: &[u8], _source_collation: u16) -> Option<u16> {
-        None
+    fn charset_collation(&self, name: &[u8]) -> Option<charset::TextCollation> {
+        Some(charset::CharacterSet::from_sql_name(name)?.default_collation())
     }
 
     fn fold_partition_name(&self, name: &[u8]) -> Vec<u8> {

@@ -47,6 +47,10 @@ pub(super) fn query_error(query: QueryError) -> PgWireError {
         QueryError::InvalidRow => ("22000", "invalid row value"),
         QueryError::ActiveTransaction => ("25001", "transaction is in progress"),
         QueryError::Catalog(ref failure) => match **failure {
+            Catalog::CollationMigrationRequired => (
+                "0A000",
+                "incompatible catalog collation. Rebuild the database with C ordering",
+            ),
             Catalog::IndexExists => ("42P07", "index already exists"),
             Catalog::IndexNotFound => ("42704", "index does not exist"),
             Catalog::TableExists => ("42P07", "table already exists"),

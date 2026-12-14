@@ -12,169 +12,136 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::decode_utf8;
+use crate::CharacterSet;
 use std::cmp::Ordering;
-use std::hash::{Hash, Hasher};
 
-mod unicode;
-mod weights;
-
-use weights::{GENERAL_PAGE_INDEX, GENERAL_PAGES};
-
-use crate::TextCollation::{self, Utf8mb4Bin, Utf8mb4GeneralCi, Utf8mb4UnicodeCi};
+/// PostgreSQL libc C ordering for text in the UTF-8 encoding.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum TextCollation {
+    C,
+}
 
 impl TextCollation {
-    /// Compare SQL text with PAD SPACE semantics.
+    pub const DEFAULT: Self = Self::C;
+
+    pub const fn charset(self) -> CharacterSet {
+        CharacterSet::Utf8mb4
+    }
+
+    pub const fn sql_name(self) -> &'static str {
+        "C"
+    }
+
+    pub fn from_catalog_name(name: &[u8]) -> Option<Self> {
+        (name == b"C").then_some(Self::C)
+    }
+
+    pub fn from_sql_name(name: &[u8]) -> Option<Self> {
+        name.eq_ignore_ascii_case(b"C").then_some(Self::C)
+    }
+
+    /// Compare validated text. VARCHAR and TEXT retain all trailing bytes.
     pub fn compare(self, left: &[u8], right: &[u8]) -> Ordering {
-        match self {
-            Utf8mb4Bin => {
-                let common = left.len().min(right.len());
-                left[..common]
-                    .cmp(&right[..common])
-                    .then_with(|| compare_pad_space(&left[common..], &right[common..]))
-            }
-            Utf8mb4GeneralCi => compare_general_ci(left, right, true),
-            Utf8mb4UnicodeCi => unicode::compare(left, right, true),
-        }
+        left.cmp(right)
     }
 
-    /// Compare without padding the shorter input with spaces.
-    pub fn compare_no_pad(self, left: &[u8], right: &[u8]) -> Ordering {
-        match self {
-            Utf8mb4Bin => left.cmp(right),
-            Utf8mb4GeneralCi => compare_general_ci(left, right, false),
-            Utf8mb4UnicodeCi => unicode::compare(left, right, false),
-        }
-    }
-}
-
-/// A validated UTF-8 key for operators that use SQL text equality.
-#[derive(Clone, Copy, Debug)]
-pub struct TextKey<'a> {
-    collation: TextCollation,
-    text: &'a str,
-}
-
-impl<'a> TextKey<'a> {
-    pub fn new(collation: TextCollation, text: &'a str) -> Self {
-        Self { collation, text }
-    }
-}
-
-impl PartialEq for TextKey<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.collation == other.collation
-            && self.collation.compare(self.text.as_bytes(), other.text.as_bytes()).is_eq()
-    }
-}
-
-impl Eq for TextKey<'_> {}
-
-impl Hash for TextKey<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.collation.hash(state);
-        match self.collation {
-            Utf8mb4Bin => self.text.trim_end_matches(' ').as_bytes().hash(state),
-            Utf8mb4GeneralCi => hash_utf8mb4_general_ci(self.text, state),
-            Utf8mb4UnicodeCi => unicode::hash(self.text, state),
-        }
-    }
-}
-
-/// Hash a general-ci value without normalizing away the stored source bytes.
-pub fn hash_utf8mb4_general_ci(text: &str, state: &mut impl Hasher) {
-    hash_padded_weights(text.chars().map(|character| general_weight(u32::from(character))), general_weight(32), state);
-}
-
-fn hash_padded_weights(weights: impl Iterator<Item = u16>, pad: u16, state: &mut impl Hasher) {
-    let mut pending_spaces = 0;
-    let mut count = 0;
-    for weight in weights {
-        if weight == pad {
-            pending_spaces += 1;
-        } else {
-            for _ in 0..pending_spaces {
-                state.write_u16(pad);
-            }
-            state.write_u16(weight);
-            count += pending_spaces + 1;
-            pending_spaces = 0;
-        }
-    }
-    state.write_usize(count);
-}
-
-fn compare_pad_space(left: &[u8], right: &[u8]) -> Ordering {
-    fn suffix_order(suffix: &[u8]) -> Ordering {
-        suffix
-            .iter()
-            .find(|&&byte| byte != b' ')
-            .map_or(Ordering::Equal, |byte| byte.cmp(&b' '))
-    }
-
-    suffix_order(left).then_with(|| suffix_order(right).reverse())
-}
-
-fn compare_general_ci(mut left: &[u8], mut right: &[u8], pad_space: bool) -> Ordering {
-    while !left.is_empty() && !right.is_empty() {
-        let (Some((l, l_width)), Some((r, r_width))) = (decode_utf8(left), decode_utf8(right)) else {
-            return left.cmp(right);
+    /// An explicit character set selects its default. Without either option,
+    /// a column inherits the table default and a table inherits the database default.
+    pub fn resolve(
+        charset: Option<&[u8]>,
+        collation: Option<&[u8]>,
+        inherited: Self,
+    ) -> Option<Self> {
+        let default = match charset {
+            Some(name) => CharacterSet::from_sql_name(name)?.default_collation(),
+            None => inherited,
         };
-        let order = general_weight(l).cmp(&general_weight(r));
-        if order != Ordering::Equal {
-            return order;
+        match collation {
+            Some(name) => Self::from_sql_name(name),
+            None => Some(default),
         }
-        left = &left[l_width..];
-        right = &right[r_width..];
-    }
-    if pad_space {
-        compare_pad_space(left, right)
-    } else {
-        left.len().cmp(&right.len())
     }
 }
 
-fn general_weight(code: u32) -> u16 {
-    if code > u16::MAX.into() {
-        0xfffd
-    } else {
-        let code = code as usize;
-        let page = GENERAL_PAGE_INDEX[code >> 8];
-        if page == u8::MAX {
-            code as u16
-        } else {
-            GENERAL_PAGES[usize::from(page)][code & 0xff]
-        }
+/// The equality, ordering and hashing key for a fixed CHAR operand.
+/// Only U+0020 is padding. Borrow the same bytes for all other characters.
+pub fn fixed_char_key(mut bytes: &[u8]) -> &[u8] {
+    while let Some(rest) = bytes.strip_suffix(b" ") {
+        bytes = rest;
     }
+    bytes
 }
 
 #[cfg(test)]
 mod tests {
-    use std::hash::{DefaultHasher, Hasher};
-
     use super::*;
+    use std::hash::{DefaultHasher, Hash, Hasher};
 
     #[test]
-    fn text_keys_share_sql_equality_and_hashing() {
-        let hash = |key: TextKey<'_>| {
+    fn text_names_do_not_accept_legacy_collations_or_numbers() {
+        for name in ["utf8mb4", "UTF8", "utf8mb3"] {
+            assert_eq!(
+                CharacterSet::from_sql_name(name.as_bytes()),
+                Some(CharacterSet::Utf8mb4)
+            );
+        }
+        for name in [
+            "utf8mb4_general_ci",
+            "utf8_unicode_ci",
+            "utf8mb3_bin",
+            "utf8mb4_bin",
+            "utf8mb4_unicode_ci",
+            "utf8mb4_name_case",
+            "binary",
+            "45",
+            "46",
+            "224",
+            "63",
+            "POSIX",
+            "",
+        ] {
+            assert_eq!(TextCollation::from_sql_name(name.as_bytes()), None);
+            assert_eq!(TextCollation::from_catalog_name(name.as_bytes()), None);
+            assert_eq!(CharacterSet::from_sql_name(name.as_bytes()), None);
+        }
+        assert_eq!(
+            TextCollation::from_catalog_name(b"C"),
+            Some(TextCollation::C)
+        );
+        assert_eq!(TextCollation::from_catalog_name(b"c"), None);
+        assert_eq!(
+            TextCollation::resolve(Some(b"utf8"), Some(b"C"), TextCollation::DEFAULT),
+            Some(TextCollation::C)
+        );
+    }
+
+    #[test]
+    fn utf8_bytes_follow_c_order_and_only_char_strips_ascii_spaces() {
+        let sorted = ["A", "Z", "a", "a ", "e\u{301}", "é", "中", "😀"];
+        for pair in sorted.windows(2) {
+            assert_eq!(
+                TextCollation::C.compare(pair[0].as_bytes(), pair[1].as_bytes()),
+                Ordering::Less
+            );
+        }
+        for (left, right) in [("e", "é"), ("STRASSE", "straße")] {
+            assert_eq!(
+                TextCollation::C.compare(left.as_bytes(), right.as_bytes()),
+                Ordering::Less
+            );
+        }
+        let hash = |key: &[u8]| {
             let mut state = DefaultHasher::new();
             key.hash(&mut state);
             state.finish()
         };
-        for (collation, left, right) in [
-            (Utf8mb4GeneralCi, "É ", "e"),
-            (Utf8mb4GeneralCi, "X", "x   "),
-            (Utf8mb4GeneralCi, " ", ""),
-            (Utf8mb4GeneralCi, "😀", "🚀"),
-            (Utf8mb4Bin, "É", "É  "),
-            (Utf8mb4UnicodeCi, "straße ", "strasse"),
-            (Utf8mb4UnicodeCi, "é", "E\u{301}  "),
-        ] {
-            let (left, right) = (TextKey::new(collation, left), TextKey::new(collation, right));
-            assert_eq!(left, right);
-            assert_eq!(hash(left), hash(right));
+        assert_eq!(hash(fixed_char_key(b"a   ")), hash(b"a"));
+        for suffix in ["\t", "\u{a0}"] {
+            let padded = format!("a{suffix} ");
+            assert_eq!(
+                fixed_char_key(padded.as_bytes()),
+                format!("a{suffix}").as_bytes()
+            );
         }
-        assert_ne!(TextKey::new(Utf8mb4Bin, "É"), TextKey::new(Utf8mb4Bin, "é"));
-        assert_ne!(TextKey::new(Utf8mb4GeneralCi, "a"), TextKey::new(Utf8mb4UnicodeCi, "a"));
     }
 }

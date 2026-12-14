@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The collation compares encoded code points, including surrogate encodings in SQL text.
+/// Decode a single character for the SQL character-width functions.
 pub fn decode_utf8(bytes: &[u8]) -> Option<(u32, usize)> {
     let lead = *bytes.first()?;
     let (width, min, max) = match lead {

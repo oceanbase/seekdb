@@ -851,10 +851,8 @@ fn setting_input(value: VariableValue<'_>) -> Result<Option<Input>, QueryError> 
 fn sql_value(value: &Setting) -> ScalarValue {
     match value {
         Setting::Null => ScalarValue::NULL,
-        Setting::Charset(charset) => {
-            ScalarValue::bigint(i64::from(charset.default_collation().catalog_id()))
-        }
-        Setting::Collation(rule) => ScalarValue::bigint(i64::from(rule.catalog_id())),
+        Setting::Charset(charset) => system_view::text(charset.sql_name().as_bytes()),
+        Setting::Collation(rule) => system_view::text(rule.sql_name().as_bytes()),
         Setting::Signed(value) => ScalarValue::bigint(*value),
         Setting::Decimal(value) => ScalarValue::decimal(
             Decimal::from_sql_text(value.as_bytes()).expect("validated variable decimal"),

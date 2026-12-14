@@ -17,7 +17,7 @@ use parser::{Node, NodeKind, expression::StringEditFunction};
 use crate::{
     BoundExpr, BindingContext,
     scalar::encoding_input_width,
-    types::{LogicalTypeId, BINARY_COLLATION},
+    types::LogicalTypeId,
 };
 
 // The weight transform consumes these flag bits in the character set runtime.
@@ -136,7 +136,7 @@ impl WeightString {
     fn result_type(
         self,
         input: &BoundExpr,
-        connection_collation: u16,
+        connection_collation: charset::TextCollation,
     ) -> Option<::types::LogicalType> {
         let source = input.operand_type();
         let length = if let Some(length) = source.and_then(temporal_width) {
@@ -146,15 +146,15 @@ impl WeightString {
         } else if self.binary != 0 {
             self.weights
         } else {
-            let collation = source.map_or(BINARY_COLLATION, crate::types::collation_id);
-            let bytes = u64::from(charset::compat::max_bytes_per_unit(collation)?);
+            let collation = source.and_then(crate::types::string_collation);
+            let bytes = u64::from(charset::compat::max_bytes_per_unit(collation));
             let width = u64::try_from(encoding_input_width(input, connection_collation)?).ok()?;
             bytes.checked_mul(self.weights.max(width.checked_mul(bytes)?))?
         };
         crate::types::string(
             LogicalTypeId::Varbinary,
             i32::try_from(length).ok()?,
-            BINARY_COLLATION,
+            None,
         )
     }
 }

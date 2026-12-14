@@ -47,10 +47,8 @@ int memtable_key_cell(const ObStoreRowkey &key, const int64_t slot, PhysicalInde
   } else if (obj.is_integer_type()) {
     out.kind = PhysicalIndexKind::Signed;
     out.integer = obj.get_int();
-  } else if (obj.is_string_type()
-             && (obj.get_collation_type() == CS_TYPE_BINARY || obj.get_collation_type() == CS_TYPE_UTF8MB4_GENERAL_CI)) {
-    out.kind = obj.get_collation_type() == CS_TYPE_BINARY
-        ? PhysicalIndexKind::Binary : PhysicalIndexKind::Utf8mb4GeneralCi;
+  } else if (obj.is_string_type() && obj.get_collation_type() == CS_TYPE_BINARY) {
+    out.kind = PhysicalIndexKind::Binary;
     const ObString bytes = obj.get_string();
     if (!bytes.empty()) {
       out.bytes = {reinterpret_cast<const uint8_t *>(bytes.ptr()), static_cast<size_t>(bytes.length())};
@@ -88,8 +86,8 @@ int datum_index_cell(const ObStorageDatum &datum, const LocalIndexOrder order, P
     }
     out.kind = PhysicalIndexKind::Signed;
     out.integer = datum.get_int();
-  } else if (order == LocalIndexOrder::Binary || order == LocalIndexOrder::Utf8mb4GeneralCi) {
-    out.kind = order == LocalIndexOrder::Binary ? PhysicalIndexKind::Binary : PhysicalIndexKind::Utf8mb4GeneralCi;
+  } else if (order == LocalIndexOrder::Binary) {
+    out.kind = PhysicalIndexKind::Binary;
     if (datum.len_ != 0) {
       if (OB_ISNULL(datum.ptr_)) {
         return OB_ERR_UNEXPECTED;

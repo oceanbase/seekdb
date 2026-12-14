@@ -160,7 +160,7 @@ impl ProjectedRow<'_> {
         let Some(bytes) = self.bytes(index)? else {
             return Ok(false);
         };
-        let collation = charset::TextCollation::from_sql_name(self.0[index].collation.as_bytes())
+        let collation = charset::TextCollation::from_catalog_name(self.0[index].collation.as_bytes())
             .ok_or(Error::Unsupported)?;
         Ok(collation.compare(bytes, literal).is_eq())
     }

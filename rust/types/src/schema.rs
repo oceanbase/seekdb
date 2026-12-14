@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use crate::{LogicalType, LogicalTypeId};
-use charset::{compat::BINARY_COLLATION, TextCollation};
 
 /// A catalog column or execution slot, independent of the value buffer.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -32,12 +31,6 @@ impl ColumnDesc {
 
     pub const fn id(&self) -> LogicalTypeId {
         self.logical_type.id()
-    }
-
-    pub fn collation(&self) -> u16 {
-        self.logical_type
-            .collation()
-            .map_or(BINARY_COLLATION, TextCollation::catalog_id)
     }
 }
 

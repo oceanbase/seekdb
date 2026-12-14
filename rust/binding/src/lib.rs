@@ -147,15 +147,14 @@ pub struct BindingContext<'a> {
     pub allow_found_rows: bool,
     /// The query is defining a view and uses view expression rules.
     pub view_definition: bool,
-    pub(crate) system_view: bool,
     /// The caller has installed the hidden-rowid option for this generated query.
     pub hidden_rowid_visible: bool,
     pub allow_stored_rowid_hint: bool,
     /// The resolved target of the enclosing CREATE VIEW, including during stored view expansion.
     pub creating_view: Option<TableName<'a>>,
     pub values_target: &'a [ValuesTargetColumn<'a>],
-    pub connection_collation: u16,
-    pub cast_default_collation: u16,
+    pub connection_collation: charset::TextCollation,
+    pub cast_default_collation: charset::TextCollation,
     pub(crate) max_allowed_packet: Option<i64>,
 }
 
@@ -197,13 +196,12 @@ impl Default for BindingContext<'_> {
             into_restriction: IntoRestriction::None,
             allow_found_rows: true,
             view_definition: false,
-            system_view: false,
             hidden_rowid_visible: false,
             allow_stored_rowid_hint: false,
             creating_view: None,
             values_target: &[],
-            connection_collation: charset::TextCollation::DEFAULT.catalog_id(),
-            cast_default_collation: charset::TextCollation::DEFAULT.catalog_id(),
+            connection_collation: charset::TextCollation::DEFAULT,
+            cast_default_collation: charset::TextCollation::DEFAULT,
             max_allowed_packet: None,
         }
     }
@@ -249,7 +247,6 @@ impl QueryUse {
 
 #[derive(Debug)]
 pub enum BindError<CatalogError> {
-    CollationConflict(charset::TextCollation, charset::TextCollation),
     InvalidView { database: Vec<u8>, name: Vec<u8> },
     RecursiveView { database: Vec<u8>, name: Vec<u8> },
     InvalidSourceSpan,

@@ -104,7 +104,7 @@ impl BindPredicate for BoundPredicate {
         context: BindingContext<'_>,
     ) -> Option<Self> {
         let literal = |bytes: &'static [u8]| {
-            crate::scalar::text_literal(bytes.into(), context.cast_default_collation, crate::LiteralForm::Text)
+            crate::scalar::text_literal(bytes.into(), Some(context.cast_default_collation), crate::LiteralForm::Text)
         };
         let escape = if let Some(escape) = escape {
             escape
@@ -344,7 +344,6 @@ impl<'sql> PredicateInput<'sql> {
                 } else {
                     (bind!(left), bind!(right))
                 };
-                crate::type_rules::explicit_collation([&left, &right])?;
                 let Some(comparison_type) = bind_comparison(&mut left, &mut right) else {
                     return Ok(None);
                 };
@@ -370,13 +369,11 @@ impl<'sql> PredicateInput<'sql> {
                 let mut values = Vec::with_capacity(list.len());
                 for input in list {
                     let mut value = bind!(input);
-                    crate::type_rules::explicit_collation([&subject, &value])?;
                     if !bind_membership_item(&subject, &mut value) {
                         return Ok(None);
                     }
                     values.push(value);
                 }
-                crate::type_rules::explicit_collation(std::iter::once(&subject).chain(&values))?;
                 bind_membership_subject(&mut subject, &values);
                 let comparison_type = membership_comparison_type(&subject, &values);
                 if context.defer_predicate_rewrite {
@@ -395,7 +392,6 @@ impl<'sql> PredicateInput<'sql> {
             }
             Self::Between([subject, lower, upper], negated) => {
                 let (mut subject, mut lower, mut upper) = (bind!(subject), bind!(lower), bind!(upper));
-                crate::type_rules::explicit_collation([&subject, &lower, &upper])?;
                 let Some(comparison_types) = bind_range(&mut subject, &mut lower, &mut upper) else {
                     return Ok(None);
                 };

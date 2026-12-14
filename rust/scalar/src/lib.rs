@@ -73,15 +73,12 @@ fn compare_with_collation(
     right: ScalarValueView<'_>,
     collation: Option<TextCollation>,
 ) -> Result<Ordering, Error> {
-    match collation {
-        None => Ok(left.compare(right)?),
-        Some(collation) => match (left, right) {
-            (ScalarValueView::Text { bytes: left, .. }, ScalarValueView::Text { bytes: right, .. }) => {
-                Ok(collation.compare(left, right))
-            }
-            _ => Err(Error::TypeMismatch),
-        },
+    if collation.is_some()
+        && !matches!((left, right), (ScalarValueView::Text { .. }, ScalarValueView::Text { .. }))
+    {
+        return Err(Error::TypeMismatch);
     }
+    Ok(left.compare(right)?)
 }
 
 fn equals_in_choice(

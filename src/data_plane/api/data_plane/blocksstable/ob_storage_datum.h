@@ -39,7 +39,6 @@ enum class LocalIndexOrder : uint8_t
   Legacy,
   Signed,
   Binary,
-  Utf8mb4GeneralCi,
 };
 
 // Stable data-plane value representation shared by query and storage.
