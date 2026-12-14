@@ -1295,7 +1295,7 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
     }
     assert!(row[4..7]
         .iter()
-        .all(|v| v.is_null() && v.logical_type().max_chars().is_some()));
+        .all(|v| v.is_null() && v.to_logical_type().max_chars().is_some()));
     assert_eq!(&row[7..], [TypedValue::integer(1), TypedValue::integer(0)]);
     assert!(run("SELECT CHARSET(9223372036854775807 * 2)").is_err());
     assert!(run("SELECT COLLATION(9223372036854775807 * 2)").is_err());

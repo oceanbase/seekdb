@@ -57,7 +57,7 @@ pub trait RowAccess {
     }
 }
 
-/// Owns the values, shares the layout, and can outlive its source row or cursor.
+/// Owns the values and can outlive its source row, layout or cursor.
 /// Assignment coercion and nullability checks belong to the caller's write path.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -106,9 +106,26 @@ impl Row {
         &self.values
     }
 
+    /// Borrow the table declaration during writes. A stale layout must not
+    /// silently change the type of an existing slot.
+    pub fn set_with_layout(
+        &mut self,
+        layout: &RowLayout,
+        slot: usize,
+        value: TypedValue,
+    ) -> Result<(), Error> {
+        let cell = self.values.get_mut(slot).ok_or(Error::MissingInput)?;
+        let target = &layout.column(slot).ok_or(Error::MissingInput)?.logical_type;
+        if !cell.view().matches_declaration(target) {
+            return Err(Error::TypeMismatch);
+        }
+        *cell = value.with_type(target)?;
+        Ok(())
+    }
+
     pub fn set(&mut self, slot: usize, value: TypedValue) -> Result<(), Error> {
         let cell = self.values.get_mut(slot).ok_or(Error::MissingInput)?;
-        *cell = value.with_type(&cell.logical_type())?;
+        *cell = value.with_type(&cell.to_logical_type())?;
         Ok(())
     }
 }

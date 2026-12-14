@@ -109,10 +109,10 @@ fn writer_rejects_incomplete_columns_and_distinguishes_null_from_missing() {
 #[test]
 fn a_typed_null_and_an_inline_integer_retain_their_declarations() {
     let value = TypedValue::bigint(-7);
-    assert_eq!(value.logical_type(), LogicalType::I64);
+    assert_eq!(value.to_logical_type(), LogicalType::I64);
     assert_eq!(value.as_i64(), Ok(Some(-7)));
     let null = TypedValue::null(LogicalType::I64);
-    assert_eq!(null.logical_type(), value.logical_type());
+    assert_eq!(null.to_logical_type(), value.to_logical_type());
     assert_eq!(null.as_i64(), Ok(None));
     #[cfg(target_pointer_width = "64")]
     {
@@ -438,7 +438,7 @@ fn calendar_and_out_of_range_values_survive_fallback_from_packed_columns() {
     );
     let rows = vec![
         vec![
-            TypedValue::null(TypedValue::temporal(DateTime(None)).logical_type()),
+            TypedValue::null(TypedValue::temporal(DateTime(None)).to_logical_type()),
             TypedValue::temporal(Timestamp(None)),
         ],
         vec![
@@ -835,13 +835,13 @@ fn declarations_and_cells_survive_the_original_batch() {
         values[1].as_bytes(),
         Ok(Some(b"longer than inline".as_slice()))
     );
-    assert_eq!(values[1].logical_type(), LogicalType::varchar(20, text));
+    assert_eq!(values[1].to_logical_type(), LogicalType::varchar(20, text));
     assert_eq!(
-        values[2].logical_type().labels().unwrap()[1].as_ref(),
+        values[2].to_logical_type().labels().unwrap()[1].as_ref(),
         b"second"
     );
     assert!(values[3].is_null());
-    assert_eq!(values[3].logical_type(), values[1].logical_type());
+    assert_eq!(values[3].to_logical_type(), values[1].to_logical_type());
 }
 
 #[test]
@@ -867,7 +867,7 @@ fn empty_and_null_vectors_check_their_declared_types() {
     let column = batch.column(0).unwrap();
     assert_eq!(column.read_i64(0), Ok(None));
     assert_eq!(column.read_bytes(0), Err(Error::TypeMismatch));
-    assert_eq!(column.get_value(0).unwrap().logical_type(), LogicalType::I8);
+    assert_eq!(column.get_value(0).unwrap().to_logical_type(), LogicalType::I8);
 }
 
 #[test]
@@ -954,7 +954,7 @@ fn byte_boundary_roundtrips_keep_limits_and_collation() {
         for len in [limit - 1, limit, limit + 1] {
             let bytes = vec![b'x'; len];
             let v = TypedValue::from_bytes(&t, &bytes).unwrap();
-            assert_eq!(v.logical_type(), t);
+            assert_eq!(v.to_logical_type(), t);
             assert_eq!(v.as_bytes(), Ok(Some(bytes.as_slice())));
             assert_eq!(v.retained_payload_bytes() == 0, len <= limit);
             assert_eq!(v.view().into_owned(), v);
@@ -1013,4 +1013,108 @@ fn arrow_collation_ranks_follow_projected_fields_not_values() {
         field_coercibility(&Field::new("bytes", DataType::Binary, true)).unwrap(),
         Coercible
     );
+}
+
+#[test]
+fn owned_borrowed_and_column_types_agree_even_after_the_column_is_dropped() {
+    use crate::Temporal;
+    use sql_types::{LogicalTypeId as Id, TextCollation};
+
+    fn check(declared: LogicalType, value: TypedValue) {
+        for sample in [value, TypedValue::null(declared.clone())] {
+            assert_eq!(sample.type_id(), declared.id());
+            assert_eq!(sample.physical_type(), declared.physical_type());
+            assert_eq!(sample.to_logical_type(), declared);
+            let saved = {
+                let column = Vector::constant(sample, 3);
+                let view = column.get(2).unwrap();
+                assert_eq!(column.logical_type(), &declared);
+                assert_eq!(view.type_id(), declared.id());
+                assert_eq!(view.physical_type(), declared.physical_type());
+                assert!(view.matches_declaration(&declared));
+                view.to_logical_type()
+            };
+            assert_eq!(saved, declared);
+        }
+    }
+
+    check(LogicalType::NULL, TypedValue::NULL);
+    for id in [Id::I8, Id::I16, Id::I24, Id::I32, Id::I64] {
+        check(LogicalType::integer(id).unwrap(), TypedValue::signed_integer(id, -1).unwrap());
+    }
+    for id in [Id::U8, Id::U16, Id::U24, Id::U32, Id::U64] {
+        check(LogicalType::integer(id).unwrap(), TypedValue::unsigned_integer(id, 1).unwrap());
+    }
+    for (declaration, value) in [
+        (LogicalType::F32, TypedValue::float(-1.0)),
+        (LogicalType::F64, TypedValue::double(-1.0)),
+        (LogicalType::UNSIGNED_F32, TypedValue::float(1.0)),
+        (LogicalType::UNSIGNED_F64, TypedValue::double(1.0)),
+    ] {
+        let value = value.with_type(&declaration).unwrap();
+        check(declaration, value);
+    }
+    for (declaration, value) in [
+        (LogicalType::YEAR, Temporal::Year(2020)),
+        (LogicalType::DATE, Temporal::Date(Some(0))),
+        (LogicalType::datetime(3).unwrap(), Temporal::DateTime(Some(0))),
+        (LogicalType::timestamp(3).unwrap(), Temporal::Timestamp(Some(0))),
+        (LogicalType::time(3).unwrap(), Temporal::Time(0)),
+    ] {
+        check(declaration, TypedValue::temporal_at(value, 3).unwrap());
+    }
+    let rule = TextCollation::DEFAULT;
+    for declaration in [
+        LogicalType::char(1, rule),
+        LogicalType::varchar(20, rule),
+        LogicalType::binary(1),
+        LogicalType::varbinary(32),
+        LogicalType::JSON,
+        LogicalType::GEOMETRY,
+    ].into_iter()
+        .chain([Id::TinyBlob, Id::Blob, Id::MediumBlob, Id::LongBlob].map(|id| LogicalType::blob(id).unwrap()))
+        .chain([Id::TinyText, Id::Text, Id::MediumText, Id::LongText].map(|id| LogicalType::text(id, rule).unwrap())) {
+        let value = TypedValue::from_bytes(&declaration, b"x").unwrap();
+        check(declaration, value);
+    }
+    let bits = TypedValue::bit_value(3, 1).unwrap();
+    assert!(!bits.view().matches_declaration(&LogicalType::bit(4).unwrap()));
+    check(LogicalType::bit(3).unwrap(), bits);
+    let small = LogicalType::decimal(18, 2).unwrap();
+    let wide = LogicalType::decimal(19, 2).unwrap();
+    let amount = TypedValue::decimal_with_type(&wide, sql_decimal::Decimal::from_sql_text(b"1.23").unwrap()).unwrap();
+    assert!(!amount.view().matches_declaration(&small));
+    check(wide, amount);
+    let a = Arc::<[u8]>::from(&b"a"[..]);
+    let b = Arc::<[u8]>::from(&b"b"[..]);
+    let domain = LogicalType::enumeration(vec![a.clone(), b.clone()], rule).unwrap();
+    let label = TypedValue::enumeration(&domain, 1).unwrap();
+    let reversed = LogicalType::enumeration(vec![b.clone(), a.clone()], rule).unwrap();
+    assert!(!label.view().matches_declaration(&reversed));
+    check(domain, label);
+    let domain = LogicalType::set(vec![a, b], rule).unwrap();
+    let mask = TypedValue::set(&domain, 3).unwrap();
+    check(domain, mask);
+}
+
+#[test]
+fn failed_row_assignments_preserve_the_original_value_and_declared_limit() {
+    use crate::{ColumnDesc, Row, RowLayout};
+    let text = LogicalType::varchar(20, sql_types::TextCollation::DEFAULT);
+    let layout = RowLayout::new(vec![ColumnDesc::new(text.clone(), true)]);
+    let wider = LogicalType::varchar(80, sql_types::TextCollation::DEFAULT);
+    let short = TypedValue::from_bytes(&wider, b"ok").unwrap();
+    assert!(!short.view().matches_declaration(&text));
+    assert!(!short.view().matches_declaration(&LogicalType::varbinary(80)));
+    let mut row = Row::nulls(&layout);
+    row.set_with_layout(&layout, 0, short).unwrap();
+    let original = row.clone();
+    let long = TypedValue::from_bytes(&wider, &[b'x';21]).unwrap();
+    assert_eq!(row.set_with_layout(&layout, 0, long.clone()), Err(Error::TypeMismatch));
+    assert_eq!(row.set(0, long), Err(Error::TypeMismatch));
+    assert_eq!(row.set_with_layout(&layout, 1, TypedValue::NULL), Err(Error::MissingInput));
+    assert_eq!(row, original);
+    assert_eq!(row.values()[0].to_logical_type(), text);
+    row.set_with_layout(&layout, 0, TypedValue::NULL).unwrap();
+    assert_eq!(row.values()[0].to_logical_type(), text);
 }

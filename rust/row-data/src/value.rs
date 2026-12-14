@@ -187,7 +187,8 @@ impl<'a> ScalarView<'a> {
         }
     }
 
-    pub fn logical_type(self) -> LogicalType {
+    /// Return an independent declaration, rebuilding inline metadata if needed.
+    pub fn to_logical_type(self) -> LogicalType {
         match self {
             Self::Null(t)
             | Self::Enum { declaration: t, .. }
@@ -299,7 +300,8 @@ impl<'a> ScalarView<'a> {
                 ..
             } => id,
             Self::Signed { id, .. } | Self::Unsigned { id, .. } => id,
-            _ => self.logical_type().id(),
+            Self::Json(_) => Id::Json,
+            Self::Geometry(_) => Id::Geometry,
         }
     }
 
@@ -321,7 +323,7 @@ impl<'a> ScalarView<'a> {
             } => PhysicalType::I32,
             Self::Temporal { .. } => PhysicalType::I64,
             Self::Decimal { declaration: t, .. } => t.physical_type(),
-            _ => PhysicalType::Bytes,
+            Self::Binary { .. } | Self::Text { .. } | Self::Json(_) | Self::Geometry(_) => PhysicalType::Bytes,
         }
     }
 

@@ -228,7 +228,7 @@ impl VectorWriter {
                     | ScalarView::Geometry(_)
             )
         {
-            let t = self.declaration.get_or_insert_with(|| value.logical_type());
+            let t = self.declaration.get_or_insert_with(|| value.to_logical_type());
             self.values = Values::Single(value.with_type(t)?);
             return Ok(());
         }
@@ -241,7 +241,7 @@ impl VectorWriter {
             return Err(Error::InvalidRow);
         }
         if self.declaration.is_none() && value.type_id() != sql_types::LogicalTypeId::Null {
-            self.declaration = Some(value.logical_type());
+            self.declaration = Some(value.to_logical_type());
         }
         if let Values::Nulls(n) = &mut self.values {
             if value.is_null() {

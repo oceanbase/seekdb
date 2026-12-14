@@ -59,13 +59,14 @@ pub fn execute_write<W: StatementWriter>(
     match operation {
         WriteOperation::Insert(rows) => {
             let count = rows.len() as u64;
+            let layout = W::layout(storage);
             for (index, assignments) in rows.iter().enumerate() {
                 control.check()?;
-                let mut row = Row::nulls(W::layout(storage));
+                let mut row = Row::nulls(layout);
                 for assignment in assignments {
                     let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: index as u64 + 1 });
                     let value = assignment.value.evaluate_without_row(parameters, EvalContext { assignment_site, ..eval })?;
-                    row.set(assignment.slot.0, value).map_err(Error::from)?;
+                    row.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
                 }
                 writer.insert(storage, row.values())?;
             }
@@ -87,6 +88,7 @@ pub fn execute_write<W: StatementWriter>(
                 .iter()
                 .map(|assignment| W::column_id(storage, assignment.slot.0))
                 .collect::<Vec<_>>();
+            let layout = W::layout(storage);
             let mut changed = 0;
             for (index, before) in rows.into_iter().enumerate() {
                 control.check()?;
@@ -94,7 +96,7 @@ pub fn execute_write<W: StatementWriter>(
                 for (assignment, &column) in assignments.iter().zip(&columns) {
                     let assignment_site = Some(AssignmentSite { column, row: index as u64 + 1 });
                     let value = assignment.value.evaluate_row_with_parameters(&after, parameters, EvalContext { assignment_site, ..eval })?;
-                    after.set(assignment.slot.0, value).map_err(Error::from)?;
+                    after.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
                 }
                 let (before, after) = (before.values(), after.values());
                 changed += u64::from(before != after);

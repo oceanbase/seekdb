@@ -62,7 +62,7 @@ impl SortRow {
             if !eligible(slot, value, keys) {
                 continue;
             }
-            let declaration = value.logical_type();
+            let declaration = value.to_logical_type();
             let bytes = value.as_bytes()?.ok_or(Error::InvalidRow)?;
             let offset = file.append(bytes)?;
             self.payloads.push(Payload {

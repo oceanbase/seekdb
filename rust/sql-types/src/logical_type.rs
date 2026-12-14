@@ -66,6 +66,10 @@ use std::sync::Arc;
 use physical_types::PhysicalType;
 
 impl LogicalTypeId {
+    pub const fn is_text(self) -> bool {
+        matches!(self, Id::Char | Id::Varchar) || self.is_text_lob()
+    }
+
     pub const fn is_text_lob(self) -> bool {
         matches!(
             self,

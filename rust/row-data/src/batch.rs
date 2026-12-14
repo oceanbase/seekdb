@@ -110,7 +110,7 @@ impl Vector {
     }
 
     pub fn constant(value: TypedValue, row_count: usize) -> Self {
-        let declaration = value.logical_type();
+        let declaration = value.to_logical_type();
         Self::new(ColumnData::Constant(value), row_count, declaration)
     }
 

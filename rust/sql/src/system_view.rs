@@ -126,18 +126,14 @@ fn text_type(nullable: bool) -> ColumnDesc {
 }
 
 pub(crate) fn text(value: impl AsRef<[u8]>) -> TypedValue {
-    let kind = text_type(false)
-        .logical_type
-        .text_collation()
-        .expect("system view text is VARCHAR");
-    TypedValue::text(value.as_ref().into(), kind)
+    TypedValue::text(value.as_ref().into(), sql_types::TextCollation::DEFAULT)
 }
 
 pub(crate) fn column(name: &[u8], value: &TypedValue) -> SelectColumn {
-    let logical_type = if value.is_null() || value.logical_type().text_collation().is_some() {
+    let logical_type = if value.is_null() || value.type_id().is_text() {
         text_type(false).logical_type
     } else {
-        value.logical_type()
+        value.to_logical_type()
     };
     SelectColumn {
         computed: true,
@@ -413,5 +409,22 @@ impl PartitionedReader for View {
         _: &'a Relation,
     ) -> Result<impl PartitionReader<Error = QueryError> + 'a, QueryError> {
         Err::<NoIndex, _>(QueryError::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn view_columns_keep_the_declared_text_width_and_other_payload_types() {
+        let text_type = LogicalType::varchar(256, sql_types::TextCollation::DEFAULT);
+        for value in [text("x"), text("a longer string"), TypedValue::null(LogicalType::I64)] {
+            let desc = column(b"title", &value).descriptor;
+            assert_eq!(desc.logical_type, text_type);
+            assert_eq!(desc.nullable, value.is_null());
+        }
+        for value in [TypedValue::bigint(5), TypedValue::binary(b"ok".as_slice().into())] {
+            assert_eq!(column(b"v", &value).descriptor.logical_type, value.to_logical_type());
+        }
     }
 }

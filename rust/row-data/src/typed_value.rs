@@ -355,11 +355,12 @@ impl TypedValue {
     pub fn truth(&self) -> Result<Truth, Error> {
         self.view().truth()
     }
-    pub fn logical_type(&self) -> LogicalType {
+    /// Share an existing declaration or reconstruct it from an inline value.
+    pub fn to_logical_type(&self) -> LogicalType {
         if let Repr::Long(pair) = &self.0 {
             return pair.0.clone();
         }
-        self.view().logical_type()
+        self.view().to_logical_type()
     }
     pub fn type_id(&self) -> Id {
         self.view().type_id()
@@ -640,7 +641,7 @@ impl ScalarView<'_> {
             | Self::Binary { bytes, .. }
             | Self::Json(bytes)
             | Self::Geometry(bytes) => {
-                return TypedValue::shared_bytes(self.logical_type(), bytes.into())
+                return TypedValue::shared_bytes(self.to_logical_type(), bytes.into())
             }
         })
     }
